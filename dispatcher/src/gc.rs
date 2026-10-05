@@ -92,7 +92,12 @@ pub fn plan_sweep(
     now: OffsetDateTime,
 ) -> std::io::Result<GcPlan> {
     let by_id: HashMap<&str, &JobMeta> = jobs.iter().map(|j| (j.id.as_str(), j)).collect();
-    let kept_failures = most_recent_failures(jobs, cfg.max_kept_failures);
+    let mut kept = most_recent(jobs, |j| j.state == JobState::Failed, cfg.max_kept_failures);
+    kept.extend(most_recent(
+        jobs,
+        |j| j.state == JobState::Succeeded && j.scratch,
+        cfg.max_kept_scratch,
+    ));
 
     let mut plan = GcPlan::default();
 
@@ -107,7 +112,7 @@ pub fn plan_sweep(
             let reference = reference_time(by_id.get(id.as_str()).and_then(|m| m.finished_at), &path);
             if reap_work_dir(
                 by_id.get(id.as_str()).copied(),
-                kept_failures.contains(id.as_str()),
+                kept.contains(id.as_str()),
                 age_days(reference, now),
                 cfg,
             ) {
@@ -139,10 +144,12 @@ pub fn plan_sweep(
 }
 
 /// Reap decision for one `work/<job-id>/` dir. Pure; the I/O-derived
-/// inputs (`in_recent_failures`, `age`) are computed by the caller.
+/// inputs (`in_recent`, `age`) are computed by the caller. `in_recent` is
+/// membership in the count-bounded keep set of the dir's own class: recent
+/// failures, or recent scratch successes.
 fn reap_work_dir(
     meta: Option<&JobMeta>,
-    in_recent_failures: bool,
+    in_recent: bool,
     age_days: i64,
     cfg: &GcConfig,
 ) -> bool {
@@ -152,10 +159,10 @@ fn reap_work_dir(
         return false;
     }
     match state {
-        Some(JobState::Succeeded) => too_old || !meta.is_some_and(|m| m.scratch),
+        Some(JobState::Succeeded) => !meta.is_some_and(|m| m.scratch) || too_old || !in_recent,
         Some(JobState::Skipped) => true,
         Some(JobState::Cancelled) => too_old,
-        Some(JobState::Failed) => too_old || !in_recent_failures,
+        Some(JobState::Failed) => too_old || !in_recent,
         _ => too_old, // orphan (None); live states handled above
     }
 }
@@ -179,16 +186,12 @@ fn reap_log(state: Option<JobState>, age_days: i64, cfg: &GcConfig) -> bool {
     }
 }
 
-/// The set of failed-job ids to keep by recency: the `keep`
-/// most-recently-finished failures. Failures with no `finished_at`
-/// sort oldest (least likely to be kept).
-fn most_recent_failures(jobs: &[JobMeta], keep: usize) -> HashSet<&str> {
-    let mut failed: Vec<&JobMeta> = jobs
-        .iter()
-        .filter(|j| j.state == JobState::Failed)
-        .collect();
-    failed.sort_by_key(|j| std::cmp::Reverse(&j.finished_at));
-    failed
+/// The ids of the `keep` most-recently-finished jobs matching `class`.
+/// Jobs with no `finished_at` sort oldest (least likely to be kept).
+fn most_recent(jobs: &[JobMeta], class: impl Fn(&JobMeta) -> bool, keep: usize) -> HashSet<&str> {
+    let mut matching: Vec<&JobMeta> = jobs.iter().filter(|j| class(j)).collect();
+    matching.sort_by_key(|j| std::cmp::Reverse(&j.finished_at));
+    matching
         .into_iter()
         .take(keep)
         .map(|j| j.id.as_str())
@@ -533,6 +536,7 @@ mod tests {
             enabled: true,
             work_retention_days: 7,
             max_kept_failures: 2,
+            max_kept_scratch: 2,
             log_retention_days: 5,
             sweep_interval_secs: 3600,
             min_free_bytes: 50 * 1024 * 1024 * 1024,
@@ -576,12 +580,13 @@ mod tests {
     }
 
     #[test]
-    fn scratch_succeeded_kept_until_retention_and_failures_unchanged() {
+    fn scratch_succeeded_kept_while_recent_and_fresh_and_failures_unchanged() {
         let c = cfg();
         let scratch = JobMeta { id: "j".into(), state: JobState::Succeeded, finished_at: None, scratch: true };
-        assert!(!reap_work_dir(Some(&scratch), false, 0, &c), "1 hour old");
-        assert!(!reap_work_dir(Some(&scratch), false, 7, &c));
-        assert!(reap_work_dir(Some(&scratch), false, 8, &c), "8 days old");
+        assert!(!reap_work_dir(Some(&scratch), true, 0, &c), "1 hour old");
+        assert!(!reap_work_dir(Some(&scratch), true, 7, &c));
+        assert!(reap_work_dir(Some(&scratch), true, 8, &c), "8 days old");
+        assert!(reap_work_dir(Some(&scratch), false, 0, &c), "beyond the count goes at once");
         let registry = JobMeta { scratch: false, ..scratch.clone() };
         assert!(reap_work_dir(Some(&registry), false, 0, &c), "non-scratch goes at once");
         let failed = JobMeta { state: JobState::Failed, ..scratch };
@@ -617,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn most_recent_failures_keeps_n_newest() {
+    fn most_recent_keeps_n_newest_of_its_class() {
         let now = OffsetDateTime::now_utc();
         let jobs = vec![
             meta("old", JobState::Failed, Some(10), now),
@@ -625,7 +630,7 @@ mod tests {
             meta("new", JobState::Failed, Some(1), now),
             meta("ok", JobState::Succeeded, Some(1), now),
         ];
-        let keep = most_recent_failures(&jobs, 2);
+        let keep = most_recent(&jobs, |j| j.state == JobState::Failed, 2);
         assert!(keep.contains("new"));
         assert!(keep.contains("mid"));
         assert!(!keep.contains("old"));
@@ -1087,5 +1092,30 @@ mod tests {
         let later = now + Duration::days(8);
         let plan = build_sweep_plan(&store, d.path(), &d.path().join("work"), &c, later).unwrap();
         assert!(plan.work_dirs.iter().any(|p| p.ends_with("J-SCR")), "{plan:?}");
+    }
+
+    #[test]
+    fn plan_sweep_keeps_only_the_newest_scratch_successes() {
+        let d = tempfile::tempdir().unwrap();
+        let work = d.path().join("work");
+        let now = OffsetDateTime::now_utc();
+        let mut jobs = Vec::new();
+        for (id, hours) in [("s1", 1), ("s2", 2), ("s3", 3), ("s4", 4)] {
+            std::fs::create_dir_all(work.join(id)).unwrap();
+            jobs.push(JobMeta {
+                id: id.into(),
+                state: JobState::Succeeded,
+                finished_at: Some(now - Duration::hours(hours)),
+                scratch: true,
+            });
+        }
+        let plan = plan_sweep(&work, &d.path().join("logs"), &jobs, &cfg(), now).unwrap();
+        let mut reaped: Vec<String> = plan
+            .work_dirs
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        reaped.sort();
+        assert_eq!(reaped, ["s3", "s4"], "max_kept_scratch = 2 keeps the two newest");
     }
 }

@@ -738,7 +738,9 @@ pub struct AlertsConfig {
 /// novel-failure debugging trees: a failed `work/<job-id>/` survives
 /// only while it is BOTH within the most-recent `max_kept_failures`
 /// failures AND younger than `work_retention_days`; whichever bound
-/// trips first makes it reapable. Per-job logs in `<state_dir>/logs/`
+/// trips first makes it reapable. A scratch-class run's Succeeded tree is
+/// kept for review on the same two bounds, with `max_kept_scratch` as its
+/// count. Per-job logs in `<state_dir>/logs/`
 /// have their own independent `log_retention_days` window, so a
 /// succeeded job's log outlives its (eagerly-reaped) work dir.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -755,6 +757,11 @@ pub struct GcConfig {
     /// most-recent N (by `finished_at`) are reapable regardless of age.
     #[serde(default = "default_max_kept_failures")]
     pub max_kept_failures: usize,
+    /// Cap on retained Succeeded scratch-class work dirs (designer closure
+    /// members, scratch dispatches). Beyond the most-recent N, by
+    /// `finished_at`, they are reapable regardless of age.
+    #[serde(default = "default_max_kept_scratch")]
+    pub max_kept_scratch: usize,
     /// Max age (days) a per-job log file survives, independent of its
     /// work dir's lifecycle.
     #[serde(default = "default_log_retention_days")]
@@ -785,6 +792,7 @@ impl Default for GcConfig {
             enabled: default_gc_enabled(),
             work_retention_days: default_work_retention_days(),
             max_kept_failures: default_max_kept_failures(),
+            max_kept_scratch: default_max_kept_scratch(),
             log_retention_days: default_log_retention_days(),
             sweep_interval_secs: default_gc_sweep_interval_secs(),
             min_free_bytes: default_min_free_bytes(),
@@ -802,6 +810,10 @@ fn default_work_retention_days() -> u32 {
 }
 
 fn default_max_kept_failures() -> usize {
+    20
+}
+
+fn default_max_kept_scratch() -> usize {
     20
 }
 
@@ -2324,6 +2336,7 @@ mod tests {
         assert!(g.enabled);
         assert_eq!(g.work_retention_days, 7);
         assert_eq!(g.max_kept_failures, 20);
+        assert_eq!(g.max_kept_scratch, 20);
         assert_eq!(g.log_retention_days, 5);
         assert_eq!(g.sweep_interval_secs, 3600);
         assert_eq!(g.min_free_bytes, 50 * 1024 * 1024 * 1024);

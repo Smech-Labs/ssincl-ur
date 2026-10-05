@@ -55,6 +55,8 @@ enabled = true
 # Per-job build trees are 250 MB - 1 GB each and live in /var/cache.
 work_retention_days = 7
 max_kept_failures = 20
+# Succeeded designer closure / scratch trees kept for inspection, newest N.
+max_kept_scratch = 20
 log_retention_days = 5
 sweep_interval_secs = 3600
 # Disk-pressure backstop for the filesystem holding work/: below this many
