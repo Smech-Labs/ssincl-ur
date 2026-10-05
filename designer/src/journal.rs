@@ -31,6 +31,10 @@ use crate::rows::*;
 
 pub const SCHEMA_VERSION: i64 = 27;
 
+/// Budget class [`Journal::refund_attempt`] moves an attempt into. Kept out
+/// of every configured class so the budget gate never counts it.
+pub const NOT_READY_BUDGET_CLASS: &str = "not_ready";
+
 /// All migrations in order. Each tuple is `(version, sql)`. The
 /// initial migration uses `IF NOT EXISTS` so it is safe to apply
 /// unconditionally; later migrations gate on `schema_version`.
@@ -1387,6 +1391,34 @@ impl Journal {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    /// Take a finished attempt back out of the target's budget: re-class it
+    /// to `NOT_READY_BUDGET_CLASS` and hand the `attempts_used` slot back.
+    ///
+    /// For the not-ready path -- a build the closure was not ready to run is
+    /// not one of the target's tries. The budget gate keys on `budget_class`
+    /// (`count_attempts_for_target_in_class`), so re-classing is what
+    /// actually un-spends the attempt; the row and its log are kept, because
+    /// the journal is append-mostly and the log is the evidence.
+    pub fn refund_attempt(
+        &self,
+        attempt_id: &AttemptId,
+        target_id: &TargetId,
+    ) -> Result<(), Error> {
+        let now = now_rfc3339();
+        let tx = self.write_tx()?;
+        tx.execute(
+            "UPDATE attempts SET budget_class = ?1 WHERE id = ?2",
+            params![NOT_READY_BUDGET_CLASS, attempt_id],
+        )?;
+        tx.execute(
+            "UPDATE targets SET attempts_used = MAX(attempts_used - 1, 0), updated_at = ?1 \
+             WHERE id = ?2",
+            params![&now, target_id],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Count attempts on `target_id` that recorded the given

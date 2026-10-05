@@ -157,6 +157,19 @@ pub enum Step {
     HeldOnPeer { target_id: TargetId, block_id: BlockId },
 }
 
+/// One unbacked build-dep pin, classified by whether anything will ever
+/// back it. The distinction is what keeps a wait from being eternal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PinBacking {
+    /// A live closure member is going to publish this exact N-V-R, so a
+    /// `WaitingOnTarget` hold on it auto-resolves when it proposes.
+    Awaiting(TargetId),
+    /// Nothing in this closure will: no member owns the name, the one that
+    /// does is abandoned, or it is going to publish a different N-V-R.
+    /// Carries the reason, for the block detail.
+    Unbackable(String),
+}
+
 /// Counters across a multi-step `run_until_idle`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RunSummary {
@@ -767,11 +780,11 @@ impl Runner {
             ));
         }
 
-        // Proactive peer-pin gate: hold rather than dispatch against a peer
-        // member whose pinned N-V-R has not published yet (see
-        // hold_on_unbacked_peer). Makes target_retry re-gate against current
+        // Proactive pin gate: hold rather than dispatch against a build dep
+        // whose pinned N-V-R has not published yet (see
+        // hold_on_unbacked_pin). Makes target_retry re-gate against current
         // pins instead of re-dispatching against an unbacked one.
-        if let Some(step) = self.hold_on_unbacked_peer(target, &recipe_path)? {
+        if let Some(step) = self.hold_on_unbacked_pin(target, &recipe_path)? {
             return Ok(BeginOutcome::Done(step));
         }
 
@@ -888,6 +901,28 @@ impl Runner {
         let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
             return Ok(());
         };
+        let pins = self.closure_pin_map(&closure, topology)?;
+        let mut body = String::from("[pins]\n");
+        for (name, (v, r)) in &pins {
+            body.push_str(&format!("{name} = \"{v}-{r}\"\n"));
+        }
+        let tmp = store.join("pins.toml.tmp");
+        std::fs::write(&tmp, body)?;
+        std::fs::rename(&tmp, store.join("pins.toml"))?;
+        Ok(())
+    }
+
+    /// The named-pointer map `write_closure_pins` stamps, as data. One
+    /// definition, because the pre-dispatch gate must gate against exactly
+    /// the pins the build will resolve -- a gate computing its own
+    /// almost-the-same map lets the two disagree about which N-V-R a member
+    /// compiles against, which is the failure mode the whole pin mechanism
+    /// exists to prevent.
+    fn closure_pin_map(
+        &self,
+        closure: &Closure,
+        topology: Option<&crate::decision::TopologyView>,
+    ) -> Result<std::collections::BTreeMap<String, (String, i64)>, Error> {
         let set = self.config.registry_set_with(topology);
         let mut pins: std::collections::BTreeMap<String, (String, i64)> =
             std::collections::BTreeMap::new();
@@ -929,50 +964,29 @@ impl Runner {
                 pins.insert(name, (v, r));
             }
         }
-
-        let mut body = String::from("[pins]\n");
-        for (name, (v, r)) in &pins {
-            body.push_str(&format!("{name} = \"{v}-{r}\"\n"));
-        }
-        let tmp = store.join("pins.toml.tmp");
-        std::fs::write(&tmp, body)?;
-        std::fs::rename(&tmp, store.join("pins.toml"))?;
-        Ok(())
+        Ok(pins)
     }
 
-    /// Proactive peer-pin gate. Before dispatching `target`, hold it on a
-    /// `WaitingOnTarget` block if any of its build-deps is a peer member of
-    /// this closure whose declared N-V-R -- the pin `write_closure_pins` would
-    /// stamp -- has not been published into the closure store. Dispatching
-    /// anyway hard-pins the sysroot at an N-V-R the store lacks, so the worker
-    /// silently drops the dep (the mirror of the dispatcher's `PinUnbacked`
-    /// guard) and the build fails later on a missing header/tool. This is what
-    /// makes a `target_retry` reliable: retry clears the block and re-enters
-    /// here, which re-gates against the current pins instead of re-dispatching
-    /// against an unbacked one.
+    /// Every cross-recipe build-dep pin of `recipe_path` that no repo the
+    /// build resolves from has built, each classified by [`PinBacking`].
+    /// Sorted by `name=v-r` so the reported order is stable.
     ///
-    /// The block's `waiting_for_target_id` is the first unbacked peer, so
-    /// `advance_target_state(peer, Proposed)` auto-resolves it once the peer
-    /// publishes -- the same machinery `reblock_dependents_on_dropped_option`
-    /// leans on, applied proactively rather than after a drop. Which peers
-    /// are eligible to be waited on comes from `overlay_contribution`, the
-    /// one definition of the desired set: a peer that contributes no pin
-    /// (abandoned, promoted-and-landed, or an option the operator dropped)
-    /// resolves from base, has no store copy to wait for, and must never be
-    /// held on -- nothing would ever unblock it. Returns the held step, or
-    /// None when every peer pin is backed.
-    fn hold_on_unbacked_peer(
+    /// The pin map is [`Self::closure_pin_map`], the exact one
+    /// `write_closure_pins` stamps -- so a dep pinned by a *base registry
+    /// pointer* (a recipe promoted into the registry whose build has not
+    /// published yet) is gated too, not just a peer member's candidate.
+    /// Backing is looked for in the closure store and in every stage root
+    /// the closure floors on, which is the same resolve chain the worker's
+    /// `hard_pin_unbacked` enumerates.
+    fn classify_unbacked_pins(
         &self,
         target: &Target,
         recipe_path: &Path,
-    ) -> Result<Option<Step>, Error> {
-        let Some(store) = self.closure_store_for(target)? else {
-            return Ok(None);
+        store: &Path,
+    ) -> Result<Vec<(String, String, i64, PinBacking)>, Error> {
+        let Some(closure) = self.journal.get_closure(&target.closure_id)? else {
+            return Ok(Vec::new());
         };
-        let closure_registry = self
-            .journal
-            .get_closure(&target.closure_id)?
-            .and_then(|c| c.registry);
         // Same overlay stack write_closure_pins stamps against. Resolving this
         // gate with a different topology than the pin map would let the two
         // disagree about which member N-V-Rs are live -- the desired set must
@@ -981,57 +995,196 @@ impl Runner {
         let set = self.config.registry_set_with(topology.as_ref());
         let stage_roots = crate::decision::closure_stage_roots(
             &set,
-            closure_registry.as_deref(),
+            closure.registry.as_deref(),
             topology.as_ref(),
         );
+        let pins = self.closure_pin_map(&closure, topology.as_ref())?;
+
         let mut dep_names = crate::closure::read_build_deps_needed(recipe_path);
         dep_names.extend(crate::closure::read_build_deps_host_only(recipe_path));
+        dep_names.sort();
+        dep_names.dedup();
 
-        let mut unbacked: Vec<(String, String, i64, TargetId)> = Vec::new();
+        let mut out: Vec<(String, String, i64, PinBacking)> = Vec::new();
         for name in dep_names {
+            // The worker drops the self-pin before the needed pass, so a
+            // recipe that build-deps on itself is never hard-pinned.
             if name == target.name {
                 continue;
             }
-            let Some(peer) = self
-                .journal
-                .target_by_name_in_closure(&target.closure_id, &name)?
-            else {
-                continue; // not a member -- resolves from stage-dev / buildroot
+            let Some((v, r)) = pins.get(&name).cloned() else {
+                continue; // unpinned -- resolves newest-wins down the chain
             };
-            // The same desired set write_closure_pins stamps. A peer
-            // that contributes nothing resolves from base, so there is
-            // no closure-store copy to wait for and holding on one
-            // would wait forever.
-            let Some((n, v, r)) =
-                crate::reap::overlay_contribution(&self.journal, &peer, &stage_roots)?
-            else {
+            if crate::reap::nvr_in_repo(store, &name, &v, r)
+                || stage_roots
+                    .iter()
+                    .any(|root| crate::reap::nvr_in_repo(root, &name, &v, r))
+            {
                 continue;
-            };
-            if !crate::reap::nvr_in_repo(&store, &n, &v, r) {
-                unbacked.push((n, v, r, peer.id.clone()));
             }
+            // Fail open on a pin we cannot verify. With no stage roots (no
+            // topology and no configured stage repo) the closure store is the
+            // only place looked at, which is where a MEMBER publishes but not
+            // where a base-pointer pin would ever be. Calling such a pin
+            // unbacked would block on blindness.
+            if stage_roots.is_empty()
+                && self
+                    .journal
+                    .target_by_name_in_closure(&closure.id, &name)?
+                    .is_none()
+            {
+                continue;
+            }
+            let backing = self.who_backs(&closure.id, &name, &v, r, &stage_roots)?;
+            out.push((name.clone(), v.clone(), r, backing));
         }
+        out.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+        Ok(out)
+    }
 
+    /// Which closure member, if any, is going to publish `name` at `v-r`.
+    /// The guard that keeps a wait from being eternal: a pin no live member
+    /// owns has nobody to auto-resolve against, so it must read as a block
+    /// instead (the shape that once starved a whole closure behind a failed
+    /// bump member -- see docs/design/closure-resolution.md).
+    fn who_backs(
+        &self,
+        closure_id: &crate::id::ClosureId,
+        name: &str,
+        v: &str,
+        r: i64,
+        stage_roots: &[PathBuf],
+    ) -> Result<PinBacking, Error> {
+        let Some(peer) = self.journal.target_by_name_in_closure(closure_id, name)? else {
+            return Ok(PinBacking::Unbackable(format!(
+                "this closure has no target named {name}"
+            )));
+        };
+        if peer.state == TargetState::Abandoned {
+            return Ok(PinBacking::Unbackable(format!(
+                "target {name} is abandoned, so it will never publish it"
+            )));
+        }
+        // overlay_contribution is the one definition of the desired set: it
+        // says which N-V-R this member will actually put in the store. A
+        // member contributing nothing (promoted-and-landed, or an option an
+        // operator dropped) resolves from base and has no store copy coming.
+        match crate::reap::overlay_contribution(&self.journal, &peer, stage_roots)? {
+            Some((_, pv, pr)) if pv == v && pr == r => Ok(PinBacking::Awaiting(peer.id)),
+            Some((_, pv, pr)) => Ok(PinBacking::Unbackable(format!(
+                "target {name} is building {pv}-{pr}, not the pinned N-V-R"
+            ))),
+            None => Ok(PinBacking::Unbackable(format!(
+                "target {name} contributes no build to this closure (state {}), \
+                 so the pin resolves from base and nothing will publish it here",
+                peer.state.as_str()
+            ))),
+        }
+    }
+
+    /// Proactive pin gate. Before dispatching `target`, hold it if any of its
+    /// cross-recipe build deps is pinned to an N-V-R nothing has built yet.
+    /// Dispatching anyway hard-pins the sysroot at an artifact that does not
+    /// exist, so the worker silently drops the dep and the build dies later on
+    /// a missing header/tool -- or, with hard pins enforced, dies immediately
+    /// with the dispatcher's `PinUnbacked`, which spends an attempt and files a
+    /// `novel_failure` for what is only a scheduling fact. This is also what
+    /// makes a `target_retry` reliable: retry clears the block and re-enters
+    /// here, which re-gates against the current pins instead of re-dispatching
+    /// against an unbacked one.
+    ///
+    /// Two outcomes, never one:
+    ///
+    /// - A live member is going to publish the pinned N-V-R -> a
+    ///   `WaitingOnTarget` block whose `waiting_for_target_id` is that member,
+    ///   so `advance_target_state(peer, Proposed)` auto-resolves it the moment
+    ///   the peer publishes (the same machinery
+    ///   `reblock_dependents_on_dropped_option` leans on, applied proactively).
+    ///   Costs no attempt: the gate runs before `bump_attempts_used`.
+    /// - Nothing will ever publish it -> a `PinUnbackable` block naming the
+    ///   pin, because a wait with no producer to auto-resolve against is an
+    ///   eternal wait.
+    ///
+    /// Returns the held step, or None when every pinned dep is backed.
+    fn hold_on_unbacked_pin(
+        &self,
+        target: &Target,
+        recipe_path: &Path,
+    ) -> Result<Option<Step>, Error> {
+        let Some(store) = self.closure_store_for(target)? else {
+            return Ok(None);
+        };
+        let unbacked = self.classify_unbacked_pins(target, recipe_path, &store)?;
         if unbacked.is_empty() {
             return Ok(None);
         }
 
+        let mut dead: Vec<(String, String)> = Vec::new();
+        let mut awaited: Option<TargetId> = None;
+        for (n, v, r, backing) in &unbacked {
+            match backing {
+                PinBacking::Unbackable(reason) => {
+                    dead.push((format!("{n}={v}-{r}"), reason.clone()))
+                }
+                PinBacking::Awaiting(id) => awaited = awaited.or(Some(id.clone())),
+            }
+        }
         let listing = unbacked
             .iter()
-            .map(|(n, v, r, _)| format!("{n} {v}-{r}"))
+            .map(|(n, v, r, _)| format!("{n}={v}-{r}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let waiting_for = unbacked[0].3.clone();
+
+        // An unbackable pin decides the whole gate: holding the member would
+        // wait on something that is never coming, whatever the other pins do.
+        if !dead.is_empty() {
+            let why = dead
+                .iter()
+                .map(|(nvr, reason)| format!("{nvr}: {reason}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let dead_listing = dead
+                .iter()
+                .map(|(nvr, _)| nvr.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let block_id = self.journal.open_block(&NewBlock {
+                target_id: Some(target.id.clone()),
+                closure_id: None,
+                kind: BlockKind::PinUnbackable,
+                summary: format!(
+                    "{} is pinned to a build dep nothing will build: {dead_listing}",
+                    target.name,
+                ),
+                detail: format!(
+                    "No repo this closure resolves from has built the pinned N-V-R, and \
+                     no closure member is going to publish it -- {why}. Waiting would \
+                     never end. Build the pinned N-V-R into the closure store or stage \
+                     repo, re-file the member that owns it, or drop the pin, then retry {}.",
+                    target.name,
+                ),
+                attempts_ladder: "[]".to_string(),
+                waiting_for_target_id: None,
+            })?;
+            return Ok(Some(Step::Failed {
+                target_id: target.id.clone(),
+                block_id,
+            }));
+        }
+
+        let Some(waiting_for) = awaited else {
+            return Ok(None); // nothing unbacked and nothing to wait on
+        };
         let block_id = self.journal.open_block(&NewBlock {
             target_id: Some(target.id.clone()),
             closure_id: None,
             kind: BlockKind::WaitingOnTarget,
             summary: format!(
-                "{} waits on peer build-dep(s) not yet published: {}",
-                target.name, listing
+                "{} waits on build-dep(s) not yet published: {listing}",
+                target.name,
             ),
             detail: format!(
-                "The closure pin for these build-dep(s) names a declared N-V-R that has \
+                "The closure pin for these build-dep(s) names an N-V-R that has \
                  not been built into the closure store, so dispatching now would hard-pin \
                  the sysroot at an artifact that does not exist and silently drop the dep. \
                  Holding {} until the peer(s) publish; auto-resolves when the first \
@@ -1100,7 +1253,7 @@ impl Runner {
                         // at its own build-dep: the whole chain is stuck
                         // until that target passes again, and one
                         // auto_resolve_waiters_for then reopens all of
-                        // them. hold_on_unbacked_peer re-gates any that
+                        // them. hold_on_unbacked_pin re-gates any that
                         // outrun their provider.
                         let res = self.journal.open_block(&NewBlock {
                             target_id: Some(t.id.clone()),
@@ -1483,6 +1636,32 @@ impl Runner {
                 proposal_id,
             })
         } else {
+            // A pin that moved under the in-flight job. `pins.toml` is
+            // shared, mutable closure state: a sibling re-filed at a newer
+            // N-V-R *after* this member was gated and dispatched re-stamps
+            // the map the worker then reads, and the worker refuses it
+            // (`pin unbacked`). Same scheduling fact the pre-dispatch gate
+            // holds on, arriving late -- so re-gate, and when it holds, hand
+            // the budget slot back. The closure was not ready; the recipe is
+            // not broken, and this must not read as a novel failure.
+            if failed_on_unbacked_pin(log_path.as_deref()) {
+                match self.hold_on_unbacked_pin(&target, &recipe_path) {
+                    Ok(Some(step)) => {
+                        if let Err(e) = self.journal.refund_attempt(&attempt_id, &target.id) {
+                            eprintln!(
+                                "designer: refunding the not-ready attempt on {} failed: {e}",
+                                target.name,
+                            );
+                        }
+                        return Ok(step);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!(
+                        "designer: re-gating the unbacked pin on {} failed: {e}",
+                        target.name,
+                    ),
+                }
+            }
             // Failed-supersede drop: the moment a target that previously
             // served a passing build fails a later attempt, that option is
             // withdrawn. Hold its in-closure dependents until it re-passes
@@ -2078,6 +2257,42 @@ impl Runner {
 }
 
 /// Map dispatcher's [`JobState`] terminal values to attempt verdicts.
+/// The marker the dispatcher's `Error::PinUnbacked` renders with. Designer
+/// reads it off the job log because the wire `Job` carries no error message
+/// and `JobFailureKind::Compile` cannot distinguish a refused pin from a
+/// refused compile. A structured outcome on the Job would be better; until
+/// then this prefix is the contract (dispatcher/src/error.rs).
+const PIN_UNBACKED_MARKER: &str = "pin unbacked:";
+
+/// Tail of a job log, bounded. The pin refusal is always the worker's last
+/// line (it aborts the pipeline), and a build log can be hundreds of MB.
+const LOG_TAIL_BYTES: u64 = 64 * 1024;
+
+/// True when `log_path`'s tail carries the dispatcher's unbacked-pin
+/// refusal. An unreadable or absent log reads as false: the reactive
+/// not-ready path is an improvement on the failure report, never a
+/// precondition for producing one.
+fn failed_on_unbacked_pin(log_path: Option<&str>) -> bool {
+    let Some(path) = log_path else {
+        return false;
+    };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    if f.seek(SeekFrom::Start(len.saturating_sub(LOG_TAIL_BYTES))).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if f.take(LOG_TAIL_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    String::from_utf8_lossy(&buf).contains(PIN_UNBACKED_MARKER)
+}
+
 /// Map a finished `Job` into the designer's `AttemptVerdict`,
 /// consulting `failure_kind` so `JobState::Failed` resolves to
 /// the right bucket:
@@ -3092,11 +3307,11 @@ recipe_path = "/abs/rust-serde"
         // appb needs liba (a peer member). liba's declared N-V-R (1.0-2) is
         // the pin designer would stamp, but nothing has published it into the
         // closure store -> dispatching would hard-pin the sysroot at an
-        // artifact that does not exist. hold_on_unbacked_peer must hold appb.
+        // artifact that does not exist. hold_on_unbacked_pin must hold appb.
         let tmp = tempdir().unwrap();
         let (runner, _cid, b, cand_b) = hold_peer_setup(tmp.path());
 
-        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
         assert!(
             matches!(held, Some(Step::HeldOnPeer { .. })),
             "expected a hold, got {held:?}"
@@ -3118,7 +3333,7 @@ recipe_path = "/abs/rust-serde"
         let store = runner.dirs.closure_store("cl");
         write_cascade_pkgmeta(&store, "liba", "lib", "1.0", 2, &[], &[]);
 
-        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
         assert!(held.is_none(), "backed peer pin must not hold, got {held:?}");
     }
 
@@ -3142,7 +3357,7 @@ recipe_path = "/abs/rust-serde"
         write_cascade_pkgmeta(&stage, "liba", "lib", "1.0", 2, &[], &[]);
         runner.topology = seeded(dev_layout(None, Some(&stage)));
 
-        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
         assert!(
             held.is_none(),
             "promoted peer in stage-dev defers to base; must not hold, got {held:?}"
@@ -3189,7 +3404,7 @@ recipe_path = "/abs/rust-serde"
 
         // While the option stands, the gate holds: nothing published 1.0-2.
         assert!(
-            runner.hold_on_unbacked_peer(&b, &cand_b).unwrap().is_some(),
+            runner.hold_on_unbacked_pin(&b, &cand_b).unwrap().is_some(),
             "a live peer option with no store copy still holds"
         );
 
@@ -3198,10 +3413,451 @@ recipe_path = "/abs/rust-serde"
             .decide_proposal(&p, crate::model::ProposalState::Withdrawn, "sofar", None)
             .unwrap();
 
-        let held = runner.hold_on_unbacked_peer(&b, &cand_b).unwrap();
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
         assert!(
             held.is_none(),
             "a dropped option resolves from base; holding on it wedges appb forever, got {held:?}"
+        );
+    }
+
+    /// A closure whose only member is `appb`, build-depping on `dep`, with a
+    /// canonical registry pointing `dep` at `dep_v-dep_r` and a stage repo
+    /// that has built nothing. The pin on `dep` therefore comes from the base
+    /// registry pointer -- the case a member-only scan never saw. `dep_member`
+    /// also files `dep` as a closure target.
+    fn base_pin_setup(
+        tmp: &Path,
+        dep: &str,
+        dep_v: &str,
+        dep_r: u32,
+        dep_member: bool,
+    ) -> (Runner, crate::id::ClosureId, Target, PathBuf) {
+        let write_recipe = |dir: &Path, body: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("recipe.toml"), body).unwrap();
+        };
+        let cand_dep = tmp.join("cand").join(dep);
+        write_recipe(
+            &cand_dep,
+            &format!(
+                "[recipe]\nname = \"{dep}\"\nversion = \"{dep_v}\"\nrelease = {dep_r}\n\
+                 license_hint = \"MIT\"\n"
+            ),
+        );
+        let cand_b = tmp.join("cand/appb");
+        write_recipe(
+            &cand_b,
+            &format!(
+                "[recipe]\nname = \"appb\"\nversion = \"2.0\"\nrelease = 1\n\
+                 license_hint = \"MIT\"\n[build_deps]\nneeded = [\"{dep}\"]\n"
+            ),
+        );
+        let mut spec_body = format!(
+            "[closure]\nname = \"cl\"\n\
+             [[seeds]]\nname = \"appb\"\nupstream = \"https://x/b.tgz\"\nrecipe_path = {:?}\n",
+            cand_b.to_string_lossy(),
+        );
+        if dep_member {
+            spec_body.push_str(&format!(
+                "[[seeds]]\nname = \"{dep}\"\nupstream = \"https://x/d.tgz\"\nrecipe_path = {:?}\n",
+                cand_dep.to_string_lossy(),
+            ));
+        }
+        let spec = ClosureSpec::parse_str(&spec_body).unwrap();
+        let spec_path = write_spec(tmp, "s", &spec_body);
+        let mut runner = make_runner(tmp, &spec, spec_path, &tmp.join("d.sock"));
+
+        // Base registry pointer for the dep; nothing published it anywhere.
+        let canon = tmp.join("canon");
+        std::fs::create_dir_all(canon.join("recipes")).unwrap();
+        std::fs::write(
+            canon.join("registry.toml"),
+            format!("[[recipe]]\npath = \"recipes/{dep}\"\n"),
+        )
+        .unwrap();
+        write_recipe(
+            &canon.join("recipes").join(dep),
+            &format!(
+                "[recipe]\nname = \"{dep}\"\nversion = \"{dep_v}\"\nrelease = {dep_r}\n\
+                 license_hint = \"MIT\"\n"
+            ),
+        );
+        let stage = tmp.join("stage");
+        std::fs::create_dir_all(&stage).unwrap();
+        runner.topology = seeded(dev_layout(Some(&canon), Some(&stage)));
+
+        let closure = runner.journal.closure_by_name("cl").unwrap().unwrap();
+        let b = runner
+            .journal
+            .target_by_name_in_closure(&closure.id, "appb")
+            .unwrap()
+            .unwrap();
+        (runner, closure.id, b, cand_b)
+    }
+
+    #[test]
+    fn unbacked_pin_on_a_building_sibling_waits_and_auto_resolves() {
+        // The filing race: appb is claimed while liba, re-filed in the same
+        // batch, is still building. Nothing is wrong, so appb must wait --
+        // no attempt spent, no novel_failure -- and drain by itself when liba
+        // proposes.
+        let tmp = tempdir().unwrap();
+        let (runner, cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let a = runner
+            .journal
+            .target_by_name_in_closure(&cid, "liba")
+            .unwrap()
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Building)
+            .unwrap();
+
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
+        let Some(Step::HeldOnPeer { block_id, .. }) = held else {
+            panic!("expected a wait, got {held:?}");
+        };
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::WaitingOnTarget);
+        assert_eq!(block.waiting_for_target_id, Some(a.id.clone()));
+        assert!(
+            block.summary.contains("liba=1.0-2"),
+            "the wait must still name the pin, got {:?}",
+            block.summary
+        );
+
+        let held_b = runner.journal.get_target(&b.id).unwrap().unwrap();
+        assert_eq!(held_b.state, TargetState::Blocked);
+        assert_eq!(held_b.attempts_used, 0, "a wait must spend no attempt");
+        assert_eq!(
+            runner
+                .journal
+                .count_attempts_for_target_in_class(&b.id, "default")
+                .unwrap(),
+            0,
+            "a wait must not record an attempt row either"
+        );
+
+        // liba publishes -> the hold auto-resolves and appb re-enters the loop.
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Proposed)
+            .unwrap();
+        assert_eq!(
+            runner.journal.get_block(&block_id).unwrap().unwrap().state,
+            crate::model::BlockState::Resolved
+        );
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().state,
+            TargetState::Pending
+        );
+    }
+
+    #[test]
+    fn unbacked_pin_whose_target_is_abandoned_blocks_instead_of_waiting() {
+        // liba is abandoned, so it contributes no overlay pin -- but the base
+        // registry still points liba at 1.0-2 and nothing ever built it.
+        // Waiting on an abandoned target never auto-resolves (the shape that
+        // starved a closure behind a failed bump member), so this is a block.
+        let tmp = tempdir().unwrap();
+        let (runner, cid, b, cand_b) = base_pin_setup(tmp.path(), "liba", "1.0", 2, true);
+        let a = runner
+            .journal
+            .target_by_name_in_closure(&cid, "liba")
+            .unwrap()
+            .unwrap();
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Abandoned)
+            .unwrap();
+
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
+        let Some(Step::Failed { block_id, .. }) = held else {
+            panic!("expected a real block, got {held:?}");
+        };
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::PinUnbackable);
+        assert!(
+            block.summary.contains("liba=1.0-2"),
+            "the block must name the pin, got {:?}",
+            block.summary
+        );
+        assert!(
+            block.detail.contains("abandoned"),
+            "the block must say why the pin is unbackable, got {:?}",
+            block.detail
+        );
+        assert!(
+            block.waiting_for_target_id.is_none(),
+            "an unbackable pin must not look like a wait"
+        );
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().attempts_used,
+            0,
+            "a block must spend no attempt either"
+        );
+    }
+
+    #[test]
+    fn unbacked_pin_with_no_target_at_all_blocks() {
+        // Same unbacked base pointer, but the closure has no libz member to
+        // build it. There is nothing to attach waiting_for_target_id to.
+        let tmp = tempdir().unwrap();
+        let (runner, _cid, b, cand_b) = base_pin_setup(tmp.path(), "libz", "1.0", 5, false);
+
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
+        let Some(Step::Failed { block_id, .. }) = held else {
+            panic!("expected a real block, got {held:?}");
+        };
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::PinUnbackable);
+        assert!(
+            block.summary.contains("libz=1.0-5"),
+            "the block must name the pin, got {:?}",
+            block.summary
+        );
+        assert!(
+            block.detail.contains("no target named libz"),
+            "the block must say why the pin is unbackable, got {:?}",
+            block.detail
+        );
+    }
+
+    #[test]
+    fn a_base_pin_backed_by_the_stage_repo_does_not_hold() {
+        // The widened scan must not hold on every base pointer: a pin the
+        // stage repo has built is backed and appb dispatches. Without this
+        // the gate would wedge most of a wave.
+        let tmp = tempdir().unwrap();
+        let (runner, _cid, b, cand_b) = base_pin_setup(tmp.path(), "libz", "1.0", 5, false);
+        write_cascade_pkgmeta(&tmp.path().join("stage"), "libz", "lib", "1.0", 5, &[], &[]);
+
+        let held = runner.hold_on_unbacked_pin(&b, &cand_b).unwrap();
+        assert!(held.is_none(), "a stage-backed base pin must not hold, got {held:?}");
+    }
+
+    #[test]
+    fn a_build_refused_on_an_unbacked_pin_waits_and_gives_the_attempt_back() {
+        // pins.toml is shared, mutable closure state: liba was re-filed at a
+        // newer N-V-R after appb was gated and dispatched, so the worker read
+        // a pin nothing had built and refused. That is a scheduling fact, not
+        // a broken recipe -- finalize_attempt must file the wait, not a
+        // novel_failure, and must not charge appb for the try.
+        let tmp = tempdir().unwrap();
+        let (runner, cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let a = runner
+            .journal
+            .target_by_name_in_closure(&cid, "liba")
+            .unwrap()
+            .unwrap();
+        let log = tmp.path().join("job.log");
+        std::fs::write(
+            &log,
+            "/usr/bin/dispatch: pin unbacked: cross-recipe build dep(s) pinned ahead of \
+             any built artifact: liba=1.0-2.\n",
+        )
+        .unwrap();
+
+        runner
+            .journal
+            .advance_target_state(&b.id, TargetState::Building)
+            .unwrap();
+        runner.journal.bump_attempts_used(&b.id).unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: b.id.clone(),
+                parent_id: None,
+                recipe_path: cand_b.to_string_lossy().into_owned(),
+                mutation: "{}".into(),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let inflight = InFlight {
+            target: runner.journal.get_target(&b.id).unwrap().unwrap(),
+            attempt_id: attempt_id.clone(),
+            budget_class: "default".to_string(),
+            recipe_path: cand_b.clone(),
+            job_id: JobId::from("JOB-APPB".to_string()),
+            failing_since: None,
+        };
+        let outcome = DispatchOutcome {
+            verdict: AttemptVerdict::FailCompile,
+            error_excerpt: Some("job JOB-APPB ended in state Failed".to_string()),
+            artifacts: Vec::new(),
+            log_path: Some(log.to_string_lossy().into_owned()),
+            check: None,
+            version: "2.0".to_string(),
+            release: 1,
+            arch: "x86_64".to_string(),
+        };
+
+        let step = runner
+            .finalize_attempt(inflight, outcome)
+            .unwrap();
+        let Step::HeldOnPeer { block_id, .. } = step else {
+            panic!("expected a wait, got {step:?}");
+        };
+        let block = runner.journal.get_block(&block_id).unwrap().unwrap();
+        assert_eq!(block.kind, BlockKind::WaitingOnTarget);
+        assert_eq!(block.waiting_for_target_id, Some(a.id.clone()));
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().attempts_used,
+            0,
+            "the refused build must not spend an attempt"
+        );
+        assert_eq!(
+            runner
+                .journal
+                .count_attempts_for_target_in_class(&b.id, "default")
+                .unwrap(),
+            0,
+            "nor count against the default budget"
+        );
+        // The verdict is still recorded -- the evidence is kept.
+        assert_eq!(
+            runner.journal.get_attempt(&attempt_id).unwrap().unwrap().verdict,
+            Some(AttemptVerdict::FailCompile)
+        );
+        // And it drains by itself once liba publishes.
+        runner
+            .journal
+            .advance_target_state(&a.id, TargetState::Proposed)
+            .unwrap();
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().state,
+            TargetState::Pending
+        );
+    }
+
+    #[test]
+    fn a_genuine_compile_failure_still_files_a_novel_failure() {
+        // Guard on the reactive path: with no pin marker in the log, nothing
+        // changes -- the failure is reported as a failure.
+        let tmp = tempdir().unwrap();
+        let (runner, _cid, b, cand_b) = hold_peer_setup(tmp.path());
+        let log = tmp.path().join("job.log");
+        std::fs::write(&log, "configure: error: no acceptable C compiler\n").unwrap();
+        runner
+            .journal
+            .advance_target_state(&b.id, TargetState::Building)
+            .unwrap();
+        runner.journal.bump_attempts_used(&b.id).unwrap();
+        let attempt_id = runner
+            .journal
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: b.id.clone(),
+                parent_id: None,
+                recipe_path: cand_b.to_string_lossy().into_owned(),
+                mutation: "{}".into(),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        let step = runner
+            .finalize_attempt(
+                InFlight {
+                    target: runner.journal.get_target(&b.id).unwrap().unwrap(),
+                    attempt_id,
+                    budget_class: "default".to_string(),
+                    recipe_path: cand_b.clone(),
+                    job_id: JobId::from("JOB-APPB".to_string()),
+                    failing_since: None,
+                },
+                DispatchOutcome {
+                    verdict: AttemptVerdict::FailCompile,
+                    error_excerpt: Some("boom".to_string()),
+                    artifacts: Vec::new(),
+                    log_path: Some(log.to_string_lossy().into_owned()),
+                    check: None,
+                    version: "2.0".to_string(),
+                    release: 1,
+                    arch: "x86_64".to_string(),
+                },
+            )
+            .unwrap();
+        let Step::Failed { block_id, .. } = step else {
+            panic!("expected a failure, got {step:?}");
+        };
+        assert_eq!(
+            runner.journal.get_block(&block_id).unwrap().unwrap().kind,
+            BlockKind::NovelFailure
+        );
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().attempts_used,
+            1,
+            "a real failure still spends the attempt"
+        );
+    }
+
+    #[test]
+    fn failed_on_unbacked_pin_reads_the_dispatcher_marker_off_the_log() {
+        let tmp = tempdir().unwrap();
+        assert!(!failed_on_unbacked_pin(None));
+        assert!(!failed_on_unbacked_pin(Some("/nonexistent/log")));
+        let clean = tmp.path().join("clean.log");
+        std::fs::write(&clean, "worker: building cve-watcher\nconfigure: error\n").unwrap();
+        assert!(!failed_on_unbacked_pin(Some(clean.to_str().unwrap())));
+        let refused = tmp.path().join("refused.log");
+        std::fs::write(
+            &refused,
+            format!(
+                "{}\n/usr/bin/dispatch: pin unbacked: cross-recipe build dep(s) pinned \
+                 ahead of any built artifact: rust-cve-watcher=0.0.63-2.\n",
+                "x".repeat(200_000),
+            ),
+        )
+        .unwrap();
+        assert!(
+            failed_on_unbacked_pin(Some(refused.to_str().unwrap())),
+            "the marker must be found in the tail of a large log"
+        );
+    }
+
+    #[test]
+    fn refund_attempt_takes_the_try_back_out_of_the_budget() {
+        let tmp = tempdir().unwrap();
+        let (runner, cid, b, _cand_b) = hold_peer_setup(tmp.path());
+        let _ = cid;
+        runner.journal.bump_attempts_used(&b.id).unwrap();
+        let att = runner
+            .journal
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: b.id.clone(),
+                parent_id: None,
+                recipe_path: "p".into(),
+                mutation: "{}".into(),
+                budget_class: Some("default".into()),
+            })
+            .unwrap();
+        assert_eq!(
+            runner
+                .journal
+                .count_attempts_for_target_in_class(&b.id, "default")
+                .unwrap(),
+            1
+        );
+
+        runner.journal.refund_attempt(&att, &b.id).unwrap();
+
+        assert_eq!(
+            runner
+                .journal
+                .count_attempts_for_target_in_class(&b.id, "default")
+                .unwrap(),
+            0,
+            "the refunded attempt must leave the default budget class"
+        );
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().attempts_used,
+            0
+        );
+        // The row and its log survive: the journal is append-mostly.
+        assert!(runner.journal.get_attempt(&att).unwrap().is_some());
+        // Idempotent floor: a second refund must not go negative.
+        runner.journal.refund_attempt(&att, &b.id).unwrap();
+        assert_eq!(
+            runner.journal.get_target(&b.id).unwrap().unwrap().attempts_used,
+            0
         );
     }
 

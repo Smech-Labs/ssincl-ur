@@ -44,6 +44,11 @@ By `kind`:
 - `waiting_on_target` -- designer resolves these when the awaited peer
   builds. Report one only if its peer is itself stuck.
 - `upstream_url_missing` -- the `upstream-resolver` agent's queue.
+- `pin_unbackable` -- a build dep is pinned to an N-V-R nothing has built
+  and no live member will publish. Not a recipe bug: the pin's owner is
+  abandoned, missing, or building something else. Report the pin named in
+  the summary; the fix is to build or re-file that N-V-R, not to touch the
+  blocked package.
 - `rust_change_needed`, `license_unclear`, `malware_unclear`,
   `dep_cycle` -- the maintainer's. List them in the report.
 

@@ -222,6 +222,12 @@ string_enum!(
         /// when Y transitions to `proposed` the journal auto-
         /// resolves the block and returns X to `building`.
         WaitingOnTarget      = "waiting_on_target",
+        /// A build dep is pinned to an N-V-R no repo has built AND no live
+        /// closure member is going to publish -- the pin's target is
+        /// abandoned, is building something else, or does not exist. A
+        /// `WaitingOnTarget` hold here would never auto-resolve, so the
+        /// scheduling fact is surfaced as a real block instead.
+        PinUnbackable        = "pin_unbackable",
         /// Detected cycle in the wait-graph; operator must break it.
         DepCycle             = "dep_cycle",
         /// Target row exists but has `recipe_path = NULL` -- designer
