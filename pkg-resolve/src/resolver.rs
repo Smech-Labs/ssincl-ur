@@ -131,9 +131,57 @@ impl<'a> Resolver<'a> {
             // Render the Conflict itself, not the enum: the variant's Display
             // prefixes "constraint conflict:", which reads as a second header
             // after "resolution failed:".
-            ResolutionError::Conflict(c) => format!("resolution failed: {}", c),
+            ResolutionError::Conflict(c) => {
+                let hint = match &c.reason {
+                    ConflictReason::MissingProvider { missing } => self.abi_mismatch_hint(missing),
+                    _ => String::new(),
+                };
+                format!("resolution failed: {}{}", c, hint)
+            }
             other => format!("resolution failed: {}", other),
         }
+    }
+
+    /// What `missing` is offered at, when something provides the capability
+    /// but not at the required interface.
+    ///
+    /// `provides` rejects an interface mismatch, so such a manifest is
+    /// filtered out before the refusal is raised and "no installed or
+    /// candidate package provides 'rustlib:adler'" reads as if the crate
+    /// were gone. For `rustlib` -- an exact metadata-hash match with no
+    /// compatible fallback -- that is the common case, and it is the
+    /// opposite repair: rebuild the requirer, not file the provider.
+    fn abi_mismatch_hint(&self, missing: &str) -> String {
+        let Some((ns, name)) = missing.split_once(':') else {
+            return String::new();
+        };
+        let Ok(namespace) = pkg_format::Namespace::new(ns) else {
+            return String::new();
+        };
+        let cap = Capability::new(namespace, name);
+        let mut offered: BTreeSet<String> = BTreeSet::new();
+        let installed = self.state.into_iter().flat_map(StateView::manifests);
+        let in_repo = self.repo.into_iter().flat_map(RepoIndex::manifests);
+        for m in installed.chain(in_repo) {
+            let Some(attrs) = m.deps.provides.get(&cap) else {
+                continue;
+            };
+            let token = attrs
+                .abi
+                .clone()
+                .or_else(|| pkg_format::provided_abi_token(m, name))
+                .unwrap_or_else(|| m.package.version.clone());
+            offered.insert(format!("{}/{} at {}", m.package.name, m.package.subpkg, token));
+        }
+        if offered.is_empty() {
+            return String::new();
+        }
+        format!(
+            " -- but '{}' IS provided, at an interface this require does not match: {}. \
+             Rebuild the requirer against that provider rather than filing a missing one.",
+            missing,
+            offered.into_iter().collect::<Vec<_>>().join(", ")
+        )
     }
 
     pub fn resolve(&self, goals: &[Goal]) -> Result<Closure, ResolutionError> {

@@ -194,3 +194,64 @@ fn a_hashless_provide_is_never_matched_on_its_package_version() {
     let err = resolve(&repo, "app", "rustlib", ResolveMode::Build).unwrap_err();
     assert!(err.contains("MissingProvider"), "{err}");
 }
+
+/// The message that cost an afternoon during the rustc-1.99.0 wave: a
+/// re-cut crate leaves its old hash unprovided, and the plain refusal
+/// reads as "the crate is gone" when the crate is right there at a new
+/// hash. `explain_failure` names what is on offer.
+#[test]
+fn explain_failure_names_the_hash_a_rehashed_crate_does_provide() {
+    let mut repo = RepoIndex::new();
+    repo.insert(crate_pkg("adler", "1.0.2", "7f3a11ee22bb33cc", &[]));
+    repo.insert(crate_pkg("miniz_oxide", "0.7.4", "aaaa", &[("adler", "5e71c402c1d802ee")]));
+    let resolver = Resolver::from_repo(&repo).with_mode(ResolveMode::Build);
+    let err = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("miniz_oxide", "rustlib")))])
+        .unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(msg.contains("no installed or candidate package provides 'rustlib:adler'"), "{msg}");
+    assert!(msg.contains("IS provided"), "{msg}");
+    assert!(msg.contains("adler/rustlib at 7f3a11ee22bb33cc"), "{msg}");
+}
+
+/// A capability genuinely nothing provides keeps the bare refusal: the
+/// hint must not fire on the case it would mislead.
+#[test]
+fn explain_failure_adds_no_hint_when_nothing_provides_the_crate_at_all() {
+    let mut repo = RepoIndex::new();
+    repo.insert(crate_pkg("miniz_oxide", "0.7.4", "aaaa", &[("adler", "5e71c402c1d802ee")]));
+    let resolver = Resolver::from_repo(&repo).with_mode(ResolveMode::Build);
+    let err = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("miniz_oxide", "rustlib")))])
+        .unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(msg.contains("no installed or candidate package provides 'rustlib:adler'"), "{msg}");
+    assert!(!msg.contains("IS provided"), "{msg}");
+}
+
+/// A soname floor against a lower interface token takes the same shape --
+/// the provider is present, the interface is not what was linked.
+#[test]
+fn explain_failure_names_the_soname_interface_on_offer() {
+    use pkg_format::Namespace;
+
+    let mut lib = pkg("libgpg-error", "lib", "1.50", &[], BTreeMap::new());
+    lib.deps.provides.insert(
+        Capability::soname("libgpg-error.so.0"),
+        ProvideAttrs { abi: Some("32.1".into()) },
+    );
+    let mut app = pkg("gpgme", "bin", "1.24", &[], BTreeMap::new());
+    app.deps.requires.insert(
+        Capability::new(Namespace::soname(), "libgpg-error.so.0"),
+        ">=42.1".into(),
+    );
+    let mut repo = RepoIndex::new();
+    repo.insert(lib);
+    repo.insert(app);
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver
+        .resolve(&[Goal::Install(PackageSpec::any(PackageId::new("gpgme", "bin")))])
+        .unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(msg.contains("libgpg-error/lib at 32.1"), "{msg}");
+}
