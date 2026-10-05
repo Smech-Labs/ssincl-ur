@@ -334,7 +334,7 @@ pub struct HostsConfig {
 // convergence planner is relaxed for deps any floor-chain repo already provides.
 pub struct RegistryConfig { pub name: String, pub git_url: String, pub local_path: PathBuf, pub default_stage_repo: String, pub default_mode: BuildMode }
 pub struct StageRepoConfig { pub name: String, pub root: PathBuf, pub trust_root_path: PathBuf, pub retention_days: u32 }
-pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_kept_failures: usize, pub log_retention_days: u32, pub sweep_interval_secs: u64 }
+pub struct GcConfig { pub enabled: bool, pub work_retention_days: u32, pub max_kept_failures: usize, pub max_kept_scratch: usize, pub log_retention_days: u32, pub sweep_interval_secs: u64 }
 
 /// Composition-side scheduler policy. Shaped like `ConvergeConfig`, and
 /// every field defaults, so the `[compose]` section may be omitted.
@@ -531,6 +531,7 @@ Defaults are sized for a single dev host; the section may be omitted:
 | `enabled`             | `true`  | Master switch for eager reap + sweep. The `dispatch gc` CLI ignores it. |
 | `work_retention_days` | `7`     | Max age a terminal work dir survives.     |
 | `max_kept_failures`   | `20`    | Cap on retained failed-job work dirs.     |
+| `max_kept_scratch`    | `20`    | Cap on retained Succeeded scratch-class work dirs. |
 | `log_retention_days`  | `5`     | Max age a per-job log survives.           |
 | `sweep_interval_secs` | `3600`  | Daemon background sweep cadence.          |
 | `min_free_bytes`      | 50 GiB  | Disk-pressure floor; `0` disables the backstop. |
@@ -541,7 +542,11 @@ Reap rules per `work/<job-id>/`:
 - **Succeeded / Skipped:** always reapable. Artefacts are already
   published to the stage repo; the build tree is pure derived output.
   Exception: a scratch-class run's Succeeded tree is review-bound, so it
-  is kept like a Cancelled one (the executor's eager reap skips it too).
+  is kept like a Failed one: only while it is BOTH within the most-recent
+  `max_kept_scratch` such successes AND younger than
+  `work_retention_days` (the executor's eager reap skips it too). The
+  count bound matters because designer files closure members
+  continuously; an age bound alone kept a week of them, 1.8 TB.
 - **Cancelled:** reaped once older than `work_retention_days`.
 - **Failed:** kept only while it is BOTH within the most-recent
   `max_kept_failures` failures (by `finished_at`) AND younger than
