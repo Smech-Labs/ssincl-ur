@@ -19,7 +19,7 @@ use crate::assets;
 use crate::catalog::{LocalCatalog, load_view as load_catalog_view};
 use crate::images::LocalImages;
 use crate::config::Config;
-use crate::diskfree::{LocalDiskFree, load_diskfree};
+use crate::diskfree::{LocalDiskFree, load_volumes};
 use crate::upstreams::{
     AssignBody, DisableBody, LocalUpstreams, TrackBody, TrackCheckBody, assign_upstream, check_track,
     disable_upstream, request_regenerate, set_track, load_upstream_events, load_upstreams,
@@ -883,7 +883,8 @@ async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
             "dispatch-web was launched without a data-dir, so it has no data tree to report free space for",
         );
     };
-    match load_diskfree(dir) {
+    let extra: Vec<&std::path::Path> = df.cache_dir.as_deref().map(PathBuf::as_path).into_iter().collect();
+    match load_volumes(dir, &extra) {
         Ok(v) => json_ok(&v),
         Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "diskfree", &reason),
     }

@@ -762,6 +762,7 @@ fn serve_data_dir_local_diskfree_reports_space() {
     assert_eq!(status, 200, "body = {body}");
     assert!(body.contains("\"free_bytes\""), "body = {body}");
     assert!(body.contains("\"total_bytes\""), "body = {body}");
+    assert!(body.contains("\"volumes\""), "body = {body}");
 }
 
 #[test]

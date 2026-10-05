@@ -18869,7 +18869,8 @@
   // -- Header disk-free indicator ------------------------------------
 
   // dispatch-web-local endpoint (not proxied): free/total bytes on the
-  // filesystem backing the data dir. 404 when launched without a
+  // data dir's and the cache dir's filesystems. The top level is the
+  // tighter volume; the tooltip lists each. 404 when launched without a
   // data-dir -- in that case the indicator stays hidden.
   async function updateDiskFree() {
     const el = document.getElementById("diskfree");
@@ -18878,8 +18879,10 @@
       const d = await api("/local/diskfree");
       const gib = (b) => b / (1024 * 1024 * 1024);
       const free = gib(d.free_bytes);
+      const line = (v) =>
+        `${gib(v.free_bytes).toFixed(1)} GB free of ${gib(v.total_bytes).toFixed(1)} GB -- ${v.path}`;
       el.textContent = `${free.toFixed(free < 10 ? 1 : 0)} GB free`;
-      el.title = `${free.toFixed(1)} GB free of ${gib(d.total_bytes).toFixed(1)} GB -- ${d.path}`;
+      el.title = (d.volumes && d.volumes.length ? d.volumes : [d]).map(line).join("\n");
       const low = d.total_bytes > 0 && d.free_bytes < d.total_bytes * 0.05;
       el.classList.toggle("low", low);
       el.hidden = false;

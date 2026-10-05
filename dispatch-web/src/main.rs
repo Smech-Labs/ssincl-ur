@@ -432,6 +432,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         .with_local_trust(local_trust)
         .with_local_diskfree(LocalDiskFree {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
+            cache_dir: Some(Arc::new(layout.cache())),
         })
         .with_local_upstreams(LocalUpstreams {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
