@@ -74,8 +74,8 @@ version     = "2026.05"
 # Trust is per repo because it is per repo in reality: Base and Common are
 # signed by different keys. An entry that names no key trusts every key its
 # repo's verified root chain ever enrolled for the targets role, walked
-# forward from the anchor (a url repo's tuf_root, a path repo's own
-# metadata/1.root.json). That covers a clerk rotation with no edit here, and
+# from 1.root.json (a url repo's only when that chain holds its tuf_root
+# anchor, else from the anchor; a path repo's own metadata/). That covers a clerk rotation with no edit here, and
 # packages a retired clerk signed stay composable while they are published.
 # An explicit key replaces the walk for that repo.
 [[repos]]
