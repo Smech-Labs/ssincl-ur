@@ -451,6 +451,58 @@ pub fn filter_rustlib_scan(index: &RustlibScan, bases: &BTreeSet<String>) -> Rus
     )
 }
 
+/// Per recipe, the `rustlib` requires and provides of the winning build in
+/// the *first* root of `roots` that carries that recipe at all.
+///
+/// First-root-wins is the whole difference from [`overlay_rustlib_index`],
+/// which unions every root: there, a token a lower published repo still
+/// provides reads as live even after a higher root (a closure store) has
+/// republished the same recipe at a new hash. A build resolves the other way
+/// -- `build_pinned_candidate_index` inserts only the pinned N-V-R from the
+/// first chain repo carrying a name and then stops -- so the union hides
+/// exactly the masking that strands a consumer mid-wave. The gate can afford
+/// the union because it only ever asks "is this token still offered
+/// somewhere"; a drift report cannot.
+#[derive(Default)]
+pub struct ResolvedRustlib {
+    /// recipe -> crate ident -> the exact metadata hash its build linked.
+    pub requires: BTreeMap<String, BTreeMap<String, String>>,
+    /// crate ident -> recipe -> the hash that recipe currently provides.
+    pub providers: BTreeMap<String, BTreeMap<String, String>>,
+    /// recipe -> the root its winning build was read from.
+    pub source: BTreeMap<String, PathBuf>,
+    /// `pkg-meta` heads opened, so a caller can report what the sweep cost.
+    pub heads_read: usize,
+}
+
+pub fn resolved_rustlib_scan(roots: &[PathBuf]) -> ResolvedRustlib {
+    let mut out = ResolvedRustlib::default();
+    for root in roots {
+        let owned: BTreeSet<String> = out.source.keys().cloned().collect();
+        walk_root_heads(root, |recipe, _path, head| {
+            out.heads_read += 1;
+            if owned.contains(recipe) {
+                return;
+            }
+            out.source.entry(recipe.to_string()).or_insert_with(|| root.clone());
+            for cap in classify_requires_caps(&head.manifest) {
+                if cap.namespace == "rustlib" {
+                    out.requires.entry(recipe.to_string()).or_default().insert(cap.base, cap.token);
+                }
+            }
+            for cap in classify_provides_caps(&head.manifest) {
+                if cap.namespace == "rustlib" {
+                    out.providers
+                        .entry(cap.base)
+                        .or_default()
+                        .insert(recipe.to_string(), cap.token);
+                }
+            }
+        });
+    }
+    out
+}
+
 fn scan_overlay_rustlib(roots: &[PathBuf], bases: Option<&BTreeSet<String>>) -> RustlibScan {
     let mut acc = RustlibAcc::default();
     for root in roots {

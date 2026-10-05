@@ -342,6 +342,11 @@ pub fn handle_request(
                 closure_reclaimable(st, name)
             });
         }
+        if let ["designer", "v1", "closures", name, "rustlib-drift"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| {
+                closure_rustlib_drift(st, name)
+            });
+        }
         if let ["designer", "v1", "proposal-gates"] = segs.as_slice() {
             let closure = query_param(path, "closure");
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
@@ -1279,6 +1284,48 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
         "blocked": gates.len(),
         "gates": gates,
     }))
+}
+
+/// `GET /designer/v1/closures/<name>/rustlib-drift` -- every `rustlib:`
+/// require in this closure's members that does not resolve against what the
+/// closure will actually publish, for members in any state.
+///
+/// `proposal-gates` answers the same question only for proposals still
+/// pending, so a fully accepted closure reports `blocked: 0, checked: 0` and
+/// says nothing -- which is the moment before a flush, when it matters most.
+/// Both read; neither writes. See [`crate::rustlib_drift`] for the three
+/// kinds and the root precedence.
+fn closure_rustlib_drift(state: &ApiState, name: &str) -> HttpResponse {
+    let journal = state.journal();
+    if let Some(r) = require_closure(&journal, name) {
+        return r;
+    }
+    let ctx = state.decision_ctx(&journal);
+    match crate::rustlib_drift::check(&ctx, name) {
+        Ok(r) => HttpResponse::ok(json!({
+            "closure": r.closure,
+            "roots": r.roots,
+            "members": r.members,
+            "unbuilt": r.unbuilt,
+            "checked": r.checked,
+            "heads_read": r.heads_read,
+            "drift": r.drift.iter().map(|d| json!({
+                "package": d.package,
+                "state": d.state,
+                "ident": d.ident,
+                "requires": d.requires,
+                "declared": d.declared,
+                "provides": d.provides,
+                "kind": d.kind,
+                "bound": d.bound,
+                "resolves": d.resolves,
+                "providers": d.providers.iter()
+                    .map(|(p, t)| json!({ "package": p, "provides": t }))
+                    .collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })),
+        Err(e) => refused_or_failed(e),
+    }
 }
 
 fn closure_reclaimable(state: &ApiState, name: &str) -> HttpResponse {
@@ -3844,6 +3891,60 @@ mod tests {
         assert_eq!(r.status, 200, "{:?}", r.body);
         assert_eq!(r.body["checked"], json!(0));
         assert_eq!(r.body["blocked"], json!(0));
+    }
+
+    /// The read `proposal-gates` cannot answer: every member accepted, so
+    /// nothing is pending, and the stranded require is still there.
+    #[test]
+    fn rustlib_drift_reports_a_stranded_require_for_a_non_pending_member() {
+        use crate::rustlib_drift::testutil::write_rustlib_pkg;
+
+        let st = state_with_canonical("dev");
+        let (tid, pid) = seed_pending_proposal(&st, "foo");
+        let j = st.journal();
+        j.decide_proposal(&pid, crate::model::ProposalState::Approved, "test", None).unwrap();
+        j.advance_target_state(&tid, crate::model::TargetState::Accepted).unwrap();
+        drop(j);
+
+        let store = st.data_dirs.as_ref().unwrap().closure_store("web-edit-foo");
+        std::fs::create_dir_all(store.join("pkgs")).unwrap();
+        write_rustlib_pkg(&store, "foo", "1.0", 1, &[("adler", "oldtoken")], &[]);
+
+        let gates = get(&st, "/designer/v1/proposal-gates?closure=web-edit-foo", Role::Viewer);
+        assert_eq!(gates.body["checked"], json!(0), "{:?}", gates.body);
+
+        let r = get(&st, "/designer/v1/closures/web-edit-foo/rustlib-drift", Role::Viewer);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["closure"], json!("web-edit-foo"));
+        assert_eq!(r.body["members"], json!(1));
+        assert_eq!(r.body["checked"], json!(1));
+        assert_eq!(r.body["drift"][0]["package"], json!("foo"));
+        assert_eq!(r.body["drift"][0]["state"], json!("accepted"));
+        assert_eq!(r.body["drift"][0]["ident"], json!("adler"));
+        assert_eq!(r.body["drift"][0]["requires"], json!("oldtoken"));
+        assert_eq!(r.body["drift"][0]["kind"], json!("absent"));
+        assert_eq!(r.body["drift"][0]["resolves"], json!(false));
+        assert_eq!(r.body["drift"][0]["providers"], json!([]));
+    }
+
+    #[test]
+    fn rustlib_drift_404s_on_an_unknown_closure() {
+        let st = state_with_canonical("dev");
+        let r = get(&st, "/designer/v1/closures/not-a-closure/rustlib-drift", Role::Viewer);
+        assert_eq!(r.status, 404, "{:?}", r.body);
+    }
+
+    #[test]
+    fn rustlib_drift_needs_a_token() {
+        let st = state_with_canonical("dev");
+        let r = handle_request(
+            &st,
+            "GET",
+            "/designer/v1/closures/web-edit-foo/rustlib-drift",
+            None,
+            "",
+        );
+        assert_eq!(r.status, 401, "{:?}", r.body);
     }
 
     #[test]
