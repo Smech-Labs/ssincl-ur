@@ -9,52 +9,13 @@ use std::sync::Arc;
 
 use dispatcher::{
     BuildMode, Config, DemoWorkerArgs, Error, Job, JobId, JobKind, JobState, RecipeName,
-    RegistryConfig, RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
-    StageRepoName, StateStore, Trigger, WorkerMode, default_probes,
+    RegistryName, Run, RunId, RunSummary, SqliteStateStore, StageRepoConfig,
+    StageRepoName, StateStore, Trigger, default_probes,
     run_demo_worker,
 };
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-fn write(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, body).unwrap();
-}
-
-fn write_registry(root: &Path) {
-    write(
-        &root.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/m4"
-"#,
-    );
-    let dir = root.join("recipes").join("m4");
-    write(
-        &dir.join("recipe.toml"),
-        &format!(
-            r#"[recipe]
-name = "m4"
-version = "1.4.21"
-release = 1
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/m4.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-
-[build_deps]
-needed = []
-"#
-        ),
-    );
-}
+mod common;
+use common::{M4, realizing, registry, sample_config, stage_repo, write, write_registry};
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -101,11 +62,48 @@ fn write_deployment(root: &std::path::Path, cfg: &Config) -> deploy_env::Layout 
     layout
 }
 
+/// A real-pipeline deployment: registry "test" and stage repo "test",
+/// signed with `seed` and floored on Buildroot-1.5 at `buildroot_root`.
+fn pipeline_config(
+    tmp: &Path,
+    registry_path: PathBuf,
+    state_dir: &Path,
+    stage_repo_root: &Path,
+    buildroot_root: &Path,
+    seed: Option<String>,
+) -> Config {
+    Config {
+        max_parallel_builds: 1,
+        worker_run_pipeline: true,
+        registries: vec![registry("test", registry_path)],
+        stage_repos: vec![
+            StageRepoConfig {
+                signing_key_seed_hex: seed,
+                buildroot_repo: Some("Buildroot-1.5".into()),
+                ..realizing("test", stage_repo_root.to_path_buf(), "test", true)
+            },
+            // The floor the target names must exist: assembly fails closed
+            // now rather than silently skipping and letting the build fall
+            // through to the host toolchain. An empty repo is a valid (and
+            // fast) floor for a test that never reaches the compile.
+            StageRepoConfig {
+                watch_upstream: false,
+                watch_cve: false,
+                watch_bump: false,
+                watch_malware: false,
+                ..stage_repo("Buildroot-1.5", buildroot_root.to_path_buf())
+            },
+        ],
+        scratch_buildroot_repo: "Buildroot-1.5".into(),
+        ..sample_config(state_dir.to_path_buf(), tmp.join("api.sock"))
+    }
+}
+
 fn build_fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4);
 
     // The store must live where the layout puts it: the worker resolves
     // its own state dir from the layout, and the two have to agree.
@@ -118,62 +116,7 @@ fn build_fixture() -> Fixture {
     let buildroot_root = tmp.path().join("stage").join("Buildroot-1.5");
     publish_filesystem_floor(&buildroot_root);
 
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: true,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            // Default the fixture to a real signing key so the worker
-            // emits a real pkg-format manifest. Individual tests that
-            // need the no-key path build their own Config inline.
-            signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
+    let cfg = pipeline_config(tmp.path(), registry_path, &state_dir, &stage_repo_root, &buildroot_root, Some("33".repeat(32)));
     let layout = write_deployment(tmp.path(), &cfg);
 
     Fixture {
@@ -422,7 +365,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4);
     // The store must live where the layout puts it: the worker resolves
     // its own state dir from the layout, and the two have to agree.
     let state_dir = deploy_env::Layout::under(tmp.path()).state();
@@ -433,59 +376,7 @@ fn demo_worker_real_pipeline_surfaces_autobuilder_core_errors() {
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
     publish_filesystem_floor(&buildroot_root);
 
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: true,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            signing_key_seed_hex: Some("33".repeat(32)),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
+    let cfg = pipeline_config(tmp.path(), registry_path, &state_dir, &stage_repo_root, &buildroot_root, Some("33".repeat(32)));
     let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "m4");
 
@@ -504,7 +395,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4);
     // The store must live where the layout puts it: the worker resolves
     // its own state dir from the layout, and the two have to agree.
     let state_dir = deploy_env::Layout::under(tmp.path()).state();
@@ -515,58 +406,7 @@ fn demo_worker_real_pipeline_requires_signing_key() {
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
     publish_filesystem_floor(&buildroot_root);
 
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: true,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root,
-            trust_root_path: tmp.path().join("metadata/1.root.json"),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
+    let cfg = pipeline_config(tmp.path(), registry_path, &state_dir, &stage_repo_root, &buildroot_root, None);
     let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "m4");
 
@@ -716,59 +556,7 @@ needed = []
     let buildroot_root = tmp.path().join("stage/Buildroot-1.5");
     publish_filesystem_floor(&buildroot_root);
 
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: true,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            signing_key_seed_hex: Some("55".repeat(32)),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
+    let cfg = pipeline_config(tmp.path(), registry_path, &state_dir, &stage_repo_root, &buildroot_root, Some("55".repeat(32)));
     let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "nothing");
 
@@ -1028,59 +816,7 @@ needed = []
     fs::create_dir_all(&stage_repo_root).unwrap();
     let buildroot_root = toolchain_root;
 
-    let cfg = Config {
-        socket_path: tmp.path().join("api.sock"),
-        state_dir: state_dir.clone(),
-        cache_dir: state_dir.join("cache"),
-        max_parallel_builds: 1,
-        compose: Default::default(),
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        worker_mode: WorkerMode::Noop,
-        worker_run_pipeline: true,
-        auth_verify_key_hex: "ab".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: stage_repo_root.clone(),
-            trust_root_path: stage_repo_root.join("metadata/1.root.json"),
-            signing_key_seed_hex: Some("77".repeat(32)),
-            realizes: Some("test".into()),
-            primary: true,
-            buildroot_repo: Some("Buildroot-1.5".into()),
-            ..Default::default()
-        },
-            // The floor the target names must exist: assembly fails closed
-            // now rather than silently skipping and letting the build fall
-            // through to the host toolchain. An empty repo is a valid (and
-            // fast) floor for a test that never reaches the compile.
-            StageRepoConfig {
-                watch_upstream: false,
-                watch_cve: false,
-                watch_bump: false,
-                watch_malware: false,
-                name: "Buildroot-1.5".into(),
-                root: buildroot_root.clone(),
-                trust_root_path: buildroot_root.join("metadata/1.root.json"),
-                ..Default::default()
-            }],
-            scratch_buildroot_repo: "Buildroot-1.5".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    };
+    let cfg = pipeline_config(tmp.path(), registry_path, &state_dir, &stage_repo_root, &buildroot_root, Some("77".repeat(32)));
     let layout = write_deployment(tmp.path(), &cfg);
     seed_run_and_job(&state, "R1", "J1", "hello");
 

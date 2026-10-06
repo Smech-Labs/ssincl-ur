@@ -27,7 +27,9 @@ use dispatcher::{
 use rusty_paseto::core::{Key, Paseto, PasetoAsymmetricPrivateKey, Payload, Public, V4};
 use tower::ServiceExt;
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+mod common;
+use common::{M4_MAKE, SHA, realizing, registry, write, write_registry};
+
 const SEED: [u8; 32] = [7u8; 32];
 
 /// The operator half of a test deployment. Carries no paths, no topology
@@ -134,49 +136,12 @@ fn mint_token_scoped(role: Role, sub: &str, scope: Scope) -> String {
         .expect("sign")
 }
 
-fn write(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, body).unwrap();
-}
-
-fn write_registry(root: &Path) {
-    write(
-        &root.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/m4"
-
-[[recipe]]
-path = "recipes/make"
-"#,
-    );
-    for (name, version, deps) in [("m4", "1.4.21", vec![]), ("make", "4.4.1", vec!["m4"])] {
-        let dir = root.join("recipes").join(name);
-        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
-        write(
-            &dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "{name}"
-version = "{version}"
-release = 1
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-
-[build_deps]
-needed = [{needed}]
-"#
-            ),
-        );
+/// A registry cloned from file:///r/<name> into <root>/r/<name>.
+fn file_registry(name: &str, root: &Path, mode: BuildMode) -> RegistryConfig {
+    RegistryConfig {
+        git_url: format!("file:///r/{name}"),
+        default_mode: mode,
+        ..registry(name, root.join("r").join(name))
     }
 }
 
@@ -201,7 +166,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
 
     // <state_dir>/../compositions, matching Config::compositions_root.
     let compositions = tmp.path().join("compositions");
@@ -216,13 +181,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
 
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let stage_repos =
         with_floors(vec![api_stage_repo("test-stage", tmp.path().join("stage"), "test", true)], tmp.path(), &[]);
     let scheduler = Arc::new(
@@ -278,14 +237,9 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
 /// primary target (what a dispatch with no named repo resolves to).
 fn api_stage_repo(name: &str, root: std::path::PathBuf, realizes: &str, primary: bool) -> StageRepoConfig {
     StageRepoConfig {
-        name: name.into(),
-        trust_root_path: root.join("metadata/1.root.json"),
-        root,
         signing_key_seed_hex: Some("ab".repeat(32)),
-        realizes: Some(realizes.into()),
-        primary,
         buildroot_repo: Some("Buildroot-1.5".into()),
-        ..Default::default()
+        ..realizing(name, root, realizes, primary)
     }
 }
 
@@ -803,13 +757,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "base".into(),
-        git_url: "file:///r/base".into(),
-        local_path: tmp.path().join("r/base"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![file_registry("base", tmp.path(), BuildMode::Release)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -834,14 +782,8 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
             registries,
             stage_repos: with_floors(
                 vec![StageRepoConfig {
-                    name: "Base".into(),
-                    root: tmp.path().join("repo/Base"),
                     trust_root_path: tmp.path().join("t/Base.root.json"),
-                    signing_key_seed_hex: Some("ab".repeat(32)),
-                    realizes: Some("base".into()),
-                    primary: true,
-                    buildroot_repo: Some("Buildroot-1.5".into()),
-                    ..Default::default()
+                    ..api_stage_repo("Base", tmp.path().join("repo/Base"), "base", true)
                 }],
                 tmp.path(),
                 &["Buildroot-2.1"],
@@ -914,13 +856,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "base".into(),
-        git_url: "file:///r/base".into(),
-        local_path: tmp.path().join("r/base"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![file_registry("base", tmp.path(), BuildMode::Release)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -945,14 +881,8 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
             registries,
             stage_repos: with_floors(
                 vec![StageRepoConfig {
-                    name: "Base".into(),
-                    root: tmp.path().join("repo/Base"),
                     trust_root_path: tmp.path().join("t/Base.root.json"),
-                    signing_key_seed_hex: Some("ab".repeat(32)),
-                    realizes: Some("base".into()),
-                    primary: true,
-                    buildroot_repo: Some("Buildroot-1.5".into()),
-                    ..Default::default()
+                    ..api_stage_repo("Base", tmp.path().join("repo/Base"), "base", true)
                 }],
                 tmp.path(),
                 &["Buildroot-2.1"],
@@ -1053,13 +983,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "base".into(),
-        git_url: "file:///r/base".into(),
-        local_path: tmp.path().join("r/base"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![file_registry("base", tmp.path(), BuildMode::Release)];
     let repo = |name: &str, primary: bool, realizes: Option<&str>| StageRepoConfig {
         name: name.into(),
         root: tmp.path().join("repo").join(name),
@@ -1208,13 +1132,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "base".into(),
-        git_url: "file:///r/base".into(),
-        local_path: tmp.path().join("r/base"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![file_registry("base", tmp.path(), BuildMode::Release)];
     let base = StageRepoConfig {
         name: "Base".into(),
         root: tmp.path().join("repo/Base"),
@@ -1548,13 +1466,7 @@ async fn create_registry_standalone_then_realize_it() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "base".into(),
-        git_url: "file:///r/base".into(),
-        local_path: tmp.path().join("r/base"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![file_registry("base", tmp.path(), BuildMode::Release)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -1579,14 +1491,8 @@ async fn create_registry_standalone_then_realize_it() {
             registries,
             stage_repos: with_floors(
                 vec![StageRepoConfig {
-                    name: "Base".into(),
-                    root: tmp.path().join("repo/Base"),
                     trust_root_path: tmp.path().join("t/Base.root.json"),
-                    signing_key_seed_hex: Some("ab".repeat(32)),
-                    realizes: Some("base".into()),
-                    primary: true,
-                    buildroot_repo: Some("Buildroot-1.5".into()),
-                    ..Default::default()
+                    ..api_stage_repo("Base", tmp.path().join("repo/Base"), "base", true)
                 }],
                 tmp.path(),
                 &[],
@@ -1690,13 +1596,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "buildroot".into(),
-        git_url: "file:///r/buildroot".into(),
-        local_path: tmp.path().join("r/buildroot"),
-        default_mode: BuildMode::Bootstrap,
-        closure: None,
-    }];
+    let registries = vec![file_registry("buildroot", tmp.path(), BuildMode::Bootstrap)];
     let mk = |name: &str, primary: bool, floor: Option<&str>| StageRepoConfig {
         name: name.into(),
         root: tmp.path().join("repo").join(name),
@@ -1808,13 +1708,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "buildroot".into(),
-        git_url: "file:///r/buildroot".into(),
-        local_path: tmp.path().join("r/buildroot"),
-        default_mode: BuildMode::Bootstrap,
-        closure: None,
-    }];
+    let registries = vec![file_registry("buildroot", tmp.path(), BuildMode::Bootstrap)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -1839,14 +1733,8 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
             registries,
             stage_repos: with_floors(
                 vec![StageRepoConfig {
-                    name: "Buildroot-2.5".into(),
-                    root: tmp.path().join("repo/Buildroot-2.5"),
                     trust_root_path: tmp.path().join("t/Buildroot-2.5.root.json"),
-                    signing_key_seed_hex: Some("ab".repeat(32)),
-                    realizes: Some("buildroot".into()),
-                    primary: true,
-                    buildroot_repo: Some("Buildroot-1.5".into()),
-                    ..Default::default()
+                    ..api_stage_repo("Buildroot-2.5", tmp.path().join("repo/Buildroot-2.5"), "buildroot", true)
                 }],
                 tmp.path(),
                 &[],
@@ -2019,20 +1907,14 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let stage_root = tmp.path().join("stage");
     fs::create_dir_all(&stage_root).unwrap();
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
 
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
@@ -2052,16 +1934,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "test-stage".into(),
-                root: stage_root,
-                trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("test".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: vec![api_stage_repo("test-stage", stage_root, "test", true)],
         })),
             layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -2101,19 +1974,13 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let stage_root = tmp.path().join("stage");
     fs::create_dir_all(&stage_root).unwrap();
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -2196,17 +2063,11 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let scheduler = Arc::new(LocalScheduler::new(
         registries.clone(),
         Vec::new(),
@@ -2282,19 +2143,13 @@ async fn converge_status_reports_built_buildable_blocked() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let stage_root = tmp.path().join("stage");
     fs::create_dir_all(&stage_root).unwrap();
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
@@ -2314,16 +2169,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         events: bus,
         topology: Arc::new(RwLock::new(Topology {
             registries,
-            stage_repos: vec![StageRepoConfig {
-                name: "test-stage".into(),
-                root: stage_root,
-                trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-                signing_key_seed_hex: Some("ab".repeat(32)),
-                realizes: Some("test".into()),
-                primary: true,
-                buildroot_repo: Some("Buildroot-1.5".into()),
-                ..Default::default()
-            }],
+            stage_repos: vec![api_stage_repo("test-stage", stage_root, "test", true)],
         })),
             layout: Arc::new(LayoutControl::new(None)),
         converge: Default::default(),
@@ -2390,7 +2236,7 @@ async fn converge_realizes_two_repos_independently() {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let leg1_root = tmp.path().join("leg1");
     let leg2_root = tmp.path().join("leg2");
     fs::create_dir_all(&leg1_root).unwrap();
@@ -2399,13 +2245,7 @@ async fn converge_realizes_two_repos_independently() {
     fs::create_dir_all(&state_dir).unwrap();
 
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
-    let registries = vec![RegistryConfig {
-        name: "test".into(),
-        git_url: "https://example.invalid/test".into(),
-        local_path: registry_path,
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path)];
     let scheduler =
         Arc::new(LocalScheduler::new(registries.clone(), Vec::new(), store.clone() as Arc<dyn StateStore>));
     let (_, pk) = keypair();
@@ -2417,16 +2257,7 @@ async fn converge_realizes_two_repos_independently() {
         bus.clone(),
         usize::MAX,
     ));
-    let stage = |name: &str, root: std::path::PathBuf, primary: bool| StageRepoConfig {
-        name: name.into(),
-        trust_root_path: root.join("metadata/1.root.json"),
-        root,
-        signing_key_seed_hex: Some("ab".repeat(32)),
-        realizes: Some("test".to_string()),
-        primary,
-        buildroot_repo: Some("Buildroot-1.5".into()),
-        ..Default::default()
-    };
+    let stage = |name: &str, root: std::path::PathBuf, primary: bool| api_stage_repo(name, root, "test", primary);
     let app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
         scheduler,

@@ -5,52 +5,14 @@
 
 #![cfg(unix)]
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use dispatcher::{
-    BuildMode, Config, Daemon, RegistryConfig, StageRepoConfig, WorkerMode,
-};
+use dispatcher::{BuildMode, Daemon, WorkerMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
-    Config {
-        socket_path,
-        cache_dir: state_dir.join("cache"),
-        state_dir,
-        max_parallel_builds: 2,
-        compose: Default::default(),
-        worker_mode: WorkerMode::Noop,
-        auth_verify_key_hex: "ab".repeat(32),
-        worker_run_pipeline: false,
-        registries: vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: PathBuf::from("/nonexistent"),
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "test".into(),
-            root: PathBuf::from("/nonexistent/stage"),
-            trust_root_path: PathBuf::from("/nonexistent/stage/metadata/1.root.json"),
-            ..Default::default()
-        }],
-        scratch_buildroot_repo: "stage0".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    }
-}
+mod common;
+use common::sample_config;
 
 type DaemonTask = tokio::task::JoinHandle<Result<(), dispatcher::Error>>;
 

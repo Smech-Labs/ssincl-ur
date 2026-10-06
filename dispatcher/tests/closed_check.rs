@@ -18,6 +18,9 @@ use pkg_format::{
     ProvideAttrs, Signature,
 };
 
+mod common;
+use common::stage_repo;
+
 fn stub_tree(name: &str) -> UpstreamTree {
     let header = RecipeHeader {
         name: name.to_string(),
@@ -188,15 +191,6 @@ fn missing_repo_is_an_error_not_a_silent_pass() {
     }
 }
 
-fn stage_cfg(name: &str, root: PathBuf) -> dispatcher::StageRepoConfig {
-    dispatcher::StageRepoConfig {
-        name: name.into(),
-        root,
-        trust_root_path: PathBuf::from("/tmp/trust"),
-        ..Default::default()
-    }
-}
-
 #[test]
 fn round_gate_errors_when_repo_name_is_unconfigured() {
     let reg = registry(vec![recipe("app", &[])]);
@@ -218,7 +212,7 @@ fn round_gate_hard_fails_on_escape_against_stage1_outputs() {
     write_pkg_meta(s1.path(), &mani("app", "bin", &[], &[]));
     write_pkg_meta(s1.path(), &mani("tool", "bin", &["libseed.so.1"], &[]));
     write_pkg_meta(s1.path(), &mani("libseed", "lib", &[], &["libseed.so.1"]));
-    let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
+    let repos = vec![stage_repo("bootstrap-stage1", s1.path().to_path_buf())];
 
     assert_eq!(
         escapes(dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1")),
@@ -270,7 +264,7 @@ fn round_gate_passes_for_closed_registry() {
     write_pkg_meta(s1.path(), &mani("app", "bin", &[], &[]));
     write_pkg_meta(s1.path(), &mani("tool", "bin", &["libtool.so.1"], &[]));
     write_pkg_meta(s1.path(), &mani("libtool", "lib", &[], &["libtool.so.1"]));
-    let repos = vec![stage_cfg("bootstrap-stage1", s1.path().to_path_buf())];
+    let repos = vec![stage_repo("bootstrap-stage1", s1.path().to_path_buf())];
 
     assert!(dispatcher::check_round_closed(&reg, &repos, "bootstrap-stage1").is_ok());
 }

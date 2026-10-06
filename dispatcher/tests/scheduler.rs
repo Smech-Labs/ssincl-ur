@@ -9,87 +9,25 @@ use std::sync::{Arc, Mutex};
 
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, Error, JobFilter, JobId, JobState, LocalScheduler,
-    RecipeName, RegistryConfig, RegistryName, Scheduler, SqliteStateStore, StageRepoConfig,
+    RecipeName, RegistryName, Scheduler, SqliteStateStore, StageRepoConfig,
     StageRepoName, StateStore, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+mod common;
+use common::{realizing, registry, write_registry};
 
-/// A stage repo realizing `realizes`; `primary` marks it the primary,
-/// so a registry dispatch that names no target resolves to it.
+/// m4 (no deps), make and perl (need m4), bash (needs m4 and perl).
+const RECIPES: &[(&str, &str, &[&str])] = &[
+    ("m4", "1.4.21", &[]),
+    ("make", "4.4.1", &["m4"]),
+    ("perl", "5.38.0", &["m4"]),
+    ("bash", "5.2", &["m4", "perl"]),
+];
+
+/// A stage repo under `base` realizing `realizes`; `primary` marks it
+/// the primary, so a registry dispatch that names no target resolves to it.
 fn test_stage_repo(base: &Path, name: &str, realizes: &str, primary: bool) -> StageRepoConfig {
-    StageRepoConfig {
-        name: name.into(),
-        root: base.join(name),
-        trust_root_path: base.join("trust"),
-        realizes: Some(realizes.into()),
-        primary,
-        ..Default::default()
-    }
-}
-
-fn write(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, body).unwrap();
-}
-
-/// Write a four-recipe registry: m4 (no deps), make and perl (need m4),
-/// bash (needs m4 and perl).
-fn write_fixture_registry(root: &Path) {
-    write(
-        &root.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/m4"
-
-[[recipe]]
-path = "recipes/make"
-
-[[recipe]]
-path = "recipes/perl"
-
-[[recipe]]
-path = "recipes/bash"
-"#,
-    );
-
-    for (name, version, deps) in [
-        ("m4", "1.4.21", vec![]),
-        ("make", "4.4.1", vec!["m4"]),
-        ("perl", "5.38.0", vec!["m4"]),
-        ("bash", "5.2", vec!["m4", "perl"]),
-    ] {
-        let dir = root.join("recipes").join(name);
-        let needed_list = deps
-            .iter()
-            .map(|d| format!("\"{d}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        write(
-            &dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "{name}"
-version = "{version}"
-release = 1
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-
-[build_deps]
-needed = [{needed_list}]
-"#
-            ),
-        );
-    }
+    realizing(name, base.join(name), realizes, primary)
 }
 
 struct Fixture {
@@ -102,19 +40,13 @@ fn build_fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let registry_path = dir.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_fixture_registry(&registry_path);
+    write_registry(&registry_path, RECIPES);
 
     let state_dir = dir.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
 
-    let registries = vec![RegistryConfig {
-        name: "test".to_string(),
-        git_url: "https://example.invalid/test".to_string(),
-        local_path: registry_path.clone(),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", registry_path.clone())];
     // "test-stage" is the registry's primary realizing repo, so a
     // dispatch that names no target resolves to it.
     let stage_repos = vec![test_stage_repo(dir.path(), "test-stage", "test", true)];
@@ -399,13 +331,7 @@ fn dispatch_then_running(
     let running = jobs[0].id.clone();
     assert!(fx.state.update_job_state(&running, JobState::Running).unwrap());
 
-    let registries = vec![RegistryConfig {
-        name: "test".to_string(),
-        git_url: "https://example.invalid/test".to_string(),
-        local_path: fx._dir.path().join("registry"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("test", fx._dir.path().join("registry"))];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo(fx._dir.path(), "test-stage", "test", true)], fx.state.clone() as Arc<dyn StateStore>)
         .with_harness(harness);
     scheduler.cancel_run(&run_id).expect("cancel");
@@ -451,13 +377,7 @@ fn dispatch_with_missing_registry_path_errors_via_deps() {
     let state = Arc::new(SqliteStateStore::open(&state_dir).expect("open state"));
 
     // Point at a registry directory that doesn't exist on disk.
-    let registries = vec![RegistryConfig {
-        name: "ghost".to_string(),
-        git_url: "https://example.invalid/ghost".to_string(),
-        local_path: PathBuf::from("/nonexistent/ghost-registry"),
-        default_mode: BuildMode::Release,
-        closure: None,
-    }];
+    let registries = vec![registry("ghost", PathBuf::from("/nonexistent/ghost-registry"))];
     let scheduler = LocalScheduler::new(registries, vec![test_stage_repo(dir.path(), "test-stage", "test", true)], state as Arc<dyn StateStore>);
     let req = DispatchRequest {
         attestations: Vec::new(),

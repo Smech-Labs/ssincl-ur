@@ -25,7 +25,8 @@ fn make_exec(state: Arc<dyn StateStore>, harness: Arc<dyn WorkerHarness>) -> Run
     RunExecutor::new(state, harness, Arc::new(EventBus::default()), usize::MAX)
 }
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+mod common;
+use common::SHA;
 
 struct Fixture {
     _dir: tempfile::TempDir,

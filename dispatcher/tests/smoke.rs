@@ -7,14 +7,21 @@ use dispatcher::{
     AuditEntry, AuthorizationDecision, BackoffRow, BuildMode, Config, Daemon, DispatchKind, DispatchRequest, Error,
     JobFilter, JobId, PublishItem, PublishOutcome, RegistryConfig, Role, RunId, RunSummary,
     Scheduler,
-    Signature, SigningKeyRole, SigningService, StageRepoConfig, StageRepoName, StageRepoPublisher,
+    Signature, SigningKeyRole, SigningService, StageRepoName, StageRepoPublisher,
     StateStore, TokenClaims, TokenVerifier, Trigger, WorkerExit, WorkerHandle, WorkerHarness,
 };
+
+mod common;
+use common::{realizing, registry, sample_config};
+
+fn config() -> Config {
+    sample_config(PathBuf::from("/var/lib/autobuilder"), PathBuf::from("/run/autobuilder/api.sock"))
+}
 
 #[test]
 fn daemon_from_config_builds_against_tempdir() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cfg = sample_config();
+    let mut cfg = config();
     cfg.state_dir = dir.path().to_path_buf();
     cfg.auth_verify_key_hex = "ab".repeat(32); // any valid hex+length
     let daemon = Daemon::from_config(cfg, None).expect("from_config");
@@ -24,7 +31,7 @@ fn daemon_from_config_builds_against_tempdir() {
 #[test]
 fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cfg = sample_config();
+    let mut cfg = config();
     cfg.state_dir = dir.path().join("state");
     std::fs::create_dir_all(&cfg.state_dir).unwrap();
     let daemon = Daemon::from_config(cfg, None).expect("from_config");
@@ -66,26 +73,17 @@ fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
     {
         let mut topo = app.topology.write().unwrap();
         topo.registries.push(RegistryConfig {
-            name: "base".into(),
             git_url: format!("file://{}", recipes.display()),
-            local_path: recipes,
-            default_mode: BuildMode::Release,
-            closure: None,
+            ..registry("base", recipes)
         });
-        topo.stage_repos.push(StageRepoConfig {
-            name: "Base".into(),
-            root: dir.path().join("repos/Base"),
-            realizes: Some("base".into()),
-            primary: true,
-            ..Default::default()
-        });
+        topo.stage_repos.push(realizing("Base", dir.path().join("repos/Base"), "base", true));
     }
     app.scheduler.dispatch_run(req()).expect("dispatch after a live add");
 }
 
 #[test]
 fn daemon_from_config_rejects_missing_state_dir() {
-    let mut cfg = sample_config();
+    let mut cfg = config();
     cfg.state_dir = PathBuf::from("/definitely/not/a/real/path/here");
     let err = Daemon::from_config(cfg, None).expect_err("missing state_dir");
     assert!(matches!(err, Error::ConfigInvalid { .. }));
@@ -94,7 +92,7 @@ fn daemon_from_config_rejects_missing_state_dir() {
 #[test]
 fn daemon_from_config_rejects_invalid_auth_key() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cfg = sample_config();
+    let mut cfg = config();
     cfg.state_dir = dir.path().to_path_buf();
     cfg.auth_verify_key_hex = "not-hex".into();
     let err = Daemon::from_config(cfg, None).expect_err("invalid key");
@@ -107,7 +105,7 @@ fn the_operator_half_of_config_round_trips_via_toml() {
     // topology are `serde(skip)`: they come from the deployment layout,
     // the gated keys dir, and topology.toml respectively, so they must
     // NOT survive a trip through /etc. See docs/design/deployment-layout.md.
-    let cfg = sample_config();
+    let cfg = config();
     let s = toml::to_string(&cfg).expect("serialize");
     let back: Config = toml::from_str(&s).expect("deserialize");
 
@@ -121,7 +119,7 @@ fn the_operator_half_of_config_round_trips_via_toml() {
 
 #[test]
 fn config_toml_never_carries_paths_keys_or_topology() {
-    let s = toml::to_string(&sample_config()).expect("serialize");
+    let s = toml::to_string(&config()).expect("serialize");
     for banned in [
         "socket_path",
         "state_dir",
@@ -450,42 +448,4 @@ fn defaulted_trait_methods_are_inert() {
     publisher.publish_provisional_pins(&s, &pins, &pins).unwrap();
     publisher.clear_provisional_pins(&s).unwrap();
     assert_eq!(publisher.published_facts(&s), (String::new(), Vec::new()));
-}
-
-fn sample_config() -> Config {
-    Config {
-        socket_path: PathBuf::from("/run/autobuilder/api.sock"),
-        state_dir: PathBuf::from("/var/lib/autobuilder"),
-        cache_dir: PathBuf::from("/var/cache/autobuilder"),
-        max_parallel_builds: 2,
-        compose: Default::default(),
-        worker_mode: dispatcher::WorkerMode::Noop,
-        worker_run_pipeline: false,
-        auth_verify_key_hex: "00".repeat(32),
-        registries: vec![RegistryConfig {
-            name: "native".into(),
-            git_url: "https://example/native".into(),
-            local_path: PathBuf::from("/var/lib/autobuilder/registries/native"),
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        stage_repos: vec![StageRepoConfig {
-            name: "native".into(),
-            root: PathBuf::from("/srv/stage/native"),
-            trust_root_path: PathBuf::from("/srv/stage/native/metadata/1.root.json"),
-            ..Default::default()
-        }],
-        scratch_buildroot_repo: "stage0".into(),
-        attestation_key_seed_hex: None,
-        scratch_repo_root: None,
-        license_reference_dir: None,
-        seccomp_deny_action: pkg_build::SeccompDenyAction::Fatal,
-        gc: Default::default(),
-        interrupt_retry_cap: 3,
-        trust: Default::default(),
-        alerts: Default::default(),
-        converge: Default::default(),
-        federation: Default::default(),
-        trust_key_dir: None,
-    }
 }

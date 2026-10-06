@@ -5,89 +5,29 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dispatcher::{
     BuildMode, DispatchKind, DispatchRequest, EventBus, EventMessage, JobEvent, JobFilter, JobState,
-    LocalScheduler, NoopWorkerHarness, RegistryConfig, RegistryName, RunExecutor, RunId, Scheduler,
-    StageRepoConfig, SqliteStateStore, StateStore, Trigger,
+    LocalScheduler, NoopWorkerHarness, RegistryName, RunExecutor, RunId, Scheduler,
+    SqliteStateStore, StateStore, Trigger,
 };
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-fn write(path: &Path, body: &str) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, body).unwrap();
-}
-
-/// Minimal 2-recipe registry: m4, and make which needs m4.
-fn write_registry(root: &Path) {
-    write(
-        &root.join("registry.toml"),
-        r#"[registry]
-name = "test"
-
-[[recipe]]
-path = "recipes/m4"
-
-[[recipe]]
-path = "recipes/make"
-"#,
-    );
-    for (name, version, deps) in [("m4", "1.4.21", vec![]), ("make", "4.4.1", vec!["m4"])] {
-        let dir = root.join("recipes").join(name);
-        let needed = deps.iter().map(|d| format!("\"{d}\"")).collect::<Vec<_>>().join(", ");
-        write(
-            &dir.join("recipe.toml"),
-            &format!(
-                r#"[recipe]
-name = "{name}"
-version = "{version}"
-release = 1
-license_hint = "GPL-3.0-or-later"
-
-[[source]]
-name = "main"
-url = "https://example.invalid/{name}.tar.gz"
-sha256 = "{SHA}"
-unpack_to = "."
-
-[build_deps]
-needed = [{needed}]
-"#
-            ),
-        );
-    }
-}
+mod common;
+use common::{M4_MAKE, realizing, registry, write_registry};
 
 fn build_state_and_scheduler() -> (Arc<SqliteStateStore>, LocalScheduler, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
-    write_registry(&registry_path);
+    write_registry(&registry_path, M4_MAKE);
     let state_dir = tmp.path().join("state");
     fs::create_dir_all(&state_dir).unwrap();
     let store = Arc::new(SqliteStateStore::open(&state_dir).unwrap());
     let scheduler = LocalScheduler::new(
-        vec![RegistryConfig {
-            name: "test".into(),
-            git_url: "https://example.invalid/test".into(),
-            local_path: registry_path,
-            default_mode: BuildMode::Release,
-            closure: None,
-        }],
-        vec![StageRepoConfig {
-            name: "test-stage".into(),
-            root: tmp.path().join("stage"),
-            trust_root_path: tmp.path().join("stage/metadata/1.root.json"),
-            realizes: Some("test".into()),
-            primary: true,
-            ..Default::default()
-        }],
+        vec![registry("test", registry_path)],
+        vec![realizing("test-stage", tmp.path().join("stage"), "test", true)],
         store.clone() as Arc<dyn StateStore>,
     );
     (store, scheduler, tmp)

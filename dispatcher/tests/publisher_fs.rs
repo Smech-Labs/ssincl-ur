@@ -14,6 +14,9 @@ use dispatcher::{
     StageRepoConfig, StageRepoPublisher, Topology, Trigger, retract_package_nvra,
 };
 
+mod common;
+use common::stage_repo;
+
 fn publisher_with(name: &str, root: &Path) -> FilesystemPublisher {
     FilesystemPublisher::new([(name.to_string(), root.to_path_buf())])
 }
@@ -289,14 +292,8 @@ fn rejected_layer_does_not_partially_apply() {
 
 #[test]
 fn from_stage_repo_configs_builds_publisher() {
-    use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
-    let cfg = vec![StageRepoConfig {
-        name: "alpha".into(),
-        root: dir.path().join("alpha"),
-        trust_root_path: dir.path().join("alpha/metadata/1.root.json"),
-        ..Default::default()
-    }];
+    let cfg = vec![stage_repo("alpha", dir.path().join("alpha"))];
     let p = FilesystemPublisher::from_stage_repo_configs(&cfg);
     let err = p
         .publish_layer(
@@ -709,19 +706,11 @@ fn with_tuf_signers_from_configs_attaches_when_seed_present() {
     let root = dir.path().to_path_buf();
     let configs = vec![
         StageRepoConfig {
-            name: "with-key".into(),
-            root: root.join("with-key"),
-            trust_root_path: root.join("with-key/metadata/1.root.json"),
             signing_key_seed_hex: Some("11".repeat(32)),
-            ..Default::default()
+            ..stage_repo("with-key", root.join("with-key"))
         },
-            StageRepoConfig {
-                name: "without-key".into(),
-                root: root.join("without-key"),
-                trust_root_path: root.join("without-key/metadata/1.root.json"),
-                ..Default::default()
-            },
-            ];
+        stage_repo("without-key", root.join("without-key")),
+    ];
     let p = FilesystemPublisher::new(
         configs
             .iter()
@@ -758,11 +747,8 @@ fn with_tuf_signers_from_configs_rejects_invalid_seed() {
     use dispatcher::StageRepoConfig;
     let dir = tempfile::tempdir().unwrap();
     let configs = vec![StageRepoConfig {
-        name: "bad".into(),
-        root: dir.path().to_path_buf(),
-        trust_root_path: dir.path().join("metadata/1.root.json"),
         signing_key_seed_hex: Some("not-hex".into()),
-        ..Default::default()
+        ..stage_repo("bad", dir.path().to_path_buf())
     }];
     let err = FilesystemPublisher::new([("bad".to_string(), dir.path().to_path_buf())])
         .with_tuf_signers_from_configs(&configs)
@@ -1003,12 +989,9 @@ fn publish_provisional_pins_writes_pointer_and_targets_it() {
 fn streamed(name: &str, root: &std::path::Path, stream: Option<&str>, floor: Option<&str>)
 -> dispatcher::StageRepoConfig {
     dispatcher::StageRepoConfig {
-        name: name.into(),
-        root: root.join(name),
-        trust_root_path: root.join(name).join("metadata/1.root.json"),
         stream: stream.map(Into::into),
         buildroot_repo: floor.map(Into::into),
-        ..Default::default()
+        ..stage_repo(name, root.join(name))
     }
 }
 
