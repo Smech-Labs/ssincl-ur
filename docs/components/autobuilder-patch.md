@@ -40,7 +40,8 @@ pub fn apply_stage(series: &PatchSeries, stage: PatchStage, source_tree: &Path) 
 
 ## Key invariants
 
-- Patches in a stage are applied in series order, deterministically. Each is run as `patch -p<N> --directory <tree> --input <file> --batch --no-backup-if-mismatch --reject-file=-`, so no `.orig` / `.rej` files land in the tree.
+- Patches in a stage are applied in series order, deterministically. Each is run as `patch -p<N> --directory <tree> --input <abs file> --batch --no-backup-if-mismatch --reject-file=-`, so no `.orig` / `.rej` files land in the tree. `--input` is made absolute first, since `--directory` changes patch(1)'s working directory.
+- Each entry is first run with `--dry-run`; only if that succeeds is it applied for real. A patch that would apply partway (one file or hunk matches, a later one fails) therefore fails before writing anything. The residual gap -- the dry run passes and the real apply then fails on I/O -- is accepted.
 - Patch failure is a hard error. Patches already applied in this call are reverse-applied (`--reverse`) in reverse order before the error returns, so a failed `apply_stage` leaves the tree as it was on entry. If any reverse-apply also fails, the error is `RollbackIncomplete` and the tree is inconsistent. Rollback is per call: earlier stages are not undone.
 
 ## Test requirements
