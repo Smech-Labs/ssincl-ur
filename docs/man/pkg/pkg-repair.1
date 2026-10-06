@@ -1,140 +1,165 @@
-.TH PKG\-REPAIR 1 "2026-08-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-repair \- restore an installed package's drifted files from its payload
-.SH SYNOPSIS
-.B pkg repair
-.RI [ options ]
-.I name
-.SH DESCRIPTION
-Runs the same per-file check as
-.BR pkg-verify (1),
-then re-lays the files that failed from the package's payload.
+.TH "PKG\-REPAIR" 1
+
+.SH "NAME"
 .PP
-.I name
-may be a bare name, which repairs every installed subpackage of it, or
-.IR name / subpkg .
+pkg\-repair \- restore an installed package's drifted files from its payload
+
+.SH "SYNOPSIS"
 .PP
-Only drifted files are rewritten. A package that verifies clean is reported as
+\f[CR]pkg repair\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Runs the same per\-file check as pkg\-verify(1), then re\-lays the files that
+failed from the package's payload\.
+.PP
+\f[I]name\f[R] may be a bare name, which repairs every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R]\.
+.PP
+Only drifted files are rewritten\. A package that verifies clean is reported as
 such and nothing is touched:
+.RS
 .PP
-.EX
+.nf
 gzip verifies clean; nothing to repair
-.EE
+.fi
+.RE
 .PP
 Repair needs the payload, so the repository the package came from must be
-reachable -- locally, or over the network for a remote repository.
+reachable \-\- locally, or over the network for a remote repository\.
 .PP
-Repair restores what the manifest says. It does not resolve, upgrade, or
-change the installed version. It is the answer to "something modified these
-files"; it is not the answer to "this package is broken", which is
-.BR pkg-upgrade (1)
-or a remove-and-install.
-.SH OPTIONS
+Repair restores what the manifest says\. It does not resolve, upgrade, or change
+the installed version\. It is the answer to "something modified these files"; it
+is not the answer to "this package is broken", which is pkg\-upgrade(1) or a
+remove\-and\-install\.
+
+.SH "OPTIONS"
 .TP
-.BI \-\-root " DIR"
-Filesystem root the package's files are restored under. Matches
-.BR "pkg verify \-\-root" .
-Defaults to
-.BR / .
+\f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
+Filesystem root the package's files are restored under\. Matches
+\f[CR]pkg verify \-\-root\f[R]\. Defaults to \f[CR]/\f[R]\.
 .TP
-.B \-\-dry\-run
-Report which files would be restored; write nothing.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Report which files would be restored; write nothing\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
 .PP
-.EX
+.nf
 gzip/bin: restored 2 file(s)
   /usr/bin/zcat
-  /usr/share/man/man1/gzip.1
+  /usr/share/man/man1/gzip\.1
 repaired 2 file(s)
-.EE
+.fi
+.RE
 .PP
-Under
-.BR \-\-dry\-run :
+Under \f[CR]\-\-dry\-run\f[R]:
+.RS
 .PP
-.EX
+.nf
 gzip/bin: would restore 2 file(s)
   /usr/bin/zcat
 would repair 2 file(s) (dry run; nothing written)
-.EE
-.SH EXAMPLES
-.SS The normal sequence
+.fi
+.RE
+
+.SH "EXAMPLES"
+
+.SS "The normal sequence"
+.RS
 .PP
-.EX
+.nf
 pkg verify gzip \-\-quiet
 pkg repair gzip \-\-dry\-run
 pkg repair gzip
 pkg verify gzip \-\-quiet
-.EE
-.SS Repairing one subpackage
+.fi
+.RE
+
+.SS "Repairing one subpackage"
+.RS
 .PP
-.EX
+.nf
 pkg repair gzip/bin
-.EE
-.SS Repairing after an accidental delete
+.fi
+.RE
+
+.SS "Repairing after an accidental delete"
+.RS
 .PP
-.EX
+.nf
 rm /usr/bin/gunzip
 pkg verify gzip \-\-quiet
 pkg repair gzip
-.EE
-.SS Repairing a mounted image
+.fi
+.RE
+
+.SS "Repairing a mounted image"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /mnt/image/var/lib/pkg \e
     repair coreutils \-\-root /mnt/image
-.EE
-.SS Repairing everything that drifted
+.fi
+.RE
+
+.SS "Repairing everything that drifted"
+.RS
 .PP
-.EX
-pkg \-\-json list | jq \-r '.packages[].name' | sort \-u \e
+.nf
+pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
   | while read \-r p; do
-      pkg \-\-json verify "$p" | jq \-e '.failed > 0' >/dev/null \e
+      pkg \-\-json verify "$p" | jq \-e \(aq\.failed > 0\(aq >/dev/null \e
         && pkg \-\-yes repair "$p"
     done
-.EE
-.SS Auditing before repairing
-Repair overwrites, so look first when the drift might be deliberate:
+.fi
+.RE
+
+.SS "Auditing before repairing"
 .PP
-.EX
+Repair overwrites, so look first when the drift might be deliberate:
+.RS
+.PP
+.nf
 pkg verify openssh \-\-quiet
 pkg repair openssh \-\-dry\-run
-.EE
+.fi
+.RE
 .PP
-Configuration you meant to change will be listed as drift. Repair will put it
-back.
-.SS Scripting
+Configuration you meant to change will be listed as drift\. Repair will put it
+back\.
+
+.SS "Scripting"
+.RS
 .PP
-.EX
-pkg \-\-json repair gzip \-\-dry\-run | jq '.repaired'
-pkg \-\-json \-\-yes repair gzip | jq '.repaired[].package'
-.EE
-.SS Watching what it found
+.nf
+pkg \-\-json repair gzip \-\-dry\-run | jq \(aq\.repaired\(aq
+pkg \-\-json \-\-yes repair gzip | jq \(aq\.repaired[]\.package\(aq
+.fi
+.RE
+
+.SS "Watching what it found"
+.RS
 .PP
-.EX
+.nf
 pkg \-v repair coreutils \-\-dry\-run
 pkg \-vvv repair coreutils \-\-dry\-run 2>&1 | grep drifted
-.EE
-.SH CONFIRMATION
-Repair is a system-modifying operation. At the default
-.B confirm
-level of
-.B destructive
-it does not prompt; at
-.B all
-it does. See
-.BR pkg.toml (5).
-.SH EXIT STATUS
-0 on success, including the nothing-to-do case. 1 when the name is not
-installed or the payload cannot be fetched.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-verify (1),
-.BR pkg-query (1),
-.BR pkg-upgrade (1),
-.BR pkg-install (1),
-.BR pkg.toml (5),
-.BR pkg-state (5),
-.BR pkg-repository-layout (7)
+.fi
+.RE
+
+.SH "CONFIRMATION"
+.PP
+Repair is a system\-modifying operation\. At the default \f[CR]confirm\f[R] level of
+\f[CR]destructive\f[R] it does not prompt; at \f[CR]all\f[R] it does\. See pkg\.toml(5)\.
+
+.SH "EXIT STATUS"
+.PP
+0 on success, including the nothing\-to\-do case\. 1 when the name is not
+installed or the payload cannot be fetched\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-verify(1), pkg\-query(1), pkg\-upgrade(1), pkg\-install(1),
+pkg\.toml(5), pkg\-state(5), pkg\-repository\-layout(7)

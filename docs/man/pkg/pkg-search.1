@@ -1,256 +1,295 @@
-.TH PKG\-SEARCH 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-search \- search the repository chain by name, capability or file
-.SH SYNOPSIS
-.B pkg search
-.RI [ options ]
-.I query
-.br
-.B pkg find
-.RI [ options ]
-.I query
-.SH DESCRIPTION
-Searches the repository chain, or the installed set alone under
-.BR \-\-installed .
+.TH "PKG\-SEARCH" 1
+
+.SH "NAME"
+.PP
+pkg\-search \- search the repository chain by name, capability or file
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg search\f[R] [\f[I]options\f[R]] \f[I]query\f[R]
+.PP
+\f[CR]pkg find\f[R] [\f[I]options\f[R]] \f[I]query\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Searches the repository chain, or the installed set alone under \f[CR]\-\-installed\f[R]\.
 By default the query is matched against package names; each flag adds another
-subject to match against, and the results are unioned.
+subject to match against, and the results are unioned\.
 .PP
-Name matching is a substring match. Capability matching is against the
-.IB namespace : name
-form, so
-.BR soname:libc.so.6 ,
-.BR pkgconfig:glib-2.0 .
+Name matching is a substring match\. Capability matching is against the
+\f[I]namespace\f[R]:\f[I]name\f[R] form, so \f[CR]soname:libc\.so\.6\f[R], \f[CR]pkgconfig:glib\-2\.0\f[R]\.
 .PP
-.B \-\-file
-is the odd one out: it searches the repository chain
-.I and
-the installed set, and each hit says which it came from. If installed state
-cannot be read, a warning is printed and the repository half of the answer is
-still produced.
-.SH OPTIONS
+\f[CR]\-\-file\f[R] is the odd one out: it searches the repository chain \f[I]and\f[R] the
+installed set, and each hit says which it came from\. If installed state cannot
+be read, a warning is printed and the repository half of the answer is still
+produced\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-provides
-Also match packages whose
-.I provides
-capabilities contain the query.
+\f[B]\f[CB]\-\-provides\f[B]\f[R]
+Also match packages whose \f[I]provides\f[R] capabilities contain the query\.
 .TP
-.B \-\-requires
-Also match packages whose
-.I requires
-capabilities contain the query.
+\f[B]\f[CB]\-\-requires\f[B]\f[R]
+Also match packages whose \f[I]requires\f[R] capabilities contain the query\.
 .TP
-.B \-\-conflicts
-Also match packages whose
-.I conflicts
-capabilities contain the query.
+\f[B]\f[CB]\-\-conflicts\f[B]\f[R]
+Also match packages whose \f[I]conflicts\f[R] capabilities contain the query\.
 .TP
-.B \-\-file
-Also match packages that ship a file the query names.
+\f[B]\f[CB]\-\-file\f[B]\f[R]
+Also match packages that ship a file the query names\.
 .TP
-.B \-\-installed
-Answer from the installed set alone, never consulting the repository chain.
-Building the chain index means parsing every current manifest in it -- seconds,
-and effectively the whole cost of the command -- so a question about this
-machine is far cheaper asked this way. Combines with
-.B \-\-file
-to ask which installed package ships a path.
+\f[B]\f[CB]\-\-installed\f[B]\f[R]
+Answer from the installed set alone, never consulting the repository chain\.
+Building the chain index means parsing every current manifest in it \-\-
+seconds, and effectively the whole cost of the command \-\- so a question
+about this machine is far cheaper asked this way\. Combines with \f[CR]\-\-file\f[R] to
+ask which installed package ships a path\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH FILE MATCHING
-The same rules apply whether the subject is the chain or, under
-.BR \-\-installed ,
-this machine. Matching is case-sensitive, and the slash picks the subject:
-.IP \(bu 3
-A query containing
-.B /
-matches the whole path:
-.IR /usr/bin/gzip .
-.IP \(bu 3
-A query without one matches the file name alone:
-.IR gzip ,
-which will not match
-.I /usr/bin/gzip.1
-or
-.IR /usr/share/doc/gzip/README .
+All global options apply; see pkg(1)\.
+
+.SH "FILE MATCHING"
+.PP
+The same rules apply whether the subject is the chain or, under \f[CR]\-\-installed\f[R],
+this machine\. Matching is case\-sensitive, and the slash picks the subject:
+.RS
+.IP \(bu 4
+A query containing \f[CR]/\f[R] matches the whole path: \f[CR]/usr/bin/gzip\f[R]\.
+.IP \(bu 4
+A query without one matches the file name alone: \f[I]gzip\f[R], which will not match
+\f[CR]/usr/bin/gzip\.1\f[R] or \f[CR]/usr/share/doc/gzip/README\f[R]\.
+.RE
 .PP
 Two glob characters apply to whichever subject that chose:
 .TP
-.B *
-Any run of characters,
-.B including
-.BR / .
+\f[B]\f[CB]*\f[B]\f[R]
+Any run of characters, \f[CR]including\f[R] \f[CR]/\f[R]\.
 .TP
-.B ?
-Exactly one character.
+\f[B]\f[CB]?\f[B]\f[R]
+Exactly one character\.
 .PP
-So
-.B '*.so.6'
-asks for a file name at any depth, and
-.B '/usr/lib64/*'
-asks for a directory's contents. Quote globs so the shell does not eat them.
-.SH OUTPUT
+So \f[CR]\(aq*\.so\.6\(aq\f[R] asks for a file name at any depth, and \f[CR]\(aq/usr/lib64/*\(aq\f[R] asks for
+a directory's contents\. Quote globs so the shell does not eat them\.
+
+.SH "OUTPUT"
+.PP
 Name and capability hits, collapsed to one row per package with the runtime
 subpackage classes in brackets:
+.RS
 .PP
-.EX
-alsa\-lib      1.2.16.1  [/bin, /lib]
-alsa\-lib/dev  1.2.16.1
-.EE
+.nf
+alsa\-lib      1\.2\.16\.1  [/bin, /lib]
+alsa\-lib/dev  1\.2\.16\.1
+.fi
+.RE
 .PP
-A capability hit appends what matched, past the bracket. What matched is also
+A capability hit appends what matched, past the bracket\. What matched is also
 part of what may share a row, so two subpackages that matched for different
 reasons never fold together:
+.RS
 .PP
-.EX
-openssl  3.5.7  [/lib]  (provides soname:libssl.so.3)
-.EE
+.nf
+openssl  3\.5\.7  [/lib]  (provides soname:libssl\.so\.3)
+.fi
+.RE
 .PP
-.BI \-\-collapse= none
-gives one row per subpackage instead; see
-.BR pkg (1).
-File hits are a separate table, never collapsed -- a path lives in exactly one
+\f[CR]\-\-collapse=\f[R]\f[I]none\f[R] gives one row per subpackage instead; see pkg(1)\. File hits
+are a separate table, never collapsed \-\- a path lives in exactly one
 subpackage:
+.RS
 .PP
-.EX
+.nf
 source     package    version  path
-installed  gzip/bin   1.13-4   /usr/bin/gzip
-Common     gzip/bin   1.13-4   /usr/bin/gzip
-.EE
+installed  gzip/bin   1\.13\-4   /usr/bin/gzip
+Common     gzip/bin   1\.13\-4   /usr/bin/gzip
+.fi
+.RE
 .PP
 With nothing found:
+.RS
 .PP
-.EX
+.nf
 (no matches)
-.EE
-.SH JSON
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "query": "gzip",
-  "hits": [ { "name":..., "subpkg":..., "version":...,
-              "matched": [ { "rel": "provides", "capability": "..." } ] } ],
-  "file_hits": [ { "source":..., "name":..., "subpkg":...,
-                   "version":..., "release":..., "path":... } ]
+  "hits": [ { "name":\.\.\., "subpkg":\.\.\., "version":\.\.\.,
+              "matched": [ { "rel": "provides", "capability": "\.\.\." } ] } ],
+  "file_hits": [ { "source":\.\.\., "name":\.\.\., "subpkg":\.\.\.,
+                   "version":\.\.\., "release":\.\.\., "path":\.\.\. } ]
 }
-.EE
-.SH EXAMPLES
-.SS By name
+.fi
+.RE
+
+.SH "EXAMPLES"
+
+.SS "By name"
+.RS
 .PP
-.EX
+.nf
 pkg search vim
 pkg search compress
-.EE
-.SS Who provides a shared library
+.fi
+.RE
+
+.SS "Who provides a shared library"
+.RS
 .PP
-.EX
-pkg search \-\-provides soname:libc.so.6
-pkg search \-\-provides soname:libssl.so.3
-.EE
-.SS Who provides a pkg-config module
+.nf
+pkg search \-\-provides soname:libc\.so\.6
+pkg search \-\-provides soname:libssl\.so\.3
+.fi
+.RE
+
+.SS "Who provides a pkg\-config module"
+.RS
 .PP
-.EX
-pkg search \-\-provides pkgconfig:glib\-2.0
-.EE
-.SS Who needs a shared library
+.nf
+pkg search \-\-provides pkgconfig:glib\-2\.0
+.fi
+.RE
+
+.SS "Who needs a shared library"
+.PP
 Useful before removing something:
+.RS
 .PP
-.EX
-pkg search \-\-requires soname:libfoo.so.1
-.EE
-.SS What conflicts with a capability
+.nf
+pkg search \-\-requires soname:libfoo\.so\.1
+.fi
+.RE
+
+.SS "What conflicts with a capability"
+.RS
 .PP
-.EX
+.nf
 pkg search \-\-conflicts file:/usr/bin/awk
-.EE
-.SS Which package owns a path
+.fi
+.RE
+
+.SS "Which package owns a path"
+.RS
 .PP
-.EX
+.nf
 pkg search \-\-file /usr/bin/gzip
-.EE
-.SS Which package ships a file, wherever it lives
+.fi
+.RE
+
+.SS "Which package ships a file, wherever it lives"
+.RS
 .PP
-.EX
+.nf
 pkg search \-\-file gzip
-.EE
-.SS Every shared library at version 6
+.fi
+.RE
+
+.SS "Every shared library at version 6"
+.RS
 .PP
-.EX
-pkg search \-\-file '*.so.6'
-.EE
-.SS Everything under a directory
+.nf
+pkg search \-\-file \(aq*\.so\.6\(aq
+.fi
+.RE
+
+.SS "Everything under a directory"
+.RS
 .PP
-.EX
-pkg search \-\-file '/usr/lib64/pkgconfig/*'
-pkg search \-\-file '/etc/*'
-.EE
-.SS Single-character wildcard
+.nf
+pkg search \-\-file \(aq/usr/lib64/pkgconfig/*\(aq
+pkg search \-\-file \(aq/etc/*\(aq
+.fi
+.RE
+
+.SS "Single\-character wildcard"
+.RS
 .PP
-.EX
-pkg search \-\-file 'gz?p'
-.EE
-.SS Combining subjects
+.nf
+pkg search \-\-file \(aqgz?p\(aq
+.fi
+.RE
+
+.SS "Combining subjects"
+.PP
 Name, provides and file in one query:
+.RS
 .PP
-.EX
+.nf
 pkg search ssl \-\-provides \-\-file
-.EE
-.SS Scripting
+.fi
+.RE
+
+.SS "Scripting"
+.RS
 .PP
-.EX
-pkg \-\-json search \-\-provides soname:libz.so.1 \e
-  | jq \-r '.hits[] | "\e(.name)/\e(.subpkg)"'
-.EE
+.nf
+pkg \-\-json search \-\-provides soname:libz\.so\.1 \e
+  | jq \-r \(aq\.hits[] | "\e(\.name)/\e(\.subpkg)"\(aq
+.fi
+.RE
 .PP
 Is a path owned by anything at all?
+.RS
 .PP
-.EX
-pkg \-\-json search \-\-file /usr/bin/gzip | jq '.file_hits | length'
-.EE
+.nf
+pkg \-\-json search \-\-file /usr/bin/gzip | jq \(aq\.file_hits | length\(aq
+.fi
+.RE
 .PP
 Only the installed half:
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json search \-\-file /usr/bin/gzip \e
-  | jq '.file_hits[] | select(.source == "installed")'
-.EE
-.SS Asking only about this machine
+  | jq \(aq\.file_hits[] | select(\.source == "installed")\(aq
+.fi
+.RE
+
+.SS "Asking only about this machine"
+.RS
 .PP
-.EX
+.nf
 pkg search \-\-installed vim
 pkg search \-\-installed \-\-file /usr/bin/gzip
-pkg search \-\-installed \-\-provides soname:libc.so.6
-.EE
+pkg search \-\-installed \-\-provides soname:libc\.so\.6
+.fi
+.RE
 .PP
-Cheaper than the jq filter above, because the chain index is never built at
-all rather than built and then discarded.
-.SS Searching a repository that is not configured
+Cheaper than the jq filter above, because the chain index is never built at all
+rather than built and then discarded\.
+
+.SS "Searching a repository that is not configured"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent search vim
-.EE
-.SS Why a search is slow
+.fi
+.RE
+
+.SS "Why a search is slow"
+.RS
 .PP
-.EX
-pkg \-v search \-\-file '*.so'
-.EE
+.nf
+pkg \-v search \-\-file \(aq*\.so\(aq
+.fi
+.RE
 .PP
-The
-.B \-v
-lines show the index build, which is the expensive part on a large chain. If
-the answer only concerns this machine,
-.B \-\-installed
-skips that phase entirely.
-.SH EXIT STATUS
-0 whether or not anything matched. An empty result is not an error.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-list (1),
-.BR pkg-info (1),
-.BR pkg-query (1),
-.BR pkg-install (1),
-.BR pkg-chain (7),
-.BR pkg-subpkgs (7)
+The \f[CR]\-v\f[R] lines show the index build, which is the expensive part on a large
+chain\. If the answer only concerns this machine, \f[CR]\-\-installed\f[R] skips that phase
+entirely\.
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/dependency-kinds.md
+0 whether or not anything matched\. An empty result is not an error\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-list(1), pkg\-info(1), pkg\-query(1), pkg\-install(1), pkg\-chain(7),
+pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/dependency\-kinds\.md\f[R]

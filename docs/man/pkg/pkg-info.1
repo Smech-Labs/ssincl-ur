@@ -1,145 +1,181 @@
-.TH PKG\-INFO 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-info \- print details of a manifest, by name or by path
-.SH SYNOPSIS
-.B pkg info
-.I target
-.SH DESCRIPTION
+.TH "PKG\-INFO" 1
+
+.SH "NAME"
+.PP
+pkg\-info \- print details of a manifest, by name or by path
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg info\f[R] \f[I]target\f[R]
+
+.SH "DESCRIPTION"
+.PP
 Prints the header of a package manifest: identity, payload, license, file
-count.
+count\.
 .PP
-.I target
-is resolved in one of two ways:
+\f[I]target\f[R] is resolved in one of two ways:
 .TP
-.B A path
-If the argument names an existing file, it is parsed as a manifest directly.
-This works on any manifest anywhere, including one not published in a
-repository.
+\f[B]\f[B]A path\f[B]\f[R]
+If the argument names an existing file, it is parsed as a manifest
+directly\. This works on any manifest anywhere, including one not published
+in a repository\.
 .TP
-.B A spec
-Otherwise it is treated as
-.I name
-or
-.IR name / subpkg
-and looked up in the repository chain, at the build the named pointer makes
-current -- never a maximum over whatever is on disk.
+\f[B]\f[B]A spec\f[B]\f[R]
+Otherwise it is treated as \f[I]name\f[R] or \f[I]name\f[R]/\f[I]subpkg\f[R] and looked up in the
+repository chain, at the build the named pointer makes current \-\- never a
+maximum over whatever is on disk\.
 .PP
-Because
-.B info
-renders exactly one manifest, a bare name must land on exactly one runtime
-subpackage. When several qualify, they are named and you are asked to pick:
+Because \f[CR]info\f[R] renders exactly one manifest, a bare name must land on exactly
+one runtime subpackage\. When several qualify, they are named and you are asked
+to pick:
+.RS
 .PP
-.EX
+.nf
 error: invalid argument: alsa\-lib is 3 runtime subpackages;
 name one (alsa\-lib/bin, alsa\-lib/data, alsa\-lib/lib)
-.EE
+.fi
+.RE
 .PP
-This is a repository query, not a state query. For what is actually installed,
-use
-.BR pkg-query (1).
-.SH OPTIONS
-No command-specific options. All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+This is a repository query, not a state query\. For what is actually installed,
+use pkg\-query(1)\.
+
+.SH "OPTIONS"
 .PP
-.EX
-alsa\-lib/lib 1.2.16.1-2 x86_64
-payload:  ed6c685fda519eaa113fb9f265786b3916d608cc53e7cfd9d5c8bbe5cc22cc77 (596984 bytes, tar.zst)
-license:  LGPL\-2.1\-or\-later
+No command\-specific options\. All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
+alsa\-lib/lib 1\.2\.16\.1\-2 x86_64
+payload:  ed6c685fda519eaa113fb9f265786b3916d608cc53e7cfd9d5c8bbe5cc22cc77 (596984 bytes, tar\.zst)
+license:  LGPL\-2\.1\-or\-later
 files:    4
-.EE
-.SH JSON
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "name": "alsa\-lib",
   "subpkg": "lib",
-  "version": "1.2.16.1",
+  "version": "1\.2\.16\.1",
   "release": 2,
   "arch": "x86_64",
-  "payload": { "algorithm": "tar.zst", "sha256": "...", "size": 596984 },
-  "license": "LGPL\-2.1\-or\-later",
+  "payload": { "algorithm": "tar\.zst", "sha256": "\.\.\.", "size": 596984 },
+  "license": "LGPL\-2\.1\-or\-later",
   "file_count": 4
 }
-.EE
-.SH EXAMPLES
-.SS By name
+.fi
+.RE
+
+.SH "EXAMPLES"
+
+.SS "By name"
+.RS
 .PP
-.EX
+.nf
 pkg info gzip/bin
 pkg info alsa\-lib/lib
-.EE
-.SS By path
+.fi
+.RE
+
+.SS "By path"
+.RS
 .PP
-.EX
-pkg info /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
-.EE
-.SS Against an unconfigured repository
+.nf
+pkg info /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
+.fi
+.RE
+
+.SS "Against an unconfigured repository"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent info gzip/bin
-.EE
-.SS Against a signed remote
+.fi
+.RE
+
+.SS "Against a signed remote"
+.RS
 .PP
-.EX
-pkg \-\-repo\-url http://repo.example:8082/Common \e
-    \-\-tuf\-root /etc/pkg/common.root.json info gzip/bin
-.EE
-.SS Getting the payload digest for a manual fetch
+.nf
+pkg \-\-repo\-url http://repo\.example:8082/Common \e
+    \-\-tuf\-root /etc/pkg/common\.root\.json info gzip/bin
+.fi
+.RE
+
+.SS "Getting the payload digest for a manual fetch"
+.RS
 .PP
-.EX
-sha=$(pkg \-\-json info gzip/bin | jq \-r .payload.sha256)
+.nf
+sha=$(pkg \-\-json info gzip/bin | jq \-r \.payload\.sha256)
 echo "data/${sha:0:2}/${sha:2:2}/$sha"
-.EE
-.SS Comparing what is offered with what is installed
+.fi
+.RE
+
+.SS "Comparing what is offered with what is installed"
+.RS
 .PP
-.EX
+.nf
 pkg info openssl/lib
 pkg query openssl/lib
-.EE
+.fi
+.RE
 .PP
 Differing versions mean an upgrade is pending; identical versions with
-differing payload digests mean a rebuild or a repository move. See
-.BR pkg-upgrade (1).
-.SS Licenses across a set
+differing payload digests mean a rebuild or a repository move\. See
+pkg\-upgrade(1)\.
+
+.SS "Licenses across a set"
+.RS
 .PP
-.EX
-for m in $(pkg \-\-json set show +console | jq \-r '.expanded[]'); do
-  pkg \-\-json info "$m" 2>/dev/null | jq \-r '"\e(.name)\et\e(.license)"'
+.nf
+for m in $(pkg \-\-json set show +console | jq \-r \(aq\.expanded[]\(aq); do
+  pkg \-\-json info "$m" 2>/dev/null | jq \-r \(aq"\e(\.name)\et\e(\.license)"\(aq
 done
-.EE
-.SS Sizes, largest first
+.fi
+.RE
+
+.SS "Sizes, largest first"
+.RS
 .PP
-.EX
-pkg \-\-json list \-\-all | jq \-r '.packages[] | "\e(.name)/\e(.subpkg)"' \e
+.nf
+pkg \-\-json list \-\-all | jq \-r \(aq\.packages[] | "\e(\.name)/\e(\.subpkg)"\(aq \e
   | while read \-r p; do
-      pkg \-\-json info "$p" | jq \-r '"\e(.payload.size)\et\e(.name)/\e(.subpkg)"'
+      pkg \-\-json info "$p" | jq \-r \(aq"\e(\.payload\.size)\et\e(\.name)/\e(\.subpkg)"\(aq
     done | sort \-rn | head \-20
-.EE
-.SS Verifying the signature of the same manifest
+.fi
+.RE
+
+.SS "Verifying the signature of the same manifest"
+.RS
 .PP
-.EX
-pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
-.EE
-.SS Following it to its provenance
+.nf
+pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
+.fi
+.RE
+
+.SS "Following it to its provenance"
+.RS
 .PP
-.EX
-pkg provenance verify /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
-.EE
-.SH EXIT STATUS
+.nf
+pkg provenance verify /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
+.fi
+.RE
+
+.SH "EXIT STATUS"
+.PP
 0 on success; 1 when the target is neither an existing file nor a resolvable
 spec, when a bare name is ambiguous across runtime subpackages, or when a
-pointerless repository holds the name at several builds.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-query (1),
-.BR pkg-search (1),
-.BR pkg-list (1),
-.BR pkg-verify-sig (1),
-.BR pkg-provenance (1),
-.BR pkg-chain (7),
-.BR pkg-repository-layout (7),
-.BR pkg-subpkgs (7)
+pointerless repository holds the name at several builds\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/format.md
+pkg(1), pkg\-query(1), pkg\-search(1), pkg\-list(1), pkg\-verify\-sig(1),
+pkg\-provenance(1), pkg\-chain(7), pkg\-repository\-layout(7), pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/format\.md\f[R]

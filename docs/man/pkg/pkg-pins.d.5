@@ -1,77 +1,74 @@
-.TH PKG\-PINS.D 5 "2026-10-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-pins.d \- local pins: packages this machine resolves to an exact build
-.SH SYNOPSIS
-.I /etc/pkg/pins.d/*.toml
-.SH DESCRIPTION
-Each file holds pins.
-.BR pkg-pin (1)
-writes
-.IR local.toml ;
-.BR pkg-rollback (1)
-writes
-.IR rollback\-<seq>.toml ,
-.I <seq>
-being the rollback's own transaction number. An operator may write others
-by hand. Files are read in name order; the directory is overridable with
-.BR "pkg \-\-pins\-dir" .
+.TH "PKG\-PINS.D" 5
+
+.SH "NAME"
+.PP
+pkg\-pins\.d \- local pins: packages this machine resolves to an exact build
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]/etc/pkg/pins\.d/*\.toml\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Each file holds pins\. pkg\-pin(1) writes \f[I]local\.toml\f[R]; pkg\-rollback(1) writes
+\f[I]rollback\-<seq>\.toml\f[R], \f[I]<seq>\f[R] being the rollback's own transaction number\.
+An operator may write others by hand\. Files are read in name order; the
+directory is overridable with \f[CR]pkg \-\-pins\-dir\f[R]\.
 .PP
 The pins sit above every configured repository in the chain, so the first
-answer for a pinned name is the pin. See
-.BR pkg-chain (7).
-.SH FORMAT
-.EX
+answer for a pinned name is the pin\. See pkg\-chain(7)\.
+
+.SH "FORMAT"
+.RS
+.PP
+.nf
 # written by pkg rollback \-\-to 47 (transaction #50)
 [[pin]]
 name = "openssl"
-version = "3.5.1"
+version = "3\.5\.1"
 release = 2
-sha256 = { lib = "...", bin = "..." }
+sha256 = { lib = "\.\.\.", bin = "\.\.\." }
 origin = "rollback #50"
-.EE
+.fi
+.RE
 .TP
-.B name
-The package name. A pin covers every subpackage of the name, as a
-repository's pin does.
+\f[B]\f[CB]name\f[B]\f[R]
+The package name\. A pin covers every subpackage of the name, as a
+repository's pin does\.
 .TP
-.BR version ", " release
-The build's label.
+\f[B]\f[CB]version\f[B], \f[CB]release\f[B]\f[R]
+The build's label\.
 .TP
-.B sha256
+\f[B]\f[CB]sha256\f[B]\f[R]
 Subpackage to payload digest, for every subpackage known when the pin was
-taken. Two repositories can publish one version and release with different
-bytes; the digests decide which. A subpackage without a digest here
-resolves at the pinned label from the repository serving the others.
+taken\. Two repositories can publish one version and release with different
+bytes; the digests decide which\. A subpackage without a digest here
+resolves at the pinned label from the repository serving the others\.
 .TP
-.B origin
-Free text for people.
+\f[B]\f[CB]origin\f[B]\f[R]
+Free text for people\.
 .PP
-Unknown keys are an error. One name pinned twice, in one file or across
-two, is an error naming both.
-.SH RULES
+Unknown keys are an error\. One name pinned twice, in one file or across two, is
+an error naming both\.
+
+.SH "RULES"
 .TP
-.B A pin is not a root
-It decides which build of an installed name. It neither installs the name
-nor keeps it from removal or
-.BR pkg-autoremove (1).
+\f[B]\f[B]A pin is not a root\f[B]\f[R]
+It decides which build of an installed name\. It neither installs the name
+nor keeps it from removal or pkg\-autoremove(1)\.
 .TP
-.B A pin outlives the repositories
+\f[B]\f[B]A pin outlives the repositories\f[B]\f[R]
 A name every repository dropped still resolves to its pinned build while
-some repository serves it, out of history if need be. When none does, the
-name is held and a warning says why; the pin is not dropped.
+some repository serves it, out of history if need be\. When none does, the
+name is held and a warning says why; the pin is not dropped\.
 .TP
-.B A rollback's pins need their rollback
-.I rollback\-<seq>.toml
-is ignored, with a warning, when transaction
-.I <seq>
-never committed: it is newer than the newest record, or the record of that
-number is not the rollback that names the file. The next
-.B pkg pin
-or
-.B pkg unpin
-deletes it. A record pruned from history does not unpin anything.
-.SH SEE ALSO
-.BR pkg-pin (1),
-.BR pkg-rollback (1),
-.BR pkg-history (1),
-.BR pkg-chain (7)
+\f[B]\f[B]A rollback's pins need their rollback\f[B]\f[R]
+\f[I]rollback\-<seq>\.toml\f[R] is ignored, with a warning, when transaction
+\f[I]<seq>\f[R] never committed: it is newer than the newest record, or the record
+of that number is not the rollback that names the file\. The next \f[CR]pkg pin\f[R]
+or \f[CR]pkg unpin\f[R] deletes it\. A record pruned from history does not unpin
+anything\.
+
+.SH "SEE ALSO"
+.PP
+pkg\-pin(1), pkg\-rollback(1), pkg\-history(1), pkg\-chain(7)

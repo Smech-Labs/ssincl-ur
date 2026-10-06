@@ -1,136 +1,104 @@
-.TH PKG\-HISTORY 1 "2026-10-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-history \- list the transactions this machine committed, or show one
-.SH SYNOPSIS
-.B pkg history
-.RB [ \-\-package
-.IR NAME ]
-.RB [ \-n
-.IR N ]
-.br
-.B pkg history info
-.I N
-.br
-.B pkg history export
-.I N
-.RB [ \-\-output
-.IR PATH ]
-.SH DESCRIPTION
-Every transaction that changes the installed set or the selection roots
-gets a number, a record of what it changed, and a snapshot of what was
-installed afterwards, under
-.IR /var/lib/pkg/history/ .
-The same number starts its line in
-.IR /var/log/pkg.log .
-.B pkg history
-reads those records. It needs no privilege.
+.TH "PKG\-HISTORY" 1
+
+.SH "NAME"
 .PP
-A transaction that changes nothing takes no number. Reinstalling the build
-that is already installed is not a change.
-.SS pkg history
-Lists transactions, newest first: number, time (UTC), kind, user, a
-summary of what changed, and the command as it was typed. The kind is the
-subcommand that made the transaction:
-.BR install ,
-.BR remove ,
-.BR autoremove ,
-.BR upgrade ,
-.BR upgrade-to ,
-.BR rollback ,
-.BR bundle-install ,
-.BR offline-apply ,
-.B roots
-(a selection-root change with no package change),
-.B compose
-(the transactions a composed image was built from) or
-.B apply
-(a caller that named none). The user is the
-.B sudo
-caller when there was one.
+pkg\-history \- list the transactions this machine committed, or show one
+
+.SH "SYNOPSIS"
 .PP
-A number marked
-.B !
-follows a change made outside
-.BR pkg :
-the installed set it started from is not the one the previous transaction
-left. A warning says so when the installed set is not what the newest
-transaction left.
-.SS pkg history info N
+\f[CR]pkg history\f[R] [\f[CR]\-\-package\f[R] \f[I]NAME\f[R]] [\f[CR]\-n\f[R] \f[I]N\f[R]]
+.PP
+\f[CR]pkg history info\f[R] \f[I]N\f[R]
+.PP
+\f[CR]pkg history export\f[R] \f[I]N\f[R] [\f[CR]\-\-output\f[R] \f[I]PATH\f[R]]
+
+.SH "DESCRIPTION"
+.PP
+Every transaction that changes the installed set or the selection roots gets a
+number, a record of what it changed, and a snapshot of what was installed
+afterwards, under \f[CR]/var/lib/pkg/history/\f[R]\. The same number starts its line in
+\f[CR]/var/log/pkg\.log\f[R]\. \f[CR]pkg history\f[R] reads those records\. It needs no privilege\.
+.PP
+A transaction that changes nothing takes no number\. Reinstalling the build that
+is already installed is not a change\.
+
+.SS "pkg history"
+.PP
+Lists transactions, newest first: number, time (UTC), kind, user, a summary of
+what changed, and the command as it was typed\. The kind is the subcommand that
+made the transaction: \f[CR]install\f[R], \f[CR]remove\f[R], \f[CR]autoremove\f[R], \f[CR]upgrade\f[R],
+\f[CR]upgrade\-to\f[R], \f[CR]rollback\f[R], \f[CR]bundle\-install\f[R], \f[CR]offline\-apply\f[R], \f[CR]roots\f[R] (a
+selection\-root change with no package change), \f[CR]compose\f[R] (the transactions a
+composed image was built from) or \f[CR]apply\f[R] (a caller that named none)\. The user
+is the \f[CR]sudo\f[R] caller when there was one\.
+.PP
+A number marked \f[CR]!\f[R] follows a change made outside \f[CR]pkg\f[R]: the installed set it
+started from is not the one the previous transaction left\. A warning says so
+when the installed set is not what the newest transaction left\.
+
+.SS "pkg history info N"
+.PP
 One transaction in full: the command, the user, both state digests, every
-subpackage it installed
-.RB ( + ),
-replaced
-.RB ( ~ )
-or removed
-.RB ( \- )
-with the label and payload digest on each side, the roots it added and
-dropped, and, for a rollback, its target and the pins it wrote. It also
-says when the snapshot after it has been pruned; a rollback onto it is then
-derived from a later snapshot.
-.SS pkg history export N
-Writes the installed set right after transaction
-.I N
-as a pins file, the format
-.B "pkg offline export\-pins"
-writes. It feeds
-.B "pkg upgrade \-\-to"
-or
-.BR "pkg offline bundle\-create" .
-.SH OPTIONS
+subpackage it installed (\f[CR]+\f[R]), replaced (\f[CR]~\f[R]) or removed (\f[CR]\-\f[R]) with the label
+and payload digest on each side, the roots it added and dropped, and, for a
+rollback, its target and the pins it wrote\. It also says when the snapshot
+after it has been pruned; a rollback onto it is then derived from a later
+snapshot\.
+
+.SS "pkg history export N"
+.PP
+Writes the installed set right after transaction \f[I]N\f[R] as a pins file, the format
+\f[CR]pkg offline export\-pins\f[R] writes\. It feeds \f[CR]pkg upgrade \-\-to\f[R] or
+\f[CR]pkg offline bundle\-create\f[R]\.
+
+.SH "OPTIONS"
 .TP
-.BI \-\-package " NAME"
+\f[B]\f[CB]\-\-package\f[B] \f[BI]NAME\f[B]\f[R]
 Only transactions that installed, replaced or removed a subpackage of
-.IR NAME ,
-or added or dropped it as a root.
+\f[I]NAME\f[R], or added or dropped it as a root\.
 .TP
-.BI \-n ", " \-\-limit " N"
-At most
-.I N
-transactions.
+\f[B]\f[CB]\-n\f[B], \f[CB]\-\-limit\f[B] \f[BI]N\f[B]\f[R]
+At most \f[I]N\f[R] transactions\.
 .TP
-.BI \-\-output " PATH"
-.RB ( export )
-Where to write. A directory, or a path ending in
-.BR / ,
-gets
-.IR <hostname>.history\-N.pins.toml ;
-anything else is used as given. Defaults to the current directory.
+\f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
+(\f[CR]export\f[R]) Where to write\. A directory, or a path ending in \f[CR]/\f[R], gets
+\f[I]<hostname>\.history\-N\.pins\.toml\f[R]; anything else is used as given\. Defaults
+to the current directory\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH RETENTION
-.BR pkg.toml (5)
-.B [history]
-sets how many records and snapshots are kept, 1000 and 50 by default. What
-is pruned can no longer be rolled back to. The newest is always kept.
-.SH JSON
-.EX
-{ "ok": true, "kind": "history", "records": [ ... ],
-  "breaks": [ <N>, ... ], "drift_since": <N> | null }
-.EE
+All global options apply; see pkg(1)\.
+
+.SH "RETENTION"
 .PP
-.B info
-prints
-.B history\-record
-with the record as stored;
-.B export
-prints
-.BR history\-export .
-See
-.IR pkg-cli/JSON.md .
-.SH EXAMPLES
-.EX
+pkg\.toml(5) \f[CR][history]\f[R] sets how many records and snapshots are kept, 1000 and
+50 by default\. What is pruned can no longer be rolled back to\. The newest is
+always kept\.
+
+.SH "JSON"
+.RS
+.PP
+.nf
+{ "ok": true, "kind": "history", "records": [ \.\.\. ],
+  "breaks": [ <N>, \.\.\. ], "drift_since": <N> | null }
+.fi
+.RE
+.PP
+\f[CR]info\f[R] prints \f[CR]history\-record\f[R] with the record as stored; \f[CR]export\f[R] prints
+\f[CR]history\-export\f[R]\. See \f[I]pkg\-cli/JSON\.md\f[R]\.
+
+.SH "EXAMPLES"
+.RS
+.PP
+.nf
 pkg history \-n 10
 pkg history \-\-package openssl
 pkg history info 48
-grep ' #48 ' /var/log/pkg.log
+grep \(aq #48 \(aq /var/log/pkg\.log
 pkg history export 47 \-\-output /root/
-.EE
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-rollback (1),
-.BR pkg-pin (1),
-.BR pkg-state (5),
-.BR pkg.toml (5)
+.fi
+.RE
+
+.SH "SEE ALSO"
 .PP
-.I docs/design/history.md
+pkg(1), pkg\-rollback(1), pkg\-pin(1), pkg\-state(5), pkg\.toml(5)
+.PP
+\f[I]docs/design/history\.md\f[R]

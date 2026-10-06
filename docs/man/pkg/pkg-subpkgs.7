@@ -1,233 +1,211 @@
-.TH PKG\-SUBPKGS 7 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-subpkgs \- subpackages, content classes, and what a bare name means
-.SH DESCRIPTION
-A source build produces several
-.IR subpackages ,
-each a content class carved out of the build's output. A subpackage is
-addressed as
-.IR name / subpkg
-and is the unit
-.B pkg
-installs, removes, verifies and tracks.
+.TH "PKG\-SUBPKGS" 7
+
+.SH "NAME"
 .PP
-There is no
-.I main
-subpackage.
-.I bin
-is a content class (things under
-.IR /usr/bin ),
-assigned by classification rules, so a package that ships no executables has no
-.I bin
-subpackage at all. Defaulting a bare name to
-.IB name /bin
-would refuse zlib, bash-completion, the kernel, and every Rust library crate.
-.SH CONTENT CLASSES
+pkg\-subpkgs \- subpackages, content classes, and what a bare name means
+
+.SH "DESCRIPTION"
+.PP
+A source build produces several \f[I]subpackages\f[R], each a content class carved out
+of the build's output\. A subpackage is addressed as \f[I]name\f[R]/\f[I]subpkg\f[R] and is the
+unit \f[CR]pkg\f[R] installs, removes, verifies and tracks\.
+.PP
+There is no \f[I]main\f[R] subpackage\. \f[I]bin\f[R] is a content class (things under
+\f[CR]/usr/bin\f[R]), assigned by classification rules, so a package that ships no
+executables has no \f[I]bin\f[R] subpackage at all\. Defaulting a bare name to
+\f[I]name\f[R]\f[CR]/bin\f[R] would refuse zlib, bash\-completion, the kernel, and every Rust
+library crate\.
+
+.SH "CONTENT CLASSES"
+.PP
 Common classes, in rough order of how often they matter:
 .TP
-.B bin
-Executables and their direct data.
+\f[B]\f[CB]bin\f[B]\f[R]
+Executables and their direct data\.
 .TP
-.B lib
-Shared libraries.
+\f[B]\f[CB]lib\f[B]\f[R]
+Shared libraries\.
 .TP
-.B data
-Architecture-independent runtime data.
+\f[B]\f[CB]data\f[B]\f[R]
+Architecture\-independent runtime data\.
 .TP
-.B boot
-Boot-time artifacts (kernels, initrd content).
+\f[B]\f[CB]boot\f[B]\f[R]
+Boot\-time artifacts (kernels, initrd content)\.
 .TP
-.B mod
-Kernel modules.
+\f[B]\f[CB]mod\f[B]\f[R]
+Kernel modules\.
 .TP
-.B dev
-Headers, pkg-config files, unversioned linker symlinks.
+\f[B]\f[CB]dev\f[B]\f[R]
+Headers, pkg\-config files, unversioned linker symlinks\.
 .TP
-.B staticdev
-Static archives.
+\f[B]\f[CB]staticdev\f[B]\f[R]
+Static archives\.
 .TP
-.B man
-Manual pages.
+\f[B]\f[CB]man\f[B]\f[R]
+Manual pages\.
 .TP
-.B doc
-Documentation.
+\f[B]\f[CB]doc\f[B]\f[R]
+Documentation\.
 .TP
-.B info
-GNU info pages.
+\f[B]\f[CB]info\f[B]\f[R]
+GNU info pages\.
 .TP
-.B lang
-Translations. Carries a variant suffix, one per locale:
-.IR lang/de ,
-.IR lang/zh_CN .
+\f[B]\f[CB]lang\f[B]\f[R]
+Translations\. Carries a variant suffix, one per locale: \f[I]lang/de\f[R],
+\f[I]lang/zh_CN\f[R]\.
 .TP
-.B debug
-Detached debug symbols.
+\f[B]\f[CB]debug\f[B]\f[R]
+Detached debug symbols\.
 .TP
-.B debugsrc
-The sources those symbols point at.
+\f[B]\f[CB]debugsrc\f[B]\f[R]
+The sources those symbols point at\.
 .TP
-.B source
-Source content shipped as a package.
+\f[B]\f[CB]source\f[B]\f[R]
+Source content shipped as a package\.
 .TP
-.B server
-A listening daemon.
-.SH BARE NAMES
-A bare
-.I name
-expands to the package's
-.IR "runtime content" :
-every subpackage the winning repository carries for that name, minus three
-groups.
-.TP
-.B Build-derived output
-.BR debug ,
-.BR debugsrc ,
-.BR source ,
-.BR man ,
-.BR doc ,
-.BR info ,
-.BR lang .
-.TP
-.B Development content
-.BR dev ,
-.BR staticdev .
-.TP
-.B Server daemons
-.BR server .
+\f[B]\f[CB]server\f[B]\f[R]
+A listening daemon\.
+
+.SH "BARE NAMES"
 .PP
-.B server
-is on that list because a daemon is the one content class whose mere presence
-changes what the machine
-.IR is .
-Installing samba for
-.IR smbclient ,
-or openssh for
-.IR ssh ,
-must not also land
-.I smbd
-or
-.IR sshd .
-Ask for
-.IB name /server
-by name, or opt the whole machine in with
-.B "[install] include_subpkgs"
-in
-.BR pkg.toml (5).
-.PP
-The class is the part before the first slash, so every
-.IB lang / locale
-variant is excluded by the single
-.B lang
-entry.
-.SH ADDING BACK WHAT A BARE NAME DROPS
-Two mechanisms, with different scope.
+A bare \f[I]name\f[R] expands to the package's \f[I]runtime content\f[R]: every subpackage the
+winning repository carries for that name, minus three groups\.
 .TP
-.B Per invocation
-Name the subpackage:
-.BR "pkg install vim/man openssl/dev" .
+\f[B]\f[B]Build\-derived output\f[B]\f[R]
+\f[CR]debug\f[R], \f[CR]debugsrc\f[R], \f[CR]source\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]info\f[R], \f[CR]lang\f[R]\.
 .TP
-.B Per machine
-.B "[install] include_subpkgs"
-in
-.BR pkg.toml (5)
-adds selectors to every bare-name expansion. An entry is a bare class
-.RB ( man ,
-matching that class and all its variants) or a class/variant pair
-.RB ( lang/zh_CN ,
-matching only that variant).
+\f[B]\f[B]Development content\f[B]\f[R]
+\f[CR]dev\f[R], \f[CR]staticdev\f[R]\.
+.TP
+\f[B]\f[B]Server daemons\f[B]\f[R]
+\f[CR]server\f[R]\.
 .PP
-An explicit
-.IB name / subpkg
-is validated against the repository, never passed through. A subpackage the
-winning repository does not carry is refused by name, listing what is on offer,
-rather than becoming a resolver goal with no candidates.
-.SH MULTI-INSTALLABLE PACKAGES
-A package marked multi-installable (the kernel is the canonical case) is
-tracked per version-release rather than per name. Its state directory carries a
-.I variant
-component, and
-.BR pkg-query (1)
-prints
-.RB \(dq "(variant <version>-<release>)" \(dq
-next to it. Several versions coexist by design.
-.SH PATH ENCODING
-A subpackage name can contain characters a path cannot carry verbatim. On disk
-and in target keys the logical name is escaped: for example
-.I lang/en@boldquot
-becomes
-.IR lang/en\ex40boldquot .
-This affects
-.BR pkg-repository-layout (7)
-and nothing an operator types.
-.SH EXAMPLES
-.SS Seeing what a name actually carries
+\f[CR]server\f[R] is on that list because a daemon is the one content class whose mere
+presence changes what the machine \f[I]is\f[R]\. Installing samba for \f[I]smbclient\f[R], or
+openssh for \f[I]ssh\f[R], must not also land \f[I]smbd\f[R] or \f[I]sshd\f[R]\. Ask for \f[I]name\f[R]\f[CR]/server\f[R]
+by name, or opt the whole machine in with \f[B][install] include_subpkgs\f[R] in
+pkg\.toml(5)\.
 .PP
-.EX
-pkg list \-\-all \-\-collapse=none | grep '^gzip'
-.EE
+The class is the part before the first slash, so every \f[I]lang\f[R]\f[CR]/\f[R]\f[I]locale\f[R]
+variant is excluded by the single \f[CR]lang\f[R] entry\.
+
+.SH "ADDING BACK WHAT A BARE NAME DROPS"
 .PP
-The default is collapsed instead: one row per package, with the runtime
-classes in brackets and every non-runtime subpackage still on its own row.
+Two mechanisms, with different scope\.
+.TP
+\f[B]\f[B]Per invocation\f[B]\f[R]
+Name the subpackage: \f[CR]pkg install vim/man openssl/dev\f[R]\.
+.TP
+\f[B]\f[B]Per machine\f[B]\f[R]
+\f[B][install] include_subpkgs\f[R] in pkg\.toml(5) adds selectors to every
+bare\-name expansion\. An entry is a bare class (\f[CR]man\f[R], matching that class
+and all its variants) or a class/variant pair (\f[CR]lang/zh_CN\f[R], matching only
+that variant)\.
 .PP
-.EX
-pkg list \-\-all | grep '^gzip'
-.EE
+An explicit \f[I]name\f[R]\f[CR]/\f[R]\f[I]subpkg\f[R] is validated against the repository, never passed
+through\. A subpackage the winning repository does not carry is refused by name,
+listing what is on offer, rather than becoming a resolver goal with no
+candidates\.
+
+.SH "MULTI\-INSTALLABLE PACKAGES"
 .PP
-.B \-\-collapse
-is global
-.RB ( pkg (1)),
-so the same two levels fold a transaction plan, a compose closure and a search
-result.
-.SS Seeing which subpackages a bare install would pick
+A package marked multi\-installable (the kernel is the canonical case) is
+tracked per version\-release rather than per name\. Its state directory carries a
+\f[I]variant\f[R] component, and pkg\-query(1) prints "\f[B](variant
+<version>\-<release>)\f[R]" next to it\. Several versions coexist by design\.
+
+.SH "PATH ENCODING"
+.PP
+A subpackage name can contain characters a path cannot carry verbatim\. On disk
+and in target keys the logical name is escaped: for example \f[I]lang/en@boldquot\f[R]
+becomes \f[I]lang/en\ex40boldquot\f[R]\. This affects pkg\-repository\-layout(7) and
+nothing an operator types\.
+
+.SH "EXAMPLES"
+
+.SS "Seeing what a name actually carries"
+.RS
+.PP
+.nf
+pkg list \-\-all \-\-collapse=none | grep \(aq^gzip\(aq
+.fi
+.RE
+.PP
+The default is collapsed instead: one row per package, with the runtime classes
+in brackets and every non\-runtime subpackage still on its own row\.
+.RS
+.PP
+.nf
+pkg list \-\-all | grep \(aq^gzip\(aq
+.fi
+.RE
+.PP
+\f[CR]\-\-collapse\f[R] is global (pkg(1)), so the same two levels fold a transaction
+plan, a compose closure and a search result\.
+
+.SS "Seeing which subpackages a bare install would pick"
+.PP
 The plan collapses runtime subpackages by default, which is exactly what this
-question is about -- so ask for the flat list:
+question is about \-\- so ask for the flat list:
+.RS
 .PP
-.EX
+.nf
 pkg install gzip \-\-dry\-run \-\-collapse=none
-pkg \-vvv install gzip \-\-dry\-run 2>&1 | grep '^.*goal:'
-.EE
-.SS Installing development content
+pkg \-vvv install gzip \-\-dry\-run 2>&1 | grep \(aq^\.*goal:\(aq
+.fi
+.RE
+
+.SS "Installing development content"
+.RS
 .PP
-.EX
+.nf
 pkg install openssl/dev zlib/dev
-.EE
-.SS Making manual pages the default on this machine
-In
-.IR /etc/pkg.toml :
+.fi
+.RE
+
+.SS "Making manual pages the default on this machine"
 .PP
-.EX
+In \f[CR]/etc/pkg\.toml\f[R]:
+.RS
+.PP
+.nf
 [install]
 include_subpkgs = ["man"]
-.EE
-.SS Adding one locale, not all of them
+.fi
+.RE
+
+.SS "Adding one locale, not all of them"
+.RS
 .PP
-.EX
+.nf
 [install]
 include_subpkgs = ["lang/en_US", "lang/nl"]
-.EE
-.SS Installing a daemon deliberately
+.fi
+.RE
+
+.SS "Installing a daemon deliberately"
+.RS
 .PP
-.EX
+.nf
 pkg install openssh          # ssh, scp, ssh\-keygen
 pkg install openssh/server   # and sshd
-.EE
-.SS Asking for a subpackage that does not exist
+.fi
+.RE
+
+.SS "Asking for a subpackage that does not exist"
+.RS
 .PP
-.EX
+.nf
 pkg install zlib/bin
-.EE
+.fi
+.RE
 .PP
-Fails by name and lists the subpackages zlib actually has.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-install (1),
-.BR pkg-list (1),
-.BR pkg-query (1),
-.BR pkg.toml (5),
-.BR pkg-chain (7),
-.BR pkg-sets (7),
-.BR pkg-repository-layout (7)
+Fails by name and lists the subpackages zlib actually has\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/naming.md ,
-.IR docs/components/autobuilder-classify.md ,
-.IR docs/design/debuginfo.md
+pkg(1), pkg\-install(1), pkg\-list(1), pkg\-query(1), pkg\.toml(5), pkg\-chain(7),
+pkg\-sets(7), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/naming\.md\f[R], \f[I]docs/components/autobuilder\-classify\.md\f[R],
+\f[I]docs/design/debuginfo\.md\f[R]

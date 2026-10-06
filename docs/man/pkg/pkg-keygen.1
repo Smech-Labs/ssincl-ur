@@ -1,130 +1,136 @@
-.TH PKG\-KEYGEN 1 "2026-09-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-keygen \- create the key pkg build signs with
-.SH SYNOPSIS
-.B pkg keygen
-.RB [ \-\-force ]
-.SH DESCRIPTION
-Generates an Ed25519 key and writes it to
-.IR $XDG_CONFIG_HOME/pkg/build.key ,
-or
-.I ~/.config/pkg/build.key
-when
-.B XDG_CONFIG_HOME
-is unset or not an absolute path, creating the directory if needed.
+.TH "PKG\-KEYGEN" 1
+
+.SH "NAME"
 .PP
-It is the key
-.BR pkg-build (1)
-signs with: every manifest a build emits, and the TUF metadata of the
-repository it publishes into, including that repository's self-signed
-.IR metadata/1.root.json .
-.B pkg build
-refuses to run without it, and says to run this command.
+pkg\-keygen \- create the key pkg build signs with
+
+.SH "SYNOPSIS"
 .PP
-One key per contributor, not one per build. A repository's consumers pin its
-.I 1.root.json
-once; a key that changed with every build would make every build a new,
-unrelated trust root.
-.SH OPTIONS
+\f[CR]pkg keygen\f[R] [\f[CR]\-\-force\f[R]]
+
+.SH "DESCRIPTION"
+.PP
+Generates an Ed25519 key and writes it to \f[I]$XDG_CONFIG_HOME/pkg/build\.key\f[R], or
+\f[I]~/\.config/pkg/build\.key\f[R] when \f[CR]XDG_CONFIG_HOME\f[R] is unset or not an absolute
+path, creating the directory if needed\.
+.PP
+It is the key pkg\-build(1) signs with: every manifest a build emits, and the
+TUF metadata of the repository it publishes into, including that repository's
+self\-signed \f[I]metadata/1\.root\.json\f[R]\. \f[CR]pkg build\f[R] refuses to run without it, and
+says to run this command\.
+.PP
+One key per contributor, not one per build\. A repository's consumers pin its
+\f[I]1\.root\.json\f[R] once; a key that changed with every build would make every build
+a new, unrelated trust root\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-force
-Replace an existing key. See
-.B REPLACING A KEY
-below.
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Replace an existing key\. See \f[B]REPLACING A KEY\f[R] below\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH THE KEY FILE
-32 raw bytes, the Ed25519 seed, at mode 0600: the format
-.B "pkg sign \-\-key"
-reads, so the same file signs a manifest by hand; see
-.BR pkg-sign (1).
-It is written to a temporary file at 0600 and then moved into place. Without
-.BR \-\-force ,
-an existing key is never replaced, not even by a concurrent
-.BR "pkg keygen" .
+All global options apply; see pkg(1)\.
+
+.SH "THE KEY FILE"
+.PP
+32 raw bytes, the Ed25519 seed, at mode 0600: the format \f[CR]pkg sign \-\-key\f[R]
+reads, so the same file signs a manifest by hand; see pkg\-sign(1)\. It is
+written to a temporary file at 0600 and then moved into place\. Without
+\f[CR]\-\-force\f[R], an existing key is never replaced, not even by a concurrent
+\f[CR]pkg keygen\f[R]\.
 .PP
 Treat it as the private key it is: never in a repository, never readable by
-anyone else. Back it up. Losing it means publishing nothing more into the
-repositories it signed.
-.SH REPLACING A KEY
-An output repository's
-.I 1.root.json
-names the key that created it, and only that key can publish into it again.
-After
-.BR "pkg keygen \-\-force" ,
-a build into an existing
-.B \-\-out
-directory is refused at publish time. Build into a new directory, and have its
-consumers pin the new
-.I 1.root.json
-in place of the old one.
-.SH OUTPUT
+anyone else\. Back it up\. Losing it means publishing nothing more into the
+repositories it signed\.
+
+.SH "REPLACING A KEY"
 .PP
-.EX
-wrote build key /home/u/.config/pkg/build.key
+An output repository's \f[I]1\.root\.json\f[R] names the key that created it, and only
+that key can publish into it again\. After \f[CR]pkg keygen \-\-force\f[R], a build into an
+existing \f[CR]\-\-out\f[R] directory is refused at publish time\. Build into a new
+directory, and have its consumers pin the new \f[I]1\.root\.json\f[R] in place of the old
+one\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
+wrote build key /home/u/\.config/pkg/build\.key
   public key 63d3ae8671c5afd7f61344712ec1c7de88088861226b71b8ce9aa59c4013cdff
-.EE
+.fi
+.RE
 .PP
-An existing key without
-.BR \-\-force :
+An existing key without \f[CR]\-\-force\f[R]:
+.RS
 .PP
-.EX
-error: build: /home/u/.config/pkg/build.key already exists; \-\-force replaces it, and every repo signed with the old key then needs its trust anchor re\-pinned by whoever consumes it
-.EE
-.SH JSON
+.nf
+error: build: /home/u/\.config/pkg/build\.key already exists; \-\-force replaces it, and every repo signed with the old key then needs its trust anchor re\-pinned by whoever consumes it
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
-  "path": "/home/u/.config/pkg/build.key",
-  "public_key": "63d3...cdff"
+  "path": "/home/u/\.config/pkg/build\.key",
+  "public_key": "63d3\.\.\.cdff"
 }
-.EE
-.SH FILES
+.fi
+.RE
+
+.SH "FILES"
 .TP
-.I $XDG_CONFIG_HOME/pkg/build.key
-The build key.
-.SH ENVIRONMENT
+\f[B]\f[BI]$XDG_CONFIG_HOME/pkg/build\.key\f[B]\f[R]
+The build key\.
+
+.SH "ENVIRONMENT"
 .TP
-.B XDG_CONFIG_HOME
-Base directory for the key. Ignored unless absolute; falls back to
-.IR $HOME/.config .
-.SH EXIT STATUS
-0 when the key was written. 1 when a key already exists and
-.B \-\-force
-was not given, when neither
-.B XDG_CONFIG_HOME
-nor
-.B HOME
-is set, or when the write fails.
-.SH EXAMPLES
-.SS Before the first build
+\f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
+Base directory for the key\. Ignored unless absolute; falls back to
+\f[I]$HOME/\.config\f[R]\.
+
+.SH "EXIT STATUS"
 .PP
-.EX
+0 when the key was written\. 1 when a key already exists and \f[CR]\-\-force\f[R] was not
+given, when neither \f[CR]XDG_CONFIG_HOME\f[R] nor \f[CR]HOME\f[R] is set, or when the write
+fails\.
+
+.SH "EXAMPLES"
+
+.SS "Before the first build"
+.RS
+.PP
+.nf
 pkg keygen
-pkg build ./which \-\-out ~/work/out
-.EE
-.SS Finding the public key later
+pkg build \./which \-\-out ~/work/out
+.fi
+.RE
+
+.SS "Finding the public key later"
+.PP
 Every build prints it beside the trust anchor it signed:
+.RS
 .PP
-.EX
-pkg \-\-json build ./which \-\-out ~/work/out \-\-replace | jq \-r .public_key
-.EE
-.SS A second identity
-The key path follows
-.BR XDG_CONFIG_HOME ,
-so a second identity is a second configuration directory:
+.nf
+pkg \-\-json build \./which \-\-out ~/work/out \-\-replace | jq \-r \.public_key
+.fi
+.RE
+
+.SS "A second identity"
 .PP
-.EX
-XDG_CONFIG_HOME=~/.config\-release pkg keygen
-XDG_CONFIG_HOME=~/.config\-release pkg build ./which \-\-out ~/release/out
-.EE
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-build (1),
-.BR pkg-sign (1),
-.BR pkg-repository-layout (7)
+The key path follows \f[CR]XDG_CONFIG_HOME\f[R], so a second identity is a second
+configuration directory:
+.RS
 .PP
-.IR docs/components/pkg-cli.md ,
-.IR docs/design/trust.md
+.nf
+XDG_CONFIG_HOME=~/\.config\-release pkg keygen
+XDG_CONFIG_HOME=~/\.config\-release pkg build \./which \-\-out ~/release/out
+.fi
+.RE
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-build(1), pkg\-sign(1), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/components/pkg\-cli\.md\f[R], \f[I]docs/design/trust\.md\f[R]

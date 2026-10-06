@@ -1,249 +1,220 @@
-.TH PKG\-REPOSITORY\-LAYOUT 7 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-repository-layout \- on-disk and URL layout of an Ur Project repository
-.SH DESCRIPTION
-A repository is a directory tree. The same tree is what a local
-.B path
-repository points at and what an HTTP server exposes as a
-.B url
-repository, so a mirror is a file copy and nothing more. Every path below is
-relative to the repository root.
+.TH "PKG\-REPOSITORY\-LAYOUT" 7
+
+.SH "NAME"
 .PP
-Content-addressed stores shard by the first two bytes of the hex digest:
-.IR <store>/<sha[0:2]>/<sha[2:4]>/<sha> .
-A digest is always 64 lowercase hex characters; anything else is refused rather
-than turned into a malformed path.
-.SH TREES
+pkg\-repository\-layout \- on\-disk and URL layout of an Ur Project repository
+
+.SH "DESCRIPTION"
+.PP
+A repository is a directory tree\. The same tree is what a local \f[CR]path\f[R]
+repository points at and what an HTTP server exposes as a \f[CR]url\f[R] repository, so
+a mirror is a file copy and nothing more\. Every path below is relative to the
+repository root\.
+.PP
+Content\-addressed stores shard by the first two bytes of the hex digest:
+\f[I]<store>/<sha[0:2]>/<sha[2:4]>/<sha>\f[R]\. A digest is always 64 lowercase hex
+characters; anything else is refused rather than turned into a malformed path\.
+
+.SH "TREES"
 .TP
-.I metadata/
-Signed repository metadata. See
-.B METADATA
-below.
+\f[B]\f[BI]metadata/\f[B]\f[R]
+Signed repository metadata\. See \f[CR]METADATA\f[R] below\.
 .TP
-.I pkgs/
+\f[B]\f[BI]pkgs/\f[B]\f[R]
 Package manifests, addressed by identity:
 .IP
-.I pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg-meta
+\f[I]pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg\-meta\f[R]
 .IP
-Every published build has a directory here, superseded ones included, which is
-why
-.IB name = version
-can still resolve an artifact that is no longer current.
+Every published build has a directory here, superseded ones included, which
+is why \f[I]name\f[R]\f[CR]=\f[R]\f[I]version\f[R] can still resolve an artifact that is no longer
+current\.
 .IP
 A subpackage's logical name may contain characters a path cannot carry; the
-directory component is the escaped form, for example
-.I lang/en@boldquot
-as
-.IR lang/en\ex40boldquot .
-Note that the subpackage component can itself be several path segments deep
-.RI ( lang/de ).
+directory component is the escaped form, for example \f[I]lang/en@boldquot\f[R] as
+\f[I]lang/en\ex40boldquot\f[R]\. Note that the subpackage component can itself be
+several path segments deep (\f[I]lang/de\f[R])\.
 .TP
-.I pkgs/.../provenance.toml
-A small unsigned pointer sitting beside each
-.IR pkg-meta ,
-naming the content address of that build's signed buildroot-attestation
-record. It shares the manifest's directory so it inherits the package's
-lifetime and needs no index.
-.BR pkg-provenance (1)
-starts here.
+\f[B]\f[BI]pkgs/\.\.\./provenance\.toml\f[B]\f[R]
+A small unsigned pointer sitting beside each \f[I]pkg\-meta\f[R], naming the content
+address of that build's signed buildroot\-attestation record\. It shares the
+manifest's directory so it inherits the package's lifetime and needs no
+index\. pkg\-provenance(1) starts here\.
 .TP
-.I data/
-Payload blobs, content-addressed:
+\f[B]\f[BI]data/\f[B]\f[R]
+Payload blobs, content\-addressed:
 .IP
-.I data/<sha[0:2]>/<sha[2:4]>/<sha>
+\f[I]data/<sha[0:2]>/<sha[2:4]>/<sha>\f[R]
 .IP
-No suffix. This is the canonical layout.
-.B pkg
-also accepts a flat development layout,
-.IR <dir>/<sha>.pkg-data ,
-as a fallback when reading a local directory; the error message when a blob is
-missing names the canonical path, because that is the layout to be pointing at.
+No suffix\. This is the canonical layout\. \f[CR]pkg\f[R] also accepts a flat
+development layout, \f[I]<dir>/<sha>\.pkg\-data\f[R], as a fallback when reading a
+local directory; the error message when a blob is missing names the
+canonical path, because that is the layout to be pointing at\.
 .TP
-.I provenance/
-Signed buildroot-attestation records, content-addressed. Not TUF targets:
+\f[B]\f[BI]provenance/\f[B]\f[R]
+Signed buildroot\-attestation records, content\-addressed\. Not TUF targets:
 trust flows through each record's own signature, and its digest is both its
-address and its integrity check.
+address and its integrity check\.
 .TP
-.I sources/
-Upstream source archives, content-addressed. This is what
-.B "pkg provenance download\-sources"
-fetches from, and what makes an offline reproduction possible.
+\f[B]\f[BI]sources/\f[B]\f[R]
+Upstream source archives, content\-addressed\. This is what
+\f[CR]pkg provenance download\-sources\f[R] fetches from, and what makes an offline
+reproduction possible\.
 .TP
-.I recipes/
-Recipe bundles, content-addressed. A schema-5 provenance record pins the recipe
-by content address, so
-.B "pkg provenance rebuild"
-can read the exact recipe tree out of the repository instead of being handed
-one.
+\f[B]\f[BI]recipes/\f[B]\f[R]
+Recipe bundles, content\-addressed\. A schema\-5 provenance record pins the
+recipe by content address, so \f[CR]pkg provenance rebuild\f[R] can read the exact
+recipe tree out of the repository instead of being handed one\.
 .TP
-.I license-refs/
-SPDX reference texts, content-addressed. A record carries the license texts it
-used, so a rebuild assembles the corpus from the repository rather than
-depending on an operator-supplied one.
-.SH METADATA
+\f[B]\f[BI]license\-refs/\f[B]\f[R]
+SPDX reference texts, content\-addressed\. A record carries the license texts
+it used, so a rebuild assembles the corpus from the repository rather than
+depending on an operator\-supplied one\.
+
+.SH "METADATA"
 .TP
-.I metadata/1.root.json
-The TUF root: the trust anchor. This is the file
-.B "pkg repo add"
-fetches and, with
-.BR \-\-fingerprint ,
-checks. It must be obtained out-of-band to actually authenticate anything --
-fetching it over the URL it would authenticate proves nothing. See
-.BR pkg-repos.d (5).
+\f[B]\f[BI]metadata/1\.root\.json\f[B]\f[R]
+The TUF root: the trust anchor\. This is the file \f[CR]pkg repo add\f[R] fetches
+and, with \f[CR]\-\-fingerprint\f[R], checks\. It must be obtained out\-of\-band to
+actually authenticate anything \-\- fetching it over the URL it would
+authenticate proves nothing\. See pkg\-repos\.d(5)\.
 .TP
-.I metadata/timestamp.json
-.TP
-.I metadata/snapshot.json
-.TP
-.I metadata/targets.json
-The rest of the TUF chain. A client refresh walks timestamp, then snapshot,
-then targets.
-.I targets.json
-names one build per identifier and doubles as the current-version pointer of
-last resort.
+\f[B]\f[BI]metadata/timestamp\.json\f[B]
+\f[BI]metadata/snapshot\.json\f[B]
+\f[BI]metadata/targets\.json\f[B]\f[R]
+The rest of the TUF chain\. A client refresh walks timestamp, then snapshot,
+then targets\. \f[I]targets\.json\f[R] names one build per identifier and doubles as
+the current\-version pointer of last resort\.
 .IP
 Target keys mirror the tree exactly, with forward slashes and no leading
 slash: for instance
-.IR pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg-meta ,
-.IR data/<sha[0:2]>/<sha[2:4]>/<sha> .
+\f[I]pkgs/<name>/<subpkg>/<version>/<release>/<arch>/pkg\-meta\f[R],
+\f[I]data/<sha[0:2]>/<sha[2:4]>/<sha>\f[R]\.
 .IP
-A
-.I pkgs
-target may carry
-.B payload_size
-and
-.B uncompressed_size
-in its
-.B custom
-object, denormalized at publish so a catalog view can render sizes without
-parsing every manifest.
+A \f[I]pkgs\f[R] target may carry \f[CR]payload_size\f[R] and \f[CR]uncompressed_size\f[R] in its
+\f[CR]custom\f[R] object, denormalized at publish so a catalog view can render sizes
+without parsing every manifest\.
 .TP
-.I metadata/pins.json
+\f[B]\f[BI]metadata/pins\.json\f[B]\f[R]
 The blessed pins: for each package name, the version and release that is
-current. This is the named pointer the chain reads first.
+current\. This is the named pointer the chain reads first\.
 .TP
-.I metadata/provisional_pins.json
-The staged pins, plus the repository's attested
-.B consumes
-edge. Read when no blessed
-.I pins.json
-has been published, and read deliberately by
-.BR "pkg upgrade \-\-provisional" .
-The attested edge here is what outranks the local
-.B consumes
-configuration when the chain is ordered.
+\f[B]\f[BI]metadata/provisional_pins\.json\f[B]\f[R]
+The staged pins, plus the repository's attested \f[CR]consumes\f[R] edge\. Read when
+no blessed \f[I]pins\.json\f[R] has been published, and read deliberately by
+\f[CR]pkg upgrade \-\-provisional\f[R]\. The attested edge here is what outranks the
+local \f[CR]consumes\f[R] configuration when the chain is ordered\.
 .TP
-.I metadata/sets.json
-Published set definitions: name, description, members. Ungated, and unioned
-across the chain rather than shadowed. See
-.BR pkg-sets (7).
+\f[B]\f[BI]metadata/sets\.json\f[B]\f[R]
+Published set definitions: name, description, members\. Ungated, and unioned
+across the chain rather than shadowed\. See pkg\-sets(7)\.
 .TP
-.I metadata/archive.json
-Full publication history. When a build is superseded,
-.I targets.json
-keeps only the current key and the superseded ones move here, so
-.I targets.json
-stays a bounded current set while nothing is lost.
-.B pkg
-reads it only when a command needs history -- which in practice means an
-explicit
-.IB name = version
-spec.
-.SH READING ORDER
-Given a package name,
-.B pkg
-resolves it like this:
-.IP 1. 3
-Order the configured repositories into a chain
-.RB ( pkg-chain (7)).
-.IP 2. 3
-For each repository, load pins from
-.IR pins.json ,
-else
-.IR provisional_pins.json ,
-else
-.IR targets.json .
-.IP 3. 3
-Take the first repository in the chain that pins the name. That repository
-answers for every subpackage of the name.
-.IP 4. 3
-Read the manifest at the pinned
-.I pkgs/...
-path.
-.IP 5. 3
-Fetch the payload from
-.I data/...
-by the digest the manifest carries.
-.SH EXAMPLES
-.SS Anatomy of a local repository
+\f[B]\f[BI]metadata/archive\.json\f[B]\f[R]
+Full publication history\. When a build is superseded, \f[I]targets\.json\f[R] keeps
+only the current key and the superseded ones move here, so \f[I]targets\.json\f[R]
+stays a bounded current set while nothing is lost\. \f[CR]pkg\f[R] reads it only when
+a command needs history \-\- which in practice means an explicit
+\f[I]name\f[R]\f[CR]=\f[R]\f[I]version\f[R] spec\.
+
+.SH "READING ORDER"
 .PP
-.EX
+Given a package name, \f[CR]pkg\f[R] resolves it like this:
+.RS
+.IP 1. 4
+Order the configured repositories into a chain (pkg\-chain(7))\.
+.IP 2. 4
+For each repository, load pins from \f[I]pins\.json\f[R], else
+\f[I]provisional_pins\.json\f[R], else \f[I]targets\.json\f[R]\.
+.IP 3. 4
+Take the first repository in the chain that pins the name\. That repository
+answers for every subpackage of the name\.
+.IP 4. 4
+Read the manifest at the pinned \f[I]pkgs/\.\.\.\f[R] path\.
+.IP 5. 4
+Fetch the payload from \f[I]data/\.\.\.\f[R] by the digest the manifest carries\.
+.RE
+
+.SH "EXAMPLES"
+
+.SS "Anatomy of a local repository"
+.RS
+.PP
+.nf
 ls /data/repo/Common
 ls /data/repo/Common/metadata
-.EE
-.SS Finding one build's manifest by hand
+.fi
+.RE
+
+.SS "Finding one build's manifest by hand"
+.RS
 .PP
-.EX
+.nf
 find /data/repo/Common/pkgs/gzip \-name pkg\-meta
-.EE
+.fi
+.RE
 .PP
 The supported way:
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo /data/repo/Common info gzip/bin
-.EE
-.SS Reading a manifest that is not in any repository
-.B "pkg info"
-takes a path when the argument names an existing file:
+.fi
+.RE
+
+.SS "Reading a manifest that is not in any repository"
 .PP
-.EX
-pkg info /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
-.EE
-.SS Locating a payload blob from a manifest
+\f[CR]pkg info\f[R] takes a path when the argument names an existing file:
+.RS
 .PP
-.EX
+.nf
+pkg info /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
+.fi
+.RE
+
+.SS "Locating a payload blob from a manifest"
+.RS
+.PP
+.nf
 sha=$(pkg \-\-repo /data/repo/Common \-\-json info gzip/bin \e
-      | jq \-r .payload.sha256)
+      | jq \-r \.payload\.sha256)
 ls \-l /data/repo/Common/data/${sha:0:2}/${sha:2:2}/$sha
-.EE
-.SS Serving a repository over HTTP
+.fi
+.RE
+
+.SS "Serving a repository over HTTP"
+.PP
 Any static file server rooted at the repository directory is a complete
-repository. Clients then use:
+repository\. Clients then use:
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo\-url http://host:8082/Common \e
-    \-\-tuf\-root /etc/pkg/common.root.json list \-\-all
-.EE
-.SS Mirroring
+    \-\-tuf\-root /etc/pkg/common\.root\.json list \-\-all
+.fi
+.RE
+
+.SS "Mirroring"
+.RS
 .PP
-.EX
+.nf
 rsync \-a \-\-delete host::repo/Common/ /srv/mirror/Common/
-.EE
+.fi
+.RE
 .PP
-Then configure it as a
-.B path
-repository; see
-.BR pkg-repos.d (5).
-.SS Following a build back to its sources
+Then configure it as a \f[CR]path\f[R] repository; see pkg\-repos\.d(5)\.
+
+.SS "Following a build back to its sources"
+.RS
 .PP
-.EX
+.nf
 pkg provenance verify gzip
 pkg provenance download\-sources gzip \-\-out /tmp/gzip\-src
-.EE
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-info (1),
-.BR pkg-repo (1),
-.BR pkg-provenance (1),
-.BR pkg-bundle (1),
-.BR pkg-repos.d (5),
-.BR pkg-state (5),
-.BR pkg-chain (7),
-.BR pkg-sets (7),
-.BR pkg-subpkgs (7)
+.fi
+.RE
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/repo.md ,
-.IR docs/design/format.md ,
-.IR docs/design/trust.md ,
-.IR docs/design/buildroot-attestation.md ,
-.IR docs/components/repo-layout.md
+pkg(1), pkg\-info(1), pkg\-repo(1), pkg\-provenance(1), pkg\-bundle(1),
+pkg\-repos\.d(5), pkg\-state(5), pkg\-chain(7), pkg\-sets(7), pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/repo\.md\f[R], \f[I]docs/design/format\.md\f[R], \f[I]docs/design/trust\.md\f[R],
+\f[I]docs/design/buildroot\-attestation\.md\f[R], \f[I]docs/components/repo\-layout\.md\f[R]

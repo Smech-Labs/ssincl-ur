@@ -1,98 +1,125 @@
-.TH PKG\-COMPLETION 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-completion \- print a shell completion script
-.SH SYNOPSIS
-.B pkg completion
-.I shell
-.SH DESCRIPTION
-Prints a completion script for
-.I shell
-on stdout. Nothing is installed; redirect it where your shell expects it.
+.TH "PKG\-COMPLETION" 1
+
+.SH "NAME"
 .PP
-.I shell
-is one of
-.BR bash ,
-.BR zsh ,
-.BR fish ,
-.BR elvish ,
-.BR powershell .
+pkg\-completion \- print a shell completion script
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg completion\f[R] \f[I]shell\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Prints a completion script for \f[I]shell\f[R] on stdout\. Nothing is installed;
+redirect it where your shell expects it\.
+.PP
+\f[I]shell\f[R] is one of \f[CR]bash\f[R], \f[CR]zsh\f[R], \f[CR]fish\f[R], \f[CR]elvish\f[R], \f[CR]powershell\f[R]\.
 .PP
 The script is generated from the command definition, so it always matches the
-binary that produced it. Regenerate it after upgrading
-.BR pkg .
+binary that produced it\. Regenerate it after upgrading \f[CR]pkg\f[R]\.
 .PP
-Completion covers subcommands, aliases and flags. It does not complete package
-names, which would require querying the repository chain on every keystroke.
-.SH OPTIONS
-No command-specific options.
-.SH EXAMPLES
-.SS bash, system-wide
+Completion covers subcommands, aliases and flags\. It does not complete package
+names, which would require querying the repository chain on every keystroke\.
+
+.SH "OPTIONS"
 .PP
-.EX
+No command\-specific options\.
+
+.SH "EXAMPLES"
+
+.SS "bash, system\-wide"
+.RS
+.PP
+.nf
 pkg completion bash > /usr/share/bash\-completion/completions/pkg
-.EE
-.SS bash, for one user
+.fi
+.RE
+
+.SS "bash, for one user"
+.RS
 .PP
-.EX
-mkdir \-p ~/.local/share/bash\-completion/completions
-pkg completion bash > ~/.local/share/bash\-completion/completions/pkg
-.EE
-.SS bash, in the current shell only
+.nf
+mkdir \-p ~/\.local/share/bash\-completion/completions
+pkg completion bash > ~/\.local/share/bash\-completion/completions/pkg
+.fi
+.RE
+
+.SS "bash, in the current shell only"
+.RS
 .PP
-.EX
+.nf
 source <(pkg completion bash)
-.EE
-.SS zsh, system-wide
+.fi
+.RE
+
+.SS "zsh, system\-wide"
+.RS
 .PP
-.EX
+.nf
 pkg completion zsh > /usr/share/zsh/site\-functions/_pkg
-.EE
-.SS zsh, for one user
+.fi
+.RE
+
+.SS "zsh, for one user"
+.RS
 .PP
-.EX
-mkdir \-p ~/.zfunc
-pkg completion zsh > ~/.zfunc/_pkg
-.EE
+.nf
+mkdir \-p ~/\.zfunc
+pkg completion zsh > ~/\.zfunc/_pkg
+.fi
+.RE
 .PP
-With
-.B "fpath=(~/.zfunc $fpath)"
-before
-.B compinit
-in
-.IR ~/.zshrc .
-.SS fish
+With \f[CR]fpath=(~/\.zfunc $fpath)\f[R] before \f[CR]compinit\f[R] in \f[I]~/\.zshrc\f[R]\.
+
+.SS "fish"
+.RS
 .PP
-.EX
-pkg completion fish > ~/.config/fish/completions/pkg.fish
-.EE
-.SS elvish
+.nf
+pkg completion fish > ~/\.config/fish/completions/pkg\.fish
+.fi
+.RE
+
+.SS "elvish"
+.RS
 .PP
-.EX
-pkg completion elvish > ~/.config/elvish/lib/pkg.elv
-.EE
-.SS Regenerating after an upgrade
+.nf
+pkg completion elvish > ~/\.config/elvish/lib/pkg\.elv
+.fi
+.RE
+
+.SS "Regenerating after an upgrade"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade pkg\-cli
 pkg completion bash > /usr/share/bash\-completion/completions/pkg
-.EE
-.SS Checking what was generated
+.fi
+.RE
+
+.SS "Checking what was generated"
+.RS
 .PP
-.EX
+.nf
 pkg completion bash | head \-20
 pkg completion bash | wc \-l
-.EE
-.SS In a package recipe or an image bake
+.fi
+.RE
+
+.SS "In a package recipe or an image bake"
+.RS
 .PP
-.EX
+.nf
 install \-Dm0644 <(pkg completion bash) \e
     "$DESTDIR/usr/share/bash\-completion/completions/pkg"
 install \-Dm0644 <(pkg completion zsh) \e
     "$DESTDIR/usr/share/zsh/site\-functions/_pkg"
-.EE
-.SH EXIT STATUS
-0 on success. 1 when
-.I shell
-is not one of the supported values.
-.SH SEE ALSO
-.BR pkg (1)
+.fi
+.RE
+
+.SH "EXIT STATUS"
+.PP
+0 on success\. 1 when \f[I]shell\f[R] is not one of the supported values\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1)

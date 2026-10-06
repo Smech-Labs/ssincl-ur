@@ -1,120 +1,155 @@
-.TH PKG\-SIGN 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-sign \- sign a package manifest
-.SH SYNOPSIS
-.B pkg sign
-.I manifest
-.BI \-\-key " FILE"
-.SH DESCRIPTION
-Signs a package manifest in place with an Ed25519 key.
+.TH "PKG\-SIGN" 1
+
+.SH "NAME"
+.PP
+pkg\-sign \- sign a package manifest
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg sign\f[R] \f[I]manifest\f[R] \f[CR]\-\-key\f[R] \f[I]FILE\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Signs a package manifest in place with an Ed25519 key\.
 .PP
 The manifest is read, its signature block is set to the signing key's public
 half, the canonical byte form is signed, and the result is written back
-atomically (temporary file, then rename). The file on disk after a successful
-sign is the canonical serialization, which is what
-.BR pkg-verify-sig (1)
-and every consumer verifies against.
+atomically (temporary file, then rename)\. The file on disk after a successful
+sign is the canonical serialization, which is what pkg\-verify\-sig(1) and every
+consumer verifies against\.
 .PP
-This is a producer-side tool. An ordinary client machine never needs it.
-.SH OPTIONS
+This is a producer\-side tool\. An ordinary client machine never needs it\.
+
+.SH "OPTIONS"
 .TP
-.BI \-\-key " FILE"
-Required. Ed25519 private key: exactly 32 raw bytes. Not PEM, not hex, not
-OpenSSH format. A file of any other length is refused with its actual length.
+\f[B]\f[CB]\-\-key\f[B] \f[BI]FILE\f[B]\f[R]
+Required\. Ed25519 private key: exactly 32 raw bytes\. Not PEM, not hex, not
+OpenSSH format\. A file of any other length is refused with its actual
+length\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
 .PP
-.EX
-signed /srv/build/pkg\-meta with 3a7f...c2e1
-.EE
-.SH JSON
+.nf
+signed /srv/build/pkg\-meta with 3a7f\.\.\.c2e1
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "manifest": "/srv/build/pkg\-meta",
-  "public_key": "3a7f...c2e1",
-  "signature": "9d41...80ab"
+  "public_key": "3a7f\.\.\.c2e1",
+  "signature": "9d41\.\.\.80ab"
 }
-.EE
-.SH KEY HANDLING
-The private key is 32 raw bytes on disk. Treat it accordingly: restrictive
+.fi
+.RE
+
+.SH "KEY HANDLING"
+.PP
+The private key is 32 raw bytes on disk\. Treat it accordingly: restrictive
 permissions, never in a repository, never in a shell history, never passed on a
-command line as a value.
+command line as a value\.
 .PP
 The public half is derived from the private key, so nothing needs to be
-supplied for it. It is emitted after signing, which is where the hex string
-that
-.B "pkg compose \-\-trust\-key"
-wants comes from.
-.SH EXAMPLES
-.SS Signing one manifest
+supplied for it\. It is emitted after signing, which is where the hex string
+that \f[CR]pkg compose \-\-trust\-key\f[R] wants comes from\.
+
+.SH "EXAMPLES"
+
+.SS "Signing one manifest"
+.RS
 .PP
-.EX
-pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release.key
-.EE
-.SS Checking the result
+.nf
+pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release\.key
+.fi
+.RE
+
+.SS "Checking the result"
+.RS
 .PP
-.EX
+.nf
 pkg verify\-sig /srv/build/gzip/bin/pkg\-meta
-.EE
-.SS Capturing the public key for a compose
+.fi
+.RE
+
+.SS "Capturing the public key for a compose"
+.RS
 .PP
-.EX
+.nf
 PUBKEY=$(pkg \-\-json sign /srv/build/gzip/bin/pkg\-meta \e
-         \-\-key /etc/pkg/keys/release.key | jq \-r .public_key)
+         \-\-key /etc/pkg/keys/release\.key | jq \-r \.public_key)
 pkg compose root \-\-output /srv/roots/x \e
     \-\-closure gzip \-\-trust\-key "$PUBKEY"
-.EE
-.SS Signing a tree of manifests
+.fi
+.RE
+
+.SS "Signing a tree of manifests"
+.RS
 .PP
-.EX
+.nf
 find /srv/build \-name pkg\-meta \-print0 \e
-  | xargs \-0 \-n1 \-I{} pkg sign {} \-\-key /etc/pkg/keys/release.key
-.EE
-.SS Verifying the whole tree afterwards
+  | xargs \-0 \-n1 \-I{} pkg sign {} \-\-key /etc/pkg/keys/release\.key
+.fi
+.RE
+
+.SS "Verifying the whole tree afterwards"
+.RS
 .PP
-.EX
+.nf
 find /srv/build \-name pkg\-meta \-print0 \e
   | xargs \-0 \-n1 pkg verify\-sig
-.EE
-.SS Confirming a key file is the right shape
+.fi
+.RE
+
+.SS "Confirming a key file is the right shape"
+.RS
 .PP
-.EX
-stat \-c %s /etc/pkg/keys/release.key
-.EE
+.nf
+stat \-c %s /etc/pkg/keys/release\.key
+.fi
+.RE
 .PP
-Must be exactly 32. Anything else is refused:
+Must be exactly 32\. Anything else is refused:
+.RS
 .PP
-.EX
+.nf
 error: sign: key file must be 32 raw bytes (got 64)
-.EE
-.SS Re-signing after a key rotation
+.fi
+.RE
+
+.SS "Re\-signing after a key rotation"
+.RS
 .PP
-.EX
+.nf
 pkg verify\-sig /srv/build/gzip/bin/pkg\-meta   # old key
-pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release\-2027.key
+pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release\-2027\.key
 pkg verify\-sig /srv/build/gzip/bin/pkg\-meta   # new key
-.EE
+.fi
+.RE
 .PP
 Composed artifacts can trust both during the overlap:
+.RS
 .PP
-.EX
+.nf
 pkg compose root \-\-output /srv/roots/x \-\-closure gzip \e
     \-\-trust\-key "$OLD_PUBKEY" \-\-trust\-key "$NEW_PUBKEY"
-.EE
-.SH EXIT STATUS
-0 on success. 1 when the key file is not 32 bytes, the manifest cannot be
-parsed, or the write fails.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-verify-sig (1),
-.BR pkg-compose (1),
-.BR pkg-info (1),
-.BR pkg-provenance (1),
-.BR pkg-repository-layout (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/trust.md ,
-.IR docs/components/pkg-sign.md
+0 on success\. 1 when the key file is not 32 bytes, the manifest cannot be
+parsed, or the write fails\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-verify\-sig(1), pkg\-compose(1), pkg\-info(1), pkg\-provenance(1),
+pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/trust\.md\f[R], \f[I]docs/components/pkg\-sign\.md\f[R]

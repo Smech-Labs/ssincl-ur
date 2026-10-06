@@ -1,193 +1,223 @@
-.TH PKG\-VERIFY 1 "2026-08-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-verify \- verify the on-disk state of an installed package
-.SH SYNOPSIS
-.B pkg verify
-.RI [ options ]
-.I name
-.br
-.B pkg check
-.RI [ options ]
-.I name
-.SH DESCRIPTION
+.TH "PKG\-VERIFY" 1
+
+.SH "NAME"
+.PP
+pkg\-verify \- verify the on\-disk state of an installed package
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg verify\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+.PP
+\f[CR]pkg check\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+
+.SH "DESCRIPTION"
+.PP
 Checks every file an installed package's manifest claims against what is
-actually on disk.
+actually on disk\.
 .PP
-.I name
-may be a bare name, which verifies every installed subpackage of it, or
-.IR name / subpkg .
+\f[I]name\f[R] may be a bare name, which verifies every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R]\.
 .PP
-Each file gets one verdict. For a regular file: existence, that it is a regular
-file, size, permission bits, then sha256. For a symlink: existence, that it is
-a symlink, and its target. For a directory: existence and that it is a
-directory.
+Each file gets one verdict\. For a regular file: existence, that it is a regular
+file, size, permission bits, then sha256\. For a symlink: existence, that it is
+a symlink, and its target\. For a directory: existence and that it is a
+directory\.
 .PP
-This detects drift, whether accidental (a hand-edit, a failed write) or not (a
-tampered binary). It is not a substitute for signature verification of the
-repository -- the manifest itself is what is being trusted here. See
-.BR pkg-verify-sig (1).
-.SH OPTIONS
+This detects drift, whether accidental (a hand\-edit, a failed write) or not (a
+tampered binary)\. It is not a substitute for signature verification of the
+repository \-\- the manifest itself is what is being trusted here\. See
+pkg\-verify\-sig(1)\.
+
+.SH "OPTIONS"
 .TP
-.BI \-\-root " DIR"
-Filesystem root the package's absolute paths are checked against. Defaults to
-.BR / ,
-the live system. Point it at a staged tree or a mounted image to verify
-offline.
+\f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
+Filesystem root the package's absolute paths are checked against\. Defaults
+to \f[CR]/\f[R], the live system\. Point it at a staged tree or a mounted image to
+verify offline\.
 .TP
-.B \-\-quiet
-Report only files that fail; omit the
-.B ok
-lines.
+\f[B]\f[CB]\-\-quiet\f[B]\f[R]
+Report only files that fail; omit the \f[CR]ok\f[R] lines\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.PP
 One block per subpackage, one line per file:
+.RS
 .PP
-.EX
+.nf
 gzip/bin
   ok    f /usr/bin/gzip
   ok    l /usr/bin/gunzip
   FAIL  sha256 /usr/bin/zcat
-  FAIL  missing /usr/share/man/man1/gzip.1
-.EE
+  FAIL  missing /usr/share/man/man1/gzip\.1
+.fi
+.RE
 .PP
-The token after
-.B ok
-is the file type
-.RB ( f ", " l ", " d ).
-The token after
-.B FAIL
+The token after \f[CR]ok\f[R] is the file type (\f[CR]f\f[R], \f[CR]l\f[R], \f[CR]d\f[R])\. The token after \f[CR]FAIL\f[R]
 is why:
 .TP
-.B missing
-Not present at all.
+\f[B]\f[CB]missing\f[B]\f[R]
+Not present at all\.
 .TP
-.B type
-Present, but not the expected kind.
+\f[B]\f[CB]type\f[B]\f[R]
+Present, but not the expected kind\.
 .TP
-.B mode
-Permission bits differ.
+\f[B]\f[CB]mode\f[B]\f[R]
+Permission bits differ\.
 .TP
-.B size
-Size differs.
+\f[B]\f[CB]size\f[B]\f[R]
+Size differs\.
 .TP
-.B sha256
-Content differs.
+\f[B]\f[CB]sha256\f[B]\f[R]
+Content differs\.
 .TP
-.B target
-Symlink points somewhere else.
+\f[B]\f[CB]target\f[B]\f[R]
+Symlink points somewhere else\.
 .TP
-.B io
-Unreadable.
+\f[B]\f[CB]io\f[B]\f[R]
+Unreadable\.
 .PP
-When anything failed, the command exits non-zero with:
+When anything failed, the command exits non\-zero with:
+.RS
 .PP
-.EX
+.nf
 error: verify: 2 of 47 files failed verification;
-run 'pkg repair gzip' to restore them from the package
-.EE
-.SH JSON
+run \(aqpkg repair gzip\(aq to restore them from the package
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": false,
   "checked": 47,
   "failed": 2,
   "packages": [ { "package": "gzip/bin",
-                  "problems": [ "FAIL  sha256 /usr/bin/zcat", ... ] } ]
+                  "problems": [ "FAIL  sha256 /usr/bin/zcat", \.\.\. ] } ]
 }
-.EE
+.fi
+.RE
 .PP
-Note that
-.B ok
-here reflects the verification result, not command success. Only failing lines
-appear in
-.BR problems .
-.SH EXAMPLES
-.SS Verify one package
+Note that \f[CR]ok\f[R] here reflects the verification result, not command success\. Only
+failing lines appear in \f[CR]problems\f[R]\.
+
+.SH "EXAMPLES"
+
+.SS "Verify one package"
+.RS
 .PP
-.EX
+.nf
 pkg verify gzip
 pkg verify gzip \-\-quiet
-.EE
-.SS Verify one subpackage
+.fi
+.RE
+
+.SS "Verify one subpackage"
+.RS
 .PP
-.EX
+.nf
 pkg verify gzip/bin
-.EE
-.SS Verify everything installed
+.fi
+.RE
+
+.SS "Verify everything installed"
+.RS
 .PP
-.EX
-pkg \-\-json list | jq \-r '.packages[].name' | sort \-u \e
+.nf
+pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
   | while read \-r p; do pkg verify "$p" \-\-quiet || true; done
-.EE
+.fi
+.RE
 .PP
 Or, keeping only the failures:
+.RS
 .PP
-.EX
-pkg \-\-json list | jq \-r '.packages[].name' | sort \-u \e
+.nf
+pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
   | while read \-r p; do
       pkg verify "$p" \-\-quiet 2>/dev/null | grep FAIL
     done
-.EE
-.SS Verify a mounted image
-Both flags are needed:
-.B \-\-state\-root
-picks the database,
-.B \-\-root
-picks the filesystem.
+.fi
+.RE
+
+.SS "Verify a mounted image"
 .PP
-.EX
+Both flags are needed: \f[CR]\-\-state\-root\f[R] picks the database, \f[CR]\-\-root\f[R] picks the
+filesystem\.
+.RS
+.PP
+.nf
 pkg \-\-state\-root /mnt/image/var/lib/pkg \e
     verify coreutils \-\-root /mnt/image
-.EE
-.SS Verify a composed root
+.fi
+.RE
+
+.SS "Verify a composed root"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /srv/roots/minimal/var/lib/pkg \e
     verify coreutils \-\-root /srv/roots/minimal
-.EE
-.SS Just the count
+.fi
+.RE
+
+.SS "Just the count"
+.RS
 .PP
-.EX
-pkg \-\-json verify coreutils | jq '{checked, failed}'
-.EE
-.SS Just the drifted paths
+.nf
+pkg \-\-json verify coreutils | jq \(aq{checked, failed}\(aq
+.fi
+.RE
+
+.SS "Just the drifted paths"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json verify coreutils \e
-  | jq \-r '.packages[].problems[]' | awk '{print $3}'
-.EE
-.SS Distinguishing config drift from tampering
+  | jq \-r \(aq\.packages[]\.problems[]\(aq | awk \(aq{print $3}\(aq
+.fi
+.RE
+
+.SS "Distinguishing config drift from tampering"
+.PP
 Permission and content changes on a binary are worth investigating; content
 changes on a configuration file usually are not, since that is what
 configuration is for:
+.RS
 .PP
-.EX
-pkg verify openssh \-\-quiet | grep \-v ' /etc/'
-.EE
-.SS Fixing what verify found
+.nf
+pkg verify openssh \-\-quiet | grep \-v \(aq /etc/\(aq
+.fi
+.RE
+
+.SS "Fixing what verify found"
+.RS
 .PP
-.EX
+.nf
 pkg repair gzip \-\-dry\-run
 pkg repair gzip
 pkg verify gzip \-\-quiet
-.EE
-.SS Watching the scan
+.fi
+.RE
+
+.SS "Watching the scan"
+.RS
 .PP
-.EX
+.nf
 pkg \-v verify coreutils
 pkg \-vvv verify coreutils 2>&1 | grep FAIL
-.EE
-.SH EXIT STATUS
-0 when every file verified. 1 when any file failed, or when the name is not
-installed.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-repair (1),
-.BR pkg-query (1),
-.BR pkg-verify-sig (1),
-.BR pkg-provenance (1),
-.BR pkg-state (5),
-.BR pkg-subpkgs (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
+.PP
+0 when every file verified\. 1 when any file failed, or when the name is not
+installed\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-repair(1), pkg\-query(1), pkg\-verify\-sig(1), pkg\-provenance(1),
+pkg\-state(5), pkg\-subpkgs(7)

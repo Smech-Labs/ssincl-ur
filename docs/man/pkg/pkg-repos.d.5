@@ -1,229 +1,225 @@
-.TH PKG\-REPOS.D 5 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-repos.d \- repository drop-in configuration for pkg
-.SH SYNOPSIS
-.I /etc/pkg/repos.d/*.toml
-.br
-.I /etc/pkg/*.root.json
-.SH DESCRIPTION
-Repositories are configured as drop-in TOML files under
-.IR /etc/pkg/repos.d ,
-one file per repository, so a repository can be added or parked by adding or
-editing a single file.
+.TH "PKG\-REPOS.D" 5
+
+.SH "NAME"
 .PP
-Only files whose name ends in
-.B .toml
-are read. Files are read in filename order, which is why the conventional name
-carries a numeric prefix; the actual precedence order is computed afterwards
-from consume edges and priorities (see
-.BR pkg-chain (7)).
+pkg\-repos\.d \- repository drop\-in configuration for pkg
+
+.SH "SYNOPSIS"
 .PP
-A missing directory is not an error. It means "no configured repositories",
-which lets
-.B "pkg \-\-repo"
-or
-.B "pkg \-\-repo\-url"
-stand alone.
+\f[CR]/etc/pkg/repos\.d/*\.toml\f[R]
 .PP
-The directory is overridable per invocation with
-.BR "pkg \-\-repos\-dir" .
+\f[CR]/etc/pkg/*\.root\.json\f[R]
+
+.SH "DESCRIPTION"
 .PP
-Hand-editing works, but
-.BR pkg-repo (1)
-is the supported way to manage these files: it derives the name, fetches and
-checks the trust anchor, picks a priority, validates the resulting chain, and
-writes both files atomically.
-.SH KEYS
-Unknown keys are an error.
+Repositories are configured as drop\-in TOML files under \f[CR]/etc/pkg/repos\.d\f[R], one
+file per repository, so a repository can be added or parked by adding or
+editing a single file\.
+.PP
+Only files whose name ends in \f[CR]\.toml\f[R] are read\. Files are read in filename
+order, which is why the conventional name carries a numeric prefix; the actual
+precedence order is computed afterwards from consume edges and priorities (see
+pkg\-chain(7))\.
+.PP
+A missing directory is not an error\. It means "no configured repositories",
+which lets \f[CR]pkg \-\-repo\f[R] or \f[CR]pkg \-\-repo\-url\f[R] stand alone\.
+.PP
+The directory is overridable per invocation with \f[CR]pkg \-\-repos\-dir\f[R]\.
+.PP
+Hand\-editing works, but pkg\-repo(1) is the supported way to manage these files:
+it derives the name, fetches and checks the trust anchor, picks a priority,
+validates the resulting chain, and writes both files atomically\.
+
+.SH "KEYS"
+.PP
+Unknown keys are an error\.
 .TP
-.BI name " = " \(dqSTRING\(dq
-Required. The repository's name, as the chain and error messages refer to it,
-and as other drop-ins name it in
-.BR consumes .
-Must not be empty. Two enabled drop-ins carrying the same name are refused.
+\f[B]\f[CB]name\f[B] \f[BI]=\f[B] \f[CB]"STRING"\f[B]\f[R]
+Required\. The repository's name, as the chain and error messages refer to
+it, and as other drop\-ins name it in \f[CR]consumes\f[R]\. Must not be empty\. Two
+enabled drop\-ins carrying the same name are refused\.
 .TP
-.BI url " = " \(dqSTRING\(dq
-Base URL of a remote repository, for example
-.IR http://host:8082/Common .
-Metadata is expected under
-.IR <url>/metadata/ .
-Requires
-.BR tuf_root .
-Mutually exclusive with
-.BR path .
+\f[B]\f[CB]url\f[B] \f[BI]=\f[B] \f[CB]"STRING"\f[B]\f[R]
+Base URL of a remote repository, for example \f[I]http://host:8082/Common\f[R]\.
+Metadata is expected under \f[I]<url>/metadata/\f[R]\. Requires \f[CR]tuf_root\f[R]\.
+Mutually exclusive with \f[CR]path\f[R]\.
 .TP
-.BI tuf_root " = " \(dqPATH\(dq
-Path to the TUF trust anchor
-.RI ( 1.root.json
-content) for this repository. Required whenever
-.B url
-is set: remote manifests need a trust anchor. The anchor must be obtained
-out-of-band, never over the same URL the metadata lives at. See
-.B TRUST ANCHORS
-below.
+\f[B]\f[CB]tuf_root\f[B] \f[BI]=\f[B] \f[CB]"PATH"\f[B]\f[R]
+Path to the TUF trust anchor (\f[I]1\.root\.json\f[R] content) for this repository\.
+Required whenever \f[CR]url\f[R] is set: remote manifests need a trust anchor\. The
+anchor must be obtained out\-of\-band, never over the same URL the metadata
+lives at\. See \f[B]TRUST ANCHORS\f[R] below\.
 .TP
-.BI path " = " \(dqPATH\(dq
-Filesystem path to a local repository root. Mutually exclusive with
-.BR url .
-Its metadata is read unverified, so it takes no
-.BR tuf_root .
+\f[B]\f[CB]path\f[B] \f[BI]=\f[B] \f[CB]"PATH"\f[B]\f[R]
+Filesystem path to a local repository root\. Mutually exclusive with \f[CR]url\f[R]\.
+Its metadata is read unverified, so it takes no \f[CR]tuf_root\f[R]\.
 .TP
-.BI priority " = " INTEGER
-Chain priority. Higher sorts earlier among repositories that no consume edge
-relates. Default 0. A consumed repository can never outrank its consumer,
-whatever the priorities say.
+\f[B]\f[CB]priority\f[B] \f[BI]=\f[B] \f[CB]INTEGER\f[B]\f[R]
+Chain priority\. Higher sorts earlier among repositories that no consume
+edge relates\. Default 0\. A consumed repository can never outrank its
+consumer, whatever the priorities say\.
 .TP
-.BI enabled " = " true | false
-Whether the repository participates. Default
-.BR true .
-A disabled drop-in keeps its URL, anchor, priority and edges, so parking a
-repository costs nothing to undo.
+\f[B]\f[CB]enabled\f[B] \f[BI]=\f[B] \f[CB]true\f[B]|\f[CB]false\f[B]\f[R]
+Whether the repository participates\. Default \f[CR]true\f[R]\. A disabled drop\-in
+keeps its URL, anchor, priority and edges, so parking a repository costs
+nothing to undo\.
 .TP
-.BI consumes " = " [ \(dqNAME\(dq ", " ...]
-Repositories this one sits on top of. Default: empty.
+\f[B]\f[CB]consumes\f[B] \f[BI]=\f[B] [\f[BI]"NAME"\f[B], \.\.\.]\f[R]
+Repositories this one sits on top of\. Default: empty\.
 .IP
-This is a
-.I fallback
-only. A repository that attests its own consume edge in its signed metadata
-.RI ( metadata/provisional_pins.json )
-outranks whatever the local configuration guesses. The key exists for
-repositories that publish no edge.
+This is a \f[I]fallback\f[R] only\. A repository that attests its own consume edge
+in its signed metadata (\f[I]metadata/provisional_pins\.json\f[R]) outranks whatever
+the local configuration guesses\. The key exists for repositories that
+publish no edge\.
 .IP
-Every name listed must be configured. An edge to an absent repository is a
-dangling consume, which refuses every later
-.B pkg
-command.
-.SH EXACTLY ONE OF url OR path
-Setting both, or neither, is refused. So is
-.B url
-without
-.BR tuf_root ,
-and
-.B path
-with one: an anchor there would promise a check that never runs.
-These are hard errors at load time, so they surface on the very next
-.B pkg
-command rather than as a silent misresolution.
-.SH FILE NAMING CONVENTION
-.B "pkg repo add"
-writes:
+Every name listed must be configured\. An edge to an absent repository is a
+dangling consume, which refuses every later \f[CR]pkg\f[R] command\.
+
+.SH "EXACTLY ONE OF url OR path"
+.PP
+Setting both, or neither, is refused\. So is \f[CR]url\f[R] without \f[CR]tuf_root\f[R], and
+\f[CR]path\f[R] with one: an anchor there would promise a check that never runs\. These
+are hard errors at load time, so they surface on the very next \f[CR]pkg\f[R] command
+rather than as a silent misresolution\.
+
+.SH "FILE NAMING CONVENTION"
+.PP
+\f[CR]pkg repo add\f[R] writes:
 .TP
-.I /etc/pkg/repos.d/<priority>-<lowercase-name>.toml
-The drop-in, with the priority zero-padded to two digits.
+\f[B]\f[CB]/etc/pkg/repos\.d/<priority>\-<lowercase\-name>\.toml\f[B]\f[R]
+The drop\-in, with the priority zero\-padded to two digits\.
 .TP
-.I /etc/pkg/<lowercase-name>.root.json
-The trust anchor, one directory above
-.IR repos.d .
+\f[B]\f[CB]/etc/pkg/<lowercase\-name>\.root\.json\f[B]\f[R]
+The trust anchor, one directory above \f[I]repos\.d\f[R]\.
 .PP
 This matches what an image bake writes, so a machine installed from an image
-and a machine configured by hand end up with the same layout. Nothing enforces
-the convention; the chain is computed from the file contents, not the names.
-.SH TRUST ANCHORS
-The anchor is the operator's root of trust for a remote repository. Everything
-the client accepts from that repository -- metadata, manifests, payload
-digests -- is verified back to it.
+and a machine configured by hand end up with the same layout\. Nothing enforces
+the convention; the chain is computed from the file contents, not the names\.
+
+.SH "TRUST ANCHORS"
 .PP
-An anchor cannot be authenticated by fetching it. The bytes arrive from the
+The anchor is the operator's root of trust for a remote repository\. Everything
+the client accepts from that repository \-\- metadata, manifests, payload digests
+\-\- is verified back to it\.
+.PP
+An anchor cannot be authenticated by fetching it\. The bytes arrive from the
 very server they would authenticate, and these base URLs are routinely plain
-HTTP, so a machine-in-the-middle hands back its own root and every later check
-verifies happily against it. The root must arrive already trusted: with the
-installer, on removable media, baked into a release image, or as a
-fingerprint compared out-of-band.
+HTTP, so a machine\-in\-the\-middle hands back its own root and every later check
+verifies happily against it\. The root must arrive already trusted: with the
+installer, on removable media, baked into a release image, or as a fingerprint
+compared out\-of\-band\.
 .PP
-.B "pkg repo add \-\-fingerprint"
-is the authenticated path. Without it,
-.B add
-is trust-on-first-use, says so, and requires an interactive confirmation that
-.B \-\-yes
-will not satisfy. See
-.BR pkg-repo (1).
-.SH EXAMPLES
-.SS A two-repository machine
-.I /etc/pkg/repos.d/10-base.toml
+\f[CR]pkg repo add \-\-fingerprint\f[R] is the authenticated path\. Without it, \f[CR]add\f[R] is
+trust\-on\-first\-use, says so, and requires an interactive confirmation that
+\f[CR]\-\-yes\f[R] will not satisfy\. See pkg\-repo(1)\.
+
+.SH "EXAMPLES"
+
+.SS "A two\-repository machine"
 .PP
-.EX
+\f[CR]/etc/pkg/repos\.d/10\-base\.toml\f[R]
+.RS
+.PP
+.nf
 name = "Base"
-url = "http://repo.example:8082/Base"
-tuf_root = "/etc/pkg/base.root.json"
+url = "http://repo\.example:8082/Base"
+tuf_root = "/etc/pkg/base\.root\.json"
 priority = 10
 enabled = true
-.EE
+.fi
+.RE
 .PP
-.I /etc/pkg/repos.d/20-common.toml
+\f[CR]/etc/pkg/repos\.d/20\-common\.toml\f[R]
+.RS
 .PP
-.EX
+.nf
 name = "Common"
-url = "http://repo.example:8082/Common"
-tuf_root = "/etc/pkg/common.root.json"
+url = "http://repo\.example:8082/Common"
+tuf_root = "/etc/pkg/common\.root\.json"
 priority = 20
 enabled = true
 consumes = ["Base"]
-.EE
+.fi
+.RE
 .PP
-Common sits above Base. If Common attests the same edge in its own metadata,
-the
-.B consumes
-line here is redundant but harmless.
-.SS A local mirror
+Common sits above Base\. If Common attests the same edge in its own metadata,
+the \f[CR]consumes\f[R] line here is redundant but harmless\.
+
+.SS "A local mirror"
+.RS
 .PP
-.EX
+.nf
 name = "Mirror"
 path = "/srv/mirror/Common"
 priority = 30
 enabled = true
-.EE
-.SS A parked repository
+.fi
+.RE
+
+.SS "A parked repository"
+.RS
 .PP
-.EX
+.nf
 name = "Staging"
 url = "http://staging:8082/Common"
-tuf_root = "/etc/pkg/staging.root.json"
+tuf_root = "/etc/pkg/staging\.root\.json"
 priority = 90
 enabled = false
-.EE
+.fi
+.RE
 .PP
-Re-enable it without re-fetching or re-pinning the anchor:
+Re\-enable it without re\-fetching or re\-pinning the anchor:
+.RS
 .PP
-.EX
+.nf
 pkg repo enable Staging
-.EE
-.SS Listing what is configured
+.fi
+.RE
+
+.SS "Listing what is configured"
+.RS
 .PP
-.EX
+.nf
 pkg repo list
 pkg repo list \-\-all
-.EE
-.SS Checking a hand-edit before it bites
-Any read-only command loads and validates the whole directory, so this is a
+.fi
+.RE
+
+.SS "Checking a hand\-edit before it bites"
+.PP
+Any read\-only command loads and validates the whole directory, so this is a
 cheap syntax and chain check:
+.RS
 .PP
-.EX
+.nf
 pkg repo list \-\-all
-.EE
+.fi
+.RE
 .PP
-A dangling edge, a cycle, a duplicate name, a missing
-.BR tuf_root ,
-or an unknown key all fail here, naming the file.
-.SS Adding a repository properly
+A dangling edge, a cycle, a duplicate name, a missing \f[CR]tuf_root\f[R], or an unknown
+key all fail here, naming the file\.
+
+.SS "Adding a repository properly"
+.RS
 .PP
-.EX
-pkg repo add http://repo.example:8082/Common \-\-dry\-run
-pkg repo add http://repo.example:8082/Common \e
-    \-\-fingerprint 71de...02c4
-.EE
-.SS Pointing one invocation somewhere else entirely
+.nf
+pkg repo add http://repo\.example:8082/Common \-\-dry\-run
+pkg repo add http://repo\.example:8082/Common \e
+    \-\-fingerprint 71de\.\.\.02c4
+.fi
+.RE
+
+.SS "Pointing one invocation somewhere else entirely"
+.RS
 .PP
-.EX
-pkg \-\-repos\-dir /tmp/alt\-repos.d list \-\-all
+.nf
+pkg \-\-repos\-dir /tmp/alt\-repos\.d list \-\-all
 pkg \-\-repos\-dir /nonexistent \-\-repo /srv/local list \-\-all
-.EE
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-repo (1),
-.BR pkg.toml (5),
-.BR pkg-chain (7),
-.BR pkg-repository-layout (7)
+.fi
+.RE
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/repo.md ,
-.IR docs/design/trust.md ,
-.IR docs/design/federation.md
+pkg(1), pkg\-repo(1), pkg\.toml(5), pkg\-chain(7), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/repo\.md\f[R], \f[I]docs/design/trust\.md\f[R], \f[I]docs/design/federation\.md\f[R]

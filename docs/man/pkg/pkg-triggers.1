@@ -1,99 +1,94 @@
-.TH PKG\-TRIGGERS 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-triggers \- run or list the system trigger ruleset
-.SH SYNOPSIS
-.B pkg triggers list
-.br
-.B pkg triggers run
-.RI [ \-\-changed
-.IR PATH ]...
-.SH DESCRIPTION
-Triggers are the system-wide regeneration rules: the derived caches and
-generated state that must be rebuilt when the files they summarize change.
-.BR ldconfig (8),
-.BR depmod (8),
-systemd presets, the icon cache, the mime database, the man database, the font
-cache.
+.TH "PKG\-TRIGGERS" 1
+
+.SH "NAME"
 .PP
-Every rule has
-.I watch
-globs and a command. A package transaction fires the rules whose globs match
-the paths it touched; this command is the manual entry point to the same
-ruleset.
+pkg\-triggers \- run or list the system trigger ruleset
+
+.SH "SYNOPSIS"
 .PP
-Triggers run after a transaction has already committed. A failure therefore
+\f[CR]pkg triggers list\f[R]
+.PP
+\f[CR]pkg triggers run\f[R] [\f[CR]\-\-changed\f[R] \f[I]PATH\f[R]]\.\.\.
+
+.SH "DESCRIPTION"
+.PP
+Triggers are the system\-wide regeneration rules: the derived caches and
+generated state that must be rebuilt when the files they summarize change\.
+ldconfig(8), depmod(8), systemd presets, the icon cache, the mime database, the
+man database, the font cache\.
+.PP
+Every rule has \f[I]watch\f[R] globs and a command\. A package transaction fires the
+rules whose globs match the paths it touched; this command is the manual entry
+point to the same ruleset\.
+.PP
+Triggers run after a transaction has already committed\. A failure therefore
 cannot roll anything back, which is why failures always surface as a warning
-even with no
-.B \-v
-at all -- an operator who never learns that a cache regeneration failed is
-worse off than one who sees the warning.
+even with no \f[CR]\-v\f[R] at all \-\- an operator who never learns that a cache
+regeneration failed is worse off than one who sees the warning\.
 .PP
-A
-.I skipped
-rule is not a failure and gets no warning. The ruleset is system-wide but no
-installation carries every tool it names; warning about an absent
-.I dconf
-on a minimal image would bury the real failures. Skips appear in the counts and
-from
-.B \-v
-upwards.
-.SH SUBCOMMANDS
-.SS pkg triggers list
-Prints the ruleset: rule name, watch globs, and the command it runs.
+A \f[I]skipped\f[R] rule is not a failure and gets no warning\. The ruleset is
+system\-wide but no installation carries every tool it names; warning about an
+absent \f[I]dconf\f[R] on a minimal image would bury the real failures\. Skips appear in
+the counts and from \f[CR]\-v\f[R] upwards\.
+
+.SH "SUBCOMMANDS"
+
+.SS "pkg triggers list"
 .PP
-.EX
+Prints the ruleset: rule name, watch globs, and the command it runs\.
+.RS
+.PP
+.nf
 ldconfig
-  watch: /usr/lib*/lib*.so*
+  watch: /usr/lib*/lib*\.so*
   run:   /usr/sbin/ldconfig
 depmod
   watch: /usr/lib/modules/**
   run:   /usr/sbin/depmod \-a
 systemd\-sysusers
-  watch: /usr/lib/sysusers.d/**
+  watch: /usr/lib/sysusers\.d/**
   run:   /usr/bin/systemd\-sysusers
-.EE
-.SS pkg triggers run
-Runs rules now against the live system.
+.fi
+.RE
+
+.SS "pkg triggers run"
 .PP
-With no
-.BR \-\-changed ,
-the
-.I whole
-ruleset runs, and the changed-path set offered to it is every path owned by an
-installed package. That matters: several rules take the changed paths as
-arguments, and with none given they would resolve to zero arguments and
-silently do nothing.
+Runs rules now against the live system\.
 .PP
-With
-.BR \-\-changed ,
-only rules whose watch globs match those paths run, exactly as a package
-transaction touching them would.
+With no \f[CR]\-\-changed\f[R], the \f[I]whole\f[R] ruleset runs, and the changed\-path set offered
+to it is every path owned by an installed package\. That matters: several rules
+take the changed paths as arguments, and with none given they would resolve to
+zero arguments and silently do nothing\.
+.PP
+With \f[CR]\-\-changed\f[R], only rules whose watch globs match those paths run, exactly
+as a package transaction touching them would\.
 .TP
-.BI \-\-changed " PATH"
-Restrict to rules matching this path. Repeatable.
+\f[B]\f[CB]\-\-changed\f[B] \f[BI]PATH\f[B]\f[R]
+Restrict to rules matching this path\. Repeatable\.
 .PP
-A system with no state database yet -- a rescue shell, a half-built image
--- degrades to an empty changed set rather than failing, so the
-unparameterized rules, which is all such a system has, still run.
-.SH OUTPUT
+A system with no state database yet \-\- a rescue shell, a half\-built image \-\-
+degrades to an empty changed set rather than failing, so the unparameterized
+rules, which is all such a system has, still run\.
+
+.SH "OUTPUT"
+.PP
 Quiet by default except failures:
+.RS
 .PP
-.EX
+.nf
 warning: trigger mandb failed: exit 1
-    mandb: can't write to /var/cache/man: Read\-only file system
+    mandb: can\(aqt write to /var/cache/man: Read\-only file system
 Triggers: 11 ran, 1 failed, 3 skipped
-.EE
+.fi
+.RE
 .PP
-At
-.BR \-v ,
-a line per rule with its verdict and duration; at
-.BR \-vv ,
-the command that ran; at
-.BR \-vvv ,
-each rule's captured stdout and stderr.
-.SH JSON
+At \f[CR]\-v\f[R], a line per rule with its verdict and duration; at \f[CR]\-vv\f[R], the command
+that ran; at \f[CR]\-vvv\f[R], each rule's captured stdout and stderr\.
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "kind": "triggers\-run",
@@ -101,95 +96,125 @@ each rule's captured stdout and stderr.
   "results": [ { "rule": "ldconfig", "status": "ok",
                  "ok": true, "ms": 412 } ]
 }
-.EE
+.fi
+.RE
 .PP
-.B "triggers list"
-emits
-.BR "kind: triggers-list" .
-.SH EXAMPLES
-.SS What rules exist
+\f[B]triggers list\f[R] emits \f[B]kind: triggers\-list\f[R]\.
+
+.SH "EXAMPLES"
+
+.SS "What rules exist"
+.RS
 .PP
-.EX
+.nf
 pkg triggers list
-pkg \-\-json triggers list | jq \-r '.rules[].name'
-.EE
-.SS Regenerate everything
+pkg \-\-json triggers list | jq \-r \(aq\.rules[]\.name\(aq
+.fi
+.RE
+
+.SS "Regenerate everything"
+.RS
 .PP
-.EX
+.nf
 pkg triggers run
-.EE
+.fi
+.RE
 .PP
-The blunt instrument. Useful after a manual file drop, after restoring from a
-backup, or on first boot of an image whose prebaked caches are stale.
-.SS Regenerate only what one change affects
+The blunt instrument\. Useful after a manual file drop, after restoring from a
+backup, or on first boot of an image whose prebaked caches are stale\.
+
+.SS "Regenerate only what one change affects"
+.RS
 .PP
-.EX
-pkg triggers run \-\-changed /usr/lib64/libfoo.so.1
-pkg triggers run \-\-changed /usr/share/applications/foo.desktop
-.EE
-.SS Several paths at once
+.nf
+pkg triggers run \-\-changed /usr/lib64/libfoo\.so\.1
+pkg triggers run \-\-changed /usr/share/applications/foo\.desktop
+.fi
+.RE
+
+.SS "Several paths at once"
+.RS
 .PP
-.EX
+.nf
 pkg triggers run \e
-    \-\-changed /usr/lib64/libfoo.so.1 \e
-    \-\-changed /usr/lib/modules/6.12.4/extra/foo.ko
-.EE
-.SS Which rules would a path fire
+    \-\-changed /usr/lib64/libfoo\.so\.1 \e
+    \-\-changed /usr/lib/modules/6\.12\.4/extra/foo\.ko
+.fi
+.RE
+
+.SS "Which rules would a path fire"
+.RS
 .PP
-.EX
-pkg \-v triggers run \-\-changed /usr/share/icons/hicolor/index.theme
-.EE
-.SS Seeing what each rule actually ran
+.nf
+pkg \-v triggers run \-\-changed /usr/share/icons/hicolor/index\.theme
+.fi
+.RE
+
+.SS "Seeing what each rule actually ran"
+.RS
 .PP
-.EX
-pkg \-vv triggers run 2>&1 | grep '\e$'
-.EE
-.SS Seeing a failing rule's output
+.nf
+pkg \-vv triggers run 2>&1 | grep \(aq\e$\(aq
+.fi
+.RE
+
+.SS "Seeing a failing rule's output"
+.RS
 .PP
-.EX
-pkg \-vvv triggers run \-\-changed /usr/share/man/man1/foo.1
-.EE
-.SS After a manual library install
+.nf
+pkg \-vvv triggers run \-\-changed /usr/share/man/man1/foo\.1
+.fi
+.RE
+
+.SS "After a manual library install"
+.RS
 .PP
-.EX
-cp libfoo.so.1 /usr/lib64/
-pkg triggers run \-\-changed /usr/lib64/libfoo.so.1
-.EE
-.SS Checking that a system's caches are consistent
+.nf
+cp libfoo\.so\.1 /usr/lib64/
+pkg triggers run \-\-changed /usr/lib64/libfoo\.so\.1
+.fi
+.RE
+
+.SS "Checking that a system's caches are consistent"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json triggers run \e
-  | jq \-r '.results[] | select(.ok | not) | .rule'
-.EE
-.SS In a script
+  | jq \-r \(aq\.results[] | select(\.ok | not) | \.rule\(aq
+.fi
+.RE
+
+.SS "In a script"
+.RS
 .PP
-.EX
-if ! pkg \-\-json triggers run > /tmp/triggers.json; then
-  jq \-r '.results[] | select(.ok | not) | .rule' /tmp/triggers.json
+.nf
+if ! pkg \-\-json triggers run > /tmp/triggers\.json; then
+  jq \-r \(aq\.results[] | select(\.ok | not) | \.rule\(aq /tmp/triggers\.json
   exit 1
 fi
-.EE
-.SS Triggers fired by an ordinary transaction
+.fi
+.RE
+
+.SS "Triggers fired by an ordinary transaction"
+.PP
 No separate invocation is needed; transactions fire their own:
+.RS
 .PP
-.EX
+.nf
 pkg \-v install fontconfig
-.EE
+.fi
+.RE
 .PP
-The
-.B triggers
-lines at the end of the run are the same reporting.
-.SH EXIT STATUS
-0 when every rule that ran succeeded. 1 when any failed. Skipped rules do not
-affect the exit status.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-install (1),
-.BR pkg-upgrade (1),
-.BR pkg-compose (1),
-.BR ldconfig (8),
-.BR depmod (8)
+The \f[CR]triggers\f[R] lines at the end of the run are the same reporting\.
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/triggers.md ,
-.IR docs/components/triggers-core.md ,
-.IR docs/components/triggers-runner.md
+0 when every rule that ran succeeded\. 1 when any failed\. Skipped rules do not
+affect the exit status\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-install(1), pkg\-upgrade(1), pkg\-compose(1), ldconfig(8), depmod(8)
+.PP
+\f[I]docs/design/triggers\.md\f[R], \f[I]docs/components/triggers\-core\.md\f[R],
+\f[I]docs/components/triggers\-runner\.md\f[R]

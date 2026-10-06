@@ -1,160 +1,162 @@
-.TH PKG\-STAGE\-UPDATE 1 "2026-08-28" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-stage-update \- pre-download the payloads an upgrade would install
-.SH SYNOPSIS
-.B pkg stage-update
-.RI [ options ]
-.RI [ name ...]
-.br
-.B pkg stage-update \-\-prune
-.SH DESCRIPTION
-Fetches the payloads
-.BR pkg-upgrade (1)
-would install and leaves them in the local cache. Nothing is unpacked and
-nothing about the running system changes; the later upgrade then applies from
-disk, quickly and without the network.
+.TH "PKG\-STAGE\-UPDATE" 1
+
+.SH "NAME"
 .PP
-This is the counterpart to
-.BR pkg-check-update (1),
-and deliberately a separate verb. Asking whether updates exist is cheap,
-read-only and unprivileged; pulling them is none of those. One verb doing both
-would mean a timer quietly consuming disk and bandwidth on a metered link, so
-the operator opts into the expensive half explicitly.
+pkg\-stage\-update \- pre\-download the payloads an upgrade would install
+
+.SH "SYNOPSIS"
 .PP
-Without
-.IR name s
-the whole upgrade plan is staged. Naming packages limits staging to them.
+\f[CR]pkg stage\-update\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
 .PP
-Blobs land in the shared content-addressed cache under
-.IR <state-root>/cache/blobs ,
-in the canonical repository layout, which the payload store consults ahead of
-the network. Staged bytes are still verified against the manifest digest at
-extraction time like any other payload; nothing here is trusted for having
-been downloaded earlier.
-.SH WHAT IS INCREMENTAL AND WHAT IS NOT
-Staging is keyed on the payload digest, so a second run re-fetches only what
+\f[CR]pkg stage\-update \-\-prune\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Fetches the payloads pkg\-upgrade(1) would install and leaves them in the local
+cache\. Nothing is unpacked and nothing about the running system changes; the
+later upgrade then applies from disk, quickly and without the network\.
+.PP
+This is the counterpart to pkg\-check\-update(1), and deliberately a separate
+verb\. Asking whether updates exist is cheap, read\-only and unprivileged;
+pulling them is none of those\. One verb doing both would mean a timer quietly
+consuming disk and bandwidth on a metered link, so the operator opts into the
+expensive half explicitly\.
+.PP
+Without \f[I]name\f[R]s the whole upgrade plan is staged\. Naming packages limits
+staging to them\.
+.PP
+Blobs land in the shared content\-addressed cache under
+\f[I]<state\-root>/cache/blobs\f[R], in the canonical repository layout, which the
+payload store consults ahead of the network\. Staged bytes are still verified
+against the manifest digest at extraction time like any other payload; nothing
+here is trusted for having been downloaded earlier\.
+
+.SH "WHAT IS INCREMENTAL AND WHAT IS NOT"
+.PP
+Staging is keyed on the payload digest, so a second run re\-fetches only what
 actually changed: a repository that rolled one package of fifty costs one blob,
-not fifty.
+not fifty\.
 .PP
-The
-.I plan
-is not incremental. Payload digests live in the manifests, so every run pays a
-full index build -- against a remote chain that is one request per manifest,
-which dwarfs the blob saving whenever few packages moved. Run
-.BR pkg-check-update (1),
-which is cheap, to decide whether running this at all is worth it.
+The \f[I]plan\f[R] is not incremental\. Payload digests live in the manifests, so every
+run pays a full index build \-\- against a remote chain that is one request per
+manifest, which dwarfs the blob saving whenever few packages moved\. Run
+pkg\-check\-update(1), which is cheap, to decide whether running this at all is
+worth it\.
 .PP
-There is no resume within a blob. A partial download is not trustworthy -- the
-digest is a property of the whole payload, not of a prefix -- so each blob is
+There is no resume within a blob\. A partial download is not trustworthy \-\- the
+digest is a property of the whole payload, not of a prefix \-\- so each blob is
 streamed to a temporary file and moved into place by a single rename, complete
-or not at all. An interrupted run therefore restarts one payload; whole blobs
+or not at all\. An interrupted run therefore restarts one payload; whole blobs
 already staged are kept, so the granularity of a retry is one payload rather
-than the whole plan.
-.SH WHEN A STAGED BLOB IS REUSED
-Presence alone is not enough. A staged file damaged after the fact -- truncated
-by a full disk, corrupted on the media, edited by hand -- would otherwise count
+than the whole plan\.
+
+.SH "WHEN A STAGED BLOB IS REUSED"
+.PP
+Presence alone is not enough\. A staged file damaged after the fact \-\- truncated
+by a full disk, corrupted on the media, edited by hand \-\- would otherwise count
 as done, this command would report success, and the failure would surface much
-later as a digest mismatch during an upgrade's extraction. That is the worst
-place to find out, because making that step reliable was the whole point.
+later as a digest mismatch during an upgrade's extraction\. That is the worst
+place to find out, because making that step reliable was the whole point\.
 .PP
 Two checks rather than one:
-.IP \(bu 3
-Every blob is hashed as it is written, and a mismatch lands nothing. The cache
-never contains bytes that were wrong on arrival -- including when staging from
-a local repository directory, which does no verification of its own.
-.IP \(bu 3
+.RS
+.IP \(bu 4
+Every blob is hashed as it is written, and a mismatch lands nothing\. The cache
+never contains bytes that were wrong on arrival \-\- including when staging from
+a local repository directory, which does no verification of its own\.
+.IP \(bu 4
 A blob already on disk is checked for later damage before being reused: its
-size by default, which catches truncation for free, or a full re-hash under
-.BR \-\-verify .
+size by default, which catches truncation for free, or a full re\-hash under
+\f[CR]\-\-verify\f[R]\.
+.RE
 .PP
 A manifest declaring no size leaves nothing cheap to compare, so presence is
-all there is for it unless
-.B \-\-verify
-is given.
-.SH BOUNDING THE CACHE
+all there is for it unless \f[CR]\-\-verify\f[R] is given\.
+
+.SH "BOUNDING THE CACHE"
+.PP
 Staging pins bytes for a plan that may never be applied: the repository rolls
-on, and what was staged is suddenly for an N-V-R nothing points at.
-.B \-\-prune
-is the answer -- it drops every staged blob the current plan does not name,
-then exits without fetching. Without a periodic prune the cache grows without
+on, and what was staged is suddenly for an N\-V\-R nothing points at\. \f[CR]\-\-prune\f[R]
+is the answer \-\- it drops every staged blob the current plan does not name,
+then exits without fetching\. Without a periodic prune the cache grows without
 limit, which is why this is a flag rather than an implicit eviction policy that
-would have to guess at a disk budget.
+would have to guess at a disk budget\.
 .PP
-A successful
-.BR pkg-upgrade (1)
-already drops the staged copies it consumed, since an extracted payload's
-staged copy is the same bytes stored twice. Its
-.B \-\-keep\-staged
-retains them instead. Prune covers what an upgrade never consumed.
+A successful pkg\-upgrade(1) already drops the staged copies it consumed, since
+an extracted payload's staged copy is the same bytes stored twice\. Its
+\f[CR]\-\-keep\-staged\f[R] retains them instead\. Prune covers what an upgrade never
+consumed\.
 .PP
-Only 64-character hexadecimal blob names under
-.I cache/blobs/data
-are considered, so a stray file under the cache is never swept up.
-.SH OPTIONS
+Only 64\-character hexadecimal blob names under \f[I]cache/blobs/data\f[R] are
+considered, so a stray file under the cache is never swept up\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-dry\-run
-Report what would be downloaded, and how much, without fetching anything.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Report what would be downloaded, and how much, without fetching anything\.
 .TP
-.B \-\-prune
-Delete staged payloads no current plan needs, then exit. Stages nothing.
-Always measured against the whole upgrade, so it takes no package names. With
-.BR \-\-dry\-run ,
-reports what would be deleted and deletes nothing. Also removes the
-.I <sha>.tmp.<pid>
-file an interrupted download left, once it is an hour old.
+\f[B]\f[CB]\-\-prune\f[B]\f[R]
+Delete staged payloads no current plan needs, then exit\. Stages nothing\.
+Always measured against the whole upgrade, so it takes no package names\.
+With \f[CR]\-\-dry\-run\f[R], reports what would be deleted and deletes nothing\. Also
+removes the \f[I]<sha>\.tmp\.<pid>\f[R] file an interrupted download left, once it
+is an hour old\.
 .TP
-.B \-\-verify
-Re-hash every already-staged payload instead of trusting its size. Catches a
-same-size corruption a size check cannot, at the cost of reading everything
-staged.
+\f[B]\f[CB]\-\-verify\f[B]\f[R]
+Re\-hash every already\-staged payload instead of trusting its size\. Catches
+a same\-size corruption a size check cannot, at the cost of reading
+everything staged\.
 .TP
-.B \-\-provisional
+\f[B]\f[CB]\-\-provisional\f[B]\f[R]
 Stage the plan that converges onto the staged provisional pins
-.RI ( metadata/provisional_pins.json )
-instead of the blessed ones
-.RI ( metadata/pins.json ).
-See
-.BR pkg-chain (7).
+(\f[I]metadata/provisional_pins\.json\f[R]) instead of the blessed ones
+(\f[I]metadata/pins\.json\f[R])\. See pkg\-chain(7)\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
 .PP
-.EX
-staged 9 of 94 package(s), 152.4 MiB
-.EE
+.nf
+staged 9 of 94 package(s), 152\.4 MiB
+.fi
+.RE
 .PP
-The second number is the whole plan; the first is what was actually fetched,
-so a second run that re-stages one payload of fifty counts to one.
+The second number is the whole plan; the first is what was actually fetched, so
+a second run that re\-stages one payload of fifty counts to one\.
 .PP
 Nothing to do:
+.RS
 .PP
-.EX
+.nf
 nothing to stage (94 package(s) already present)
-.EE
+.fi
+.RE
 .PP
-Under
-.BR \-\-dry\-run :
+Under \f[CR]\-\-dry\-run\f[R]:
+.RS
 .PP
-.EX
-would stage 9 of 94 package(s), 152.4 MiB
-.EE
+.nf
+would stage 9 of 94 package(s), 152\.4 MiB
+.fi
+.RE
 .PP
-Under
-.BR \-\-prune :
+Under \f[CR]\-\-prune\f[R]:
+.RS
 .PP
-.EX
-pruned 12 staged package(s), freed 384.1 MiB
-.EE
-.PP
-.EX
+.nf
+pruned 12 staged package(s), freed 384\.1 MiB
+
 nothing to prune
-.EE
-.SH JSON
-Staging, and
-.BR \-\-dry\-run :
+.fi
+.RE
+
+.SH "JSON"
 .PP
-.EX
+Staging, and \f[CR]\-\-dry\-run\f[R]:
+.RS
+.PP
+.nf
 {
   "ok": true,
   "dry_run": false,
@@ -162,149 +164,171 @@ Staging, and
   "blobs": 9,
   "bytes": 159771259
 }
-.EE
+.fi
+.RE
 .PP
-.BR \-\-prune :
+\f[CR]\-\-prune\f[R]:
+.RS
 .PP
-.EX
+.nf
 { "ok": true, "dry_run": false, "pruned": 12, "bytes_freed": 402692506 }
-.EE
+.fi
+.RE
 .PP
-.B bytes
-counts only what was fetched, or would be. JSON always carries the exact byte
-count; the human line prints a magnitude.
-.SH EXAMPLES
-.SS Pull now, apply later
+\f[CR]bytes\f[R] counts only what was fetched, or would be\. JSON always carries the
+exact byte count; the human line prints a magnitude\.
+
+.SH "EXAMPLES"
+
+.SS "Pull now, apply later"
+.RS
 .PP
-.EX
-pkg stage-update
+.nf
+pkg stage\-update
 pkg upgrade
-.EE
-.SS Only when there is something to pull
+.fi
+.RE
+
+.SS "Only when there is something to pull"
+.RS
 .PP
-.EX
-pkg check-update && exit 0
-pkg stage-update
-.EE
+.nf
+pkg check\-update && exit 0
+pkg stage\-update
+.fi
+.RE
 .PP
-.B check-update
-exits 100 when updates exist, so the
-.B &&
-short-circuits the cheap way round.
-.SS How much would this cost
+\f[CR]check\-update\f[R] exits 100 when updates exist, so the \f[CR]&&\f[R] short\-circuits the
+cheap way round\.
+
+.SS "How much would this cost"
+.RS
 .PP
-.EX
-pkg stage-update \-\-dry\-run
-.EE
-.SS Staging one package
+.nf
+pkg stage\-update \-\-dry\-run
+.fi
+.RE
+
+.SS "Staging one package"
+.RS
 .PP
-.EX
-pkg stage-update openssl
-pkg stage-update kernel kernel/mod
-.EE
-.SS Overnight, applied in a window
+.nf
+pkg stage\-update openssl
+pkg stage\-update kernel kernel/mod
+.fi
+.RE
+
+.SS "Overnight, applied in a window"
+.RS
 .PP
-.EX
-pkg \-\-yes stage-update
+.nf
+pkg \-\-yes stage\-update
 pkg \-\-yes upgrade
-.EE
+.fi
+.RE
 .PP
-The staging half needs the network; the upgrade half does not.
-.SS Reclaiming what the repository moved past
+The staging half needs the network; the upgrade half does not\.
+
+.SS "Reclaiming what the repository moved past"
+.RS
 .PP
-.EX
-pkg stage-update \-\-prune
-pkg \-\-json stage-update \-\-prune | jq '.bytes_freed'
-.EE
-.SS Checking staged bytes are still good
+.nf
+pkg stage\-update \-\-prune
+pkg \-\-json stage\-update \-\-prune | jq \(aq\.bytes_freed\(aq
+.fi
+.RE
+
+.SS "Checking staged bytes are still good"
+.RS
 .PP
-.EX
-pkg stage-update \-\-verify \-\-dry\-run
-.EE
+.nf
+pkg stage\-update \-\-verify \-\-dry\-run
+.fi
+.RE
 .PP
-Reports as needing a re-fetch anything whose digest no longer matches, without
-fetching it.
-.SS Testing a staged promotion
+Reports as needing a re\-fetch anything whose digest no longer matches, without
+fetching it\.
+
+.SS "Testing a staged promotion"
+.RS
 .PP
-.EX
-pkg stage-update \-\-provisional \-\-dry\-run
-pkg stage-update \-\-provisional
+.nf
+pkg stage\-update \-\-provisional \-\-dry\-run
+pkg stage\-update \-\-provisional
 pkg upgrade \-\-provisional
-.EE
-.SS Keeping the staged copies after applying
+.fi
+.RE
+
+.SS "Keeping the staged copies after applying"
+.RS
 .PP
-.EX
-pkg stage-update
+.nf
+pkg stage\-update
 pkg upgrade \-\-keep\-staged
-.EE
-.SS Scripting
+.fi
+.RE
+
+.SS "Scripting"
+.RS
 .PP
-.EX
-pkg \-\-json stage-update \-\-dry\-run | jq '.bytes'
-pkg \-\-json \-\-yes stage-update | jq '.blobs'
-.EE
-.SS Watching it work
+.nf
+pkg \-\-json stage\-update \-\-dry\-run | jq \(aq\.bytes\(aq
+pkg \-\-json \-\-yes stage\-update | jq \(aq\.blobs\(aq
+.fi
+.RE
+
+.SS "Watching it work"
+.RS
 .PP
-.EX
-pkg \-v stage-update
-pkg \-vvv stage-update 2>&1 | grep restaging
-.EE
+.nf
+pkg \-v stage\-update
+pkg \-vvv stage\-update 2>&1 | grep restaging
+.fi
+.RE
 .PP
-The
-.B \-v
-line accounts for the plan:
+The \f[CR]\-v\f[R] line accounts for the plan:
+.RS
 .PP
-.EX
+.nf
 stage: 94 package(s) in plan, 85 already staged, 9 to fetch
-.EE
+.fi
+.RE
 .PP
-.B \-vv
-names each blob it decided to re-stage and why:
+\f[CR]\-vv\f[R] names each blob it decided to re\-stage and why:
+.RS
 .PP
-.EX
+.nf
 restaging 9c8084eb4024: staged 4096 bytes, manifest declares 92815360
 restaging 543df49455f6: digest mismatch
-.EE
-.SH FILES
+.fi
+.RE
+
+.SH "FILES"
 .TP
-.I <state-root>/cache/blobs/data/<xx>/<yy>/<sha256>
-Staged payloads, in the canonical content-addressed repository layout. See
-.BR pkg-state (5)
-and
-.BR pkg-repository-layout (7).
-.SH CONFIRMATION
-This command never prompts, at any
-.B confirm
-level. It installs nothing and removes nothing the system is using: what it
-writes is cache, and what
-.B \-\-prune
-deletes is cache the current plan does not name, re-fetchable at any time. The
-global
-.B \-\-yes
-is accepted and has no effect here. See
-.BR pkg.toml (5).
-.SH EXIT STATUS
-0 on success, including the nothing-to-stage and nothing-to-prune cases. 1 on
+\f[B]\f[BI]<state\-root>/cache/blobs/data/<xx>/<yy>/<sha256>\f[B]\f[R]
+Staged payloads, in the canonical content\-addressed repository layout\. See
+pkg\-state(5) and pkg\-repository\-layout(7)\.
+
+.SH "CONFIRMATION"
+.PP
+This command never prompts, at any \f[CR]confirm\f[R] level\. It installs nothing and
+removes nothing the system is using: what it writes is cache, and what
+\f[CR]\-\-prune\f[R] deletes is cache the current plan does not name, re\-fetchable at any
+time\. The global \f[CR]\-\-yes\f[R] is accepted and has no effect here\. See pkg\.toml(5)\.
+
+.SH "EXIT STATUS"
+.PP
+0 on success, including the nothing\-to\-stage and nothing\-to\-prune cases\. 1 on
 any failure: an unresolvable plan, an unreachable repository, a payload whose
-digest does not match on arrival, or a write error.
+digest does not match on arrival, or a write error\.
 .PP
-Note that this command does
-.I not
-use
-.BR pkg-check-update (1)'s
-exit-code convention. Nothing to stage is success, not a distinct code.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-check-update (1),
-.BR pkg-upgrade (1),
-.BR pkg-offline (1),
-.BR pkg-verify (1),
-.BR pkg.toml (5),
-.BR pkg-state (5),
-.BR pkg-chain (7),
-.BR pkg-repository-layout (7)
+Note that this command does \f[I]not\f[R] use pkg\-check\-update(1)'s exit\-code
+convention\. Nothing to stage is success, not a distinct code\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/repo.md ,
-.IR docs/design/staged-promotion.md ,
-.IR pkg-cli/JSON.md ,
-.IR pkg-cli/VERBOSITY.md
+pkg(1), pkg\-check\-update(1), pkg\-upgrade(1), pkg\-offline(1), pkg\-verify(1),
+pkg\.toml(5), pkg\-state(5), pkg\-chain(7), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/repo\.md\f[R], \f[I]docs/design/staged\-promotion\.md\f[R], \f[I]pkg\-cli/JSON\.md\f[R],
+\f[I]pkg\-cli/VERBOSITY\.md\f[R]

@@ -1,124 +1,110 @@
-.TH PKG\-ROLLBACK 1 "2026-10-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-rollback \- return the installed set to a recorded transaction
-.SH SYNOPSIS
-.B pkg rollback
-.RB [ \-\-to
-.IR N ]
-.RB [ \-\-transient ]
-.RB [ \-\-dry\-run ]
-.RB [ \-\-force ]
-.SH DESCRIPTION
-Without
-.BR \-\-to ,
-undoes the newest transaction in
-.BR pkg-history (1).
-With
-.BI \-\-to " N" \fR,
-returns to the state right after transaction
-.IR N ;
-.B \-\-to 0
-on a machine whose history starts at #1 returns to the state before it.
+.TH "PKG\-ROLLBACK" 1
+
+.SH "NAME"
+.PP
+pkg\-rollback \- return the installed set to a recorded transaction
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg rollback\f[R] [\f[CR]\-\-to\f[R] \f[I]N\f[R]] [\f[CR]\-\-transient\f[R]] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-force\f[R]]
+
+.SH "DESCRIPTION"
+.PP
+Without \f[CR]\-\-to\f[R], undoes the newest transaction in pkg\-history(1)\. With \f[CR]\-\-to\f[R]
+\f[I]N\f[R], returns to the state right after transaction \f[I]N\f[R]; \f[CR]\-\-to 0\f[R] on a machine
+whose history starts at #1 returns to the state before it\.
 .PP
 One transaction, which:
-.IP \(bu 2
+.RS
+.IP \(bu 4
 installs every subpackage the target names at exactly its payload digest,
 whichever way that moves it;
-.IP \(bu 2
+.IP \(bu 4
 removes every installed subpackage the target does not name;
-.IP \(bu 2
-sets the selection roots to the target's.
+.IP \(bu 4
+sets the selection roots to the target's\.
+.RE
 .PP
-Builds are found as
-.B "pkg upgrade \-\-to"
-finds them: the current sets of the configured repositories first, then
-their superseded history. If any target build is no longer served, the
-rollback is refused before anything changes, naming each one.
+Builds are found as \f[CR]pkg upgrade \-\-to\f[R] finds them: the current sets of the
+configured repositories first, then their superseded history\. If any target
+build is no longer served, the rollback is refused before anything changes,
+naming each one\.
 .PP
-The rollback is itself a numbered transaction. Undoing it is another
-rollback.
-.SH PINS
-Without pins, the next
-.B pkg upgrade
-would move everything back. So a rollback writes
-.IR /etc/pkg/pins.d/rollback\-<seq>.toml ,
-.I <seq>
-being its own number. The file pins every name whose target build differs
-from what the repositories name, and the next upgrade reports those names
-as held by a pin. Release them with
-.B pkg unpin
-(see
-.BR pkg-pin (1)).
+The rollback is itself a numbered transaction\. Undoing it is another rollback\.
+
+.SH "PINS"
 .PP
-A rollback to a point before an earlier rollback removes that rollback's
-pins. Any other pin that conflicts with the target refuses the rollback.
-.SH REFUSALS
+Without pins, the next \f[CR]pkg upgrade\f[R] would move everything back\. So a rollback
+writes \f[CR]/etc/pkg/pins\.d/rollback\-<seq>\.toml\f[R], \f[I]<seq>\f[R] being its own number\.
+The file pins every name whose target build differs from what the repositories
+name, and the next upgrade reports those names as held by a pin\. Release them
+with \f[CR]pkg unpin\f[R] (see pkg\-pin(1))\.
+.PP
+A rollback to a point before an earlier rollback removes that rollback's pins\.
+Any other pin that conflicts with the target refuses the rollback\.
+
+.SH "REFUSALS"
 .TP
-.B The store changed outside pkg
-When the installed set is not what the newest transaction left, no
-recorded state describes where the machine is, and nothing is done.
+\f[B]\f[B]The store changed outside pkg\f[B]\f[R]
+When the installed set is not what the newest transaction left, no recorded
+state describes where the machine is, and nothing is done\.
 .TP
-.B Beyond the history
+\f[B]\f[B]Beyond the history\f[B]\f[R]
 A number newer than or equal to the newest, or older than what retention
-kept; see
-.BR pkg.toml (5)
-.BR [history] .
+kept; see pkg\.toml(5) \f[CR][history]\f[R]\.
 .TP
-.B A build no repository serves
-Named, before anything changes.
-.SH WHAT IS NOT ROLLED BACK
-Files are rolled back; system state is not. Triggers have already run, and
-data a newer version migrated stays migrated. Edited files under
-.I /etc
-follow the usual rules: your edits stay, and a changed default lands as
-.IR .pkgnew .
-An atomic rollback is what slice and image deployments are for.
-.SH OPTIONS
-.TP
-.BI \-\-to " N"
-Return to the state right after transaction
-.IR N .
-.TP
-.B \-\-transient
-Pin nothing. The output says how many packages the next
-.B pkg upgrade
-moves forward again. For trying whether an older build helps.
-.TP
-.B \-\-dry\-run
-Print the plan; change nothing.
-.TP
-.B \-\-force
-Proceed past removal blockers: a running process maps an outgoing file, a
-kernel module is loaded. Never past a pin.
+\f[B]\f[B]A build no repository serves\f[B]\f[R]
+Named, before anything changes\.
+
+.SH "WHAT IS NOT ROLLED BACK"
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH CONFIRMATION
-A rollback can remove packages, so it prompts at the default
-.B confirm
-level of
-.BR destructive .
-.SH JSON
-The plan document of
-.BR pkg-upgrade (1),
-plus
-.BR rollback_to ,
-.B pin
-(names to pin) and
-.B unpin_files
-(earlier rollbacks' pins it removes).
-.SH EXAMPLES
-.EX
+Files are rolled back; system state is not\. Triggers have already run, and data
+a newer version migrated stays migrated\. Edited files under \f[CR]/etc\f[R] follow the
+usual rules: your edits stay, and a changed default lands as \f[I]\.pkgnew\f[R]\. An
+atomic rollback is what slice and image deployments are for\.
+
+.SH "OPTIONS"
+.TP
+\f[B]\f[CB]\-\-to\f[B] \f[BI]N\f[B]\f[R]
+Return to the state right after transaction \f[I]N\f[R]\.
+.TP
+\f[B]\f[CB]\-\-transient\f[B]\f[R]
+Pin nothing\. The output says how many packages the next \f[CR]pkg upgrade\f[R] moves
+forward again\. For trying whether an older build helps\.
+.TP
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Print the plan; change nothing\.
+.TP
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Proceed past removal blockers: a running process maps an outgoing file, a
+kernel module is loaded\. Never past a pin\.
+.PP
+All global options apply; see pkg(1)\.
+
+.SH "CONFIRMATION"
+.PP
+A rollback can remove packages, so it prompts at the default \f[CR]confirm\f[R] level of
+\f[CR]destructive\f[R]\.
+
+.SH "JSON"
+.PP
+The plan document of pkg\-upgrade(1), plus \f[CR]rollback_to\f[R], \f[CR]pin\f[R] (names to pin)
+and \f[CR]unpin_files\f[R] (earlier rollbacks' pins it removes)\.
+
+.SH "EXAMPLES"
+.RS
+.PP
+.nf
 pkg history \-n 5
 pkg rollback \-\-dry\-run
 pkg rollback
 pkg rollback \-\-to 41
 pkg unpin \-\-all
-.EE
-.SH SEE ALSO
-.BR pkg-history (1),
-.BR pkg-pin (1),
-.BR pkg-upgrade (1),
-.BR pkg-pins.d (5)
+.fi
+.RE
+
+.SH "SEE ALSO"
 .PP
-.I docs/design/history.md
+pkg\-history(1), pkg\-pin(1), pkg\-upgrade(1), pkg\-pins\.d(5)
+.PP
+\f[I]docs/design/history\.md\f[R]

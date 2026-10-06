@@ -1,316 +1,339 @@
-.TH PKG\-INSTALL 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-install \- install packages and sets
-.SH SYNOPSIS
-.B pkg install
-.RI [ options ]
-.I spec
-.RI [ spec ...]
-.br
-.B pkg add
-.RI [ options ]
-.I spec
-.RI [ spec ...]
-.SH DESCRIPTION
+.TH "PKG\-INSTALL" 1
+
+.SH "NAME"
+.PP
+pkg\-install \- install packages and sets
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg install\f[R] [\f[I]options\f[R]] \f[I]spec\f[R] [\f[I]spec\f[R]\.\.\.]
+.PP
+\f[CR]pkg add\f[R] [\f[I]options\f[R]] \f[I]spec\f[R] [\f[I]spec\f[R]\.\.\.]
+
+.SH "DESCRIPTION"
+.PP
 Resolves the named specs against the repository chain, computes a plan, prints
-it, and applies it.
+it, and applies it\.
 .PP
 Each spec is one of:
 .TP
-.I name
-The package's runtime content -- every subpackage the winning repository
-carries, minus build-derived output, development content and server daemons.
-See
-.BR pkg-subpkgs (7).
+\f[B]\f[BI]name\f[B]\f[R]
+The package's runtime content \-\- every subpackage the winning repository
+carries, minus build\-derived output, development content and server
+daemons\. See pkg\-subpkgs(7)\.
 .TP
-.IR name / subpkg
-One subpackage, validated against the repository. A subpackage the winning
-repository does not carry is refused by name, listing what is on offer.
+\f[B]\f[BI]name\f[B]/\f[BI]subpkg\f[B]\f[R]
+One subpackage, validated against the repository\. A subpackage the winning
+repository does not carry is refused by name, listing what is on offer\.
 .TP
-.IR name = version
-An explicit version. This is the only form that folds in superseded builds, so
-it can name an artifact that is no longer current. Without it, resolution stays
-on the bounded current set, which is the fast path.
+\f[B]\f[BI]name\f[B]=\f[BI]version\f[B]\f[R]
+An explicit version\. This is the only form that folds in superseded builds,
+so it can name an artifact that is no longer current\. Without it,
+resolution stays on the bounded current set, which is the fast path\.
 .TP
-.BI + set
-A set, expanded chain-wide to its members before the ordinary spec pipeline
-runs. See
-.BR pkg-sets (7).
-A member no repository pins is held and reported; the install proceeds with the
-rest.
-.SH SELECTION ROOTS
+\f[B]\f[CB]+\f[B]\f[BI]set\f[B]\f[R]
+A set, expanded chain\-wide to its members before the ordinary spec pipeline
+runs\. See pkg\-sets(7)\. A member no repository pins is held and reported;
+the install proceeds with the rest\.
+
+.SH "SELECTION ROOTS"
+.PP
 Everything named on the command line is recorded as a selection root: set
-references as set roots, package names (with any
-.BI = version
-stripped) as package roots.
+references as set roots, package names (with any \f[CR]=\f[R]\f[I]version\f[R] stripped) as
+package roots\.
 .PP
-This is also the "mark manual" valve. Running
-.B "pkg install"
-on a package that is already installed as a dependency is not a no-op -- it
-promotes that package to an explicit root, so a later
-.BR pkg-autoremove (1)
-will not sweep it.
-.SH OPTIONS
+This is also the "mark manual" valve\. Running \f[CR]pkg install\f[R] on a package that
+is already installed as a dependency is not a no\-op \-\- it promotes that package
+to an explicit root, so a later pkg\-autoremove(1) will not sweep it\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-dry\-run
-Compute and print the plan; do not apply. No confirmation is asked, since
-nothing changes.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Compute and print the plan; do not apply\. No confirmation is asked, since
+nothing changes\.
 .TP
-.B \-\-force
-Proceed even when the pre-flight scan flags a removal as unsafe: a running
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Proceed even when the pre\-flight scan flags a removal as unsafe: a running
 process maps an outgoing file, an installed binary still needs a soname, a
-kernel module is loaded. Bypassed blockers are reported afterwards, never
-silenced.
+kernel module is loaded\. Bypassed blockers are reported afterwards, never
+silenced\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
-The plan is printed first, collapsed to one row per package the way
-.BR pkg-list (1)
-collapses a listing -- the runtime subpackages in brackets, everything else on
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.PP
+The plan is printed first, collapsed to one row per package the way pkg\-list(1)
+collapses a listing \-\- the runtime subpackages in brackets, everything else on
 its own row:
+.RS
 .PP
-.EX
+.nf
 Plan:
   install:
-    + vim      9.1.1-2  [/bin, /data]
-    + vim/man  9.1.1-2
+    + vim      9\.1\.1\-2  [/bin, /data]
+    + vim/man  9\.1\.1\-2
   upgrade:
-    ~ libc  2.41-3 \-> 2.41-4  [/lib]
+    ~ libc  2\.41\-3 \-> 2\.41\-4  [/lib]
   remove:
-    \- oldthing  1.0-1  [/bin]
-  fetch: 4 package(s), 7.7 MiB to download
-.EE
+    \- oldthing  1\.0\-1  [/bin]
+  fetch: 4 package(s), 7\.7 MiB to download
+.fi
+.RE
 .PP
-.BI \-\-collapse= none
-gives one row per subpackage instead
-.RB ( pkg (1)).
-The
-.B fetch
-count is subpackages either way: it is what will be downloaded, not what is
-being shown.
+\f[CR]\-\-collapse=\f[R]\f[I]none\f[R] gives one row per subpackage instead (pkg(1))\. The
+\f[CR]fetch\f[R] count is subpackages either way: it is what will be downloaded, not
+what is being shown\.
 .PP
-Sizes are magnitudes; pass
-.B \-vv
-to have the exact byte count printed alongside each one
-(\fB7.7 MiB (8123456 bytes)\fR).
+Sizes are magnitudes; pass \f[CR]\-vv\f[R] to have the exact byte count printed alongside
+each one (\f[B]7\.7 MiB (8123456 bytes)\f[R])\.
 .PP
 While the payloads are pulled, a progress line is drawn on stderr naming the
 package in flight, its position in the plan, and the transfer rate:
+.RS
 .PP
-.EX
-fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
-.EE
+.nf
+fetch [ 2/9] gcc/lib               86\.4 MiB / 92\.8 MiB   93%  13\.4 MiB/s
+.fi
+.RE
 .PP
-It is drawn only when stderr is a terminal, never under
-.BR \-\-json ,
-and
-.B \-\-no\-progress
-turns it off outright. See
-.BR pkg (1).
+It is drawn only when stderr is a terminal, never under \f[CR]\-\-json\f[R], and
+\f[CR]\-\-no\-progress\f[R] turns it off outright\. See pkg(1)\.
 .PP
-An upgrade line between two identical version-releases is a move between
+An upgrade line between two identical version\-releases is a move between
 repositories or a rebuild, and shows the payload digests that actually differ:
+.RS
 .PP
-.EX
-    ~ expect  5.45.4-6 \-> 5.45.4-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
-.EE
+.nf
+    ~ expect  5\.45\.4\-6 \-> 5\.45\.4\-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+.fi
+.RE
 .PP
 Each subpackage has its own payload, so the digests appear only when the row
-stands for exactly one of them. A row covering several says
-.B (rebuild)
-and no more;
-.BI \-\-collapse= none
-is how to see every pair.
+stands for exactly one of them\. A row covering several says \f[CR](rebuild)\f[R] and no
+more; \f[CR]\-\-collapse=\f[R]\f[I]none\f[R] is how to see every pair\.
 .PP
 Then, after applying:
+.RS
 .PP
-.EX
+.nf
 Transaction complete: 4 installed, 1 removed
-.EE
+.fi
+.RE
 .PP
-Two things can follow that line. Processes still running the replaced files are
+Two things can follow that line\. Processes still running the replaced files are
 named, because a process on the old inode keeps running the old code:
+.RS
 .PP
-.EX
+.nf
 needs restart (still running the replaced files):
   pid 1421 /usr/sbin/sshd
-.EE
+.fi
+.RE
 .PP
-If the running processes could not be scanned (not run as root, or a
-process whose memory map cannot be read), a warning says so instead: which
-processes still run the old files is then unknown, not none.
+If the running processes could not be scanned (not run as root, or a process
+whose memory map cannot be read), a warning says so instead: which processes
+still run the old files is then unknown, not none\.
 .PP
-And, under
-.BR \-\-force ,
-whatever was bypassed:
+And, under \f[CR]\-\-force\f[R], whatever was bypassed:
+.RS
 .PP
-.EX
+.nf
 \-\-force bypassed 1 blocker(s):
   libc RunningProcess
-.EE
+.fi
+.RE
 .PP
 Any triggers the transaction fired are reported after that; see
-.BR pkg-triggers (1).
-.SH CONFIRMATION
-The prompt is governed by the
-.B confirm
-key in
-.BR pkg.toml (5).
-At the default
-.BR destructive ,
-a plain install does not prompt but
-.B \-\-force
-does. The gate runs after the plan is printed and after the
-.B \-\-dry\-run
-early return, so you have already seen exactly what would apply. A plan that
-changes nothing never prompts.
-.SH JSON
-.B \-\-json
-replaces the human plan with:
+pkg\-triggers(1)\.
+
+.SH "CONFIRMATION"
 .PP
-.EX
+The prompt is governed by the \f[CR]confirm\f[R] key in pkg\.toml(5)\. At the default
+\f[CR]destructive\f[R], a plain install does not prompt but \f[CR]\-\-force\f[R] does\. The gate
+runs after the plan is printed and after the \f[CR]\-\-dry\-run\f[R] early return, so you
+have already seen exactly what would apply\. A plan that changes nothing never
+prompts\.
+
+.SH "JSON"
+.PP
+\f[CR]\-\-json\f[R] replaces the human plan with:
+.RS
+.PP
+.nf
 {
   "ok": true,
   "kind": "plan",
-  "install": [ { "name":..., "subpkg":..., "version":..., "release":...,
-                 "digest":... } ],
-  "remove":  [ ... ],
-  "upgrade": [ { "from": {...}, "to": {...} } ],
-  "fetches": [ { "sha256":..., "size":... } ],
+  "install": [ { "name":\.\.\., "subpkg":\.\.\., "version":\.\.\., "release":\.\.\.,
+                 "digest":\.\.\. } ],
+  "remove":  [ \.\.\. ],
+  "upgrade": [ { "from": {\.\.\.}, "to": {\.\.\.} } ],
+  "fetches": [ { "sha256":\.\.\., "size":\.\.\. } ],
   "estimated_disk_bytes": 8123456
 }
-.EE
+.fi
+.RE
 .PP
 and the completion line with:
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
-  "kind": "tx-result",
+  "kind": "tx\-result",
   "installed_count": 4,
   "removed_count": 1,
-  "needs_restart": [ { "pid":..., "command":..., "stale":... } ],
+  "needs_restart": [ { "pid":\.\.\., "command":\.\.\., "stale":\.\.\. } ],
   "restart_scan_unavailable": null,
   "overridden_blockers": 0
 }
-.EE
+.fi
+.RE
 .PP
-A
-.B \-\-json
-run cannot answer a prompt, so add
-.B \-\-yes
-whenever the confirm level would ask.
-.SH EXAMPLES
-.SS The common case
+A \f[CR]\-\-json\f[R] run cannot answer a prompt, so add \f[CR]\-\-yes\f[R] whenever the confirm
+level would ask\.
+
+.SH "EXAMPLES"
+
+.SS "The common case"
+.RS
 .PP
-.EX
+.nf
 pkg install vim
 pkg install vim git htop
-.EE
-.SS Look before you leap
+.fi
+.RE
+
+.SS "Look before you leap"
+.RS
 .PP
-.EX
+.nf
 pkg install vim \-\-dry\-run
-.EE
-.SS Development content
+.fi
+.RE
+
+.SS "Development content"
+.PP
 A bare name never brings headers or static archives:
+.RS
 .PP
-.EX
+.nf
 pkg install openssl/dev zlib/dev
-.EE
+.fi
+.RE
 .PP
-To make that the default for the machine, use
-.B "[install] include_subpkgs"
-in
-.BR pkg.toml (5).
-.SS Manual pages
+To make that the default for the machine, use \f[B][install] include_subpkgs\f[R] in
+pkg\.toml(5)\.
+
+.SS "Manual pages"
+.RS
 .PP
-.EX
+.nf
 pkg install vim/man coreutils/man
-.EE
-.SS A daemon
+.fi
+.RE
+
+.SS "A daemon"
+.RS
 .PP
-.EX
+.nf
 pkg install openssh          # client tools only
 pkg install openssh/server   # sshd as well
-.EE
-.SS A specific version
+.fi
+.RE
+
+.SS "A specific version"
+.RS
 .PP
-.EX
-pkg install openssl=3.5.4
-.EE
+.nf
+pkg install openssl=3\.5\.4
+.fi
+.RE
 .PP
-This is the only spec form that searches superseded builds. Note that a later
-.B "pkg upgrade"
-will converge it back onto the pin; an explicit version is a point-in-time
-selection, not a hold.
-.SS A set
+This is the only spec form that searches superseded builds\. Note that a later
+\f[CR]pkg upgrade\f[R] will converge it back onto the pin; an explicit version is a
+point\-in\-time selection, not a hold\.
+
+.SS "A set"
+.RS
 .PP
-.EX
+.nf
 pkg set show +console
 pkg install +console
-.EE
-.SS Marking an existing dependency as wanted
+.fi
+.RE
+
+.SS "Marking an existing dependency as wanted"
+.RS
 .PP
-.EX
+.nf
 pkg install libxml2
-.EE
+.fi
+.RE
 .PP
-If it is already installed as a dependency, nothing is installed but
-.I libxml2
-becomes a selection root and survives
-.BR pkg-autoremove (1).
-.SS Installing over a blocker
+If it is already installed as a dependency, nothing is installed but \f[I]libxml2\f[R]
+becomes a selection root and survives pkg\-autoremove(1)\.
+
+.SS "Installing over a blocker"
+.RS
 .PP
-.EX
+.nf
 pkg install libc \-\-dry\-run
 pkg install libc \-\-force
-.EE
+.fi
+.RE
 .PP
-Read the reported blockers afterwards. Under the default confirm level,
-.B \-\-force
-prompts.
-.SS Non-interactive
+Read the reported blockers afterwards\. Under the default confirm level,
+\f[CR]\-\-force\f[R] prompts\.
+
+.SS "Non\-interactive"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-yes install vim
-pkg \-\-json \-\-yes install vim | jq .installed_count
-.EE
-.SS Seeing which subpackages a bare name expanded to
+pkg \-\-json \-\-yes install vim | jq \.installed_count
+.fi
+.RE
+
+.SS "Seeing which subpackages a bare name expanded to"
+.RS
 .PP
-.EX
-pkg \-vvv install vim \-\-dry\-run 2>&1 | grep 'goal:'
-.EE
-.SS Seeing where the time went
+.nf
+pkg \-vvv install vim \-\-dry\-run 2>&1 | grep \(aqgoal:\(aq
+.fi
+.RE
+
+.SS "Seeing where the time went"
+.RS
 .PP
-.EX
+.nf
 pkg \-v install vim
-.EE
-.SS Installing against a repository that is not configured
+.fi
+.RE
+
+.SS "Installing against a repository that is not configured"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo\-url http://staging:8082/Common \e
-    \-\-tuf\-root /etc/pkg/common.root.json \e
+    \-\-tuf\-root /etc/pkg/common\.root\.json \e
     install vim \-\-dry\-run
-.EE
-.SS Installing into a fixture state root
+.fi
+.RE
+
+.SS "Installing into a fixture state root"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /tmp/fixture \-\-repo /srv/local install vim
-.EE
-.SH EXIT STATUS
-0 on success, 1 on any failure, including a declined confirmation.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-remove (1),
-.BR pkg-upgrade (1),
-.BR pkg-autoremove (1),
-.BR pkg-search (1),
-.BR pkg-info (1),
-.BR pkg-triggers (1),
-.BR pkg.toml (5),
-.BR pkg-state (5),
-.BR pkg-chain (7),
-.BR pkg-sets (7),
-.BR pkg-subpkgs (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
+.PP
+0 on success, 1 on any failure, including a declined confirmation\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-remove(1), pkg\-upgrade(1), pkg\-autoremove(1), pkg\-search(1),
+pkg\-info(1), pkg\-triggers(1), pkg\.toml(5), pkg\-state(5), pkg\-chain(7),
+pkg\-sets(7), pkg\-subpkgs(7)

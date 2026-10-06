@@ -1,187 +1,222 @@
-.TH PKG\-SET 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-set \- list or inspect package sets published across the chain
-.SH SYNOPSIS
-.B pkg set list
-.br
-.B pkg set show
-.I name
-.SH DESCRIPTION
-Inspects sets as the repository chain publishes them. This is a repository
-view; for what this machine is rooted on, see
-.BR pkg-list-sets (1).
+.TH "PKG\-SET" 1
+
+.SH "NAME"
 .PP
-See
-.BR pkg-sets (7)
-for what a set is and how membership is unioned across the chain.
-.SH SUBCOMMANDS
-.SS pkg set list
-Lists every set name published across the chain. Identical to
-.BR "pkg list\-sets \-\-all" ,
-and documented there.
-.SS "pkg set show" name
+pkg\-set \- list or inspect package sets published across the chain
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg set list\f[R]
+.PP
+\f[CR]pkg set show\f[R] \f[I]name\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Inspects sets as the repository chain publishes them\. This is a repository
+view; for what this machine is rooted on, see pkg\-list\-sets(1)\.
+.PP
+See pkg\-sets(7) for what a set is and how membership is unioned across the
+chain\.
+
+.SH "SUBCOMMANDS"
+
+.SS "pkg set list"
+.PP
+Lists every set name published across the chain\. Identical to
+\f[CR]pkg list\-sets \-\-all\f[R], and documented there\.
+
+.SS "pkg set show name"
+.PP
 Shows one set's union membership: which repository contributed each member, and
-what each member resolves to through the pins chain.
+what each member resolves to through the pins chain\.
 .PP
-.I name
-may be given with or without the leading
-.BR + .
-A
-.BI @ repo
-qualifier is a grammar error -- a set is inherently chain-wide.
+\f[I]name\f[R] may be given with or without the leading \f[CR]+\f[R]\. A \f[CR]@\f[R]\f[I]repo\f[R] qualifier is a
+grammar error \-\- a set is inherently chain\-wide\.
 .PP
-An unknown set is a hard error. A member that no repository in the chain pins
-is
-.I held
-and listed separately; that is information, not failure.
-.SH OPTIONS
-No command-specific options. All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+An unknown set is a hard error\. A member that no repository in the chain pins
+is \f[I]held\f[R] and listed separately; that is information, not failure\.
+
+.SH "OPTIONS"
 .PP
-.EX
+No command\-specific options\. All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
 +archive
   Archive and compression/decompression format tools
 defined in: Base, Common
 
 member  from    resolves to
-brotli  Common  1.2.0-2 @Common
+brotli  Common  1\.2\.0\-2 @Common
 bzip2   Base    held (no pin in chain)
-p7zip   Common  26.02-4 @Common
-tar     Base    1.35-9 @Base
+p7zip   Common  26\.02\-4 @Common
+tar     Base    1\.35\-9 @Base
 
 held (no repo in the chain answers these):
   bzip2
-.EE
+.fi
+.RE
 .PP
-.B "defined in"
-lists every repository that contributes to the union, highest precedence first;
-the description comes from the first of them.
-.B from
-is which repository listed that member. The resolution
-.RB ( @Common )
-is which repository won the member's
-.I name
-through the ordinary chain rules, which is not necessarily the same
-repository -- set union and package shadowing are orthogonal.
+\f[B]defined in\f[R] lists every repository that contributes to the union, highest
+precedence first; the description comes from the first of them\. \f[CR]from\f[R] is which
+repository listed that member\. The resolution (\f[CR]@Common\f[R]) is which repository
+won the member's \f[I]name\f[R] through the ordinary chain rules, which is not
+necessarily the same repository \-\- set union and package shadowing are
+orthogonal\.
 .PP
 A nested set reference appears as a member in its own right and is expanded
-(cycle-checked) into the flattened list.
-.SH JSON
+(cycle\-checked) into the flattened list\.
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "set": "archive",
-  "description": "...",
+  "description": "\.\.\.",
   "defined_in": ["Common", "Base"],
   "members": [
     { "member": "brotli", "kind": "package", "from": ["Common"],
-      "package": "brotli", "subpkg": null, "resolves_to": {...} },
+      "package": "brotli", "subpkg": null, "resolves_to": {\.\.\.} },
     { "member": "+base\-tools", "kind": "set", "from": ["Base"] }
   ],
-  "expanded": ["brotli", "bzip2", ...],
+  "expanded": ["brotli", "bzip2", \.\.\.],
   "unresolved": null
 }
-.EE
+.fi
+.RE
 .PP
-.B expanded
-is the flattened member list after nested sets are resolved;
-.B unresolved
-carries the reason when it could not be produced (a cycle, for instance).
-.SH EXAMPLES
-.SS What sets exist
+\f[CR]expanded\f[R] is the flattened member list after nested sets are resolved;
+\f[CR]unresolved\f[R] carries the reason when it could not be produced (a cycle, for
+instance)\.
+
+.SH "EXAMPLES"
+
+.SS "What sets exist"
+.RS
 .PP
-.EX
+.nf
 pkg set list
-.EE
-.SS What is in one
+.fi
+.RE
+
+.SS "What is in one"
+.RS
 .PP
-.EX
+.nf
 pkg set show +console
 pkg set show console
-.EE
-.SS Deciding whether to install a set
+.fi
+.RE
+
+.SS "Deciding whether to install a set"
+.RS
 .PP
-.EX
+.nf
 pkg set show +xfce
 pkg install +xfce \-\-dry\-run
 pkg install +xfce
-.EE
-.SS Which members are held
+.fi
+.RE
+
+.SS "Which members are held"
+.RS
 .PP
-.EX
-pkg set show +archive | sed \-n '/^held/,$p'
-.EE
+.nf
+pkg set show +archive | sed \-n \(aq/^held/,$p\(aq
+.fi
+.RE
 .PP
 Or in JSON:
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json set show +archive \e
-  | jq \-r '.members[] | select(.resolves_to == null) | .member'
-.EE
-.SS The flat member list, for scripting
+  | jq \-r \(aq\.members[] | select(\.resolves_to == null) | \.member\(aq
+.fi
+.RE
+
+.SS "The flat member list, for scripting"
+.RS
 .PP
-.EX
-pkg \-\-json set show +console | jq \-r '.expanded[]'
-.EE
-.SS Installing a set's members individually
+.nf
+pkg \-\-json set show +console | jq \-r \(aq\.expanded[]\(aq
+.fi
+.RE
+
+.SS "Installing a set's members individually"
+.PP
 Useful when you want the packages but not the set root:
+.RS
 .PP
-.EX
-pkg install $(pkg \-\-json set show +console | jq \-r '.expanded[]')
-.EE
+.nf
+pkg install $(pkg \-\-json set show +console | jq \-r \(aq\.expanded[]\(aq)
+.fi
+.RE
 .PP
 Note the difference: this records each member as its own package root, so a
-producer-side edit to the set will not reach this machine. Installing
-.B +console
-records the set instead and re-derives membership on every converge.
-.SS Which repository contributed each member
+producer\-side edit to the set will not reach this machine\. Installing
+\f[CR]+console\f[R] records the set instead and re\-derives membership on every converge\.
+
+.SS "Which repository contributed each member"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json set show +console \e
-  | jq \-r '.members[] | "\e(.member)\et\e(.from | join(","))"'
-.EE
-.SS Sets that overlap
+  | jq \-r \(aq\.members[] | "\e(\.member)\et\e(\.from | join(","))"\(aq
+.fi
+.RE
+
+.SS "Sets that overlap"
+.RS
 .PP
-.EX
+.nf
 comm \-12 \e
-  <(pkg \-\-json set show +console | jq \-r '.expanded[]' | sort) \e
-  <(pkg \-\-json set show +storage | jq \-r '.expanded[]' | sort)
-.EE
-.SS Members that narrow to one subpackage
+  <(pkg \-\-json set show +console | jq \-r \(aq\.expanded[]\(aq | sort) \e
+  <(pkg \-\-json set show +storage | jq \-r \(aq\.expanded[]\(aq | sort)
+.fi
+.RE
+
+.SS "Members that narrow to one subpackage"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json set show +console \e
-  | jq \-r '.members[] | select(.subpkg) | "\e(.package)/\e(.subpkg)"'
-.EE
-.SS Inspecting a set in an unconfigured repository
+  | jq \-r \(aq\.members[] | select(\.subpkg) | "\e(\.package)/\e(\.subpkg)"\(aq
+.fi
+.RE
+
+.SS "Inspecting a set in an unconfigured repository"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent set show +console
-.EE
-.SS Composing from a set after checking it resolves
-Compose refuses held members, so check first:
+.fi
+.RE
+
+.SS "Composing from a set after checking it resolves"
 .PP
-.EX
+Compose refuses held members, so check first:
+.RS
+.PP
+.nf
 pkg set show +console
 pkg compose root \-\-output /srv/roots/console \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
-.EE
-.SH EXIT STATUS
-0 on success. 1 for an unknown set, a set reference carrying an
-.BI @ repo
-qualifier, or a chain that cannot be built. Held members are not a failure.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-list-sets (1),
-.BR pkg-install (1),
-.BR pkg-remove (1),
-.BR pkg-autoremove (1),
-.BR pkg-compose (1),
-.BR pkg-state (5),
-.BR pkg-sets (7),
-.BR pkg-chain (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/package-sets.md ,
-.IR docs/design/naming.md
+0 on success\. 1 for an unknown set, a set reference carrying an \f[CR]@\f[R]\f[I]repo\f[R]
+qualifier, or a chain that cannot be built\. Held members are not a failure\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-list\-sets(1), pkg\-install(1), pkg\-remove(1), pkg\-autoremove(1),
+pkg\-compose(1), pkg\-state(5), pkg\-sets(7), pkg\-chain(7)
+.PP
+\f[I]docs/design/package\-sets\.md\f[R], \f[I]docs/design/naming\.md\f[R]

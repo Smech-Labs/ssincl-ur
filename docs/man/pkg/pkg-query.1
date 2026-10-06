@@ -1,194 +1,220 @@
-.TH PKG\-QUERY 1 "2026-08-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-query \- print details of an installed package
-.SH SYNOPSIS
-.B pkg query
-.RI [ options ]
-.I name
-.br
-.B pkg show
-.RI [ options ]
-.I name
-.SH DESCRIPTION
-Prints what the local state database knows about an installed package. This
-reads the
-.I installed
-manifest, never the repository, so it answers "what is on this machine" rather
-than "what is on offer". For the latter, use
-.BR pkg-info (1).
+.TH "PKG\-QUERY" 1
+
+.SH "NAME"
 .PP
-.I name
-may be a bare name, which prints every installed subpackage of it, or
-.IR name / subpkg ,
-which prints one. A name that is not installed is an error.
+pkg\-query \- print details of an installed package
+
+.SH "SYNOPSIS"
 .PP
-With no flags, one header line per subpackage. Each flag adds a section.
-.SH OPTIONS
-.TP
-.B \-\-files
-List the files the package ships, one per line, with type and mode.
-.TP
-.B \-\-provides
-List the package's
-.I provides
-capabilities.
-.TP
-.B \-\-requires
-List the package's
-.I requires
-capabilities.
-.TP
-.B \-\-conflicts
-List the package's
-.I conflicts
-capabilities.
+\f[CR]pkg query\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+\f[CR]pkg show\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+
+.SH "DESCRIPTION"
 .PP
-.EX
-gzip/bin 1.13-4 x86_64
-  requires soname:libc.so.6
+Prints what the local state database knows about an installed package\. This
+reads the \f[I]installed\f[R] manifest, never the repository, so it answers "what is on
+this machine" rather than "what is on offer"\. For the latter, use pkg\-info(1)\.
+.PP
+\f[I]name\f[R] may be a bare name, which prints every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R], which prints one\. A name that is not installed is an error\.
+.PP
+With no flags, one header line per subpackage\. Each flag adds a section\.
+
+.SH "OPTIONS"
+.TP
+\f[B]\f[CB]\-\-files\f[B]\f[R]
+List the files the package ships, one per line, with type and mode\.
+.TP
+\f[B]\f[CB]\-\-provides\f[B]\f[R]
+List the package's \f[I]provides\f[R] capabilities\.
+.TP
+\f[B]\f[CB]\-\-requires\f[B]\f[R]
+List the package's \f[I]requires\f[R] capabilities\.
+.TP
+\f[B]\f[CB]\-\-conflicts\f[B]\f[R]
+List the package's \f[I]conflicts\f[R] capabilities\.
+.PP
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
+gzip/bin 1\.13\-4 x86_64
+  requires soname:libc\.so\.6
   provides file:/usr/bin/gzip
   f 0755 /usr/bin/gzip
   l 0777 /usr/bin/gunzip \-> gzip
   d 0755 /usr/share/doc/gzip
-.EE
+.fi
+.RE
 .PP
-File lines are
-.IR "type mode path" .
-Type is
-.B f
-(regular),
-.B l
-(symlink) or
-.B d
-(directory). Mode is four-digit octal; symlinks always report
-.BR 0777 ,
-matching their fixed on-disk permission. A symlink appends
-.BI "\-> " target \fR.
+File lines are \f[I]type mode path\f[R]\. Type is \f[CR]f\f[R] (regular), \f[CR]l\f[R] (symlink) or \f[CR]d\f[R]
+(directory)\. Mode is four\-digit octal; symlinks always report \f[CR]0777\f[R], matching
+their fixed on\-disk permission\. A symlink appends \f[CR]\->\f[R] \f[I]target\f[R]\.
 .PP
-A multi-installable package appends its discriminator:
+A multi\-installable package appends its discriminator:
+.RS
 .PP
-.EX
-linux\-kernel\-stable/mod 6.12.4-1 x86_64 (variant 6.12.4-1)
-.EE
-.SH JSON
+.nf
+linux\-kernel\-stable/mod 6\.12\.4\-1 x86_64 (variant 6\.12\.4\-1)
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
-  "hits": [ { "name":..., "subpkg":..., "variant":..., "version":...,
-              "release":..., "arch":...,
-              "provides": [...], "requires": [...], "conflicts": [...],
-              "files": [...] } ]
+  "hits": [ { "name":\.\.\., "subpkg":\.\.\., "variant":\.\.\., "version":\.\.\.,
+              "release":\.\.\., "arch":\.\.\.,
+              "provides": [\.\.\.], "requires": [\.\.\.], "conflicts": [\.\.\.],
+              "files": [\.\.\.] } ]
 }
-.EE
+.fi
+.RE
 .PP
-The
-.BR provides ", " requires ", " conflicts " and " files
-keys appear only when the corresponding flag was passed. Capabilities are
-strings. A file entry is one of:
+The \f[CR]provides\f[R], \f[CR]requires\f[R], \f[CR]conflicts\f[R] and \f[CR]files\f[R] keys appear only when the
+corresponding flag was passed\. Capabilities are strings\. A file entry is one
+of:
+.RS
 .PP
-.EX
-{ "type": "file",    "path":..., "mode": "0755", "size":..., "sha256":... }
-{ "type": "symlink", "path":..., "target":... }
-{ "type": "dir",     "path":..., "mode": "0755" }
-.EE
-.SH EXAMPLES
-.SS What is installed under this name
+.nf
+{ "type": "file",    "path":\.\.\., "mode": "0755", "size":\.\.\., "sha256":\.\.\. }
+{ "type": "symlink", "path":\.\.\., "target":\.\.\. }
+{ "type": "dir",     "path":\.\.\., "mode": "0755" }
+.fi
+.RE
+
+.SH "EXAMPLES"
+
+.SS "What is installed under this name"
+.RS
 .PP
-.EX
+.nf
 pkg query gzip
-.EE
-.SS Everything about one subpackage
+.fi
+.RE
+
+.SS "Everything about one subpackage"
+.RS
 .PP
-.EX
+.nf
 pkg query gzip/bin \-\-files \-\-provides \-\-requires \-\-conflicts
-.EE
-.SS What files does this package own
+.fi
+.RE
+
+.SS "What files does this package own"
+.RS
 .PP
-.EX
+.nf
 pkg query coreutils \-\-files
-pkg query coreutils \-\-files | grep '^  f'
-.EE
-.SS Just the paths
+pkg query coreutils \-\-files | grep \(aq^  f\(aq
+.fi
+.RE
+
+.SS "Just the paths"
+.RS
 .PP
-.EX
-pkg \-\-json query coreutils \-\-files | jq \-r '.hits[].files[].path'
-.EE
-.SS Executables only
+.nf
+pkg \-\-json query coreutils \-\-files | jq \-r \(aq\.hits[]\.files[]\.path\(aq
+.fi
+.RE
+
+.SS "Executables only"
+.RS
 .PP
-.EX
-pkg query coreutils \-\-files | awk '$1 == "f" && $2 ~ /7..$/ {print $3}'
-.EE
-.SS Symlinks and their targets
+.nf
+pkg query coreutils \-\-files | awk \(aq$1 == "f" && $2 ~ /7\.\.$/ {print $3}\(aq
+.fi
+.RE
+
+.SS "Symlinks and their targets"
+.RS
 .PP
-.EX
-pkg query gzip \-\-files | grep ' \-> '
-.EE
-.SS What does this package need
+.nf
+pkg query gzip \-\-files | grep \(aq \-> \(aq
+.fi
+.RE
+
+.SS "What does this package need"
+.RS
 .PP
-.EX
+.nf
 pkg query curl \-\-requires
-.EE
+.fi
+.RE
 .PP
 And who could satisfy one of those:
+.RS
 .PP
-.EX
-pkg search \-\-provides soname:libssl.so.3
-.EE
-.SS What does this package offer
+.nf
+pkg search \-\-provides soname:libssl\.so\.3
+.fi
+.RE
+
+.SS "What does this package offer"
+.RS
 .PP
-.EX
+.nf
 pkg query openssl/lib \-\-provides
-.EE
-.SS Before removing something, who needs it
+.fi
+.RE
+
+.SS "Before removing something, who needs it"
+.RS
 .PP
-.EX
+.nf
 pkg query libfoo/lib \-\-provides
-pkg search \-\-requires soname:libfoo.so.1
-.EE
-.SS Which kernel variants are installed
+pkg search \-\-requires soname:libfoo\.so\.1
+.fi
+.RE
+
+.SS "Which kernel variants are installed"
+.RS
 .PP
-.EX
+.nf
 pkg query linux\-kernel\-stable
-.EE
-.SS Reconciling the manifest against the disk
-.B query
-prints what
-.I should
-be there;
-.BR pkg-verify (1)
-checks whether it is:
+.fi
+.RE
+
+.SS "Reconciling the manifest against the disk"
 .PP
-.EX
+\f[CR]query\f[R] prints what \f[I]should\f[R] be there; pkg\-verify(1) checks whether it is:
+.RS
+.PP
+.nf
 pkg query gzip \-\-files
 pkg verify gzip
-.EE
-.SS Total size a package claims
+.fi
+.RE
+
+.SS "Total size a package claims"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json query coreutils \-\-files \e
-  | jq '[.hits[].files[] | select(.type == "file") | .size] | add'
-.EE
-.SS Querying a mounted image
+  | jq \(aq[\.hits[]\.files[] | select(\.type == "file") | \.size] | add\(aq
+.fi
+.RE
+
+.SS "Querying a mounted image"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /mnt/image/var/lib/pkg query coreutils \-\-files
-.EE
-.SH EXIT STATUS
-0 on success, 1 when the name is not installed.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-info (1),
-.BR pkg-list (1),
-.BR pkg-search (1),
-.BR pkg-verify (1),
-.BR pkg-repair (1),
-.BR pkg-state (5),
-.BR pkg-subpkgs (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/format.md ,
-.IR docs/design/dependency-kinds.md
+0 on success, 1 when the name is not installed\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-info(1), pkg\-list(1), pkg\-search(1), pkg\-verify(1), pkg\-repair(1),
+pkg\-state(5), pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/format\.md\f[R], \f[I]docs/design/dependency\-kinds\.md\f[R]

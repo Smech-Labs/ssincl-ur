@@ -1,424 +1,390 @@
-.TH PKG\-UPGRADE 1 "2026-09-25" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-upgrade \- converge the installed set onto what the chain pins
-.SH SYNOPSIS
-.B pkg upgrade
-.RI [ options ]
-.RI [ name ...]
-.br
-.B pkg upgrade
-.RI [ options ]
-.B \-\-to
-.I file
-.SH DESCRIPTION
-Converges the installed set onto the artifacts the repository chain pins.
+.TH "PKG\-UPGRADE" 1
+
+.SH "NAME"
+.PP
+pkg\-upgrade \- converge the installed set onto what the chain pins
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg upgrade\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
+.PP
+\f[CR]pkg upgrade\f[R] [\f[I]options\f[R]] \f[CR]\-\-to\f[R] \f[I]file\f[R]
+
+.SH "DESCRIPTION"
+.PP
+Converges the installed set onto the artifacts the repository chain pins\.
 .PP
 With no names, every installed package is converged, and every selection root
-is re-expanded so that what the roots want and is not installed gets installed;
-see
-.BR "SELECTION ROOTS" .
-With names, only those are converged -- and they must already be installed: a
-scoped
-.B upgrade
-never installs a fresh name. A bare name means the package, not one guessed
-subpackage of it.
+is re\-expanded so that what the roots want and is not installed gets installed;
+see \f[B]SELECTION ROOTS\f[R]\. With names, only those are converged \-\- and they must
+already be installed: a scoped \f[CR]upgrade\f[R] never installs a fresh name\. A bare
+name means the package, not one guessed subpackage of it\.
 .PP
-With
-.BR \-\-to ,
-the target is one published build rather than the chain's pins; see
-.BR "CONVERGING ONTO A BUILD" .
+With \f[CR]\-\-to\f[R], the target is one published build rather than the chain's pins;
+see \f[B]CONVERGING ONTO A BUILD\f[R]\.
 .PP
-.B update
-is an undocumented alias with identical behaviour.
-.SH SELECTION ROOTS
-The roots recorded by
-.BR pkg-install (1)
-are intent, not a frozen expansion. A bare
-.B pkg upgrade
-expands them again against the current chain, exactly as
-.B pkg install
-would:
-.IP \(bu 3
+\f[CR]update\f[R] is an undocumented alias with identical behaviour\.
+
+.SH "SELECTION ROOTS"
+.PP
+The roots recorded by pkg\-install(1) are intent, not a frozen expansion\. A bare
+\f[CR]pkg upgrade\f[R] expands them again against the current chain, exactly as
+\f[CR]pkg install\f[R] would:
+.RS
+.IP \(bu 4
 A set root expands to its current members, so a member the producer added to
-the set is installed.
-.IP \(bu 3
-A bare name -- a package root, or a bare set member -- expands to its runtime
-subpackages at the winning pin, plus whatever
-.B "[install] include_subpkgs"
-in
-.BR pkg.toml (5)
-selects. A runtime subpackage the package gained since it was installed is
-installed, and so is one a newly added selector covers.
-.IP \(bu 3
-A
-.IB name / subpkg
-coordinate expands to that subpackage alone.
+the set is installed\.
+.IP \(bu 4
+A bare name \-\- a package root, or a bare set member \-\- expands to its runtime
+subpackages at the winning pin, plus whatever \f[B][install] include_subpkgs\f[R] in
+pkg\.toml(5) selects\. A runtime subpackage the package gained since it was
+installed is installed, and so is one a newly added selector covers\.
+.IP \(bu 4
+A \f[I]name\f[R]\f[CR]/\f[R]\f[I]subpkg\f[R] coordinate expands to that subpackage alone\.
+.RE
 .PP
-Anything that expansion names that is not installed is installed at its pin.
-This side only adds: nothing is removed because a root no longer wants it.
-Removal is
-.BR pkg-autoremove (1).
+Anything that expansion names that is not installed is installed at its pin\.
+This side only adds: nothing is removed because a root no longer wants it\.
+Removal is pkg\-autoremove(1)\.
 .PP
-A root the chain cannot answer -- a set no repository defines, a name no
+A root the chain cannot answer \-\- a set no repository defines, a name no
 repository pins, a coordinate whose pinned build no longer carries that
-subpackage -- is held and reported, and the rest of the upgrade proceeds:
-.IP
-.EX
+subpackage \-\- is held and reported, and the rest of the upgrade proceeds:
+.RS
+.PP
+.nf
 held (selection roots the chain cannot answer): +ghostset, foo/bin
-.EE
+.fi
+.RE
 .PP
 A subpackage removed by hand under a bare root comes back on the next upgrade,
-because the root still asks for it. Record the coordinates you want instead, or
-remove the selector from
-.BR pkg.toml (5).
-A system with no roots recorded installs nothing new.
-.SH CONVERGENCE IS NOT COMPARISON
-The pin is a named pointer, not a version floor. Convergence asks whether the
-installed artifact
-.I is
-the one the pin names, comparing payload digests. It never asks whether
-something is newer.
+because the root still asks for it\. Record the coordinates you want instead, or
+remove the selector from pkg\.toml(5)\. A system with no roots recorded installs
+nothing new\.
+
+.SH "CONVERGENCE IS NOT COMPARISON"
+.PP
+The pin is a named pointer, not a version floor\. Convergence asks whether the
+installed artifact \f[I]is\f[R] the one the pin names, comparing payload digests\. It
+never asks whether something is newer\.
 .PP
 Three consequences that a version comparison cannot express:
-.IP \(bu 3
+.RS
+.IP \(bu 4
 Moving a package between repositories in the chain is real work even at an
-identical version-release, because the payloads differ. Two repositories can
-publish the same version-release built against different buildroots.
-.IP \(bu 3
+identical version\-release, because the payloads differ\. Two repositories can
+publish the same version\-release built against different buildroots\.
+.IP \(bu 4
 A release bump that reproduced identical bytes is not work at all, and is left
-alone.
-.IP \(bu 3
-A downgrade needs no special case. The pin points where it points.
+alone\.
+.IP \(bu 4
+A downgrade needs no special case\. The pin points where it points\.
+.RE
 .PP
-Every installed target is converged, including one already at its pin digest.
+Every installed target is converged, including one already at its pin digest\.
 That emits no work for the package itself, but it still walks its requirements
--- which is the only thing that pulls in a dependency the package gained, or
+\-\- which is the only thing that pulls in a dependency the package gained, or
 one an earlier install left behind, or a replacement provider for a subpackage
-that was split out upstream.
-.SH SHED SUBPACKAGES AND HELD NAMES
-The two failure modes are handled differently, and the difference matters.
-.TP
-.B A subpackage the pin no longer carries is removed.
-Its files belong to a version-release that is no longer current. This happens
-only when the winning repository demonstrably carries the pinned build without
-it.
-.TP
-.B A name no repository in the chain pins is held.
-No pin means no answer, and guessing one is how a system silently loses a
-package that merely moved between repositories. Held names are reported and
-left alone:
-.IP
-.EX
-held (no repo in the chain pins these): foo/bin, foo/lib
-.EE
-.IP
-A repository that cannot answer for the name
-.I at all
-is a reason to hold, never to remove.
-.TP
-.B A name a local pin holds stays at its pin.
-Pins in
-.BR pkg-pins.d (5)
-sit above every repository, so the upgrade leaves the name where it is and
-says so, with both builds and the pins file:
-.IP
-.EX
-openssl held by pin at 3.5.1\-2 (Base has 3.5.2\-1) \-\- /etc/pkg/pins.d/rollback\-50.toml
-.EE
-.IP
-.B \-\-to
-refuses a file that would move a pinned name; release it with
-.B pkg unpin
-first. See
-.BR pkg-pin (1).
-.SH CONVERGING ONTO A BUILD
-.B pkg upgrade \-\-to
-.I file
-converges onto the entries of one build instead of onto whatever the chain pins
-when it runs. This is how a host that updates in place lands on the build it
-was told to test.
-.I file
-is either a pins file
-.RI ( name .pins.toml,
-as a
-.B pins
-composition publishes it and
-.B pkg offline export\-pins
-writes it) or a published build's
-.IR image.json ,
-whose
-.B closure
-lists the same entries. Which one it is is decided by content, not by name.
+that was split out upstream\.
+
+.SH "SHED SUBPACKAGES AND HELD NAMES"
 .PP
-In one transaction, every
-.IR name / subpkg
-the file names ends up installed at exactly the payload digest it names:
-upgraded, downgraded, moved to another build at the same version-release, or
-installed fresh. An entry installed fresh is recorded as a
-.IR name / subpkg
-selection root, so
-.BR pkg-autoremove (1)
-does not take back what the build put there.
+The two failure modes are handled differently, and the difference matters\.
+.TP
+\f[B]\f[B]A subpackage the pin no longer carries is removed\.\f[B]\f[R]
+Its files belong to a version\-release that is no longer current\. This
+happens only when the winning repository demonstrably carries the pinned
+build without it\.
+.TP
+\f[B]\f[B]A name no repository in the chain pins is held\.\f[B]\f[R]
+No pin means no answer, and guessing one is how a system silently loses a
+package that merely moved between repositories\. Held names are reported and
+left alone:
+.RS
+.PP
+.nf
+held (no repo in the chain pins these): foo/bin, foo/lib
+.fi
+.RE
+.IP
+A repository that cannot answer for the name \f[I]at all\f[R] is a reason to hold,
+never to remove\.
+.TP
+\f[B]\f[B]A name a local pin holds stays at its pin\.\f[B]\f[R]
+Pins in pkg\-pins\.d(5) sit above every repository, so the upgrade leaves the
+name where it is and says so, with both builds and the pins file:
+.RS
+.PP
+.nf
+openssl held by pin at 3\.5\.1\-2 (Base has 3\.5\.2\-1) \-\- /etc/pkg/pins\.d/rollback\-50\.toml
+.fi
+.RE
+.IP
+\f[CR]\-\-to\f[R] refuses a file that would move a pinned name; release it with
+\f[CR]pkg unpin\f[R] first\. See pkg\-pin(1)\.
+
+.SH "CONVERGING ONTO A BUILD"
+.PP
+\f[CR]pkg upgrade \-\-to\f[R] \f[I]file\f[R] converges onto the entries of one build instead of
+onto whatever the chain pins when it runs\. This is how a host that updates in
+place lands on the build it was told to test\. \f[I]file\f[R] is either a pins file
+(\f[I]name\f[R]\.pins\.toml, as a \f[CR]pins\f[R] composition publishes it and
+\f[CR]pkg offline export\-pins\f[R] writes it) or a published build's \f[I]image\.json\f[R], whose
+\f[CR]closure\f[R] lists the same entries\. Which one it is is decided by content, not by
+name\.
+.PP
+In one transaction, every \f[I]name\f[R]/\f[I]subpkg\f[R] the file names ends up installed at
+exactly the payload digest it names: upgraded, downgraded, moved to another
+build at the same version\-release, or installed fresh\. An entry installed fresh
+is recorded as a \f[I]name\f[R]/\f[I]subpkg\f[R] selection root, so pkg\-autoremove(1) does not
+take back what the build put there\.
 .PP
 Installed packages the file does not name are left alone:
-.IP \(bu 3
+.RS
+.IP \(bu 4
 A plan that would upgrade or remove one is refused, naming it, with or without
-.BR \-\-force .
-A build that needs it changed has to name it.
-.IP \(bu 3
+\f[CR]\-\-force\f[R]\. A build that needs it changed has to name it\.
+.IP \(bu 4
 A plan that would leave one with a requirement nothing satisfies is refused,
-naming it and the requirement. With
-.B \-\-force
-the plan proceeds and reports the requirement with the rest of what force
-overrode. A requirement that was already unsatisfied before the plan is not
-counted against it.
+naming it and the requirement\. With \f[CR]\-\-force\f[R] the plan proceeds and reports the
+requirement with the rest of what force overrode\. A requirement that was
+already unsatisfied before the plan is not counted against it\.
+.RE
 .PP
-The digests only select. Every manifest the transaction uses comes from the
+The digests only select\. Every manifest the transaction uses comes from the
 configured repository chain and verifies exactly as it would for a plain
-upgrade; the file's
-.B repos
-and
-.B trust_keys
-are not consulted. Entries are looked up in the chain's current sets first, and
-only the ones those do not serve are looked up in the superseded history of
-their names. An entry no configured repository serves at all is refused,
-naming each one:
-.IP
-.EX
+upgrade; the file's \f[CR]repos\f[R] and \f[CR]trust_keys\f[R] are not consulted\. Entries are
+looked up in the chain's current sets first, and only the ones those do not
+serve are looked up in the superseded history of their names\. An entry no
+configured repository serves at all is refused, naming each one:
+.RS
+.PP
+.nf
 error: resolve: 1 entr(ies) name a digest no configured repo serves, current or superseded; refusing rather than converging onto another build:
-  NetworkManager/bin 1.51.4-1 ffff...ffff
-.EE
+  NetworkManager/bin 1\.51\.4\-1 ffff\.\.\.ffff
+.fi
+.RE
 .PP
 After the transaction commits, the installed state is checked against every
-entry, so a successful run means
-.B pkg offline export\-pins
-carries the file's digest for each entry the file names.
-.SH OPTIONS
+entry, so a successful run means \f[CR]pkg offline export\-pins\f[R] carries the file's
+digest for each entry the file names\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-dry\-run
-Compute and print the plan; do not apply.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Compute and print the plan; do not apply\.
 .TP
-.B \-\-provisional
-Converge onto the staged pins
-.RI ( metadata/provisional_pins.json )
-instead of the blessed ones
-.RI ( metadata/pins.json ).
-This is how a staged promotion is tested before it is blessed. See
-.BR pkg-chain (7).
+\f[B]\f[CB]\-\-provisional\f[B]\f[R]
+Converge onto the staged pins (\f[I]metadata/provisional_pins\.json\f[R]) instead of
+the blessed ones (\f[I]metadata/pins\.json\f[R])\. This is how a staged promotion is
+tested before it is blessed\. See pkg\-chain(7)\.
 .TP
-.BI \-\-to " file"
-Converge onto the build
-.I file
-describes; see
-.BR "CONVERGING ONTO A BUILD" .
-Cannot be combined with package names or
-.BR \-\-provisional .
+\f[B]\f[CB]\-\-to\f[B] \f[BI]file\f[B]\f[R]
+Converge onto the build \f[I]file\f[R] describes; see \f[B]CONVERGING ONTO A BUILD\f[R]\.
+Cannot be combined with package names or \f[CR]\-\-provisional\f[R]\.
 .TP
-.B \-\-keep\-staged
-Keep payloads staged by
-.BR pkg-stage-update (1)
-after they have been installed. By default a successful upgrade drops the ones
-it consumed: once a payload is unpacked into the system, its staged copy is the
-same bytes stored twice. Keep them to re-apply the same upgrade offline, or
-when the cache is deliberately shared.
+\f[B]\f[CB]\-\-keep\-staged\f[B]\f[R]
+Keep payloads staged by pkg\-stage\-update(1) after they have been installed\.
+By default a successful upgrade drops the ones it consumed: once a payload
+is unpacked into the system, its staged copy is the same bytes stored
+twice\. Keep them to re\-apply the same upgrade offline, or when the cache is
+deliberately shared\.
 .TP
-.B \-\-force
-Proceed even when the pre-flight scan flags a removal as unsafe: a running
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Proceed even when the pre\-flight scan flags a removal as unsafe: a running
 process maps an outgoing file, an installed binary still needs a soname, a
-kernel module is loaded. Bypassed blockers are reported, never silenced.
+kernel module is loaded\. Bypassed blockers are reported, never silenced\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH CONFIRMATION
-At the default
-.B confirm
-level of
-.BR destructive ,
-an upgrade does
-.I not
-prompt: removals incidental to an upgrade -- a shed subpackage, a replaced
-provider -- are not treated as destructive.
-.B \-\-force
-does prompt. Set
-.B confirm = "all"
-in
-.BR pkg.toml (5)
-to be asked every time.
-.SH OUTPUT
-The plan uses the shape described in
-.BR pkg-install (1).
-With
-.BR \-\-to ,
-a line before it names the file, its format, how many entries came from
-superseded history, and how many installed packages the file leaves alone, and
-a line after a committed transaction confirms every entry is at its digest.
-Under
-.BR \-\-json ,
-the plan document gains
-.B target
-.RB ( file ,
-.BR format ,
-.BR entries ,
-.BR composition ,
-.BR build_id ),
-.B from_history
-and
-.BR untouched ;
-the result document gains
-.BR target ,
-.B converged
-and
-.BR roots_added .
-See
-.IR pkg-cli/JSON.md .
-Rebuild-in-place and repository moves are shown with their digests:
+All global options apply; see pkg(1)\.
+
+.SH "CONFIRMATION"
 .PP
-.EX
+At the default \f[CR]confirm\f[R] level of \f[CR]destructive\f[R], an upgrade does \f[I]not\f[R] prompt:
+removals incidental to an upgrade \-\- a shed subpackage, a replaced provider \-\-
+are not treated as destructive\. \f[CR]\-\-force\f[R] does prompt\. Set \f[CR]confirm = all\f[R] in
+pkg\.toml(5) to be asked every time\.
+
+.SH "OUTPUT"
+.PP
+The plan uses the shape described in pkg\-install(1)\. With \f[CR]\-\-to\f[R], a line before
+it names the file, its format, how many entries came from superseded history,
+and how many installed packages the file leaves alone, and a line after a
+committed transaction confirms every entry is at its digest\. Under \f[CR]\-\-json\f[R],
+the plan document gains \f[CR]target\f[R] (\f[CR]file\f[R], \f[CR]format\f[R], \f[CR]entries\f[R], \f[CR]composition\f[R],
+\f[CR]build_id\f[R]), \f[CR]from_history\f[R] and \f[CR]untouched\f[R]; the result document gains
+\f[CR]target\f[R], \f[CR]converged\f[R] and \f[CR]roots_added\f[R]\. See \f[I]pkg\-cli/JSON\.md\f[R]\.
+Rebuild\-in\-place and repository moves are shown with their digests:
+.RS
+.PP
+.nf
 Plan:
   upgrade:
-    ~ openssl  3.5.4-2 \-> 3.5.5-1    [/bin, /data, /lib]
-    ~ expect   5.45.4-6 \-> 5.45.4-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
+    ~ openssl  3\.5\.4\-2 \-> 3\.5\.5\-1    [/bin, /data, /lib]
+    ~ expect   5\.45\.4\-6 \-> 5\.45\.4\-6  [/bin]  (rebuild a1b2c3d4e5f6 \-> 0f9e8d7c6b5a)
   remove:
-    \- util\-linux  2.42.2-7  [/lib]
-.EE
+    \- util\-linux  2\.42\.2\-7  [/lib]
+.fi
+.RE
 .PP
 A bare upgrade converges every installed subpackage, so the uncollapsed plan
-repeats each name once per class it was split into. That is what
-.BI \-\-collapse= none
-prints; the default folds it the way
-.BR pkg-list (1)
-folds a listing. See
-.BR pkg (1)
-and
-.BR pkg-subpkgs (7).
+repeats each name once per class it was split into\. That is what
+\f[CR]\-\-collapse=\f[R]\f[I]none\f[R] prints; the default folds it the way pkg\-list(1) folds a
+listing\. See pkg(1) and pkg\-subpkgs(7)\.
 .PP
-Watch for the
-.B "needs restart"
-block after the transaction: a process still mapping the replaced files keeps
-running the old code, and this is the only notice you get.
-.SH EXAMPLES
-.SS The everyday loop
+Watch for the \f[B]needs restart\f[R] block after the transaction: a process still
+mapping the replaced files keeps running the old code, and this is the only
+notice you get\.
+
+.SH "EXAMPLES"
+
+.SS "The everyday loop"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade \-\-dry\-run
 pkg upgrade
-.EE
-.SS Upgrading one package
+.fi
+.RE
+
+.SS "Upgrading one package"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade openssl
 pkg upgrade openssl curl
-.EE
-.SS Upgrading one subpackage
+.fi
+.RE
+
+.SS "Upgrading one subpackage"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade openssl/lib
-.EE
-.SS Testing a staged promotion before it is blessed
+.fi
+.RE
+
+.SS "Testing a staged promotion before it is blessed"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade \-\-provisional \-\-dry\-run
 pkg upgrade \-\-provisional
-.EE
-.SS Converging onto a published build
+.fi
+.RE
+
+.SS "Converging onto a published build"
+.RS
 .PP
-.EX
-curl \-O "$build/baremetal.pins.toml"
-pkg upgrade \-\-to baremetal.pins.toml \-\-dry\-run
-pkg \-\-yes upgrade \-\-to baremetal.pins.toml
+.nf
+curl \-O "$build/baremetal\.pins\.toml"
+pkg upgrade \-\-to baremetal\.pins\.toml \-\-dry\-run
+pkg \-\-yes upgrade \-\-to baremetal\.pins\.toml
 pkg offline export\-pins
-.EE
+.fi
+.RE
 .PP
-The build's
-.I image.json
-works the same way, and its
-.B build_id
-is echoed in the plan:
+The build's \f[I]image\.json\f[R] works the same way, and its \f[CR]build_id\f[R] is echoed in
+the plan:
+.RS
 .PP
-.EX
-pkg \-\-json upgrade \-\-to image.json \-\-dry\-run | jq .target
-.EE
-.SS Understanding a "held" report
+.nf
+pkg \-\-json upgrade \-\-to image\.json \-\-dry\-run | jq \.target
+.fi
+.RE
+
+.SS "Understanding a held report"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade \-\-dry\-run
 pkg repo list \-\-all
 pkg set show +console
-.EE
+.fi
+.RE
 .PP
-A held name usually means a repository is disabled that should not be. If the
+A held name usually means a repository is disabled that should not be\. If the
 package genuinely left the distribution, remove it deliberately:
+.RS
 .PP
-.EX
+.nf
 pkg remove foo
-.EE
-.SS Understanding a same-version upgrade
+.fi
+.RE
+
+.SS "Understanding a same\-version upgrade"
+.RS
 .PP
-.EX
+.nf
 pkg upgrade \-\-dry\-run | grep rebuild
 pkg info expect/bin
-.EE
+.fi
+.RE
 .PP
-The two digests differ, so the artifacts differ, so it is real work. This is
-normal after a package moves from one repository to another in the chain.
-.SS Non-interactive
+The two digests differ, so the artifacts differ, so it is real work\. This is
+normal after a package moves from one repository to another in the chain\.
+
+.SS "Non\-interactive"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-yes upgrade
-pkg \-\-json upgrade \-\-dry\-run | jq '.upgrade | length'
-.EE
-.SS Finding out what will be fetched, and how much
+pkg \-\-json upgrade \-\-dry\-run | jq \(aq\.upgrade | length\(aq
+.fi
+.RE
+
+.SS "Finding out what will be fetched, and how much"
+.RS
 .PP
-.EX
-pkg \-\-json upgrade \-\-dry\-run | jq '.estimated_disk_bytes'
-pkg \-\-json upgrade \-\-dry\-run | jq '.fetches | length'
-.EE
-.SS Watching the resolve
+.nf
+pkg \-\-json upgrade \-\-dry\-run | jq \(aq\.estimated_disk_bytes\(aq
+pkg \-\-json upgrade \-\-dry\-run | jq \(aq\.fetches | length\(aq
+.fi
+.RE
+
+.SS "Watching the resolve"
+.RS
 .PP
-.EX
+.nf
 pkg \-v upgrade \-\-dry\-run
-pkg \-vvv upgrade \-\-dry\-run 2>&1 | grep 'closure ~'
-.EE
-.SS Converging against a repository that is not configured
+pkg \-vvv upgrade \-\-dry\-run 2>&1 | grep \(aqclosure ~\(aq
+.fi
+.RE
+
+.SS "Converging against a repository that is not configured"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-repo\-url http://staging:8082/Common \e
-    \-\-tuf\-root /etc/pkg/common.root.json \e
+    \-\-tuf\-root /etc/pkg/common\.root\.json \e
     upgrade \-\-dry\-run
-.EE
-.SS Finding processes that need restarting afterwards
+.fi
+.RE
+
+.SS "Finding processes that need restarting afterwards"
+.RS
 .PP
-.EX
-pkg \-\-json \-\-yes upgrade | jq \-r '.needs_restart[] | "\e(.pid) \e(.command)"'
-.EE
+.nf
+pkg \-\-json \-\-yes upgrade | jq \-r \(aq\.needs_restart[] | "\e(\.pid) \e(\.command)"\(aq
+.fi
+.RE
 .PP
-Every pid listed is a real process. When the scan itself could not run,
-.B needs_restart
-is empty and
-.B restart_scan_unavailable
-carries the reason; check it before trusting an empty list.
-.SH EXIT STATUS
+Every pid listed is a real process\. When the scan itself could not run,
+\f[CR]needs_restart\f[R] is empty and \f[CR]restart_scan_unavailable\f[R] carries the reason;
+check it before trusting an empty list\.
+
+.SH "EXIT STATUS"
+.PP
 0 on success, including a plan with nothing to do, and 1 on any failure or a
-declined confirmation. Held names are not a failure. With
-.BR \-\-to ,
-every refusal (an entry no repository serves, a package the file does not name
-that the plan would change or break, a file that is neither format) is a
-failure, and nothing is applied.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-install (1),
-.BR pkg-remove (1),
-.BR pkg-autoremove (1),
-.BR pkg-check-update (1),
-.BR pkg-stage-update (1),
-.BR pkg-repo (1),
-.BR pkg-triggers (1),
-.BR pkg.toml (5),
-.BR pkg-repos.d (5),
-.BR pkg-chain (7),
-.BR pkg-subpkgs (7)
+declined confirmation\. Held names are not a failure\. With \f[CR]\-\-to\f[R], every refusal
+(an entry no repository serves, a package the file does not name that the plan
+would change or break, a file that is neither format) is a failure, and nothing
+is applied\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/repo.md ,
-.IR docs/design/downgrades.md ,
-.IR docs/design/staged-promotion.md ,
-.IR docs/design/abi-rebuild.md
+pkg(1), pkg\-install(1), pkg\-remove(1), pkg\-autoremove(1), pkg\-check\-update(1),
+pkg\-stage\-update(1), pkg\-repo(1), pkg\-triggers(1), pkg\.toml(5), pkg\-repos\.d(5),
+pkg\-chain(7), pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/repo\.md\f[R], \f[I]docs/design/downgrades\.md\f[R],
+\f[I]docs/design/staged\-promotion\.md\f[R], \f[I]docs/design/abi\-rebuild\.md\f[R]

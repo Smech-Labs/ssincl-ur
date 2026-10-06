@@ -1,139 +1,166 @@
-.TH PKG\-AUTOREMOVE 1 "2026-08-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-autoremove \- remove installed packages no selection root still reaches
-.SH SYNOPSIS
-.B pkg autoremove
-.RI [ options ]
-.SH DESCRIPTION
-Computes the closure of the recorded selection roots and removes everything
-installed that the closure does not reach.
+.TH "PKG\-AUTOREMOVE" 1
+
+.SH "NAME"
 .PP
-The rule is
-.IR "remove = installed - closure(roots)" .
-Roots are what you explicitly asked for; see
-.BR pkg-sets (7)
-for what records them and where they live.
-.SH DECLINING RATHER THAN GUESSING
-Two cases where
-.B autoremove
-does nothing at all, on purpose.
+pkg\-autoremove \- remove installed packages no selection root still reaches
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg autoremove\f[R] [\f[I]options\f[R]]
+
+.SH "DESCRIPTION"
+.PP
+Computes the closure of the recorded selection roots and removes everything
+installed that the closure does not reach\.
+.PP
+The rule is \f[I]remove = installed \- closure(roots)\f[R]\. Roots are what you
+explicitly asked for; see pkg\-sets(7) for what records them and where they
+live\.
+
+.SH "DECLINING RATHER THAN GUESSING"
+.PP
+Two cases where \f[CR]autoremove\f[R] does nothing at all, on purpose\.
 .TP
-.B No roots recorded
-An empty roots file means "we do not know what was wanted", not "nothing was
-wanted". Applying the rule literally would remove everything installed. Instead
-nothing is removed and the command says:
-.IP
-.EX
-no selection roots recorded \-\- nothing to converge against (0 removed).
-Mark what you want kept with `pkg install <name>`.
-.EE
+\f[B]\f[B]No roots recorded\f[B]\f[R]
+An empty roots file means "we do not know what was wanted", not "nothing
+was wanted"\. Applying the rule literally would remove everything installed\.
+Instead nothing is removed and the command says:
+.RS
+.PP
+.nf
+no selection roots recorded \-\- nothing to converge against (0 removed)\.
+Mark what you want kept with \(gapkg install <name>\(ga\.
+.fi
+.RE
 .IP
 This is the safe posture for a machine that predates root tracking, or one
-whose last root was just dropped.
+whose last root was just dropped\.
 .TP
-.B An unresolvable set root
-If a set root cannot be resolved against the current chain -- its
-.I sets.json
-is unreachable, or the set was removed upstream -- the whole converge is
-held, and nothing is removed. Letting the set contribute no members would
-wrongly orphan everything it wanted.
+\f[B]\f[B]An unresolvable set root\f[B]\f[R]
+If a set root cannot be resolved against the current chain \-\- its
+\f[I]sets\.json\f[R] is unreachable, or the set was removed upstream \-\- the whole
+converge is held, and nothing is removed\. Letting the set contribute no
+members would wrongly orphan everything it wanted\.
 .IP
-Fix the chain (re-enable a repository, restore connectivity) and run again, or
-drop the stale root with
-.BR "pkg remove +name" .
-.SH OPTIONS
+Fix the chain (re\-enable a repository, restore connectivity) and run again,
+or drop the stale root with \f[CR]pkg remove +name\f[R]\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-dry\-run
-Compute and print the sweep; remove nothing.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Compute and print the sweep; remove nothing\.
 .TP
-.B \-\-force
-Proceed even when the pre-flight scan flags a removal as unsafe: a running
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Proceed even when the pre\-flight scan flags a removal as unsafe: a running
 process maps an outgoing file, an installed binary still needs a soname, a
-kernel module is loaded.
+kernel module is loaded\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH CONFIRMATION
-.B autoremove
-is an explicit deletion, so it prompts at the default
-.B confirm
-level of
-.BR destructive .
-.SH JSON
+All global options apply; see pkg(1)\.
+
+.SH "CONFIRMATION"
+.PP
+\f[CR]autoremove\f[R] is an explicit deletion, so it prompts at the default \f[CR]confirm\f[R]
+level of \f[CR]destructive\f[R]\.
+
+.SH "JSON"
+.PP
 When nothing is swept:
+.RS
 .PP
-.EX
+.nf
 { "ok": true, "kind": "autoremove", "removed": [] }
-.EE
+.fi
+.RE
 .PP
-Otherwise the plan and completion shapes of
-.BR pkg-install (1).
-.SH EXAMPLES
-.SS The safe loop
+Otherwise the plan and completion shapes of pkg\-install(1)\.
+
+.SH "EXAMPLES"
+
+.SS "The safe loop"
+.RS
 .PP
-.EX
+.nf
 pkg autoremove \-\-dry\-run
 pkg autoremove
-.EE
-.SS After removing something big
+.fi
+.RE
+
+.SS "After removing something big"
+.RS
 .PP
-.EX
+.nf
 pkg remove build\-toolchain
 pkg autoremove \-\-dry\-run
-.EE
-.SS Checking what is keeping something alive
-There is no direct query for this; the two halves are:
+.fi
+.RE
+
+.SS "Checking what is keeping something alive"
 .PP
-.EX
-cat /var/lib/pkg/roots.toml
+There is no direct query for this; the two halves are:
+.RS
+.PP
+.nf
+cat /var/lib/pkg/roots\.toml
 pkg set show +console
-.EE
+.fi
+.RE
 .PP
 A package reachable from a package root, or from any member of any set root, is
-kept.
-.SS Bootstrapping roots on a machine that has none
+kept\.
+
+.SS "Bootstrapping roots on a machine that has none"
+.RS
 .PP
-.EX
+.nf
 pkg autoremove \-\-dry\-run
-.EE
+.fi
+.RE
 .PP
 If it reports no roots, mark what the machine is for before sweeping:
+.RS
 .PP
-.EX
+.nf
 pkg install +console
 pkg install vim htop
 pkg autoremove \-\-dry\-run
-.EE
-.SS Non-interactive
+.fi
+.RE
+
+.SS "Non\-interactive"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-yes autoremove
-pkg \-\-json \-\-yes autoremove | jq '.removed_count // 0'
-.EE
-.SS Seeing the keep set size
+pkg \-\-json \-\-yes autoremove | jq \(aq\.removed_count // 0\(aq
+.fi
+.RE
+
+.SS "Seeing the keep set size"
+.RS
 .PP
-.EX
+.nf
 pkg \-v autoremove \-\-dry\-run
-.EE
+.fi
+.RE
 .PP
-The
-.B \-v
-line reports how many names the roots expanded to.
-.SS Sweeping a mounted image rather than the live system
+The \f[CR]\-v\f[R] line reports how many names the roots expanded to\.
+
+.SS "Sweeping a mounted image rather than the live system"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /mnt/image/var/lib/pkg autoremove \-\-dry\-run
-.EE
-.SH EXIT STATUS
-0 on success, including the two declining cases above. 1 on failure or a
-declined confirmation.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-remove (1),
-.BR pkg-install (1),
-.BR pkg-list-sets (1),
-.BR pkg-set (1),
-.BR pkg-state (5),
-.BR pkg-sets (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/package-sets.md
+0 on success, including the two declining cases above\. 1 on failure or a
+declined confirmation\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-remove(1), pkg\-install(1), pkg\-list\-sets(1), pkg\-set(1),
+pkg\-state(5), pkg\-sets(7)
+.PP
+\f[I]docs/design/package\-sets\.md\f[R]

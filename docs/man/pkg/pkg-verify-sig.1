@@ -1,141 +1,174 @@
-.TH PKG\-VERIFY\-SIG 1 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-verify-sig \- verify the signature on a package manifest
-.SH SYNOPSIS
-.B pkg verify\-sig
-.I manifest
-.SH DESCRIPTION
+.TH "PKG\-VERIFY\-SIG" 1
+
+.SH "NAME"
+.PP
+pkg\-verify\-sig \- verify the signature on a package manifest
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg verify\-sig\f[R] \f[I]manifest\f[R]
+
+.SH "DESCRIPTION"
+.PP
 Reads a manifest, decodes the public key and signature from its signature
-block, and verifies the signature over the manifest's canonical byte form.
+block, and verifies the signature over the manifest's canonical byte form\.
 .PP
-.B "This checks internal consistency, not identity."
-The manifest names the key that signed it, and that key is what is verified
-against. A manifest signed by an attacker's key verifies perfectly.
+\f[B]This checks internal consistency, not identity\.\f[R] The manifest names the key
+that signed it, and that key is what is verified against\. A manifest signed by
+an attacker's key verifies perfectly\.
 .PP
-Establishing that the key is
-.I the right key
-is a separate question, answered elsewhere:
-.IP \(bu 3
-For a remote repository, by the TUF trust anchor; see
-.BR pkg-repo (1)
-and
-.BR pkg-repos.d (5).
-.IP \(bu 3
-For a composition, by
-.BR "pkg compose \-\-trust\-key" ,
-which fails a manifest that is not signed by a key you named.
-.IP \(bu 3
-For a published build, by
-.BR pkg-provenance (1),
-which verifies the signed record binding the outputs to their inputs.
+Establishing that the key is \f[I]the right key\f[R] is a separate question, answered
+elsewhere:
+.RS
+.IP \(bu 4
+For a remote repository, by the TUF trust anchor; see pkg\-repo(1) and
+pkg\-repos\.d(5)\.
+.IP \(bu 4
+For a composition, by \f[CR]pkg compose \-\-trust\-key\f[R], which fails a manifest that is
+not signed by a key you named\.
+.IP \(bu 4
+For a published build, by pkg\-provenance(1), which verifies the signed record
+binding the outputs to their inputs\.
+.RE
 .PP
 Use this command to answer "is this file intact and internally consistent, and
-which key claims it".
-.SH OPTIONS
-No command-specific options. All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+which key claims it"\.
+
+.SH "OPTIONS"
 .PP
-.EX
-signature valid: /srv/build/pkg\-meta (pubkey 3a7f...c2e1)
-.EE
+No command\-specific options\. All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
+signature valid: /srv/build/pkg\-meta (pubkey 3a7f\.\.\.c2e1)
+.fi
+.RE
 .PP
 On failure, exit 1 with a message on stderr naming what went wrong: an
 undecodable public key, an undecodable signature, or a signature that does not
-verify.
-.SH JSON
+verify\.
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "manifest": "/srv/build/pkg\-meta",
-  "public_key": "3a7f...c2e1",
+  "public_key": "3a7f\.\.\.c2e1",
   "valid": true
 }
-.EE
-.SH EXAMPLES
-.SS Verifying one manifest
+.fi
+.RE
+
+.SH "EXAMPLES"
+
+.SS "Verifying one manifest"
+.RS
 .PP
-.EX
-pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
-.EE
-.SS Which key signed it
+.nf
+pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
+.fi
+.RE
+
+.SS "Which key signed it"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json verify\-sig \e
-    /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta \e
-  | jq \-r .public_key
-.EE
-.SS Verifying a whole repository
+    /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta \e
+  | jq \-r \.public_key
+.fi
+.RE
+
+.SS "Verifying a whole repository"
+.RS
 .PP
-.EX
+.nf
 find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
   | xargs \-0 \-n1 pkg verify\-sig > /dev/null
-.EE
+.fi
+.RE
 .PP
 Or, keeping only the failures:
+.RS
 .PP
-.EX
+.nf
 find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
-  | while IFS= read \-r \-d '' m; do
+  | while IFS= read \-r \-d \(aq\(aq m; do
       pkg verify\-sig "$m" > /dev/null 2>&1 || echo "FAIL $m"
     done
-.EE
-.SS Checking that a repository is signed by one key only
+.fi
+.RE
+
+.SS "Checking that a repository is signed by one key only"
+.RS
 .PP
-.EX
+.nf
 find /data/repo/Common/pkgs \-name pkg\-meta \-print0 \e
   | xargs \-0 \-n1 pkg \-\-json verify\-sig \e
-  | jq \-r .public_key | sort \-u
-.EE
+  | jq \-r \.public_key | sort \-u
+.fi
+.RE
 .PP
 More than one line during a rotation is expected; more than one line otherwise
-is worth investigating.
-.SS After signing
+is worth investigating\.
+
+.SS "After signing"
+.RS
 .PP
-.EX
-pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release.key
+.nf
+pkg sign /srv/build/gzip/bin/pkg\-meta \-\-key /etc/pkg/keys/release\.key
 pkg verify\-sig /srv/build/gzip/bin/pkg\-meta
-.EE
-.SS Auditing a bundle you were handed
+.fi
+.RE
+
+.SS "Auditing a bundle you were handed"
+.RS
 .PP
-.EX
-mkdir /tmp/scratch && tar \-xf /mnt/usb/console.pkgtar \-C /tmp/scratch
+.nf
+mkdir /tmp/scratch && tar \-xf /mnt/usb/console\.pkgtar \-C /tmp/scratch
 find /tmp/scratch/pkgs \-name pkg\-meta \-print0 \e
-  | xargs \-0 \-n1 pkg \-\-json verify\-sig | jq \-r .public_key | sort \-u
-.EE
+  | xargs \-0 \-n1 pkg \-\-json verify\-sig | jq \-r \.public_key | sort \-u
+.fi
+.RE
 .PP
-Compare that key against the one you expect. This is the step that turns "the
-file is intact" into "the file is ours".
-.SS Detecting tampering
+Compare that key against the one you expect\. This is the step that turns "the
+file is intact" into "the file is ours"\.
+
+.SS "Detecting tampering"
+.RS
 .PP
-.EX
-printf '\en# tampered\en' >> /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
-pkg verify\-sig /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg\-meta
-.EE
+.nf
+printf \(aq\en# tampered\en\(aq >> /tmp/scratch/pkgs/bash/bin/5\.3/4/x86_64/pkg\-meta
+pkg verify\-sig /tmp/scratch/pkgs/bash/bin/5\.3/4/x86_64/pkg\-meta
+.fi
+.RE
 .PP
-Any byte change outside the signature block invalidates the signature.
-.SS The complete trust chain for one package
+Any byte change outside the signature block invalidates the signature\.
+
+.SS "The complete trust chain for one package"
+.RS
 .PP
-.EX
-pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg\-meta
+.nf
+pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
 pkg provenance verify gzip
 pkg verify gzip
-.EE
+.fi
+.RE
 .PP
 In order: the manifest is intact and names a key; the build is bound to signed,
-hash-intact inputs; and the files on disk match the manifest.
-.SH EXIT STATUS
-0 when the signature verifies, 1 otherwise.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-sign (1),
-.BR pkg-verify (1),
-.BR pkg-provenance (1),
-.BR pkg-info (1),
-.BR pkg-repo (1),
-.BR pkg-repos.d (5),
-.BR pkg-repository-layout (7)
+hash\-intact inputs; and the files on disk match the manifest\.
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/trust.md ,
-.IR docs/components/pkg-sign.md
+0 when the signature verifies, 1 otherwise\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-sign(1), pkg\-verify(1), pkg\-provenance(1), pkg\-info(1),
+pkg\-repo(1), pkg\-repos\.d(5), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/trust\.md\f[R], \f[I]docs/components/pkg\-sign\.md\f[R]

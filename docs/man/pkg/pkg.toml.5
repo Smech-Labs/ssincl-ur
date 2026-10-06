@@ -1,261 +1,234 @@
-.TH PKG.TOML 5 "2026-08-02" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg.toml \- system-wide client configuration for pkg
-.SH SYNOPSIS
-.I /etc/pkg.toml
-.SH DESCRIPTION
-.I /etc/pkg.toml
-is the system-wide client configuration for
-.BR pkg (1).
-It is TOML. A missing file means the defaults, which is a supported and common
-state -- nothing has to be configured for
-.B pkg
-to work.
+.TH "PKG.TOML" 5
+
+.SH "NAME"
 .PP
-The path is overridable per invocation with
-.BR "pkg \-\-config" .
+pkg\.toml \- system\-wide client configuration for pkg
+
+.SH "SYNOPSIS"
 .PP
-Unknown keys are an
-.IR error ,
-not a warning. A typo in this file makes every
-.B pkg
-command fail with the parse error rather than silently doing something other
-than what was meant.
+\f[CR]/etc/pkg\.toml\f[R]
+
+.SH "DESCRIPTION"
 .PP
-This file configures the client's
-.I behaviour
-only. Repositories are configured in
-.BR pkg-repos.d (5),
-not here.
-.SH TOP-LEVEL KEYS
+\f[CR]/etc/pkg\.toml\f[R] is the system\-wide client configuration for pkg(1)\. It is TOML\.
+A missing file means the defaults, which is a supported and common state \-\-
+nothing has to be configured for \f[CR]pkg\f[R] to work\.
+.PP
+The path is overridable per invocation with \f[CR]pkg \-\-config\f[R]\.
+.PP
+Unknown keys are an \f[I]error\f[R], not a warning\. A typo in this file makes every
+\f[CR]pkg\f[R] command fail with the parse error rather than silently doing something
+other than what was meant\.
+.PP
+This file configures the client's \f[I]behaviour\f[R] only\. Repositories are configured
+in pkg\-repos\.d(5), not here\.
+
+.SH "TOP\-LEVEL KEYS"
 .TP
-.BI confirm " = " \(dqLEVEL\(dq
-How much confirmation system-modifying operations need. The levels form a
-monotone dial: each notch confirms a superset of what the looser one does.
-Default
-.BR destructive .
+\f[B]\f[CB]confirm\f[B] \f[BI]=\f[B] \f[CB]"LEVEL"\f[B]\f[R]
+How much confirmation system\-modifying operations need\. The levels form a
+monotone dial: each notch confirms a superset of what the looser one does\.
+Default \f[CR]destructive\f[R]\.
 .RS
-.TP
-.B none
-Never prompt.
-.TP
-.B dangerous
-Prompt only when
-.B \-\-force
-is in play.
-.TP
-.B destructive
-Prompt for
-.B \-\-force
-and for explicit deletions
-.RB ( "pkg remove" ,
-.BR "pkg autoremove" ).
-Removals incidental to an install or an upgrade -- a shed subpackage, a
-replaced provider -- do not prompt.
-.TP
-.B all
-Prompt for every system-modifying command.
+.IP \(bu 4
+\f[CR]none\f[R]: Never prompt\.
+.IP \(bu 4
+\f[CR]dangerous\f[R]: Prompt only when \f[CR]\-\-force\f[R] is in play\.
+.IP \(bu 4
+\f[CR]destructive\f[R]: Prompt for \f[CR]\-\-force\f[R] and for explicit deletions
+(\f[CR]pkg remove\f[R], \f[CR]pkg autoremove\f[R])\. Removals incidental to an install or an
+upgrade \-\- a shed subpackage, a replaced provider \-\- do not prompt\.
+.IP \(bu 4
+\f[CR]all\f[R]: Prompt for every system\-modifying command\.
 .RE
 .IP
-The gate runs
-.I after
-the plan is printed and after the
-.B \-\-dry\-run
-early return, so you have already seen exactly what would apply. A plan that
-mutates nothing never prompts, whatever the level.
+The gate runs \f[I]after\f[R] the plan is printed and after the \f[CR]\-\-dry\-run\f[R] early
+return, so you have already seen exactly what would apply\. A plan that
+mutates nothing never prompts, whatever the level\.
 .IP
-.B \-\-yes
-skips the prompt for one invocation.
-.SH THE [install] TABLE
+\f[CR]\-\-yes\f[R] skips the prompt for one invocation\.
+
+.SH "THE [install] TABLE"
 .TP
-.BI include_subpkgs " = " [ ... ]
-Subpackage selectors added to every bare-name expansion, on top of the runtime
-content a bare name already means. Default: empty.
+\f[B]\f[CB]include_subpkgs\f[B] \f[BI]=\f[B] [\.\.\.]\f[R]
+Subpackage selectors added to every bare\-name expansion, on top of the
+runtime content a bare name already means\. Default: empty\.
 .IP
-Each entry is either a bare class
-.RB ( man ,
-which matches that class and every one of its
-.IB class / variant
-forms) or a class/variant pair
-.RB ( lang/zh_CN ,
-which matches only that variant).
+Each entry is either a bare class (\f[CR]man\f[R], which matches that class and
+every one of its \f[I]class\f[R]\f[CR]/\f[R]\f[I]variant\f[R] forms) or a class/variant pair
+(\f[CR]lang/zh_CN\f[R], which matches only that variant)\.
 .IP
-Applied at every expansion, not only at install time. A bare
-.B pkg upgrade
-re-expands every selection root, so a selector added here reaches packages
-already installed on the next upgrade. Removing a selector uninstalls nothing;
-.BR pkg-autoremove (1)
-does not prune subpackages of a rooted name.
+Applied at every expansion, not only at install time\. A bare \f[CR]pkg upgrade\f[R]
+re\-expands every selection root, so a selector added here reaches packages
+already installed on the next upgrade\. Removing a selector uninstalls
+nothing; pkg\-autoremove(1) does not prune subpackages of a rooted name\.
 .IP
-This is the machine-wide counterpart to typing
-.IB name / subpkg
-by hand. See
-.BR pkg-subpkgs (7)
-for what a bare name drops and why.
-.SH THE [license] TABLE
-Which licenses this machine accepts.
-.BR pkg-license (1)
-.B \-\-check
-evaluates the installed set against it.
+This is the machine\-wide counterpart to typing \f[I]name\f[R]\f[CR]/\f[R]\f[I]subpkg\f[R] by hand\.
+See pkg\-subpkgs(7) for what a bare name drops and why\.
+
+.SH "THE [license] TABLE"
+.PP
+Which licenses this machine accepts\. pkg\-license(1) \f[CR]\-\-check\f[R] evaluates the
+installed set against it\.
 .PP
 An absent table permits everything, which is what this machine did before the
-table existed.
+table existed\.
 .TP
-.BI deny " = " [ ... ]
-License terms this machine refuses. Default: empty.
+\f[B]\f[CB]deny\f[B] \f[BI]=\f[B] [\.\.\.]\f[R]
+License terms this machine refuses\. Default: empty\.
 .TP
-.BI allow " = " [ ... ]
-License terms this machine accepts. Default: empty, which permits anything not
-denied. A
-.I non-empty
-allow list switches to allowlist mode: a term must be named to be accepted.
-.B deny
-always wins over
-.BR allow .
+\f[B]\f[CB]allow\f[B] \f[BI]=\f[B] [\.\.\.]\f[R]
+License terms this machine accepts\. Default: empty, which permits anything
+not denied\. A \f[I]non\-empty\f[R] allow list switches to allowlist mode: a term
+must be named to be accepted\. \f[CR]deny\f[R] always wins over \f[CR]allow\f[R]\.
 .TP
-.BI unknown " = " \(dqallow\(dq " | " \(dqdeny\(dq
-What to do about a package whose license cannot be identified -- an expression
-using the SPDX
-.B LicenseRef\-
-escape hatch, or one that does not parse. Default:
-.BR allow .
+\f[B]\f[CB]unknown\f[B] \f[BI]=\f[B] \f[CB]"allow"\f[B] | \f[CB]"deny"\f[B]\f[R]
+What to do about a package whose license cannot be identified \-\- an
+expression using the SPDX \f[CR]LicenseRef\-\f[R] escape hatch, or one that does not
+parse\. Default: \f[CR]allow\f[R]\.
 .IP
-Shipping no license
-.I text
-is deliberately not an axis here. That is a packaging gap on the producer side
--- 76 of 500 rows on a live install today -- not a statement about what an
-operator is willing to accept, and a policy nobody could switch on is not a
-policy.
-.BR pkg-license (1)
-.B \-\-unknown
-reports it.
-.SS What a term is
-Both lists hold SPDX license ids and
-.B WITH
-exceptions, matched case-insensitively, with
-.RB * " and " ?
-globbing:
-.B LicenseRef\-*
-covers every use of the escape hatch. Case-insensitively because SPDX ids are,
-and reproducing their canonical spelling is not a thing to require of a
-configuration file.
-.SS How a decision is made
-Over the parsed expression, never over its list of ids.
-.B "Apache\-2.0 OR MIT"
-with
-.B Apache\-2.0
-denied is still available under MIT;
-.B "GPL\-2.0\-only AND MIT"
-with
-.B MIT
-denied is not available at all. A package is accepted when some choice through
-its expression avoids everything the policy refuses.
-.SS What is not here yet
-Prompting before accepting a license, the record of what has already been
-accepted, and applying the policy at install time rather than after the fact.
-Today the table is read by
-.B "pkg license \-\-check"
-alone, which reports and changes nothing.
-.SH THE [history] TABLE
-How far back
-.BR pkg-rollback (1)
-can reach on this machine. Pruned after each transaction; the newest record
-and its snapshot are always kept.
-.TP
-.BI keep_records " = " N
-Transaction records kept. Default 1000, at least 1.
-.TP
-.BI keep_snapshots " = " N
-Snapshots of the installed set kept. Default 50, at least 1, at most
-.BR keep_records .
-A rollback to a transaction whose snapshot was pruned is derived from a
-later one, as long as every record in between is kept. A snapshot is about
-100 KB per 700 installed subpackages.
-.SH EXAMPLES
-.SS A workstation that wants manual pages and headers
+Shipping no license \f[I]text\f[R] is deliberately not an axis here\. That is a
+packaging gap on the producer side \-\- 76 of 500 rows on a live install
+today \-\- not a statement about what an operator is willing to accept, and a
+policy nobody could switch on is not a policy\. pkg\-license(1) \f[CR]\-\-unknown\f[R]
+reports it\.
+
+.SS "What a term is"
 .PP
-.EX
+Both lists hold SPDX license ids and \f[CR]WITH\f[R] exceptions, matched
+case\-insensitively, with * \f[CR]and\f[R] ? globbing: \f[CR]LicenseRef\-*\f[R] covers every use
+of the escape hatch\. Case\-insensitively because SPDX ids are, and reproducing
+their canonical spelling is not a thing to require of a configuration file\.
+
+.SS "How a decision is made"
+.PP
+Over the parsed expression, never over its list of ids\. \f[B]Apache\-2\.0 OR MIT\f[R]
+with \f[CR]Apache\-2\.0\f[R] denied is still available under MIT; \f[B]GPL\-2\.0\-only AND MIT\f[R]
+with \f[CR]MIT\f[R] denied is not available at all\. A package is accepted when some
+choice through its expression avoids everything the policy refuses\.
+
+.SS "What is not here yet"
+.PP
+Prompting before accepting a license, the record of what has already been
+accepted, and applying the policy at install time rather than after the fact\.
+Today the table is read by \f[CR]pkg license \-\-check\f[R] alone, which reports and
+changes nothing\.
+
+.SH "THE [history] TABLE"
+.PP
+How far back pkg\-rollback(1) can reach on this machine\. Pruned after each
+transaction; the newest record and its snapshot are always kept\.
+.TP
+\f[B]\f[CB]keep_records\f[B] \f[BI]=\f[B] \f[CB]N\f[B]\f[R]
+Transaction records kept\. Default 1000, at least 1\.
+.TP
+\f[B]\f[CB]keep_snapshots\f[B] \f[BI]=\f[B] \f[CB]N\f[B]\f[R]
+Snapshots of the installed set kept\. Default 50, at least 1, at most
+\f[CR]keep_records\f[R]\. A rollback to a transaction whose snapshot was pruned is
+derived from a later one, as long as every record in between is kept\. A
+snapshot is about 100 KB per 700 installed subpackages\.
+
+.SH "EXAMPLES"
+
+.SS "A workstation that wants manual pages and headers"
+.RS
+.PP
+.nf
 confirm = "destructive"
 
 [install]
 include_subpkgs = ["man", "doc", "dev"]
-.EE
-.SS A build machine that wants development content but no documentation
+.fi
+.RE
+
+.SS "A build machine that wants development content but no documentation"
+.RS
 .PP
-.EX
+.nf
 [install]
 include_subpkgs = ["dev", "staticdev"]
-.EE
-.SS A machine with one locale
+.fi
+.RE
+
+.SS "A machine with one locale"
+.RS
 .PP
-.EX
+.nf
 [install]
 include_subpkgs = ["man", "lang/en_US"]
-.EE
-.SS A server that deliberately opts into daemons
+.fi
+.RE
+
+.SS "A server that deliberately opts into daemons"
+.RS
 .PP
-.EX
+.nf
 [install]
 include_subpkgs = ["server"]
-.EE
+.fi
+.RE
 .PP
-This makes
-.B "pkg install openssh"
-land
-.I sshd
-as well. Consider carefully: the reason
-.B server
-is excluded by default is that a listening daemon changes what the machine is.
-.SS An unattended machine
+This makes \f[CR]pkg install openssh\f[R] land \f[I]sshd\f[R] as well\. Consider carefully: the
+reason \f[CR]server\f[R] is excluded by default is that a listening daemon changes what
+the machine is\.
+
+.SS "An unattended machine"
+.RS
 .PP
-.EX
+.nf
 confirm = "none"
-.EE
+.fi
+.RE
 .PP
-Equivalent to passing
-.B \-\-yes
-to everything. Prefer
-.B \-\-yes
-in the automation itself, so an interactive operator on the same machine still
-gets the prompt.
-.SS A cautious machine
+Equivalent to passing \f[CR]\-\-yes\f[R] to everything\. Prefer \f[CR]\-\-yes\f[R] in the automation
+itself, so an interactive operator on the same machine still gets the prompt\.
+
+.SS "A cautious machine"
+.RS
 .PP
-.EX
+.nf
 confirm = "all"
-.EE
+.fi
+.RE
 .PP
 Every install, upgrade, remove, autoremove and repair that would change
-anything asks first.
-.SS The default, spelled out
-The following file is exactly equivalent to no file at all:
+anything asks first\.
+
+.SS "The default, spelled out"
 .PP
-.EX
+The following file is exactly equivalent to no file at all:
+.RS
+.PP
+.nf
 confirm = "destructive"
 
 [install]
 include_subpkgs = []
-.EE
-.SS Testing a configuration without installing it
+.fi
+.RE
+
+.SS "Testing a configuration without installing it"
+.RS
 .PP
-.EX
-pkg \-\-config /tmp/candidate\-pkg.toml install vim \-\-dry\-run
-.EE
-.SS Confirming a typo is caught
+.nf
+pkg \-\-config /tmp/candidate\-pkg\.toml install vim \-\-dry\-run
+.fi
+.RE
+
+.SS "Confirming a typo is caught"
+.RS
 .PP
-.EX
-printf 'confrim = "none"\en' > /tmp/bad.toml
-pkg \-\-config /tmp/bad.toml list
-.EE
+.nf
+printf \(aqconfrim = "none"\en\(aq > /tmp/bad\.toml
+pkg \-\-config /tmp/bad\.toml list
+.fi
+.RE
 .PP
-Fails with a parse error naming the file and the unknown key.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-install (1),
-.BR pkg-license (1),
-.BR pkg-remove (1),
-.BR pkg-repos.d (5),
-.BR pkg-state (5),
-.BR pkg-subpkgs (7)
+Fails with a parse error naming the file and the unknown key\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/install.md ,
-.IR docs/design/naming.md
+pkg(1), pkg\-install(1), pkg\-license(1), pkg\-remove(1), pkg\-repos\.d(5),
+pkg\-state(5), pkg\-subpkgs(7)
+.PP
+\f[I]docs/design/install\.md\f[R], \f[I]docs/design/naming\.md\f[R]

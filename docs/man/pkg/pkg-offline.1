@@ -1,231 +1,225 @@
-.TH PKG\-OFFLINE 1 "2026-08-11" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-offline \- update an air-gapped system by hand-carried bundle
-.SH SYNOPSIS
-.B pkg offline export-pins
-.RI [ \-\-output " PATH" ]
-.RI [ \-\-hostname " NAME" ]
-.br
-.B pkg offline bundle-create
-.BI \-\-pins " FILE"
-.BI \-\-tuf\-dir " DIR"
-.RI [ \-\-output " PATH" ]
-.RI [ \-\-output\-dir " DIR" ]
-.RI [ \-\-provisional ]
-.br
-.B pkg offline upgrade
-.I bundle
-.RI [ \-\-trust\-key " HEX" ]
-.RI [ \-\-dry\-run ]
-.SH DESCRIPTION
-A system with no route to a repository still has to be updatable. These three
-commands are one round trip that makes that work, carried on removable media.
+.TH "PKG\-OFFLINE" 1
+
+.SH "NAME"
 .PP
-.EX
-A# pkg offline export-pins                  # air-gapped system
-                                            #   -> airgap-1.pins.toml
-C# pkg offline bundle-create \e              # connected system
-       \-\-pins airgap-1.pins.toml \e
+pkg\-offline \- update an air\-gapped system by hand\-carried bundle
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg offline export\-pins\f[R] [\f[CR]\-\-output\f[R] \f[I]PATH\f[R]] [\f[CR]\-\-hostname\f[R] \f[I]NAME\f[R]]
+.PP
+\f[CR]pkg offline bundle\-create\f[R] \f[CR]\-\-pins\f[R] \f[I]FILE\f[R] \f[CR]\-\-tuf\-dir\f[R] \f[I]DIR\f[R] [\f[CR]\-\-output\f[R]
+\f[I]PATH\f[R]] [\f[CR]\-\-output\-dir\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-provisional\f[R]]
+.PP
+\f[CR]pkg offline upgrade\f[R] \f[I]bundle\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]] [\f[CR]\-\-dry\-run\f[R]]
+
+.SH "DESCRIPTION"
+.PP
+A system with no route to a repository still has to be updatable\. These three
+commands are one round trip that makes that work, carried on removable media\.
+.RS
+.PP
+.nf
+A# pkg offline export\-pins                  # air\-gapped system
+                                            #   \-> airgap\-1\.pins\.toml
+C# pkg offline bundle\-create \e              # connected system
+       \-\-pins airgap\-1\.pins\.toml \e
        \-\-tuf\-dir /var/lib/pkg/repo/metadata
-                                            #   -> airgap-1.pkgtar
-A# pkg offline upgrade airgap-1.pkgtar
-.EE
+                                            #   \-> airgap\-1\.pkgtar
+A# pkg offline upgrade airgap\-1\.pkgtar
+.fi
+.RE
 .PP
-The hostname stamped into both file names is operator convenience. Nothing
+The hostname stamped into both file names is operator convenience\. Nothing
 parses it and nothing compares it: a bundle applies because its contents
-verify, not because its name matches.
-.SS Why not bundle create plus upgrade
-.BR pkg-bundle (1)
-already transfers a closure, but neither end of an air gap knows what the other
-has.
-.BR pkg-upgrade (1)
-holds any package no repository in the chain pins; extract a partial bundle
-into the local repository and every
-.I unchanged
-package becomes held, indistinguishable from one that genuinely lost its pin.
-The pins file is what lets the connected side compute a delta, and knowing
-which names the bundle speaks for is what lets the air-gapped side leave the
-rest alone.
-.SS export-pins
-Writes one entry per installed subpackage -- name, subpackage, version, release
-and payload digest -- plus the chain this system follows and the keys that
-signed what it runs. Read-only, so it needs no privilege.
+verify, not because its name matches\.
+
+.SS "Why not bundle create plus upgrade"
 .PP
-The digest is not decoration. Convergence is identity against the pinned
+pkg\-bundle(1) already transfers a closure, but neither end of an air gap knows
+what the other has\. pkg\-upgrade(1) holds any package no repository in the chain
+pins; extract a partial bundle into the local repository and every \f[I]unchanged\f[R]
+package becomes held, indistinguishable from one that genuinely lost its pin\.
+The pins file is what lets the connected side compute a delta, and knowing
+which names the bundle speaks for is what lets the air\-gapped side leave the
+rest alone\.
+
+.SS "export\-pins"
+.PP
+Writes one entry per installed subpackage \-\- name, subpackage, version, release
+and payload digest \-\- plus the chain this system follows and the keys that
+signed what it runs\. Read\-only, so it needs no privilege\.
+.PP
+The digest is not decoration\. Convergence is identity against the pinned
 artifact's bytes, never a version comparison, so a rebuild at an unchanged
-N-V-R is real work. A delta computed from versions alone would skip it.
-.SS bundle-create
+N\-V\-R is real work\. A delta computed from versions alone would skip it\.
+
+.SS "bundle\-create"
+.PP
 Converges each installed subpackage the pins file lists onto what this host's
 chain pins for it, resolves the closure, and bundles the packages whose bytes
-the air-gapped system does not already have.
+the air\-gapped system does not already have\.
 .PP
-"Does not already have" is decided on the payload digest alone -- the same rule
-.BR pkg-upgrade (1)
-converges by. A release bump that reproduced byte-identically is not work, and
-shipping it would only be freight the receiving side declines to install.
+"Does not already have" is decided on the payload digest alone \-\- the same rule
+pkg\-upgrade(1) converges by\. A release bump that reproduced byte\-identically is
+not work, and shipping it would only be freight the receiving side declines to
+install\.
 .PP
 The delta is decided per package name, and every subpackage of a moving name
-ships -- including ones that did not change. A pin names a name, and the
+ships \-\- including ones that did not change\. A pin names a name, and the
 receiving side derives the bundle's pin map from the bundle's own contents, so
-a half-shipped name would read as a build that sheds the missing subpackage.
+a half\-shipped name would read as a build that sheds the missing subpackage\.
 .PP
 A name no repository in this chain pins is reported held and left out:
+.RS
 .PP
-.EX
-2 package(s) held -- no repo in this chain pins them: bzip2, tar
-.EE
+.nf
+2 package(s) held \-\- no repo in this chain pins them: bzip2, tar
+.fi
+.RE
 .PP
 When nothing moved, no bundle is written:
+.RS
 .PP
-.EX
-airgap-1 is already current against this chain; no bundle written
-.EE
-.SS upgrade
-Reads the bundle, verifies every manifest, treats its contents as a one-repo
-chain, and converges -- same planner, same confirmation gate, same triggers as
-an ordinary
-.BR pkg-upgrade (1).
-Nothing is extracted to disk: the payloads are served from the bundle in
-memory, so the system accumulates no superseded builds.
+.nf
+airgap\-1 is already current against this chain; no bundle written
+.fi
+.RE
+
+.SS "upgrade"
+.PP
+Reads the bundle, verifies every manifest, treats its contents as a one\-repo
+chain, and converges \-\- same planner, same confirmation gate, same triggers as
+an ordinary pkg\-upgrade(1)\. Nothing is extracted to disk: the payloads are
+served from the bundle in memory, so the system accumulates no superseded
+builds\.
 .PP
 A name the bundle does not carry is left alone, not reported held: absence from
-a delta means unchanged. A name it carries but this system has not installed is
-pulled in only if something converging onto it requires it.
-.SH OPTIONS
-.SS export-pins
+a delta means unchanged\. A name it carries but this system has not installed is
+pulled in only if something converging onto it requires it\.
+
+.SH "OPTIONS"
+
+.SS "export\-pins"
 .TP
-.BI \-\-output " PATH"
-A directory (or a path ending in
-.IR / )
-receives
-.IR <hostname>.pins.toml ;
-anything else is used verbatim. Defaults to the current directory.
+\f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
+A directory (or a path ending in \f[CR]/\f[R]) receives \f[I]<hostname>\.pins\.toml\f[R];
+anything else is used verbatim\. Defaults to the current directory\.
 .TP
-.BI \-\-hostname " NAME"
-Override the stamped hostname.
-.SS bundle-create
+\f[B]\f[CB]\-\-hostname\f[B] \f[BI]NAME\f[B]\f[R]
+Override the stamped hostname\.
+
+.SS "bundle\-create"
 .TP
-.BI \-\-pins " FILE"
-Required. The pins file the air-gapped system exported.
+\f[B]\f[CB]\-\-pins\f[B] \f[BI]FILE\f[B]\f[R]
+Required\. The pins file the air\-gapped system exported\.
 .TP
-.BI \-\-tuf\-dir " DIR"
-Required. Directory holding
-.IR targets.json ,
-.I snapshot.json
-and
-.I timestamp.json
-to embed, as for
-.BR pkg-bundle (1).
+\f[B]\f[CB]\-\-tuf\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+Required\. Directory holding \f[I]targets\.json\f[R], \f[I]snapshot\.json\f[R] and
+\f[I]timestamp\.json\f[R] to embed, as for pkg\-bundle(1)\.
 .TP
-.BI \-\-output " PATH"
-The bundle to write. Defaults to
-.IR <output-dir>/<hostname>.pkgtar .
+\f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
+The bundle to write\. Defaults to \f[I]<output\-dir>/<hostname>\.pkgtar\f[R]\.
 .TP
-.BI \-\-output\-dir " DIR"
-Where to write
-.IR <hostname>.pkgtar .
-Defaults to the current directory. Ignored when
-.B \-\-output
-is given.
+\f[B]\f[CB]\-\-output\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+Where to write \f[I]<hostname>\.pkgtar\f[R]\. Defaults to the current directory\.
+Ignored when \f[CR]\-\-output\f[R] is given\.
 .TP
-.B \-\-provisional
-Build against the staged provisional pins rather than the blessed ones.
-.SS upgrade
+\f[B]\f[CB]\-\-provisional\f[B]\f[R]
+Build against the staged provisional pins rather than the blessed ones\.
+
+.SS "upgrade"
 .TP
-.BI \-\-trust\-key " HEX"
-Repeatable. A hex-encoded Ed25519 public key a bundled manifest may be signed
-with, in addition to the keys that signed what this system already runs. See
-.B TRUST
-below.
+\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
+Repeatable\. A hex\-encoded Ed25519 public key a bundled manifest may be
+signed with, in addition to the keys that signed what this system already
+runs\. See \f[CR]TRUST\f[R] below\.
 .TP
-.BI \-\-trust\-key\-file " PATH"
-Repeatable. A file holding such keys, one per line; blank lines and lines
-starting with
-.B #
-are ignored.
+\f[B]\f[CB]\-\-trust\-key\-file\f[B] \f[BI]PATH\f[B]\f[R]
+Repeatable\. A file holding such keys, one per line; blank lines and lines
+starting with \f[CR]#\f[R] are ignored\.
 .TP
-.B \-\-no\-verify
-Apply without checking manifest signatures at all, including against the keys
-the system already runs software from. Warns on stderr.
+\f[B]\f[CB]\-\-no\-verify\f[B]\f[R]
+Apply without checking manifest signatures at all, including against the
+keys the system already runs software from\. Warns on stderr\.
 .TP
-.B \-\-dry\-run
-Print the plan and change nothing.
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Print the plan and change nothing\.
 .TP
-.B \-\-keep\-staged
-Keep payloads staged by
-.BR pkg-stage-update (1)
-after they have been installed. A bundle carries its own payloads, but applying
-one still installs artifacts an earlier online staging may have fetched, and
-those staged copies become the same bytes stored twice.
+\f[B]\f[CB]\-\-keep\-staged\f[B]\f[R]
+Keep payloads staged by pkg\-stage\-update(1) after they have been installed\.
+A bundle carries its own payloads, but applying one still installs
+artifacts an earlier online staging may have fetched, and those staged
+copies become the same bytes stored twice\.
 .TP
-.B \-\-force
-Proceed even when the pre-flight GC scan flags a removal as unsafe. Bypassed
-blockers are reported, never silenced.
-.SH TRUST
-Online, every manifest arrives through a verified TUF chain. A bundle on
-removable media has none of that, and
-.I root.json
-deliberately does not travel inside a
-.I .pkgtar
--- a bundle carrying its own trust anchor would verify against itself. That
-leaves the per-manifest signature as the only trust left on this path.
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+Proceed even when the pre\-flight GC scan flags a removal as unsafe\.
+Bypassed blockers are reported, never silenced\.
+
+.SH "TRUST"
 .PP
-It does not follow that you have to supply the key. Every installed manifest
-records the key that signed it -- one per repository in practice -- so the
+Online, every manifest arrives through a verified TUF chain\. A bundle on
+removable media has none of that, and \f[I]root\.json\f[R] deliberately does not travel
+inside a \f[I]\.pkgtar\f[R] \-\- a bundle carrying its own trust anchor would verify
+against itself\. That leaves the per\-manifest signature as the only trust left
+on this path\.
+.PP
+It does not follow that you have to supply the key\. Every installed manifest
+records the key that signed it \-\- one per repository in practice \-\- so the
 system already holds the anchors for the software it is running, and
-.B pkg offline upgrade
-reads them out of
-.BR pkg-state (5).
-Each key is trusted for the package names it already signs here, and no
-others: a key from the repository that supplies firefox cannot replace glibc
-through a bundle, just as it could not online. A name the system has never
-had is accepted from a key that, in the same bundle, signs names it is
-trusted for -- a new dependency from the same repository.
+\f[CR]pkg offline upgrade\f[R] reads them out of pkg\-state(5)\. Each key is trusted for
+the package names it already signs here, and no others: a key from the
+repository that supplies firefox cannot replace glibc through a bundle, just as
+it could not online\. A name the system has never had is accepted from a key
+that, in the same bundle, signs names it is trusted for \-\- a new dependency
+from the same repository\.
 .PP
 So the ordinary update needs no flag:
+.RS
 .PP
-.EX
-pkg offline upgrade /mnt/usb/airgap\-1.pkgtar
-.EE
+.nf
+pkg offline upgrade /mnt/usb/airgap\-1\.pkgtar
+.fi
+.RE
 .PP
-.B \-\-trust\-key
-is for the case that genuinely is a new decision -- a rotated signing key, a
-repository this system has never installed from, a key crossing into names
-another key owns here, or a first bundle onto a machine with nothing
-installed. A key named this way is trusted for every name, for that run. A
+\f[CR]\-\-trust\-key\f[R] is for the case that genuinely is a new decision \-\- a rotated
+signing key, a repository this system has never installed from, a key crossing
+into names another key owns here, or a first bundle onto a machine with nothing
+installed\. A key named this way is trusted for every name, for that run\. A
 manifest nothing vouches for is named, with the flag that would accept it:
+.RS
 .PP
-.EX
-error: offline: openssl/lib 3.5.6-14 is signed by 5a31eaacac5c4b64, which signs
-nothing installed here; pass \-\-trust\-key 5a31...2384 to accept it
-.EE
+.nf
+error: offline: openssl/lib 3\.5\.6\-14 is signed by 5a31eaacac5c4b64, which signs
+nothing installed here; pass \-\-trust\-key 5a31\.\.\.2384 to accept it
+.fi
+.RE
 .PP
-.B bundle-create
-predicts that refusal while it can still be fixed, from the key set the pins
-file carries:
+\f[CR]bundle\-create\f[R] predicts that refusal while it can still be fixed, from the key
+set the pins file carries:
+.RS
 .PP
-.EX
-warning: 3 of this bundle's manifests are signed by 1 key(s) airgap-1 has
-never installed from (543df49455f62f44). It will refuse them unless that
-host is given the key: pkg offline upgrade \-\-trust\-key <hex>.
-.EE
+.nf
+warning: 3 of this bundle\(aqs manifests are signed by 1 key(s) airgap\-1 has
+never installed from (543df49455f62f44)\. It will refuse them unless that
+host is given the key: pkg offline upgrade \-\-trust\-key <hex>\.
+.fi
+.RE
 .PP
 The pins file's copy of that set is advisory only, and the receiving side does
-not read it. The file crosses the same media as the bundle, so a key list that
+not read it\. The file crosses the same media as the bundle, so a key list that
 conferred trust would be rewritten alongside the signatures it was meant to
-check; the receiving side re-derives the set locally instead.
-.SH EXIT STATUS
+check; the receiving side re\-derives the set locally instead\.
+
+.SH "EXIT STATUS"
+.PP
 0 on success, 1 on any failure: an unreadable or malformed pins file, an
 unresolvable closure, a missing payload, a bundle that fails verification, or a
-write error.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-bundle (1),
-.BR pkg-upgrade (1),
-.BR pkg-stage-update (1),
-.BR pkg-verify-sig (1),
-.BR pkg-chain (7),
-.BR pkg-repository-layout (7)
+write error\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/offline-update.md ,
-.IR docs/components/pkg-tar.md
+pkg(1), pkg\-bundle(1), pkg\-upgrade(1), pkg\-stage\-update(1), pkg\-verify\-sig(1),
+pkg\-chain(7), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/offline\-update\.md\f[R], \f[I]docs/components/pkg\-tar\.md\f[R]

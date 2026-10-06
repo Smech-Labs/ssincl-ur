@@ -1,275 +1,292 @@
-.TH PKG\-CHECK\-UPDATE 1 "2026-08-28" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-check-update \- report whether updates are available, changing nothing
-.SH SYNOPSIS
-.B pkg check-update
-.RI [ options ]
-.RI [ name ...]
-.br
-.B pkg check-updates
-.RI [ options ]
-.RI [ name ...]
-.SH DESCRIPTION
-Answers one question -- is there anything to upgrade -- and changes nothing.
-No manifest is installed, no payload is fetched, no state is written.
+.TH "PKG\-CHECK\-UPDATE" 1
+
+.SH "NAME"
 .PP
-The point of this command is what it does
-.I not
-do.
-.B "pkg upgrade \-\-dry\-run"
+pkg\-check\-update \- report whether updates are available, changing nothing
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg check\-update\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
+.PP
+\f[CR]pkg check\-updates\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
+
+.SH "DESCRIPTION"
+.PP
+Answers one question \-\- is there anything to upgrade \-\- and changes nothing\. No
+manifest is installed, no payload is fetched, no state is written\.
+.PP
+The point of this command is what it does \f[I]not\f[R] do\. \f[CR]pkg upgrade \-\-dry\-run\f[R]
 already reports what would change, but it pays a full index build to get there:
 every repository's manifests, one request per manifest, tens of megabytes
-against a chain the size of Base plus Common. That is affordable when an
+against a chain the size of Base plus Common\. That is affordable when an
 operator is about to upgrade, and unaffordable for a question asked on a timer
-whose answer is usually "no".
+whose answer is usually "no"\.
 .PP
-So the default tier diffs pin maps -- a few kilobytes per repository -- against
-the installed set, and short-circuits entirely when a repository's
-.I timestamp.json
-still names the snapshot the metadata cache last saw. On the common no-change
-path, one small signed request per repository is the entire cost.
+So the default tier diffs pin maps \-\- a few kilobytes per repository \-\- against
+the installed set, and short\-circuits entirely when a repository's
+\f[I]timestamp\.json\f[R] still names the snapshot the metadata cache last saw\. On the
+common no\-change path, one small signed request per repository is the entire
+cost\.
 .PP
-It reads state read-only and needs no privilege, which is the whole point of a
-command a desktop applet or an operator's timer can run.
+It reads state read\-only and needs no privilege, which is the whole point of a
+command a desktop applet or an operator's timer can run\.
 .PP
-Without
-.IR name s
-every installed package is considered. Naming packages limits the check to
-them; a name that is not installed is an error rather than an empty answer.
-.SH THREE OUTCOMES, NOT A COUNT
+Without \f[I]name\f[R]s every installed package is considered\. Naming packages limits
+the check to them; a name that is not installed is an error rather than an
+empty answer\.
+
+.SH "THREE OUTCOMES, NOT A COUNT"
 .TP
-.B available
-The chain pins a different N-V-R than the one installed.
+\f[B]\f[CB]available\f[B]\f[R]
+The chain pins a different N\-V\-R than the one installed\.
 .TP
-.B held
-No repository in the chain pins the name at all. Reported, never dropped and
-never guessed at: a package that merely moved out of the chain must not look
-the same as one that is current.
+\f[B]\f[CB]held\f[B]\f[R]
+No repository in the chain pins the name at all\. Reported, never dropped
+and never guessed at: a package that merely moved out of the chain must not
+look the same as one that is current\.
 .TP
-.B held by pin
-A local pin
-.RB ( pkg-pins.d (5))
-holds the name at a build the chain has moved past. Listed with both builds
-and the pins file, and not counted as available: applying it takes
-releasing the pin, not an upgrade.
+\f[B]\f[B]held by pin\f[B]\f[R]
+A local pin (pkg\-pins\.d(5)) holds the name at a build the chain has moved
+past\. Listed with both builds and the pins file, and not counted as
+available: applying it takes releasing the pin, not an upgrade\.
 .TP
-.B current
-The installed N-V-R equals the pin. Not printed.
-.SH THE DEFAULT TIER IS ADVISORY
-Convergence is payload-digest identity, not an N-V-R comparison; see
-.BR pkg-upgrade (1).
-A pin diff cannot see a same-N-V-R rebuild whose bytes changed, nor a
-subpackage the new build sheds, nor a dependency a package gained.
+\f[B]\f[CB]current\f[B]\f[R]
+The installed N\-V\-R equals the pin\. Not printed\.
+
+.SH "THE DEFAULT TIER IS ADVISORY"
 .PP
-.B \-\-exact
-resolves the plan
-.BR pkg-upgrade (1)
-would apply and is the authoritative answer. The two tiers differ in kind, not
-in accuracy of the same measurement, which is why the output names the tier
-that produced it.
+Convergence is payload\-digest identity, not an N\-V\-R comparison; see
+pkg\-upgrade(1)\. A pin diff cannot see a same\-N\-V\-R rebuild whose bytes changed,
+nor a subpackage the new build sheds, nor a dependency a package gained\.
 .PP
-A repository that published no pin file cannot be answered for cheaply. Rather
-than report its names as held -- which reads as "orphaned" rather than "not
-asked" -- it is named on stderr:
+\f[CR]\-\-exact\f[R] resolves the plan pkg\-upgrade(1) would apply and is the authoritative
+answer\. The two tiers differ in kind, not in accuracy of the same measurement,
+which is why the output names the tier that produced it\.
 .PP
-.EX
+A repository that published no pin file cannot be answered for cheaply\. Rather
+than report its names as held \-\- which reads as "orphaned" rather than "not
+asked" \-\- it is named on stderr:
+.RS
+.PP
+.nf
 warning: Common published no pin file; names only it answers for are
-reported as held. Use \-\-exact for an authoritative answer.
-.EE
-.SH OPTIONS
+reported as held\. Use \-\-exact for an authoritative answer\.
+.fi
+.RE
+
+.SH "OPTIONS"
 .TP
-.B \-\-exact
-Resolve the full plan instead of diffing pins. Authoritative -- it sees
-dependency closures, shed subpackages and payload digests -- but costs a
-complete index build, which is what the default exists to avoid.
+\f[B]\f[CB]\-\-exact\f[B]\f[R]
+Resolve the full plan instead of diffing pins\. Authoritative \-\- it sees
+dependency closures, shed subpackages and payload digests \-\- but costs a
+complete index build, which is what the default exists to avoid\.
 .TP
-.B \-\-provisional
+\f[B]\f[CB]\-\-provisional\f[B]\f[R]
 Compare against the staged provisional pins
-.RI ( metadata/provisional_pins.json )
-instead of the blessed ones
-.RI ( metadata/pins.json ).
-Takes effect under
-.B \-\-exact
-only. See
-.BR pkg-chain (7).
+(\f[I]metadata/provisional_pins\.json\f[R]) instead of the blessed ones
+(\f[I]metadata/pins\.json\f[R])\. Takes effect under \f[CR]\-\-exact\f[R] only\. See
+pkg\-chain(7)\.
 .TP
-.B \-\-no\-cache
-Ignore the cached metadata and re-fetch every repository's chain. A cache hit
-is already signature-verified, so this is for diagnosing the cache itself, not
-for trusting the answer more.
+\f[B]\f[CB]\-\-no\-cache\f[B]\f[R]
+Ignore the cached metadata and re\-fetch every repository's chain\. A cache
+hit is already signature\-verified, so this is for diagnosing the cache
+itself, not for trusting the answer more\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "OUTPUT"
+.PP
 One line per available update, oldest state on the left:
+.RS
 .PP
-.EX
-openssl 3.5.6\-13 \-> 3.5.6\-14 [Common]
-vim 9.1.1848\-2 \-> 9.1.1902\-1 [Common]
-.EE
+.nf
+openssl 3\.5\.6\-13 \-> 3\.5\.6\-14 [Common]
+vim 9\.1\.1848\-2 \-> 9\.1\.1902\-1 [Common]
+.fi
+.RE
 .PP
-The repository is named on the pin tier, which knows which repository answered.
-.B \-\-exact
-resolves through the whole chain and does not attribute a single one, so it
-prints the arrow alone:
+The repository is named on the pin tier, which knows which repository answered\.
+\f[CR]\-\-exact\f[R] resolves through the whole chain and does not attribute a single one,
+so it prints the arrow alone:
+.RS
 .PP
-.EX
-openssl 3.5.6\-13 \-> 3.5.6\-14
-.EE
+.nf
+openssl 3\.5\.6\-13 \-> 3\.5\.6\-14
+.fi
+.RE
 .PP
 Held packages follow, after a blank line:
+.RS
 .PP
-.EX
+.nf
 2 package(s) held \-\- no repo in the chain pins them:
-  oldpkg 1.2\-3
-  gonepkg 4.5\-6
-.EE
+  oldpkg 1\.2\-3
+  gonepkg 4\.5\-6
+.fi
+.RE
 .PP
 Nothing to do:
+.RS
 .PP
-.EX
+.nf
 no updates available
-.EE
-.SH JSON
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "tier": "pins",
   "updates_available": true,
   "available": [
-    { "name": "openssl", "installed": "3.5.6\-13",
-      "available": "3.5.6\-14", "repo": "Common" }
+    { "name": "openssl", "installed": "3\.5\.6\-13",
+      "available": "3\.5\.6\-14", "repo": "Common" }
   ],
   "held": [
-    { "name": "oldpkg", "installed": "1.2\-3",
+    { "name": "oldpkg", "installed": "1\.2\-3",
       "available": null, "repo": null }
   ],
   "held_by_pin": [
-    { "name": "curl", "pinned": "8.16.0\-1", "chain": "8.17.0\-1",
-      "repo": "Base", "file": "/etc/pkg/pins.d/local.toml" }
+    { "name": "curl", "pinned": "8\.16\.0\-1", "chain": "8\.17\.0\-1",
+      "repo": "Base", "file": "/etc/pkg/pins\.d/local\.toml" }
   ]
 }
-.EE
+.fi
+.RE
 .PP
-.B tier
-is
-.B pins
-or
-.BR exact .
-.B repo
-is null on the exact tier, and
-.B available
-is null for a held row.
-.B held_by_pin
-lists pinned names the chain has moved past;
-.B chain
-and
-.B repo
-are null when no repository pins the name any more.
-.SH EXAMPLES
-.SS Is there anything to do
+\f[CR]tier\f[R] is \f[CR]pins\f[R] or \f[CR]exact\f[R]\. \f[CR]repo\f[R] is null on the exact tier, and \f[CR]available\f[R]
+is null for a held row\. \f[CR]held_by_pin\f[R] lists pinned names the chain has moved
+past; \f[CR]chain\f[R] and \f[CR]repo\f[R] are null when no repository pins the name any more\.
+
+.SH "EXAMPLES"
+
+.SS "Is there anything to do"
+.RS
 .PP
-.EX
-pkg check-update
-.EE
-.SS Asking about one package
+.nf
+pkg check\-update
+.fi
+.RE
+
+.SS "Asking about one package"
+.RS
 .PP
-.EX
-pkg check-update openssl
-pkg check-update openssl kernel vim
-.EE
-.SS The authoritative answer
+.nf
+pkg check\-update openssl
+pkg check\-update openssl kernel vim
+.fi
+.RE
+
+.SS "The authoritative answer"
+.RS
 .PP
-.EX
-pkg check-update \-\-exact
-.EE
-.SS A timer that only reports when there is something to say
+.nf
+pkg check\-update \-\-exact
+.fi
+.RE
+
+.SS "A timer that only reports when there is something to say"
+.RS
 .PP
-.EX
-pkg check-update >/tmp/updates || cat /tmp/updates
-.EE
+.nf
+pkg check\-update >/tmp/updates || cat /tmp/updates
+.fi
+.RE
 .PP
-The command exits 100 when updates exist, so the shell's
-.B ||
-fires exactly then.
-.SS A monitoring check
+The command exits 100 when updates exist, so the shell's || fires exactly then\.
+
+.SS "A monitoring check"
+.RS
 .PP
-.EX
-pkg check-update >/dev/null
+.nf
+pkg check\-update >/dev/null
 case $? in
   0)   echo "OK: up to date" ;;
   100) echo "WARNING: updates available" ;;
   *)   echo "UNKNOWN: could not tell" ;;
 esac
-.EE
-.SS Scripting
+.fi
+.RE
+
+.SS "Scripting"
+.RS
 .PP
-.EX
-pkg \-\-json check-update | jq \-r '.available[].name'
-pkg \-\-json check-update | jq \-e '.updates_available' >/dev/null
-pkg \-\-json check-update | jq \-r '.held[] | "\e(.name) \e(.installed)"'
-.EE
-.SS The everyday loop
+.nf
+pkg \-\-json check\-update | jq \-r \(aq\.available[]\.name\(aq
+pkg \-\-json check\-update | jq \-e \(aq\.updates_available\(aq >/dev/null
+pkg \-\-json check\-update | jq \-r \(aq\.held[] | "\e(\.name) \e(\.installed)"\(aq
+.fi
+.RE
+
+.SS "The everyday loop"
+.RS
 .PP
-.EX
-pkg check-update && exit 0
-pkg stage-update
+.nf
+pkg check\-update && exit 0
+pkg stage\-update
 pkg upgrade
-.EE
-.SS Testing a staged promotion
+.fi
+.RE
+
+.SS "Testing a staged promotion"
+.RS
 .PP
-.EX
-pkg check-update \-\-exact \-\-provisional
-.EE
-.SS Diagnosing the metadata cache
+.nf
+pkg check\-update \-\-exact \-\-provisional
+.fi
+.RE
+
+.SS "Diagnosing the metadata cache"
+.RS
 .PP
-.EX
-pkg check-update \-\-no\-cache
-pkg \-v check-update \-\-no\-cache
-.EE
-.SS Watching where the time goes
+.nf
+pkg check\-update \-\-no\-cache
+pkg \-v check\-update \-\-no\-cache
+.fi
+.RE
+
+.SS "Watching where the time goes"
+.RS
 .PP
-.EX
-pkg \-v check-update
-pkg \-v check-update \-\-exact
-.EE
+.nf
+pkg \-v check\-update
+pkg \-v check\-update \-\-exact
+.fi
+.RE
 .PP
-The
-.B \-v
-line names the tier and the counts:
+The \f[CR]\-v\f[R] line names the tier and the counts:
+.RS
 .PP
-.EX
-check-update [pins]: 2 available, 0 held
-.EE
-.SH EXIT STATUS
-Unlike every other
-.B pkg
-command, this one uses its exit code to carry the answer, following the
-.B dnf
-convention so an existing timer or monitoring check works unchanged:
+.nf
+check\-update [pins]: 2 available, 0 held
+.fi
+.RE
+
+.SH "EXIT STATUS"
+.PP
+Unlike every other \f[CR]pkg\f[R] command, this one uses its exit code to carry the
+answer, following the \f[CR]dnf\f[R] convention so an existing timer or monitoring check
+works unchanged:
 .TP
-.B 0
-No updates available.
+\f[B]\f[CB]0\f[B]\f[R]
+No updates available\.
 .TP
-.B 100
-Updates are available.
+\f[B]\f[CB]100\f[B]\f[R]
+Updates are available\.
 .TP
-.B 1
-Could not tell: unreadable state, an unreachable repository, a named package
-that is not installed.
+\f[B]\f[CB]1\f[B]\f[R]
+Could not tell: unreadable state, an unreachable repository, a named
+package that is not installed\.
 .PP
-Held packages alone do not make it 100. A held package is not an update.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-stage-update (1),
-.BR pkg-upgrade (1),
-.BR pkg-list (1),
-.BR pkg-state (5),
-.BR pkg-chain (7),
-.BR pkg-repository-layout (7)
+Held packages alone do not make it 100\. A held package is not an update\.
+
+.SH "SEE ALSO"
 .PP
-.IR docs/design/repo.md ,
-.IR docs/design/staged-promotion.md ,
-.IR pkg-cli/JSON.md ,
-.IR pkg-cli/VERBOSITY.md
+pkg(1), pkg\-stage\-update(1), pkg\-upgrade(1), pkg\-list(1), pkg\-state(5),
+pkg\-chain(7), pkg\-repository\-layout(7)
+.PP
+\f[I]docs/design/repo\.md\f[R], \f[I]docs/design/staged\-promotion\.md\f[R], \f[I]pkg\-cli/JSON\.md\f[R],
+\f[I]pkg\-cli/VERBOSITY\.md\f[R]

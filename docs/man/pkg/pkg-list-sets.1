@@ -1,172 +1,184 @@
-.TH PKG\-LIST\-SETS 1 "2026-08-13" "Ur Project" "Ur Project Manual"
-.SH NAME
-pkg-list-sets \- list installed package sets, or every set in the chain
-.SH SYNOPSIS
-.B pkg list\-sets
-.RI [ \-\-all ]
-.SH DESCRIPTION
+.TH "PKG\-LIST\-SETS" 1
+
+.SH "NAME"
+.PP
+pkg\-list\-sets \- list installed package sets, or every set in the chain
+
+.SH "SYNOPSIS"
+.PP
+\f[CR]pkg list\-sets\f[R] [\f[CR]\-\-all\f[R]]
+
+.SH "DESCRIPTION"
+.PP
 With no options, lists the sets this machine is rooted on: the set selection
-roots recorded in
-.IR /var/lib/pkg/roots.toml .
+roots recorded in \f[CR]/var/lib/pkg/roots\.toml\f[R]\.
 .PP
-With
-.BR \-\-all ,
-lists every set published across the repository chain as well, annotated with
-whether it is installed.
+With \f[CR]\-\-all\f[R], lists every set published across the repository chain as well,
+annotated with whether it is installed\.
 .PP
-An installed root the chain no longer defines is listed either way. A set that
+An installed root the chain no longer defines is listed either way\. A set that
 vanished upstream is exactly what an operator needs to see, so it is never
-silently dropped; it shows a
-.B \-
-member count and a note explaining why it did not resolve.
+silently dropped; it shows a \f[CR]\-\f[R] member count and a note explaining why it did
+not resolve\.
 .PP
-.B "pkg set list"
-is an older spelling of
-.BR "pkg list\-sets \-\-all" .
+\f[CR]pkg set list\f[R] is an older spelling of \f[CR]pkg list\-sets \-\-all\f[R]\.
 .PP
-This command asks how much of each set is installed.
-.B "pkg list \-\-collapse sets"
-asks the same roots the other way round -- how much of what is installed each
-set explains -- and collapses the listing accordingly. See
-.BR pkg-list (1).
-.SH OPTIONS
+This command asks how much of each set is installed\. \f[CR]pkg list \-\-collapse sets\f[R]
+asks the same roots the other way round \-\- how much of what is installed each
+set explains \-\- and collapses the listing accordingly\. See pkg\-list(1)\.
+
+.SH "OPTIONS"
 .TP
-.B \-\-all
-List every set published in the chain, not just the installed ones.
+\f[B]\f[CB]\-\-all\f[B]\f[R]
+List every set published in the chain, not just the installed ones\.
 .PP
-All global options apply; see
-.BR pkg (1).
-.SH STATE HANDLING
-Listing the installed sets
-.I is
-a state query, so an unreadable state database is fatal there. Under
-.B \-\-all
-the chain is the answer and the installed state only annotates it, so an
-unreadable state (the common non-root case) degrades to a warning and a
-.B ?
-in the state column.
-.SH OUTPUT
+All global options apply; see pkg(1)\.
+
+.SH "STATE HANDLING"
+.PP
+Listing the installed sets \f[I]is\f[R] a state query, so an unreadable state database
+is fatal there\. Under \f[CR]\-\-all\f[R] the chain is the answer and the installed state
+only annotates it, so an unreadable state (the common non\-root case) degrades
+to a warning and a \f[CR]?\f[R] in the state column\.
+
+.SH "OUTPUT"
+.PP
 Installed only:
+.RS
 .PP
-.EX
+.nf
 set        members  description
 +console   22/22    Standard console tools
-.EE
+.fi
+.RE
 .PP
-With
-.BR \-\-all ,
-a state column appears:
+With \f[CR]\-\-all\f[R], a state column appears:
+.RS
 .PP
-.EX
+.nf
 set          state      members  description
 +archive     available  0/13     Archive and compression format tools
 +console     installed  22/22    Standard console tools
 +xfce        available  0/36     XFCE desktop environment
-.EE
+.fi
+.RE
 .PP
-The member count is
-.IR installed / total ,
-or just
-.I total
-when the installed state is unknown, or
-.B \-
-for a set that does not expand.
+The member count is \f[I]installed\f[R]/\f[I]total\f[R], or just \f[I]total\f[R] when the installed
+state is unknown, or \f[CR]\-\f[R] for a set that does not expand\.
 .PP
 With nothing to show:
+.RS
 .PP
-.EX
+.nf
 (no sets installed)
 (no sets published in the chain)
-.EE
-.SH JSON
+.fi
+.RE
+
+.SH "JSON"
+.RS
 .PP
-.EX
+.nf
 {
   "ok": true,
   "source": "installed" | "chain",
-  "sets": [ { "name":..., "description":..., "installed": true|false|null,
-              "member_count":..., "members_total":...,
-              "members_installed":..., "unresolved": null } ]
+  "sets": [ { "name":\.\.\., "description":\.\.\., "installed": true|false|null,
+              "member_count":\.\.\., "members_total":\.\.\.,
+              "members_installed":\.\.\., "unresolved": null } ]
 }
-.EE
+.fi
+.RE
 .PP
-.B member_count
-is the direct member count;
-.B members_total
-is after nested set references are expanded.
-.B unresolved
-carries the reason string when a set could not be expanded.
-.SH EXAMPLES
-.SS What is this machine rooted on
+\f[CR]member_count\f[R] is the direct member count; \f[CR]members_total\f[R] is after nested set
+references are expanded\. \f[CR]unresolved\f[R] carries the reason string when a set
+could not be expanded\.
+
+.SH "EXAMPLES"
+
+.SS "What is this machine rooted on"
+.RS
 .PP
-.EX
+.nf
 pkg list\-sets
-.EE
-.SS What could it be rooted on
+.fi
+.RE
+
+.SS "What could it be rooted on"
+.RS
 .PP
-.EX
+.nf
 pkg list\-sets \-\-all
 pkg set list
-.EE
-.SS Before installing a set
+.fi
+.RE
+
+.SS "Before installing a set"
+.RS
 .PP
-.EX
+.nf
 pkg list\-sets \-\-all
 pkg set show +xfce
 pkg install +xfce
-.EE
-.SS Sets that are partially installed
+.fi
+.RE
+
+.SS "Sets that are partially installed"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-json list\-sets \-\-all \e
-  | jq \-r '.sets[] | select(.members_installed > 0 and
-                            .members_installed < .members_total)
-           | "\e(.name) \e(.members_installed)/\e(.members_total)"'
-.EE
+  | jq \-r \(aq\.sets[] | select(\.members_installed > 0 and
+                            \.members_installed < \.members_total)
+           | "\e(\.name) \e(\.members_installed)/\e(\.members_total)"\(aq
+.fi
+.RE
 .PP
 A partially installed set that is not a root is just a coincidence of
-dependencies. A partially installed set that
-.I is
-a root means members are held; see
-.BR pkg-upgrade (1).
-.SS Sets that no longer resolve
+dependencies\. A partially installed set that \f[I]is\f[R] a root means members are
+held; see pkg\-upgrade(1)\.
+
+.SS "Sets that no longer resolve"
+.RS
 .PP
-.EX
-pkg \-\-json list\-sets | jq \-r '.sets[] | select(.unresolved) | .name'
-.EE
+.nf
+pkg \-\-json list\-sets | jq \-r \(aq\.sets[] | select(\.unresolved) | \.name\(aq
+.fi
+.RE
 .PP
-A root in this state holds the orphan sweep; see
-.BR pkg-autoremove (1).
-Either fix the chain or drop the root:
+A root in this state holds the orphan sweep; see pkg\-autoremove(1)\. Either fix
+the chain or drop the root:
+.RS
 .PP
-.EX
+.nf
 pkg repo list \-\-all
 pkg remove +stale\-set
-.EE
-.SS Just the names
+.fi
+.RE
+
+.SS "Just the names"
+.RS
 .PP
-.EX
-pkg \-\-json list\-sets \-\-all | jq \-r '.sets[].name'
-.EE
-.SS On a mounted image
+.nf
+pkg \-\-json list\-sets \-\-all | jq \-r \(aq\.sets[]\.name\(aq
+.fi
+.RE
+
+.SS "On a mounted image"
+.RS
 .PP
-.EX
+.nf
 pkg \-\-state\-root /mnt/image/var/lib/pkg list\-sets
-.EE
-.SH EXIT STATUS
-0 on success, including an empty list. 1 when the installed state cannot be
-read and
-.B \-\-all
-was not given.
-.SH SEE ALSO
-.BR pkg (1),
-.BR pkg-list (1),
-.BR pkg-set (1),
-.BR pkg-install (1),
-.BR pkg-remove (1),
-.BR pkg-autoremove (1),
-.BR pkg-state (5),
-.BR pkg-sets (7),
-.BR pkg-chain (7)
+.fi
+.RE
+
+.SH "EXIT STATUS"
 .PP
-.IR docs/design/package-sets.md
+0 on success, including an empty list\. 1 when the installed state cannot be
+read and \f[CR]\-\-all\f[R] was not given\.
+
+.SH "SEE ALSO"
+.PP
+pkg(1), pkg\-list(1), pkg\-set(1), pkg\-install(1), pkg\-remove(1),
+pkg\-autoremove(1), pkg\-state(5), pkg\-sets(7), pkg\-chain(7)
+.PP
+\f[I]docs/design/package\-sets\.md\f[R]
