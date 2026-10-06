@@ -441,33 +441,36 @@ pub fn parse_show(out: &str) -> Vec<Unit> {
 
 /// One block into a `Unit`, or `None` when it names no unit.
 fn build(block: &[(&str, &str)]) -> Option<Unit> {
+    // Description is the unit author's free text, drawn on the console.
     let get = |k: &str| {
-        block
-            .iter()
-            .find(|(key, _)| *key == k)
-            .map(|(_, v)| *v)
-            .unwrap_or_default()
+        crate::style::plain(
+            block
+                .iter()
+                .find(|(key, _)| *key == k)
+                .map(|(_, v)| *v)
+                .unwrap_or_default(),
+        )
     };
     let id = get("Id");
     if id.is_empty() {
         return None;
     }
     Some(Unit {
-        id: id.to_string(),
-        description: get("Description").to_string(),
-        load: get("LoadState").to_string(),
-        active: get("ActiveState").to_string(),
-        sub: get("SubState").to_string(),
-        result: get("Result").to_string(),
+        id,
+        description: get("Description"),
+        load: get("LoadState"),
+        active: get("ActiveState"),
+        sub: get("SubState"),
+        result: get("Result"),
         pid: get("MainPID").parse().unwrap_or(0),
         restarts: get("NRestarts").parse().unwrap_or(0),
         active_since_us: get("ActiveEnterTimestampMonotonic").parse().unwrap_or(0),
         condition_met: get("ConditionResult") != "no",
-        service_type: get("Type").to_string(),
-        file_state: get("UnitFileState").to_string(),
-        exec_path: exec_path(get("ExecStart")).to_string(),
-        user: get("User").to_string(),
-        group: get("Group").to_string(),
+        service_type: get("Type"),
+        file_state: get("UnitFileState"),
+        exec_path: exec_path(&get("ExecStart")).to_string(),
+        user: get("User"),
+        group: get("Group"),
         build: Build::default(),
     })
 }
@@ -615,7 +618,7 @@ const VERSION_OUTPUT_CAP: u64 = 1 << 20;
 pub fn parse_version(stdout: &str, name: &str) -> Option<String> {
     let line = stdout.lines().next()?.trim();
     let v = line.strip_prefix(name)?.strip_prefix(' ')?;
-    if v.is_empty() || v.contains(char::is_whitespace) {
+    if v.is_empty() || v.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
     }
     Some(v.to_string())

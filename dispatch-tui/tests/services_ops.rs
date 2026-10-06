@@ -48,6 +48,13 @@ fn parse_show_reads_every_field_of_every_block() {
     assert!(!i.condition_met);
 }
 
+/// The unit author's free text is drawn on a root console.
+#[test]
+fn a_description_carrying_escapes_is_made_inert() {
+    let u = services::parse_show("Id=evil.service\nDescription=Ur Project \x1b[2J\x1b]0;x\x07ok\n");
+    assert_eq!(u[0].description, "Ur Project ?[2J?]0;x?ok");
+}
+
 /// A Description contains `=` all the time.
 #[test]
 fn a_value_containing_an_equals_sign_survives() {
@@ -329,6 +336,7 @@ fn only_a_name_and_one_token_is_a_version() {
     assert_eq!(v("usage: dispatch serve [--foo]\n"), None);
     assert_eq!(v("dispatch-web 0.0.44\n"), None);
     assert_eq!(v("dispatch \n"), None);
+    assert_eq!(v("dispatch 0.0.44\x1b[2J\n"), None);
     assert_eq!(v(""), None);
 }
 
