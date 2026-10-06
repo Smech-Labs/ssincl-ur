@@ -209,9 +209,10 @@ scan() hits OSV index
                  produces a fresh group; old group is retained
 ```
 
-A re-scan of the same (name, version) updates the existing row. A human
-decision (`AcceptedRisk`/`Waived`/`Rejected`) sticks unless an OSV id not in
-the previous scan appears; everything else is recomputed, so a
+A re-scan of the same (name, version) updates the existing row. `Rejected`
+is permanent: a re-scan keeps it whatever it finds, even no hits at all.
+`AcceptedRisk`/`Waived` stick unless an OSV id not in the previous scan
+appears; everything else is recomputed, so a
 `FixedOnBranch` group reopens to `NeedsReview` when a live CVE shows up and
 a `NeedsReview` group collapses to `FixedOnBranch` when its live set empties.
 
@@ -321,19 +322,20 @@ Every rule above resolves ambiguity in that direction.
   designer for a version change only; a same-version rebuild promotes
   whatever its group says.
 - **One group per (name, version).** Enforced by `UNIQUE (source_name,
-  version)`; a re-scan updates the same row. A reviewer verdict survives a
-  re-scan unless a new OSV id appeared, in which case the status resets to
-  the scanner's status (`NeedsReview` or `FixedOnBranch`). The verdict
-  history is retained.
+  version)`; a re-scan updates the same row. An `AcceptedRisk`/`Waived`
+  verdict survives a re-scan unless a new OSV id appeared, in which case the
+  status resets to the scanner's status (`NeedsReview` or `FixedOnBranch`);
+  `Rejected` survives every re-scan. The verdict history is retained.
 - **KEV is never branch-suppressed.** A group with any KEV CVE cannot
   auto-clear to `FixedOnBranch`.
 - **Rationale required for every decision.** `decide()` rejects an empty
   or whitespace-only rationale; only `AcceptedRisk`, `Waived` and `Rejected`
   are valid decisions; `Clean` groups cannot be decided on.
 - **Rejected cannot be re-decided.** `decide()` on a `Rejected` group
-  returns `RejectedPermanent`. Caveat: a re-scan that finds a new OSV id
-  resets a `Rejected` group to the scanner status like any other verdict,
-  after which it can be decided again.
+  returns `RejectedPermanent`, and `scan()` never moves a group off
+  `Rejected` (the read and the write share one immediate transaction, so a
+  concurrent `decide` cannot be overwritten). Only a new upstream version,
+  which gets a new group, escapes it.
 - **An unparseable stored status blocks.** A corrupt status string is read
   as `NeedsReview`, never as a passing state.
 - **Read-only access to the OSV index.** `scan()` never writes `osv_vuln`,
@@ -355,12 +357,12 @@ Every rule above resolves ambiguity in that direction.
 - [x] `scan()` correctly identifies CVE hits against the synthetic index for
       all range boundary cases.
 - [x] One group per (name, version) enforced; re-scan with new CVEs resets
-      status.
+      an `AcceptedRisk`/`Waived` status.
 - [x] `promotion_gate()` returns the right result for each `CveStatus`.
 - [x] Rationale enforcement: `AcceptedRisk` / `Waived` without rationale
       returns an error.
-- [ ] `Rejected` is permanent for the same (name, version). `decide()`
-      refuses to lift it, but a re-scan with a new OSV id resets it.
+- [x] `Rejected` is permanent for the same (name, version): `decide()`
+      refuses to lift it and a re-scan keeps it.
 - [x] Coverage >=90% (measured 2026-09-24: lines 96.4%, regions 91.1%,
       functions 95.5%; 22 unit + 36 integration tests).
 - [x] `promotion_gate()` called before promotion -- by designer, for a
