@@ -1014,7 +1014,10 @@ fn tuf_client(
         // repo: 4.0 MiB against Common, and every command re-downloaded
         // it. It only changes when the repo rolls, and the timestamp says
         // whether it has.
-        .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache::metadata_dir()));
+        .with_metadata_cache(pkg_fetch_blob::MetadataCache::new(cache::metadata_dir()))
+        // A command is one-shot: with no route, every request otherwise paid
+        // the full retry backoff before failing the same way.
+        .with_fail_fast();
     // What this machine has already trusted for this repo, so a replayed older
     // set is refused rather than installed. Absent means first contact, which
     // is not something to refuse.
