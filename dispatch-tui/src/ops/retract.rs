@@ -1,12 +1,4 @@
-//! Retracting one build from a stage repo: drop its pkg-meta keys from
-//! `archive.json` and `targets.json`, delete what is left of them on disk,
-//! and re-sign targets, snapshot and timestamp.
-//!
-//! The write is `repo_server::Repo::retract_package_nvra`, which takes the
-//! repo lock every daemon publish takes, so the daemon can stay up. What
-//! lives here is the preflight that call does not do: it never checks the
-//! seed is a key the root enrolls, and it removes every subpackage of the
-//! build whether or not that subpackage's pkg-meta is still on disk.
+//! Retracting one build: the preflight repo-server's retract_package_nvra does not do.
 
 use crate::client::Snapshot;
 use crate::error::Error;
@@ -99,10 +91,7 @@ impl Build {
 /// state on disk.
 pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
     let archive = pkg_meta_keys(&root.join(ARCHIVE), &["targets"])?;
-    // current.json holds the set once the repo has rolled under the split; one
-    // that has not still carries the keys in targets.json. Judged by the file
-    // rather than by an empty result, so a repo whose current set is genuinely
-    // empty does not read as "look in targets.json instead".
+    // Judged by the file, not an empty result: a genuinely empty current set is not a pre-split repo.
     let current_path = root.join(CURRENT);
     let current = if current_path.exists() {
         pkg_meta_keys(&current_path, &["targets"])?

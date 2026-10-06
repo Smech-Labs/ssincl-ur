@@ -14,34 +14,23 @@ name = "dispatch-tui"
 path = "src/main.rs"
 
 [dependencies]
-# Every path this tool touches is resolved here. The scripts it replaces
-# hardcoded a data root that has since moved twice.
+# Every path resolves here; the scripts this replaces hardcoded a moved data root.
 deploy-env = { path = "../deploy-env" }
-# Topology is read and reloaded over the daemon's UDS API; key material
-# never is. See docs/design/topology-store.md, "Trust material -- gated".
+# Topology goes over the UDS API; key material never does (topology-store.md).
 uds-http = { path = "../uds-http" }
 dispatch-token = { path = "../dispatch-token" }
 autobuilder-api = { path = "../autobuilder-api" }
-# Seeds are minted here rather than shelling to `openssl rand`, so the
-# secret is a Zeroizing buffer that never reaches argv, a pipe or a log.
+# Seeds minted in-process, so the secret never reaches argv, a pipe or a log.
 pkg-sign = { path = "../pkg-sign" }
 zeroize = { workspace = true }
-# The verifier reads the repo tree and topology.toml directly rather than
-# asking the daemon, so it stays correct when the daemon is what is in
-# doubt. These are the formats it has to read to do that.
+# Formats verify reads off disk, so it holds when the daemon is in doubt.
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-format = { path = "../pkg-format" }
-# The comparison rule the triple-double runs on: the coordinate, the
-# per-file content map and its files_root, and the per-target delta.
-# Shared with the dispatcher, which records the same files_root in every
-# bootstrap attestation. Deps: pkg-format, sha2, hex -- nothing that
-# would grow this binary's trust surface.
+# The triple-double's comparison rule, shared with the dispatcher's attestations.
 fixed-point = { path = "../fixed-point" }
-# Stage 4 only: per-file hashes inside a payload, via verify_only (no
-# extraction, nothing written).
+# verify --contents: per-file hashes inside a payload, nothing extracted.
 pkg-payload = { path = "../pkg-payload" }
-# Retraction only: the same retract_package_nvra and repo lock the
-# dispatcher publishes under, rather than a second writer of archive.json.
+# Retract and gc under the dispatcher's own repo lock, not a second writer.
 repo-server = { path = "../repo-server" }
 sha2 = { workspace = true }
 toml = { workspace = true }
@@ -50,9 +39,7 @@ hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# No terminal toolkit: this binary runs as root against key material.
-# rustix carries termios, poll and signals safely; libc only getpwnam/getgrnam
-# and O_NOFOLLOW.
+# No terminal toolkit (runs as root); libc only for getpwnam/getgrnam and O_NOFOLLOW.
 libc = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"] }
 

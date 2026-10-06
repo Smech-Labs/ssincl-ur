@@ -1,13 +1,4 @@
-//! `topology.toml`, read straight off disk.
-//!
-//! A local mirror of only the fields this crate needs, rather than a
-//! dependency on `dispatcher`: that crate is `api_stable = false` and would
-//! drag tokio, axum and rusqlite into a binary whose whole point is to be
-//! small enough to trust.
-//!
-//! Read rather than asked for over the layout API, because the two operations
-//! that use it -- the verification sweep and the round comparison -- are both
-//! what an operator runs when the daemon is the thing they doubt.
+//! `topology.toml` read off disk, for the operations run when the daemon is what is in doubt.
 
 use crate::error::Error;
 use std::path::PathBuf;

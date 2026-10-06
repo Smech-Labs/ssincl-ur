@@ -1,5 +1,4 @@
-//! The console shell: a tab bar, and the signing tab's list, confirm dialog
-//! and status line.
+//! The console shell: tab bar, signing tab, confirm dialog and status line.
 
 pub mod bless;
 pub mod compare;
@@ -83,13 +82,7 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Re-read the list without touching the status line.
-    ///
-    /// Kept separate from [`App::refresh`] because an action's outcome is
-    /// the only thing on screen that says what just happened: a provision
-    /// that reports the public key, or one that reports the daemon did not
-    /// pick the seed up. Refreshing the rows must not overwrite either with
-    /// a summary count.
+    /// Re-read the rows without overwriting the last action's outcome in the status line.
     fn reload_rows(&mut self) -> Result<(), Error> {
         let snap = self.api.snapshot()?;
         self.rows = key::survey(&snap);
@@ -494,10 +487,6 @@ impl<'a> App<'a> {
     }
 
     /// Title line and the tab strip.
-    ///
-    /// The tabs were dim words, then drawn folder tabs. They are chips now,
-    /// so the strip reads as a row of things to press and the selected one
-    /// matches "where you are" everywhere else in the console.
     fn header(&self, w: usize) -> String {
         let tabs: Vec<(&str, bool)> = [
             (Tab::Services, "1 services"),
@@ -519,11 +508,7 @@ impl<'a> App<'a> {
     }
 }
 
-/// Shared column widths. Both tables show REPO, REALIZES and FLOOR, in that
-/// order and at these widths, so the three fields land in the same screen
-/// columns whichever tab is in front. They described the same topology at
-/// three different widths before, which read as two unrelated tools rather
-/// than two views of one deployment.
+/// Shared widths, so REPO, REALIZES and FLOOR sit in the same columns on every tab.
 pub(super) const W_REPO: usize = 22;
 pub(super) const W_REALIZES: usize = 11;
 pub(super) const W_FLOOR: usize = 18;
@@ -563,10 +548,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::Path;
 
-    /// A daemon stand-in that actually mutates, and that enforces the same
-    /// two refusals the real one does: the converge gate (which `override`
-    /// bypasses) and the live-floor check (which it does not). Without the
-    /// gate the maintenance tab's whole reason to exist would go untested.
+    /// A mutating daemon stand-in enforcing the converge gate and the live-floor check.
     pub(super) struct Fake {
         snap: RefCell<Snapshot>,
         pub jobs: RefCell<Vec<InFlight>>,
@@ -622,10 +604,7 @@ mod tests {
                 repo("Buildroot-5.1", true, "Buildroot-4.5"),
                 repo("Buildroot-5.2", false, "Buildroot-5.1")
             ));
-            // A run on each: both generations are stuck, which is what makes
-            // each one's own removal gated. A job on 5.1 alone would leave
-            // 5.2 ungated, because 5.2's blast radius does not include its
-            // own floor -- only what floors on it.
+            // A run on each: 5.2's blast radius excludes its own floor, so one job would leave it ungated.
             f.jobs.borrow_mut().extend([
                 InFlight {
                     job_id: "job-1".into(),
@@ -861,10 +840,7 @@ mod tests {
         a
     }
 
-    /// The three fields both tables share have to sit in the same screen
-    /// columns, or switching tabs re-reads as a different tool describing a
-    /// different thing. This is the property, not the widths that implement
-    /// it, so it is asserted on what actually gets drawn.
+    /// The shared fields land in the same columns, asserted on what is drawn.
     #[test]
     fn the_shared_columns_line_up_across_tabs() {
         let api = Fake::stuck_buildroot();
@@ -1232,10 +1208,7 @@ mod verify_tab_tests {
         assert!(!v.running());
     }
 
-    /// The threading is the risky part of this tab, so one test drives it
-    /// for real: start a run, pump until the worker is done, and require the
-    /// outcome to have made it back. A layout with no topology fails fast,
-    /// which is what makes this deterministic.
+    /// Drives the worker thread for real; no topology makes it fail fast and deterministically.
     #[test]
     fn a_run_that_cannot_read_the_topology_reports_failure_rather_than_silence() {
         let mut v = Verify::new(deploy_env::Layout::under("/nonexistent-dispatch-tui-test"));
@@ -1635,10 +1608,7 @@ mod compare_tab_tests {
         c
     }
 
-    /// The frame with colour stripped and case folded: `term::section`
-    /// upper-cases a band's title, so a heading and a status line spell the
-    /// same phrase differently and an assertion should not care which one it
-    /// landed on.
+    /// The frame, colour stripped and lowercased, since section titles are upper-cased.
     fn plain(c: &Compare) -> String {
         let mut s = String::new();
         c.frame(100, 40, &mut s);
@@ -1663,10 +1633,7 @@ mod compare_tab_tests {
         );
     }
 
-    /// The ordering the whole drift pane exists for: a round still filling
-    /// emits an `absent` per unbuilt target, and the content divergences that
-    /// actually decide the wave would be below all of them in coordinate
-    /// order.
+    /// Content sorts above absent, or a filling round buries the divergences.
     #[test]
     fn a_content_divergence_sorts_above_the_targets_that_are_merely_absent() {
         // 9.3 rebuilt zstd differently and has not built perl at all. In
@@ -1737,10 +1704,7 @@ mod compare_tab_tests {
         assert!(p.contains("changed: /usr/bin/zstd"), "{p}");
     }
 
-    /// These rounds have no provenance and no topology floor, so the chain is
-    /// unproven. It has to say so -- and not in red, because every settled
-    /// round in this deployment is detached and a permanent red line is one
-    /// nobody reads.
+    /// No provenance and no floor: unproven, and not in red.
     #[test]
     fn a_chain_with_nothing_to_read_says_unproven_without_shouting() {
         let d = deployment(&[
@@ -1808,12 +1772,7 @@ mod compare_tab_tests {
         assert!(p.contains("cannot read the topology"), "{p}");
     }
 
-    /// A frame taller than the terminal scrolls, which pushes the top of the
-    /// screen off and tears every band. The blocks above the drift list are
-    /// variable height -- a wrapped verdict, a chain explanation, an
-    /// unreadable-manifest warning, an open detail block -- so the list has to
-    /// be budgeted against what was actually drawn. This fixture stacks all of
-    /// them at once.
+    /// Every variable-height block at once, against a range of terminal sizes.
     #[test]
     fn the_frame_never_outgrows_the_terminal() {
         let d = deployment(&[

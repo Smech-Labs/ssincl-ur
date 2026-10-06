@@ -1,9 +1,4 @@
-//! Raw mode and the handful of escape sequences the console draws with.
-//!
-//! No terminal toolkit. This binary runs as root against key material, so
-//! its dependency graph stays inside the workspace; a list, a status line
-//! and a confirm dialog do not justify pulling one in. Revisit when the log
-//! view lands and needs real scrollback.
+//! Raw mode and escape sequences; no terminal toolkit, because this runs as root against key material.
 
 use rustix::termios::{
     InputModes, LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
@@ -32,11 +27,7 @@ impl Raw {
     pub fn enter() -> std::io::Result<Raw> {
         let original = tcgetattr(std::io::stdin())?;
         let mut raw = original.clone();
-        // ISIG stays ON deliberately, so Ctrl-C always kills this. The cost
-        // is a terminal left in raw mode on the alt screen, recoverable with
-        // `reset`; the alternative costs the operator their only way out of
-        // a wedged input loop, on a tool that holds a confirm dialog over
-        // live key material.
+        // ISIG stays on so Ctrl-C always gets out; a raw terminal is recoverable with `reset`.
         raw.local_modes &= !(LocalModes::ICANON | LocalModes::ECHO);
         raw.input_modes &= !(InputModes::IXON | InputModes::ICRNL);
         raw.special_codes[SpecialCodeIndex::VMIN] = 1;
@@ -103,10 +94,7 @@ static INPUT: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 /// How long a lone ESC waits for the rest of a sequence before it is a key.
 const ESC_WAIT_MS: i32 = 50;
 
-/// Decode one key from the front of `buf`: `None` when more bytes are
-/// needed, else the key (or `None` for a swallowed sequence) and the bytes
-/// it used. An unrecognised escape sequence is swallowed whole so a stray
-/// one cannot answer a confirm dialog.
+/// Decode one key from `buf`; an unknown escape is swallowed whole so it cannot answer a dialog.
 pub fn decode(buf: &[u8]) -> Option<(Option<Key>, usize)> {
     let first = *buf.first()?;
     match first {
@@ -226,12 +214,7 @@ pub fn size() -> (u16, u16) {
     (cols, rows)
 }
 
-/// One keypress, or `None` if `timeout_ms` elapsed first.
-///
-/// The blocking [`read_key`] is right when the console is idle. During a
-/// verification sweep it is not: the run happens on another thread and the
-/// draw loop has to keep servicing it, so input has to be pollable or the
-/// console freezes for the length of the sweep with no way out.
+/// One keypress or a timeout, so the draw loop keeps servicing a running sweep.
 pub fn wait_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
     next_key(timeout_ms)
 }

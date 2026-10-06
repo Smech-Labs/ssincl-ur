@@ -1,9 +1,4 @@
-//! The verification tab: a progress header and an output pane.
-//!
-//! The sweep runs on its own thread and reports through a channel. It has
-//! to: `pins` over this deployment is minutes and `full --contents` is
-//! hours, and a console that stops servicing the keyboard for that long is
-//! one an operator cannot quit, resize, or read.
+//! The verification tab; the sweep runs on a thread because full --contents takes hours.
 
 use crate::client::LayoutApi;
 use crate::ops::retract;

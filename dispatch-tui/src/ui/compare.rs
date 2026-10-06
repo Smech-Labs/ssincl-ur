@@ -1,15 +1,4 @@
-//! The compare tab: a wave's rounds, its two tip boundaries, and the drift.
-//!
-//! The question is one bit -- does the triple-double hold -- and the screen is
-//! built around answering it before anything else. What follows is the drift,
-//! ordered so the class that survives waiting is at the top: a round still
-//! filling produces thousands of `absent` lines, and three genuine content
-//! divergences buried under them would never be read.
-//!
-//! The comparison runs on its own thread. Three rounds is several thousand
-//! manifest parses over a repo tree the size of a distribution, and a console
-//! that stops servicing the keyboard for that long is one an operator cannot
-//! quit or resize.
+//! The compare tab: the verdict first, then drift with the class that survives waiting on top.
 
 use crate::ops::compare::{self, Drift, Event, Selection, Triple, Verdict, Wave};
 use crate::term;
@@ -90,10 +79,7 @@ impl Compare {
                 // its intermediates dropped from the topology while the trees
                 // remain, and that is exactly when the proof is wanted.
                 self.waves = compare::waves_on_disk(&self.layout, &topo);
-                // Open on the newest wave that could hold a triple-double at
-                // all: a retired generation survives as a single blessed tip
-                // and stays in the topology forever, so "newest" and "newest
-                // worth looking at" are different questions.
+                // The newest wave that could hold a triple-double, not a retired generation's lone tip.
                 self.wave = self
                     .waves
                     .iter()
@@ -246,12 +232,7 @@ impl Compare {
         self.localize();
     }
 
-    /// Both boundaries' drift as one list, worst class first.
-    ///
-    /// Merged rather than shown per boundary because the operator's question
-    /// is about the wave, not about a pair: a content divergence matters the
-    /// same whichever boundary produced it, and splitting the list puts the
-    /// three that matter below a thousand that do not.
+    /// Both boundaries' drift as one list, worst class first, because the question is about the wave.
     pub fn drift(&self) -> Vec<(String, &Drift)> {
         let Run::Done { triple, .. } = &self.run else {
             return Vec::new();
@@ -293,10 +274,7 @@ impl Compare {
             Run::Done { triple, .. } if triple.holds() => {
                 ("boundaries -- triple-double holds".to_string(), term::ON_BAR)
             }
-            // Painted only for the two verdicts that need a decision. A
-            // filling wave is the ordinary state of every wave in progress,
-            // and a band that is coloured for weeks is one nobody reads by
-            // the time it means something.
+            // Painted only when a decision is needed; a filling wave is ordinary.
             Run::Done { triple, .. } => (
                 format!("boundaries -- {}", triple.verdict().label()),
                 match triple.verdict() {
@@ -318,16 +296,7 @@ impl Compare {
         };
         out.push_str(&term::section(&heading, w, term::ON_BAR));
 
-        // Budgeted against what has actually been drawn, not against a
-        // constant: every block above is variable height -- a wrapped verdict,
-        // a chain explanation, an unreadable-manifest warning -- and a frame
-        // one line too tall scrolls the terminal, which pushes the title off
-        // the top and tears every band on the way down.
-        //
-        // What gives way on a short terminal is ordered: the drift list keeps
-        // at least one row and the detail block goes entirely, because a list
-        // with nothing in it says less than a list with one row. The verdict
-        // above them never gives way -- it is the answer.
+        // Budgeted against what was drawn: a frame one line too tall scrolls and tears every band.
         let keys = self.keys(w).split("\r\n").count();
         let budget = (rows as usize).saturating_sub(lines_drawn(out) + keys + 1);
         let mut detail = self.detail_lines();
@@ -364,10 +333,7 @@ impl Compare {
             }
         }
 
-        // The backstop. The blocks above the drift list can outgrow a short
-        // terminal on their own, and the budget cannot shrink what it has
-        // already drawn -- so the frame is cut to fit rather than allowed to
-        // scroll. A clipped bottom loses the least: the answer is at the top.
+        // Backstop: cut to fit rather than scroll; the answer is at the top.
         clip(out, (rows as usize).saturating_sub(keys + 1));
     }
 
@@ -468,10 +434,7 @@ impl Compare {
             short_of(names[2])
         );
 
-        // Before a run the topology is all there is, and a settled round is
-        // detached, so an absent floor there is normal and is not claimed as
-        // evidence either way. After a run the rounds' own provenance has
-        // spoken and the line says which.
+        // Before a run only the topology speaks, and a detached round's absent floor proves nothing.
         let Run::Done { triple, .. } = &self.run else {
             out.push_str(&term::line(
                 &format!(
@@ -678,10 +641,7 @@ fn class_badge(d: &Drift) -> (&'static str, &'static str) {
     }
 }
 
-/// One phrase for the chain, coloured by how much the comparison below it can
-/// be trusted. "Unproven" is deliberately not red: every settled round in this
-/// deployment is detached, so a red chain line would be permanent and would
-/// stop being read exactly when a real broken link appeared.
+/// The chain phrase; unproven is not red, since every settled round here is detached.
 fn chain_note(triple: &Triple) -> (&'static str, &'static str) {
     if !triple.broken_links().is_empty() {
         return (term::RED, "not a wave chain");

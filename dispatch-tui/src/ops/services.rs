@@ -1,10 +1,4 @@
-//! Unit and socket status for the deployment's daemons.
-//!
-//! Two independent questions, because they fail independently. systemd says
-//! whether a unit is running; only connecting says whether the socket its
-//! clients actually use is accepting. A unit reported active whose socket
-//! refuses a connection is the failure worth catching, and neither source
-//! alone can see it.
+//! Unit state and socket reachability, asked separately because they fail separately.
 
 use crate::error::Error;
 use std::os::unix::net::UnixStream;
@@ -12,10 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Units are discovered by this `Description=` prefix rather than listed
-/// here. The scripts this tool replaces each carried their own list of unit
-/// names and each went stale; a prefix scan picks up a new daemon the day
-/// it is installed and drops one the day it is removed.
+/// Units are found by Description prefix, so a new daemon appears without a list to go stale.
 const MARKER: &str = "Ur Project";
 
 const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
@@ -181,16 +172,7 @@ impl Unit {
         }
     }
 
-    /// A failure latched from an earlier run, whose last start systemd
-    /// skipped because a `Condition*=` was not met.
-    ///
-    /// A first-run provisioning oneshot guarded by
-    /// `ConditionPathExists=!...` sits here forever once the thing it
-    /// creates exists: it never runs again, so nothing ever clears the
-    /// failed state. Reporting that identically to a daemon that just died
-    /// puts a permanent red row on the screen, and a permanent red row is
-    /// one everybody learns to ignore -- taking the genuinely dead daemon
-    /// down with it.
+    /// Failed, but its last start was skipped on a Condition: it will never recur, so it is not painted red.
     pub fn latched_failure(&self) -> bool {
         self.state() == State::Failed && !self.condition_met
     }
@@ -230,14 +212,7 @@ pub struct Endpoint {
     pub error: Option<String>,
 }
 
-/// One daemon's sockets, across both homes.
-///
-/// Both are probed, and a daemon counts as reachable if either answers.
-/// Checking only the shared runtime directory reported four healthy
-/// daemons here as refused: they had moved to their own group-scoped
-/// directories and left their old socket files behind. "Down" when a
-/// daemon is fine is the worst answer this tab can give -- it sends an
-/// operator to restart something that is working.
+/// One daemon's sockets in both homes; reachable if either answers, since moved daemons leave orphans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Socket {
     pub name: String,
@@ -254,10 +229,7 @@ impl Socket {
         self.endpoints.iter().find(|e| e.reachable)
     }
 
-    /// Socket files that refuse while another endpoint answers. Orphans
-    /// from an earlier layout, not an outage -- but worth naming, because
-    /// a client configured with the old path fails against a healthy
-    /// daemon and the error says only "connection refused".
+    /// Refusing endpoints while another answers: orphans, which clients still pointed at them hit.
     pub fn stale(&self) -> Vec<&Endpoint> {
         if !self.reachable() {
             return Vec::new();
@@ -307,11 +279,7 @@ impl Report {
     }
 }
 
-/// Units and sockets, together.
-///
-/// A systemd failure does not fail the whole call: the socket probes are
-/// the half that does not depend on systemd, and they are the half that
-/// answers "can a client reach this right now".
+/// Units and sockets; a systemd failure still returns the socket probes.
 pub fn survey(layout: &deploy_env::Layout) -> Report {
     let (units, systemd_error) = match units() {
         Ok(mut u) => {
@@ -408,16 +376,7 @@ fn systemctl(args: &[String]) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Parse `systemctl show`: blank-line separated blocks of `Key=Value`.
-///
-/// A block is delimited by the blank line, not by field order: systemd
-/// emits properties in its own order and does not promise `Id` comes
-/// first, so every line of a block is buffered and the unit is built when
-/// the block ends. Reading forward from `Id` instead silently dropped
-/// whatever preceded it, which showed up as a unit in state "?".
-///
-/// Values are taken verbatim to the end of the line -- a Description
-/// contains `=` and splitting on every one would truncate it.
+/// `systemctl show` blocks, built per blank-line block because systemd does not put `Id` first.
 pub fn parse_show(out: &str) -> Vec<Unit> {
     let mut units = Vec::new();
     let mut block: Vec<(&str, &str)> = Vec::new();
@@ -484,15 +443,7 @@ fn exec_path(exec_start: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// The running build and the installed one, each asked with `--version` --
-/// only for a [`VERSIONED`] binary, as the unit's own user, in its own
-/// process group.
-///
-/// The running one is asked through /proc/<pid>/exe, which executes the
-/// process's own image even after a deploy has replaced or deleted the
-/// file it was started from. Version strings are packed into a binary's
-/// read-only data with no delimiter around them, so asking the image is
-/// the only reliable way to read one back out.
+/// Running and installed versions; the running one via /proc/<pid>/exe, which survives a redeploy.
 pub fn build_of(unit: &Unit) -> Build {
     if unit.exec_path.is_empty() {
         return Build::default();
@@ -627,13 +578,7 @@ pub fn parse_version(stdout: &str, name: &str) -> Option<String> {
     Some(v.to_string())
 }
 
-/// Every daemon socket this deployment could have, probed in both homes.
-///
-/// Candidates come from two places so neither can hide a daemon: the
-/// socket files actually present in the runtime directory, and the name of
-/// every unit systemd reports. A daemon that has moved entirely to its
-/// client directory has no file in the runtime directory at all, and would
-/// be invisible to a listing of that directory alone.
+/// Every socket, from runtime-dir files and unit names, so a daemon moved to its client dir is not missed.
 pub fn sockets(layout: &deploy_env::Layout, unit_names: &[String]) -> Vec<Socket> {
     let mut names: Vec<String> = unit_names.to_vec();
     if let Some(dir) = layout.socket("any").parent() {
@@ -742,14 +687,7 @@ impl Verb {
     }
 }
 
-/// The `systemctl` argv for one control request, or a refusal for a unit
-/// that is not this project's.
-///
-/// `--no-block` because a oneshot's start job lasts as long as the job does
-/// -- hours, for a mirror push -- and the console must not freeze for it;
-/// the next survey shows the unit starting or stopping instead.
-/// `--no-ask-password` because the terminal is in raw mode: a password
-/// agent prompting on it would scramble the screen and wait forever.
+/// `--no-block` so a long oneshot cannot freeze the console; `--no-ask-password` because the tty is raw.
 pub fn control_args(verb: Verb, unit: &Unit) -> Result<Vec<String>, Error> {
     if !unit.description.starts_with(MARKER) {
         return Err(Error::refused(format!(

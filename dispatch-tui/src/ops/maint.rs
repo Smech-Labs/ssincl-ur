@@ -1,12 +1,4 @@
-//! Emergency maintenance: taking a repo out of the build graph and removing
-//! it, including the operations the converge gate refuses.
-//!
-//! The dispatcher gates every resolution-affecting layout mutation while a
-//! repo in its blast radius is converging (see `dispatcher::converge_gate`),
-//! and `?override=true` is the escape hatch. A repo whose convergence is
-//! itself stuck is therefore unreachable from any UI that cannot set that
-//! flag: the thing blocking the change is the thing the change would stop.
-//! That is what this module exists for.
+//! Emergency maintenance, including what the converge gate refuses: a stuck repo blocks its own removal.
 
 use crate::client::{Converge, InFlight, MaintApi, RepoPatch, Snapshot, Watch};
 use crate::error::Error;
@@ -35,13 +27,7 @@ pub struct RepoState {
     pub health_note: String,
 }
 
-/// What a repo is doing, as far as the daemon can say.
-///
-/// Every arm maps onto something `dispatcher::convergence` already
-/// computes; none of it is inferred from timings or guessed at. In
-/// particular "stuck" is not "has been running a while" -- it is "work
-/// remains and nothing can start it", which the planner's own partition
-/// answers exactly.
+/// A repo's state as dispatcher::convergence partitions it; stuck means work nothing can start, not slow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     /// Builds are running or queued into it.
@@ -230,10 +216,7 @@ impl Plan {
     }
 }
 
-/// The repos whose in-flight builds the converge gate will weigh: the repo
-/// itself, plus everything that floors on it transitively. Mirrors
-/// `dispatcher::converge_gate::affected_repos` for the single-repo case, so
-/// the console can say up front what the daemon is about to say.
+/// The repo and everything flooring on it, as converge_gate::affected_repos computes it.
 fn blast_radius(repo: &str, all: &[RepoState]) -> Vec<String> {
     let mut out = vec![repo.to_string()];
     let mut i = 0;
@@ -259,13 +242,7 @@ fn find<'a>(all: &'a [RepoState], repo: &str) -> Result<&'a RepoState, Error> {
     })
 }
 
-/// Refuse when removing this repo's `realizes` would leave its registry
-/// realized but with no primary.
-///
-/// `validate()` runs before the converge gate and rejects that outright, so
-/// this is a refusal `override` cannot help with -- which is worth saying
-/// plainly, because the operator reaching for override is reaching for it
-/// after a refusal and will try it here too.
+/// validate() rejects a realized registry with no primary before the gate, so override cannot help here.
 fn primary_left_behind(t: &RepoState, all: &[RepoState]) -> Result<(), Error> {
     if !t.primary {
         return Ok(());
@@ -322,10 +299,7 @@ pub fn plan(all: &[RepoState], repo: &str, action: Action) -> Result<Plan, Error
                 }
             }
             if let Some(f) = &t.floor {
-                // `realizes` and `buildroot_repo` are cleared together
-                // deliberately: validate() requires a realizing repo to have a
-                // floor, so clearing either one alone is rejected. That is why
-                // clearing the floor "does not work" -- it cannot, on its own.
+                // Cleared together: validate() requires a realizing repo to have a floor.
                 notes.push(format!("clears its floor ({f})"));
             }
             if t.primary {
@@ -473,11 +447,7 @@ pub struct Outcome {
     pub detail: String,
 }
 
-/// Run the plan. `force` sets `?override=true` on the layout mutation; it is
-/// ignored for actions the gate never applies to.
-///
-/// `t` is the planned repo's state, re-read by the caller immediately before
-/// this runs: a cancel needs the live job list, not the one preflight saw.
+/// Run the plan; `t` is re-read by the caller, because a cancel needs the live job list.
 pub fn apply(
     plan: &Plan,
     t: &RepoState,
@@ -509,14 +479,7 @@ pub fn apply(
     })
 }
 
-/// Annotate the daemon's 409 with what it means here.
-///
-/// The dispatcher returns 409 for two unrelated refusals: the converge gate,
-/// which `override` exists to bypass, and the topology validator, which runs
-/// first and which `override` does not touch. Telling them apart from the
-/// message is the difference between a second attempt that works and one that
-/// fails identically -- and the local preflight cannot always predict which,
-/// because in-flight state moves between preflight and apply.
+/// Tell the gate's 409 (override lifts it) from the validator's (it does not).
 fn explain(e: Error, forced: bool) -> Error {
     let Error::Api {
         status: 409, body, ..

@@ -1,32 +1,4 @@
-//! The bless ceremony: finalize a converged buildroot generation.
-//!
-//! `buildroot-rollover.md` Phases 5-7. The script this replaces
-//! (`bless-swap-retire.py`) still hardcodes `/data/repo`, `/data/config` and
-//! `/data/state/api.sock` -- a data root this deployment has moved off twice --
-//! so it would either fail out or, worse, act on a stale tree. Every path here
-//! comes from `deploy_env::Layout` or from the daemon's own answer.
-//!
-//! Blessing is a small number of unrelated writes that must happen in one
-//! order, and the order is the part that is easy to get wrong:
-//!
-//! 1. the signed fixed-point attestation, into the tip
-//! 2. `blessed-bases.list`, which is what makes GC treat the tip as permanent
-//! 3. floor repointing, over the layout API
-//! 4. `scratch_buildroot_repo`, which is NOT topology
-//! 5. the bump-watcher floor
-//!
-//! Step 4 must come after step 3. The daemon regenerates `dispatch.toml` from
-//! its startup non-topology fields on every layout mutation, so a config edit
-//! made first is silently overwritten by the next layout call -- and silently
-//! is the whole problem: nothing reports it, and the scratch floor stays on
-//! the old generation until somebody notices a scratch build with the wrong
-//! toolchain underneath it.
-//!
-//! Everything is idempotent and preflighted. A step whose work is already done
-//! does not appear in the plan at all, so re-running after a partial failure
-//! resumes rather than duplicating -- which matters most for the attestation,
-//! since `round` mints a fresh id per call and would otherwise pile up a
-//! second record for a boundary that already has one.
+//! The bless ceremony; scratch_buildroot_repo is written after the layout calls, which regenerate dispatch.toml.
 
 use crate::client::{MaintApi, RepoCreate, RepoPatch, RoundOutcome};
 use crate::error::Error;
@@ -120,12 +92,7 @@ impl Plan {
     }
 }
 
-/// Build the plan. Reads only.
-///
-/// Refuses rather than blesses when the wave has not converged: a tip whose
-/// triple-double does not hold is a base whose output still depends on which
-/// buildroot produced it, and every repo in the distribution is about to floor
-/// on it.
+/// Build the plan, reading only; refuses a wave whose triple-double does not hold.
 pub fn plan(
     layout: &deploy_env::Layout,
     topo: &Topology,
@@ -152,19 +119,12 @@ pub fn plan(
 
     let blessed_path = layout.config_file("blessed-bases.list");
     let blessed = read_blessed(&blessed_path)?;
-    // The newest blessed tip that is NOT this one. Taking the last entry
-    // outright would break resumption: once the Bless step has recorded the
-    // tip, a re-run would find the tip in tail position, conclude there is no
-    // outgoing generation, and silently drop every repoint step -- leaving the
-    // distribution floored on the old base with nothing on screen saying so.
+    // Not simply the last entry: after the Bless step a re-run would find no outgoing tip and drop every repoint.
     let outgoing = blessed.iter().rev().find(|n| *n != &tip.name).cloned();
 
     let mut steps = Vec::new();
 
-    // 1. Attestation for the boundary the bless rests on. Only the final one:
-    //    an attestation is written into its witness, and the earlier round is
-    //    headed for GC, so a record placed there does not survive to be read.
-    //    That is also what the previous blessed tips actually carry.
+    // Only the final boundary: an attestation lives in its witness, and the earlier round is headed for GC.
     if !attested(&tip.root, &triple[1].name, &tip.name)? {
         let restore = match topo.get(&triple[1].name) {
             Some(_) => None,
@@ -223,11 +183,7 @@ pub fn plan(
         }
     }
 
-    // The one ordering that can go wrong silently. `blessed-bases.list` and
-    // the bump-watcher floor can be written at any point -- nothing else
-    // rewrites them -- but the daemon regenerates `dispatch.toml` from its
-    // startup non-topology fields on every layout mutation, so a scratch-floor
-    // edit made before a layout call is reverted with nothing reporting it.
+    // The daemon regenerates dispatch.toml on every layout call, so a scratch-floor edit before one is lost.
     debug_assert!(
         steps
             .iter()
@@ -251,12 +207,7 @@ pub fn plan(
     })
 }
 
-/// The lowest round R >= 3 whose triple-double holds, with the target count it
-/// was proved over.
-///
-/// R is an outcome of how far the change perturbed the toolchain, not a number
-/// to fill up to: generations 1 and 2 converged at `.5`, generation 3 at `.4`.
-/// Nothing is blessed for being `.5`.
+/// The lowest round R >= 3 whose triple-double holds, and its target count; R is an outcome, not a quota.
 fn converged_tip(wave: &Wave, forced: Option<u32>) -> Result<(usize, usize), Error> {
     if wave.rounds.len() < 3 {
         return Err(Error::refused(format!(
@@ -377,10 +328,7 @@ fn toml_scalar(path: &Path, key: &str) -> Result<Option<String>, Error> {
     Ok(scalar_line(&text, key).map(|(_, v)| v))
 }
 
-/// `(line index, value)` for the first top-level `key = "value"`. Line-based
-/// rather than a parse-and-reserialize, because these files carry operator
-/// comments -- the bump-watcher floor's says which generation it is -- and a
-/// round trip through a TOML writer would throw every one of them away.
+/// `(line index, value)` of a top-level `key = "value"`, line-based so operator comments survive.
 fn scalar_line(text: &str, key: &str) -> Option<(usize, String)> {
     for (i, line) in text.lines().enumerate() {
         let t = line.trim_start();
@@ -412,10 +360,7 @@ fn set_scalar(text: &str, key: &str, value: &str) -> Option<String> {
     Some(out)
 }
 
-/// Write `content` over `path` by atomic rename, keeping the file's mode and
-/// ownership. These are files the daemon reads as a different user; a
-/// half-written one, or one that lands root-owned 0600, is indistinguishable
-/// from a misconfigured deployment.
+/// Atomic replace keeping mode and owner: the daemon reads these as another user.
 fn replace_file(path: &Path, content: &str) -> Result<(), Error> {
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -463,12 +408,7 @@ pub struct Done {
     pub detail: String,
 }
 
-/// Apply the plan, in order, stopping at the first failure.
-///
-/// Stops rather than continues because the steps are ordered by dependency:
-/// a floor repointed onto a tip whose attestation never landed is a worse
-/// state than one where nothing moved, and the plan is resumable, so the fix
-/// is to re-run it once the failure is understood.
+/// Apply in order, stopping at the first failure; the plan is resumable.
 pub fn apply(
     api: &dyn MaintApi,
     plan: &Plan,
@@ -487,10 +427,7 @@ pub fn apply(
                     api.create_repo(create)?;
                 }
                 let outcome = api.round("buildroot", stage1, stage2);
-                // The restore is undone whichever way the round went: leaving
-                // a retired round in the topology is a live floor an operator
-                // did not ask for, and the next convergence pass would treat
-                // it as one.
+                // Undone either way: a retired round left in the topology is a live floor nobody asked for.
                 if restore.is_some() {
                     if let Err(e) = api.delete_repo(stage1, false) {
                         on(&format!("warning: could not remove {stage1} again: {e}"));

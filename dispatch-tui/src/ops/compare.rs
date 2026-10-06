@@ -1,46 +1,4 @@
-//! Triple comparison across a generation's buildroot rounds.
-//!
-//! `bootstrap-rebuild.md` calls a wave converged at the **triple-double**
-//! `N.(R-2) == N.(R-1) == N.R`: two consecutive boundaries at a fixed point.
-//! One equality only says a round reproduced its predecessor; two say the
-//! output no longer depends on which buildroot produced it, which is the
-//! property that makes the tip blessable. `buildroot-rollover.md` reduces it
-//! to "two `compare` calls over the last two boundaries" and, until the
-//! daemon's round driver grows past its two-leg shape (gap G1), leaves it to
-//! be run by hand one pair at a time. This is that check, read-only.
-//!
-//! Nothing here asks the daemon. Rounds come from `topology.toml` and content
-//! from the repo trees -- the same rule the verification sweep runs under. A
-//! round comparison is a statement about bytes on disk and stays answerable
-//! when the daemon that produced them is not.
-//!
-//! The comparison itself is `fixed_point`: the key is the full coordinate and
-//! the content is `payload.sha256` plus the per-file map, never
-//! `canonical_bytes`. Every round is signed by its own key and carries its own
-//! run-id provenance, so comparing manifest bytes would report every round as
-//! different from every other. That crate is the authority for the rule and
-//! for the `files_root` a bootstrap attestation records per target; this
-//! module owns only the policy on top -- how a drift is classified, what a
-//! boundary's verdict means, and what the floor chain has to say before the
-//! answer counts. It reads the rule from a crate rather than from `dispatcher`
-//! because `dispatcher` would drag tokio, axum and rusqlite into a binary
-//! whose point is to be small enough to trust.
-//!
-//! ## Why the drift classes are separate
-//!
-//! Round `N.5` mid-convergence holds a fraction of `N.4`'s targets, so a flat
-//! "1540 targets diverged" is true and useless: it reads as "run another
-//! round" when the answer is "wait". The three classes answer different
-//! questions and only one of them survives waiting:
-//!
-//! - [`Drift::Content`] -- both rounds built it and the bytes differ. The
-//!   fixed-point failure. Waiting does not fix it; another round might.
-//! - [`Drift::Added`] -- the later round has a target the earlier one does
-//!   not. The target set moved under the wave (a recipe bump landed
-//!   mid-wave), so the two rounds are no longer the same comparison. The
-//!   runbook's "both must report PASSED over the same target count".
-//! - [`Drift::Absent`] -- the later round has not built it yet. Ordinary
-//!   while a round is filling.
+//! The triple-double over a wave's last three rounds, read from disk so it answers when the daemon is in doubt.
 
 use crate::error::Error;
 use crate::ops::topology::Topology;
@@ -142,10 +100,7 @@ pub struct Boundary {
 }
 
 impl Boundary {
-    /// Content first: it is the only class that survives waiting, so a
-    /// boundary that is both filling and diverged is diverged. `Grew` outranks
-    /// `Filling` because a target set that moved invalidates the comparison
-    /// rather than merely delaying it.
+    /// Content outranks all (waiting cannot fix it); Grew outranks Filling (the comparison itself moved).
     pub fn verdict(&self) -> Verdict {
         if self.content + self.duplicate > 0 {
             Verdict::Diverged
@@ -186,21 +141,10 @@ impl Boundary {
     }
 }
 
-/// Records sampled per round to establish what it was built against.
-///
-/// Evenly spread across the round's targets rather than taken off the front:
-/// a floor repointed part-way through a round shows up in the builds after
-/// the repoint, and the first 25 packages alphabetically would all predate it.
+/// Records sampled per round, spread evenly so a mid-round floor repoint shows up.
 const LINEAGE_SAMPLE: usize = 25;
 
-/// What a round's own provenance says it was built against.
-///
-/// `docs/design/buildroot-attestation.md`: every build writes a signed record
-/// whose `[buildroot]` header names the `buildroot_repo` its floor inputs came
-/// from. That is the round's actual lineage, and unlike the topology's
-/// `buildroot_repo` field it survives the round being detached -- which is
-/// what `detach` does to every round of a wave once it has settled, and what
-/// the live gen-5 rounds have had done to them.
+/// The floor a round's own provenance names; unlike the topology's, it survives a detach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lineage {
     /// Floors named by the sampled records, and how many named each.
@@ -218,15 +162,7 @@ impl Lineage {
     }
 }
 
-/// What the evidence says about one `lower -> upper` link of the chain.
-///
-/// The distinction that matters is broken versus unknown. A round that names
-/// the wrong floor is a real finding -- the comparison is between rounds that
-/// are not consecutive, and two rounds built against the same floor agree
-/// trivially. A round that says nothing is a round this console cannot vouch
-/// for, which is a caveat on the result, not a fault in the wave. Reporting
-/// the second as the first would put a red banner over every settled wave in
-/// this deployment.
+/// One chain link; Broken is a finding, Unknown only a caveat, so a settled wave is not painted red.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     /// Every sampled record in the upper round names the lower round.
@@ -327,10 +263,7 @@ pub fn round_number(name: &str) -> Option<(u32, u32)> {
     Some((generation.parse().ok()?, round.parse().ok()?))
 }
 
-/// Every generation present in the topology, newest first, each round in
-/// order. Retired generations survive as a single blessed tip, so waves of
-/// one round are normal and are kept: naming them is how an operator sees
-/// that a generation is retired rather than missing.
+/// Every generation in the topology, newest first; one-round waves are kept to show a retired generation.
 pub fn waves(topo: &Topology) -> Vec<Wave> {
     let mut by_gen: BTreeMap<u32, Vec<Round>> = BTreeMap::new();
     for repo in &topo.stage_repos {
@@ -354,17 +287,7 @@ pub fn waves(topo: &Topology) -> Vec<Wave> {
         .collect()
 }
 
-/// Every generation, discovered from the repo tree as well as the topology.
-///
-/// A wave's intermediates are removed from the topology once it has settled --
-/// that is what retiring a wave means -- while their repo trees stay on disk
-/// until GC takes them. The topology alone therefore cannot see the very wave
-/// a bless is about to be performed on, and the compare screen would report
-/// "no generation has three rounds" at exactly the moment the proof matters.
-/// A directory named like a round, holding a `pkgs/`, is a round.
-///
-/// The topology still wins where it has an entry: it names the root, which
-/// need not sit under the repos directory at all, and the floor.
+/// Waves from disk as well as the topology, which drops a settled wave's rounds exactly when bless needs them.
 pub fn waves_on_disk(layout: &deploy_env::Layout, topo: &Topology) -> Vec<Wave> {
     let mut found: BTreeMap<u32, BTreeMap<u32, Round>> = BTreeMap::new();
     for wave in waves(topo) {
@@ -441,10 +364,7 @@ pub struct Triple {
     pub rounds: [String; 3],
     /// Targets read from each round.
     pub read: [usize; 3],
-    /// `pkg-meta` files that would not parse, per round. Counted rather than
-    /// dropped: a manifest the comparison could not read is a target it did
-    /// not compare, and reporting a clean triple over a set that quietly
-    /// shrank is the wrong way to be wrong here.
+    /// `pkg-meta` that would not parse; a short read must not report a clean triple.
     pub unreadable: Vec<String>,
     /// What each round's provenance says it was built against.
     pub lineage: [Lineage; 3],
@@ -546,10 +466,7 @@ pub enum Event {
     },
 }
 
-/// A target reduced to what the comparison actually asks of it. Holding whole
-/// manifests for three rounds would be hundreds of thousands of file entries;
-/// two hashes and a path answer "did this match" for every target, and the
-/// few that did not are re-read to localize.
+/// Two hashes and a path per target; mismatches are re-read to localize.
 struct Fingerprint {
     content: fixed_point::Fingerprint,
     path: PathBuf,
@@ -597,14 +514,7 @@ pub fn run(sel: &Selection, on: &mut dyn FnMut(Event)) -> Result<Triple, Error> 
     })
 }
 
-/// Sample the round's provenance for the floor its builds actually used.
-///
-/// A stub is a pointer with no trust of its own; the record it names carries
-/// the signed `[buildroot]` header. Nothing here checks that signature -- the
-/// verify tab is where signatures are the subject, and a forged floor name
-/// would have to come with a repo tree an attacker already fully controls, at
-/// which point the comparison is not the thing that saves you. This reads the
-/// header for provenance, not for proof.
+/// The floor sampled records name; read for provenance, not proof, so signatures are left to verify.
 fn read_lineage(root: &Path, metas: &[PathBuf]) -> Lineage {
     let mut seen = Lineage::default();
     if metas.is_empty() {
@@ -654,11 +564,7 @@ struct Fingerprints {
     duplicates: BTreeSet<Coord>,
 }
 
-/// Every `pkg-meta` under a round's `pkgs/`, fingerprinted.
-///
-/// A round that has published nothing yet reads as empty rather than as an
-/// error: that is exactly the state a freshly provisioned round is in, and it
-/// is the `Filling` verdict's whole subject.
+/// Every `pkg-meta` fingerprinted; an unpublished round reads as empty, which is what Filling means.
 fn read_round(
     round: &Round,
     on: &mut dyn FnMut(Event),
@@ -789,11 +695,7 @@ fn boundary(
     }
 }
 
-/// Localize one content drift to the files that moved.
-///
-/// Deferred rather than computed during the run: the file maps of every
-/// diverged target would be the largest thing in memory, and an operator
-/// reads one target at a time. The two manifests are re-read here.
+/// Localize one drift, on demand, so diverged file maps are never all in memory.
 pub fn localize(drift: &Drift) -> Result<Vec<String>, Error> {
     let (first, witness) = match drift {
         Drift::Content { first, witness, .. } => (first, witness),
@@ -815,14 +717,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, Error> {
     pkg_format::parse(&bytes).map_err(|e| Error::Wire(format!("{}: {e}", path.display())))
 }
 
-/// Every `pkg-meta` under `pkgs/`, and every directory that could not be
-/// read. An unreadable directory is reported rather than skipped: this runs
-/// against a repo tree owned by the daemon's user, and a silently short read
-/// would report a round as merely filling when the truth is that the console
-/// cannot see it.
-///
-/// A missing `pkgs/` is not an error -- that is a freshly provisioned round,
-/// which is exactly what `Filling` is about.
+/// Every `pkg-meta` under `pkgs/`, and every unreadable directory, so a short read is not mistaken for Filling.
 fn walk_pkg_metas(root: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let mut out = Vec::new();
     let mut bad = Vec::new();

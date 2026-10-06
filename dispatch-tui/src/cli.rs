@@ -377,10 +377,7 @@ fn tip_round(v: &str, generation: u32) -> Result<u32, String> {
     }
 }
 
-/// The triple-double, non-interactively.
-///
-/// Exit is the verdict, so a timer or a wave script can gate on it: zero only
-/// when both boundaries are at a fixed point over a sound floor chain.
+/// Exit is the verdict, so a timer or a wave script can gate on it.
 fn compare_rounds(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
     let picks: Vec<String> = rest.iter().filter(|a| !a.starts_with("--")).cloned().collect();
     let topo = match topology::read(layout) {
@@ -634,10 +631,7 @@ fn services_list(layout: &deploy_env::Layout, io: &mut Io) -> ExitCode {
             s.name,
             if s.reachable() { "up" } else { "refused" },
         );
-        // An orphan is not an outage, so it is a note rather than a state --
-        // but a client still configured with that path fails against a
-        // daemon that is perfectly healthy, and the error it gets says only
-        // "connection refused".
+        // An orphan is a note, not a state: a client still pointed at it gets only "connection refused".
         for e in s.stale() {
             outln!(io, "{:<28} {:<9} {} (orphan)", "", "", e.path.display());
         }

@@ -1,22 +1,4 @@
-//! Cryptographic verification of the whole deployment.
-//!
-//! `repo_server::Repo::validate` already covers referential integrity, but
-//! it takes every blob's sha256 from its FILENAME and never opens the file,
-//! so bit rot, a truncated rsync and a swapped payload are all invisible to
-//! it. This opens things.
-//!
-//! Two rules shape it.
-//!
-//! Authority flows downward. The operator-installed anchor vouches for the
-//! root, the root authorizes the keys, the keys sign the metadata, the
-//! signed targets pin the manifests, and only then does a manifest's claim
-//! about its payload mean anything. Hashing a payload against a manifest
-//! whose signature was never checked is self-consistency, not verification:
-//! it passes on a repo an attacker re-signed with their own key.
-//!
-//! Nothing here asks the daemon. Topology comes from `topology.toml` and
-//! everything else from the repo tree, because this is what an operator
-//! runs when the daemon is the thing they doubt.
+//! Verification that opens every file, anchor down, because Repo::validate trusts blob filenames.
 
 use crate::error::Error;
 use crate::ops::topology;
@@ -409,13 +391,7 @@ fn verify_repo(
     }
 }
 
-/// Walk `1.root.json`, `2.root.json`, ... verifying each hop against the one
-/// before it. That walk is the property that makes the files append-only:
-/// with the root key steady a client could jump to the newest, but a
-/// root-key change puts the only linking signature in the intermediate.
-///
-/// Also returns every targets key any verified root enrolled: a retired
-/// clerk's manifests stay published until rebuilt (docs/design/trust.md).
+/// Walk every root hop, returning each targets key any verified root enrolled (docs/design/trust.md).
 fn verify_root_chain(
     meta: &Path,
     repo: &str,
@@ -562,10 +538,7 @@ fn check_anchor(
     // but it has to actually be the file this repo would serve at that
     // version, or the client's walk starts from a root off the chain.
     let served = meta.join(format!("{}.root.json", pinned.version));
-    // Compare the PARSED roots, never the file bytes. The anchor is a copy
-    // installed at some point in the past and a byte comparison flags a
-    // trailing newline as a different chain -- a false positive, which in a
-    // tool like this is worse than a missed one.
+    // Parsed roots, not bytes: a trailing newline is not a different chain.
     match std::fs::read(&served) {
         Ok(b) if pkg_tuf::verify_root(&b, None).is_ok_and(|r| r == pinned) => {}
         Ok(_) => findings.push(Finding {
@@ -835,14 +808,7 @@ fn check_signature(
     }
 }
 
-/// The current pkg-meta set, from `current.json` when the repo pins one and
-/// its bytes match that pin, else the `pkgs/` entries in `targets.json`.
-///
-/// Verifying the wrong file here is silent: post-split `targets.json` carries
-/// no `pkgs/` keys, so a verify that kept reading it would report a clean run
-/// having checked no manifest at all. An unverified `current.json` is not a
-/// list to act on either -- the mismatch is already a finding, and falling
-/// back is what a pre-split repo legitimately answers with.
+/// The current pkg-meta set from a pin-matching current.json, else targets.json's `pkgs/` keys.
 fn current_targets(
     root_dir: &Path,
     targets: &pkg_tuf::Targets,

@@ -1,17 +1,4 @@
-//! The bless tab: what finalizing a converged generation still requires, and
-//! the one keystroke that does it.
-//!
-//! The plan is the screen. Every step here is a write an operator would
-//! otherwise have to derive -- which floors still name the outgoing tip, which
-//! boundary has no attestation, which of the two config files the daemon
-//! rewrites underneath you -- and deriving it wrongly is how a generation ends
-//! up half-blessed, with the distribution floored on a base that no signed
-//! record says reached a fixed point.
-//!
-//! Planning runs on a worker thread: it compares whole repo trees. Applying
-//! runs inline, because the API handle cannot cross threads: the console draws
-//! a "do not interrupt" frame first, then blocks (up to 30 min in `round`) with
-//! the terminal's signal keys off, so Ctrl-C cannot leave a half-restored round.
+//! The bless tab; apply runs inline with signal keys off because the API handle cannot cross threads.
 
 use crate::client::MaintApi;
 use crate::ops::bless::{self, Done, Plan};

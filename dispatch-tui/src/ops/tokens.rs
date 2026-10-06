@@ -1,7 +1,4 @@
-//! Minting a long-lived API token from this deployment's auth seed -- the
-//! credential an operator pastes into dispatch-web's token bar, or hands to
-//! a test host. The same token `dispatch token-mint` prints, without
-//! remembering its flags. See docs/design/rbac.md.
+//! Mints the long-lived API token `dispatch token-mint` prints, from this deployment's auth seed (rbac.md).
 
 use crate::error::Error;
 use autobuilder_api::Role;

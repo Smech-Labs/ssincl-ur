@@ -1,7 +1,4 @@
-//! Signing-key provisioning: the gated ceremony the layout API deliberately
-//! cannot perform. See `docs/design/topology-store.md`, "Trust material --
-//! gated": installing a key is a filesystem act, revoking one is `rm`, and
-//! `reload-trust` is how either reaches the running daemon.
+//! Signing-key provisioning, the gated filesystem act the layout API cannot perform (topology-store.md).
 
 use crate::client::{LayoutApi, Snapshot};
 use crate::error::Error;
@@ -84,10 +81,7 @@ pub fn survey(snap: &Snapshot) -> Vec<RepoTrust> {
 pub struct Plan {
     pub repo: String,
     pub seed_path: PathBuf,
-    /// uid/gid the seed must end up owned by: whoever owns the key
-    /// directory, which is the daemon's user. A root-created file is
-    /// root-owned and mode 0600, which the daemon cannot read -- the
-    /// failure looks exactly like no key at all.
+    /// Owner of the key directory: a root-owned 0600 seed looks exactly like no key to the daemon.
     pub owner: (u32, u32),
 }
 
@@ -190,11 +184,7 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
     })
 }
 
-/// Mint the seed, install it, and make the daemon pick it up.
-///
-/// The seed reaches the file through a `Zeroizing` buffer and a
-/// `create_new` temp file at 0600; it is never an argument, never on a
-/// pipe, and never in the process's output.
+/// Mint, install and reload; the seed never reaches argv, a pipe or output.
 pub fn apply(plan: &Plan, api: &dyn LayoutApi) -> Result<Outcome, Error> {
     let (public, private) = pkg_sign::generate();
     let seed_hex = zeroize::Zeroizing::new(hex::encode(private.to_bytes().as_slice()));
@@ -224,10 +214,7 @@ pub fn apply(plan: &Plan, api: &dyn LayoutApi) -> Result<Outcome, Error> {
         return Err(Error::io(&tmp, e));
     }
     drop(f);
-    // Link rather than rename: `rename` replaces the destination without a
-    // word, so a key installed in the window since preflight would be
-    // destroyed here and the only copy of it lost. `link` fails EEXIST
-    // instead, which is the outcome an operator can recover from.
+    // Link, not rename: EEXIST beats silently destroying a key installed since preflight.
     let install = std::fs::hard_link(&tmp, &plan.seed_path);
     let _ = std::fs::remove_file(&tmp);
     if let Err(e) = install {
@@ -244,10 +231,7 @@ pub fn apply(plan: &Plan, api: &dyn LayoutApi) -> Result<Outcome, Error> {
         });
     }
 
-    // The daemon's own answer, not ours. A reload that reports the repo
-    // still unkeyed means the file did not take, and saying "installed" at
-    // that point is how a repo ends up looking provisioned and silently
-    // failing to publish.
+    // The daemon's answer, not ours: a seed it did not load is not provisioned.
     let after = api.reload_trust()?;
     let loaded = survey(&after)
         .iter()

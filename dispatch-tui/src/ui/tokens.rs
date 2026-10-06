@@ -1,8 +1,4 @@
-//! The tokens tab: mint an API token for a person or a test host.
-//!
-//! A form, so it owns the keyboard: digits and letters are field input here,
-//! not tab jumps or `q`. Only Tab (next tab) and Esc (clear, then quit) keep
-//! their console-wide meaning.
+//! The tokens tab, a form that owns the keyboard: only Tab and Esc keep their console meaning.
 
 use crate::ops::tokens::{self, Minted, ROLES, Request};
 use crate::term::{self, Key};

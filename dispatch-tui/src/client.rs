@@ -56,10 +56,7 @@ impl Watch {
     }
 }
 
-/// One in-flight job, joined to the stage repo its run targets. The daemon
-/// filters jobs by run and registry but not by repo, so the join happens
-/// here -- the same one `converge_gate::in_flight_blockers` does server-side
-/// to decide whether to refuse a mutation.
+/// One in-flight job joined to its run's repo, as converge_gate::in_flight_blockers joins it server-side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFlight {
     pub job_id: String,
@@ -86,14 +83,7 @@ pub struct Run {
     pub stage_repo: String,
 }
 
-/// One `(registry, repo)` convergence status. Only the counts are kept:
-/// the daemon returns every recipe name in each partition, which on this
-/// deployment is thousands of strings the console has no use for.
-///
-/// The daemon's own vocabulary, kept verbatim, because it has already
-/// decided what each state means: `unrealized` and `unsigned_repo` are
-/// configuration rather than failure, `blocked` is transient waiting, and
-/// `cycles` is the one that can never resolve on its own.
+/// One `(registry, repo)` convergence status, counts only, in the daemon's own vocabulary.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Converge {
     #[serde(default)]
@@ -122,10 +112,7 @@ fn count<'de, D: serde::Deserializer<'de>>(de: D) -> Result<usize, D::Error> {
     Ok(v.len())
 }
 
-/// A sparse repo patch. Every field is a `double_option` on the wire: absent
-/// leaves the field alone, `null` clears it. Serializing `Some(None)` as
-/// `null` is the only way to say "unset", which is exactly what tearing a
-/// repo out of the topology needs.
+/// A sparse repo patch: absent leaves a field alone, `Some(None)` serializes as `null` and clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RepoPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,10 +131,7 @@ pub struct RepoPatch {
     pub watch_malware: Option<bool>,
 }
 
-/// A stage repo to create. Only the fields a floor needs: the bless ceremony
-/// puts a retired round back long enough to attest against it, and a repo that
-/// realizes nothing and is not primary is exactly a floor -- nothing converges
-/// into it, so re-adding one cannot start a build.
+/// A floor-only repo to create, so re-adding a retired round cannot start a build.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RepoCreate {
     pub name: String,
@@ -163,11 +147,7 @@ pub struct RepoCreate {
     pub watch_bump: bool,
 }
 
-/// The daemon's answer to a round evaluation, externally tagged the way
-/// `dispatcher::round::RoundOutcome` serializes. Only the two terminal
-/// variants carry anything this crate reads; the rest are progress reports,
-/// kept so an incomplete round says which leg is still building rather than
-/// "unrecognized".
+/// `dispatcher::round::RoundOutcome`; progress variants kept so an incomplete round names its building leg.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub enum RoundOutcome {
     Stage1Incomplete { built: usize, remaining: usize },
@@ -218,10 +198,7 @@ pub struct Trust {
     pub has_signing_key: bool,
     #[serde(default)]
     pub trust_root_present: bool,
-    /// Where the daemon expects this repo's seed, when the deployment gates
-    /// keys through a `trust_key_dir`. This tool never derives that path
-    /// itself; every script it replaces did, and every one of them named a
-    /// directory the deployment has since moved off.
+    /// Where the daemon expects this repo's seed; never derived here, because every script that did went stale.
     #[serde(default)]
     pub signing_key_path: Option<String>,
 }
@@ -284,11 +261,7 @@ impl Uds {
         self.raw_within(method, path, role, body, Duration::from_secs(60))
     }
 
-    /// As [`Uds::raw`], with the deadline named by the caller. One endpoint
-    /// needs it: `/api/v1/round` reads and hashes every target in two repos
-    /// before it answers, which is minutes on a real buildroot, and a client
-    /// that gives up at 60s would report a timeout over a round that went on
-    /// to pass and write its attestation.
+    /// As [`Uds::raw`] with a caller deadline: `/api/v1/round` hashes two repos and can run for minutes.
     fn raw_within(
         &self,
         method: &str,
@@ -348,12 +321,7 @@ impl Uds {
     }
 }
 
-/// The maintenance surface: the in-flight picture, and the layout mutations
-/// that carry the converge gate's `override` flag.
-///
-/// Split from [`LayoutApi`] because these are the operations that can force
-/// a change past a refusal. Keeping them behind their own trait means a test
-/// fake for the signing ceremony cannot accidentally acquire them.
+/// The mutations that carry the converge gate's override, kept apart so a signing fake cannot acquire them.
 pub trait MaintApi: LayoutApi {
     /// This same object as its supertrait. The workspace's MSRV predates
     /// trait upcasting, so the signing ceremony -- which takes a plain
@@ -363,11 +331,7 @@ pub trait MaintApi: LayoutApi {
     /// Running and pending jobs, joined to the stage repo each one targets.
     fn in_flight(&self) -> Result<Vec<InFlight>, Error>;
 
-    /// `GET /api/v1/converge/status`, one entry per (registry, repo) pair.
-    ///
-    /// Expensive on the daemon side -- it loads each registry and walks the
-    /// stage tree for every recipe -- so the console fetches it on demand
-    /// rather than on every list refresh.
+    /// `GET /api/v1/converge/status`; expensive daemon-side, so fetched on demand.
     fn converge_status(&self) -> Result<Vec<Converge>, Error>;
 
     /// `PATCH /api/v1/layout/repos/{name}`. `force` sets `?override=true`.
@@ -430,10 +394,7 @@ impl MaintApi for Uds {
                 None,
             )?;
             for j in jobs {
-                // A job whose run is not in the run list has no repo to
-                // attribute it to. Dropping it would understate the blast
-                // radius, so it is kept with an empty repo and rendered as
-                // unattributed rather than silently vanishing.
+                // An unattributable job is kept with an empty repo rather than understating the blast radius.
                 let repo = repo_of.get(j.run_id.as_str()).copied().unwrap_or("");
                 out.push(InFlight {
                     job_id: j.id,

@@ -1,9 +1,4 @@
-//! Sweeping a repo's unreferenced blobs once retraction has left them behind.
-//!
-//! The write is `repo_server::Repo::gc`, under the repo lock every publish
-//! takes, so the daemon can stay up. The plan is read from `validate()`, the
-//! same walk gc makes, so what it lists is what gc would reap now. Nothing is
-//! re-signed: gc removes only blobs no signed metadata names.
+//! Sweeps unreferenced blobs under the publish lock; the plan comes from the same walk gc makes.
 
 use crate::error::Error;
 use crate::ops::topology::Topology;

@@ -1,5 +1,4 @@
-//! The services tab: unit state and socket reachability, and start, stop
-//! and restart for the units.
+//! The services tab: unit and socket state, and start, stop and restart.
 
 use crate::error::Error;
 use crate::ops::services::{self, Certainty, Home, Report, Socket, State, Unit, Verb};

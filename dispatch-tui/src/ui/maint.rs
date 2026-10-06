@@ -1,10 +1,4 @@
-//! The maintenance tab: per-repo emergency operations, including the ones
-//! the daemon refuses until `override` is set.
-//!
-//! Override is armed as a separate, visible gesture and disarms itself after
-//! every committed action. Forcing a change past the converge gate is the
-//! one thing here that can land mixed-lineage output in a repo, so it is
-//! never a mode the console can be left sitting in.
+//! The maintenance tab; override disarms after every action so the console never sits in it.
 
 use crate::client::{Converge, MaintApi};
 use crate::error::Error;
@@ -13,11 +7,7 @@ use crate::term::{self, Key};
 
 pub struct Maint {
     pub rows: Vec<RepoState>,
-    /// Last convergence status. Cached because the call costs seconds on
-    /// this deployment (2.0s against 12ms for the rest of the view): the
-    /// daemon loads every registry and walks the stage tree for it. Paying
-    /// that after every action would put a two-second stall between
-    /// confirming a delete and seeing that it happened.
+    /// Cached: the convergence call costs seconds and would stall every action.
     converge: Vec<Converge>,
     pub cursor: usize,
     pub armed: bool,
@@ -85,12 +75,7 @@ impl Maint {
         Ok(())
     }
 
-    /// The full reload, including convergence. This is what `g` does and
-    /// what the tab does when first opened.
-    ///
-    /// A convergence failure degrades the health column to "?" rather than
-    /// emptying the list: the routing view is what the destructive actions
-    /// read from, and it must stay usable when the expensive call does not.
+    /// Full reload; a convergence failure degrades health to "?" and keeps the routing view usable.
     pub fn refresh(&mut self, api: &dyn MaintApi) {
         self.converge = api.converge_status().unwrap_or_default();
         match self.reload_rows(api) {
@@ -412,10 +397,7 @@ impl Maint {
     }
 }
 
-/// Health takes the table palette: green converged, yellow wants a
-/// decision, red broken, grey not-applicable. `working` and `waiting` are
-/// both ordinary activity and carry no alarm, so they stay plain -- the
-/// JOBS count next to them is what actually constrains an action.
+/// Health in the table palette; working and waiting are ordinary, so plain.
 fn health_colour(h: Health) -> &'static str {
     match h {
         Health::Idle => term::GREEN,
