@@ -126,4 +126,4 @@ compose-oci and compose-disk call them; compose-fhs does not, because
 
 - [x] All four composition backends implement the trait (compose-fhs, compose-slice, compose-oci, compose-disk); correctness is asserted in each backend's own tests, not here.
 - [x] Pipeline catches verification failures before mutation (`tests/pipeline.rs`: missing, untrusted, tampered and malformed-signature cases).
-- [ ] Coverage >=90%. Measured 2026-09-24: 81.7% region / 84.5% line; `state.rs` (68.7% region) and `extract.rs` (81.1%) are below the gate.
+- [x] Coverage >=90%. Re-measured 2026-09-24 after `tests/state.rs` and `tests/extract.rs` landed: 99.10% region / 99.57% line.
