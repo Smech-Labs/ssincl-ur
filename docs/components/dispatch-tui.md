@@ -1,0 +1,144 @@
+# dispatch-tui
+
+**Layer:** Autobuilder (operator console)
+**Status:** Implementing, `api_stable = false`. See [`STATUS.toml`](../../dispatch-tui/STATUS.toml).
+
+## Purpose
+
+The terminal console for the operator ceremonies the dispatcher's HTTP
+API deliberately cannot perform, or that must stay answerable when the
+daemon is the thing in doubt: signing-key provisioning into the gated
+trust key directory, cryptographic verification of the repo trees, the
+bootstrap triple-double comparison, blessing a converged generation,
+retracting and garbage-collecting builds, emergency repo maintenance past
+the converge gate, unit and socket status, and minting API tokens. Every
+ceremony is reachable both from the interactive console and as a
+non-interactive verb, so none is UI-only.
+
+Nothing names a path: `deploy_env::Layout` (with `--root PATH` to
+re-root it) resolves the deployment, and the daemon's layout API names
+the gated files. The look is shared with the other urlinux consoles; see
+[`docs/design/tui-style.md`](../design/tui-style.md).
+
+## Position in architecture
+
+- **Depends on:** `deploy-env`, `uds-http`, `dispatch-token`,
+  `autobuilder-api`, `pkg-sign` (seed generation), `pkg-tuf` and
+  `pkg-format` (reading repo metadata and manifests), `fixed-point` (the
+  comparison rule), `pkg-payload` (`verify_only` for per-file hashes),
+  `repo-server` (retract and gc under the repo lock), `version-stamp`;
+  `libc` for raw-mode termios. No terminal toolkit: the binary runs as
+  root against key material, so its dependency graph stays inside the
+  workspace.
+- **Depended on by:** nothing; it is a leaf binary. `style.rs` is the
+  master copy of the console look that live-install and ur-test-tui copy.
+
+## Commands
+
+`dispatch-tui --help` is the reference. With no command it opens the
+console; otherwise:
+
+| Verb | Does |
+|---|---|
+| `status` | every repo's trust posture |
+| `provision <repo>` | mint a signing seed, install it in the gated key dir, reload trust |
+| `reload` | `reload-trust` only, for a seed already on disk |
+| `services` | every unit's state and every socket's reachability |
+| `maint` | every repo's routing and what is building into it |
+| `detach`, `delete-repo`, `cancel`, `quiesce`, `resume` `<repo>` | emergency maintenance (below) |
+| `bless <generation> [--tip R]` | finalize a converged generation |
+| `compare [<a> <b> <c>]` | triple-double check; default is the newest wave's tip triple |
+| `verify [quick\|pins\|full] [--contents]` | verify the deployment cryptographically |
+| `retract <repo> <name> [<v>-<r> <arch>]` | list a package's builds, or retract one |
+| `retract-missing` | retract every build whose pkg-meta are all gone from disk |
+| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h) |
+| `version` | |
+
+Every write verb prints its plan and stops; `--yes` runs it. `--force`
+sets the daemon's `?override=true` to push a routing change past the
+converge gate. A verb that fails or whose check does not hold exits
+non-zero (`compare` unless the triple-double holds).
+
+The console has seven tabs, `1`-`7` or Tab to switch: Services, Maint,
+Signing, Verify, Compare, Bless, Tokens. Long work (verify, compare,
+bless planning) runs on a worker thread so the keyboard stays live.
+
+## Ceremonies
+
+- **Signing (`ops/key.rs`).** Provisioning is refused unless the repo is
+  in the topology, is not a federated mirror, has no loaded key, the
+  deployment gates a trust key dir, and no seed file is already there
+  (that case is "reload instead"). The process must be root or the
+  directory's owner. The seed is generated in a `Zeroizing` buffer,
+  written to a `create_new` 0600 temp file chowned to the directory's
+  owner, and hard-linked into place, so a seed that appeared since
+  preflight is refused rather than overwritten. It never reaches argv, a
+  pipe or the output. Then `reload-trust`, and success only when the
+  daemon reports the key.
+- **Verify (`ops/verify.rs`).** Reads `topology.toml` and the repo trees
+  directly, never the daemon. Authority flows downward: anchor and root
+  rotation, then targets/snapshot/timestamp, then each manifest's pin
+  and Ed25519 signature by a root-authorized key, then payload hashes,
+  then (opt-in `--contents`) per-file hashes inside each payload.
+  `quick` stops at manifests over the current pins, `pins` adds
+  payloads, `full` covers every NVR in `pkgs/` (superseded ones get a
+  signature check with no pin behind it).
+- **Compare (`ops/compare.rs`).** A wave is converged at
+  `N.(R-2) == N.(R-1) == N.R`. Rounds come from `topology.toml`, content
+  from disk, keyed and compared by `fixed_point`. Drift is classed
+  `Content` (bytes differ), `Added` (target set moved under the wave) and
+  `Absent` (round still filling), and the floor chain between the rounds
+  must check out before the answer counts.
+- **Bless (`ops/bless.rs`).** In order: the signed fixed-point
+  attestation into the tip (via the daemon's `round`, restoring a
+  retired round into the topology for its length), the tip appended to
+  `blessed-bases.list`, floors still naming the outgoing tip repointed
+  over the layout API, `scratch_buildroot_repo` in `dispatch.toml` (after
+  the repoints, which regenerate that file), and the bump-watcher floor.
+  A step already done is left out of the plan, so a re-run resumes.
+  Applying runs with the terminal's signal keys off.
+- **Retract and gc (`ops/retract.rs`, `ops/gc.rs`).** The writes are
+  `repo_server::Repo::retract_package_nvra` and `Repo::gc`, under the
+  same repo lock the daemon publishes under, so the daemon can stay up.
+  Retract preflights that the repo's gated seed is a key its root
+  enrolls; `retract-missing` refuses a build with any subpackage still on
+  disk. gc's plan comes from `validate()`, the walk gc itself makes.
+- **Maintenance (`ops/maint.rs`).** `detach` clears `realizes`,
+  `primary` and the floor in one patch; `delete-repo` removes the repo;
+  `cancel` cancels every run building into it; `quiesce` / `resume` turn
+  every watch flag off or on. In the console, override is a separate
+  armed gesture that disarms after every committed action.
+- **Services (`ops/services.rs`).** Units are discovered by the
+  `Description=` prefix `Ur Project`, not a list; for each, systemd state
+  and a real connect to its socket are reported separately, and a
+  version is read only from a fixed list of workspace binaries known to
+  answer `--version`. Start, stop and restart go through `systemctl`; the
+  shipped polkit rule (`contrib/polkit-1/rules.d/50-dispatch-tui.rules`)
+  lets the `dispatch` user do exactly that for the stack's own units.
+- **Tokens (`ops/tokens.rs`).** Mints a long-lived API token (default
+  100 days, at most 3650) for any of the seven roles from the keys dir's
+  signing seed, as `dispatch token-mint` would. A `tester` token's `sub`
+  must be a host name.
+
+## Key invariants
+
+- **Daemon calls carry a two-minute token** minted per call from
+  `auth.seed` with the least role the endpoint needs. A non-2xx is
+  `Error::Api` with the status, so a converge-gate 409 is told apart from
+  a 404.
+- **Nothing untrusted drives the terminal.** Every CLI line passes
+  through `style::plain` (control characters become `?`), and the
+  console's `take_visible` passes only SGR sequences.
+- **Disk over daemon** for verify and compare: `ops/topology.rs` mirrors
+  only the `topology.toml` fields it needs rather than depending on
+  `dispatcher`.
+
+## Testing
+
+Integration tests per ceremony in `tests/` (`key_ops`, `verify_ops`,
+`compare_ops`, `bless_ops`, `retract_ops`, `gc_ops`, `maint_ops`,
+`services_ops`) run against temporary repo trees and fake `LayoutApi` /
+`MaintApi` implementations; `client_uds` drives `Uds` over a real socket;
+`services_systemctl` runs the shell-outs against a stub `systemctl`, and
+`services_ops` fails when the polkit unit list drifts from the units the
+workspace ships; `cli` runs the binary.
