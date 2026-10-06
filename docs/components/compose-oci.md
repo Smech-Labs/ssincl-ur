@@ -18,9 +18,11 @@ Registry distribution is out of scope: this crate writes an image, it does not p
 
 ```rust
 pub enum OciLayout { PerSlice, Merged }
+pub enum OciArtifact { ImageLayout /* default */, RootfsTarGz }
 
 pub struct OciComposer<'r, 's> {
     pub spec: ImageSpec,
+    pub artifact: OciArtifact,
     /* staging_dir, output, payload seam */
 }
 impl OciComposer<'_, '_> { pub fn output_path(&self) -> &Path; }
@@ -41,13 +43,15 @@ pub mod bundle {
         -> Result<PathBuf, Error>;             // image layout -> runtime bundle (config.json + rootfs/)
 }
 
-pub enum Error { UnsupportedLayout, Io, Json,
-                 OutputInsideStaging, NonUtf8Path }
+pub enum Error { UnsupportedLayout, Io, Json, OutputInsideStaging,
+                 BadDigest,       // not "sha256:" + 64 lowercase hex
+                 DigestMismatch,  // bundle::unpack: layer blob does not hash to its digest
+                 NonUtf8Path }
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
 ```
 
-`open_at` replaces the planned `open(layout)`: a closure carries manifest references, not payload bytes, so extraction needs the `repo` + `PayloadStore` seam that compose-slice and compose-fhs use. `finalize` writes an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) at `output`.
+`open_at` replaces the planned `open(layout)`: a closure carries manifest references, not payload bytes, so extraction needs the `repo` + `PayloadStore` seam that compose-slice and compose-fhs use. With the default `OciArtifact::ImageLayout`, `finalize` writes an OCI image-layout directory (`oci-layout`, `index.json`, `blobs/sha256/`) at `output`; with `RootfsTarGz` it writes the merged layer as one gzip tar (a WSL distribution) and does not read `spec`. `bundle::unpack` re-hashes the layer blob before extracting it.
 
 Not implemented: `PerSlice` layout (refused at `open_at` with `Error::UnsupportedLayout`).
 
