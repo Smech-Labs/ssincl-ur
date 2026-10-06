@@ -14,15 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
 
     #[serde(default = "default_socket_path")]
     pub socket_path: PathBuf,
-
-    #[serde(default)]
-    pub cors_origin: Option<String>,
 
     /// Path to a file containing a single PASETO v4 public Viewer-role
     /// token (whitespace-trimmed). When set, dispatch-web injects
@@ -70,7 +68,6 @@ impl Default for Config {
         Self {
             listen: default_listen(),
             socket_path: default_socket_path(),
-            cors_origin: None,
             viewer_token_path: None,
             designer_api_socket: None,
             license_api_socket: None,
@@ -174,13 +171,11 @@ mod tests {
             r#"
 listen = "0.0.0.0:9000"
 socket_path = "/tmp/api.sock"
-cors_origin = "https://example.com"
 "#,
         )
         .unwrap();
         assert_eq!(c.listen, "0.0.0.0:9000".parse::<SocketAddr>().unwrap());
         assert_eq!(c.socket_path, PathBuf::from("/tmp/api.sock"));
-        assert_eq!(c.cors_origin.as_deref(), Some("https://example.com"));
     }
 
     #[test]
@@ -229,6 +224,16 @@ cors_origin = "https://example.com"
         assert!(matches!(e, Error::ConfigParse { .. }), "got {e:?}");
         let e = web_section("[web]\nlisten = \"ur-build.lan:8081\"\n").unwrap_err();
         assert!(matches!(e, Error::ConfigParse { .. }), "got {e:?}");
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), "socket = \"/tmp/api.sock\"\n").unwrap();
+        let err = load_config(tmp.path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigParse { .. }), "got {err:?}");
+        let err = toml::from_str::<Config>("cors_origin = \"https://example.com\"\n").unwrap_err();
+        assert!(err.to_string().contains("cors_origin"), "{err}");
     }
 
     #[test]

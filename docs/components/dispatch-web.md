@@ -252,8 +252,8 @@ daemon.
 | Module       | Responsibility                                              |
 | ------------ | ----------------------------------------------------------- |
 | `config`     | TOML config: listen address (default `127.0.0.1:8081`),     |
-|              | dispatcher UDS path, optional CORS origin, optional         |
-|              | viewer-token file (trust-bridge shape, see below).          |
+|              | dispatcher UDS path, optional viewer-token file             |
+|              | (trust-bridge shape, see below). Unknown keys are refused.  |
 | `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
 |              | tree (the trivial-startup `serve <data-dir>` shape).        |
 | `mint`       | In-process mint of a short-lived Viewer-role PASETO when    |
@@ -370,7 +370,6 @@ binary.
 pub struct Config {
     pub listen:             SocketAddr,
     pub socket_path:        PathBuf,
-    pub cors_origin:        Option<String>,
     /// Pre-minted Viewer-role PASETO token, on disk. When set, the
     /// server reads + trims the file at startup and injects
     /// `Authorization: Bearer <token>` on every proxied request
