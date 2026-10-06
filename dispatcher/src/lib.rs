@@ -132,7 +132,7 @@ pub use worker::{NoopWorkerHarness, WorkerExit, WorkerHandle, WorkerHarness};
 pub use worker_compose::{
     compose_descriptor, composer_version, remove_tree, resolve_closure, run_compose_job,
 };
-pub use worker_pipeline::{DemoWorkerArgs, default_probes, pkg_meta_path, run_demo_worker};
+pub use worker_pipeline::{DemoWorkerArgs, default_probes, run_demo_worker};
 pub use worker_subprocess::{SubprocessWorkerHarness, log_path_for_job};
 
 // Re-export wire types so consumers of this crate's lib API can speak

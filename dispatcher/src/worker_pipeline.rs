@@ -2901,19 +2901,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-/// Compute the pkg-meta path the publisher writes for a given
-/// artifact.
-pub fn pkg_meta_path(stage_repo_root: &Path, artifact: &ArtifactRef) -> PathBuf {
-    stage_repo_root
-        .join("pkgs")
-        .join(&artifact.name)
-        .join(&artifact.subpkg)
-        .join(&artifact.version)
-        .join(artifact.release.to_string())
-        .join(&artifact.arch)
-        .join("pkg-meta")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4358,6 +4345,55 @@ mod tests {
         // Re-point atomically onto the second target.
         point_build_symlink(&link, &t2).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), t2);
+    }
+
+    #[test]
+    fn point_build_symlink_reports_a_link_it_cannot_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = point_build_symlink(&tmp.path().join("missing/build"), tmp.path()).unwrap_err();
+        assert!(matches!(&err, Error::Publish { message } if message.starts_with("symlink ")), "{err:?}");
+
+        let occupied = tmp.path().join("build");
+        std::fs::create_dir_all(occupied.join("full")).unwrap();
+        let err = point_build_symlink(&occupied, tmp.path()).unwrap_err();
+        assert!(matches!(&err, Error::Publish { message } if message.starts_with("rename ")), "{err:?}");
+    }
+
+    #[test]
+    fn check_counts_carry_every_status_token_and_the_counts() {
+        use autobuilder_core::{CheckResult, CheckStatus};
+        for (status, token) in [
+            (CheckStatus::Ran, "ran"),
+            (CheckStatus::NoSuite, "no_suite"),
+            (CheckStatus::ParseError, "parse_error"),
+            (CheckStatus::FailedToRun, "failed_to_run"),
+            (CheckStatus::TimedOut, "timed_out"),
+            (CheckStatus::NoTests, "no_tests"),
+        ] {
+            let cr = CheckResult {
+                passed: 1,
+                failed: 2,
+                skipped: 3,
+                errored: 4,
+                xfailed: 5,
+                status,
+                extra: BTreeMap::from([("xpass".to_string(), 6)]),
+            };
+            let c = check_counts_from(&cr);
+            assert_eq!(c.status, token);
+            assert_eq!((c.passed, c.failed, c.skipped, c.errored, c.xfailed), (1, 2, 3, 4, 5));
+            assert_eq!(c.extra.get("xpass"), Some(&6));
+        }
+    }
+
+    #[test]
+    fn a_bad_signing_seed_names_its_stage_repo() {
+        let cfg = StageRepoConfig { name: "Dev".into(), ..Default::default() };
+        let err = privkey_from_config(&cfg, "zz").err().expect("bad seed");
+        assert!(
+            matches!(&err, Error::ConfigInvalid { message } if message.starts_with("stage repo 'Dev': signing_key_seed_hex: ")),
+            "{err:?}"
+        );
     }
 
     // ---- inherited .pc Requires edge ----

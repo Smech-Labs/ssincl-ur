@@ -128,13 +128,17 @@ fn build_fixture() -> Fixture {
 }
 
 fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str) {
+    seed_run_and_job_of(state, run_id, job_id, recipe, JobKind::Build);
+}
+
+fn seed_run_and_job_of(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe: &str, kind: JobKind) {
     let run = Run {
         id: RunId::from(run_id),
         trigger: Trigger::Manual {
             operator: "tester".into(),
         },
         mode: BuildMode::Release,
-        kind: JobKind::Build,
+        kind,
         registry: RegistryName::from("test"),
         registry_sha: "deadbeef".into(),
         stage_repo: StageRepoName::from("test"),
@@ -153,7 +157,7 @@ fn seed_run_and_job(state: &SqliteStateStore, run_id: &str, job_id: &str, recipe
         id: JobId::from(job_id),
         run_id: run.id.clone(),
         recipe: RecipeName::from(recipe),
-        kind: JobKind::Build,
+        kind,
         state: JobState::Running,
         started_at: None,
         finished_at: None,
@@ -176,12 +180,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Publish `filesystem/data`, the least a floor needs to assemble: the NSS
 /// tables and a sysusers.d snippet systemd-sysusers materializes from.
 fn publish_filesystem_floor(buildroot: &Path) {
+    publish_pkg(
+        buildroot,
+        "filesystem",
+        "data",
+        &[
+            ("etc/group", b"root:x:0:\n"),
+            ("etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n"),
+            ("usr/lib/sysusers.d/filesystem.conf", b"g tty 5 - -\n"),
+        ],
+    );
+}
+
+/// Publish `<name>/<subpkg>` 1.0-1 carrying `files` into `repo`, unsigned.
+fn publish_pkg(repo: &Path, name: &str, subpkg: &str, files: &[(&str, &[u8])]) {
     use std::io::Write;
-    let files: [(&str, &[u8]); 3] = [
-        ("etc/group", b"root:x:0:\n"),
-        ("etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n"),
-        ("usr/lib/sysusers.d/filesystem.conf", b"g tty 5 - -\n"),
-    ];
     let mut tar_bytes = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_bytes);
@@ -193,7 +206,7 @@ fn publish_filesystem_floor(buildroot: &Path) {
             h.set_mtime(0);
             h.set_uid(0);
             h.set_gid(0);
-            builder.append_data(&mut h, rel, body).unwrap();
+            builder.append_data(&mut h, rel, *body).unwrap();
         }
         builder.finish().unwrap();
     }
@@ -204,8 +217,8 @@ fn publish_filesystem_floor(buildroot: &Path) {
     let manifest = pkg_format::Manifest {
         meta: Default::default(),
         package: pkg_format::PackageHeader {
-            name: "filesystem".into(),
-            subpkg: "data".into(),
+            name: name.into(),
+            subpkg: subpkg.into(),
             version: "1.0".into(),
             release: 1,
             arch: "x86_64".into(),
@@ -243,12 +256,13 @@ fn publish_filesystem_floor(buildroot: &Path) {
             value: "00".repeat(64),
         },
     };
-    let blob = repo_layout::data_path(buildroot, &manifest.payload.sha256).unwrap();
+    let blob = repo_layout::data_path(repo, &manifest.payload.sha256).unwrap();
     fs::create_dir_all(blob.parent().unwrap()).unwrap();
     fs::write(&blob, &payload).unwrap();
-    let meta = buildroot
-        .join("pkgs/filesystem")
-        .join(repo_layout::encode_subpkg_path("data"))
+    let meta = repo
+        .join("pkgs")
+        .join(name)
+        .join(repo_layout::encode_subpkg_path(subpkg))
         .join("1.0/1/x86_64/pkg-meta");
     write(&meta, std::str::from_utf8(&pkg_format::write(&manifest)).unwrap());
 }
@@ -998,4 +1012,45 @@ fn a_closure_build_dep_pinned_ahead_of_any_build_is_refused() {
         "{err:?}"
     );
     assert!(!store.join("pkgs").exists(), "nothing was published into the closure store");
+}
+
+#[test]
+fn a_compose_job_needs_the_image_signing_key() {
+    let fx = build_fixture();
+    seed_run_and_job_of(&fx.state, "R1", "J1", "nosuch", JobKind::Compose);
+    let run = || run_demo_worker(DemoWorkerArgs { job_id: "J1".into(), layout: fx.layout.clone() });
+
+    let err = run().expect_err("no images.seed");
+    assert!(
+        matches!(&err, Error::Signing { message } if message.contains("no image signing key")),
+        "{err:?}"
+    );
+
+    use std::os::unix::fs::PermissionsExt;
+    let seed = fx.layout.keys().join("images.seed");
+    fs::write(&seed, "22".repeat(32)).unwrap();
+    fs::set_permissions(&seed, fs::Permissions::from_mode(0o600)).unwrap();
+    let err = run().expect_err("no such composition");
+    assert!(matches!(&err, Error::CompositionUnknown(c) if c == "nosuch"), "{err:?}");
+}
+
+#[test]
+fn the_sysroot_stages_needed_and_host_only_deps_from_the_overlay() {
+    let fx = build_fixture();
+    let registry = fx._tmp.path().join("registry");
+    write_registry(&registry, &[("m4", "1.4.21", &["libfoo"]), ("libfoo", "1.0", &[]), ("tool", "1.0", &[])]);
+    let recipe = registry.join("recipes/m4/recipe.toml");
+    let body = fs::read_to_string(&recipe).unwrap().replace("needed = [\"libfoo\"]", "needed = [\"libfoo\"]\nhost_only = [\"tool\"]");
+    fs::write(&recipe, body).unwrap();
+    publish_pkg(&fx.stage_repo_root, "libfoo", "dev", &[("usr/include/foo.h", b"int foo;\n")]);
+    publish_pkg(&fx.stage_repo_root, "tool", "bin", &[("usr/bin/tool", b"#!/bin/sh\n")]);
+    seed_run_and_job(&fx.state, "R1", "J1", "m4");
+
+    let err = run_demo_worker(DemoWorkerArgs { job_id: "J1".into(), layout: fx.layout.clone() })
+        .expect_err("the fetch from example.invalid fails after the sysroot is assembled");
+    assert!(matches!(err, Error::Core(_)), "{err:?}");
+    let sysroot = fx._tmp.path().join("var/cache/dispatcher/work/J1/sysroot");
+    assert!(sysroot.join("usr/include/foo.h").is_file(), "the needed dep's dev reached the sysroot");
+    assert!(sysroot.join("usr/bin/tool").is_file(), "the host_only tool reached the sysroot");
+    assert!(sysroot.join("etc/passwd").is_file(), "the floor is still under them");
 }
