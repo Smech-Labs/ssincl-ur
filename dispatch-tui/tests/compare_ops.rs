@@ -509,6 +509,20 @@ fn an_unparseable_manifest_prevents_a_clean_verdict() {
     assert!(!t.holds(), "a short read must not report a triple-double");
 }
 
+/// The repo tree is the daemon user's; its file names are not the console's.
+#[test]
+fn an_unreadable_entry_names_a_hostile_file_inertly() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let evil = d.root("Buildroot-9.3").join("pkgs/\x1b[2J\x1b]0;x\x07/bin/1.0/1/x86_64");
+    std::fs::create_dir_all(&evil).unwrap();
+    std::fs::write(evil.join("pkg-meta"), b"not a manifest").unwrap();
+
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.unreadable.len(), 1, "{:?}", t.unreadable);
+    assert!(t.unreadable[0].contains("pkgs/?[2J?]0;x?/bin"), "{:?}", t.unreadable);
+}
+
 #[test]
 fn a_triple_is_exactly_three_rounds_of_one_generation() {
     let d = Deployment::new();

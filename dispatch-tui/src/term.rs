@@ -16,7 +16,7 @@ pub const MAIN_SCREEN: &str = "\x1b[?1049l";
 
 pub use crate::style::{
     BOLD, CYAN, DIM, GREEN, GREY, MARGIN, ON_BAR, ON_DANGER, ON_KEY, ON_SEL, ON_WARN, RED,
-    RESET, REVERSE, YELLOW, take_visible, visible_len, wrap,
+    RESET, REVERSE, YELLOW, plain, take_visible, visible_len, wrap,
 };
 
 /// Restores the terminal on drop, including on a panic unwind -- a console

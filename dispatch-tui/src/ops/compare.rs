@@ -44,6 +44,7 @@
 
 use crate::error::Error;
 use crate::ops::topology::Topology;
+use crate::style::plain;
 use pkg_format::Manifest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -252,28 +253,28 @@ fn link(lower: &Round, upper: &Round, seen: &Lineage) -> Link {
     if seen.sampled == 0 {
         return match upper.floor.as_deref() {
             Some(f) if f == lower.name => Link::Assumed,
-            Some(f) => Link::Broken(format!(
+            Some(f) => Link::Broken(plain(&format!(
                 "{} is floored on {f}, not on {}",
                 upper.name, lower.name
-            )),
+            ))),
             None => Link::Unknown,
         };
     }
     if seen.floors.len() > 1 {
         let mut named: Vec<&str> = seen.floors.keys().map(String::as_str).collect();
         named.sort_unstable();
-        return Link::Broken(format!(
+        return Link::Broken(plain(&format!(
             "{} was built against more than one floor ({}), so it is not one round",
             upper.name,
             named.join(", ")
-        ));
+        )));
     }
     match seen.floor() {
         Some(f) if f == lower.name => Link::Holds,
-        Some(f) => Link::Broken(format!(
+        Some(f) => Link::Broken(plain(&format!(
             "{} was built against {f}, not against {}",
             upper.name, lower.name
-        )),
+        ))),
         None => Link::Unknown,
     }
 }
@@ -563,7 +564,7 @@ pub fn run(sel: &Selection, on: &mut dyn FnMut(Event)) -> Result<Triple, Error> 
         read[i] = fps.len();
         lineage[i] = seen;
         for b in bad {
-            unreadable.push(format!("{}: {b}", round.name));
+            unreadable.push(plain(&format!("{}: {b}", round.name)));
         }
         rounds.push(fps);
     }
@@ -757,10 +758,10 @@ pub fn localize(drift: &Drift) -> Result<Vec<String>, Error> {
     let Drift::Content { first, witness, .. } = drift else {
         return Ok(Vec::new());
     };
-    Ok(fixed_point::delta(
-        &read_manifest(first)?,
-        &read_manifest(witness)?,
-    ))
+    Ok(fixed_point::delta(&read_manifest(first)?, &read_manifest(witness)?)
+        .iter()
+        .map(|l| plain(l))
+        .collect())
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, Error> {

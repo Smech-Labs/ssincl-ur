@@ -344,7 +344,7 @@ impl Compare {
             let line = format!(
                 "{} {} {}",
                 super::cell(word, 8, colour, sel),
-                super::cell(&d.coord().to_string(), 46, "", sel),
+                super::cell(&term::plain(&d.coord().to_string()), 46, "", sel),
                 super::cell(tag, 13, term::GREY, sel),
             );
             out.push_str(&super::row(&line, w, sel));
