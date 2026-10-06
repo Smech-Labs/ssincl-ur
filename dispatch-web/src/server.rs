@@ -319,6 +319,17 @@ impl Server {
     }
 
     pub async fn run_async(self) -> Result<(), Error> {
+        let listener = tokio::net::TcpListener::bind(self.config.listen)
+            .await
+            .map_err(|e| Error::Server(format!("bind {}: {e}", self.config.listen)))?;
+        self.serve_on(listener, shutdown_signal()).await
+    }
+
+    pub(crate) async fn serve_on(
+        self,
+        listener: tokio::net::TcpListener,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> Result<(), Error> {
         let token_note = if self.viewer_token.is_some() {
             " (viewer token loaded)"
         } else {
@@ -376,9 +387,6 @@ impl Server {
             crate::host_guard::check,
         ));
 
-        let listener = tokio::net::TcpListener::bind(config.listen)
-            .await
-            .map_err(|e| Error::Server(format!("bind {}: {e}", config.listen)))?;
         let bound = listener
             .local_addr()
             .map_err(|e| Error::Server(format!("local_addr: {e}")))?;
@@ -399,7 +407,7 @@ impl Server {
             }),
         );
         tokio::pin!(serve_fut);
-        let sig_fut = shutdown_signal();
+        let sig_fut = shutdown;
         tokio::pin!(sig_fut);
         tokio::select! {
             res = &mut serve_fut => {
@@ -2878,5 +2886,122 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+
+    struct Running {
+        addr: std::net::SocketAddr,
+        stop: tokio::sync::oneshot::Sender<()>,
+        task: tokio::task::JoinHandle<Result<(), Error>>,
+    }
+
+    async fn start(server: Server) -> Running {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(server.serve_on(listener, async {
+            let _ = rx.await;
+        }));
+        Running { addr, stop, task }
+    }
+
+    impl Running {
+        async fn shutdown(self) {
+            let _ = self.stop.send(());
+            self.task.await.unwrap().unwrap();
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, method: &str, path: &str, host: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (status, text)
+    }
+
+    async fn get_local(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+        http(addr, "GET", path, "localhost").await
+    }
+
+    fn unwired(tmp: &Path) -> Server {
+        let config = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            socket_path: tmp.join("absent-api.sock"),
+            designer_api_socket: Some(tmp.join("absent-designer.sock")),
+            license_api_socket: Some(tmp.join("absent-license.sock")),
+            cve_api_socket: Some(tmp.join("absent-cve.sock")),
+            malware_api_socket: Some(tmp.join("absent-malware.sock")),
+            ..Config::default()
+        };
+        Server::from_config(config).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_built_router_serves_assets_and_proxies_to_absent_sockets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = start(unwired(tmp.path())).await;
+        for (path, kind) in [
+            ("/", "text/html"),
+            ("/bundle.js", "javascript"),
+            ("/editor.js", "javascript"),
+            ("/style.css", "text/css"),
+            ("/recipe-schema.json", "application/json"),
+            ("/reference.json", "application/json"),
+        ] {
+            let (status, text) = get_local(app.addr, path).await;
+            assert_eq!(status, 200, "{path}");
+            assert!(text.to_ascii_lowercase().contains(kind), "{path}: no {kind}");
+        }
+        for path in [
+            "/api/v1/jobs",
+            "/designer/v1/closures",
+            "/designer/v1/proposals/p1/diff",
+            "/license/v1/x",
+            "/cve/v1/x",
+            "/malware/v1/x",
+        ] {
+            assert_eq!(get_local(app.addr, path).await.0, 502, "{path}");
+        }
+        assert_eq!(get_local(app.addr, "/no/such/route").await.0, 404);
+        assert_eq!(http(app.addr, "GET", "/", "evil.example").await.0, 421);
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn every_local_read_is_404_without_a_data_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = start(unwired(tmp.path())).await;
+        for path in [
+            "/local/catalog",
+            "/local/designer",
+            "/local/candidates",
+            "/local/packages",
+            "/local/supply-chain",
+            "/local/images",
+            "/local/repos",
+            "/local/runs",
+            "/local/scratch",
+            "/local/stages",
+            "/local/trust",
+            "/local/diskfree",
+            "/local/upstreams",
+            "/local/search?q=x",
+            "/local/sets",
+            "/local/paths",
+            "/local/tests",
+        ] {
+            let (status, text) = get_local(app.addr, path).await;
+            assert_eq!(status, 404, "{path}: {text}");
+        }
+        for path in ["/local/blessed", "/local/federation", "/local/federated-repos"] {
+            assert_eq!(get_local(app.addr, path).await.0, 200, "{path}");
+        }
+        app.shutdown().await;
     }
 }
