@@ -10,81 +10,109 @@ dispatch\.toml \- operator policy for the dispatcher build host
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]/etc/dispatcher/dispatch\.toml\f[R] is the operator\-owned policy file of the
-producer\-side stack: the \f[CR]dispatch\f[R] daemon, its subprocess workers, and
-dispatch\-web(1)\. It is TOML, owned by root, group \f[CR]dispatch\f[R], mode 0640\. The
-daemon reads it and never writes it\.
+A build host has a handful of decisions that belong to whoever runs it, not to
+the software\. How many builds run at once\. How long a failed build tree is kept
+around\. How often images get recomposed\. Whether the web UI is reachable from
+the LAN\. Those all live in this one file\.
+.PP
+It's read by the producer\-side stack: the \f[CR]dispatch\f[R] daemon, its subprocess
+workers, and dispatch\-web(1)\. It's TOML, owned by root, group \f[CR]dispatch\f[R], mode
+0640\. The daemon reads it and never writes it, and it refuses to start without
+it\.
+
+.SS "Where does it come from?"
 .PP
 tmpfiles seeds it from \f[CR]/usr/share/factory/etc/dispatcher/dispatch\.toml\f[R] when
-it is absent, and never again, so edits survive every upgrade\. To start over,
-delete the file and run \f[CR]systemd\-tmpfiles \-\-create\f[R]\. The daemon refuses to
-start without it\.
+it's missing, and never again\. Your edits survive every upgrade\. If you want to
+start over, delete the file and run \f[CR]systemd\-tmpfiles \-\-create\f[R]\.
 .PP
 The factory file shows every key at its built\-in default, commented out\.
-Uncomment a key to tune it, or to pin today's value against a future default
-change\.
+Uncomment a key to tune it\. Or uncomment it as\-is, to pin today's value
+against a future change of the default\.
+
+.SS "When do changes apply?"
 .PP
-Changes take effect when the reading service restarts: \f[CR]dispatcher\.service\f[R]
-for every section but \f[CR][web]\f[R], \f[CR]dispatch\-web\.service\f[R] for \f[CR][web]\f[R]\.
+When the service that reads them restarts\. That's \f[CR]dispatcher\.service\f[R] for
+every section but \f[CR][web]\f[R], and \f[CR]dispatch\-web\.service\f[R] for \f[CR][web]\f[R]\.
+
+.SS "What isn't here?"
 .PP
-What is \f[I]not\f[R] here, deliberately:
+Three things, on purpose:
 .RS
 .IP \(bu 4
 The topology: registries, stage repos, and which repo is the scratch floor\.
-The layout API rewrites it at runtime, so it lives in
+The layout API rewrites that at runtime, so it lives in
 \f[CR]/var/lib/dispatcher/topology\.toml\f[R], which the daemon owns\.
 .IP \(bu 4
 Key material\. Signing seeds and the auth verify key are files under
-\f[CR]/var/lib/dispatcher/keys/\f[R], written by \f[CR]dispatch init\f[R]\. No secret ever
-appears in this file; a key that needs a secret names a file holding it\.
+\f[CR]/var/lib/dispatcher/keys/\f[R], written by \f[CR]dispatch init\f[R]\. Installing or
+revoking a key is a filesystem act, never an edit here\. No secret ever
+appears in this file; a key that needs one names a file that holds it\.
 .IP \(bu 4
-Paths\. They are fixed by the deployment layout\.
+Paths\. The deployment layout fixes those\.
 .RE
 
 .SH "TOP\-LEVEL KEYS"
 .TP
 \f[B]\f[CB]worker_mode\f[B] = \f[CB]"subprocess"\f[B] | \f[CB]"noop"\f[B]\f[R]
-How a build job runs\. \f[CR]subprocess\f[R] (the default) runs each build in a
-supervised worker process; \f[CR]noop\f[R] runs nothing and is for testing the
+How a build job runs\. \f[CR]subprocess\f[R], the default, runs each build in a
+supervised worker process\. \f[CR]noop\f[R] runs nothing at all; it's for testing the
 daemon itself\.
 .TP
 \f[B]\f[CB]worker_run_pipeline\f[B] = \f[BI]bool\f[B]\f[R]
-Whether a worker fetches, builds, checks reproducibility, signs and
-publishes\. Default \f[CR]true\f[R]\. \f[CR]false\f[R] fails every build job without building
-anything; compose jobs are unaffected\.
+Whether a worker actually fetches, builds, checks reproducibility, signs
+and publishes\. Default \f[CR]true\f[R]\. With \f[CR]false\f[R], every build job fails without
+building anything\. Compose jobs aren't affected\.
 .TP
 \f[B]\f[CB]seccomp_deny_action\f[B] = \f[CB]"fatal"\f[B] | \f[CB]"softgap"\f[B] | \f[CB]"errno"\f[B]\f[R]
-What a build sandbox does with a syscall its seccomp allowlist does not
-name\. \f[CR]fatal\f[R] (the built\-in default) kills the build with SIGSYS and a
-coredump\. \f[CR]softgap\f[R] keeps the dangerous deny set fatal but returns ENOSYS
-for the unclassified tail, so a build tool reaching for a benign unlisted
-syscall degrades instead of dying\. \f[CR]errno\f[R] returns ENOSYS for every blocked
-syscall\. The factory file sets \f[CR]softgap\f[R]\. A recipe's \f[CR][build] seccomp\f[R]
-overrides this per package\.
+What a build sandbox does with a syscall its seccomp allowlist doesn't
+name\.
+.RS
+.IP \(bu 4
+\f[CR]fatal\f[R], the built\-in default: kill the build with SIGSYS and a coredump\.
+.IP \(bu 4
+\f[CR]softgap\f[R]: the dangerous deny set stays fatal, but the unclassified tail
+returns ENOSYS\. A build tool reaching for a harmless syscall nobody
+listed yet degrades, instead of dying\.
+.IP \(bu 4
+\f[CR]errno\f[R]: every blocked syscall returns ENOSYS\.
+.RE
+.IP
+The factory file sets \f[CR]softgap\f[R]\. \f[CR]fatal\f[R] is good for hunting allowlist
+gaps, and noisy everywhere else\. A recipe's \f[CR][build] seccomp\f[R] overrides
+this per package\. Any other spelling is a parse error, not a quiet
+default\.
 .TP
 \f[B]\f[CB]max_parallel_builds\f[B] = \f[BI]N\f[B]\f[R]
-Concurrent worker processes across all runs\. Default: half the available
-parallelism, at least 1\.
+Worker processes running at once, across all runs\. Default: half the
+available parallelism, at least 1\. The factory file leaves it unset on
+purpose, so it scales with the machine\. Set it only to cap build load
+below that\.
 .TP
 \f[B]\f[CB]interrupt_retry_cap\f[B] = \f[BI]N\f[B]\f[R]
-How many times a job interrupted by a daemon death (crash, SIGKILL, reboot)
-is resumed before it fails\. Default 3\. Without a cap, a job that kills the
-daemon on every boot wedges it in a restart loop\.
+How many times a job interrupted by a daemon death (crash, SIGKILL,
+reboot) is resumed before it's failed\. Default 3\. Without a cap, a job
+that kills the daemon on every boot would wedge it in a restart loop\.
 .TP
 \f[B]\f[CB]license_reference_dir\f[B] = \f[BI]"DIR"\f[B]\f[R]
-Directory of SPDX reference texts (\f[I]id\f[R]\f[CR]\.txt\f[R]) that extends the bundled
-license\-template corpus during license discovery\. Default unset: the
-bundled corpus only\. Set but unreadable or empty fails the build\.
+A directory of SPDX reference texts (\f[I]id\f[R]\f[CR]\.txt\f[R]) that extends the bundled
+license\-template corpus during license discovery\. Unset by default, which
+means the bundled corpus only\. Set but unreadable or empty fails the
+build\.
 
 .SH "THE [gc] TABLE"
 .PP
-Reclaims per\-job build trees under \f[CR]/var/cache/dispatcher/work/\f[R] and logs\. A
-succeeded job's tree is reaped as soon as it finishes; a failed one is kept
-while it is both among the newest \f[CR]max_kept_failures\f[R] and younger than
-\f[CR]work_retention_days\f[R]\.
+Build trees are big, somewhere between 250 MB and 1 GB each, and a build host
+makes a lot of them\. This table reclaims the per\-job trees under
+\f[CR]/var/cache/dispatcher/work/\f[R], and the logs\.
+.PP
+A job that succeeded has its tree reaped as soon as it finishes\. A failed one
+is kept, as long as it's both among the newest \f[CR]max_kept_failures\f[R] and younger
+than \f[CR]work_retention_days\f[R]\. That's what you go digging through when a build
+breaks\.
 .TP
 \f[B]\f[CB]enabled\f[B] = \f[BI]bool\f[B]\f[R]
-Default \f[CR]true\f[R]\. \f[CR]false\f[R] stops the eager reap and the sweep; \f[CR]dispatch gc\f[R]
+Default \f[CR]true\f[R]\. \f[CR]false\f[R] stops the eager reap and the sweep\. \f[CR]dispatch gc\f[R]
 still works\.
 .TP
 \f[B]\f[CB]work_retention_days\f[B] = \f[BI]N\f[B]\f[R]
@@ -98,24 +126,27 @@ Succeeded designer closure and scratch trees kept for inspection, newest
 first\. Default 20\.
 .TP
 \f[B]\f[CB]log_retention_days\f[B] = \f[BI]N\f[B]\f[R]
-Default 5, independent of the work tree's lifetime\.
+Default 5\. It doesn't depend on how long the work tree lives\.
 .TP
 \f[B]\f[CB]sweep_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 3600\.
 .TP
 \f[B]\f[CB]min_free_bytes\f[B] = \f[BI]N\f[B]\f[R]
-Disk\-pressure floor for the filesystem holding the work trees\. Below it the
-sweep reaps the oldest kept failures ahead of the windows above\. Default
-53687091200 (50 GiB); 0 disables\.
+A disk\-pressure floor for the filesystem holding the work trees\. Below it,
+the sweep reaps the oldest kept failures ahead of the windows above\. A
+burst of crashing builds fills a disk long before a 7\-day window trips\.
+Default 53687091200 (50 GiB); 0 disables it\.
 .TP
 \f[B]\f[CB]pressure_check_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
-How often free space is checked against that floor\. Default 60\.
+How often free space is checked against that floor\. It's one statvfs, so
+it runs far more often than the sweep\. Default 60\.
 
 .SH "THE [converge] TABLE"
 .PP
-Drives each registry toward its stage repo: builds recipes missing at their
-current N\-V\-R whose build dependencies are present\. \f[CR]dispatch\-cli converge\f[R]
-still works as a one\-shot when this is disabled\.
+Convergence is the daemon driving each registry toward its stage repo\. It
+builds recipes that are missing at their current N\-V\-R, whose build
+dependencies are present\. When this is disabled, \f[CR]dispatch\-cli converge\f[R] still
+works as a one\-shot\.
 .TP
 \f[B]\f[CB]enabled\f[B] = \f[BI]bool\f[B]\f[R]
 Default \f[CR]true\f[R]\.
@@ -127,90 +158,108 @@ Default 120\.
 Convergence builds in flight at once\. Default 4\.
 .TP
 \f[B]\f[CB]arch\f[B] = \f[BI]"ARCH"\f[B]\f[R]
-Architecture the built\-state check matches\. Default \f[CR]x86_64\f[R]\.
+The architecture the built\-state check matches\. Default \f[CR]x86_64\f[R]\.
 .TP
 \f[B]\f[CB]retry_base_secs\f[B] = \f[BI]N\f[B]\f[R]
-Delay before retrying a same\-input failure, doubling with each consecutive
-failure\. Default 3600\.
+How long before a same\-input failure is retried\. It doubles with each
+consecutive failure\. Default 3600\.
 .TP
 \f[B]\f[CB]max_auto_retries\f[B] = \f[BI]N\f[B]\f[R]
-Retries after the first attempt; then the recipe is suppressed until its
-inputs change or an operator rebuilds it\. Default 3\.
+Retries after the first attempt\. After that the recipe is suppressed,
+until its inputs change or an operator rebuilds it\. Self\-healing shouldn't
+turn into retrying forever\. Default 3\.
 
 .SH "THE [compose] TABLE"
 .PP
-The composition drift sweep, image\-store retention, and what an image build
-publishes beside its artifact\. A composition descriptor says what to compose;
-how often this machine is willing to is set here\.
+The composition drift sweep, how many images are kept, and what an image build
+publishes next to its artifact\. A composition descriptor says \f[I]what\f[R] to
+compose\. How often this machine is willing to do it is a property of the
+machine, so it goes here, not in a descriptor somebody keeps in git\.
 .TP
 \f[B]\f[CB]enabled\f[B] = \f[BI]bool\f[B]\f[R]
-The automatic sweep\. Default \f[CR]true\f[R]\. A manual compose request works either
-way\.
+The automatic sweep\. Default \f[CR]true\f[R]\. A manual compose request works
+either way\.
 .TP
 \f[B]\f[CB]interval_secs\f[B] = \f[BI]N\f[B]\f[R]
-Default 300\. The sweep also wakes when a build completes\.
+Default 300\. The sweep also wakes up when a build completes, since a
+publish may have moved a closure\. So this is the limit on how stale a drift
+check can get, not the only time one happens\.
 .TP
 \f[B]\f[CB]max_in_flight\f[B] = \f[BI]N\f[B]\f[R]
-Default 1\.
+Default 1\. A disk composition writes gigabytes, and two at once mostly get
+in each other's way\.
 .TP
 \f[B]\f[CB]hold_off_secs\f[B] = \f[BI]N\f[B]\f[R]
-Minimum time between two successful builds of one composition\. Drift inside
-the window is deferred, not dropped\. Default 3600\.
+The minimum time between two successful builds of one composition\. Drift
+inside that window is put off, not dropped: the first pass after it
+dispatches\. Without this, a 4 GiB image would recompose on every publish
+that touches its closure\. Default 3600\.
 .TP
 \f[B]\f[CB]retry_base_secs\f[B] = \f[BI]N\f[B]\f[R]
-Backoff after a failed compose, doubling per consecutive failure\. Default
-3600\.
+Backoff after a failed compose, doubling per consecutive failure\. It runs
+on its own clock, since \f[CR]hold_off_secs\f[R] counts from the last published
+build, and a failure never produces one\. Default 3600\.
 .TP
 \f[B]\f[CB]max_auto_retries\f[B] = \f[BI]N\f[B]\f[R]
-Default 3\.
+Retries after the first attempt\. Default 3\.
 .TP
 \f[B]\f[CB]keep_builds\f[B] = \f[BI]N\f[B]\f[R]
-Builds kept per composition\. Default 5\.
+Builds kept per composition, not globally\. Image sizes differ by two orders
+of magnitude, and a global count would let one composition's cadence evict
+another's history\. Default 5\.
 .TP
 \f[B]\f[CB]pkg_binary\f[B] = \f[BI]"PATH"\f[B]\f[R]
 The binary a compose job runs\. Default \f[CR]/usr/bin/pkg\f[R]\.
 .TP
 \f[B]\f[CB]resolve_timeout_secs\f[B] = \f[BI]N\f[B]\f[R]
-Limit on the sweep's \f[CR]pkg compose \-\-dry\-run\f[R]; a timeout reads as
+Time limit on the sweep's \f[CR]pkg compose \-\-dry\-run\f[R]\. A timeout reads as
 unresolvable\. Default 600; 0 means no limit\.
 .TP
 \f[B]\f[CB]timeout_secs\f[B] = \f[BI]N\f[B]\f[R]
-Limit on one real compose; the job fails on expiry\. Default 7200; 0 means
-no limit\.
+Time limit on one real compose\. The job fails when it runs out\. Default
+7200; 0 means no limit\.
 .TP
 \f[B]\f[CB]sbom\f[B] = [ \f[BI]format\f[B], \.\.\. ]\f[R]
-SBOM formats written beside every image: \f[CR]spdx\f[R], \f[CR]cyclonedx\f[R]\. Default both;
-empty writes none\.
+SBOM formats written beside every image: \f[CR]spdx\f[R], \f[CR]cyclonedx\f[R]\. Default
+both; an empty list writes none\.
 .TP
 \f[B]\f[CB]licenses\f[B] = \f[BI]bool\f[B]\f[R]
 Whether a license report is written beside every image\. Default \f[CR]true\f[R]\.
+.PP
+The SBOMs and the license report are hashed into the image's metadata, so the
+build's existing signature covers them too\. No second key, no second step\.
 
 .SH "THE [federation] TABLE"
 .PP
-Polls each remote stage repo (one carrying a url) into the upstream cache and
-reaps blobs no upstream references\. \f[CR]dispatch base\-sync\f[R] still works as a
-one\-shot when this is disabled\.
+A stage repo that carries a \f[CR]url\f[R] is remote\. This table polls each of those
+into the local upstream cache, and reaps blobs no upstream references any more\.
+When it's disabled, \f[CR]dispatch base\-sync\f[R] still works as a one\-shot\.
 .TP
 \f[B]\f[CB]enabled\f[B] = \f[BI]bool\f[B]\f[R]
 Default \f[CR]true\f[R]\.
 .TP
 \f[B]\f[CB]poll_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
-Default 3600\. A cheap timestamp check; a full fetch only when it advanced\.
+Default 3600\. Each poll is a cheap timestamp check; a full fetch only
+happens when it moved\.
 .TP
 \f[B]\f[CB]gc_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 86400\.
 .TP
 \f[B]\f[CB]retention_days\f[B] = \f[BI]N\f[B]\f[R]
-Grace before an unreferenced blob is reaped\. Default 14\.
+Grace period before an unreferenced blob is reaped\. An upstream that drops
+a package and adds it back shortly after shouldn't cost a re\-download\.
+Default 14\.
 .TP
 \f[B]\f[CB]min_free_bytes\f[B] = \f[BI]N\f[B]\f[R]
 Below this many free bytes on the cache filesystem, unreferenced blobs are
-reaped ahead of the grace\. Default 21474836480 (20 GiB); 0 disables\.
+reaped ahead of the grace period\. Default 21474836480 (20 GiB); 0 disables
+it\.
 
 .SH "THE [trust] TABLE"
 .PP
-Freshness of the repos this daemon signs\. A repo is public once its root key
-is offline; internal repos ignore these and keep a far\-future expiry\.
+How fresh the repos this daemon signs have to stay\. A repo counts as public
+once its root key is offline\. Internal repos ignore these and keep a
+far\-future expiry\.
 .TP
 \f[B]\f[CB]timestamp_ttl_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 345600 (4 days)\.
@@ -221,14 +270,14 @@ days)\.
 .TP
 \f[B]\f[CB]heartbeat_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
 How often every public repo's timestamp is re\-signed\. Default 21600; 0
-disables\.
+disables it\.
 .TP
 \f[B]\f[CB]root_expiry_warn_days\f[B] = \f[BI]N\f[B]\f[R]
-Alert when the newest root expires sooner\. Default 90\.
+Alert when the newest root expires sooner than this\. Default 90\.
 .TP
 \f[B]\f[CB]probe_urls\f[B] = [ \f[BI]url\f[B], \.\.\. ]\f[R]
 Public repo base URLs whose published \f[CR]metadata/timestamp\.json\f[R] is probed,
-to catch a dead mirror or a stuck push\. Default empty\.
+to catch a dead mirror or a push that got stuck\. Default empty\.
 .TP
 \f[B]\f[CB]probe_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 3600\.
@@ -245,33 +294,36 @@ A file holding a bearer token, for a topic that needs one\.
 
 .SH "THE [web] TABLE"
 .PP
-Read by dispatch\-web(1), ignored by the daemon\. Unknown keys in this table,
-and an address that does not parse, stop \f[CR]dispatch\-web\f[R] from starting, so a
-typo cannot silently leave it on loopback\.
+Read by dispatch\-web(1)\. The daemon ignores it\.
 .TP
 \f[B]\f[CB]listen\f[B] = \f[BI]"ADDR:PORT"\f[B]\f[R]
 The web UI's bind address\. Default \f[CR]127\.0\.0\.1:8081\f[R]\.
 .TP
 \f[B]\f[CB]allowed_hosts\f[B] = [ \f[BI]name\f[B], \.\.\. ]\f[R]
-\f[CR]Host\f[R] header names accepted beside localhost, this machine's hostname and
-its first label, and IP literals\. Default empty\. Any other name gets 421
-Misdirected Request, which is the guard against DNS rebinding\.
+\f[CR]Host\f[R] header names accepted on top of localhost, this machine's hostname
+and its first label, and IP literals\. Default empty\. Any other name gets a
+421 Misdirected Request\. That's the guard against DNS rebinding\.
+.PP
+Unlike the rest of this file, \f[CR][web]\f[R] is strict\. An unknown key in it, or an
+address that doesn't parse, stops \f[CR]dispatch\-web\f[R] from starting\. A typo
+shouldn't silently leave the UI on loopback when you meant to open it up\.
 
 .SH "LEGACY KEYS"
 .PP
-Still parsed, not to be set on a new host: \f[CR]scratch_buildroot_repo\f[R] (alias
-\f[CR]default_buildroot_repo\f[R]) seeds the scratch floor once when no repo in the
-topology carries it; \f[CR]scratch_repo_root\f[R] and \f[CR]attestation_key_seed_hex\f[R] are
-development\-only\.
+Still parsed, but don't set them on a new host\. \f[CR]scratch_buildroot_repo\f[R]
+(alias \f[CR]default_buildroot_repo\f[R]) seeds the scratch floor once, when no repo in
+the topology carries it\. \f[CR]scratch_repo_root\f[R] and \f[CR]attestation_key_seed_hex\f[R] are
+for development only\.
 
 .SH "NOTES"
 .PP
-Unknown keys outside \f[CR][web]\f[R] are ignored rather than refused\. Check a change
-against the factory file or this page\.
+Outside \f[CR][web]\f[R], an unknown key is ignored, not refused\. So a misspelled key
+does nothing at all, quietly\. Check a change against the factory file or this
+page\.
 
 .SH "EXAMPLES"
-.PP
-Serving the web UI on the LAN:
+
+.SS "Serving the web UI on the LAN"
 .RS
 .PP
 .nf
@@ -281,10 +333,10 @@ allowed_hosts = ["ur\-build\.lan"]
 .fi
 .RE
 .PP
-Anyone who can reach the port reads the dashboard; every write still needs the
-caller's own token\. Widen it only on a trusted network\.
-.PP
-Alerts to ntfy:
+Anyone who can reach the port can read the dashboard\. Every write still needs
+the caller's own token\. Only widen it on a network you trust\.
+
+.SS "Alerts to ntfy"
 .RS
 .PP
 .nf
@@ -293,8 +345,8 @@ ntfy_url = "https://ntfy\.example\.org/builds"
 ntfy_token_file = "/etc/dispatcher/ntfy\.token"
 .fi
 .RE
-.PP
-A build host that recomposes images at most every six hours:
+
+.SS "Recomposing images at most every six hours"
 .RS
 .PP
 .nf
@@ -309,7 +361,7 @@ hold_off_secs = 21600
 This file\.
 .TP
 \f[B]\f[CB]/usr/share/factory/etc/dispatcher/dispatch\.toml\f[B]\f[R]
-The shipped defaults it is seeded from\.
+The shipped defaults it's seeded from\.
 .TP
 \f[B]\f[CB]/var/lib/dispatcher/topology\.toml\f[B]\f[R]
 Registries and stage repos, written by the daemon\.

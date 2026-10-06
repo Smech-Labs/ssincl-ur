@@ -16,19 +16,52 @@ dispatch\-web \- web UI and HTTP proxy for the dispatcher build host
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]dispatch\-web\f[R] serves the build host's web dashboard and proxies the browser
-to the dispatcher, designer\-api, license\-api, cve\-api and malware\-api, which
-listen on Unix sockets only\. The dashboard is read\-only by default: proxied
-reads carry a Viewer\-role token that \f[CR]dispatch\-web\f[R] holds, and every write
-needs the caller's own token\.
+The dispatcher, designer\-api, license\-api, cve\-api and malware\-api all listen
+on Unix sockets, and nothing else\. None of them opens a TCP port\. But you
+still want to look at your build host from a browser\.
 .PP
-It runs as \f[CR]dispatch\-web\.service\f[R] under the \f[CR]dispatch\f[R] user\.
+\f[CR]dispatch\-web\f[R] is the one piece that does listen on TCP\. It serves the build
+host's dashboard, and it proxies the browser's requests through to those
+sockets\. It runs as \f[CR]dispatch\-web\.service\f[R], under the \f[CR]dispatch\f[R] user\.
+
+.SS "Who can do what?"
+.PP
+Looking is free\. Changing things isn't\.
+.PP
+\f[CR]dispatch\-web\f[R] holds a Viewer\-role token of its own, and adds it to any
+request it proxies to the dispatcher that doesn't already carry an
+\f[CR]Authorization\f[R] header\. The browser never sees that token\. So anyone who can
+reach the dashboard can read it, and that's the whole point of a dashboard\.
+.PP
+Every write needs the caller's own token\. Requests to designer\-api,
+license\-api, cve\-api and malware\-api get no Viewer token at all: the caller's
+token is forwarded unchanged, or there is none\. Accepting a proposal is a
+decision somebody has to put their name on\. The one exception is designer's
+read\-only review diffs, which do get the Viewer token\. A Viewer token can't
+satisfy a decision endpoint, so that grants nothing\.
+
+.SS "Where does the Viewer token come from?"
+.PP
+In layout mode, from \f[CR]/var/lib/dispatcher/keys/viewer\.token\f[R] if that file
+exists\. It's used as\-is, and it can't be renewed, since there's nothing behind
+it but the token itself\.
+.PP
+Otherwise \f[CR]dispatch\-web\f[R] mints one in\-process from the auth seed, valid for
+24 hours, and renews it at half its life\. A request never carries a token with
+less than half its life left\.
+.PP
+With neither, the server still starts, and says so on stderr\. Every proxied
+dispatcher read then gets a 401\.
 
 .SH "LISTENER"
+
+.SS "Who can reach it?"
 .PP
-The listener is \f[CR]127\.0\.0\.1:8081\f[R] unless the operator widens it\. On a deployed
-host, widen it in the \f[CR][web]\f[R] table of dispatch\.toml(5), not in a unit
-drop\-in:
+By default, only this machine\. The listener is \f[CR]127\.0\.0\.1:8081\f[R] until you
+widen it\.
+.PP
+On a deployed host, widen it in the \f[CR][web]\f[R] table of dispatch\.toml(5), not in
+a unit drop\-in:
 .RS
 .PP
 .nf
@@ -41,29 +74,50 @@ allowed_hosts = ["ur\-build\.lan"]
 then run \f[CR]systemctl restart dispatch\-web\f[R]\. \f[CR]\-\-listen\f[R] overrides \f[CR]listen\f[R], and
 \f[CR]\-\-allow\-host\f[R] adds to \f[CR]allowed_hosts\f[R]\.
 .PP
-A request whose \f[CR]Host\f[R] header names anything but localhost, this machine's
-hostname or its first label, an IP literal, or an allowed host is refused with
-421 Misdirected Request\. That stops a web page in a LAN browser from reading
-the dashboard by DNS rebinding\. A browser that reaches the UI by a DNS name the
-machine does not call itself needs that name in \f[CR]allowed_hosts\f[R]\.
-.PP
 Anyone who can reach a widened listener reads the dashboard\. Widen it only on
-a trusted network\.
+a network you trust\.
+
+.SS "Why is my browser getting 421?"
+.PP
+Because of DNS rebinding\. A web page on some other site, open in a browser on
+your LAN, can re\-resolve its own name to your build host and read the
+dashboard through that browser\. The reads need no credentials, so the only
+thing standing in the way is the \f[CR]Host\f[R] header\.
+.PP
+So a request whose \f[CR]Host\f[R] names anything other than the following is refused
+with 421 Misdirected Request:
+.RS
+.IP \(bu 4
+\f[CR]localhost\f[R]
+.IP \(bu 4
+this machine's hostname, or its first label
+.IP \(bu 4
+an IP literal
+.IP \(bu 4
+a name in \f[CR]allowed_hosts\f[R] or \f[CR]\-\-allow\-host\f[R]
+.RE
+.PP
+Names are compared without case and without a trailing dot\. If you reach the
+UI by a DNS name the machine doesn't call itself, put that name in
+\f[CR]allowed_hosts\f[R]\. A request with no \f[CR]Host\f[R] header at all passes, since a
+rebinding attack needs a browser, and a browser always sends one\.
 
 .SH "COMMANDS"
 
 .SS "serve (layout mode)"
 .PP
-The default\. Every path comes from the deployment layout: the dispatcher
-socket under \f[CR]/run/dispatcher/\f[R], keys, journals and repos under
-\f[CR]/var/lib/dispatcher/\f[R], caches under \f[CR]/var/cache/dispatcher/\f[R], and the \f[CR][web]\f[R]
-table of \f[CR]/etc/dispatcher/dispatch\.toml\f[R]\. A missing \f[CR]dispatch\.toml\f[R] or \f[CR][web]\f[R]
-table means the defaults\. An unreadable or malformed file, an unknown key in
-\f[CR][web]\f[R], or an address that does not parse fails startup\.
+The default, and what a deployed host runs\. Every path comes from the
+deployment layout: the dispatcher socket under \f[CR]/run/dispatcher/\f[R], keys,
+journals and repos under \f[CR]/var/lib/dispatcher/\f[R], caches under
+\f[CR]/var/cache/dispatcher/\f[R], and the \f[CR][web]\f[R] table of
+\f[CR]/etc/dispatcher/dispatch\.toml\f[R]\.
 .PP
-The Viewer token is read from \f[CR]/var/lib/dispatcher/keys/viewer\.token\f[R]; failing
-that, one is minted in\-process from the auth seed and renewed at half its
-24\-hour life\. With neither, the server starts and dispatcher reads return 401\.
+A missing \f[CR]dispatch\.toml\f[R], or one without a \f[CR][web]\f[R] table, means the
+defaults\. A file that can't be read or parsed, an unknown key in \f[CR][web]\f[R], or
+an address that doesn't parse fails startup\. A typo should never quietly fall
+back to loopback\.
+.PP
+\f[CR]serve\f[R] takes no positional arguments; the paths are fixed by the layout\.
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
 Re\-root the whole layout under \f[I]DIR\f[R], for a test tree\.
@@ -72,8 +126,8 @@ Re\-root the whole layout under \f[I]DIR\f[R], for a test tree\.
 Bind address, overriding \f[CR][web] listen\f[R]\.
 .TP
 \f[B]\f[CB]\-\-allow\-host\f[B] \f[BI]NAME\f[B]\f[R]
-Accept \f[I]NAME\f[R] as a \f[CR]Host\f[R] header, in addition to \f[CR][web] allowed_hosts\f[R]\.
-Repeatable\.
+Accept \f[I]NAME\f[R] as a \f[CR]Host\f[R] header, on top of \f[CR][web] allowed_hosts\f[R]\. Can be
+repeated\.
 .TP
 \f[B]\f[CB]\-\-designer\-dir\f[B] \f[BI]DIR\f[B]\f[R]
 Read the designer journal from \f[I]DIR\f[R]\f[CR]/journal\.sqlite\f[R]\.
@@ -85,13 +139,18 @@ Pin the trust and packages views to the repo at \f[I]DIR\f[R]\.
 Read scratch build output from \f[I]DIR\f[R]\.
 .TP
 \f[B]\f[CB]\-\-auth\-verify\-key\-file\f[B] \f[BI]PATH\f[B]\f[R]
-The token verify key, in place of the layout's\.
+The token verify key that gates upstream curation writes, in place of the
+one in \f[CR]/var/lib/dispatcher/keys/\f[R]\. A key named here has to load, or
+startup fails\. Without this flag, a missing or bad key in the layout only
+disables curation writes, and stderr says why\.
 
 .SS "serve (explicit\-config mode)"
 .PP
-Selected by \f[CR]\-\-config\f[R] or \f[CR]\-\-socket\f[R]\. Reads a standalone TOML config, by
-default \f[CR]/etc/dispatch/web\.toml\f[R] (missing means defaults), and proxies only the
-dispatcher socket\. For development; a deployed host uses layout mode\.
+For development\. A deployed host uses layout mode\.
+.PP
+Passing \f[CR]\-\-config\f[R] or \f[CR]\-\-socket\f[R] selects it\. It reads a standalone TOML
+config, by default \f[CR]/etc/dispatch/web\.toml\f[R] (missing means defaults), and
+proxies only the dispatcher socket\.
 .TP
 \f[B]\f[CB]\-\-config\f[B] \f[BI]PATH\f[B]\f[R]
 The config file\.
@@ -100,16 +159,16 @@ The config file\.
 The dispatcher socket\.
 .TP
 \f[B]\f[CB]\-\-listen\f[B], \f[CB]\-\-allow\-host\f[B]\f[R]
-As in layout mode\.
+Same as in layout mode\.
 
 .SS "check\-config"
 .PP
-Parse and validate an explicit\-mode config file without starting the server\.
-Prints \f[CR]ok\f[R] and exits 0, or prints the error\.
+Parses and validates an explicit\-mode config file without starting the
+server\. Prints \f[CR]ok\f[R] and exits 0, or prints the error\.
 
 .SS "version"
 .PP
-Print the version\.
+Prints the version\.
 
 .SH "EXIT STATUS"
 .TP
@@ -128,17 +187,23 @@ A usage error: a missing or unknown subcommand or flag\.
 The \f[CR][web]\f[R] table\.
 .TP
 \f[B]\f[CB]/var/lib/dispatcher/keys/viewer\.token\f[B]\f[R]
-A pre\-minted Viewer token, used in preference to minting\.
+A pre\-minted Viewer token\. When it exists, it wins over minting\.
 .TP
 \f[B]\f[CB]/var/lib/dispatcher/keys/auth\.seed\f[B]\f[R]
-The auth seed a Viewer token is minted from\.
+The auth seed a Viewer token is minted from\. \f[CR]auth\.seed\.hex\f[R] and
+\f[CR]auth\-dev\.seed\.hex\f[R] in the same directory are tried after it\.
+.TP
+\f[B]\f[CB]/var/lib/dispatcher/keys/auth\.pub\.hex\f[B]\f[R]
+The verify key for upstream curation writes, unless
+\f[CR]\-\-auth\-verify\-key\-file\f[R] names another\.
 .TP
 \f[B]\f[CB]/run/dispatcher/api\.sock\f[B]\f[R]
 The dispatcher socket\.
 
 .SH "EXAMPLES"
 .PP
-Reach the UI from a laptop without widening the listener:
+You don't have to widen the listener just to use the UI from a laptop\. An SSH
+tunnel does it:
 .RS
 .PP
 .nf
@@ -148,7 +213,7 @@ ssh \-L 8081:127\.0\.0\.1:8081 build\-host
 .PP
 then open \f[CR]http://localhost:8081/\f[R]\.
 .PP
-Try a wider bind once, without editing \f[CR]dispatch\.toml\f[R]:
+To try a wider bind once, without editing \f[CR]dispatch\.toml\f[R]:
 .RS
 .PP
 .nf

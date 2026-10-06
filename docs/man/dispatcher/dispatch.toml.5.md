@@ -11,77 +11,101 @@ dispatch.toml - operator policy for the dispatcher build host
 
 # DESCRIPTION
 
-`/etc/dispatcher/dispatch.toml` is the operator-owned policy file of the
-producer-side stack: the `dispatch` daemon, its subprocess workers, and
-dispatch-web(1). It is TOML, owned by root, group `dispatch`, mode 0640. The
-daemon reads it and never writes it.
+A build host has a handful of decisions that belong to whoever runs it, not to
+the software. How many builds run at once. How long a failed build tree is kept
+around. How often images get recomposed. Whether the web UI is reachable from
+the LAN. Those all live in this one file.
+
+It's read by the producer-side stack: the `dispatch` daemon, its subprocess
+workers, and dispatch-web(1). It's TOML, owned by root, group `dispatch`, mode
+0640. The daemon reads it and never writes it, and it refuses to start without
+it.
+
+## Where does it come from?
 
 tmpfiles seeds it from `/usr/share/factory/etc/dispatcher/dispatch.toml` when
-it is absent, and never again, so edits survive every upgrade. To start over,
-delete the file and run `systemd-tmpfiles --create`. The daemon refuses to
-start without it.
+it's missing, and never again. Your edits survive every upgrade. If you want to
+start over, delete the file and run `systemd-tmpfiles --create`.
 
 The factory file shows every key at its built-in default, commented out.
-Uncomment a key to tune it, or to pin today's value against a future default
-change.
+Uncomment a key to tune it. Or uncomment it as-is, to pin today's value
+against a future change of the default.
 
-Changes take effect when the reading service restarts: `dispatcher.service`
-for every section but `[web]`, `dispatch-web.service` for `[web]`.
+## When do changes apply?
 
-What is *not* here, deliberately:
+When the service that reads them restarts. That's `dispatcher.service` for
+every section but `[web]`, and `dispatch-web.service` for `[web]`.
+
+## What isn't here?
+
+Three things, on purpose:
 
 - The topology: registries, stage repos, and which repo is the scratch floor.
-  The layout API rewrites it at runtime, so it lives in
+  The layout API rewrites that at runtime, so it lives in
   `/var/lib/dispatcher/topology.toml`, which the daemon owns.
 - Key material. Signing seeds and the auth verify key are files under
-  `/var/lib/dispatcher/keys/`, written by `dispatch init`. No secret ever
-  appears in this file; a key that needs a secret names a file holding it.
-- Paths. They are fixed by the deployment layout.
+  `/var/lib/dispatcher/keys/`, written by `dispatch init`. Installing or
+  revoking a key is a filesystem act, never an edit here. No secret ever
+  appears in this file; a key that needs one names a file that holds it.
+- Paths. The deployment layout fixes those.
 
 # TOP-LEVEL KEYS
 
 `worker_mode` = `"subprocess"` | `"noop"`
-:   How a build job runs. `subprocess` (the default) runs each build in a
-    supervised worker process; `noop` runs nothing and is for testing the
+:   How a build job runs. `subprocess`, the default, runs each build in a
+    supervised worker process. `noop` runs nothing at all; it's for testing the
     daemon itself.
 
 `worker_run_pipeline` = *bool*
-:   Whether a worker fetches, builds, checks reproducibility, signs and
-    publishes. Default `true`. `false` fails every build job without building
-    anything; compose jobs are unaffected.
+:   Whether a worker actually fetches, builds, checks reproducibility, signs
+    and publishes. Default `true`. With `false`, every build job fails without
+    building anything. Compose jobs aren't affected.
 
 `seccomp_deny_action` = `"fatal"` | `"softgap"` | `"errno"`
-:   What a build sandbox does with a syscall its seccomp allowlist does not
-    name. `fatal` (the built-in default) kills the build with SIGSYS and a
-    coredump. `softgap` keeps the dangerous deny set fatal but returns ENOSYS
-    for the unclassified tail, so a build tool reaching for a benign unlisted
-    syscall degrades instead of dying. `errno` returns ENOSYS for every blocked
-    syscall. The factory file sets `softgap`. A recipe's `[build] seccomp`
-    overrides this per package.
+:   What a build sandbox does with a syscall its seccomp allowlist doesn't
+    name.
+
+    - `fatal`, the built-in default: kill the build with SIGSYS and a coredump.
+    - `softgap`: the dangerous deny set stays fatal, but the unclassified tail
+      returns ENOSYS. A build tool reaching for a harmless syscall nobody
+      listed yet degrades, instead of dying.
+    - `errno`: every blocked syscall returns ENOSYS.
+
+    The factory file sets `softgap`. `fatal` is good for hunting allowlist
+    gaps, and noisy everywhere else. A recipe's `[build] seccomp` overrides
+    this per package. Any other spelling is a parse error, not a quiet
+    default.
 
 `max_parallel_builds` = *N*
-:   Concurrent worker processes across all runs. Default: half the available
-    parallelism, at least 1.
+:   Worker processes running at once, across all runs. Default: half the
+    available parallelism, at least 1. The factory file leaves it unset on
+    purpose, so it scales with the machine. Set it only to cap build load
+    below that.
 
 `interrupt_retry_cap` = *N*
-:   How many times a job interrupted by a daemon death (crash, SIGKILL, reboot)
-    is resumed before it fails. Default 3. Without a cap, a job that kills the
-    daemon on every boot wedges it in a restart loop.
+:   How many times a job interrupted by a daemon death (crash, SIGKILL,
+    reboot) is resumed before it's failed. Default 3. Without a cap, a job
+    that kills the daemon on every boot would wedge it in a restart loop.
 
 `license_reference_dir` = *"DIR"*
-:   Directory of SPDX reference texts (*id*`.txt`) that extends the bundled
-    license-template corpus during license discovery. Default unset: the
-    bundled corpus only. Set but unreadable or empty fails the build.
+:   A directory of SPDX reference texts (*id*`.txt`) that extends the bundled
+    license-template corpus during license discovery. Unset by default, which
+    means the bundled corpus only. Set but unreadable or empty fails the
+    build.
 
 # THE \[gc] TABLE
 
-Reclaims per-job build trees under `/var/cache/dispatcher/work/` and logs. A
-succeeded job's tree is reaped as soon as it finishes; a failed one is kept
-while it is both among the newest `max_kept_failures` and younger than
-`work_retention_days`.
+Build trees are big, somewhere between 250 MB and 1 GB each, and a build host
+makes a lot of them. This table reclaims the per-job trees under
+`/var/cache/dispatcher/work/`, and the logs.
+
+A job that succeeded has its tree reaped as soon as it finishes. A failed one
+is kept, as long as it's both among the newest `max_kept_failures` and younger
+than `work_retention_days`. That's what you go digging through when a build
+breaks.
 
 `enabled` = *bool*
-:   Default `true`. `false` stops the eager reap and the sweep; `dispatch gc`
+:   Default `true`. `false` stops the eager reap and the sweep. `dispatch gc`
     still works.
 
 `work_retention_days` = *N*
@@ -95,24 +119,27 @@ while it is both among the newest `max_kept_failures` and younger than
     first. Default 20.
 
 `log_retention_days` = *N*
-:   Default 5, independent of the work tree's lifetime.
+:   Default 5. It doesn't depend on how long the work tree lives.
 
 `sweep_interval_secs` = *N*
 :   Default 3600.
 
 `min_free_bytes` = *N*
-:   Disk-pressure floor for the filesystem holding the work trees. Below it the
-    sweep reaps the oldest kept failures ahead of the windows above. Default
-    53687091200 (50 GiB); 0 disables.
+:   A disk-pressure floor for the filesystem holding the work trees. Below it,
+    the sweep reaps the oldest kept failures ahead of the windows above. A
+    burst of crashing builds fills a disk long before a 7-day window trips.
+    Default 53687091200 (50 GiB); 0 disables it.
 
 `pressure_check_interval_secs` = *N*
-:   How often free space is checked against that floor. Default 60.
+:   How often free space is checked against that floor. It's one statvfs, so
+    it runs far more often than the sweep. Default 60.
 
 # THE \[converge] TABLE
 
-Drives each registry toward its stage repo: builds recipes missing at their
-current N-V-R whose build dependencies are present. `dispatch-cli converge`
-still works as a one-shot when this is disabled.
+Convergence is the daemon driving each registry toward its stage repo. It
+builds recipes that are missing at their current N-V-R, whose build
+dependencies are present. When this is disabled, `dispatch-cli converge` still
+works as a one-shot.
 
 `enabled` = *bool*
 :   Default `true`.
@@ -124,90 +151,108 @@ still works as a one-shot when this is disabled.
 :   Convergence builds in flight at once. Default 4.
 
 `arch` = *"ARCH"*
-:   Architecture the built-state check matches. Default `x86_64`.
+:   The architecture the built-state check matches. Default `x86_64`.
 
 `retry_base_secs` = *N*
-:   Delay before retrying a same-input failure, doubling with each consecutive
-    failure. Default 3600.
+:   How long before a same-input failure is retried. It doubles with each
+    consecutive failure. Default 3600.
 
 `max_auto_retries` = *N*
-:   Retries after the first attempt; then the recipe is suppressed until its
-    inputs change or an operator rebuilds it. Default 3.
+:   Retries after the first attempt. After that the recipe is suppressed,
+    until its inputs change or an operator rebuilds it. Self-healing shouldn't
+    turn into retrying forever. Default 3.
 
 # THE \[compose] TABLE
 
-The composition drift sweep, image-store retention, and what an image build
-publishes beside its artifact. A composition descriptor says what to compose;
-how often this machine is willing to is set here.
+The composition drift sweep, how many images are kept, and what an image build
+publishes next to its artifact. A composition descriptor says *what* to
+compose. How often this machine is willing to do it is a property of the
+machine, so it goes here, not in a descriptor somebody keeps in git.
 
 `enabled` = *bool*
-:   The automatic sweep. Default `true`. A manual compose request works either
-    way.
+:   The automatic sweep. Default `true`. A manual compose request works
+    either way.
 
 `interval_secs` = *N*
-:   Default 300. The sweep also wakes when a build completes.
+:   Default 300. The sweep also wakes up when a build completes, since a
+    publish may have moved a closure. So this is the limit on how stale a drift
+    check can get, not the only time one happens.
 
 `max_in_flight` = *N*
-:   Default 1.
+:   Default 1. A disk composition writes gigabytes, and two at once mostly get
+    in each other's way.
 
 `hold_off_secs` = *N*
-:   Minimum time between two successful builds of one composition. Drift inside
-    the window is deferred, not dropped. Default 3600.
+:   The minimum time between two successful builds of one composition. Drift
+    inside that window is put off, not dropped: the first pass after it
+    dispatches. Without this, a 4 GiB image would recompose on every publish
+    that touches its closure. Default 3600.
 
 `retry_base_secs` = *N*
-:   Backoff after a failed compose, doubling per consecutive failure. Default
-    3600.
+:   Backoff after a failed compose, doubling per consecutive failure. It runs
+    on its own clock, since `hold_off_secs` counts from the last published
+    build, and a failure never produces one. Default 3600.
 
 `max_auto_retries` = *N*
-:   Default 3.
+:   Retries after the first attempt. Default 3.
 
 `keep_builds` = *N*
-:   Builds kept per composition. Default 5.
+:   Builds kept per composition, not globally. Image sizes differ by two orders
+    of magnitude, and a global count would let one composition's cadence evict
+    another's history. Default 5.
 
 `pkg_binary` = *"PATH"*
 :   The binary a compose job runs. Default `/usr/bin/pkg`.
 
 `resolve_timeout_secs` = *N*
-:   Limit on the sweep's `pkg compose --dry-run`; a timeout reads as
+:   Time limit on the sweep's `pkg compose --dry-run`. A timeout reads as
     unresolvable. Default 600; 0 means no limit.
 
 `timeout_secs` = *N*
-:   Limit on one real compose; the job fails on expiry. Default 7200; 0 means
-    no limit.
+:   Time limit on one real compose. The job fails when it runs out. Default
+    7200; 0 means no limit.
 
 `sbom` = \[ *format*, ... ]
-:   SBOM formats written beside every image: `spdx`, `cyclonedx`. Default both;
-    empty writes none.
+:   SBOM formats written beside every image: `spdx`, `cyclonedx`. Default
+    both; an empty list writes none.
 
 `licenses` = *bool*
 :   Whether a license report is written beside every image. Default `true`.
 
+The SBOMs and the license report are hashed into the image's metadata, so the
+build's existing signature covers them too. No second key, no second step.
+
 # THE \[federation] TABLE
 
-Polls each remote stage repo (one carrying a url) into the upstream cache and
-reaps blobs no upstream references. `dispatch base-sync` still works as a
-one-shot when this is disabled.
+A stage repo that carries a `url` is remote. This table polls each of those
+into the local upstream cache, and reaps blobs no upstream references any more.
+When it's disabled, `dispatch base-sync` still works as a one-shot.
 
 `enabled` = *bool*
 :   Default `true`.
 
 `poll_interval_secs` = *N*
-:   Default 3600. A cheap timestamp check; a full fetch only when it advanced.
+:   Default 3600. Each poll is a cheap timestamp check; a full fetch only
+    happens when it moved.
 
 `gc_interval_secs` = *N*
 :   Default 86400.
 
 `retention_days` = *N*
-:   Grace before an unreferenced blob is reaped. Default 14.
+:   Grace period before an unreferenced blob is reaped. An upstream that drops
+    a package and adds it back shortly after shouldn't cost a re-download.
+    Default 14.
 
 `min_free_bytes` = *N*
 :   Below this many free bytes on the cache filesystem, unreferenced blobs are
-    reaped ahead of the grace. Default 21474836480 (20 GiB); 0 disables.
+    reaped ahead of the grace period. Default 21474836480 (20 GiB); 0 disables
+    it.
 
 # THE \[trust] TABLE
 
-Freshness of the repos this daemon signs. A repo is public once its root key
-is offline; internal repos ignore these and keep a far-future expiry.
+How fresh the repos this daemon signs have to stay. A repo counts as public
+once its root key is offline. Internal repos ignore these and keep a
+far-future expiry.
 
 `timestamp_ttl_secs` = *N*
 :   Default 345600 (4 days).
@@ -218,14 +263,14 @@ is offline; internal repos ignore these and keep a far-future expiry.
 
 `heartbeat_interval_secs` = *N*
 :   How often every public repo's timestamp is re-signed. Default 21600; 0
-    disables.
+    disables it.
 
 `root_expiry_warn_days` = *N*
-:   Alert when the newest root expires sooner. Default 90.
+:   Alert when the newest root expires sooner than this. Default 90.
 
 `probe_urls` = \[ *url*, ... ]
 :   Public repo base URLs whose published `metadata/timestamp.json` is probed,
-    to catch a dead mirror or a stuck push. Default empty.
+    to catch a dead mirror or a push that got stuck. Default empty.
 
 `probe_interval_secs` = *N*
 :   Default 3600.
@@ -242,48 +287,51 @@ Where alerts go. With neither key set, alerts are only logged.
 
 # THE \[web] TABLE
 
-Read by dispatch-web(1), ignored by the daemon. Unknown keys in this table,
-and an address that does not parse, stop `dispatch-web` from starting, so a
-typo cannot silently leave it on loopback.
+Read by dispatch-web(1). The daemon ignores it.
 
 `listen` = *"ADDR:PORT"*
 :   The web UI's bind address. Default `127.0.0.1:8081`.
 
 `allowed_hosts` = \[ *name*, ... ]
-:   `Host` header names accepted beside localhost, this machine's hostname and
-    its first label, and IP literals. Default empty. Any other name gets 421
-    Misdirected Request, which is the guard against DNS rebinding.
+:   `Host` header names accepted on top of localhost, this machine's hostname
+    and its first label, and IP literals. Default empty. Any other name gets a
+    421 Misdirected Request. That's the guard against DNS rebinding.
+
+Unlike the rest of this file, `[web]` is strict. An unknown key in it, or an
+address that doesn't parse, stops `dispatch-web` from starting. A typo
+shouldn't silently leave the UI on loopback when you meant to open it up.
 
 # LEGACY KEYS
 
-Still parsed, not to be set on a new host: `scratch_buildroot_repo` (alias
-`default_buildroot_repo`) seeds the scratch floor once when no repo in the
-topology carries it; `scratch_repo_root` and `attestation_key_seed_hex` are
-development-only.
+Still parsed, but don't set them on a new host. `scratch_buildroot_repo`
+(alias `default_buildroot_repo`) seeds the scratch floor once, when no repo in
+the topology carries it. `scratch_repo_root` and `attestation_key_seed_hex` are
+for development only.
 
 # NOTES
 
-Unknown keys outside `[web]` are ignored rather than refused. Check a change
-against the factory file or this page.
+Outside `[web]`, an unknown key is ignored, not refused. So a misspelled key
+does nothing at all, quietly. Check a change against the factory file or this
+page.
 
 # EXAMPLES
 
-Serving the web UI on the LAN:
+## Serving the web UI on the LAN
 
     [web]
     listen = "0.0.0.0:8081"
     allowed_hosts = ["ur-build.lan"]
 
-Anyone who can reach the port reads the dashboard; every write still needs the
-caller's own token. Widen it only on a trusted network.
+Anyone who can reach the port can read the dashboard. Every write still needs
+the caller's own token. Only widen it on a network you trust.
 
-Alerts to ntfy:
+## Alerts to ntfy
 
     [alerts]
     ntfy_url = "https://ntfy.example.org/builds"
     ntfy_token_file = "/etc/dispatcher/ntfy.token"
 
-A build host that recomposes images at most every six hours:
+## Recomposing images at most every six hours
 
     [compose]
     hold_off_secs = 21600
@@ -294,7 +342,7 @@ A build host that recomposes images at most every six hours:
 :   This file.
 
 `/usr/share/factory/etc/dispatcher/dispatch.toml`
-:   The shipped defaults it is seeded from.
+:   The shipped defaults it's seeded from.
 
 `/var/lib/dispatcher/topology.toml`
 :   Registries and stage repos, written by the daemon.
