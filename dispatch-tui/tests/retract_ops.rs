@@ -391,7 +391,7 @@ fn a_missing_unreadable_or_malformed_seed_is_refused_with_its_path() {
     let why = plan(&bad);
     assert!(why.starts_with(&bad.display().to_string()), "{why}");
 
-    if unsafe { libc::geteuid() } != 0 {
+    if !rustix::process::geteuid().is_root() {
         let locked = f.dir.path().join("locked.seed");
         std::fs::write(&locked, "ab".repeat(32)).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();

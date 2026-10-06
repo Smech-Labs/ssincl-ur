@@ -5,8 +5,10 @@
 //! and a confirm dialog do not justify pulling one in. Revisit when the log
 //! view lands and needs real scrollback.
 
+use rustix::termios::{
+    InputModes, LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+};
 use std::io::Write;
-use std::mem::MaybeUninit;
 
 pub const CLEAR: &str = "\x1b[2J\x1b[H";
 pub const HIDE_CURSOR: &str = "\x1b[?25l";
@@ -23,35 +25,27 @@ pub use crate::style::{
 /// that leaves the tty in raw mode after a crash is worse than one that
 /// never started.
 pub struct Raw {
-    original: libc::termios,
-    fd: i32,
+    original: Termios,
 }
 
 impl Raw {
     pub fn enter() -> std::io::Result<Raw> {
-        let fd = libc::STDIN_FILENO;
-        let mut original = MaybeUninit::<libc::termios>::uninit();
-        if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let original = unsafe { original.assume_init() };
-        let mut raw = original;
+        let original = tcgetattr(std::io::stdin())?;
+        let mut raw = original.clone();
         // ISIG stays ON deliberately, so Ctrl-C always kills this. The cost
         // is a terminal left in raw mode on the alt screen, recoverable with
         // `reset`; the alternative costs the operator their only way out of
         // a wedged input loop, on a tool that holds a confirm dialog over
         // live key material.
-        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
-        raw.c_iflag &= !(libc::IXON | libc::ICRNL);
-        raw.c_cc[libc::VMIN] = 1;
-        raw.c_cc[libc::VTIME] = 0;
-        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        raw.local_modes &= !(LocalModes::ICANON | LocalModes::ECHO);
+        raw.input_modes &= !(InputModes::IXON | InputModes::ICRNL);
+        raw.special_codes[SpecialCodeIndex::VMIN] = 1;
+        raw.special_codes[SpecialCodeIndex::VTIME] = 0;
+        tcsetattr(std::io::stdin(), OptionalActions::Now, &raw)?;
         let mut out = std::io::stdout();
         let _ = write!(out, "{ALT_SCREEN}{HIDE_CURSOR}");
         let _ = out.flush();
-        Ok(Raw { original, fd })
+        Ok(Raw { original })
     }
 }
 
@@ -60,7 +54,7 @@ impl Drop for Raw {
         let mut out = std::io::stdout();
         let _ = write!(out, "{SHOW_CURSOR}{MAIN_SCREEN}{RESET}");
         let _ = out.flush();
-        unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.original) };
+        let _ = tcsetattr(std::io::stdin(), OptionalActions::Now, &self.original);
     }
 }
 
@@ -68,20 +62,17 @@ impl Drop for Raw {
 /// dropped, for a write that must not be cut in half. Best-effort: with no
 /// tty it does nothing.
 pub struct NoSignals {
-    saved: Option<libc::termios>,
+    saved: Option<Termios>,
 }
 
 impl NoSignals {
     pub fn enter() -> NoSignals {
-        let fd = libc::STDIN_FILENO;
-        let mut t = MaybeUninit::<libc::termios>::uninit();
-        if unsafe { libc::tcgetattr(fd, t.as_mut_ptr()) } != 0 {
+        let Ok(saved) = tcgetattr(std::io::stdin()) else {
             return NoSignals { saved: None };
-        }
-        let saved = unsafe { t.assume_init() };
-        let mut quiet = saved;
-        quiet.c_lflag &= !libc::ISIG;
-        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
+        };
+        let mut quiet = saved.clone();
+        quiet.local_modes &= !LocalModes::ISIG;
+        if tcsetattr(std::io::stdin(), OptionalActions::Now, &quiet).is_err() {
             return NoSignals { saved: None };
         }
         NoSignals { saved: Some(saved) }
@@ -91,7 +82,7 @@ impl NoSignals {
 impl Drop for NoSignals {
     fn drop(&mut self) {
         if let Some(saved) = &self.saved {
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
+            let _ = tcsetattr(std::io::stdin(), OptionalActions::Now, saved);
         }
     }
 }
@@ -168,38 +159,31 @@ pub fn decode(buf: &[u8]) -> Option<(Option<Key>, usize)> {
 /// Wait up to `timeout_ms` (-1 forever) for fd 0, then read what is there.
 /// `Ok(false)` on a timeout or an interrupting signal such as a resize.
 fn read_input(buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<bool> {
-    let mut fds = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let n = unsafe { libc::poll(&mut fds, 1, timeout_ms) };
-    if n < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.kind() == std::io::ErrorKind::Interrupted {
-            return Ok(false);
-        }
-        return Err(e);
-    }
-    if n == 0 {
-        return Ok(false);
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let stdin = std::io::stdin();
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+    let timeout = (timeout_ms >= 0).then(|| Timespec {
+        tv_sec: i64::from(timeout_ms / 1000),
+        tv_nsec: i64::from(timeout_ms % 1000) * 1_000_000,
+    });
+    match poll(&mut fds, timeout.as_ref()) {
+        Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(false),
+        Ok(_) => {}
+        Err(e) => return Err(e.into()),
     }
     let mut chunk = [0u8; 256];
-    let got = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len()) };
-    if got < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.kind() == std::io::ErrorKind::Interrupted {
-            return Ok(false);
-        }
-        return Err(e);
-    }
+    let got = match rustix::io::read(&stdin, &mut chunk) {
+        Ok(n) => n,
+        Err(rustix::io::Errno::INTR) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
     if got == 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
             "the terminal closed",
         ));
     }
-    buf.extend_from_slice(&chunk[..got as usize]);
+    buf.extend_from_slice(&chunk[..got]);
     Ok(true)
 }
 
@@ -234,12 +218,9 @@ pub fn read_key() -> std::io::Result<Option<Key>> {
 
 /// Terminal size, defaulting to something sane when stdout is not a tty.
 pub fn size() -> (u16, u16) {
-    let mut ws = MaybeUninit::<libc::winsize>::uninit();
-    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, ws.as_mut_ptr()) } == 0;
-    if !ok {
+    let Ok(ws) = rustix::termios::tcgetwinsize(std::io::stdout()) else {
         return (80, 24);
-    }
-    let ws = unsafe { ws.assume_init() };
+    };
     let cols = if ws.ws_col == 0 { 80 } else { ws.ws_col };
     let rows = if ws.ws_row == 0 { 24 } else { ws.ws_row };
     (cols, rows)

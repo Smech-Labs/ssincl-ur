@@ -42,7 +42,6 @@ fixed-point = { path = "../fixed-point" }
 pkg-payload = { path = "../pkg-payload" }
 # Retraction only: the same retract_package_nvra and repo lock the
 # dispatcher publishes under, rather than a second writer of archive.json.
-# Deps are workspace crates plus rustix.
 repo-server = { path = "../repo-server" }
 sha2 = { workspace = true }
 toml = { workspace = true }
@@ -51,10 +50,11 @@ hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-# Raw-mode termios and fchmod. No terminal toolkit: this binary runs as
-# root against key material, so its dependency graph stays inside the
-# workspace. Revisit if the UI outgrows a list and a confirm dialog.
+# No terminal toolkit: this binary runs as root against key material.
+# rustix carries termios, poll and signals safely; libc only getpwnam/getgrnam
+# and O_NOFOLLOW.
 libc = { workspace = true }
+rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

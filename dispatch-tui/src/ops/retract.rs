@@ -445,10 +445,8 @@ fn hand_back(meta: &Path, since: std::time::SystemTime) {
         if !m.is_file() || !touched || (m.uid(), m.gid()) == (dir.uid(), dir.gid()) {
             continue;
         }
-        if let Ok(c) = std::ffi::CString::new(e.path().as_os_str().as_encoded_bytes()) {
-            // Best effort, as in bless: a process that cannot chown here is
-            // not root, and then the files already carry its own ownership.
-            unsafe { libc::chown(c.as_ptr(), dir.uid(), dir.gid()) };
-        }
+        // Best effort, as in bless: a process that cannot chown here is
+        // not root, and then the files already carry its own ownership.
+        let _ = std::os::unix::fs::chown(e.path(), Some(dir.uid()), Some(dir.gid()));
     }
 }

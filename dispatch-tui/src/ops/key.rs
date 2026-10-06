@@ -172,7 +172,7 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
     // Root, or the owner itself. Anyone else cannot chown the result to the
     // daemon's user, and a seed the daemon cannot read is indistinguishable
     // from no seed at all.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     if euid != 0 && euid != owner.0 {
         return Err(Error::refused(format!(
             "{} is owned by uid {}, and this process is uid {euid}. Minting \
@@ -267,9 +267,5 @@ pub fn reload(api: &dyn LayoutApi) -> Result<Vec<RepoTrust>, Error> {
 }
 
 fn fchown(f: &std::fs::File, (uid, gid): (u32, u32)) -> std::io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    if unsafe { libc::fchown(f.as_raw_fd(), uid, gid) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    std::os::unix::fs::fchown(f, Some(uid), Some(gid))
 }

@@ -1433,6 +1433,7 @@ dependencies = [
  "pkg-sign",
  "pkg-tuf",
  "repo-server",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

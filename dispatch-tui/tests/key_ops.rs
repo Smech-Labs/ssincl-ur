@@ -223,7 +223,7 @@ fn a_seed_that_cannot_be_handed_to_its_owner_is_removed() {
     let d = tempfile::tempdir().unwrap();
     let api = Fake::new(local(d.path(), "Buildroot-5.1"));
     let mut plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().is_root() {
         return;
     }
     plan.owner = (0, 0);
@@ -299,7 +299,7 @@ fn a_seed_directory_that_is_missing_or_a_file_is_refused() {
 
 #[test]
 fn a_key_directory_owned_by_someone_else_needs_sudo() {
-    if unsafe { libc::geteuid() } == 0 {
+    if rustix::process::geteuid().is_root() {
         return;
     }
     let api = Fake::new(local(Path::new("/"), "Buildroot-5.1").replace("//", "/"));
@@ -321,7 +321,7 @@ fn a_seed_that_cannot_be_written_or_handed_over_leaves_nothing_behind() {
     assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "someone else's");
     std::fs::remove_file(&tmp).unwrap();
 
-    if unsafe { libc::geteuid() } != 0 {
+    if !rustix::process::geteuid().is_root() {
         plan.owner = (0, 0);
         let e = key::apply(&plan, &api).unwrap_err().to_string();
         assert!(e.starts_with(&tmp.display().to_string()), "{e}");

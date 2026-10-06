@@ -534,8 +534,7 @@ struct RunAs {
 
 impl RunAs {
     fn of(unit: &Unit) -> RunAs {
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 || unit.user.is_empty() {
+        if !rustix::process::geteuid().is_root() || unit.user.is_empty() {
             return RunAs { ids: None };
         }
         let ids = user_ids(&unit.user).map(|(uid, gid)| {
@@ -545,6 +544,7 @@ impl RunAs {
     }
 }
 
+#[allow(unsafe_code)]
 fn user_ids(name: &str) -> Option<(libc::uid_t, libc::gid_t)> {
     let c = std::ffi::CString::new(name).ok()?;
     // SAFETY: c is NUL-terminated; the returned record is read before any
@@ -553,6 +553,7 @@ fn user_ids(name: &str) -> Option<(libc::uid_t, libc::gid_t)> {
     (!pw.is_null()).then(|| unsafe { ((*pw).pw_uid, (*pw).pw_gid) })
 }
 
+#[allow(unsafe_code)]
 fn group_id(name: &str) -> Option<libc::gid_t> {
     let c = std::ffi::CString::new(name).ok()?;
     // SAFETY: as in user_ids.
@@ -593,9 +594,11 @@ fn ask_version(exe: &Path, name: &str, who: &RunAs) -> Option<String> {
                 std::thread::sleep(Duration::from_millis(10))
             }
             _ => {
-                // SAFETY: the child leads its own group (process_group(0)) and
-                // is not yet reaped, so the group id is still ours to signal.
-                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                // The child leads its own group (process_group(0)) and is not
+                // yet reaped, so the group id is still ours to signal.
+                if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
                 let _ = child.wait();
                 return None;
             }
