@@ -35,6 +35,13 @@ each set explains, and it folds the listing accordingly\. See pkg\-list(1)\.
 .PP
 \f[CR]pkg set list\f[R] is an older spelling of \f[CR]pkg list\-sets \-\-all\f[R]\.
 
+.SS "Does it need the network?"
+.PP
+Not without \f[CR]\-\-all\f[R]\. The set definitions come from the metadata pkg has
+already verified and cached, the same way pkg\-list(1) reads them, so this
+works offline\. With \f[CR]\-\-all\f[R], it lists the chain, which means asking the
+repositories, and it fails if they can't be reached\.
+
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-all\f[B]\f[R]

@@ -37,6 +37,13 @@ each set explains, and it folds the listing accordingly. See pkg-list(1).
 
 `pkg set list` is an older spelling of `pkg list-sets --all`.
 
+## Does it need the network?
+
+Not without `--all`. The set definitions come from the metadata pkg has
+already verified and cached, the same way pkg-list(1) reads them, so this
+works offline. With `--all`, it lists the chain, which means asking the
+repositories, and it fails if they can't be reached.
+
 # OPTIONS
 
 `--all`

@@ -201,31 +201,28 @@ package means it's held; see pkg-upgrade(1).
 
 No. What's installed is a question about `/var/lib/pkg`, and you get the
 answer whether or not any repository can be reached. The repository column
-and the set overlay are labels on that answer. They're read from each
-repository's signed metadata, cache first: when a repository hasn't rolled,
-the whole read is one small *timestamp.json* request per repository, not a
-full metadata refresh.
+and the set overlay are labels on that answer. They're read from signed
+metadata pkg already verified and cached, and the repositories aren't asked
+at all. So the labels are as current as the last command that went online:
+pkg-upgrade(1), pkg-install(1), pkg-check-update(1), `pkg list --all`, and
+the like.
 
-When a repository can't be reached at all, previously verified metadata
-stands in, and a warning naming the repository goes to stderr. The listing
-is the same; only how current it is changes. This is deliberate, and it's
-narrow. It applies to reads that decorate output. It never applies to
-pkg-install(1), pkg-upgrade(1) or anything else that decides what goes onto
-the system. Those keep refusing to act on stale metadata.
+This is deliberate, and it's narrow. It applies to reads that decorate
+output. It never applies to pkg-install(1), pkg-upgrade(1) or anything else
+that decides what goes onto the system. Those always ask the repositories.
 
-## What counts as unreachable?
+## Where does the cache live?
 
-A refused connection, a timeout, a name that doesn't resolve, a 5xx. That's
-it. A repository that answers with a bad signature, a hash mismatch or a
-rolled-back timestamp has a trust problem, and gets reported as one. Handing
-you older bytes instead would defeat the reason the cache exists. With
-nothing cached, the listing still comes out, the column reads `-`, and
-stderr says why. So you can tell it apart from a repository that really
-publishes nothing.
+Yours is under *$XDG_CACHE_HOME/pkg/metadata* (else
+*~/.cache/pkg/metadata*), root's under */var/cache/pkg/metadata*, which
+everyone can read. A listing uses whichever of the two saw the newer
+repository state, so if you only ever upgrade with `sudo`, your listing still
+keeps up.
 
-The cache lives under *$XDG_CACHE_HOME/pkg/metadata* (else
-*~/.cache/pkg/metadata*) and is per user, so a listing as a normal user needs
-no write access to system directories.
+Only when neither cache has anything for a repository does `pkg list` ask
+it, once, and fill your cache. If the repository can't be reached then, the
+listing still comes out, the column reads `-`, and stderr says why. So you
+can tell it apart from a repository that really publishes nothing.
 
 # JSON
 
@@ -277,9 +274,9 @@ graph was walked. JSON always walks it; the human listing only does at
 
 The set keys are missing only when the chain's set metadata couldn't be read
 at all, and then there's also a warning on stderr. A listing has to list: an
-unreachable chain costs you the overlay, never the packages. pkg-list-sets(1)
-is the command that answers for sets authoritatively, and that one fails
-loudly.
+unreachable chain costs you the overlay, never the packages. `pkg list-sets
+--all` is the command that answers for the chain's sets authoritatively, and
+that one fails loudly.
 
 # EXAMPLES
 

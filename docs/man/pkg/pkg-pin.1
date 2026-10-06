@@ -93,7 +93,10 @@ openssl 3\.5\.1\-2  [Common has 3\.5\.1\-4]  pkg pin  \-\- /etc/pkg/pins\.d/loca
 .PP
 The bracket says how the pin compares to the chain: \f[CR]matches the chain\f[R], the
 repository and build it would otherwise get, \f[CR]no repo pins it\f[R], or
-\f[CR]chain not reachable\f[R] when the repositories couldn't be read\.
+\f[CR]chain not reachable\f[R] when the repositories couldn't be read\. The chain is
+read from cached metadata, as pkg\-list(1) reads it, so the listing works
+offline and the comparison is as current as the last command that went
+online\.
 
 .SH "EXAMPLES"
 .RS

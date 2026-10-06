@@ -86,7 +86,10 @@ The listing, one line per pin:
 
 The bracket says how the pin compares to the chain: `matches the chain`, the
 repository and build it would otherwise get, `no repo pins it`, or
-`chain not reachable` when the repositories couldn't be read.
+`chain not reachable` when the repositories couldn't be read. The chain is
+read from cached metadata, as pkg-list(1) reads it, so the listing works
+offline and the comparison is as current as the last command that went
+online.
 
 # EXAMPLES
 
