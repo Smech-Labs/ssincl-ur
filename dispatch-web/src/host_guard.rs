@@ -38,7 +38,7 @@ impl HostAllowlist {
             return true;
         }
         let name = normalize(name);
-        self.names.iter().any(|n| *n == name)
+        self.names.contains(&name)
     }
 }
 
