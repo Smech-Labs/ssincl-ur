@@ -4,13 +4,6 @@ use crate::Error;
 /// to a concrete key (hot, offline, or remote-service-backed).
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum SigningKeyRole {
-    /// Per-stage hot signing key. Used for TUF metadata and
-    /// per-manifest signatures inside a stage repo.
-    StageHot,
-    /// Release target key. v0 deferred (no airgap retrofit yet); this
-    /// variant exists so the API is shaped for the eventual airgap
-    /// move.
-    ReleaseTarget,
     /// Bootstrap fixed-point attestation key. Distinct from any
     /// per-stage key.
     Attestation,

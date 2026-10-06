@@ -411,7 +411,7 @@ fn stubs_satisfy_traits() {
     ));
     assert!(matches!(auth.verify(""), Err(Error::NotImplemented)));
     assert!(matches!(
-        sign.sign_manifest(SigningKeyRole::StageHot, &[]),
+        sign.sign_manifest(SigningKeyRole::Attestation, &[]),
         Err(Error::NotImplemented)
     ));
 }
