@@ -91,7 +91,6 @@ pub enum Error {
     InvalidConsumesSnapshot { registry, target: RepoSnapshotRef },
     DuplicateName { kind: &'static str, name: String },
     DuplicatePublishTarget { repo: RepoName, registries: Vec<RegistryName> },
-    ArchUnsupported(Arch),   // reserved; unreachable while Arch = {X86_64}
 }
 ```
 
@@ -178,7 +177,7 @@ Per [`catalog.md`](../design/catalog.md) section "Validation rules":
   other.
 - Every `arches` value is in a compiled-in supported set (currently
   only `x86_64`; aarch64 deferred). An unknown arch is a `Toml` error
-  at parse time, not `ArchUnsupported`. An empty list is accepted.
+  at parse time. An empty list is accepted.
 - `stage_max` is one of `stage0|stage1|stage2|native`; `shape` is
   `local|federated`; the owner fingerprint is `ed25519:<64 hex>`.
   Violations surface as `Toml` errors.
@@ -225,8 +224,8 @@ enforce it.
 
 - [x] `load()` returns either a fully-validated `Catalog` or a typed
       `Error`; never a partial value.
-- [x] Every documented error mode is reachable from at least one test,
-      except the reserved `ArchUnsupported`. 79 tests across 7 files;
+- [x] Every documented error mode is reachable from at least one test.
+      79 tests across 7 files;
       `tests/public_surface.rs` pins every exported item.
 - [ ] No network, sandbox, or subprocess I/O verified by an integration
       test in a network-disabled environment. The code does none, but
