@@ -9,7 +9,10 @@
 //! nothing on whole-text similarity because the block is mostly code.
 //!
 //!     cargo run --release -p license-mcp --example measure_headers -- \
-//!         <reference-headers dir> [journal.sqlite]
+//!         <reference-headers dir> [journal.sqlite] [spdx-to-explain]
+//!
+//! TIER_SINCE=<RFC3339 prefix> splits the GNU-notice hits into rows
+//! created before and after that time (when tier 1.5 was deployed).
 
 use std::collections::HashMap;
 
@@ -28,7 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let journal = args
         .next()
-        .unwrap_or_else(|| "/data/license/journal.sqlite".to_string());
+        .unwrap_or_else(|| {
+            deploy_env::Layout::system()
+                .component("license")
+                .join("journal.sqlite")
+                .to_string_lossy()
+                .into_owned()
+        });
     // Optional: dump sample notices that matched this SPDX id, to check
     // a suspicious-looking bucket by eye.
     let explain = args.next();
@@ -79,6 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut by_spdx: HashMap<String, i64> = HashMap::new();
     let (mut total_rows, mut total_files, mut no_notice) = (0i64, 0i64, 0i64);
     let (mut gnu_rows, mut gnu_files) = (0i64, 0i64);
+    let tier_since = std::env::var("TIER_SINCE").ok();
     let (mut gnu_stale, mut gnu_fresh) = (0i64, 0i64);
     let mut gnu_by_spdx: HashMap<String, i64> = HashMap::new();
 
@@ -91,10 +101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(spdx) = license_mcp::gnu_notice::detect_gnu_notice(snippet.as_bytes()) {
             gnu_rows += 1;
             gnu_files += occ;
-            if created.as_str() < "2026-06-07T20:31" {
-                gnu_stale += 1;
-            } else {
-                gnu_fresh += 1;
+            match tier_since.as_deref() {
+                Some(since) if created.as_str() < since => gnu_stale += 1,
+                Some(_) => gnu_fresh += 1,
+                None => {}
             }
             *gnu_by_spdx.entry(spdx).or_default() += occ;
         }
@@ -152,7 +162,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gnu_rows as f64 * 100.0 / total_rows.max(1) as f64,
         gnu_files as f64 * 100.0 / total_files.max(1) as f64,
     );
-    println!("  of which {gnu_stale} predate tier 1.5 and {gnu_fresh} do not");
+    if let Some(since) = &tier_since {
+        println!("  of which {gnu_stale} predate {since} and {gnu_fresh} do not");
+    }
     let mut gnu_top: Vec<_> = gnu_by_spdx.into_iter().collect();
     gnu_top.sort_by_key(|(_, files)| std::cmp::Reverse(*files));
     for (spdx, files) in gnu_top.iter().take(8) {

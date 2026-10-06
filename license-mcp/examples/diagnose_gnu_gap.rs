@@ -14,24 +14,74 @@ use std::collections::BTreeMap;
 use license_mcp::gnu_notice::{detect_gnu_notice, normalize_notice};
 use rusqlite::{Connection, OpenFlags};
 
-const ANCHOR: &str = "the terms of the gnu ";
+// Copies of gnu_notice's private tables; keep in step with src/gnu_notice.rs.
 const FAMILIES: &[&str] = &[
-    "lesser general public license",
-    "library general public license",
-    "affero general public license",
-    "general public license",
-    "free documentation license",
+    "gnu lesser general public license",
+    "gnu library general public license",
+    "gnu affero general public license",
+    "gnu general public license",
+    "gnu free documentation license",
+    "gnu public license",
+    "gnu lgpl",
+    "gnu agpl",
+    "gnu gpl",
+    "gnu fdl",
+    "lgpl",
+    "agpl",
+    "gfdl",
+    "gpl",
 ];
 const EXCEPTION_CUES: &[&str] = &[
     "as a special exception",
-    "additional permissions",
+    "additional permission",
+    "in addition to the permissions",
+    "unlimited permission to link",
     "runtime library exception",
+    "licensed under separate terms",
+    "separately licensed software",
+];
+const FOREIGN_CUES: &[&str] = &[
+    "alternatively",
+    "with the exception of",
+    "mit license",
+    "mit style",
+    "bsd license",
+    "bsd style",
+    "apache license",
+    "mozilla public license",
+    "artistic license",
+];
+const DUAL_CUES: &[&str] = &["under either", "dual licensed", "terms of either"];
+const GRANT_PREFIXES: &[&str] = &[
+    "terms of the ",
+    "terms and conditions of the ",
+    "terms of either the ",
+    "under either the ",
+    "licensed under the ",
+    "licensed under ",
+    "licenced under the ",
+    "licenced under ",
+    "released under the ",
+    "released under ",
+    "distributed under the ",
+    "distributed under ",
+    "available under the ",
+    "available under ",
+    "provided under the ",
+    "modify it under the ",
+    "covered by the ",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "/data/license/journal.sqlite".to_string());
+        .unwrap_or_else(|| {
+            deploy_env::Layout::system()
+                .component("license")
+                .join("journal.sqlite")
+                .to_string_lossy()
+                .into_owned()
+        });
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = conn
         .prepare("SELECT snippet, occurrences FROM unknowns WHERE resolved_at IS NULL")?;
@@ -39,7 +89,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut buckets: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
     let mut samples: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    let mut unmapped: BTreeMap<String, i64> = BTreeMap::new();
 
     for row in rows {
         let (snippet, occ) = row?;
@@ -53,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
 
-        let bucket = classify(&norm, &mut unmapped);
+        let bucket = classify(&norm);
         bump(&mut buckets, bucket, occ);
         let s = samples.entry(bucket).or_default();
         if s.len() < 3 {
@@ -67,15 +116,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ordered.sort_by_key(|(_, (_, files))| std::cmp::Reverse(*files));
     for (bucket, (rows, files)) in &ordered {
         println!("  {files:>7} files ({rows:>6} rows)  {bucket}");
-    }
-
-    if !unmapped.is_empty() {
-        println!("\nfamily+version pairs the id table has no entry for:");
-        let mut u: Vec<_> = unmapped.iter().collect();
-        u.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-        for (k, n) in u.iter().take(12) {
-            println!("  {n:>7}  {k}");
-        }
     }
 
     println!("\nsamples:");
@@ -94,75 +134,36 @@ fn bump<'a>(m: &mut BTreeMap<&'a str, (i64, i64)>, k: &'a str, occ: i64) {
     e.1 += occ;
 }
 
-/// Replays the parser's decision points in order and names the first one
-/// that fails. Mirrors detect_gnu_notice; if that changes, this must.
-fn classify(norm: &str, unmapped: &mut BTreeMap<String, i64>) -> &'static str {
+/// Names the first of the parser's gates that declines `norm`. The
+/// version and grant-count checks are not replayed: those land in the
+/// last bucket together.
+fn classify(norm: &str) -> &'static str {
     if EXCEPTION_CUES.iter().any(|c| norm.contains(c)) {
         return "exception rider -- correct abstention, must not erase the WITH";
     }
-    if !norm.contains(ANCHOR) {
-        return "anchor 'the terms of the GNU <family>' never appears";
+    if FOREIGN_CUES.iter().any(|c| norm.contains(c)) {
+        return "a non-GNU license is named too -- correct abstention";
     }
-
-    let mut grants = 0usize;
-    let mut anchored_no_family = true;
-    let mut any_version_missing = false;
-    let mut any_unmapped = false;
-    let mut from = 0usize;
-    while let Some(rel) = norm[from..].find(ANCHOR) {
-        let after = from + rel + ANCHOR.len();
-        from = after;
-        let rest = &norm[after..];
-        let Some(fam) = FAMILIES.iter().find(|f| rest.starts_with(**f)) else {
-            continue;
-        };
-        anchored_no_family = false;
-        let window_end = rest.len().min(fam.len() + 220);
-        let window = &rest[fam.len()..window_end];
-        let Some(version) = find_version(window) else {
-            any_version_missing = true;
-            continue;
-        };
-        let mapped = matches!(
-            (*fam, version.as_str()),
-            ("general public license", "1" | "2" | "3")
-                | ("lesser general public license", "2.1" | "3")
-                | ("library general public license", "2")
-                | ("affero general public license", "1" | "3")
-                | ("free documentation license", "1.1" | "1.2" | "1.3")
-        );
-        if !mapped {
-            any_unmapped = true;
-            *unmapped.entry(format!("{fam} version {version}")).or_default() += 1;
-            continue;
-        }
-        grants += 1;
+    if !has_grant(norm) {
+        return "family mentioned, never granted (no grant phrasing before it)";
     }
-
-    if anchored_no_family {
-        return "anchor present but no known family name follows it";
+    if norm.contains(" not licensed under") || norm.contains(" not released under") {
+        return "negated grant -- correct abstention";
     }
-    if any_version_missing {
-        return "family found, but no 'version N' within the 220-char window";
+    if DUAL_CUES.iter().any(|c| norm.contains(c)) {
+        return "dual phrasing, but not exactly two readable GNU grants";
     }
-    if any_unmapped {
-        return "family + version pair not in the id table";
-    }
-    match grants {
-        0 => "no usable grant after all checks",
-        1 => "single grant parsed -- should have answered (investigate)",
-        2 => "two grants without 'under either' / 'dual licensed' phrasing",
-        _ => "three or more distinct grants in one file",
-    }
+    "grant found: version missing or unmapped, or several grants"
 }
 
-fn find_version(window: &str) -> Option<String> {
-    let idx = window.find("version ")?;
-    let digits: String = window[idx + "version ".len()..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect();
-    let trimmed = digits.trim_end_matches('.');
-    let trimmed = trimmed.strip_suffix(".0").unwrap_or(trimmed);
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+fn has_grant(norm: &str) -> bool {
+    let bytes = norm.as_bytes();
+    FAMILIES.iter().any(|fam| {
+        norm.match_indices(fam).any(|(i, _)| {
+            (i == 0 || bytes[i - 1] == b' ')
+                && (GRANT_PREFIXES.iter().any(|p| norm[..i].ends_with(p))
+                    || norm[..i].ends_with(" of the ")
+                        && (norm[..i].contains("terms of version") || norm[..i].contains("under version")))
+        })
+    })
 }

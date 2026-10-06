@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use license_mcp::{
-    AggregationPolicy, Journal, MAX_FILE_BYTES, NewPattern, PerFile, ScanReport, ScanStats,
-    Submission, TemplateStore, aggregate_report, scan_submissions,
+    AggregationPolicy, DetectionSource, Journal, MAX_FILE_BYTES, NewPattern, PerFile, ScanReport,
+    ScanStats, Submission, TemplateStore, aggregate_report, scan_submissions,
 };
 use serde::Deserialize;
 
@@ -90,25 +90,8 @@ fn main() -> ExitCode {
         }
     };
 
-    // Load the bundled SPDX corpus from autobuilder-license's
-    // licenses/ directory. Post workspace-join this will come
-    // via autobuilder_license::builtin_store(); for now we
-    // read the files directly.
-    let licenses_dir = std::env::var("AUTOBUILDER_LICENSES_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("../autobuilder-license/licenses"));
-    let builtin = match load_builtin_store(&licenses_dir) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("load builtin SPDX store from {licenses_dir:?}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    eprintln!(
-        "loaded builtin SPDX store: {} templates from {}",
-        builtin.len(),
-        licenses_dir.display()
-    );
+    let builtin = license_mcp::builtin_store();
+    eprintln!("loaded builtin SPDX store: {} templates", builtin.len());
 
     // Apply resolutions, if any: insert each as a Candidate
     // pattern and promote to Proposed so it participates in
@@ -194,25 +177,6 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn load_builtin_store(dir: &Path) -> Result<TemplateStore, String> {
-    let mut store = TemplateStore::empty();
-    let read = fs::read_dir(dir).map_err(|e| format!("readdir: {e}"))?;
-    for ent in read {
-        let ent = ent.map_err(|e| format!("read entry: {e}"))?;
-        let path = ent.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("txt") {
-            continue;
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| format!("template {path:?} has no stem"))?;
-        let body = fs::read_to_string(&path).map_err(|e| format!("read {path:?}: {e}"))?;
-        store.add(stem, &body);
-    }
-    Ok(store)
-}
-
 fn walk_tree(
     root: &Path,
     dir: &Path,
@@ -273,13 +237,21 @@ fn print_report(report: &ScanReport) {
     }
 
     for source in [
-        "spdx_tag",
-        "spdx_tag_conflict",
-        "askalono_builtin",
-        "askalono_custom",
-        "low_confidence",
-        "no_match",
-    ] {
+        DetectionSource::SpdxTag,
+        DetectionSource::SpdxTagConflict,
+        DetectionSource::Manifest,
+        DetectionSource::StandardNotice,
+        DetectionSource::GnuNotice,
+        DetectionSource::AskalonoBuiltin,
+        DetectionSource::AskalonoHeader,
+        DetectionSource::AskalonoCustom,
+        DetectionSource::AskalonoContained,
+        DetectionSource::LowConfidence,
+        DetectionSource::NoMatch,
+        DetectionSource::Excluded,
+    ]
+    .map(DetectionSource::as_str)
+    {
         let Some(rows) = by_source.get(source) else {
             continue;
         };
@@ -339,9 +311,15 @@ fn print_stats(stats: &ScanStats) {
     println!("  submitted:           {}", stats.submitted);
     println!("  spdx_tag:            {}", stats.spdx_tag);
     println!("  spdx_tag_conflict:   {}", stats.spdx_tag_conflict);
+    println!("  manifest:            {}", stats.manifest);
+    println!("  standard_notice:     {}", stats.standard_notice);
+    println!("  gnu_notice:          {}", stats.gnu_notice);
     println!("  askalono_builtin:    {}", stats.askalono_builtin);
+    println!("  askalono_header:     {}", stats.askalono_header);
     println!("  askalono_custom:     {}", stats.askalono_custom);
+    println!("  askalono_contained:  {}", stats.askalono_contained);
     println!("  low_confidence:      {}", stats.low_confidence);
+    println!("  excluded:            {}", stats.excluded);
     println!("  unknowns:            {}", stats.unknowns);
 }
 

@@ -13,7 +13,7 @@
 //! for an in-tree-built source, to mirror a pristine unpacked tarball).
 //! The builtin SPDX store is read from AUTOBUILDER_LICENSES_DIR (default
 //! ../autobuilder-license/licenses). Set LICENSE_JOURNAL to a
-//! <data>/license/journal.sqlite to load the real tier-3 custom store.
+//! /var/lib/dispatcher/license/journal.sqlite to load the real tier-3 custom store.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

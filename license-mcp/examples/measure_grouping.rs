@@ -15,7 +15,13 @@ use rusqlite::{Connection, OpenFlags};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "/data/license/journal.sqlite".to_string());
+        .unwrap_or_else(|| {
+            deploy_env::Layout::system()
+                .component("license")
+                .join("journal.sqlite")
+                .to_string_lossy()
+                .into_owned()
+        });
 
     let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut stmt = conn.prepare(
