@@ -6,12 +6,12 @@
 
 ## Purpose
 
-Builds an immutable, signed erofs slice from a package closure. Slices are the recommended deployment target for atomic, rollback-capable systems. Stackable but conservative -- base + N additive slices, each path owned by exactly one slice.
+Builds an immutable erofs slice from a package closure; `sign_slice` can sign the image. Slices are the recommended deployment target for atomic, rollback-capable systems. Stackable but conservative -- base + N additive slices, each path owned by exactly one slice.
 
 ## Position in architecture
 
 - **Depends on:** compose-core, pkg-sign, triggers-runner (for prebake); pkg-install (re-uses `PayloadStore` -- see the payload seam note below), pkg-payload (extraction), pkg-format (`Manifest`), pkg-resolve (`Closure`/`RepoIndex`/`Selected`).
-- **Depended on by:** compose-disk (which composes a disk image around one or more slices), compose-oci (when sourced from slices), pkg-cli.
+- **Depended on by:** pkg-cli (`pkg compose slice`). compose-disk and compose-oci do not link it.
 
 ## Public API surface
 
@@ -51,6 +51,8 @@ pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Result<Signature, Error>;
 `repo` and `store` are the payload seam: `Composer::write_files(&Closure)` needs payload bytes, and a `Closure` only carries manifest refs. The shape mirrors compose-fhs's `open(state_root, repo, store)` -- the original sketch (`open(staging_dir, mode)`) is incompatible with the trait. `PayloadStore` is re-used from `pkg-install` so both backends share one trait rather than duplicating it; the dependency cost is small and the trait surface is exactly the one `pkg-payload::open` expects to be fed.
 
 `sign_slice` is fallible (reading the built image off disk to sign it can fail); the signature is over the raw erofs bytes via `pkg_sign::sign_bytes`.
+
+**Not wired in production.** The only caller, `pkg compose slice`, composes in `SliceMode::Base` and writes an unsigned image: it takes no signing key and no base slice, and `finalize` returns only the artifact path, so `SliceManifest`, `SliceRef::from_manifest`, `sign_slice` and additive mode are reachable from tests alone. Wiring `--sign-key` / `--base` waits for a consumer (a slice verifier or stacker).
 
 The erofs output path is derived in `open` as a sibling of `staging_dir` (`<parent>/<name>.erofs`) so the image is never nested inside the directory being imaged. `CompositionOutput.artifact` points at it. `SliceComposer::output_path()` exposes it pre-finalize for callers that need the path early.
 
