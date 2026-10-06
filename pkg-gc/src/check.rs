@@ -5,7 +5,7 @@ use pkg_format::Manifest;
 use pkg_state::{PackageId, State};
 
 use crate::Scanner;
-use crate::elf::{self, ElfDeps};
+use crate::elf;
 use crate::proc_maps;
 use crate::proc_modules;
 
@@ -283,7 +283,7 @@ fn sonames_provided(
     for r in crate::regular_files(manifest).filter(|r| is_library_path(&r.path)) {
         let on_disk = scanner.resolve(Path::new(&r.path));
         match elf::read_deps(&on_disk) {
-            Ok(Some(ElfDeps { soname: Some(soname), .. })) => {
+            Ok(Some(elf_read::DynInfo { soname: Some(soname), .. })) => {
                 out.insert(soname);
             }
             Ok(_) => continue,

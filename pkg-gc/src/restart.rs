@@ -47,10 +47,7 @@ impl Scanner {
         self.needs_restart_for_paths(&paths)
     }
 
-    /// Variant that takes the set of paths that were updated as input. The
-    /// `needs_restart` entry point above derives that set from a Transaction;
-    /// callers that already know the touched paths can use this directly.
-    pub fn needs_restart_for_paths(
+    pub(crate) fn needs_restart_for_paths(
         &self,
         updated_paths: &BTreeSet<PathBuf>,
     ) -> Result<Vec<NeedsRestart>, RestartScanUnavailable> {

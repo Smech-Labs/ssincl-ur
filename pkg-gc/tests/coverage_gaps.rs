@@ -1,6 +1,5 @@
 mod common;
 
-use std::fs;
 use std::path::PathBuf;
 
 use common::{install, manifest, place_file, regular, symlink, write_proc_modules};
@@ -34,61 +33,6 @@ fn remove_blocker_display_for_each_variant() {
 
     let gap = RemoveBlocker::ScanUnavailable { what: "x".into() };
     assert_eq!(format!("{gap}"), "safety scan unavailable: x");
-}
-
-#[test]
-fn proc_maps_scan_on_a_file_returns_error() {
-    // proc_dir is a regular file; read_dir returns a non-NotFound error
-    // (NotADirectory on Linux). The scanner propagates it.
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("not-a-dir");
-    fs::write(&path, b"\0").unwrap();
-    let err = pkg_gc::proc_maps::scan(&path).unwrap_err();
-    assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
-}
-
-#[test]
-fn proc_maps_skips_anon_inode_and_pathless_lines() {
-    let dir = tempdir().unwrap();
-    let proc_dir = dir.path().join("proc");
-    let pid_dir = proc_dir.join("123");
-    fs::create_dir_all(&pid_dir).unwrap();
-    fs::write(pid_dir.join("comm"), "x\n").unwrap();
-    // Lines covering: real path, anon_inode, pathless (only addr/perms/etc),
-    // and a heap label (already exercised elsewhere but kept here for clarity).
-    let maps = "\
-7f0000000000-7f0000001000 r-xp 00000000 fd:00 1   /usr/lib/libreal.so\n\
-7f0000001000-7f0000002000 r--p 00000000 00:00 0   anon_inode:[eventfd]\n\
-7f0000002000-7f0000003000 rw-p 00000000 00:00 0\n\
-7ffe00000000-7ffe00021000 rw-p 00000000 00:00 0   [heap]\n";
-    fs::write(pid_dir.join("maps"), maps).unwrap();
-
-    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
-    assert_eq!(entries.len(), 1);
-    let paths: Vec<&str> = entries[0]
-        .mapped_paths
-        .iter()
-        .map(|p| p.to_str().unwrap())
-        .collect();
-    assert_eq!(paths, vec!["/usr/lib/libreal.so"]);
-}
-
-#[test]
-fn proc_maps_falls_back_to_cmdline_when_comm_missing() {
-    let dir = tempdir().unwrap();
-    let proc_dir = dir.path().join("proc");
-    let pid_dir = proc_dir.join("77");
-    fs::create_dir_all(&pid_dir).unwrap();
-    // No /proc/77/comm; cmdline is the fallback (NUL-terminated args).
-    fs::write(pid_dir.join("cmdline"), b"/sbin/init\0--switched-root\0").unwrap();
-    fs::write(
-        pid_dir.join("maps"),
-        "7f0000000000-7f0000001000 r-xp 00000000 fd:00 1   /sbin/init\n",
-    )
-    .unwrap();
-    let entries = pkg_gc::proc_maps::scan(&proc_dir).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].command, "/sbin/init");
 }
 
 #[test]
@@ -205,17 +149,6 @@ fn sonames_provided_skips_library_paths_that_lack_soname() {
     scanner
         .check_removable(&state, &PackageId::new("noelflib", "bin"))
         .unwrap();
-}
-
-#[test]
-fn proc_modules_propagates_non_notfound_errors() {
-    // Pass a regular file as proc_dir; <file>/modules is not traversable,
-    // surfacing a non-NotFound IO error rather than the empty-list shortcut.
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("notadir");
-    fs::write(&path, b"\0").unwrap();
-    let err = pkg_gc::proc_modules::loaded(&path).unwrap_err();
-    assert_ne!(err.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[test]

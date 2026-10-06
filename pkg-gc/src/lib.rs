@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod check;
-pub mod elf;
-pub mod proc_maps;
-pub mod proc_modules;
+mod elf;
+mod proc_maps;
+mod proc_modules;
 mod restart;
 
 pub use check::RemoveBlocker;
