@@ -134,3 +134,29 @@ fn gc_prints_its_plan_and_deletes_nothing_without_yes() {
     let o = run(d.path(), &["gc", "Sandcastle-Common"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("nothing to delete"));
 }
+
+/// A repo tree is the daemon user's to write and this binary runs as root,
+/// so a file name in it must not reach the operator's terminal as escapes.
+#[test]
+fn a_hostile_file_name_prints_without_its_escapes() {
+    let (d, layout) = deployment();
+    for r in ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"] {
+        round(&layout, r, &["zstd"]);
+    }
+    let evil = layout
+        .repos()
+        .join("Buildroot-9.1/pkgs/\x1b[2J\x1b]0;x\x07/bin/1.0/1/x86_64");
+    std::fs::create_dir_all(&evil).unwrap();
+    std::fs::write(evil.join("pkg-meta"), b"not a manifest").unwrap();
+
+    let o = run(d.path(), &["compare"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("UNREADABLE"), "{out}");
+    assert!(out.contains("pkgs/?[2J?]0;x?/bin"), "{out}");
+    for s in [&o.stdout, &o.stderr] {
+        assert!(!s.iter().any(|b| *b < 0x20 && *b != b'\n'), "{:?}", String::from_utf8_lossy(s));
+    }
+
+    let o = run(d.path(), &["frobnicate\x1b[2J"]);
+    assert!(stderr(&o).contains("unknown command 'frobnicate?[2J'"), "{}", stderr(&o));
+}

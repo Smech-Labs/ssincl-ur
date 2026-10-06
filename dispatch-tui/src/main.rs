@@ -15,6 +15,18 @@ use dispatch_tui::term;
 use dispatch_tui::ui::App;
 use std::process::ExitCode;
 
+// Shadows std's: a file name or HTTP body printed here must not drive the terminal.
+macro_rules! println {
+    ($($t:tt)*) => { std::println!("{}", plain_lines(&format!($($t)*))) };
+}
+macro_rules! eprintln {
+    ($($t:tt)*) => { std::eprintln!("{}", plain_lines(&format!($($t)*))) };
+}
+
+fn plain_lines(s: &str) -> String {
+    s.split('\n').map(dispatch_tui::style::plain).collect::<Vec<_>>().join("\n")
+}
+
 const USAGE: &str = "\
 usage: dispatch-tui [--root PATH] [<command>]
 
