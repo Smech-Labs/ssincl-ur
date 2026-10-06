@@ -4389,7 +4389,7 @@ mod tests {
     #[test]
     fn a_bad_signing_seed_names_its_stage_repo() {
         let cfg = StageRepoConfig { name: "Dev".into(), ..Default::default() };
-        let err = privkey_from_config(&cfg, "zz").err().expect("bad seed");
+        let Err(err) = privkey_from_config(&cfg, "zz") else { panic!("a bad seed loaded") };
         assert!(
             matches!(&err, Error::ConfigInvalid { message } if message.starts_with("stage repo 'Dev': signing_key_seed_hex: ")),
             "{err:?}"
