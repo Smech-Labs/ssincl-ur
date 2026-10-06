@@ -340,11 +340,17 @@ fn only_a_name_and_one_token_is_a_version() {
     assert_eq!(v(""), None);
 }
 
+/// Written by a child: a write fd held here leaks into another test's fork, and exec of it is ETXTBSY.
 fn script(dir: &Path, name: &str, body: &str) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ok = std::process::Command::new("/bin/sh")
+        .args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"])
+        .arg(body)
+        .arg(&p)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "could not write {}", p.display());
     p.display().to_string()
 }
 
