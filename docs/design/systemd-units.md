@@ -58,7 +58,7 @@ checkout path until 2026-08-29; nothing runs from a git tree any more.
 | `malware-api.service` | RBAC-gated review surface over the malware journal. | -- | `/run/malware-api/malware-api.sock` via `malware-api.socket` |
 | `cve-api.service` | RBAC-gated review surface over the CVE journal. | -- | `/run/cve-api/cve-api.sock` via `cve-api.socket` |
 | `upstream-resolver-api.service` | RBAC-gated tool surface for resolving upstream URLs. | -- | `/run/dispatcher/upstream-resolver-api.sock` |
-| `dispatch-web.service` | Read-only web UI over the dispatcher + designer journals. | dispatcher, designer-api, license-api, malware-api (soft) | `0.0.0.0:8081` |
+| `dispatch-web.service` | Read-only web UI over the dispatcher + designer journals. | dispatcher, designer-api, license-api, malware-api (soft) | `127.0.0.1:8081`; `[web]` in `dispatch.toml` widens it |
 | `upstream-watcher.service` | Polls upstream release feeds, files bumped candidates. | -- | -- |
 | `cve-watcher.service` | Refreshes the OSV/EPSS/KEV index; publishes the advisory feed. | -- | -- |
 | `bump-watcher.service` | Level-triggered ABI-drift reconciler. | -- | -- |

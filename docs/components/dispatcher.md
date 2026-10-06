@@ -624,6 +624,10 @@ A failed send is logged and never fails the caller. The dead-man for the
 heartbeat itself is `repo-freshness-check` (`repo-server/contrib`), which
 runs off this daemon.
 
+A `[web]` section (`listen`, `allowed_hosts`) belongs to dispatch-web,
+which reads it from the same file; the daemon ignores it. See
+[`dispatch-web.md`](dispatch-web.md), "Listener".
+
 ## Event fanout
 
 Persisted job events are the system of record; the in-process `EventBus`

@@ -17,8 +17,8 @@ one binary:
 
 - **Reverse proxy.** Browsers cannot speak to Unix domain sockets, but
   the daemon (`dispatcher`) binds UDS only in v0. `dispatch-web`
-  listens on a TCP port (the shipped unit: `0.0.0.0:8081` on the
-  build host's LAN), serves the SPA bundle from `/`, and
+  listens on a TCP port (default `127.0.0.1:8081`; a `[web]` section in
+  `dispatch.toml` widens it, see "Listener"), serves the SPA bundle from `/`, and
   proxies `/api/v1/*` and the SSE endpoints (`/jobs/{id}/events`,
   `/jobs/{id}/log?live=true`) to the daemon's UDS. The daemon stays
   UDS-only; the v0 invariant in [`dispatcher.md`](dispatcher.md) is
@@ -251,7 +251,7 @@ daemon.
 
 | Module       | Responsibility                                              |
 | ------------ | ----------------------------------------------------------- |
-| `config`     | TOML config: listen address (default `127.0.0.1:8080`),     |
+| `config`     | TOML config: listen address (default `127.0.0.1:8081`),     |
 |              | dispatcher UDS path, optional CORS origin, optional         |
 |              | viewer-token file (trust-bridge shape, see below).          |
 | `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
@@ -331,7 +331,8 @@ dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-rep
     endpoint returning 404 with a JSON reason, the proxied
     surface is unaffected.
 
-    --listen overrides the default 127.0.0.1:8080.
+    --listen overrides [web] listen, whose default is 127.0.0.1:8081.
+    --allow-host adds to [web] allowed_hosts.
     --designer-dir PATH overrides the conventional designer
     journal location (the journal is then read from
     `<PATH>/journal.sqlite`).
@@ -343,7 +344,7 @@ dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-rep
 dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
     Explicit-config mode. Reads TOML config from --config; falls
     back to /etc/dispatch/web.toml. Binds an HTTP server on
-    --listen (or config.listen; default 127.0.0.1:8080). Forwards
+    --listen (or config.listen; default 127.0.0.1:8081). Forwards
     API requests to the dispatcher's UDS at --socket (or
     config.socket_path; default /run/dispatch/api.sock).
 
@@ -513,9 +514,9 @@ opaque byte streams.
 - **Trusted-LAN deployment.** Anyone who can reach the TCP listener
   reads the dashboard (`/local/*`) and talks through the proxy with the
   daemon's Viewer token; every write needs the caller's own token. The
-  shipped unit binds the build host's LAN because remote `ur-test`
-  hosts publish results through it, so the listener's network must be
-  trusted to read. Two guards keep that the whole of the exposure:
+  listener is loopback unless the operator widens it (a build host whose
+  remote `ur-test` hosts publish results through it must), and a widened
+  listener's network must be trusted to read. Two guards keep that the whole of the exposure:
   `/local/*` path parameters are confined to the trees they serve (the
   recipe inspectors to candidates, registry recipes and scratch), and a
   `Host` header naming anything but this machine is refused with 421,
@@ -557,8 +558,22 @@ opaque byte streams.
 - **Streaming end-to-end.** SSE responses are forwarded byte-stream to
   byte-stream. The proxy must not buffer a full SSE response (it never
   ends).
-- **Loopback only in v0.** Default `--listen` is `127.0.0.1:8080`. The
-  off-host story belongs to a future hardening pass, not the scaffold.
+- **Listener.** Loopback by default: `127.0.0.1:8081`. In layout mode the
+  operator widens it in `/etc/dispatcher/dispatch.toml`, never in a unit
+  drop-in:
+
+  ```
+  [web]
+  listen = "0.0.0.0:8081"
+  allowed_hosts = ["ur-build.lan"]
+  ```
+
+  `listen` is the bind address; `allowed_hosts` adds `Host` names beside
+  localhost, this machine's hostname and IP literals. `--listen` overrides
+  `listen` and `--allow-host` adds to `allowed_hosts`. A missing file or
+  section means the defaults; an unparseable file, an unknown `[web]` key
+  or a bad address fails startup, so a typo cannot silently fall back to
+  loopback. The dispatcher ignores the section.
 - **Self-contained binary.** The compiled SPA bundle is embedded via
   `include_bytes!`. The deployed binary needs no static-files
   directory next to it.

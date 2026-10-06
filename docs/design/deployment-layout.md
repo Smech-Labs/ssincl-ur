@@ -275,7 +275,8 @@ sudo systemctl start dispatcher.socket dispatcher designer-run designer-api \
 
 Every unit is enabled by its preset, so a reboot instead of the last line does
 the same. The designer units create their journal on start. The web UI is on
-port 8081.
+`127.0.0.1:8081`; to reach it from other hosts, set `[web] listen` and
+`allowed_hosts` in `dispatch.toml` (see `dispatch-web.md`, "Listener").
 
 To drive it as yourself rather than as `dispatch`:
 
