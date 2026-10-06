@@ -10,37 +10,81 @@ pkg\-repair \- restore an installed package's drifted files from its payload
 
 .SH "DESCRIPTION"
 .PP
-Runs the same per\-file check as pkg\-verify(1), then re\-lays the files that
-failed from the package's payload\.
+pkg\-verify(1) tells you a file isn't what the package installed\. This puts it
+back\.
 .PP
-\f[I]name\f[R] may be a bare name, which repairs every installed subpackage of it, or
-\f[I]name\f[R]/\f[I]subpkg\f[R]\.
+Repair runs the same per\-file check as verify, and for every subpackage that
+has drifted, it lays the package's payload down again\. The payload is the
+exact bytes the manifest describes, so afterwards every file matches its
+manifest again\.
 .PP
-Only drifted files are rewritten\. A package that verifies clean is reported as
-such and nothing is touched:
+\f[I]name\f[R] is a bare name, which repairs every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R] for just one\.
+.PP
+A package that verifies clean is left alone:
 .RS
 .PP
 .nf
 gzip verifies clean; nothing to repair
 .fi
 .RE
+
+.SS "What gets rewritten?"
 .PP
-Repair needs the payload, so the repository the package came from must be
-reachable \-\- locally, or over the network for a remote repository\.
+The whole payload of each drifted subpackage, not just the files that failed\.
+Every file is checked against its sha256 as it's written, then renamed into
+place\. The clean files come out identical to what was there, so you won't
+notice, but they are rewritten\. Subpackages that verified clean aren't
+touched at all\.
 .PP
-Repair restores what the manifest says\. It does not resolve, upgrade, or change
-the installed version\. It is the answer to "something modified these files"; it
-is not the answer to "this package is broken", which is pkg\-upgrade(1) or a
-remove\-and\-install\.
+A file that couldn't be read is a different matter\. Verify has no verdict on
+it, so repair has no business overwriting it\. It warns, and leaves it:
+.RS
+.PP
+.nf
+warning: cannot read /etc/secret/a\.conf; not repaired
+.fi
+.RE
+
+.SS "Where do the bytes come from?"
+.PP
+From the repository the package came from, so that has to be reachable,
+either on local disk or over the network\. A payload that pkg\-stage\-update(1)
+already fetched is used from the stage, without going back to the
+repository\.
+
+.SS "What it isn't for"
+.PP
+Repair restores what the manifest says, and nothing else\. It doesn't resolve
+anything, it doesn't upgrade, and it never changes the installed version\.
+It's the answer to "something modified these files"\. It isn't the answer to
+"this package is broken", which is pkg\-upgrade(1), or a remove and an
+install\.
+
+.SS "Racing another transaction"
+.PP
+Repair takes the same lock on the root that an install takes, after any
+confirmation prompt\. If another transaction replaced one of the drifted
+subpackages between the scan and the lock, laying the old payload down would
+\f[I]be\f[R] drift\. So it refuses, restores nothing, and asks you to run it again:
+.RS
+.PP
+.nf
+error: repair: gzip/bin: changed by another transaction since the scan; nothing restored, re\-run
+.fi
+.RE
+.PP
+And if a file still fails after it was restored, say on a read\-only
+filesystem, that's an error too\. It isn't reported as repaired\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
-Filesystem root the package's files are restored under\. Matches
+The filesystem root the package's files are restored under\. Same as
 \f[CR]pkg verify \-\-root\f[R]\. Defaults to \f[CR]/\f[R]\.
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
-Report which files would be restored; write nothing\.
+Report which files would be restored, and write nothing\.
 .PP
 All global options apply; see pkg(1)\.
 
@@ -55,19 +99,28 @@ repaired 2 file(s)
 .fi
 .RE
 .PP
+The count is the files that had drifted, not every file the payload rewrote\.
 Under \f[CR]\-\-dry\-run\f[R]:
 .RS
 .PP
 .nf
 gzip/bin: would restore 2 file(s)
   /usr/bin/zcat
+  /usr/share/man/man1/gzip\.1
 would repair 2 file(s) (dry run; nothing written)
 .fi
 .RE
 
+.SH "CONFIRMATION"
+.PP
+Repair changes the system\. At the default \f[CR]confirm\f[R] level of \f[CR]destructive\f[R] it
+doesn't prompt\. At \f[CR]all\f[R] it does\. See pkg\.toml(5)\.
+
 .SH "EXAMPLES"
 
-.SS "The normal sequence"
+.SS "The usual sequence"
+.PP
+Look, look closer, fix, and look again:
 .RS
 .PP
 .nf
@@ -78,7 +131,7 @@ pkg verify gzip \-\-quiet
 .fi
 .RE
 
-.SS "Repairing one subpackage"
+.SS "One subpackage"
 .RS
 .PP
 .nf
@@ -86,7 +139,7 @@ pkg repair gzip/bin
 .fi
 .RE
 
-.SS "Repairing after an accidental delete"
+.SS "After an accidental delete"
 .RS
 .PP
 .nf
@@ -96,7 +149,7 @@ pkg repair gzip
 .fi
 .RE
 
-.SS "Repairing a mounted image"
+.SS "A mounted image"
 .RS
 .PP
 .nf
@@ -105,7 +158,7 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg \e
 .fi
 .RE
 
-.SS "Repairing everything that drifted"
+.SS "Everything that drifted"
 .RS
 .PP
 .nf
@@ -117,9 +170,9 @@ pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
 .fi
 .RE
 
-.SS "Auditing before repairing"
+.SS "Look before you repair"
 .PP
-Repair overwrites, so look first when the drift might be deliberate:
+Repair overwrites\. When the drift might be deliberate, look first:
 .RS
 .PP
 .nf
@@ -128,8 +181,8 @@ pkg repair openssh \-\-dry\-run
 .fi
 .RE
 .PP
-Configuration you meant to change will be listed as drift\. Repair will put it
-back\.
+A config file you meant to change shows up as drift, and repair will happily
+put it back\. That's what you asked for\.
 
 .SS "Scripting"
 .RS
@@ -149,17 +202,13 @@ pkg \-vvv repair coreutils \-\-dry\-run 2>&1 | grep drifted
 .fi
 .RE
 
-.SH "CONFIRMATION"
-.PP
-Repair is a system\-modifying operation\. At the default \f[CR]confirm\f[R] level of
-\f[CR]destructive\f[R] it does not prompt; at \f[CR]all\f[R] it does\. See pkg\.toml(5)\.
-
 .SH "EXIT STATUS"
 .PP
-0 on success, including the nothing\-to\-do case\. 1 when the name is not
-installed or the payload cannot be fetched\.
+0 on success, including when there was nothing to do\. 1 when the name isn't
+installed, a payload can't be fetched, another transaction got in between, or
+a file still fails after it was restored\.
 
 .SH "SEE ALSO"
 .PP
 pkg(1), pkg\-verify(1), pkg\-query(1), pkg\-upgrade(1), pkg\-install(1),
-pkg\.toml(5), pkg\-state(5), pkg\-repository\-layout(7)
+pkg\-stage\-update(1), pkg\.toml(5), pkg\-state(5), pkg\-repository\-layout(7)

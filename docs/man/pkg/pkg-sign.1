@@ -10,24 +10,44 @@ pkg\-sign \- sign a package manifest
 
 .SH "DESCRIPTION"
 .PP
-Signs a package manifest in place with an Ed25519 key\.
+Signs a package manifest in place, with an Ed25519 key\.
 .PP
-The manifest is read, its signature block is set to the signing key's public
-half, the canonical byte form is signed, and the result is written back
-atomically (temporary file, then rename)\. The file on disk after a successful
-sign is the canonical serialization, which is what pkg\-verify\-sig(1) and every
-consumer verifies against\.
+This is a tool for whoever produces packages\. pkg\-build(1) already signs
+everything it emits with your build key, so you'd reach for this to sign a
+manifest by hand, or to re\-sign one with a different key\. An ordinary client
+machine never needs it\.
+
+.SS "What happens to the file?"
 .PP
-This is a producer\-side tool\. An ordinary client machine never needs it\.
+The manifest is read and parsed\. Its signature block gets the public half of
+your key, the manifest is signed in its canonical form, and the result is
+written back atomically: to a temporary file first, then renamed over the
+original\.
+.PP
+What lands on disk is the canonical serialization, not your original text\.
+Comments and formatting don't survive\. That's on purpose: the canonical form
+is what pkg\-verify\-sig(1) and everything else verifies against, so it's what
+should be on disk\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-key\f[B] \f[BI]FILE\f[B]\f[R]
-Required\. Ed25519 private key: exactly 32 raw bytes\. Not PEM, not hex, not
-OpenSSH format\. A file of any other length is refused with its actual
-length\.
+Required\. The Ed25519 private key: exactly 32 raw bytes, the seed\. Not
+PEM, not hex, not OpenSSH format\. A file of any other length is refused,
+and the error tells you the length it found\. pkg\-keygen(1) writes keys in
+this format\.
 .PP
 All global options apply; see pkg(1)\.
+
+.SH "KEY HANDLING"
+.PP
+The private key is 32 raw bytes sitting on disk\. Treat it like that:
+restrictive permissions, never in a repository, never in your shell history,
+never pasted on a command line\.
+.PP
+You don't pass the public key anywhere\. It's derived from the private one,
+and printed after signing\. That printed hex string is exactly what
+\f[CR]pkg compose \-\-trust\-key\f[R] wants\.
 
 .SH "OUTPUT"
 .RS
@@ -50,19 +70,9 @@ signed /srv/build/pkg\-meta with 3a7f\.\.\.c2e1
 .fi
 .RE
 
-.SH "KEY HANDLING"
-.PP
-The private key is 32 raw bytes on disk\. Treat it accordingly: restrictive
-permissions, never in a repository, never in a shell history, never passed on a
-command line as a value\.
-.PP
-The public half is derived from the private key, so nothing needs to be
-supplied for it\. It is emitted after signing, which is where the hex string
-that \f[CR]pkg compose \-\-trust\-key\f[R] wants comes from\.
-
 .SH "EXAMPLES"
 
-.SS "Signing one manifest"
+.SS "One manifest"
 .RS
 .PP
 .nf
@@ -78,7 +88,7 @@ pkg verify\-sig /srv/build/gzip/bin/pkg\-meta
 .fi
 .RE
 
-.SS "Capturing the public key for a compose"
+.SS "Grabbing the public key for a compose"
 .RS
 .PP
 .nf
@@ -89,16 +99,16 @@ pkg compose root \-\-output /srv/roots/x \e
 .fi
 .RE
 
-.SS "Signing a tree of manifests"
+.SS "A whole tree of manifests"
 .RS
 .PP
 .nf
 find /srv/build \-name pkg\-meta \-print0 \e
-  | xargs \-0 \-n1 \-I{} pkg sign {} \-\-key /etc/pkg/keys/release\.key
+  | xargs \-0 \-I{} pkg sign {} \-\-key /etc/pkg/keys/release\.key
 .fi
 .RE
-
-.SS "Verifying the whole tree afterwards"
+.PP
+And verifying it afterwards:
 .RS
 .PP
 .nf
@@ -107,7 +117,7 @@ find /srv/build \-name pkg\-meta \-print0 \e
 .fi
 .RE
 
-.SS "Confirming a key file is the right shape"
+.SS "Is this key file the right shape?"
 .RS
 .PP
 .nf
@@ -115,11 +125,11 @@ stat \-c %s /etc/pkg/keys/release\.key
 .fi
 .RE
 .PP
-Must be exactly 32\. Anything else is refused:
+It has to say 32\. Anything else is refused:
 .RS
 .PP
 .nf
-error: sign: key file must be 32 raw bytes (got 64)
+error: invalid argument: /etc/pkg/keys/release\.key is 64 bytes; a key file is 32 raw bytes, the Ed25519 seed
 .fi
 .RE
 
@@ -133,7 +143,7 @@ pkg verify\-sig /srv/build/gzip/bin/pkg\-meta   # new key
 .fi
 .RE
 .PP
-Composed artifacts can trust both during the overlap:
+During the overlap, a compose can trust both:
 .RS
 .PP
 .nf
@@ -144,12 +154,12 @@ pkg compose root \-\-output /srv/roots/x \-\-closure gzip \e
 
 .SH "EXIT STATUS"
 .PP
-0 on success\. 1 when the key file is not 32 bytes, the manifest cannot be
-parsed, or the write fails\.
+0 on success\. 1 when the key file isn't 32 bytes, the manifest doesn't parse,
+or the write fails\.
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-verify\-sig(1), pkg\-compose(1), pkg\-info(1), pkg\-provenance(1),
-pkg\-repository\-layout(7)
+pkg(1), pkg\-verify\-sig(1), pkg\-keygen(1), pkg\-build(1), pkg\-compose(1),
+pkg\-info(1), pkg\-provenance(1), pkg\-repository\-layout(7)
 .PP
 \f[I]docs/design/trust\.md\f[R], \f[I]docs/components/pkg\-sign\.md\f[R]

@@ -13,14 +13,21 @@ pkg-query - print details of an installed package
 
 # DESCRIPTION
 
-Prints what the local state database knows about an installed package. This
-reads the *installed* manifest, never the repository, so it answers "what is on
-this machine" rather than "what is on offer". For the latter, use pkg-info(1).
+Tells you what this machine has: which subpackages of a name are installed,
+at which build, and, if you ask, the files and capabilities that came with
+them.
 
-*name* may be a bare name, which prints every installed subpackage of it, or
-*name*/*subpkg*, which prints one. A name that is not installed is an error.
+It reads the *installed* manifest out of the local state database, and never
+touches a repository. So it answers "what's on this machine", not "what's on
+offer". For that one, use pkg-info(1).
 
-With no flags, one header line per subpackage. Each flag adds a section.
+*name* can be a bare name, which prints every installed subpackage of it, or
+*name*/*subpkg*, which prints just that one. Nothing is filtered out: if a
+`debug` subpackage is installed, you'll see it. Hiding it would be lying. A
+name that isn't installed is an error.
+
+With no flags you get one header line per subpackage. Each flag adds a
+section under it.
 
 # OPTIONS
 
@@ -47,11 +54,13 @@ All global options apply; see pkg(1).
       l 0777 /usr/bin/gunzip -> gzip
       d 0755 /usr/share/doc/gzip
 
-File lines are *type mode path*. Type is `f` (regular), `l` (symlink) or `d`
-(directory). Mode is four-digit octal; symlinks always report `0777`, matching
-their fixed on-disk permission. A symlink appends `->` *target*.
+File lines are *type mode path*. The type is `f` (regular file), `l`
+(symlink) or `d` (directory). The mode is four-digit octal. A symlink always
+says `0777`, because that's its fixed permission on disk anyway, and it ends
+with `->` *target*.
 
-A multi-installable package appends its discriminator:
+A multi-installable package, like a kernel, gets its discriminator on the
+end:
 
     linux-kernel-stable/mod 6.12.4-1 x86_64 (variant 6.12.4-1)
 
@@ -65,8 +74,8 @@ A multi-installable package appends its discriminator:
                   "files": [...] } ]
     }
 
-The `provides`, `requires`, `conflicts` and `files` keys appear only when the
-corresponding flag was passed. Capabilities are strings. A file entry is one
+The `provides`, `requires`, `conflicts` and `files` keys are only there when
+you passed the matching flag. Capabilities are strings. A file entry is one
 of:
 
     { "type": "file",    "path":..., "mode": "0755", "size":..., "sha256":... }
@@ -75,7 +84,7 @@ of:
 
 # EXAMPLES
 
-## What is installed under this name
+## What's installed under this name?
 
     pkg query gzip
 
@@ -83,7 +92,7 @@ of:
 
     pkg query gzip/bin --files --provides --requires --conflicts
 
-## What files does this package own
+## Which files does this package own?
 
     pkg query coreutils --files
     pkg query coreutils --files | grep '^  f'
@@ -100,7 +109,7 @@ of:
 
     pkg query gzip --files | grep ' -> '
 
-## What does this package need
+## What does this package need?
 
     pkg query curl --requires
 
@@ -108,27 +117,27 @@ And who could satisfy one of those:
 
     pkg search --provides soname:libssl.so.3
 
-## What does this package offer
+## What does this package offer?
 
     pkg query openssl/lib --provides
 
-## Before removing something, who needs it
+## Before removing something, who needs it?
 
     pkg query libfoo/lib --provides
     pkg search --requires soname:libfoo.so.1
 
-## Which kernel variants are installed
+## Which kernel variants are installed?
 
     pkg query linux-kernel-stable
 
-## Reconciling the manifest against the disk
+## Is the disk still what the manifest says?
 
-`query` prints what *should* be there; pkg-verify(1) checks whether it is:
+`query` prints what *should* be there. pkg-verify(1) checks whether it is:
 
     pkg query gzip --files
     pkg verify gzip
 
-## Total size a package claims
+## How much a package claims to take up
 
     pkg --json query coreutils --files \
       | jq '[.hits[].files[] | select(.type == "file") | .size] | add'
@@ -139,7 +148,8 @@ And who could satisfy one of those:
 
 # EXIT STATUS
 
-0 on success, 1 when the name is not installed.
+0 on success. 1 when the name isn't installed, or the installed state can't
+be read.
 
 # SEE ALSO
 

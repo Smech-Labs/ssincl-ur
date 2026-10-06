@@ -10,24 +10,33 @@ pkg\-info \- print details of a manifest, by name or by path
 
 .SH "DESCRIPTION"
 .PP
-Prints the header of a package manifest: identity, payload, license, file
-count\.
+Every subpackage is published as a signed manifest: a small TOML file that
+says what the package is, which payload it ships and what's in it\. The bytes
+themselves live elsewhere, by checksum\. \f[CR]pkg info\f[R] prints the top of one of
+those manifests: identity, payload, license and file count\.
 .PP
-\f[I]target\f[R] is resolved in one of two ways:
+This is a question for the repository, not for your machine\. It tells you
+what's on offer\. For what's actually installed, use pkg\-query(1)\.
+
+.SS "Name or path?"
+.PP
+\f[I]target\f[R] can be either, and pkg works out which:
 .TP
 \f[B]\f[B]A path\f[B]\f[R]
-If the argument names an existing file, it is parsed as a manifest
-directly\. This works on any manifest anywhere, including one not published
-in a repository\.
+If the argument names a file that exists, it's parsed as a manifest
+directly\. That works on any manifest anywhere, including one that was
+never published in a repository\.
 .TP
 \f[B]\f[B]A spec\f[B]\f[R]
-Otherwise it is treated as \f[I]name\f[R] or \f[I]name\f[R]/\f[I]subpkg\f[R] and looked up in the
-repository chain, at the build the named pointer makes current \-\- never a
-maximum over whatever is on disk\.
+Otherwise it's taken as \f[I]name\f[R] or \f[I]name\f[R]/\f[I]subpkg\f[R] and looked up in the
+repository chain, at the build the named pointer makes current\. It's
+never "the highest version I can find on disk"\.
+
+.SS "Why won't it take a bare name?"
 .PP
-Because \f[CR]info\f[R] renders exactly one manifest, a bare name must land on exactly
-one runtime subpackage\. When several qualify, they are named and you are asked
-to pick:
+It will, as long as that name means one thing\. \f[CR]info\f[R] prints exactly one
+manifest, so a bare name has to land on exactly one runtime subpackage\. When
+several qualify, pkg won't pick one for you\. It names them and asks:
 .RS
 .PP
 .nf
@@ -35,13 +44,10 @@ error: invalid argument: alsa\-lib is 3 runtime subpackages;
 name one (alsa\-lib/bin, alsa\-lib/data, alsa\-lib/lib)
 .fi
 .RE
-.PP
-This is a repository query, not a state query\. For what is actually installed,
-use pkg\-query(1)\.
 
 .SH "OPTIONS"
 .PP
-No command\-specific options\. All global options apply; see pkg(1)\.
+None of its own\. All global options apply; see pkg(1)\.
 
 .SH "OUTPUT"
 .RS
@@ -91,7 +97,7 @@ pkg info /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
 .fi
 .RE
 
-.SS "Against an unconfigured repository"
+.SS "Against a repository that isn't configured"
 .RS
 .PP
 .nf
@@ -116,8 +122,11 @@ sha=$(pkg \-\-json info gzip/bin | jq \-r \.payload\.sha256)
 echo "data/${sha:0:2}/${sha:2:2}/$sha"
 .fi
 .RE
+.PP
+The digest is the payload's address in the repository\. That's the whole
+trick\.
 
-.SS "Comparing what is offered with what is installed"
+.SS "Is what's offered what I have?"
 .RS
 .PP
 .nf
@@ -126,8 +135,8 @@ pkg query openssl/lib
 .fi
 .RE
 .PP
-Differing versions mean an upgrade is pending; identical versions with
-differing payload digests mean a rebuild or a repository move\. See
+Different versions mean an upgrade is pending\. The same version with a
+different payload digest means a rebuild, or a repository move\. See
 pkg\-upgrade(1)\.
 
 .SS "Licenses across a set"
@@ -151,7 +160,7 @@ pkg \-\-json list \-\-all | jq \-r \(aq\.packages[] | "\e(\.name)/\e(\.subpkg)"\
 .fi
 .RE
 
-.SS "Verifying the signature of the same manifest"
+.SS "Checking the signature on the same manifest"
 .RS
 .PP
 .nf
@@ -159,7 +168,7 @@ pkg verify\-sig /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
 .fi
 .RE
 
-.SS "Following it to its provenance"
+.SS "Following it back to where it was built"
 .RS
 .PP
 .nf
@@ -169,9 +178,9 @@ pkg provenance verify /data/repo/Common/pkgs/gzip/bin/1\.13/4/x86_64/pkg\-meta
 
 .SH "EXIT STATUS"
 .PP
-0 on success; 1 when the target is neither an existing file nor a resolvable
-spec, when a bare name is ambiguous across runtime subpackages, or when a
-pointerless repository holds the name at several builds\.
+0 on success\. 1 when the target is neither an existing file nor a spec that
+resolves, when a bare name matches several runtime subpackages, or when a
+repository without a pointer holds the name at several builds\.
 
 .SH "SEE ALSO"
 .PP

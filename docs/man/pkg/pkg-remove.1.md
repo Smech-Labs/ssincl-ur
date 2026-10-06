@@ -7,81 +7,111 @@ pkg-remove - remove installed packages, or drop a set root
 
 # SYNOPSIS
 
-`pkg remove` [*options*] *name* [*name*...]
+`pkg remove` [`--dry-run`] [`--cascade`] [`--force`] *name* [*name*...]
 
 `pkg delete  |  pkg uninstall  |  pkg erase`
 
 # DESCRIPTION
 
-Removes installed packages, or drops set roots, or both. Each argument is
-either a package name (optionally *name*/*subpkg*) or a set reference `+`*set*.
+Something is installed and you don't want it anymore. Each argument is either
+a package name (optionally *name*/*subpkg*) or a set reference `+`*set*, and
+you can mix both on one command line.
 
-The two kinds behave differently, deliberately.
+The two kinds behave differently. That's deliberate, and it's worth knowing
+why.
 
-**A package name**
-:   is expanded to its installed subpackages and removed. Every package root
-    the removal leaves naming nothing installed is then dropped: the root for
-    the name, a coordinate root such as *vim/enhanced* whose subpackage went,
-    and the roots of dependents `--cascade` took with it. A bare root stays
-    while any of its subpackages is still installed, and pkg-upgrade(1)
-    reinstalls what that root still wants. No orphan sweep runs -- pruning what
-    the removal orphaned is a separate decision, made with pkg-autoremove(1).
+## Removing a package
 
-**A set reference**
-:   drops the set root only. Nothing is removed directly; instead the orphan
-    sweep runs on the same command against the post-drop root set, so members
-    that no other root reaches go with it. That is the whole point of a set
-    root: its members are held alive by the root, not by having been named.
+A package name expands to its installed subpackages, and those get removed.
 
-A set never takes a repository qualifier; `+dev-tools@Common` is a grammar
+Then `pkg` cleans up the selection roots the removal left pointing at nothing
+installed. A selection root is something you asked for by name; see
+pkg-install(1). That includes the root for the name you typed, a coordinate
+root like *vim/enhanced* whose subpackage just went, and the roots of
+dependents that `--cascade` took along. A bare root stays as long as any of its
+subpackages is still installed, and pkg-upgrade(1) reinstalls whatever that
+root still wants.
+
+What it doesn't do is sweep up the dependencies the removal orphaned. Pruning
+those is a separate decision, and you make it with pkg-autoremove(1).
+
+## Dropping a set
+
+A set reference drops the set root, and that's all it does directly. Nothing
+gets removed by name. Instead, the orphan sweep runs right away, on the same
+command, against the roots as they'll be after the drop. Members that no other
+root still reaches go with it.
+
+That's the whole point of a set root. Its members are kept alive by the root,
+not by you having named each of them. Take the root away, and what only it
+was holding goes too.
+
+A set never takes a repository qualifier: `+dev-tools@Common` is a grammar
 error.
 
-Dropped package roots are listed on stderr as "**dropped selection root(s): ...**",
-or "**would drop selection root(s): ...**" under `--dry-run`. Naming a package
-root that is not installed drops the root instead of refusing; that is how a
-root left dangling is cleared. A name that is neither installed nor a root is
-still an error.
+## What gets said on stderr
+
+Dropped package roots are listed as "**dropped selection root(s): ...**", or
+"**would drop selection root(s): ...**" under `--dry-run`.
+
+Naming a package root that isn't installed drops the root instead of refusing.
+That's how you clear a root that was left dangling, which a bare upgrade would
+otherwise reinstall. A name that's neither installed nor a root is still an
+error.
 
 Removing a package that was never a selection root is fine. Dropping a set that
-was never a root prints "**+name was not a selection root**" on stderr and
-continues.
+was never a root prints "**+name was not a selection root**" and carries on.
 
 # SAFETY
 
-Removal is refused when an installed package still needs a soname the outgoing
-package provides. The refusal names the dependent.
+## Why was my removal refused?
 
-Two ways past it: `--cascade` removes the dependents too, listing the full set
-in the plan first; or `--force` bypasses the pre-flight scan and reports what
-it bypassed.
+Before anything is removed, `pkg` runs a pre-flight GC scan. It refuses the
+removal when an installed binary still needs a soname the outgoing package
+provides, when a running process maps one of its files, or when a kernel module
+from it is loaded. The refusal names each blocker:
+
+    error: install: removal blocked by 1 gc check(s); re-run with --force to override:
+      libfoo/lib: /usr/bin/bar still requires 'libfoo.so.1'
+
+There are two ways past it. `--cascade` removes the dependents too, and lists
+the full set in the plan first. Or `--force` skips the scan and reports what it
+skipped. Pick `--cascade` when you want the dependents gone as well, and
+`--force` when you know better than the scan.
 
 # OPTIONS
 
 `--dry-run`
 :   Compute and print the plan, including the orphan sweep a set drop would
-    trigger; change nothing. The root drop is simulated in memory, so the
-    preview is accurate without persisting anything. A dry run never refuses:
-    what would block the real removal is listed under `blocked` (and
-    `blocked_by` in JSON). Run unprivileged, the running-process scan cannot
-    read other users' processes, so it reports itself unavailable there.
+    trigger, and change nothing. The root drop is simulated in memory, so the
+    preview is accurate without writing anything. A dry run never refuses:
+    whatever would block the real removal is listed under `blocked` (and
+    `blocked_by` in JSON). Run as a regular user, the running-process scan
+    can't read other users' processes, so it reports itself unavailable there.
 
 `--cascade`
-:   Also remove every installed package that depends on the named ones -- their
-    reverse-dependency closure -- instead of refusing when a dependent still
-    needs a removed soname. The full set is listed in the plan before anything
-    is applied.
+:   Also remove every installed package that depends on the named ones (their
+    reverse-dependency closure), instead of refusing when a dependent still
+    needs something being removed. The full set is listed in the plan before
+    anything is applied.
 
 `--force`
-:   Proceed even when the pre-flight scan flags a removal as unsafe: a running
+:   I know, do it anyway. Proceeds past a GC blocker on a removal: a running
     process maps an outgoing file, an installed binary still needs a soname, a
-    kernel module is loaded. Bypassed blockers are reported, never silenced.
+    kernel module is loaded. Everything it bypasses is reported, never
+    silenced, and passing it makes the command ask for confirmation.
 
 All global options apply; see pkg(1).
 
 # CONFIRMATION
 
-`remove` is an explicit deletion, so it prompts at the default `confirm` level
-of `destructive`. Pass `--yes` or set a looser level in pkg.toml(5).
+`remove` is an explicit deletion, so it asks at the default `confirm` level,
+`destructive`. Pass `--yes`, or set a looser level in pkg.toml(5).
+
+# JSON
+
+The plan and the completion line use the same shapes as pkg-install(1): **kind:
+plan**, then **kind: tx-result**.
 
 # EXAMPLES
 
@@ -98,7 +128,7 @@ of `destructive`. Pass `--yes` or set a looser level in pkg.toml(5).
 
     pkg remove libfoo
 
-Refused, naming what still needs it. Then either:
+That's refused, naming what still needs it. Then either:
 
     pkg remove libfoo --cascade --dry-run
     pkg remove libfoo --cascade
@@ -115,7 +145,7 @@ or, if you know better than the scan:
 The dry run shows both halves: the root that would be dropped, and the sweep
 that would follow.
 
-## Keeping one member of a set you are dropping
+## Keeping one member of a set you're dropping
 
     pkg install thunar     # promote it to an explicit root
     pkg remove +xfce       # the rest goes; thunar stays
@@ -130,25 +160,20 @@ that would follow.
 
     pkg remove +monitoring htop
 
-The package is removed directly; the set root is dropped and swept.
+The package is removed directly. The set root is dropped and swept.
 
 ## Non-interactive
 
     pkg --yes remove htop
     pkg --json --yes remove htop | jq .removed_count
 
-## Seeing what a cascade would take
+## What would a cascade take?
 
     pkg -vvv remove libfoo --cascade --dry-run 2>&1 | grep 'closure'
 
-# JSON
-
-The plan and the completion line use the same shapes as pkg-install(1): **kind:
-plan** then **kind: tx-result**.
-
 # EXIT STATUS
 
-0 on success, 1 on any failure, including a refused removal and a declined
+0 on success. 1 on any failure, including a refused removal and a declined
 confirmation.
 
 # SEE ALSO

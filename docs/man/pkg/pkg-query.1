@@ -12,14 +12,21 @@ pkg\-query \- print details of an installed package
 
 .SH "DESCRIPTION"
 .PP
-Prints what the local state database knows about an installed package\. This
-reads the \f[I]installed\f[R] manifest, never the repository, so it answers "what is on
-this machine" rather than "what is on offer"\. For the latter, use pkg\-info(1)\.
+Tells you what this machine has: which subpackages of a name are installed,
+at which build, and, if you ask, the files and capabilities that came with
+them\.
 .PP
-\f[I]name\f[R] may be a bare name, which prints every installed subpackage of it, or
-\f[I]name\f[R]/\f[I]subpkg\f[R], which prints one\. A name that is not installed is an error\.
+It reads the \f[I]installed\f[R] manifest out of the local state database, and never
+touches a repository\. So it answers "what's on this machine", not "what's on
+offer"\. For that one, use pkg\-info(1)\.
 .PP
-With no flags, one header line per subpackage\. Each flag adds a section\.
+\f[I]name\f[R] can be a bare name, which prints every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R], which prints just that one\. Nothing is filtered out: if a
+\f[CR]debug\f[R] subpackage is installed, you'll see it\. Hiding it would be lying\. A
+name that isn't installed is an error\.
+.PP
+With no flags you get one header line per subpackage\. Each flag adds a
+section under it\.
 
 .SH "OPTIONS"
 .TP
@@ -50,11 +57,13 @@ gzip/bin 1\.13\-4 x86_64
 .fi
 .RE
 .PP
-File lines are \f[I]type mode path\f[R]\. Type is \f[CR]f\f[R] (regular), \f[CR]l\f[R] (symlink) or \f[CR]d\f[R]
-(directory)\. Mode is four\-digit octal; symlinks always report \f[CR]0777\f[R], matching
-their fixed on\-disk permission\. A symlink appends \f[CR]\->\f[R] \f[I]target\f[R]\.
+File lines are \f[I]type mode path\f[R]\. The type is \f[CR]f\f[R] (regular file), \f[CR]l\f[R]
+(symlink) or \f[CR]d\f[R] (directory)\. The mode is four\-digit octal\. A symlink always
+says \f[CR]0777\f[R], because that's its fixed permission on disk anyway, and it ends
+with \f[CR]\->\f[R] \f[I]target\f[R]\.
 .PP
-A multi\-installable package appends its discriminator:
+A multi\-installable package, like a kernel, gets its discriminator on the
+end:
 .RS
 .PP
 .nf
@@ -76,8 +85,8 @@ linux\-kernel\-stable/mod 6\.12\.4\-1 x86_64 (variant 6\.12\.4\-1)
 .fi
 .RE
 .PP
-The \f[CR]provides\f[R], \f[CR]requires\f[R], \f[CR]conflicts\f[R] and \f[CR]files\f[R] keys appear only when the
-corresponding flag was passed\. Capabilities are strings\. A file entry is one
+The \f[CR]provides\f[R], \f[CR]requires\f[R], \f[CR]conflicts\f[R] and \f[CR]files\f[R] keys are only there when
+you passed the matching flag\. Capabilities are strings\. A file entry is one
 of:
 .RS
 .PP
@@ -90,7 +99,7 @@ of:
 
 .SH "EXAMPLES"
 
-.SS "What is installed under this name"
+.SS "What's installed under this name?"
 .RS
 .PP
 .nf
@@ -106,7 +115,7 @@ pkg query gzip/bin \-\-files \-\-provides \-\-requires \-\-conflicts
 .fi
 .RE
 
-.SS "What files does this package own"
+.SS "Which files does this package own?"
 .RS
 .PP
 .nf
@@ -139,7 +148,7 @@ pkg query gzip \-\-files | grep \(aq \-> \(aq
 .fi
 .RE
 
-.SS "What does this package need"
+.SS "What does this package need?"
 .RS
 .PP
 .nf
@@ -155,7 +164,7 @@ pkg search \-\-provides soname:libssl\.so\.3
 .fi
 .RE
 
-.SS "What does this package offer"
+.SS "What does this package offer?"
 .RS
 .PP
 .nf
@@ -163,7 +172,7 @@ pkg query openssl/lib \-\-provides
 .fi
 .RE
 
-.SS "Before removing something, who needs it"
+.SS "Before removing something, who needs it?"
 .RS
 .PP
 .nf
@@ -172,7 +181,7 @@ pkg search \-\-requires soname:libfoo\.so\.1
 .fi
 .RE
 
-.SS "Which kernel variants are installed"
+.SS "Which kernel variants are installed?"
 .RS
 .PP
 .nf
@@ -180,9 +189,9 @@ pkg query linux\-kernel\-stable
 .fi
 .RE
 
-.SS "Reconciling the manifest against the disk"
+.SS "Is the disk still what the manifest says?"
 .PP
-\f[CR]query\f[R] prints what \f[I]should\f[R] be there; pkg\-verify(1) checks whether it is:
+\f[CR]query\f[R] prints what \f[I]should\f[R] be there\. pkg\-verify(1) checks whether it is:
 .RS
 .PP
 .nf
@@ -191,7 +200,7 @@ pkg verify gzip
 .fi
 .RE
 
-.SS "Total size a package claims"
+.SS "How much a package claims to take up"
 .RS
 .PP
 .nf
@@ -210,7 +219,8 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg query coreutils \-\-files
 
 .SH "EXIT STATUS"
 .PP
-0 on success, 1 when the name is not installed\.
+0 on success\. 1 when the name isn't installed, or the installed state can't
+be read\.
 
 .SH "SEE ALSO"
 .PP

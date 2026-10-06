@@ -11,91 +11,116 @@ pkg-bundle - produce or install an offline .pkgtar bundle
 *DIR*] [`--closure` *SPEC*]... [`--sign-key` *FILE*] [`--full-closure`]
 
 `pkg bundle install` *bundle* [`--spec` *SPEC*]... [`--full-closure`]
-[`--trust-key` *HEX*]... [`--dry-run`]
+[`--trust-key` *HEX*]... [`--trust-key-file` *FILE*]... [`--no-verify`]
+[`--dry-run`] [`--force`] [`--keep-staged`]
 
 # DESCRIPTION
 
-A *.pkgtar* bundle is a self-contained transfer format: the manifests of a
-resolved closure, their payload blobs, and the TUF metadata needed to verify
-them, in one file.
+Sometimes a repository URL just doesn't reach. The machine is on the other side
+of an air gap, or on a network that can't see the repository server, or you
+want to hand somebody your build on a USB stick. A *.pkgtar* bundle is for
+exactly that.
 
-This is how packages cross a boundary that a repository URL cannot: an air gap,
-removable media, a machine on a network that cannot reach the repository
-server.
+It's one file. Inside are the manifests of a set of packages, their payload
+blobs, and the TUF metadata that lists them. You make one with
+`pkg bundle create`, carry it over, and install it with `pkg bundle install`.
 
-## create
+If what you want is to keep an air-gapped machine up to date over time, look at
+pkg-offline(1) instead. It builds on the same format, but it only carries what
+actually changed.
 
-Collects the manifests and payloads of the packages it is told to bundle and
-writes them into one archive, alongside TUF metadata signed as the bundle is
-written, listing exactly the manifests it carries.
+## A bundle carries what you name
 
-A bundle carries what it names and nothing else. `--full-closure` additionally
-resolves those packages' runtime requirements through the chain and carries
-whatever they reach, for the bundle that must install where none of its
-dependencies exist -- an air-gapped machine being seeded, a customer drop. It
-is off by default because the common case is handing over what you built:
-expanding a 40 KB package's closure drags the distribution's libc in behind it,
-and the machine receiving it usually has libc already. That metadata is what a
-repository populated by **bundle install** reads as its current set, which is
-why it is generated rather than copied from a repository: a repository's own
-*targets.json* names that repository's current set, so a closure spanning a
-chain would travel with its dependencies unlisted. It says what the bundle
-carries, never whether to trust it -- *root.json* does not travel in a bundle.
-The key is the pkg-keygen(1) build key unless `--sign-key` names another. The
-chain is the configured one, from `/etc/pkg/repos.d`; when nothing is
-configured, it is the single local repository at `--repo`. Payloads are fetched
-the way pkg-install(1) fetches them: read from local repository directories,
-downloaded from remote ones.
+Nothing more. That's the default, and it's deliberate: the common case is
+handing over something you built. Expand a 40 KB package's closure and the
+distribution's libc comes along behind it, and the machine receiving it almost
+always has libc already.
 
-`--from-repo-dir` adds one local repository directory -- typically a
-pkg-build(1) output -- on top of that chain for this command only, as if it had
-a drop-in with the highest priority, and takes its *metadata/* as the
-`--tuf-dir`.
+`--full-closure` is for when it doesn't. It also resolves the runtime
+requirements of the packages you named, through the chain, and carries
+everything they reach. That's the bundle you want for an air-gapped machine
+being seeded from nothing, or a drop for a customer.
 
-The closure's roots come from `--closure` when it is given; see `SPECS`.
-Without it, the roots are everything the repository behind `--tuf-dir`
-currently ships: every package manifest its signed *targets.json* lists, every
-subpackage. That is the form for a pkg-build(1) output repository: bundle the
-directory, not a list of names. Each such root must resolve through the chain
-to exactly the build *targets.json* lists: the pkg-meta whose digest
-*targets.json* signs, not merely the same version, since two repositories
-routinely carry one version built to different bytes. When the repository is
-not in the chain, or a higher-priority repository carries the same name, the
-bundle is refused naming those packages:
+## What gets bundled?
+
+With `--closure`, the roots are the specs you give; see SPECS.
+
+Without it, the roots are everything one repository currently ships: every
+package manifest its signed *targets.json* lists, every subpackage. That
+repository is the one behind `--tuf-dir`, or `--from-repo-dir`. This is the
+form for a pkg-build(1) output. You bundle the directory, not a list of names.
+
+Each of those roots has to resolve through the chain to exactly the build
+*targets.json* lists. That means the pkg-meta whose digest *targets.json*
+signs, not just the same version. Two repositories quite often carry the same
+version built to different bytes. If the repository isn't in the chain, or a
+higher-priority repository carries the same name, the bundle is refused and
+the packages are named:
 
     error: bundle: the chain does not resolve the packages /home/u/work/out/metadata lists to those builds -- configure that repo in repos.d, above the repos it builds on, or pass --from-repo-dir: which/bin 2.25-9 (the chain resolves another build: 2.25-9)
 
-Because a bundle must be complete to be useful, a held set member -- one no
-repository in the chain pins -- is fatal, exactly as for pkg-compose(1):
+## Which chain?
+
+The configured one, from `/etc/pkg/repos.d`. When nothing is configured, it's
+the single local repository at `--repo`. Payloads are fetched the way
+pkg-install(1) fetches them: read from local repository directories,
+downloaded from remote ones.
+
+`--from-repo-dir` puts one more local repository on top of that chain, for
+this command only. Typically it's a pkg-build(1) output. It behaves as if it
+had a drop-in with the highest priority, and its *metadata/* doubles as the
+`--tuf-dir`. So bundling your own build needs no repos.d edit at all.
+
+A bundle has to be complete to be useful. So a held set member, one that no
+repository in the chain pins, is fatal here, just like for pkg-compose(1):
 
     error: bundle: set member(s) no repo in the chain pins: bzip2, tar
 
-## install
+## Why sign new metadata?
 
-Installs the bundle onto this system. The transaction is recorded in the client
-state like any other install, so pkg-remove(1) and pkg-autoremove(1) see those
-packages afterwards.
+The bundle's TUF metadata is signed as the bundle is written, and it lists
+exactly the manifests the bundle carries. It isn't copied from a repository. A
+repository's own *targets.json* names that repository's current set, so a
+closure that spans a chain would travel with its dependencies unlisted. And
+when a bundle is unpacked into a repository, that list is what the repository
+reads as its current set.
 
-The bundle is its own index and its own payload store, both held in memory:
-nothing is written to a repository directory, and the machine needs no
-repository configured to accept one. Every manifest states its package name and
-its subpackage separately, so the names come out of the bundle itself; each is
-installed as its runtime content, exactly as `pkg install <name>` would, plus
-whatever **[install] include_subpkgs** adds. A bundle carrying *hello/bin*,
-*hello/debug* and forty-six *hello/lang/\** installs *hello/bin* and leaves the
-rest carried but uninstalled.
+That metadata says what the bundle carries. It never says whether to trust it:
+*root.json* does not travel in a bundle. The key is your pkg-keygen(1) build
+key, unless `--sign-key` names another.
 
-`--spec` narrows that to the specs named; `--full-closure` widens it to every
-manifest the bundle carries.
+## Installing a bundle
 
-Trust is the per-manifest signature, checked before anything is planned,
-against the key that signs that package name on this system, or any
-`--trust-key`. *root.json* never travels in a bundle, so that signature is the
-only trust on this path -- the same rule, and the same code, as pkg-offline(1).
+`pkg bundle install` puts the bundle's packages on this system. It's recorded
+in the client state like any other install, so pkg-remove(1) and
+pkg-autoremove(1) see those packages afterwards.
 
-A bundle is not a repository. If a persistent one is wanted, the layout inside
-a *.pkgtar* is the repository layout, so unpacking the tar into a directory
-produces one.
+The bundle is its own index and its own payload store, both held in memory.
+Nothing is written to a repository directory, and the machine doesn't need any
+repository configured to accept one.
+
+Every manifest states its package name and its subpackage separately, so the
+names come straight out of the bundle. Each name is installed as its runtime
+content, exactly like `pkg install <name>` would, plus whatever
+**[install] include_subpkgs** adds. A bundle carrying *hello/bin*,
+*hello/debug* and forty-six *hello/lang/\** installs *hello/bin*, and leaves
+the rest carried but not installed.
+
+`--spec` narrows that down to the specs you name. `--full-closure` widens it to
+every manifest in the bundle.
+
+## Who vouches for it?
+
+The signature on each manifest, and nothing else. It's checked before anything
+is planned, against the key that signs that package name on this system, or
+any `--trust-key` you pass. Since *root.json* never travels in a bundle, that
+signature is the only trust on this path. It's the same rule, and the same
+code, as pkg-offline(1); see TRUST there for the long version.
+
+## A bundle is not a repository
+
+But it's close. The layout inside a *.pkgtar* is the repository layout, so if
+you want a persistent repository, untar it into a directory and you have one.
 
 # SPECS
 
@@ -111,83 +136,89 @@ Each `--closure` value uses the spec grammar of pkg(1), with one restriction:
 `+`*set*
 :   Every member of a set published across the chain. See pkg-sets(7).
 
-*name*=*version* is refused. A bundle is built from the chain's current set, so
-a pin could only restate what is already current or name something the current
-set does not carry.
+The restriction: *name*=*version* is refused. A bundle is built from the
+chain's current set, so a pin could only repeat what's already current, or name
+something the current set doesn't carry.
 
 # OPTIONS
 
 ## create
 
 `--output` *PATH*
-:   Required. The *.pkgtar* file to write.
+:   Required. The *.pkgtar* file to write. It's written beside that path and
+    renamed into place, so a failed run never leaves half a bundle there.
 
 `--from-repo-dir` *DIR*
 :   A local repository to bundle from, put on top of the configured chain for
-    this command only. Its *metadata/* is the `--tuf-dir` unless one is given.
-    Cannot be combined with `--repo-url`, which replaces the configured chain
-    rather than adding to it.
+    this command only. Its *metadata/* is the `--tuf-dir` unless you give one.
+    Can't be combined with `--repo-url`, which replaces the configured chain
+    instead of adding to it.
 
 `--tuf-dir` *DIR*
-:   A repository's *metadata/* directory, whose *targets.json* supplies the
-    roots when `--closure` is omitted. Required unless `--from-repo-dir` or
-    `--closure` is given. Nothing from it is embedded: the bundle's metadata is
-    signed at bundle time.
+:   A repository's *metadata/* directory. Its *targets.json* supplies the roots
+    when `--closure` is left out. Required unless `--from-repo-dir` or
+    `--closure` is given. Nothing from it is embedded; the bundle's metadata
+    is signed at bundle time.
 
 `--sign-key` *FILE*
-:   Ed25519 private key, 32 raw bytes, to sign the bundle's TUF metadata with
-    -- the format pkg-sign(1) reads. Defaults to the pkg-keygen(1) build key.
+:   The Ed25519 private key, 32 raw bytes, to sign the bundle's TUF metadata
+    with. That's the format pkg-sign(1) reads. Defaults to the pkg-keygen(1)
+    build key.
 
 `--full-closure`
 :   Also carry everything the named packages need at runtime, resolved through
-    the chain. Without it the bundle is exactly what it names.
+    the chain. Without it, the bundle is exactly what it names.
 
 `--closure` *SPEC*
-:   Repeatable. The roots of the closure. Omitted: every package the
-    `--tuf-dir` repository currently ships.
+:   Can be repeated. The roots of the closure. Left out, it's every package
+    the `--tuf-dir` repository currently ships.
 
 ## install
 
 Takes the bundle path, plus:
 
 `--spec` *SPEC*
-:   Repeatable. Install only these, in the spec grammar of pkg(1) (*name*,
-    *name*/*subpkg*), resolved against the bundle rather than the chain.
-    Default: every name the bundle carries, as its runtime content.
+:   Can be repeated. Install only these, in the spec grammar of pkg(1)
+    (*name*, *name*/*subpkg*), resolved against the bundle instead of the
+    chain. By default, every name the bundle carries, as its runtime content.
 
 `--full-closure`
 :   Install every manifest in the bundle, debug symbols and translations
     included.
 
 `--trust-key` *HEX*
-:   Repeatable. A key a bundled manifest may be signed with, beyond the keys
-    that signed what this system already runs. For a rotated key, a repository
-    this system has never installed from, or a first bundle onto a bare
-    machine.
+:   Can be repeated. A key a bundled manifest may be signed with, on top of the
+    keys that signed what this system already runs. You need it for a rotated
+    key, a repository this system has never installed from, or the first
+    bundle onto a bare machine.
 
 `--trust-key-file` *FILE*
-:   Repeatable. A file holding such keys, one per line; blank lines and lines
-    starting with `#` are ignored.
+:   Can be repeated. A file with such keys, one per line. Blank lines and
+    anything after a `#` are skipped, and a file with no key in it is refused.
 
 `--no-verify`
-:   Apply without checking manifest signatures. Discards the only trust on this
-    path; lab use.
+:   Apply without checking manifest signatures at all. That throws away the
+    only trust on this path, so it's for the lab, and it warns on stderr. It
+    also sticks: the key each installed manifest names is trusted for later
+    bundles, until that package is removed. Refused together with a trust
+    key; say one or the other.
 
 `--dry-run`
-:   Print the plan and stop.
+:   Print the plan, change nothing.
 
 `--force`
-:   Proceed past a dependency the bundle cannot satisfy, and past a pre-flight
-    GC blocker. Reported, never silenced, and it makes the command confirm.
+:   Push past a dependency the bundle can't satisfy, and past a pre-flight GC
+    blocker. Everything it overrides is reported, never silenced, and passing
+    it makes the command ask for confirmation.
 
 `--keep-staged`
-:   Keep payloads an earlier `pkg stage-update` left staged.
+:   Keep payloads that an earlier `pkg stage-update` staged, after they're
+    installed.
 
-All global options apply; see pkg(1). For `create`, a configured chain takes
-precedence over `--repo`, so to bundle from a bare repository directory on a
-machine that has repositories configured, pass `--repos-dir /nonexistent` as
-well. `install` reads no repository at all: the bundle is the index and the
-store.
+All global options apply; see pkg(1). For `create`, a configured chain wins
+over `--repo`. So to bundle from a bare repository directory on a machine that
+has repositories configured, pass `--repos-dir /nonexistent` as well. `install`
+reads no repository at all: the bundle is the index and the store.
 
 # EXAMPLES
 
@@ -200,7 +231,7 @@ Everything `+console` names, and nothing else:
         --closure +console \
         --tuf-dir /srv/repo/Common/metadata
 
-## Bundling explicit packages
+## Bundling a few packages
 
     pkg --repo /srv/repo/Common --repos-dir /nonexistent bundle create \
         --output /mnt/usb/vim.pkgtar \
@@ -219,10 +250,10 @@ dependencies too:
     pkg bundle create --from-repo-dir ~/work/out \
         --output mywork-standalone.pkgtar --full-closure
 
-## The full air-gap round trip
+## The whole air-gap round trip
 
-On the connected side. The isolated machine cannot fetch what the set depends
-on, so this is a `--full-closure` bundle:
+On the connected side. The isolated machine can't fetch what the set depends
+on, so this has to be a `--full-closure` bundle:
 
     pkg bundle create \
         --output /mnt/usb/console.pkgtar \
@@ -230,7 +261,7 @@ on, so this is a `--full-closure` bundle:
         --tuf-dir /srv/repo/Common/metadata \
         --full-closure
 
-On the isolated side, one step -- the bundle installs itself:
+On the isolated side, it's one step:
 
     pkg bundle install /mnt/usb/console.pkgtar
     pkg list
@@ -241,8 +272,8 @@ The plan says what would land, and changes nothing:
 
     pkg bundle install /mnt/usb/console.pkgtar --dry-run
 
-The bundle's layout is the repository layout, so its contents can also be read
-without pkg at all, or unpacked and inspected as a repository:
+The bundle's layout is the repository layout, so you can read it without pkg
+at all, or unpack it and check it as a repository:
 
     tar -tvf /mnt/usb/console.pkgtar | head
     mkdir /tmp/scratch-repo && tar -xf /mnt/usb/console.pkgtar -C /tmp/scratch-repo
@@ -253,25 +284,28 @@ without pkg at all, or unpacked and inspected as a repository:
     pkg -vvv bundle create --from-repo-dir ~/work/out \
         --output /tmp/probe.pkgtar 2>&1 | grep 'bundle +'
 
-## Sizing a bundle before building it
+## Sizing a full-closure bundle before building it
+
+A compose dry run resolves the same closure and writes nothing:
 
     pkg --json compose root --output /tmp/x \
         --closure +console --trust-key "$PUBKEY" --dry-run \
       | jq '.install | length'
 
-## Seeding a fresh machine from media
+## Seeding a fresh machine
 
-A bare machine has no installed package to learn a trust key from, so the first
-bundle names one:
+A bare machine has no installed package to learn a trust key from, so the
+first bundle names one. Without it, the install refuses before planning
+anything:
 
     pkg bundle install /mnt/usb/base.pkgtar --trust-key "$PUBKEY"
     pkg bundle install /mnt/usb/console.pkgtar
 
 # EXIT STATUS
 
-0 on success, 1 on any failure: no signing key, an unresolvable closure, a held
-set member, a version-pinned spec, a root the chain resolves to another build,
-a missing payload, a malformed bundle, or a write error.
+0 on success. 1 on any failure: no signing key, a closure that doesn't
+resolve, a held set member, a version-pinned spec, a root the chain resolves to
+another build, a missing payload, a malformed bundle, or a write error.
 
 # SEE ALSO
 

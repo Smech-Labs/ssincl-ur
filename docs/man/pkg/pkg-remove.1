@@ -6,81 +6,115 @@ pkg\-remove \- remove installed packages, or drop a set root
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg remove\f[R] [\f[I]options\f[R]] \f[I]name\f[R] [\f[I]name\f[R]\.\.\.]
+\f[CR]pkg remove\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-cascade\f[R]] [\f[CR]\-\-force\f[R]] \f[I]name\f[R] [\f[I]name\f[R]\.\.\.]
 .PP
 \f[CR]pkg delete  |  pkg uninstall  |  pkg erase\f[R]
 
 .SH "DESCRIPTION"
 .PP
-Removes installed packages, or drops set roots, or both\. Each argument is
-either a package name (optionally \f[I]name\f[R]/\f[I]subpkg\f[R]) or a set reference \f[CR]+\f[R]\f[I]set\f[R]\.
+Something is installed and you don't want it anymore\. Each argument is either
+a package name (optionally \f[I]name\f[R]/\f[I]subpkg\f[R]) or a set reference \f[CR]+\f[R]\f[I]set\f[R], and
+you can mix both on one command line\.
 .PP
-The two kinds behave differently, deliberately\.
-.TP
-\f[B]\f[B]A package name\f[B]\f[R]
-is expanded to its installed subpackages and removed\. Every package root
-the removal leaves naming nothing installed is then dropped: the root for
-the name, a coordinate root such as \f[I]vim/enhanced\f[R] whose subpackage went,
-and the roots of dependents \f[CR]\-\-cascade\f[R] took with it\. A bare root stays
-while any of its subpackages is still installed, and pkg\-upgrade(1)
-reinstalls what that root still wants\. No orphan sweep runs \-\- pruning what
-the removal orphaned is a separate decision, made with pkg\-autoremove(1)\.
-.TP
-\f[B]\f[B]A set reference\f[B]\f[R]
-drops the set root only\. Nothing is removed directly; instead the orphan
-sweep runs on the same command against the post\-drop root set, so members
-that no other root reaches go with it\. That is the whole point of a set
-root: its members are held alive by the root, not by having been named\.
+The two kinds behave differently\. That's deliberate, and it's worth knowing
+why\.
+
+.SS "Removing a package"
 .PP
-A set never takes a repository qualifier; \f[CR]+dev\-tools@Common\f[R] is a grammar
+A package name expands to its installed subpackages, and those get removed\.
+.PP
+Then \f[CR]pkg\f[R] cleans up the selection roots the removal left pointing at nothing
+installed\. A selection root is something you asked for by name; see
+pkg\-install(1)\. That includes the root for the name you typed, a coordinate
+root like \f[I]vim/enhanced\f[R] whose subpackage just went, and the roots of
+dependents that \f[CR]\-\-cascade\f[R] took along\. A bare root stays as long as any of its
+subpackages is still installed, and pkg\-upgrade(1) reinstalls whatever that
+root still wants\.
+.PP
+What it doesn't do is sweep up the dependencies the removal orphaned\. Pruning
+those is a separate decision, and you make it with pkg\-autoremove(1)\.
+
+.SS "Dropping a set"
+.PP
+A set reference drops the set root, and that's all it does directly\. Nothing
+gets removed by name\. Instead, the orphan sweep runs right away, on the same
+command, against the roots as they'll be after the drop\. Members that no other
+root still reaches go with it\.
+.PP
+That's the whole point of a set root\. Its members are kept alive by the root,
+not by you having named each of them\. Take the root away, and what only it
+was holding goes too\.
+.PP
+A set never takes a repository qualifier: \f[CR]+dev\-tools@Common\f[R] is a grammar
+error\.
+
+.SS "What gets said on stderr"
+.PP
+Dropped package roots are listed as "\f[B]dropped selection root(s): \.\.\.\f[R]", or
+"\f[B]would drop selection root(s): \.\.\.\f[R]" under \f[CR]\-\-dry\-run\f[R]\.
+.PP
+Naming a package root that isn't installed drops the root instead of refusing\.
+That's how you clear a root that was left dangling, which a bare upgrade would
+otherwise reinstall\. A name that's neither installed nor a root is still an
 error\.
 .PP
-Dropped package roots are listed on stderr as "\f[B]dropped selection root(s): \.\.\.\f[R]",
-or "\f[B]would drop selection root(s): \.\.\.\f[R]" under \f[CR]\-\-dry\-run\f[R]\. Naming a package
-root that is not installed drops the root instead of refusing; that is how a
-root left dangling is cleared\. A name that is neither installed nor a root is
-still an error\.
-.PP
 Removing a package that was never a selection root is fine\. Dropping a set that
-was never a root prints "\f[B]+name was not a selection root\f[R]" on stderr and
-continues\.
+was never a root prints "\f[B]+name was not a selection root\f[R]" and carries on\.
 
 .SH "SAFETY"
+
+.SS "Why was my removal refused?"
 .PP
-Removal is refused when an installed package still needs a soname the outgoing
-package provides\. The refusal names the dependent\.
+Before anything is removed, \f[CR]pkg\f[R] runs a pre\-flight GC scan\. It refuses the
+removal when an installed binary still needs a soname the outgoing package
+provides, when a running process maps one of its files, or when a kernel module
+from it is loaded\. The refusal names each blocker:
+.RS
 .PP
-Two ways past it: \f[CR]\-\-cascade\f[R] removes the dependents too, listing the full set
-in the plan first; or \f[CR]\-\-force\f[R] bypasses the pre\-flight scan and reports what
-it bypassed\.
+.nf
+error: install: removal blocked by 1 gc check(s); re\-run with \-\-force to override:
+  libfoo/lib: /usr/bin/bar still requires \(aqlibfoo\.so\.1\(aq
+.fi
+.RE
+.PP
+There are two ways past it\. \f[CR]\-\-cascade\f[R] removes the dependents too, and lists
+the full set in the plan first\. Or \f[CR]\-\-force\f[R] skips the scan and reports what it
+skipped\. Pick \f[CR]\-\-cascade\f[R] when you want the dependents gone as well, and
+\f[CR]\-\-force\f[R] when you know better than the scan\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
 Compute and print the plan, including the orphan sweep a set drop would
-trigger; change nothing\. The root drop is simulated in memory, so the
-preview is accurate without persisting anything\. A dry run never refuses:
-what would block the real removal is listed under \f[CR]blocked\f[R] (and
-\f[CR]blocked_by\f[R] in JSON)\. Run unprivileged, the running\-process scan cannot
-read other users' processes, so it reports itself unavailable there\.
+trigger, and change nothing\. The root drop is simulated in memory, so the
+preview is accurate without writing anything\. A dry run never refuses:
+whatever would block the real removal is listed under \f[CR]blocked\f[R] (and
+\f[CR]blocked_by\f[R] in JSON)\. Run as a regular user, the running\-process scan
+can't read other users' processes, so it reports itself unavailable there\.
 .TP
 \f[B]\f[CB]\-\-cascade\f[B]\f[R]
-Also remove every installed package that depends on the named ones \-\- their
-reverse\-dependency closure \-\- instead of refusing when a dependent still
-needs a removed soname\. The full set is listed in the plan before anything
-is applied\.
+Also remove every installed package that depends on the named ones (their
+reverse\-dependency closure), instead of refusing when a dependent still
+needs something being removed\. The full set is listed in the plan before
+anything is applied\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-Proceed even when the pre\-flight scan flags a removal as unsafe: a running
+I know, do it anyway\. Proceeds past a GC blocker on a removal: a running
 process maps an outgoing file, an installed binary still needs a soname, a
-kernel module is loaded\. Bypassed blockers are reported, never silenced\.
+kernel module is loaded\. Everything it bypasses is reported, never
+silenced, and passing it makes the command ask for confirmation\.
 .PP
 All global options apply; see pkg(1)\.
 
 .SH "CONFIRMATION"
 .PP
-\f[CR]remove\f[R] is an explicit deletion, so it prompts at the default \f[CR]confirm\f[R] level
-of \f[CR]destructive\f[R]\. Pass \f[CR]\-\-yes\f[R] or set a looser level in pkg\.toml(5)\.
+\f[CR]remove\f[R] is an explicit deletion, so it asks at the default \f[CR]confirm\f[R] level,
+\f[CR]destructive\f[R]\. Pass \f[CR]\-\-yes\f[R], or set a looser level in pkg\.toml(5)\.
+
+.SH "JSON"
+.PP
+The plan and the completion line use the same shapes as pkg\-install(1): \f[B]kind:
+plan\f[R], then \f[B]kind: tx\-result\f[R]\.
 
 .SH "EXAMPLES"
 
@@ -109,7 +143,7 @@ pkg remove libfoo
 .fi
 .RE
 .PP
-Refused, naming what still needs it\. Then either:
+That's refused, naming what still needs it\. Then either:
 .RS
 .PP
 .nf
@@ -138,7 +172,7 @@ pkg remove +xfce
 The dry run shows both halves: the root that would be dropped, and the sweep
 that would follow\.
 
-.SS "Keeping one member of a set you are dropping"
+.SS "Keeping one member of a set you're dropping"
 .RS
 .PP
 .nf
@@ -165,7 +199,7 @@ pkg remove +monitoring htop
 .fi
 .RE
 .PP
-The package is removed directly; the set root is dropped and swept\.
+The package is removed directly\. The set root is dropped and swept\.
 
 .SS "Non\-interactive"
 .RS
@@ -176,7 +210,7 @@ pkg \-\-json \-\-yes remove htop | jq \.removed_count
 .fi
 .RE
 
-.SS "Seeing what a cascade would take"
+.SS "What would a cascade take?"
 .RS
 .PP
 .nf
@@ -184,14 +218,9 @@ pkg \-vvv remove libfoo \-\-cascade \-\-dry\-run 2>&1 | grep \(aqclosure\(aq
 .fi
 .RE
 
-.SH "JSON"
-.PP
-The plan and the completion line use the same shapes as pkg\-install(1): \f[B]kind:
-plan\f[R] then \f[B]kind: tx\-result\f[R]\.
-
 .SH "EXIT STATUS"
 .PP
-0 on success, 1 on any failure, including a refused removal and a declined
+0 on success\. 1 on any failure, including a refused removal and a declined
 confirmation\.
 
 .SH "SEE ALSO"

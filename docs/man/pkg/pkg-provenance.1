@@ -8,148 +8,249 @@ pkg\-provenance \- verify, reproduce, or fetch the sources of a published build
 .PP
 \f[CR]pkg provenance verify\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
 .PP
-\f[CR]pkg provenance rebuild\f[R] \f[I]target\f[R] [\f[CR]\-\-recipe\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-work\f[R] \f[I]DIR\f[R]]
-[\f[CR]\-\-keep\f[R]] [\f[CR]\-\-license\-corpus\f[R] \f[I]DIR\f[R]]
+\f[CR]pkg provenance rebuild\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-recipe\f[R] \f[I]DIR\f[R]]
+[\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-license\-corpus\f[R] \f[I]DIR\f[R]]
 .PP
 \f[CR]pkg provenance download\-sources\f[R] \f[I]target\f[R] \f[CR]\-\-out\f[R] \f[I]DIR\f[R]
+[\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
 
 .SH "DESCRIPTION"
 .PP
-Every published build carries a signed \f[I]buildroot\-attestation record\f[R] that pins
-what went into it: the exact buildroot inputs, the upstream sources and their
-signature attestations, the recipe, and the outputs it produced\. These three
-subcommands read that record\.
+A signature on a package tells you who published it\. It doesn't tell you
+what it was built from, or whether anybody could build it again\. Those are
+the questions that matter when you're auditing a system, and this command
+answers them\.
 .PP
-\f[I]target\f[R] is either:
-.TP
-\f[B]\f[B]an installed package NAME\f[B]\f[R]
-Its current build's manifest is located in \f[CR]\-\-repo\f[R] from the installed
-version\-release\.
-.TP
-\f[B]\f[B]a PATH to a published manifest\f[B]\f[R]
-Any \f[I]pkg\-meta\f[R] in a repository tree\.
-.PP
-Either way, the sibling \f[I]provenance\.toml\f[R] stub beside the manifest points at
-the signed record, and input repositories resolve as siblings of \f[CR]\-\-repo\f[R]\.
-.PP
-The manifest is the anchor, so it is checked before the record is read: its own
-signature must verify, and for an installed NAME it must be byte\-identical to
-the installed manifest; for a PATH its signer must be a key an installed
-package is signed with, or one named with \f[CR]\-\-trust\-key\f[R]\. The record must be
-signed by that same key \-\- a repository signs its packages and their records
-with one key \-\- and a record from any other signer is refused\.
-.TP
-\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
-Repeatable, on all three subcommands\. Another key a manifest given by PATH
-may be signed with\.
+Every published build carries a signed \f[I]buildroot\-attestation record\f[R]\. It
+pins everything that went into the build: the exact buildroot inputs, the
+upstream sources and their signature attestations, the recipe, and the
+outputs it produced\. The three subcommands each read that record:
+.RS
+.IP \(bu 4
+\f[CR]verify\f[R] checks that the record is genuine, and that everything it names
+is still there to rebuild from\.
+.IP \(bu 4
+\f[CR]rebuild\f[R] actually rebuilds it, offline, and compares the result
+byte for byte\.
+.IP \(bu 4
+\f[CR]download\-sources\f[R] hands you the upstream source archives it was built
+from\.
+.RE
 
-.SH "pkg provenance verify"
+.SS "What can target be?"
 .PP
-Verifies the record without rebuilding anything:
+An installed package NAME, or a PATH to a published manifest (a \f[I]pkg\-meta\f[R]
+in a repository tree)\.
+.PP
+A bare word is treated as an installed NAME first, so a stray file called
+\f[CR]attr\f[R] in the current directory never shadows the installed \f[CR]attr\f[R] package\.
+A word with a \f[CR]/\f[R] in it that names an existing file is a PATH\. A bare word
+that isn't installed falls back to a file of that name in the current
+directory\.
+.PP
+For a NAME, the manifest of the installed build is looked for under \f[CR]\-\-repo\f[R]
+first\. That's where it is on the build host, or on a machine that mirrors the
+repository\. If it isn't there, \f[CR]pkg\f[R] asks each configured repository in turn
+and fetches the manifest, the record and every input it reads into a local
+cache as it goes\. Plain HTTP is fine for that, because none of the trust comes
+from the transport; see below\.
+.PP
+Either way, a \f[I]provenance\.toml\f[R] stub beside the manifest points at the signed
+record\. The record names its inputs by repository name, and each one is found
+next to the target's repository: the one that states that name in its signed
+pin file, or else a directory of that name\.
+
+.SS "Why trust the record?"
+.PP
+The manifest is the anchor, so it's checked before the record is even read\.
+Its own signature has to verify\. For an installed NAME, it also has to be
+byte\-identical to the manifest installed here\. For a PATH, its signer has to
+be a key some installed package is signed with, or one you named with
+\f[CR]\-\-trust\-key\f[R]\.
+.PP
+Then the record has to be signed by that same key\. A repository signs its
+packages and their records with one key, so a record from anyone else is
+refused\. And the record has to list this exact manifest among its signed
+outputs\. The stub is only a pointer, and a pointer alone could aim at
+someone else's record\.
+.PP
+Everything else \-\- every input manifest, every payload, every source
+archive \-\- is checked against a hash in that record\.
+
+.SH "COMMANDS"
+
+.SS "verify"
+.PP
+Checks the record without rebuilding anything:
 .RS
 .IP \(bu 4
 the record's signature, and who signed it;
 .IP \(bu 4
 that the record's outputs bind to this package;
 .IP \(bu 4
-that every pinned input is present in the repository and hash\-intact \-\-
-reproduction\-completeness, which is what makes an offline rebuild possible at
-all;
+that every pinned input is present in the repository and hash\-intact\.
+That's \f[I]reproduction\-completeness\f[R]: whether an offline rebuild is possible
+at all;
 .IP \(bu 4
 each upstream source, with its pin\-time signature attestation: which key
-verified it, and when it was signed\.
-.sp
-verified gzip/bin 1\.13\-4\.x86_64
-record         9f2c1a\.\.\.
-signed_by      3a7f\.\.\.c2e1
-buildroot      Buildroot\-3\.3
-output bound   yes
-inputs         214 present + hash\-intact
-sources        1 (1 signature\-verified)
-main         b41c8e\.\.\.  gpg 8A1F9A6C (created 2023\-08\-19)
+verified it, and when it was signed;
+.IP \(bu 4
+which builder, at which version, made it, and which probe policy \-\- the
+flag contract \-\- it was built under\.
 .RE
 .PP
-A source with no attestation reads \f[CR]unsigned\f[R] instead\. That is a fact about the
-upstream project, recorded at pin time, not a verification failure\.
+For gzip, that looks like this:
+.RS
+.PP
+.nf
+verified gzip/bin 1\.13\-4\.x86_64
+  record         9f2c1a\.\.\.
+  signed_by      3a7f\.\.\.c2e1
+  buildroot      Buildroot\-3\.3
+  output bound   yes
+  inputs         214 present + hash\-intact
+  sources        1 (1 signature\-verified)
+    main         b41c8e\.\.\.  gpg 8A1F9A6C (created 2023\-08\-19)
+  builder        ur v0\.3\.1\-42\-gda5cbbe3
+  probe policy   5d0e7a\.\.\. (policies/)
+.fi
+.RE
+.PP
+A source with no attestation says \f[CR]unsigned\f[R] instead\. That's a fact about the
+upstream project, recorded when the source was pinned\. It isn't a
+verification failure\.
+.PP
+Older records carry less\. A record from before schema 6 says \f[CR]unknown\f[R] for
+the builder and \f[CR]unrecorded\f[R] for the probe policy, and a schema\-6 record
+with no pinned policy says it was built with the default of its time, which
+can't be checked anymore\.
+.PP
+When inputs are missing or damaged, you get every problem at once (the first
+20 of them, anyway), each naming the repository and the input:
+.RS
+.PP
+.nf
+reproduction\-INCOMPLETE: 2 problem(s) across 214 input(s):
+.fi
+.RE
 
-.SH "pkg provenance rebuild"
+.SS "rebuild"
 .PP
-Reproduces the build offline and diffs the result against the record\.
+Reproduces the build offline, and diffs the result against the record\.
 .PP
-It materializes the record's pinned input sysroot content\-addressed, re\-runs
+It materializes the record's pinned input sysroot by content address,
+restores the probe policy the build ran under, seeds the sources from the
+repository's \f[I]sources/\f[R] store so nothing is fetched from upstream, re\-runs
 the recipe build in the sandbox, and compares the rebuilt payload hashes
-against the record's signed outputs\. Each output lands in one of five buckets:
+against the record's signed outputs\.
+.PP
+If the record pins a probe policy this \f[CR]pkg\f[R] doesn't carry, and the
+repository's \f[I]policies/\f[R] store doesn't have it either, the rebuild refuses\.
+Building with different compiler flags than the record attests would only
+prove that different flags give different bytes\.
+.PP
+Each output lands in one of five buckets:
 .TP
 \f[B]\f[CB]ok\f[B]\f[R]
 Rebuilt byte\-identically\.
 .TP
 \f[B]\f[CB]MISSING\f[B]\f[R]
-The recipe did not re\-emit this subpackage\.
+The recipe didn't produce this subpackage again\.
 .TP
 \f[B]\f[CB]EXTRA\f[B]\f[R]
-Rebuilt, but not in the attested outputs\.
+Rebuilt, but not among the attested outputs\.
 .TP
 \f[B]\f[CB]UNVERIFIED\f[B]\f[R]
-The payload matched but the published manifest is absent\.
+The payload matched, but the published manifest is missing\.
 .TP
 \f[B]\f[CB]DIVERGED\f[B]\f[R]
-Rebuilt differently\. The delta follows, with \f[CR]\-\f[R] for the attested artifact
-and \f[CR]+\f[R] for this rebuild\.
-.IP
-rebuild REPRODUCED gzip 1\.13 rel 4  (full\-manifest)
-record         9f2c1a\.\.\.
-signed_by      3a7f\.\.\.c2e1
-buildroot      Buildroot\-3\.3
-outputs        4 matched, 0 diverged, 0 missing, 0 extra, 0 unverified (of 4)
-ok         gzip/bin
-ok         gzip/debug
+Rebuilt differently\. The delta follows, with \f[CR]\-\f[R] for the attested
+artifact and \f[CR]+\f[R] for this rebuild\.
 .PP
-The command exits non\-zero when the rebuild diverged\. That is the point: it is
-a gate, not a report\.
+A clean run looks like this:
+.RS
+.PP
+.nf
+rebuild REPRODUCED gzip\-1\.13 rel 4  (full\-manifest)
+  record         9f2c1a\.\.\.
+  signed_by      3a7f\.\.\.c2e1
+  buildroot      Buildroot\-3\.3
+  outputs        4 matched, 0 diverged, 0 missing, 0 extra, 0 unverified (of 4)
+    ok         gzip/bin
+    ok         gzip/debug
+.fi
+.RE
+.PP
+Anything other than every output \f[CR]ok\f[R] is a non\-zero exit\. That's the point:
+this is a gate, not a report\.
 .PP
 Rebuilding needs a sandbox with user namespaces\. On a kernel without
-\f[CR]CONFIG_USER_NS\f[R], the sandbox fails to start\.
+\f[CR]CONFIG_USER_NS\f[R], the sandbox won't start\.
 
-.SS "Options"
+.SS "download\-sources"
+.PP
+Downloads the upstream source archives the package was built from\. They're
+found through the signed record, fetched from the repository's \f[I]sources/\f[R]
+store, and checked against their sha256 before they're written\.
+.RS
+.PP
+.nf
+downloaded 2 source(s) to /tmp/gzip\-src
+  main             b41c8e\.\.\.  \-> /tmp/gzip\-src/main
+  patches          7d02f9\.\.\.  \-> /tmp/gzip\-src/patches
+.fi
+.RE
+
+.SH "OPTIONS"
+.TP
+\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
+All three subcommands\. Can be repeated\. Another key a manifest given by
+PATH may be signed with, on top of the keys installed packages are signed
+with\. The record still has to be signed by the same key as its manifest\.
+
+.SS "rebuild"
 .TP
 \f[B]\f[CB]\-\-recipe\f[B] \f[BI]DIR\f[B]\f[R]
-Recipe tree (a directory holding \f[I]recipe\.toml\f[R] and its sidecars) whose
-name\-version\-release matches the record\. Optional for a schema\-5 record,
-which pins the recipe by content address and reads the bundle from the
-repository's \f[I]recipes/\f[R] store \-\- this flag overrides it\. Required for older
-records, which carry no bundle\.
+A recipe tree (a directory holding \f[I]recipe\.toml\f[R] and its sidecars) whose
+name, version and release match the record\. Optional for a schema\-5 or
+newer record, which pins the recipe by content address and reads it from
+the repository's \f[I]recipes/\f[R] store; this flag overrides that\. Required for
+older records, which carry no recipe bundle\.
 .TP
 \f[B]\f[CB]\-\-work\f[B] \f[BI]DIR\f[B]\f[R]
-Scratch directory for the materialized sysroot, source cache and build
-tree\. Defaults to a disk\-backed per\-user directory under
-\f[I]$XDG_CACHE_HOME/pkg/rebuild\f[R] (else \f[I]~/\.cache/pkg/rebuild\f[R]), removed on
-exit\. Deliberately never \f[CR]/tmp\f[R], which is often a small tmpfs that a full
-sysroot would overflow\. Point it at a large mount for big builds\.
+Scratch directory for the materialized sysroot, the source cache and the
+build tree\. A directory you name here has to be new, empty, or one \f[CR]pkg\f[R]
+made on an earlier run, so it can't wipe out something of yours\. The
+default is a per\-record directory under \f[I]$XDG_CACHE_HOME/pkg/rebuild\f[R]
+(else \f[I]~/\.cache/pkg/rebuild\f[R], and \f[I]/var/cache/pkg/rebuild\f[R] for root),
+removed on exit\. It's deliberately never \f[CR]/tmp\f[R], which is often a small
+tmpfs that a full sysroot would overflow\. Point it at a big disk for big
+builds\.
 .TP
 \f[B]\f[CB]\-\-keep\f[B]\f[R]
-Keep the scratch tree after the run for inspection instead of removing it\.
-The path is printed\.
+Keep the scratch tree after the run so you can look at it, instead of
+removing it\. Its path is printed\.
 .TP
 \f[B]\f[CB]\-\-license\-corpus\f[B] \f[BI]DIR\f[B]\f[R]
-Fallback operator SPDX reference\-text corpus, for schema\-1 records that
-predate license\-reference pinning\. Schema\-2 and later records carry their
-used license texts and assemble the corpus from the repository
-automatically, ignoring this flag\.
+A fallback SPDX reference\-text corpus, for schema\-1 records from before
+license references were pinned\. Schema\-2 and later records carry the
+license texts they used and build the corpus from the repository
+themselves, ignoring this flag\.
 
-.SH "pkg provenance download\-sources"
-.PP
-Downloads the upstream source archives the package was built from, resolved via
-the signed record and fetched from the repository's \f[I]sources/\f[R] store,
-sha\-verified\.
+.SS "download\-sources"
 .TP
 \f[B]\f[CB]\-\-out\f[B] \f[BI]DIR\f[B]\f[R]
-Required\. Directory to write into, created if absent\. Each archive is
-written under its recipe source name, or under its sha256 on a name
-collision\.
-.IP
-downloaded 2 source(s) to /tmp/gzip\-src
-main             b41c8e\.\.\.  \-> /tmp/gzip\-src/main
-patches          7d02f9\.\.\.  \-> /tmp/gzip\-src/patches
+Required\. The directory to write into, created if it doesn't exist\. Each
+archive is written under its recipe source name, or under its sha256 when
+two names collide or a name isn't safe as a file name\.
+
+.SH "FILES"
+.TP
+\f[B]\f[BI]$XDG_CACHE_HOME/pkg/provenance/\f[B]\f[R]
+Manifests, records and inputs fetched from a configured repository, laid
+out like the repository itself\. Falls back to \f[I]~/\.cache/pkg/provenance/\f[R];
+root always uses \f[I]/var/cache/pkg/provenance/\f[R]\. It's a cache: deleting it
+costs a re\-fetch, nothing more\.
 
 .SH "EXAMPLES"
 
@@ -195,7 +296,7 @@ pkg \-\-json provenance verify openssl \e
 .fi
 .RE
 .PP
-And which ones are not:
+And which ones aren't:
 .RS
 .PP
 .nf
@@ -261,8 +362,8 @@ pkg provenance rebuild openssl \-\-keep
 .fi
 .RE
 .PP
-The scratch tree path is printed; the diverged outputs are listed with their
-deltas, attested side as \f[CR]\-\f[R], rebuilt side as \f[CR]+\f[R]\.
+The scratch tree's path is printed, and the diverged outputs are listed with
+their deltas, attested side as \f[CR]\-\f[R], rebuilt side as \f[CR]+\f[R]\.
 
 .SS "Reproducing with a local recipe tree"
 .RS
@@ -272,8 +373,8 @@ pkg provenance rebuild gzip \-\-recipe /data/recipes/common/gzip
 .fi
 .RE
 .PP
-Needed for records older than schema 5, and useful for testing a recipe change
-against a known\-good record\.
+You need this for records older than schema 5\. It's also a handy way to test
+a recipe change against a known\-good record\.
 
 .SS "Scripting a reproducibility sweep"
 .RS
@@ -301,28 +402,31 @@ pkg verify gzip
 .fi
 .RE
 .PP
-In order: the manifest is intact; the record is signed, output\-bound and its
-inputs are complete; the build reproduces byte\-identically from those inputs;
-and the files on this machine match the manifest\.
+In order: the manifest is intact; the record is signed, bound to its outputs
+and its inputs are complete; the build reproduces byte for byte from those
+inputs; and the files on this machine match the manifest\.
 
 .SH "JSON"
 .PP
-\f[CR]verify\f[R] emits \f[CR]record\f[R], \f[CR]signed_by\f[R], \f[CR]output_bound\f[R], \f[CR]inputs_total\f[R],
-\f[CR]inputs_verified\f[R], \f[CR]buildroot_repo\f[R], \f[CR]sources_total\f[R],
-\f[CR]sources_signature_verified\f[R] and a \f[CR]sources\f[R] array of {\f[CR]name\f[R], \f[CR]sha256\f[R],
-\f[CR]verified_by\f[R], \f[CR]key_fpr\f[R], \f[CR]sig_created\f[R]}\.
+\f[CR]verify\f[R] emits \f[CR]meta\f[R], \f[CR]record\f[R], \f[CR]signed_by\f[R], \f[CR]output_bound\f[R],
+\f[CR]inputs_total\f[R], \f[CR]inputs_verified\f[R], \f[CR]buildroot_repo\f[R], \f[CR]sources_total\f[R],
+\f[CR]sources_signature_verified\f[R], a \f[CR]sources\f[R] array of {\f[CR]name\f[R], \f[CR]sha256\f[R],
+\f[CR]verified_by\f[R], \f[CR]key_fpr\f[R], \f[CR]sig_created\f[R]}, and \f[CR]builder\f[R], \f[CR]builder_version\f[R]
+and \f[CR]probe_policy_sha256\f[R]\.
 .PP
-\f[CR]rebuild\f[R] emits \f[CR]outputs_total\f[R], \f[CR]matched\f[R], \f[CR]diverged\f[R] (with per\-output
+\f[CR]rebuild\f[R] emits \f[CR]reproduced\f[R], \f[CR]verdict\f[R], \f[CR]meta\f[R], \f[CR]record\f[R], \f[CR]signed_by\f[R],
+\f[CR]outputs_total\f[R], \f[CR]matched\f[R], \f[CR]diverged\f[R] (each with its \f[CR]output\f[R] and
 \f[CR]delta\f[R]), \f[CR]missing\f[R], \f[CR]extra\f[R] and \f[CR]unverified\f[R]\.
 .PP
-\f[CR]download\-sources\f[R] emits \f[CR]count\f[R] and a \f[CR]sources\f[R] array of {name, sha256, path}\.
+\f[CR]download\-sources\f[R] emits \f[CR]meta\f[R], \f[CR]record\f[R], \f[CR]count\f[R] and a \f[CR]sources\f[R] array of
+{\f[CR]name\f[R], \f[CR]sha256\f[R], \f[CR]path\f[R]}\.
 
 .SH "EXIT STATUS"
 .PP
 \f[CR]verify\f[R] exits 0 when the record verifies and every input is present and
-hash\-intact\. \f[CR]rebuild\f[R] exits 0 only when the rebuild reproduced; a divergence
-is a non\-zero exit\. \f[CR]download\-sources\f[R] exits 0 when every archive was fetched
-and sha\-verified\.
+hash\-intact\. \f[CR]rebuild\f[R] exits 0 only when every output reproduced; any
+divergence, missing, extra or unverified output is a non\-zero exit\.
+\f[CR]download\-sources\f[R] exits 0 when every archive was fetched and sha\-verified\.
 
 .SH "SEE ALSO"
 .PP

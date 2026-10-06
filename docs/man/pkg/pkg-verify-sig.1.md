@@ -11,39 +11,53 @@ pkg-verify-sig - verify the signature on a package manifest
 
 # DESCRIPTION
 
-Reads a manifest, decodes the public key and signature from its signature
-block, and verifies the signature over the manifest's canonical byte form.
+Every manifest ends in a signature block: the algorithm, the public key that
+signed it, and the signature itself. This command reads a manifest, decodes
+that key and that signature, and checks the signature over the manifest.
 
-**This checks internal consistency, not identity.** The manifest names the key
-that signed it, and that key is what is verified against. A manifest signed by
-an attacker's key verifies perfectly.
+## What does it actually prove?
 
-Establishing that the key is *the right key* is a separate question, answered
-elsewhere:
+Less than you'd hope. **This checks that the manifest is intact, not who
+signed it.** The manifest names its own key, and that's the key it gets
+checked against. A manifest signed by an attacker's key verifies perfectly.
 
-- For a remote repository, by the TUF trust anchor; see pkg-repo(1) and
+So use it to answer "is this file intact, and which key claims it". Whether
+that's *the right key* is a separate question, and other parts of the system
+answer it:
+
+- For a remote repository, the TUF trust anchor does; see pkg-repo(1) and
   pkg-repos.d(5).
 
-- For a composition, by `pkg compose --trust-key`, which fails a manifest that is
-  not signed by a key you named.
+- For a composition, `pkg compose --trust-key` does. It fails any manifest
+  that isn't signed by a key you named.
 
-- For a published build, by pkg-provenance(1), which verifies the signed record
-  binding the outputs to their inputs.
+- For a published build, pkg-provenance(1) does, by verifying the signed
+  record that binds the outputs to their inputs.
 
-Use this command to answer "is this file intact and internally consistent, and
-which key claims it".
+## What is signed?
+
+Not the bytes of the file. The manifest is parsed and put back into its
+canonical form, with the signature value cleared, and that's what the
+signature covers. The algorithm and the public key are part of it, so a
+signature is bound to the key that made it.
+
+That means a comment, extra whitespace or reordered keys don't break the
+signature. They don't change what the manifest says. Change any value,
+though, a release number, a file's hash, a path, and it fails.
 
 # OPTIONS
 
-No command-specific options. All global options apply; see pkg(1).
+No options of its own. All global options apply; see pkg(1).
 
 # OUTPUT
 
     signature valid: /srv/build/pkg-meta (pubkey 3a7f...c2e1)
 
-On failure, exit 1 with a message on stderr naming what went wrong: an
-undecodable public key, an undecodable signature, or a signature that does not
-verify.
+On failure it exits 1, with a message on stderr saying what went wrong: a
+manifest that doesn't parse, a public key or signature that doesn't decode,
+an algorithm other than ed25519, or a signature that doesn't verify:
+
+    error: sign: signature verification failed
 
 # JSON
 
@@ -56,66 +70,75 @@ verify.
 
 # EXAMPLES
 
-## Verifying one manifest
+## One manifest
 
-    pkg verify-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
+    pkg verify-sig /srv/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
+
+Installed manifests work the same way:
+
+    pkg verify-sig /var/lib/pkg/installed/gzip/bin/manifest.toml
 
 ## Which key signed it
 
     pkg --json verify-sig \
-        /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta \
+        /srv/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta \
       | jq -r .public_key
 
-## Verifying a whole repository
+## A whole repository
 
-    find /data/repo/Common/pkgs -name pkg-meta -print0 \
+    find /srv/repo/Common/pkgs -name pkg-meta -print0 \
       | xargs -0 -n1 pkg verify-sig > /dev/null
 
 Or, keeping only the failures:
 
-    find /data/repo/Common/pkgs -name pkg-meta -print0 \
+    find /srv/repo/Common/pkgs -name pkg-meta -print0 \
       | while IFS= read -r -d '' m; do
           pkg verify-sig "$m" > /dev/null 2>&1 || echo "FAIL $m"
         done
 
-## Checking that a repository is signed by one key only
+## Is it all signed by one key?
 
-    find /data/repo/Common/pkgs -name pkg-meta -print0 \
+    find /srv/repo/Common/pkgs -name pkg-meta -print0 \
       | xargs -0 -n1 pkg --json verify-sig \
       | jq -r .public_key | sort -u
 
-More than one line during a rotation is expected; more than one line otherwise
-is worth investigating.
+Two lines during a key rotation is expected. Two lines any other time is
+worth looking into.
 
 ## After signing
 
     pkg sign /srv/build/gzip/bin/pkg-meta --key /etc/pkg/keys/release.key
     pkg verify-sig /srv/build/gzip/bin/pkg-meta
 
-## Auditing a bundle you were handed
+## A bundle somebody handed you
 
     mkdir /tmp/scratch && tar -xf /mnt/usb/console.pkgtar -C /tmp/scratch
     find /tmp/scratch/pkgs -name pkg-meta -print0 \
       | xargs -0 -n1 pkg --json verify-sig | jq -r .public_key | sort -u
 
-Compare that key against the one you expect. This is the step that turns "the
-file is intact" into "the file is ours".
+Now compare that key against the one you expected. That's the step that
+turns "the file is intact" into "the file is ours".
 
-## Detecting tampering
+## Seeing tampering get caught
 
-    printf '\n# tampered\n' >> /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg-meta
-    pkg verify-sig /tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg-meta
+    m=/tmp/scratch/pkgs/bash/bin/5.3/4/x86_64/pkg-meta
+    sed -i 's/release = 4$/release = 5/' "$m"
+    pkg verify-sig "$m"
 
-Any byte change outside the signature block invalidates the signature.
+- *One value changed, and the signature fails*
 
-## The complete trust chain for one package
+Appending a comment to the same file would not have failed it. A comment
+isn't part of what's signed.
 
-    pkg verify-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
+## The whole trust chain for one package
+
+    pkg verify-sig /srv/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
     pkg provenance verify gzip
     pkg verify gzip
 
-In order: the manifest is intact and names a key; the build is bound to signed,
-hash-intact inputs; and the files on disk match the manifest.
+In order: the manifest is intact and names a key, the build is bound to
+signed inputs whose hashes check out, and the files on disk match the
+manifest.
 
 # EXIT STATUS
 

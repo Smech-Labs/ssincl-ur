@@ -10,129 +10,137 @@ license text
 
 `pkg license` [*options*]
 
-`pkg license` [*options*] *name*
+`pkg license` [*options*] *name*[/*subpkg*]
 
 # DESCRIPTION
 
-Answers two questions that a package manager is the only thing on the system
-able to answer honestly: what every installed package is licensed under, and
-what the license actually says.
+Sooner or later somebody asks what your machine is licensed under. Maybe it's
+legal, maybe it's a customer, maybe it's you. There are really two questions
+there: what is every installed package licensed under, and what does that
+license actually say. The package manager is the only thing on the system
+that can answer both honestly, so it does.
 
-Both answers are local. Each installed manifest carries a `[license]` table
-holding *spdx*, the license expression the recipe declared, and *files*, the
-license files the build found, installed under
-`/usr/share/pkg-licenses/<pkg>/`. Nothing is fetched and nothing is rescanned.
+Both answers are local. Every installed manifest carries a `[license]` table
+with two things in it. *spdx* is the license expression the recipe declared.
+*files* is the list of license files the build found, installed under
+`/usr/share/pkg-licenses/<pkg>/`. Nothing is fetched, and nothing is
+rescanned.
 
-With no *name*, reports the whole installed set, one row per package, collapsed
-per `--collapse`. With a *name*, reports that one package in detail.
+With no *name*, you get the whole installed set, one row per package,
+collapsed per `--collapse`. With a *name*, you get that one package in
+detail.
 
 ## Declared and detected
 
-The two are reported side by side and never reconciled. *declared* is the
-package-level expression, carried verbatim from the recipe's `license_hint` and
-authoritative. *text* is per-file evidence: each file the license scan matched,
-with the SPDX id it matched for *that file* alone.
+The two are shown side by side, and never reconciled. *declared* is the
+package-level expression, carried verbatim from the recipe's
+`license_hint`, and it's the authoritative one. *text* is evidence, per file:
+every file the license scan matched, with the SPDX id it matched for *that
+file* alone.
 
-They can disagree, and the disagreement is usually not a defect -- a vendored
-source file under a compatible license the package-level expression does not
-name is ordinary. The command's job is to put it in front of a human, not to
-rule on it.
+They can disagree, and usually that's not a bug. A vendored source file under
+a compatible license that the package-level expression doesn't name is
+completely ordinary. This command's job is to put that in front of a human,
+not to rule on it.
 
-## What cannot be identified
+## What can't be identified?
 
-Two states are called out rather than passed over, because an unknown that
-looks like an answer is worse than an unknown that says so:
+Two states get called out instead of passed over. An unknown that looks like
+an answer is worse than an unknown that says so.
 
 `unidentified`
 :   The expression uses the SPDX `LicenseRef-` (or `DocumentRef-`) escape
-    hatch, which is part of the SPDX standard but names a license no id
+    hatch. That's part of the SPDX standard, but it names a license no SPDX id
     resolves.
 
 **no text**
-:   **[license] files** is empty: the license scan matched nothing in the
-    source tree, so no license text was installed and the declared expression
-    stands on the recipe's hint alone.
+:   **[license] files** is empty. The license scan matched nothing in the
+    source tree, so no license text was installed, and the declared
+    expression stands on the recipe's hint alone.
 
-The two are independent -- a package can be either, both or neither.
+The two are independent. A package can be either, both or neither, and
 `--unknown` is the standing report of everything in either state.
 
-## Which set answers
+## Installed, or in the repository?
 
-A *name* is resolved against the installed set first and the repository chain
-second, and the report says which answered: `(installed)` or `(repo)`. "What am
-I running" and "what would I be agreeing to" are both questions about one name,
-and `--all` forces the second.
+A *name* is looked up in the installed set first, and the repository chain
+second. The report tells you which one answered: `(installed)` or `(repo)`.
+"What am I running" and "what would I be agreeing to" are both questions
+about one name. `--all` forces the second one.
 
 # OPTIONS
 
 `--text`
-:   Print the license text, each file under a `==>` *path* `<==` header, in the
-    order **[license] files** lists them. Requires a *name*.
+:   Print the license text, each file under a `==>` *path* `<==` header, in
+    the order **[license] files** lists them. Needs a *name*, and the package
+    has to be installed, because it reads the installed files.
 
-    Exits non-zero when there is nothing to print, rather than succeeding
-    silently: a caller that asked for the license text must not be able to read
-    an empty answer as a permissive license. A file that cannot be read warns
-    on standard error and the others still print.
+    It exits non-zero when there's nothing to print, instead of succeeding
+    silently. If you asked for the license text, an empty answer must never
+    look like a permissive license. A file that can't be read gets a warning
+    on stderr, and the others still print.
 
 `--files`
-:   List the license files as *spdx path*, one per line -- the per-file
-    evidence without the surrounding block. Requires a *name*.
+:   List the license files as *spdx path*, one per line. That's the per-file
+    evidence, without the block around it. Needs a *name*.
 
 `--unknown`
-:   Report only the packages that are `unidentified` or ship no text, each with
-    the reason, followed by a count of how many of the listed rows that is.
-    Exits zero: it is a report, not a check.
+:   Report only the packages that are `unidentified` or ship no text, each
+    with the reason, followed by a count of how many rows that is. Exits zero:
+    it's a report, not a check.
 
 `--summary`
-:   Count packages per license id instead of listing them, commonest first,
+:   Count packages per license id instead of listing them, most common first,
     with totals underneath.
 
-    A count is followed by (*N* optional) when *N* of those packages name the
-    id only on a branch of an `OR`: a license they are offered, not one they
-    are bound by. Without that split a dual-licensed corpus reads as far more
-    encumbered than it is, which is the misreading this report exists to
-    prevent.
+    A count is followed by (*N* optional) when *N* of those packages only name
+    the id on one branch of an `OR`. That's a license you're offered, not one
+    you're bound by. Without that split, a dual-licensed set reads as far
+    more encumbered than it really is, and avoiding that misreading is the
+    point of this report.
 
 `--match=`*GLOB*
-:   Report only packages whose expression names a matching license id or `WITH`
-    exception. Case-insensitive -- SPDX ids are, and their canonical spelling
-    is not something to have to reproduce -- with `*` and `?` globbing (`GPL-*`).
-    Each row then says which term matched, and whether the package is actually
-    bound by it.
+:   Report only packages whose expression names a matching license id or
+    `WITH` exception. Case-insensitive, because SPDX ids are, and nobody
+    should have to reproduce their canonical spelling. `*` and `?` glob
+    (`GPL-*`). Each row then says which term matched, and whether the package
+    is actually bound by it.
 
-    A filter rather than a report, applied before every other one, so it
+    It's a filter, not a report, and it applies before everything else. So it
     narrows the listing, the summary and the policy check alike.
 
 `--mismatch`
-:   Report packages shipping a license file whose detected id the declared
-    expression does not name, with the file each came from.
+:   Report packages that ship a license file whose detected id the declared
+    expression doesn't name, with the file each one came from.
 
-    A review aid, not a defect list. A vendored source file under a compatible
-    license the package-level expression does not mention is ordinary. The
-    grant suffix is not a mismatch either: declaring `GPL-2.0-or-later` while
-    shipping the text of `GPL-2.0-only` is how a GPL package is normally
-    packaged, and comparing those verbatim reported two thirds of a real
-    installed set as disagreeing with itself.
+    It's a review aid, not a list of defects. A vendored source file under a
+    compatible license is ordinary. The grant suffix isn't a mismatch either:
+    declaring `GPL-2.0-or-later` while shipping the text of `GPL-2.0-only` is
+    how a GPL package is normally packaged. Comparing those verbatim reported
+    two thirds of a real installed set as disagreeing with itself.
 
 `--check`
-:   Check the reported set against `[license]` in pkg.toml(5) and exit 1 if
+:   Check the reported set against `[license]` in pkg.toml(5), and exit 1 if
     anything violates it, naming the refused term on each row.
 
-    This is the report for what is *already* installed, which the install-time
-    gate never saw: a policy written on Tuesday has nothing to say about what
-    arrived on Monday until something asks. It never prompts and never changes
-    anything.
+    This is for what's *already* installed. A policy written on Tuesday has
+    nothing to say about what arrived on Monday, until something asks. It
+    never prompts and never changes anything.
 
-    With no `[license]` table configured it says so and exits 0. That is not a
-    clean bill of health, and it does not claim to be one.
+    With no `[license]` table configured, it says so and exits 0. That's not
+    a clean bill of health, and it doesn't pretend to be one.
 
 `--all`
 :   Report the repository chain instead of the installed set. With a *name*,
-    answer from the chain rather than preferring the installed copy.
+    answer from the chain instead of preferring the installed copy.
 
-All global options apply; see pkg(1). `--collapse` accepts `main` (the default)
-and `none`; `sets` and `roots` explain an installed set from its selection
-roots, which only pkg-list(1) can do.
+`--summary`, `--unknown`, `--mismatch` and `--check` are separate reports:
+ask for one at a time. They, and `--match`, work over a set, so they take no
+*name*.
+
+All global options apply; see pkg(1). `--collapse` accepts `main` (the
+default) and `none`. `sets` and `roots` explain an installed set from its
+selection roots, which only pkg-list(1) can do.
 
 # OUTPUT
 
@@ -143,9 +151,9 @@ roots, which only pkg-list(1) can do.
     fontconfig      MIT  [/lib]  (no text)
     tzdata          LicenseRef-public-domain  [/data]  (unidentified, no text)
 
-The bracket is the runtime subpackages the row collapsed, as in pkg-list(1).
-The parenthesised trailing flag is never a second license: silence means the
-expression is an SPDX id and the text is on disk.
+The bracket lists the runtime subpackages the row collapsed, same as
+pkg-list(1). The flag in parentheses at the end is never a second license.
+No flag means the expression is an SPDX id and the text is on disk.
 
 ## One package
 
@@ -155,11 +163,11 @@ expression is an SPDX id and the text is on disk.
     text:      /usr/share/pkg-licenses/acl/doc/COPYING       GPL-2.0-only
                /usr/share/pkg-licenses/acl/doc/COPYING.LGPL  LGPL-2.1-only
 
-One block per distinct license fact rather than per subpackage: `[license]` is
-the same table across a source build, so printing it once per subpackage would
-repeat itself. Two blocks under one name therefore mean something real -- a
-half-upgraded package, or subpackages that genuinely differ. `--collapse=none`
-asks for a block per subpackage anyway.
+You get one block per distinct license fact, not one per subpackage.
+`[license]` is the same table across a whole source build, so printing it
+for each subpackage would just repeat itself. Two blocks under one name
+therefore mean something real: a half-upgraded package, or subpackages that
+genuinely differ. `--collapse=none` asks for a block per subpackage anyway.
 
 ## A summary
 
@@ -179,27 +187,27 @@ asks for a block per subpackage anyway.
 
 # EXAMPLES
 
-## What is this machine licensed under
+## What is this machine licensed under?
 
     pkg license
 
-## What cannot be identified
+## What can't be identified?
 
     pkg license --unknown
 
-## What is this machine mostly licensed under
+## What is it mostly licensed under?
 
     pkg license --summary
 
-## Is there any AGPL here, and am I bound by it
+## Is there any AGPL here, and am I bound by it?
 
     pkg license --match 'AGPL-*'
 
-## Does anything installed violate the configured policy
+## Does anything installed violate my policy?
 
     pkg license --check
 
-## Where a shipped license file says something the package does not
+## Where does a shipped license file disagree with its package?
 
     pkg license --mismatch
 
@@ -209,7 +217,7 @@ asks for a block per subpackage anyway.
     pkg license openssl --text
     pkg license openssl --text | less
 
-## What a package you have not installed would commit you to
+## What would a package I haven't installed commit me to?
 
     pkg license nmap --all
 
@@ -223,7 +231,7 @@ asks for a block per subpackage anyway.
     pkg --json license \
       | jq -r '.packages[] | select(.declared | test("AGPL")) | "\(.name)/\(.subpkg)"'
 
-## Everything shipping no license text
+## Everything that ships no license text
 
     pkg --json license \
       | jq -r '.packages[] | select(.text == []) | .name' | sort -u
@@ -236,46 +244,47 @@ asks for a block per subpackage anyway.
 # EXIT STATUS
 
 `0`
-:   The question was answered -- including an answer of "six packages cannot be
-    identified".
+:   The question was answered. That includes an answer like "six packages
+    can't be identified".
 
 `1`
-:   `--check` found a violation; `--text` had no license text to print; an
-    unusable argument; a name in neither the installed set nor the chain, which
-    reports both failures.
+:   `--check` found a violation, `--text` had no license text to print, an
+    argument was unusable, or the name is in neither the installed set nor
+    the chain (and the error reports both misses).
 
-    A `--check` violation is a successful report, not a failed command: under
+    A `--check` violation is a successful report, not a failed command. Under
     `--json` the document still carries **ok: true**, and the verdict rides on
     this exit code alone. Same split as pkg-check-update(1).
 
 # FILES
 
 `/usr/share/pkg-licenses/<pkg>/`
-:   License text as installed by the build, at the paths **[license] files**
-    records.
+:   License text as the build installed it, at the paths
+    **[license] files** records.
 
 `/var/lib/pkg/installed/`
 :   The manifests every answer is read from.
 
 `/etc/pkg.toml`
-:   The `[license]` policy `--check` evaluates. See pkg.toml(5).
+:   The `[license]` policy that `--check` evaluates. See pkg.toml(5).
 
 # NOTES
 
-Every judgement about an expression goes through the parse in `pkg-format`,
-never a test over the raw string. The difference between **Apache-2.0 OR MIT**
-and **GPL-2.0-only AND MIT** is the whole question: denying Apache-2.0 leaves
-the first installable under MIT and makes no difference to the second, and a
-denial over the id list gets both wrong in opposite directions.
+Every judgement about an expression goes through the parser in `pkg-format`,
+never a test on the raw string. The difference between
+**Apache-2.0 OR MIT** and **GPL-2.0-only AND MIT** is the whole question.
+Denying Apache-2.0 leaves the first one installable under MIT, and makes no
+difference to the second. A denial that only looked at the list of ids would
+get both wrong, in opposite directions.
 
-Not here yet: prompting before accepting a license, the cache of what has
-already been accepted, and the gate that applies `[license]` at install time
-rather than after the fact. Those need a terminal and a decision record; this
-command reports, and reporting needs neither.
+Not here yet: prompting before you accept a license, a cache of what you
+already accepted, and a gate that applies `[license]` at install time instead
+of after the fact. Those need a terminal and a record of decisions. This
+command only reports, and reporting needs neither.
 
 # SEE ALSO
 
-pkg(1), pkg-info(1), pkg-list(1), pkg-query(1), pkg.toml(5), pkg-state(5),
-pkg-subpkgs(7)
+pkg(1), pkg-info(1), pkg-list(1), pkg-query(1), pkg-check-update(1),
+pkg.toml(5), pkg-state(5), pkg-subpkgs(7)
 
 *docs/design/format.md*, *docs/design/sbom.md*

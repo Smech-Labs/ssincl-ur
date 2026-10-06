@@ -13,47 +13,56 @@ pkg-repos.d - repository drop-in configuration for pkg
 
 # DESCRIPTION
 
-Repositories are configured as drop-in TOML files under `/etc/pkg/repos.d`, one
-file per repository, so a repository can be added or parked by adding or
-editing a single file.
+Every repository this machine uses is one small TOML file under
+`/etc/pkg/repos.d`. One file per repository, so adding one, parking one or
+dropping one is a single file, and never an edit in the middle of somebody
+else's config.
 
-Only files whose name ends in `.toml` are read. Files are read in filename
-order, which is why the conventional name carries a numeric prefix; the actual
-precedence order is computed afterwards from consume edges and priorities (see
-pkg-chain(7)).
+## How the files are read
 
-A missing directory is not an error. It means "no configured repositories",
-which lets `pkg --repo` or `pkg --repo-url` stand alone.
+Only files ending in `.toml` are read. They're read in filename order, which
+is why the usual name starts with a number. That order is only cosmetic,
+though. The real precedence is worked out afterwards from consume edges and
+priorities; pkg-chain(7) explains how.
 
-The directory is overridable per invocation with `pkg --repos-dir`.
+A missing directory isn't an error. It means "no configured repositories",
+which is what lets `pkg --repo` or `pkg --repo-url` stand on their own.
 
-Hand-editing works, but pkg-repo(1) is the supported way to manage these files:
-it derives the name, fetches and checks the trust anchor, picks a priority,
-validates the resulting chain, and writes both files atomically.
+Every `pkg` command loads and checks this directory before it does anything
+else. `pkg --repos-dir` points one invocation at a different directory, and
+`--repo-url` skips it entirely.
+
+## Do I write these by hand?
+
+You can, and it works. But pkg-repo(1) is the supported way. It works out the
+name, fetches and checks the trust anchor, picks a priority, checks that the
+resulting chain still loads, and writes both files atomically. Writing the
+files yourself means doing all of that yourself.
 
 # KEYS
 
-Unknown keys are an error.
+Unknown keys are an error, not a warning.
 
 `name` *=* `"STRING"`
-:   Required. The repository's name, as the chain and error messages refer to
-    it, and as other drop-ins name it in `consumes`. Must not be empty. Two
-    enabled drop-ins carrying the same name are refused.
+:   Required. The repository's name: what the chain and error messages call
+    it, and what other drop-ins put in `consumes`. Must not be empty. Two
+    enabled drop-ins with the same name are refused. A disabled one next to
+    an enabled one is fine; that's one way to park a copy.
 
 `url` *=* `"STRING"`
-:   Base URL of a remote repository, for example *http://host:8082/Common*.
-    Metadata is expected under *\<url>/metadata/*. Requires `tuf_root`.
-    Mutually exclusive with `path`.
+:   Base URL of a remote repository, for example
+    *http://host:8082/Common*. Metadata is expected under *\<url>/metadata/*.
+    Needs `tuf_root`. Can't be combined with `path`.
 
 `tuf_root` *=* `"PATH"`
-:   Path to the TUF trust anchor (*1.root.json* content) for this repository.
-    Required whenever `url` is set: remote manifests need a trust anchor. The
-    anchor must be obtained out-of-band, never over the same URL the metadata
-    lives at. See **TRUST ANCHORS** below.
+:   Path to the TUF trust anchor for this repository: one of its
+    *N.root.json* files. Required whenever `url` is set, because remote
+    manifests need a trust anchor. See TRUST ANCHORS for where it should come
+    from, and which root to pin.
 
 `path` *=* `"PATH"`
-:   Filesystem path to a local repository root. Mutually exclusive with `url`.
-    Its metadata is read unverified, so it takes no `tuf_root`.
+:   Filesystem path to a local repository root. Can't be combined with
+    `url`. Its metadata is read unverified, so it takes no `tuf_root`.
 
 `priority` *=* `INTEGER`
 :   Chain priority. Higher sorts earlier among repositories that no consume
@@ -61,27 +70,41 @@ Unknown keys are an error.
     consumer, whatever the priorities say.
 
 `enabled` *=* `true`|`false`
-:   Whether the repository participates. Default `true`. A disabled drop-in
+:   Whether the repository takes part. Default `true`. A disabled drop-in
     keeps its URL, anchor, priority and edges, so parking a repository costs
     nothing to undo.
 
 `consumes` *=* [*"NAME"*, ...]
 :   Repositories this one sits on top of. Default: empty.
 
-    This is a *fallback* only. A repository that attests its own consume edge
-    in its signed metadata (*metadata/provisional_pins.json*) outranks whatever
-    the local configuration guesses. The key exists for repositories that
-    publish no edge.
+    This is only a *fallback*. A repository that attests its own consume edge
+    in its signed metadata (*metadata/provisional_pins.json*) outranks
+    whatever the local configuration guesses. The key is there for
+    repositories that publish no edge.
 
-    Every name listed must be configured. An edge to an absent repository is a
-    dangling consume, which refuses every later `pkg` command.
+    Every name listed must be configured. An edge to a repository that isn't
+    there is a dangling consume, and that refuses every later `pkg` command.
 
-# EXACTLY ONE OF url OR path
+`stream` *=* `"STRING"`
+:   The product line the repository said it belonged to when it was added.
+    Optional. pkg-repo(1) writes it so `pkg repo list` and the mixed-stream
+    check on `pkg repo add` work without a network fetch. It's a record, not
+    an authority: at runtime the stream comes from the repository's own
+    signed pin file, and a chain that spans two streams is warned about.
 
-Setting both, or neither, is refused. So is `url` without `tuf_root`, and
-`path` with one: an anchor there would promise a check that never runs. These
-are hard errors at load time, so they surface on the very next `pkg` command
-rather than as a silent misresolution.
+    A `pkg` older than this key rejects any drop-in that carries it, because
+    unknown keys are an error. An image ships the client and its config
+    together, so in practice that order takes care of itself.
+
+# URL OR PATH, NEVER BOTH
+
+Setting both `url` and `path`, or neither, is refused. So is `url` without
+`tuf_root`, and so is `path` with one. An anchor on a local path would
+promise a check that never runs.
+
+These are hard errors when the directory is loaded. You'll see them on the
+very next `pkg` command, not later as a package quietly resolving from the
+wrong place.
 
 # FILE NAMING CONVENTION
 
@@ -91,28 +114,48 @@ rather than as a silent misresolution.
 :   The drop-in, with the priority zero-padded to two digits.
 
 `/etc/pkg/<lowercase-name>.root.json`
-:   The trust anchor, one directory above *repos.d*.
+:   The trust anchor, one directory above *repos.d*. *repos.d* holds
+    `*.toml` and nothing else.
 
-This matches what an image bake writes, so a machine installed from an image
-and a machine configured by hand end up with the same layout. Nothing enforces
-the convention; the chain is computed from the file contents, not the names.
+That's the same layout an image bake writes, so a machine installed from an
+image and a machine configured by hand look the same. Nothing enforces it,
+though. The chain comes from what's inside the files, not from their names.
 
 # TRUST ANCHORS
 
-The anchor is the operator's root of trust for a remote repository. Everything
-the client accepts from that repository -- metadata, manifests, payload digests
--- is verified back to it.
+The anchor is your root of trust for a remote repository. Everything the
+client accepts from it -- metadata, manifests, payload digests -- verifies
+back to that one file.
 
-An anchor cannot be authenticated by fetching it. The bytes arrive from the
-very server they would authenticate, and these base URLs are routinely plain
-HTTP, so a machine-in-the-middle hands back its own root and every later check
-verifies happily against it. The root must arrive already trusted: with the
-installer, on removable media, baked into a release image, or as a fingerprint
-compared out-of-band.
+## Why can't it come over the network?
 
-`pkg repo add --fingerprint` is the authenticated path. Without it, `add` is
-trust-on-first-use, says so, and requires an interactive confirmation that
-`--yes` will not satisfy. See pkg-repo(1).
+Because an anchor can't be authenticated by fetching it. The bytes come from
+the very server they're supposed to authenticate. These base URLs are
+routinely plain HTTP, so anyone in the middle hands back their own root, and
+every check after that verifies happily against it.
+
+So the root has to arrive already trusted: with the installer, on removable
+media, baked into a release image, or checked against a fingerprint you got
+out-of-band. `pkg repo add --fingerprint` is the authenticated path. Without
+it, `add` is trust on first use, says so, and wants an interactive answer
+that `--yes` won't give. See pkg-repo(1).
+
+## Which root goes in the file?
+
+The newest one. A client walks forward from the anchor, one version at a
+time, each new root signed by the one before it. It never walks backwards.
+That's why `pkg repo add` pins the newest root it can reach and never
+*1.root.json*: a machine anchored at an old root would trust whatever a
+long-retired root key signs as its successor.
+
+Composing an image is the one place that looks further back. When
+pkg-compose(1) uses a configured repository and names no signing key for it,
+it trusts every key that repository's chain ever enrolled to sign packages,
+since packages signed by an earlier key are still published. So it walks the
+chain from *1.root.json*, but uses that walk only when it passes through this
+anchor byte for byte. A mirror without the older roots, or a chain that
+misses the anchor, leaves the walk starting at the anchor, like everywhere
+else.
 
 # EXAMPLES
 
@@ -136,7 +179,17 @@ trust-on-first-use, says so, and requires an interactive confirmation that
     consumes = ["Base"]
 
 Common sits above Base. If Common attests the same edge in its own metadata,
-the `consumes` line here is redundant but harmless.
+the `consumes` line here is redundant, but harmless.
+
+## A repository in a stream
+
+    name = "Sandcastle-Common"
+    url = "http://repo.example:8082/Sandcastle/Common"
+    tuf_root = "/etc/pkg/sandcastle-common.root.json"
+    priority = 20
+    enabled = true
+    consumes = ["Sandcastle-Base"]
+    stream = "Sandcastle"
 
 ## A local mirror
 
@@ -153,24 +206,19 @@ the `consumes` line here is redundant but harmless.
     priority = 90
     enabled = false
 
-Re-enable it without re-fetching or re-pinning the anchor:
+Bring it back without re-fetching or re-pinning the anchor:
 
     pkg repo enable Staging
 
-## Listing what is configured
-
-    pkg repo list
-    pkg repo list --all
-
 ## Checking a hand-edit before it bites
 
-Any read-only command loads and validates the whole directory, so this is a
-cheap syntax and chain check:
+Any command loads and checks the whole directory first, so this is a cheap
+syntax and chain check:
 
     pkg repo list --all
 
-A dangling edge, a cycle, a duplicate name, a missing `tuf_root`, or an unknown
-key all fail here, naming the file.
+A dangling edge, a cycle, a duplicate name, a missing `tuf_root` or an
+unknown key all fail here, naming the file.
 
 ## Adding a repository properly
 
@@ -185,6 +233,7 @@ key all fail here, naming the file.
 
 # SEE ALSO
 
-pkg(1), pkg-repo(1), pkg.toml(5), pkg-chain(7), pkg-repository-layout(7)
+pkg(1), pkg-repo(1), pkg-compose(1), pkg.toml(5), pkg-chain(7),
+pkg-repository-layout(7)
 
 *docs/design/repo.md*, *docs/design/trust.md*, *docs/design/federation.md*

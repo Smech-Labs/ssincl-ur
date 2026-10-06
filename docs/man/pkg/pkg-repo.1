@@ -9,7 +9,8 @@ pkg\-repo \- add, remove, enable, disable and list configured repositories
 \f[CR]pkg repo list\f[R] [\f[CR]\-\-all\f[R]] [\f[CR]\-\-trust\f[R]]
 .PP
 \f[CR]pkg repo add\f[R] \f[I]base\-url\f[R] [\f[CR]\-\-name\f[R] \f[I]n\f[R]] [\f[CR]\-\-fingerprint\f[R] \f[I]sha256\f[R]]
-[\f[CR]\-\-priority\f[R] \f[I]n\f[R]] [\f[CR]\-\-consumes\f[R] \f[I]repo\f[R]]\.\.\. [\f[CR]\-\-disabled\f[R]] [\f[CR]\-\-dry\-run\f[R]]
+[\f[CR]\-\-priority\f[R] \f[I]n\f[R]] [\f[CR]\-\-consumes\f[R] \f[I]repo\f[R]]\.\.\. [\f[CR]\-\-disabled\f[R]]
+[\f[CR]\-\-allow\-mixed\-stream\f[R]] [\f[CR]\-\-dry\-run\f[R]]
 .PP
 \f[CR]pkg repo remove\f[R] \f[I]name\f[R] [\f[CR]\-\-keep\-anchor\f[R]] [\f[CR]\-\-force\f[R]]
 .PP
@@ -19,21 +20,28 @@ pkg\-repo \- add, remove, enable, disable and list configured repositories
 
 .SH "DESCRIPTION"
 .PP
-Manages the drop\-in files under \f[CR]/etc/pkg/repos\.d\f[R] and the trust anchors beside
-them\. See pkg\-repos\.d(5) for the file format and pkg\-chain(7) for how the
-resulting order is computed\.
+A repository on this machine is two files: a drop\-in under
+\f[CR]/etc/pkg/repos\.d\f[R] that says where it lives and where it sits in the chain,
+and a trust anchor beside it that says who is allowed to sign for it\. You can
+write both by hand\. pkg\-repos\.d(5) describes the format, and pkg\-chain(7)
+explains how the order is worked out\.
 .PP
-Hand\-writing a drop\-in means knowing the repository's name, inventing a
-priority, picking a path for the trust anchor, and fetching that anchor by
-hand\. \f[CR]pkg repo\f[R] does all four from the base URL alone, and refuses to do the
-one part that cannot be automated: authenticating the anchor\.
+But writing them by hand means knowing the repository's real name, making up
+a priority, picking a path for the anchor, and fetching that anchor yourself\.
+\f[CR]pkg repo\f[R] does all four from nothing more than the base URL\. The one thing it
+refuses to do for you is decide that the anchor it fetched is the right one\.
+That part can't be automated, and TRUST below explains why\.
 .PP
 \f[CR]rm\f[R] and \f[CR]delete\f[R] are aliases for \f[CR]remove\f[R]\.
 
-.SH "pkg repo list"
+.SH "COMMANDS"
+
+.SS "list"
 .PP
-Prints the configured chain in precedence order, highest first: name, priority,
-enabled, the URL or path it points at, and any configured consume edges\.
+Prints the configured chain in precedence order, highest first: name,
+priority, whether it's enabled, the URL or path it points at, and any consume
+edges\. A repository that attested a product line when it was added gets a
+\f[CR]stream\f[R] line too\.
 .RS
 .PP
 .nf
@@ -47,140 +55,208 @@ edge outranks this\.
 .fi
 .RE
 .PP
-This view is deliberately offline\. It shows what \f[I]repos\.d\f[R] describes, and says
-so; the runtime order can differ because attested edges fetched from the
-repositories themselves outrank the configuration\.
-.TP
-\f[B]\f[CB]\-\-all\f[B]\f[R]
-Include repositories whose drop\-in sets \f[CR]enabled = false\f[R]\. Without it, a
-count of hidden disabled repositories is printed\.
-.TP
-\f[B]\f[CB]\-\-trust\f[B]\f[R]
-Also show, for each repository, what this machine trusts: the anchor file's
-root version and sha256, the newest root version this machine has recorded,
-and the repository's current root, walked from the anchor over the network,
-with its version and sha256\. Compare that sha256 with the fingerprint the
-project publishes\. This is the one form of \f[CR]list\f[R] that uses the network\.
+This view is deliberately offline, and it says so\. It shows what \f[I]repos\.d\f[R]
+describes\. At runtime, the edges a repository attests in its own signed
+metadata outrank the configuration, so the real order can differ\.
 .PP
-This is also the cheapest way to validate the whole directory: a dangling edge,
-a cycle, a duplicate name, a missing \f[CR]tuf_root\f[R], or an unknown key fails here,
-naming the file\.
+It's also the cheapest way to check the whole directory\. Every \f[CR]pkg\f[R] command
+loads and validates \f[I]repos\.d\f[R] before it does anything else, so a dangling
+edge, a cycle, a duplicate name, a missing \f[CR]tuf_root\f[R] or an unknown key fails
+right here, naming the file\.
 
-.SH "pkg repo add"
+.SS "add"
 .PP
-Derives everything it can from the base URL and verifies before writing
-anything:
+Derives everything it can from the base URL, and checks all of it before
+writing anything:
 .RS
 .IP 1. 4
-\f[CR]Name\f[R] is the last path segment of the base URL, overridable with \f[CR]\-\-name\f[R]\.
-A URL with no segment, a segment that is not a safe filename component, or a
-name already configured is refused\.
+\f[B]The URL\.\f[R] It has to start with \f[CR]http://\f[R] or \f[CR]https://\f[R]\. Trailing
+slashes are dropped\.
 .IP 2. 4
-\f[CR]Anchor\f[R] is the repository's newest root: \f[I]1\.root\.json\f[R] is fetched and the
-chain walked to the newest version, each hop exactly one version newer and
-signed by the root before it\. The newest root is pinned\. These checks prove
-consistency, never identity\.
+\f[B]The anchor\.\f[R] \f[I]1\.root\.json\f[R] is fetched and the chain walked forward to
+the newest root, each hop exactly one version newer and signed by the root
+before it\. The newest root is the one that gets pinned\. Pinning
+\f[I]1\.root\.json\f[R] instead would mean trusting whatever a long\-retired root key
+signs as its successor\. These checks prove the chain is consistent\. They
+prove nothing about whose chain it is\.
 .IP 3. 4
-\f[B]The anchor is checked against the live repository\f[R] by building a TUF
-client on it and running a full refresh: timestamp, then snapshot, then
-targets\. An anchor that does not verify the repository's own metadata chain
-is refused before you are asked anything, so a confirmation is never spent
-on a repository that could not work anyway\.
+\f[B]The live check\.\f[R] A TUF client is built on that anchor and runs a full
+refresh against the repository: timestamp, snapshot, targets, and the
+current package set\. An anchor that doesn't verify the repository's own
+metadata is refused before you're asked anything\. There's no point spending
+your confirmation on a repository that could never have worked\.
 .IP 4. 4
-\f[CR]consumes\f[R] is taken from the repository's own attested edge, filtered to
-repositories actually configured on this machine \-\- writing an edge to an
-absent repository would make every later \f[CR]pkg\f[R] command fail\. \f[CR]\-\-consumes\f[R]
-overrides and is validated the same way\.
+\f[B]The name\.\f[R] It comes from the repository itself: the name it states in
+its signed pin file\. Only a repository that states no name falls back to
+the last path segment of the URL\. The URL is a poor source of identity:
+\f[I]/Sandcastle/Base\f[R] and a flat \f[I]/Base\f[R] both end in \f[CR]Base\f[R], and the wrong
+name picks the wrong anchor file and drops the attested consume edge\.
+\f[CR]\-\-name\f[R] overrides both\. A name that isn't a safe filename component, or
+one that's already configured, is refused\.
 .IP 5. 4
-\f[CR]priority\f[R] defaults to the highest configured priority plus 10, so a
-repository added later sits above the ones already present\.
+\f[B]The stream\.\f[R] If the repository attests a product line and an enabled
+repository here is in a different one, the add is refused\. Mixing two
+product lines resolves packages across builds nobody ever tested together\.
+This is checked now, while you're standing in front of the command and
+nothing is broken yet, not later when it would break \f[CR]pkg\f[R] in the middle
+of a migration\. A repository that attests no stream never conflicts\.
 .IP 6. 4
-\f[B]Confirmation, then write\.\f[R] The drop\-in
-(\f[I]<priority>\-<lowercase\-name>\.toml\f[R]) and the anchor
-(\f[I]<lowercase\-name>\.root\.json\f[R], one directory above \f[I]repos\.d\f[R]) are written
-atomically, only after the operator confirms\.
+\f[B]The consume edge\.\f[R] Taken from the edge the repository attests, filtered
+down to repositories that are configured and enabled here\. An edge to a
+repository this machine doesn't have would make every later \f[CR]pkg\f[R] command
+fail\. \f[CR]\-\-consumes\f[R] overrides it, and is checked the same way\.
+.IP 7. 4
+\f[B]The priority\.\f[R] Defaults to the highest configured priority plus 10, and
+never below 10, so a repository you add later sits above the ones already
+there\.
+.IP 8. 4
+\f[B]Confirmation, then write\.\f[R] You're asked only when there's no
+fingerprint; see TRUST\. The drop\-in
+(\f[I]<priority>\-<lowercase\-name>\.toml\f[R], priority zero\-padded to two digits)
+and the anchor (\f[I]<lowercase\-name>\.root\.json\f[R], one directory above
+\f[I]repos\.d\f[R]) are both written atomically\. If the drop\-in path already exists,
+pick another slot with \f[CR]\-\-priority\f[R]\. If the anchor path already holds a
+\f[I]different\f[R] root, the add is refused: replacing a root another repository
+is verifying against is a re\-pin, not an add, and a routine command
+shouldn't do that silently\. Byte\-identical is fine\.
 .RE
-
-.SS "The trust problem"
 .PP
-\f[B]The trust anchor cannot be authenticated by fetching it\.\f[R] The bytes arrive
-from the very server they would authenticate; these base URLs are routinely
-plain HTTP, so a machine\-in\-the\-middle hands back its own root and every later
-check verifies happily against it\.
+Before anything is written, \f[CR]add\f[R] prints what it found (unless you asked for
+\f[CR]\-\-json\f[R]): the name and where it came from,
+what the repository attests about itself, the anchor's sha256, version,
+expiry, keys and role thresholds, and the two paths it will write\.
+
+.SS "remove"
+.PP
+Removes the drop\-in, and the anchor it names, unless you pass
+\f[CR]\-\-keep\-anchor\f[R] or another configured repository points at that same anchor\.
+It also forgets the root and metadata versions this machine had recorded for
+the repository, so a later re\-add starts fresh\.
+.PP
+A repository that another enabled repository consumes is refused, and the
+error names the dependents\. Removing it would leave dangling edges, and those
+break every later command, not just this one\.
+.PP
+\f[CR]remove\f[R] asks before it deletes anything\. \f[CR]\-\-yes\f[R] answers for you\.
+
+.SS "enable and disable"
+.PP
+Flips one drop\-in's \f[CR]enabled\f[R] and nothing else\. URL, anchor, priority and
+\f[CR]consumes\f[R] stay exactly as they were\. Parking a repository costs nothing to
+undo, and never re\-fetches or re\-pins an anchor\.
+.PP
+Flipping a repository to the state it's already in is a no\-op\. It's reported,
+and it exits 0\. Neither command prompts, because the change is trivially
+reversible and being cheap is the whole point\.
+.PP
+Both refuse a flip that leaves a chain no later command would accept\. The
+damage wouldn't show up here: a dangling edge refuses the \f[I]next\f[R] \f[CR]pkg\f[R]
+command, far away from the change that caused it\. So \f[CR]disable\f[R] refuses while
+another enabled repository consumes the target, and names the dependents\.
+\f[CR]enable\f[R] refuses when the repository's own edge points at one that's still
+parked, or when it would leave two enabled repositories with the same name\.
+When several drop\-ins carry the name you gave, neither will guess which one
+you meant; edit that file by hand\.
+
+.SH "TRUST"
+
+.SS "Why can't it just download the anchor?"
+.PP
+Because the anchor can't be authenticated by fetching it\. The bytes come from
+the very server they're supposed to authenticate\. These base URLs are
+routinely plain HTTP, so anyone in the middle can hand back their own root,
+and every check after that verifies happily against it\.
+.PP
+So there are two ways to add a repository, and \f[CR]add\f[R] is honest about which
+one you're using\.
+
+.SS "With a fingerprint"
+.PP
+You get a root's sha256 from somewhere the network fetch can't touch: the
+release notes, the installer media, a signed announcement\. Pass it with
+\f[CR]\-\-fingerprint\f[R]\. It can match any root in the walked chain\. Matching version
+\f[I]k\f[R] authenticates \f[I]k\f[R], and every later root is signed by the one before it,
+so a fingerprint published for one root keeps working after the next
+rotation\.
+.PP
+A mismatch is a hard refusal, and nothing is written\. A match needs no
+prompt, because the comparison already happened\. This is also how a script,
+a \f[CR]\-\-json\f[R] run or CI adds a repository without a human\.
+
+.SS "Without one"
+.PP
+That's trust on first use, and it says so\. The anchor's sha256, key ids,
+threshold, roles and expiry are printed under an explicit warning, and you
+have to answer \f[CR]y\f[R] yourself\. \f[CR]\-\-yes\f[R] doesn't answer this one\. A script that
+pins whatever the network returned is exactly the failure this is here to
+stop\.
+.PP
+Understand what you're accepting: everything from that repository, from now
+on, verifies back to bytes that server handed you\.
+
+.SH "OPTIONS"
+
+.SS "list"
+.TP
+\f[B]\f[CB]\-\-all\f[B]\f[R]
+Include repositories whose drop\-in sets \f[CR]enabled = false\f[R]\. Without it,
+you get a count of the disabled ones that were left out\.
+.TP
+\f[B]\f[CB]\-\-trust\f[B]\f[R]
+Also show what this machine trusts for each repository: the anchor file's
+root version and sha256, the newest root version this machine has
+recorded, and the repository's current root, walked from the anchor over
+the network, with its version and sha256\. Compare that sha256 with the
+fingerprint the project publishes\. This is the only form of \f[CR]list\f[R] that
+touches the network\.
+
+.SS "add"
 .TP
 \f[B]\f[CB]\-\-fingerprint\f[B] \f[BI]SHA256\f[B]\f[R]
-\f[B]The authenticated path\.\f[R] Supply a root's sha256 from a channel
-independent of this fetch\. It may match any root in the walked chain:
-matching version k authenticates k, and each later version is signed by the
-one before it, so a fingerprint published for one root keeps working after
-the next rotation\. A mismatch is a hard refusal that writes nothing\. No
-prompt \-\- the comparison already happened\. This is also how a script, a
-\f[CR]\-\-json\f[R] run, or CI adds a repository non\-interactively\.
-.TP
-\f[B](no fingerprint)\f[R]
-\f[B]Trust on first use, and it says so\.\f[R] The anchor's sha256, key ids,
-threshold, roles and expiry are printed under an explicit warning, and an
-interactive \f[CR]y/N\f[R] is required\. \f[CR]\-\-yes does not bypass this\.\f[R] A script
-pinning whatever the network returned is exactly the failure mode this
-guards against\.
+The sha256 of one of the repository's roots, from a channel independent
+of this fetch\. The only way to actually authenticate the anchor\. See
+TRUST\.
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
 Run every check and print what would be written, including the anchor's
-sha256, without writing anything\. This is how to obtain the fingerprint to
+sha256, without writing anything\. This is how you get the fingerprint to
 compare out\-of\-band\.
-.PP
-Other options:
 .TP
 \f[B]\f[CB]\-\-name\f[B] \f[BI]NAME\f[B]\f[R]
-Repository name, overriding the last path segment of the URL\. Must be a
-safe filename component: ASCII letters, digits, dash, underscore, dot\.
+Use \f[I]NAME\f[R] instead of the name the repository states, or the last path
+segment of the URL\. Must be a safe filename component: ASCII letters,
+digits, dash, underscore and dot, not starting with a dot\. It names both
+files\.
 .TP
 \f[B]\f[CB]\-\-priority\f[B] \f[BI]N\f[B]\f[R]
-Chain priority\. Higher sorts earlier among repositories no consume edge
-relates\.
+Chain priority\. Higher sorts earlier among repositories that no consume
+edge relates\. Must not be negative\.
 .TP
 \f[B]\f[CB]\-\-consumes\f[B] \f[BI]REPO\f[B]\f[R]
-Repositories this one sits on top of, overriding the edge the repository
-attests\. Repeatable\. Each must already be configured\.
+A repository this one sits on top of, instead of the edge the repository
+attests\. Can be repeated\. Each must already be configured and enabled\.
 .TP
 \f[B]\f[CB]\-\-disabled\f[B]\f[R]
-Write the drop\-in with \f[CR]enabled = false\f[R], so it is parked, not active\.
+Write the drop\-in with \f[CR]enabled = false\f[R], so it's parked, not active\.
+.TP
+\f[B]\f[CB]\-\-allow\-mixed\-stream\f[B]\f[R]
+Add it even though it belongs to a different product line than the
+repositories already configured\. The one time that's legitimate is the
+window while you migrate from one line to the other\.
 
-.SH "pkg repo remove"
-.PP
-Removes the drop\-in and, unless \f[CR]\-\-keep\-anchor\f[R], the anchor file it named \-\-
-but only when no other configured repository points at that same anchor\.
-.PP
-A repository that other configured repositories \f[CR]consumes\f[R] is refused by name,
-listing the dependents, since removing it would leave dangling edges that break
-every later command\.
+.SS "remove"
 .TP
 \f[B]\f[CB]\-\-keep\-anchor\f[B]\f[R]
 Leave the trust anchor file on disk\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-Remove anyway\. Their edges become dangling, which refuses every later \f[CR]pkg\f[R]
-command until they are fixed\.
+Remove it even though other repositories consume it\. Their edges become
+dangling, and every later \f[CR]pkg\f[R] command refuses until you fix them\.
 
-.SH "pkg repo enable / pkg repo disable"
-.PP
-Flips one drop\-in's \f[CR]enabled\f[R] and nothing else\. URL, anchor path, priority and
-\f[CR]consumes\f[R] survive untouched, so parking a repository costs nothing to undo and
-never re\-fetches or re\-pins an anchor\.
-.PP
-Toggling to the state a repository is already in is a no\-op, reported, exit 0
-\-\- not an error\. Neither prompts: the change is trivially reversible and being
-cheap is the whole point\.
-.PP
-Both refuse a flip that would leave a chain no later command accepts, because
-the damage does not surface here \-\- a dangling edge refuses the \f[I]next\f[R] \f[CR]pkg\f[R]
-command, far from the change that caused it\. \f[CR]disable\f[R] refuses while another
-enabled repository consumes the target, naming the dependents; \f[CR]enable\f[R] refuses
-when the repository's own edge points at one still parked, or when it would
-produce two enabled repositories of the same name\.
+.SS "enable, disable"
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-Flip it anyway, and genuinely break the chain until it is fixed\.
+Flip it anyway, and really break the chain until it's fixed\.
 
 .SH "EXAMPLES"
 
@@ -196,8 +272,8 @@ pkg \-\-json repo list \-\-all | jq \-r \(aq\.repos[] | "\e(\.name) \e(\.priorit
 
 .SS "Adding a repository, the right way"
 .PP
-Get the fingerprint out\-of\-band \-\- from the release notes, the installer media,
-a signed announcement \-\- then:
+Get the fingerprint out\-of\-band \-\- from the release notes, the installer
+media, a signed announcement \-\- then:
 .RS
 .PP
 .nf
@@ -214,8 +290,8 @@ pkg repo add http://repo\.example:8082/Base \-\-dry\-run
 .fi
 .RE
 .PP
-Compare the printed sha256 against your independent source, then re\-run with
-\f[CR]\-\-fingerprint\f[R]\.
+Compare the printed sha256 against your independent source, then run it again
+with \f[CR]\-\-fingerprint\f[R]\.
 
 .SS "Adding interactively, accepting trust on first use"
 .RS
@@ -225,9 +301,7 @@ pkg repo add http://repo\.example:8082/Base
 .fi
 .RE
 .PP
-Reads the warning, prints the anchor details, and asks\. Understand what you are
-accepting: everything from that repository, forever, verifies back to bytes
-that server handed you\.
+It prints the warning and the anchor details, and asks\.
 
 .SS "Adding a stack in order"
 .RS
@@ -239,8 +313,7 @@ pkg repo list
 .fi
 .RE
 .PP
-Common's attested edge places it above Base automatically; no \f[CR]\-\-consumes\f[R]
-needed\.
+Common's attested edge puts it above Base by itself\. No \f[CR]\-\-consumes\f[R] needed\.
 
 .SS "Adding a repository under a different name"
 .RS
@@ -279,8 +352,8 @@ pkg repo disable Base
 .fi
 .RE
 .PP
-Refused, naming Common as a dependent\. That refusal is the point: parking Base
-would leave Common's edge dangling and refuse the next command\.
+Refused, naming Common as a dependent\. That refusal is the point: parking
+Base would leave Common's edge dangling, and the next command would refuse\.
 
 .SS "Removing a repository"
 .RS
@@ -300,7 +373,7 @@ pkg \-\-json repo add http://repo\.example:8082/Common \e
 .fi
 .RE
 .PP
-\f[CR]\-\-fingerprint\f[R] is required here\. \f[CR]\-\-yes\f[R] will not substitute for it\.
+\f[CR]\-\-fingerprint\f[R] is required here\. \f[CR]\-\-yes\f[R] won't substitute for it\.
 
 .SS "Auditing the anchors on a machine"
 .RS
@@ -309,12 +382,14 @@ pkg \-\-json repo add http://repo\.example:8082/Common \e
 pkg \-\-json repo list \-\-all \e
   | jq \-r \(aq\.repos[] | "\e(\.name)\et\e(\.tuf_root)"\(aq
 sha256sum /etc/pkg/*\.root\.json
+pkg repo list \-\-trust
 .fi
 .RE
 
 .SS "Recovering from a dangling edge"
 .PP
-Every command is refusing with a dangling\-consume error:
+Every command refuses with a dangling\-consume error\. Find out which drop\-in
+is at fault:
 .RS
 .PP
 .nf
@@ -322,21 +397,23 @@ pkg repo list \-\-all
 .fi
 .RE
 .PP
-Then either re\-add the missing repository, re\-enable it, or edit the offending
+Then re\-add the missing repository, re\-enable it, or edit the offending
 drop\-in's \f[CR]consumes\f[R] line by hand\.
 
 .SH "JSON"
 .PP
-\f[B]repo list\f[R] emits \f[CR]repos\f[R] with \f[CR]name\f[R], \f[CR]priority\f[R], \f[CR]enabled\f[R], \f[CR]url\f[R], \f[CR]path\f[R],
-\f[CR]tuf_root\f[R], \f[CR]consumes\f[R] and \f[CR]config_path\f[R]\. The mutating subcommands emit an \f[CR]ok\f[R]
-envelope describing what was written or removed\.
+\f[B]repo list\f[R] emits \f[CR]repos_dir\f[R] and \f[CR]repos\f[R], each with \f[CR]name\f[R], \f[CR]priority\f[R],
+\f[CR]enabled\f[R], \f[CR]url\f[R], \f[CR]path\f[R], \f[CR]tuf_root\f[R], \f[CR]consumes\f[R], \f[CR]stream\f[R], \f[CR]config_path\f[R],
+and \f[CR]trust\f[R] (null unless \f[CR]\-\-trust\f[R])\. The other subcommands emit an \f[CR]ok\f[R]
+envelope describing what was, or with \f[CR]\-\-dry\-run\f[R] would be, written or
+removed\.
 
 .SH "EXIT STATUS"
 .PP
 0 on success, including a no\-op enable or disable\. 1 on any refusal: an
-unreachable repository, an anchor that does not verify the chain, a fingerprint
-mismatch, a name collision, a chain the flip would break, or a declined
-confirmation\.
+unreachable repository, an anchor that doesn't verify the chain, a
+fingerprint mismatch, a name or anchor collision, a stream conflict, a chain
+the change would break, or a declined confirmation\.
 
 .SH "SEE ALSO"
 .PP

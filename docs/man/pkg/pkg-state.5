@@ -10,16 +10,24 @@ pkg\-state \- on\-disk client state of an Ur Project system
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]pkg\f[R] records everything it knows about the local system under a single \f[I]state
-root\f[R], \f[CR]/var/lib/pkg\f[R] by default, overridable with \f[CR]pkg \-\-state\-root\f[R]\.
+\f[CR]pkg\f[R] has to remember what it installed, why it installed it, and what it
+did last time\. And it has to keep remembering correctly when the power goes
+out halfway through a commit\. All of that lives under one directory, the
+\f[I]state root\f[R]: \f[CR]/var/lib/pkg\f[R] by default, or wherever \f[CR]pkg \-\-state\-root\f[R]
+points\.
+
+.SS "Why not a database?"
 .PP
-The state root is not a database in the usual sense\. It is a directory of
-manifests plus a small amount of bookkeeping, so it can be read with ordinary
-tools and survives a crash without a repair pass\.
+Because a directory of manifests is all it needs to be\. There's no database
+here in the usual sense: just the manifests of what's installed, plus a
+little bookkeeping\. You can read all of it with \f[CR]ls\f[R] and \f[CR]cat\f[R], and it
+survives a crash without a repair pass, because every change lands with a
+rename\.
 .PP
-Everything under it is root\-owned\. Read\-only commands that touch installed
-state degrade gracefully when it is unreadable \-\- pkg\-search(1) and pkg\-set(1)
-warn and continue with repository data only\.
+Everything under it is owned by root\. Reading it needs no privileges, and
+the read\-only commands that touch installed state degrade when they can't
+read it anyway: pkg\-search(1) and pkg\-set(1) warn and carry on with
+repository data only\.
 
 .SH "LAYOUT"
 .TP
@@ -28,46 +36,45 @@ The installed set\. One directory per installed subpackage:
 .IP
 \f[I]installed/<name>/<subpkg>/manifest\.toml\f[R]
 .IP
-For a multi\-installable package the version\-release is a further component,
-which is what lets several kernels coexist:
+A multi\-installable package gets its version\-release as one more
+component\. That's what lets several kernels sit side by side:
 .IP
 \f[I]installed/<name>/<subpkg>/<version>\-<release>/manifest\.toml\f[R]
 .IP
-The manifest is the full package manifest as published: file list with
-modes, sizes, checksums and symlink targets; capabilities; payload digest\.
-It is the authority for pkg\-verify(1), pkg\-repair(1) and pkg\-query(1)\.
+A subpackage name with a \f[CR]/\f[R] in it becomes nested directories:
+\f[I]lang/en@boldquot\f[R] lives at \f[I]installed/<name>/lang/en@boldquot/\f[R]\.
 .IP
-A subpackage whose logical name contains a character a path cannot carry is
-escaped, for example \f[I]lang/en@boldquot\f[R] as \f[I]lang/en\ex40boldquot\f[R]\.
+The manifest is the full package manifest as it was published: the file
+list with modes, sizes, checksums and symlink targets, the capabilities,
+and the payload digest\. It's what pkg\-verify(1), pkg\-repair(1) and
+pkg\-query(1) go by\.
 .TP
 \f[B]\f[BI]installed\.staging/\f[B]\f[R]
-Transaction staging\. Each in\-flight transaction gets its own directory
-named \f[I]txn\-<pid>\-<n>\f[R], containing:
+Where transactions are built up\. Each one in flight gets its own
+directory, \f[I]txn\-<pid>\-<n>\f[R], holding:
 .RS
 .IP \(bu 4
-\f[I]plan\.toml\f[R]: What the transaction intends to add and remove\.
+\f[I]plan\.toml\f[R]: what the transaction means to add and remove\.
 .IP \(bu 4
-\f[I]add/\f[R]: Manifests staged for the installed set, in the same
+\f[I]add/\f[R]: manifests on their way into the installed set, in the same
 \f[I]<name>/<subpkg>\f[R][\f[CR]/<variant>\f[R]] shape\.
 .IP \(bu 4
-\f[I]backup/\f[R]: Manifests displaced by the transaction, in the same shape\.
+\f[I]backup/\f[R]: manifests the transaction displaces, in the same shape\.
 .IP \(bu 4
-\f[I]applied\f[R]: A marker written once the transaction has committed, which is
-what tells recovery whether to roll forward or roll back\.
+\f[I]roots\.toml\f[R] and \f[I]history/\f[R]: the roots, record and snapshot the
+transaction will leave behind\.
+.IP \(bu 4
+\f[I]applied\f[R]: a marker written once the transaction has committed\. It's
+what tells recovery whether to roll forward or back\.
 .RE
 .IP
-\f[I]installed\.staging/\f[R] must be on the same filesystem as \f[I]installed/\f[R]; this
-is checked when the state root is opened, because the commit is a rename\.
-.TP
-\f[B]\f[BI]index/\f[B]\f[R]
-Reserved for the path index\. Created when the state root is opened, but
-currently empty: the "which subpackage owns which absolute path" map that
-backs \f[CR]pkg search \-\-file\f[R] and the transaction's ownership checks is built
-in memory from the installed manifests on each open\. Do not put anything
-here\.
+\f[I]installed\.staging/\f[R] must be on the same filesystem as \f[I]installed/\f[R],
+because the commit is a rename\. That's checked every time the state root
+is opened for writing\.
 .TP
 \f[B]\f[BI]roots\.toml\f[B]\f[R]
-The selection roots\. Two arrays:
+The selection roots: what you asked for, as opposed to what got pulled
+in\. Two arrays:
 .RS
 .PP
 .nf
@@ -76,96 +83,126 @@ sets = ["console"]
 .fi
 .RE
 .IP
-Package roots are recorded as typed, with no version: a bare name (\f[I]vim\f[R])
-or a \f[I]name\f[R]\f[CR]/\f[R]\f[I]subpkg\f[R] coordinate (\f[I]vim/enhanced\f[R])\. Converge follows the
-pin\. Set roots are bare set names, with no \f[CR]+\f[R] sigil \-\- the sigil is worn
-only where a set is referenced\. Written by the same transaction that
-changes the installed set, so a history record shows the roots that
-transaction left\. See pkg\-sets(7)\.
+Package roots are recorded the way you typed them, with no version: a
+bare name (\f[I]vim\f[R]) or a \f[I]name\f[R]\f[CR]/\f[R]\f[I]subpkg\f[R] coordinate (\f[I]vim/enhanced\f[R])\.
+Converging follows the pin\. Set roots are bare set names without the \f[CR]+\f[R]
+sigil; the sigil is only worn where a set is referenced\. The same
+transaction that changes the installed set writes this file, so a history
+record shows the roots that transaction left\. See pkg\-sets(7)\.
 .TP
 \f[B]\f[BI]history/\f[B]\f[R]
-One record per committed transaction, \f[I]<seq>\.toml\f[R], and the installed set
-and roots right after it, \f[I]<seq>\.snap\.toml\f[R], \f[I]<seq>\f[R] zero\-padded to eight
-digits\. The numbers are the ones pkg\-history(1) lists and
-\f[CR]/var/log/pkg\.log\f[R] lines start with\. Written by the commit itself, so a
-transaction is in history exactly when it is in \f[I]installed/\f[R]\. Pruned to
-pkg\.toml(5) \f[CR][history]\f[R]\.
+One record per committed transaction, \f[I]<seq>\.toml\f[R], and the installed
+set and roots right after it, \f[I]<seq>\.snap\.toml\f[R], with \f[I]<seq>\f[R]
+zero\-padded to eight digits\. Those are the numbers pkg\-history(1) lists
+and \f[CR]/var/log/pkg\.log\f[R] lines start with\. The commit itself writes them, so
+a transaction is in history exactly when it's in \f[I]installed/\f[R]\. Pruned to
+what pkg\.toml(5) \f[CR][history]\f[R] keeps\.
+.TP
+\f[B]\f[BI]trust/\f[B]\f[R]
+The newest root, timestamp, snapshot and targets versions this machine
+has verified, one JSON file per repository\. A TUF signature only proves
+the producer meant those bytes once\. It can't tell you they're still the
+current bytes, so without this an attacker could replay an old, validly
+signed package set forever\. Each file is named by a digest of the
+repository's URL and its anchor's content, so the same URL under a
+different root starts over\. It lives here and not in a cache because
+deleting it would quietly switch the protection off, and because the
+operator running \f[CR]pkg check\-update\f[R] and root running \f[CR]pkg upgrade\f[R] must
+share one floor\. A missing or unreadable file just means first contact\.
+\f[CR]pkg repo remove\f[R] drops the repository's file\.
+.TP
+\f[B]\f[BI]cache/blobs/\f[B]\f[R]
+Payloads that pkg\-stage\-update(1) downloaded ahead of time, stored by
+digest\. A payload's staged copy is dropped once it's installed, unless
+you ask to keep it\. It follows the state root, so whoever stages and
+whoever applies land on the same directory, and a second state root gets
+its own blobs\.
 .TP
 \f[B]\f[BI]\.lock\f[B]\f[R]
-The store\-wide advisory lock, held with flock(2)\. Two things must never run
-concurrently against one state root: orphan recovery and a live
-transaction\. Opening the state root for writing takes the lock for the
-length of the recovery scan only; a transaction holds it from begin to
-commit or rollback\. The kernel releases it when the holding process dies,
-which is exactly the case recovery exists for\.
+The store\-wide advisory lock, held with flock(2)\. Two things must never
+run at the same time against one state root: orphan recovery, and a live
+transaction\. Opening the state root for writing holds the lock for the
+recovery scan only\. A transaction holds it from begin to commit or
+rollback\. The kernel releases it when the holder dies, which is exactly
+the case recovery exists for\.
 .IP
-Read\-only commands never take it\. Asking what is installed is not a
-privileged question, and a writer killed mid\-commit holds no lock to wait
-on anyway; see \f[B]READING A TORN STATE\f[R] below\.
+Read\-only commands never take it\. Asking what's installed isn't a
+privileged question, and a writer that was killed mid\-commit holds no
+lock worth waiting for anyway\. See READING A TORN STATE\.
 .TP
 \f[B]\f[BI]repo/\f[B]\f[R]
-The default single local repository, when the state root is also the
-repository root\. Only used when nothing is configured in pkg\-repos\.d(5) and
-no \f[CR]\-\-repo\-url\f[R] is given\. Structure is described in
-pkg\-repository\-layout(7)\.
+The default single local repository, used when nothing is configured in
+pkg\-repos\.d(5) and no \f[CR]\-\-repo\-url\f[R] is given\. Its structure is described
+in pkg\-repository\-layout(7)\.
+.TP
+\f[B]\f[BI]index/\f[B]\f[R]
+Older versions of \f[CR]pkg\f[R] created this as an empty directory\. Nothing reads
+or writes it now\. The map of which subpackage owns which path is built in
+memory from the installed manifests every time the state root is opened\.
 
 .SH "CRASH RECOVERY"
+
+.SS "What happens when pkg dies mid\-commit?"
 .PP
-Opening the state root for writing scans \f[I]installed\.staging/\f[R] for orphaned
-\f[I]txn\-*\f[R] directories left by a process that died mid\-commit, and resolves each
-to a coherent outcome from the presence or absence of the \f[I]applied\f[R] marker\.
-This runs unattended, under the store lock, on every such open\. A read\-only
-open never repairs anything; see \f[B]READING A TORN STATE\f[R] below\.
+Every time the state root is opened for writing, \f[CR]pkg\f[R] looks in
+\f[I]installed\.staging/\f[R] for \f[I]txn\-*\f[R] directories left behind by a process that
+died\. Each one is resolved to a coherent outcome by one question: is the
+\f[I]applied\f[R] marker there? If it is, the transaction committed and recovery
+finishes it\. If it isn't, recovery rolls it back\. This runs unattended,
+under the store lock, on every such open\. A read\-only open never repairs
+anything\.
 .PP
-A transaction's roots, record and snapshot are staged beside its manifests and
-land with them: recovery that rolls a transaction forward finishes moving them
-into place, and one that rolls back restores the old \f[I]roots\.toml\f[R] and drops the
-record\.
+A transaction's roots, record and snapshot are staged beside its manifests
+and land with them\. Rolling forward finishes moving them into place\. Rolling
+back restores the old \f[I]roots\.toml\f[R] and drops the record\.
 
 .SH "READING A TORN STATE"
+
+.SS "What does a read see in the meantime?"
 .PP
-A commit renames every removed subpackage out of \f[I]installed/\f[R] before it renames
-any added one in, so for the length of that window the directory tree holds
-neither side\. It stays that way if the writer is killed, until some command
-that writes runs recovery\.
+A commit renames every removed subpackage out of \f[I]installed/\f[R] before it
+renames any added one in\. For that short window, the tree holds neither the
+old nor the new side\. If the writer is killed right there, it stays that way
+until some command that writes runs recovery\.
 .PP
-Read\-only commands do not read the tree naively and do not wait for a lock\.
-When \f[I]installed\.staging/\f[R] holds a \f[I]txn\-*\f[R] directory with a \f[I]plan\.toml\f[R] and no
-\f[I]applied\f[R] marker, they reconstruct the state that transaction started from \-\-
-dropping its planned adds and reading its \f[I]backup/\f[R] manifests \-\- entirely in
-memory\. Nothing is written and no directory is created\. So pkg\-list(1),
-pkg\-query(1), pkg\-verify(1) and the rest report the last coherent committed
-state both while a transaction is in flight and after one was interrupted, and
-they leave the repair to the next command that writes\.
+Read\-only commands don't read the tree naively, and they don't wait for a
+lock\. When \f[I]installed\.staging/\f[R] holds a \f[I]txn\-*\f[R] directory with a
+\f[I]plan\.toml\f[R] and no \f[I]applied\f[R] marker, they work out the state that
+transaction started from \-\- dropping its planned adds and reading its
+\f[I]backup/\f[R] manifests \-\- entirely in memory\. Nothing is written, and no
+directory is created\. So pkg\-list(1), pkg\-query(1), pkg\-verify(1) and the
+rest report the last coherent committed state, both while a transaction is
+running and after one was interrupted\. The repair is left to the next
+command that writes\.
 .PP
-Two consequences worth knowing\. A read\-only command run against a store whose
-staging area is unreadable, or whose \f[I]plan\.toml\f[R] is corrupt, fails rather than
+Two things worth knowing\. A read\-only command against a store whose staging
+area can't be read, or whose \f[I]plan\.toml\f[R] is corrupt, fails rather than
 quietly reporting the torn tree\. And a commit that lands while a read is in
-progress may be reported as the state just before it \-\- stale, but coherent\.
+progress may be reported as the state just before it\. Stale, but coherent\.
 
 .SH "COMPOSED ARTIFACTS"
 .PP
 \f[CR]pkg compose\f[R] puts a composed artifact's own state database inside the
 artifact, at \f[I]<output>/var/lib/pkg\f[R] by default, so the result is
-self\-contained: chroot it, tar it or boot it and it carries its own package
-database\. Override with \f[CR]\-\-state\-dir\f[R]\.
+self\-contained\. Chroot it, tar it or boot it, and it carries its own package
+database\. \f[CR]\-\-state\-dir\f[R] puts it somewhere else\.
 .PP
-The path is the same one a live system uses, and that is the point: a composed
-tree becomes a live system the moment someone boots it, and its \f[CR]pkg\f[R] must not
+It's the same path a live system uses, and that's the point\. A composed tree
+becomes a live system the moment someone boots it, and its \f[CR]pkg\f[R] shouldn't
 have to be told where its own records are\.
 .PP
-Every backend that materializes files records them, not only the FHS one\. A
-disk image composed with \f[CR]pkg compose \-\-composition\f[R] carries the same database
-an install would have written; the two use the same transaction, so an image's
-first \f[CR]pkg upgrade\f[R] diffs against records in the shape it expects\. An image
-whose files are present and whose records are missing is not a lighter image,
-it is a system that believes nothing is installed\.
+Every backend that materializes files records them, not just the FHS one\. A
+disk image composed with \f[CR]pkg compose \-\-composition\f[R] carries the same
+database an install would have written\. Both use the same transaction, so an
+image's first \f[CR]pkg upgrade\f[R] diffs against records in the shape it expects\. An
+image whose files are there and whose records aren't isn't a lighter image\.
+It's a system that believes nothing is installed\.
 .PP
-Selection roots are the exception: they are not recorded at compose time\. By
-the time a resolved closure reaches a composer, "asked for" and "pulled in" are
-the same set, so nothing distinguishes them\. The consequence is bounded \-\-
-pkg\-autoremove(1) declines to act on an empty roots file rather than treating
-every package as an orphan\.
+Selection roots are the exception: they aren't recorded at compose time\. By
+the time a resolved closure reaches a composer, "asked for" and "pulled in"
+are the same set, and nothing tells them apart\. The damage is limited:
+pkg\-autoremove(1) refuses to act on an empty roots file, rather than
+treating every package as an orphan\.
 
 .SH "EXAMPLES"
 
@@ -220,9 +257,9 @@ ls /var/lib/pkg/installed\.staging/
 .fi
 .RE
 .PP
-An empty directory is the healthy state\. A leftover \f[I]txn\-*\f[R] directory is read
-over harmlessly by every read\-only command and cleared by the next command that
-writes, which recovers it under the lock:
+An empty directory is the healthy state\. A leftover \f[I]txn\-*\f[R] directory is
+harmless: every read\-only command reads around it, and the next command that
+writes clears it under the lock:
 .RS
 .PP
 .nf
@@ -232,7 +269,7 @@ pkg autoremove \-\-dry\-run
 
 .SS "Operating on a state root that is not the live one"
 .PP
-Useful against a mounted image, a staged tree, or a test fixture:
+Handy against a mounted image, a staged tree, or a test fixture:
 .RS
 .PP
 .nf
@@ -242,8 +279,8 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg verify coreutils \e
 .fi
 .RE
 .PP
-Note that \f[CR]\-\-state\-root\f[R] selects which database to read and \f[CR]\-\-root\f[R] selects
-which filesystem to check against; verifying an image needs both\.
+\f[CR]\-\-state\-root\f[R] picks which database to read, and \f[CR]\-\-root\f[R] picks which
+filesystem to check against\. Verifying an image needs both\.
 
 .SS "Backing the state up before a risky change"
 .RS
@@ -267,7 +304,7 @@ pkg \-\-state\-root /srv/roots/minimal/var/lib/pkg list
 .SH "SEE ALSO"
 .PP
 pkg(1), pkg\-install(1), pkg\-verify(1), pkg\-repair(1), pkg\-query(1),
-pkg\-autoremove(1), pkg\-compose(1), pkg\.toml(5), pkg\-repos\.d(5), pkg\-sets(7),
-pkg\-repository\-layout(7)
+pkg\-autoremove(1), pkg\-compose(1), pkg\-stage\-update(1), pkg\.toml(5),
+pkg\-repos\.d(5), pkg\-sets(7), pkg\-repository\-layout(7)
 .PP
 \f[I]docs/components/pkg\-state\.md\f[R], \f[I]docs/design/install\.md\f[R]

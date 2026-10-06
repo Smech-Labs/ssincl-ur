@@ -13,30 +13,37 @@ pkg-triggers - run or list the system trigger ruleset
 
 # DESCRIPTION
 
-Triggers are the system-wide regeneration rules: the derived caches and
-generated state that must be rebuilt when the files they summarize change.
-ldconfig(8), depmod(8), systemd presets, the icon cache, the mime database, the
-man database, the font cache.
+Install a library and the linker cache is stale. Install a kernel module and
+`modules.dep` is stale. Same for the icon cache, the mime database, the man
+database, the font cache, systemd presets. These are derived files: each one
+summarizes a pile of other files, and has to be rebuilt when they change.
 
-Every rule has *watch* globs and a command. A package transaction fires the
-rules whose globs match the paths it touched; this command is the manual entry
-point to the same ruleset.
+Triggers are the rules that do that rebuilding. Every rule has *watch* globs
+and a command. A package transaction fires the rules whose globs match the
+paths it touched, so normally you never think about them. This command is
+the manual way into the same ruleset, for when you changed files yourself or
+something needs a kick.
 
-Triggers run after a transaction has already committed. A failure therefore
-cannot roll anything back, which is why failures always surface as a warning
-even with no `-v` at all -- an operator who never learns that a cache
-regeneration failed is worse off than one who sees the warning.
+## Why do failures always warn?
 
-A *skipped* rule is not a failure and gets no warning. The ruleset is
-system-wide but no installation carries every tool it names; warning about an
-absent *dconf* on a minimal image would bury the real failures. Skips appear in
-the counts and from `-v` upwards.
+Triggers run after a transaction has already committed. A failing trigger
+can't roll anything back. So a failure always shows up as a warning, even
+without `-v`. An operator who never finds out that a cache regeneration
+failed is worse off than one who sees the warning.
 
-# SUBCOMMANDS
+## Why don't skips warn?
 
-## pkg triggers list
+A *skipped* rule isn't a failure, and gets no warning. The ruleset is
+system-wide, but no installation carries every tool it names. Warning about a
+missing *dconf* on a minimal image would bury the real failures. Skips show
+up in the counts, and from `-v` up.
 
-Prints the ruleset: rule name, watch globs, and the command it runs.
+# COMMANDS
+
+## list
+
+Prints the ruleset: each rule's name, its watch globs, and the command it
+runs.
 
     ldconfig
       watch: /usr/lib*/lib*.so*
@@ -48,35 +55,40 @@ Prints the ruleset: rule name, watch globs, and the command it runs.
       watch: /usr/lib/sysusers.d/**
       run:   /usr/bin/systemd-sysusers
 
-## pkg triggers run
+## run
 
-Runs rules now against the live system.
+Runs rules now, against the live system rooted at `/`.
 
-With no `--changed`, the *whole* ruleset runs, and the changed-path set offered
-to it is every path owned by an installed package. That matters: several rules
-take the changed paths as arguments, and with none given they would resolve to
-zero arguments and silently do nothing.
+With `--changed`, only the rules whose watch globs match those paths run,
+exactly as a package transaction touching them would.
 
-With `--changed`, only rules whose watch globs match those paths run, exactly
-as a package transaction touching them would.
-
-`--changed` *PATH*
-:   Restrict to rules matching this path. Repeatable.
+With no `--changed`, the *whole* ruleset runs, and the set of changed paths
+it's handed is every path owned by an installed package. As if everything had
+just been installed. That matters: several rules take the changed paths as
+their arguments, to name a theme, a module or a unit. Given no paths, they'd
+resolve to zero arguments and quietly do nothing.
 
 A system with no state database yet -- a rescue shell, a half-built image --
-degrades to an empty changed set rather than failing, so the unparameterized
-rules, which is all such a system has, still run.
+gets an empty changed set instead of an error. A state database that can't be
+read is treated the same way, with a warning. Either way, the rules that take
+no paths, which is all such a system can run, still run.
+
+# OPTIONS
+
+`--changed` *PATH*
+:   Only run rules whose watch globs match this path. Can be repeated.
 
 # OUTPUT
 
-Quiet by default except failures:
+Quiet by default, except for failures. Each failure gets a warning and the
+last three lines of its stderr, and a summary line follows:
 
     warning: trigger mandb failed: exit 1
         mandb: can't write to /var/cache/man: Read-only file system
     Triggers: 11 ran, 1 failed, 3 skipped
 
-At `-v`, a line per rule with its verdict and duration; at `-vv`, the command
-that ran; at `-vvv`, each rule's captured stdout and stderr.
+At `-v`, a line per rule with its verdict and duration. At `-vv`, also the
+command that ran. At `-vvv`, also each rule's captured stdout and stderr.
 
 # JSON
 
@@ -88,7 +100,8 @@ that ran; at `-vvv`, each rule's captured stdout and stderr.
                      "ok": true, "ms": 412 } ]
     }
 
-**triggers list** emits **kind: triggers-list**.
+**triggers list** emits **kind: triggers-list**, with a `rules` array of
+{`name`, `watch`, `command`}.
 
 # EXAMPLES
 
@@ -101,8 +114,9 @@ that ran; at `-vvv`, each rule's captured stdout and stderr.
 
     pkg triggers run
 
-The blunt instrument. Useful after a manual file drop, after restoring from a
-backup, or on first boot of an image whose prebaked caches are stale.
+The blunt instrument. Useful after dropping files in by hand, after
+restoring from a backup, or on the first boot of an image whose prebaked
+caches are stale.
 
 ## Regenerate only what one change affects
 
@@ -115,9 +129,11 @@ backup, or on first boot of an image whose prebaked caches are stale.
         --changed /usr/lib64/libfoo.so.1 \
         --changed /usr/lib/modules/6.12.4/extra/foo.ko
 
-## Which rules would a path fire
+## Which rules a path fires
 
     pkg -v triggers run --changed /usr/share/icons/hicolor/index.theme
+
+There's no dry run for this. It really runs the rules it lists.
 
 ## Seeing what each rule actually ran
 
@@ -146,16 +162,16 @@ backup, or on first boot of an image whose prebaked caches are stale.
 
 ## Triggers fired by an ordinary transaction
 
-No separate invocation is needed; transactions fire their own:
+You don't need to run anything separately. Transactions fire their own:
 
     pkg -v install fontconfig
 
-The `triggers` lines at the end of the run are the same reporting.
+The `triggers` lines at the end of that run are the same reporting.
 
 # EXIT STATUS
 
-0 when every rule that ran succeeded. 1 when any failed. Skipped rules do not
-affect the exit status.
+0 when every rule that ran succeeded. 1 when any of them failed. Skipped
+rules don't affect the exit status.
 
 # SEE ALSO
 

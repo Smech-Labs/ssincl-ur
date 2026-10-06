@@ -6,66 +6,75 @@ pkg\-check\-update \- report whether updates are available, changing nothing
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg check\-update\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
+\f[CR]pkg check\-update\f[R] [\f[CR]\-\-exact\f[R]] [\f[CR]\-\-provisional\f[R]] [\f[CR]\-\-no\-cache\f[R]] [\f[I]name\f[R]\.\.\.]
 .PP
-\f[CR]pkg check\-updates\f[R] [\f[I]options\f[R]] [\f[I]name\f[R]\.\.\.]
+\f[CR]pkg check\-updates\f[R] [\f[CR]\-\-exact\f[R]] [\f[CR]\-\-provisional\f[R]] [\f[CR]\-\-no\-cache\f[R]] [\f[I]name\f[R]\.\.\.]
 
 .SH "DESCRIPTION"
 .PP
-Answers one question \-\- is there anything to upgrade \-\- and changes nothing\. No
-manifest is installed, no payload is fetched, no state is written\.
-.PP
-The point of this command is what it does \f[I]not\f[R] do\. \f[CR]pkg upgrade \-\-dry\-run\f[R]
-already reports what would change, but it pays a full index build to get there:
-every repository's manifests, one request per manifest, tens of megabytes
-against a chain the size of Base plus Common\. That is affordable when an
-operator is about to upgrade, and unaffordable for a question asked on a timer
-whose answer is usually "no"\.
-.PP
-So the default tier diffs pin maps \-\- a few kilobytes per repository \-\- against
-the installed set, and short\-circuits entirely when a repository's
-\f[I]timestamp\.json\f[R] still names the snapshot the metadata cache last saw\. On the
-common no\-change path, one small signed request per repository is the entire
-cost\.
-.PP
-It reads state read\-only and needs no privilege, which is the whole point of a
-command a desktop applet or an operator's timer can run\.
-.PP
-Without \f[I]name\f[R]s every installed package is considered\. Naming packages limits
-the check to them; a name that is not installed is an error rather than an
-empty answer\.
+Is there anything to upgrade? That's the one question this command answers,
+and it changes nothing while doing so\. No manifest is installed, no payload is
+fetched, no state is written\.
 
-.SH "THREE OUTCOMES, NOT A COUNT"
+.SS "Why not just use upgrade \-\-dry\-run?"
+.PP
+You could\. \f[CR]pkg upgrade \-\-dry\-run\f[R] already tells you what would change\. But it
+pays for a full index build to get there: every repository's manifests, one
+request per manifest, tens of megabytes against a chain the size of Base plus
+Common\. That's fine when you're about to upgrade anyway\. It's way too much for
+a question asked on a timer, where the answer is usually "no"\.
+.PP
+So by default this command diffs pin maps instead\. A pin map is the list a
+repository publishes of which build is current for each name, and it's a few
+kilobytes\. That gets compared against what's installed\. And if a repository's
+\f[I]timestamp\.json\f[R] still names the snapshot the metadata cache saw last time,
+it stops right there\. On the common nothing\-changed path, one small signed
+request per repository is the entire cost\.
+.PP
+It opens the state read\-only and needs no privileges\. That's the whole point:
+a desktop applet or an operator's timer can run it\.
+.PP
+Without \f[I]name\f[R]s, every installed package is considered\. Naming packages limits
+the check to them, and a name that isn't installed is an error, not an empty
+answer\.
+
+.SS "Four answers, not a count"
+.PP
+Each installed name lands in one of these:
 .TP
 \f[B]\f[CB]available\f[B]\f[R]
 The chain pins a different N\-V\-R than the one installed\.
 .TP
 \f[B]\f[CB]held\f[B]\f[R]
-No repository in the chain pins the name at all\. Reported, never dropped
-and never guessed at: a package that merely moved out of the chain must not
-look the same as one that is current\.
+No repository in the chain pins the name at all\. It's reported, never
+dropped, and never guessed at\. A package that just moved out of the chain
+must not look the same as one that's current\.
 .TP
 \f[B]\f[B]held by pin\f[B]\f[R]
 A local pin (pkg\-pins\.d(5)) holds the name at a build the chain has moved
-past\. Listed with both builds and the pins file, and not counted as
-available: applying it takes releasing the pin, not an upgrade\.
+past\. It's listed with both builds and the pins file, and isn't counted as
+available: applying it means releasing the pin, not running an upgrade\.
 .TP
 \f[B]\f[CB]current\f[B]\f[R]
 The installed N\-V\-R equals the pin\. Not printed\.
 
-.SH "THE DEFAULT TIER IS ADVISORY"
+.SS "Can I trust the cheap answer?"
 .PP
-Convergence is payload\-digest identity, not an N\-V\-R comparison; see
-pkg\-upgrade(1)\. A pin diff cannot see a same\-N\-V\-R rebuild whose bytes changed,
-nor a subpackage the new build sheds, nor a dependency a package gained\.
+Mostly\. But it's advice, and you should know where it's blind\.
 .PP
-\f[CR]\-\-exact\f[R] resolves the plan pkg\-upgrade(1) would apply and is the authoritative
-answer\. The two tiers differ in kind, not in accuracy of the same measurement,
-which is why the output names the tier that produced it\.
+Convergence is about payload\-digest identity, not about comparing N\-V\-Rs; see
+pkg\-upgrade(1)\. A pin diff only compares N\-V\-Rs\. So it can't see a rebuild at
+the same N\-V\-R whose bytes changed, a subpackage the new build sheds, or a
+dependency a package gained\.
 .PP
-A repository that published no pin file cannot be answered for cheaply\. Rather
-than report its names as held \-\- which reads as "orphaned" rather than "not
-asked" \-\- it is named on stderr:
+\f[CR]\-\-exact\f[R] resolves the plan pkg\-upgrade(1) would apply, and that's the
+authoritative answer\. The two tiers measure different things, not the same
+thing with different accuracy\. That's why the output names the tier that
+produced it\.
+.PP
+A repository that published no pin file can't be answered for cheaply\.
+Rather than report its names as held, which reads as "orphaned" when it really
+means "not asked", it's named on stderr:
 .RS
 .PP
 .nf
@@ -77,26 +86,30 @@ reported as held\. Use \-\-exact for an authoritative answer\.
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-exact\f[B]\f[R]
-Resolve the full plan instead of diffing pins\. Authoritative \-\- it sees
-dependency closures, shed subpackages and payload digests \-\- but costs a
-complete index build, which is what the default exists to avoid\.
+Resolve the full plan instead of diffing pins\. It's authoritative: it sees
+dependency closures, shed subpackages and payload digests\. But it costs a
+complete index build, which is exactly what the default exists to avoid\.
+On this tier the held list is always empty, and a dependency the plan
+would newly install shows up with \f[CR]\-\f[R] as its installed side\.
 .TP
 \f[B]\f[CB]\-\-provisional\f[B]\f[R]
 Compare against the staged provisional pins
 (\f[I]metadata/provisional_pins\.json\f[R]) instead of the blessed ones
-(\f[I]metadata/pins\.json\f[R])\. Takes effect under \f[CR]\-\-exact\f[R] only\. See
-pkg\-chain(7)\.
+(\f[I]metadata/pins\.json\f[R]), on either tier\. Only a repository read from a
+local directory can have both files; a remote repository serves the
+staged pins either way\. See pkg\-chain(7)\.
 .TP
 \f[B]\f[CB]\-\-no\-cache\f[B]\f[R]
-Ignore the cached metadata and re\-fetch every repository's chain\. A cache
-hit is already signature\-verified, so this is for diagnosing the cache
-itself, not for trusting the answer more\.
+Ignore the cached metadata and fetch every repository's chain again\. A
+cache hit is already signature\-verified, so this is for debugging the
+cache itself, not for trusting the answer more\. It only affects the pin
+tier\.
 .PP
 All global options apply; see pkg(1)\.
 
 .SH "OUTPUT"
 .PP
-One line per available update, oldest state on the left:
+One line per available update, installed state on the left:
 .RS
 .PP
 .nf
@@ -105,9 +118,9 @@ vim 9\.1\.1848\-2 \-> 9\.1\.1902\-1 [Common]
 .fi
 .RE
 .PP
-The repository is named on the pin tier, which knows which repository answered\.
-\f[CR]\-\-exact\f[R] resolves through the whole chain and does not attribute a single one,
-so it prints the arrow alone:
+The pin tier names the repository, because it knows which one answered\.
+\f[CR]\-\-exact\f[R] resolves through the whole chain and doesn't attribute any single
+one, so it prints just the arrow:
 .RS
 .PP
 .nf
@@ -125,7 +138,16 @@ Held packages follow, after a blank line:
 .fi
 .RE
 .PP
-Nothing to do:
+Then names a local pin holds:
+.RS
+.PP
+.nf
+1 package(s) held by a local pin (\(gapkg unpin\(ga to release):
+  curl held by pin at 8\.16\.0\-1 (Base has 8\.17\.0\-1) \-\- /etc/pkg/pins\.d/local\.toml
+.fi
+.RE
+.PP
+When nothing is available, the output ends with:
 .RS
 .PP
 .nf
@@ -159,11 +181,11 @@ no updates available
 .PP
 \f[CR]tier\f[R] is \f[CR]pins\f[R] or \f[CR]exact\f[R]\. \f[CR]repo\f[R] is null on the exact tier, and \f[CR]available\f[R]
 is null for a held row\. \f[CR]held_by_pin\f[R] lists pinned names the chain has moved
-past; \f[CR]chain\f[R] and \f[CR]repo\f[R] are null when no repository pins the name any more\.
+past; \f[CR]chain\f[R] and \f[CR]repo\f[R] are null when no repository pins the name anymore\.
 
 .SH "EXAMPLES"
 
-.SS "Is there anything to do"
+.SS "Is there anything to do?"
 .RS
 .PP
 .nf
@@ -188,7 +210,7 @@ pkg check\-update \-\-exact
 .fi
 .RE
 
-.SS "A timer that only reports when there is something to say"
+.SS "A timer that only speaks up when there's something to say"
 .RS
 .PP
 .nf
@@ -196,7 +218,8 @@ pkg check\-update >/tmp/updates || cat /tmp/updates
 .fi
 .RE
 .PP
-The command exits 100 when updates exist, so the shell's || fires exactly then\.
+The \f[CR]||\f[R] fires on any non\-zero exit: 100 when updates exist, and 1 when the
+check itself failed\. Both are worth hearing about\.
 
 .SS "A monitoring check"
 .RS
@@ -239,7 +262,7 @@ pkg check\-update \-\-exact \-\-provisional
 .fi
 .RE
 
-.SS "Diagnosing the metadata cache"
+.SS "Debugging the metadata cache"
 .RS
 .PP
 .nf
@@ -248,7 +271,7 @@ pkg \-v check\-update \-\-no\-cache
 .fi
 .RE
 
-.SS "Watching where the time goes"
+.SS "Where does the time go?"
 .RS
 .PP
 .nf
@@ -267,9 +290,9 @@ check\-update [pins]: 2 available, 0 held
 
 .SH "EXIT STATUS"
 .PP
-Unlike every other \f[CR]pkg\f[R] command, this one uses its exit code to carry the
-answer, following the \f[CR]dnf\f[R] convention so an existing timer or monitoring check
-works unchanged:
+This is the one \f[CR]pkg\f[R] command that uses its exit code to carry the answer\. It
+follows the \f[CR]dnf\f[R] convention, so an existing timer or monitoring check works
+unchanged:
 .TP
 \f[B]\f[CB]0\f[B]\f[R]
 No updates available\.
@@ -278,15 +301,16 @@ No updates available\.
 Updates are available\.
 .TP
 \f[B]\f[CB]1\f[B]\f[R]
-Could not tell: unreadable state, an unreachable repository, a named
-package that is not installed\.
+Couldn't tell: unreadable state, an unreachable repository, a named
+package that isn't installed\.
 .PP
-Held packages alone do not make it 100\. A held package is not an update\.
+Held packages alone don't make it 100, and neither do names held by a pin\. A
+held package isn't an update\.
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-stage\-update(1), pkg\-upgrade(1), pkg\-list(1), pkg\-state(5),
-pkg\-chain(7), pkg\-repository\-layout(7)
+pkg(1), pkg\-stage\-update(1), pkg\-upgrade(1), pkg\-list(1), pkg\-pin(1),
+pkg\-pins\.d(5), pkg\-state(5), pkg\-chain(7), pkg\-repository\-layout(7)
 .PP
 \f[I]docs/design/repo\.md\f[R], \f[I]docs/design/staged\-promotion\.md\f[R], \f[I]pkg\-cli/JSON\.md\f[R],
 \f[I]pkg\-cli/VERBOSITY\.md\f[R]

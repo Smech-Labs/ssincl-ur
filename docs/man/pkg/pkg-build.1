@@ -11,46 +11,56 @@ pkg\-build \- build a recipe directory into a signed local repository
 
 .SH "DESCRIPTION"
 .PP
-Builds one recipe on this machine and publishes the result into a local
-repository you own\. It is the contributor's entry point: write or edit a
-recipe, build it, then install what came out or hand it to someone as a
-\f[I]\.pkgtar\f[R] bundle\.
+You've got a recipe\. Maybe you wrote it, maybe you changed one line in an
+existing one\. Now you want to see it build, install the result, and maybe hand
+it to somebody\. You shouldn't need a build farm for that, and you don't\.
 .PP
-\f[I]recipe\-dir\f[R] is a recipe directory as the registry keeps it: \f[I]recipe\.toml\f[R] plus
-any \f[I]patches/\f[R] and \f[I]overrides\.lua\f[R]\. Its \f[CR][recipe]\f[R] block names the package,
-version and release that come out\.
+\f[CR]pkg build\f[R] builds one recipe on this machine, with the same build code the
+build farm runs, and publishes the result into a local repository you own\.
+From there you can install it, compose with it, or roll it into a \f[I]\.pkgtar\f[R]
+bundle for somebody else\.
 .PP
-A build runs these steps:
+\f[I]recipe\-dir\f[R] is a recipe directory the way the registry keeps it:
+\f[I]recipe\.toml\f[R], plus any \f[I]patches/\f[R] and \f[I]overrides\.lua\f[R]\. Its \f[CR][recipe]\f[R] block
+names the package, version and release that come out\.
+
+.SS "What happens"
 .RS
 .IP 1. 4
-Load the build key\. Without one, \f[CR]pkg build\f[R] stops and names pkg\-keygen(1)\.
+Load the build key\. Without one, \f[CR]pkg build\f[R] stops and points you at
+pkg\-keygen(1)\.
 .IP 2. 4
-Fetch the upstream sources the recipe names, check their SHA\-256, and detect
-which build\-system probe applies (autotools, cmake, meson, cargo, \.\.\.)\.
+Fetch the upstream sources the recipe names, check their SHA\-256, and
+detect which build\-system probe applies: autotools, cmake, meson, cargo,
+and so on\.
 .IP 3. 4
-Resolve a buildroot from the repository chain; see \f[B]THE BUILDROOT\f[R] below\.
+Resolve a buildroot from the repository chain; see THE BUILDROOT\.
 .IP 4. 4
 Compose that buildroot into a scratch sysroot, verifying every manifest's
-signature, and generate its \f[CR]/etc/passwd\f[R] and \f[CR]/etc/group\f[R] from the
-sysroot's own \f[I]sysusers\.d\f[R] with the host's \f[CR]systemd\-sysusers\f[R]\.
+signature\. When the sysroot ships a \f[I]sysusers\.d\f[R], generate its \f[CR]/etc/passwd\f[R]
+and \f[CR]/etc/group\f[R] from it with the host's \f[CR]systemd\-sysusers\f[R]\.
 .IP 5. 4
-Run the recipe's configure, build and install phases once, sandboxed against
-that sysroot, and split the result into subpackages\.
+Run the recipe's configure, build and install phases once, sandboxed
+against that sysroot, and split the result into subpackages\.
 .IP 6. 4
 Publish every subpackage into \f[CR]\-\-out\f[R], signed with the build key\.
 .RE
+
+.SS "Is it the same package the distribution ships?"
 .PP
-This is not a verification of the distribution's own build\. \f[CR]pkg build\f[R] runs
-the build policy against whatever the chain offers today and produces a new
-artifact\. It makes no claim that the bytes match the published package of the
-same version, and usually they will not, because the buildroot differs\. To
-reproduce a published build from its pinned inputs, use
-\f[CR]pkg provenance rebuild\f[R]; see pkg\-provenance(1)\.
+Usually, no\. And it doesn't pretend to be\.
+.PP
+\f[CR]pkg build\f[R] applies the build policy to whatever the chain offers today and
+produces a new artifact\. It makes no claim that the bytes match the published
+package of the same version\. Usually they won't, because the buildroot is
+different\. If what you want is to reproduce a published build from its pinned
+inputs, that's \f[CR]pkg provenance rebuild\f[R]; see pkg\-provenance(1)\.
 
 .SH "THE BUILD KEY"
 .PP
-Every build is signed with one per\-user key, \f[I]$XDG_CONFIG_HOME/pkg/build\.key\f[R],
-created by pkg\-keygen(1)\. \f[CR]pkg build\f[R] never invents one:
+Every build is signed with one key per user,
+\f[I]$XDG_CONFIG_HOME/pkg/build\.key\f[R], which pkg\-keygen(1) creates\. \f[CR]pkg build\f[R]
+never makes one up on its own:
 .RS
 .PP
 .nf
@@ -58,20 +68,22 @@ error: build: no build key at /home/u/\.config/pkg/build\.key; create one with \
 .fi
 .RE
 .PP
-The key signs each manifest and the output repository's TUF metadata, including
-the self\-signed \f[I]metadata/1\.root\.json\f[R] the first build writes\. That file is the
-repository's trust anchor: whoever consumes the repository pins it once\. One
-key per contributor, rather than one per build, is what makes that pin last\.
+The key signs each manifest and the output repository's TUF metadata\. That
+includes the self\-signed \f[I]metadata/1\.root\.json\f[R] the first build writes\. That
+file is the repository's trust anchor, and whoever consumes the repository pins
+it once\. One key per contributor, rather than one per build, is what makes that
+pin last\.
 
 .SH "THE BUILDROOT"
 .PP
-The sysroot a recipe builds in is resolved from the same repository chain
-pkg\-install(1) uses \-\- the drop\-ins in \f[CR]/etc/pkg/repos\.d\f[R], or \f[CR]\-\-repo\-url\f[R] and
-\f[CR]\-\-tuf\-root\f[R] when given \-\- never from the host's \f[CR]/usr\f[R]\. It is made of:
+The sysroot a recipe builds in comes from the same repository chain
+pkg\-install(1) uses: the drop\-ins in \f[CR]/etc/pkg/repos\.d\f[R], or \f[CR]\-\-repo\-url\f[R] and
+\f[CR]\-\-tuf\-root\f[R] when you give them\. Never from the host's \f[CR]/usr\f[R]\. What goes into
+it:
 .TP
 \f[B]\f[CB]+build\f[B]\f[R]
-The build floor: the toolchain and the build systems every recipe compiles
-with\. Some repository in the chain must publish this set:
+The build floor: the toolchain, and the build systems every recipe
+compiles with\. Some repository in the chain has to publish this set:
 .RS
 .PP
 .nf
@@ -80,9 +92,9 @@ error: build: no repo in the chain publishes +build, the build floor every recip
 .RE
 .TP
 \f[B]\f[CB]+build\-\f[B]\f[BI]probe\f[B]\f[R]
-The tools the winning probe needs beyond the floor, when the chain
-publishes such a set (\f[CR]+build\-rustcrate\f[R], \f[CR]+build\-pep517\f[R])\. A probe with no
-set needs nothing past the floor\.
+The extra tools the winning probe needs on top of the floor, when the
+chain publishes such a set (\f[CR]+build\-rustcrate\f[R], \f[CR]+build\-pep517\f[R])\. A probe
+with no set of its own needs nothing past the floor\.
 .TP
 \f[B]\f[CB][build_deps]\f[B]\f[R]
 The recipe's \f[CR]needed\f[R] and \f[CR]host_only\f[R] entries\.
@@ -93,9 +105,9 @@ Extra packages, for this run only\.
 \f[B]\f[CB]elfutils\f[B]\f[R]
 Always, for \f[CR]eu\-strip\f[R]\.
 .PP
-The whole set is closed over runtime requirements, so a tool's own libraries
-and interpreters come along\. Everything the chain cannot supply is reported at
-once, and the build does not start:
+That whole set is closed over runtime requirements, so a tool's own libraries
+and interpreters come along\. Everything the chain can't supply is reported in
+one go, and the build doesn't start:
 .RS
 .PP
 .nf
@@ -105,45 +117,55 @@ error: build: the chain cannot supply the buildroot:
 .fi
 .RE
 .PP
-Every buildroot manifest must be signed by a trusted key: one that signed a
-package installed on this machine, or one given with \f[CR]\-\-trust\-key\f[R]\.
+The buildroot also has to contain a \f[CR]/bin/sh\f[R], since every build phase starts
+with one\. A floor missing the \f[CR]filesystem\f[R] skeleton or a shell is refused by
+name, instead of failing later with a bare ENOENT\.
 .PP
-\f[CR]pkgconfig:\f[R] build dependencies (the \f[CR]\-sys\f[R] crate case) are not supported yet
+\f[CR]pkgconfig:\f[R] build dependencies (the \f[CR]\-sys\f[R] crate case) aren't supported yet,
 and are refused by name\.
 
-.SS "Which subpackages a name brings in"
+.SS "Who signed the buildroot?"
 .PP
-A bare name here does not follow the \f[I]runtime content\f[R] rule of pkg\-subpkgs(7)\.
-It follows the rules the build farm stages its buildroots by, so a recipe
-builds the same way in both places:
+Every buildroot manifest has to be signed by a key you trust\. That's any key
+that signed a package already installed on this machine, plus any you give
+with \f[CR]\-\-trust\-key\f[R]\. On a machine with nothing installed, there's nothing to
+learn a key from, so you have to pass one\.
+
+.SS "Which subpackages does a name bring in?"
+.PP
+Not the same ones pkg\-install(1) would\. A bare name here doesn't follow the
+\f[I]runtime content\f[R] rule of pkg\-subpkgs(7)\. It follows the rules the build farm
+stages its buildroots by, so a recipe builds the same way in both places:
 .TP
 \f[B]\f[B]+build and +build\-<probe> members\f[B]\f[R]
-Host content: \f[CR]bin\f[R], \f[CR]data\f[R], \f[CR]lib\f[R]\. Never \f[CR]dev\f[R]: the floor and the probe
-tools are run, not compiled against\.
+Host content: \f[CR]bin\f[R], \f[CR]data\f[R], \f[CR]lib\f[R] and \f[CR]main\f[R]\. Never \f[CR]dev\f[R]\. The floor and
+the probe tools get run, not compiled against\.
 .TP
 \f[B]\f[B][build_deps] needed\f[B], \f[CB]host_only\f[B] and \f[CB]\-\-with\f[B]\f[R]
-Everything build\-relevant\. \f[CR]dev\f[R] and \f[CR]staticdev\f[R] are included; only
+Everything that matters to a build\. \f[CR]dev\f[R] and \f[CR]staticdev\f[R] are in\. Only
 \f[CR]debug\f[R], \f[CR]debugsrc\f[R], \f[CR]source\f[R], \f[CR]mod\f[R], \f[CR]man\f[R], \f[CR]info\f[R], \f[CR]doc\f[R] and \f[CR]lang\f[R] are
 left out\.
 .TP
 \f[B]\f[BI]name\f[B]/\f[BI]subpkg\f[B]\f[R]
-Exactly that subpackage, anywhere in the list above\. This is how the floor
-asks for \f[CR]glibc/dev\f[R] while leaving the rest of glibc at host content\.
+Exactly that subpackage, anywhere in the list above\. That's how the floor
+asks for \f[CR]glibc/dev\f[R], while the rest of glibc stays at host content\.
 .PP
-\f[CR]\-\-with\f[R] takes only those two forms; \f[CR]+\f[R]\f[I]set\f[R] and \f[I]name\f[R]=\f[I]version\f[R] are not
+\f[CR]\-\-with\f[R] only takes those two forms\. \f[CR]+\f[R]\f[I]set\f[R] and \f[I]name\f[R]=\f[I]version\f[R] aren't
 accepted there\.
 
 .SH "THE OUTPUT REPOSITORY"
 .PP
-\f[CR]\-\-out\f[R] is an ordinary signed repository, created by the first build and grown
-by every build after it; see pkg\-repository\-layout(7)\. Each build moves the
-repository's pointer for its package to the version it just built, so the
+\f[CR]\-\-out\f[R] is an ordinary signed repository; see pkg\-repository\-layout(7)\. The
+first build creates it, and every build after that grows it\. Each build moves
+the repository's pointer for its package to the version it just built\. So the
 repository's current set is the latest build of everything ever built into it\.
-Older builds stay on disk as history; nothing resolves to them\.
+Older builds stay on disk as history, and nothing resolves to them\.
+
+.SS "Building the same N\-V\-R twice"
 .PP
 A second build of an N\-V\-R the repository already holds is accepted when it
-reproduces the same bytes, and refused when it does not, as a published
-repository must:
+reproduces the same bytes\. When it doesn't, it's refused, just like a published
+repository would refuse it:
 .RS
 .PP
 .nf
@@ -151,15 +173,16 @@ error: build: \.\.\.; bump [recipe]\.release, or pass \-\-replace to retract the
 .fi
 .RE
 .PP
-While iterating on a recipe, \f[CR]\-\-replace\f[R] retracts the old build and publishes
-the new one in its place\. Bump \f[CR]release\f[R] once the result goes to anyone else\.
+While you're iterating on a recipe, \f[CR]\-\-replace\f[R] retracts the old build and
+publishes the new one in its place\. Bump \f[CR]release\f[R] once the result goes to
+anybody else\.
 
 .SH "USING THE OUTPUT"
 .PP
-Bundling the output repository takes one command; see \f[B]Rolling a \.pkgtar\f[R]
+Bundling the output repository takes one command; see Rolling a \.pkgtar,
 below\. Installing or composing from it means putting it in the chain, above the
-repositories it was built against\. A drop\-in in \f[CR]/etc/pkg/repos\.d\f[R] (see
-pkg\-repos\.d(5)):
+repositories it was built against\. A drop\-in in \f[CR]/etc/pkg/repos\.d\f[R] does that
+(see pkg\-repos\.d(5)):
 .RS
 .PP
 .nf
@@ -172,8 +195,8 @@ consumes = ["Sandcastle\-Common"]
 .RE
 .PP
 A local \f[CR]path\f[R] repository takes no trust anchor\. From then on pkg\-install(1),
-pkg\-compose(1) and pkg\-bundle(1) resolve through it like any other repository:
-its own packages are read from the directory, and their dependencies are
+pkg\-compose(1) and pkg\-bundle(1) resolve through it like any other repository\.
+Its own packages are read from the directory, and their dependencies are
 fetched from the rest of the chain\.
 
 .SS "Rolling a .pkgtar"
@@ -185,25 +208,27 @@ pkg bundle create \-\-from\-repo\-dir /home/u/work/out \e
 .fi
 .RE
 .PP
-\f[CR]\-\-from\-repo\-dir\f[R] puts the output repository on top of the configured chain for
-that one command and reads its \f[I]metadata/\f[R] for the roots, so bundling needs no
-drop\-in\. The bundle's own TUF metadata is signed with the build key and lists
-everything the bundle carries, which is what lets the dependencies travel
-visibly with it\. With no \f[CR]\-\-closure\f[R], the bundle holds everything the output
-repository currently ships \-\- every package built into it, every subpackage \-\-
-and nothing else\. The repository directory is the unit: to leave something out
-of a bundle, build it into a different \f[CR]\-\-out\f[R]\. Pass \f[CR]\-\-full\-closure\f[R] to carry
-what those packages need at runtime as well, for a machine that has none of the
+\f[CR]\-\-from\-repo\-dir\f[R] puts the output repository on top of the configured chain
+for that one command, and reads its \f[I]metadata/\f[R] for the roots\. So bundling
+needs no drop\-in\. The bundle's own TUF metadata is signed with the build key
+and lists everything the bundle carries\. That's what lets the dependencies
+travel with it, visibly\.
+.PP
+With no \f[CR]\-\-closure\f[R], the bundle holds everything the output repository
+currently ships, every package built into it and every subpackage, and nothing
+else\. The repository directory is the unit\. If you want something left out of
+a bundle, build it into a different \f[CR]\-\-out\f[R]\. Pass \f[CR]\-\-full\-closure\f[R] to also
+carry what those packages need at runtime, for a machine that has none of the
 distribution to resolve against; see pkg\-bundle(1)\.
 .PP
-To bundle only part of it, name the roots with \f[CR]\-\-closure\f[R], in the spec grammar
-of pkg(1):
+To bundle only part of it, name the roots with \f[CR]\-\-closure\f[R], in the spec
+grammar of pkg(1):
 .TP
 \f[B]\f[BI]name\f[B]\f[R]
-The package's runtime content: every subpackage except \f[CR]debug\f[R], \f[CR]debugsrc\f[R],
-\f[CR]source\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]info\f[R], \f[CR]lang\f[R], \f[CR]dev\f[R], \f[CR]staticdev\f[R] and \f[CR]server\f[R]\.
-\f[CR]\-\-closure which\f[R] bundles \f[CR]which/bin\f[R]\. This is the install rule, not the
-buildroot rule above\.
+The package's runtime content: every subpackage except \f[CR]debug\f[R],
+\f[CR]debugsrc\f[R], \f[CR]source\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]info\f[R], \f[CR]lang\f[R], \f[CR]dev\f[R], \f[CR]staticdev\f[R] and
+\f[CR]server\f[R]\. \f[CR]\-\-closure which\f[R] bundles \f[CR]which/bin\f[R]\. This is the install rule,
+not the buildroot rule above\.
 .TP
 \f[B]\f[BI]name\f[B]/\f[BI]subpkg\f[B]\f[R]
 Exactly that subpackage, as in \f[CR]\-\-closure which/man\f[R]\. The name is split at
@@ -213,16 +238,16 @@ the first \f[CR]/\f[R], so \f[CR]coreutils/lang/af\f[R] is coreutils' subpackage
 Every member of a set published in the chain\.
 .PP
 A name is resolved by chain position: the first repository in the chain that
-carries it supplies it, which is why the output repository has to sit above the
+carries it supplies it\. That's why the output repository has to sit above the
 repositories it was built against, and why \f[CR]\-\-from\-repo\-dir\f[R] puts it on top\.
 \f[I]name\f[R]=\f[I]version\f[R] is refused, because a bundle is built from the chain's current
-set, and no spec takes an \f[CR]@\f[R]\f[I]repo\f[R] suffix\.
+set\. No spec takes an \f[CR]@\f[R]\f[I]repo\f[R] suffix either\.
 .PP
-Without \f[CR]\-\-closure\f[R], every package the output repository lists must resolve
-through the chain to exactly the build it lists \-\- the same bytes, not merely
-the same version\. If the repository is not in the chain, or a higher\-priority
-repository carries the same name, the bundle is refused naming those packages
-rather than silently carrying another build\.
+Without \f[CR]\-\-closure\f[R], every package the output repository lists has to resolve
+through the chain to exactly the build it lists\. The same bytes, not just the
+same version\. If the repository isn't in the chain, or a higher\-priority
+repository carries the same name, the bundle is refused and the packages are
+named\. Silently carrying some other build would be worse\.
 
 .SH "OPTIONS"
 .TP
@@ -233,34 +258,39 @@ Required\. The recipe directory to build\.
 Required\. The local repository to publish into\. Created on first use\.
 .TP
 \f[B]\f[CB]\-\-with\f[B] \f[BI]SPEC\f[B]\f[R]
-Repeatable\. An extra package for the buildroot, \f[I]name\f[R] or \f[I]name\f[R]/\f[I]subpkg\f[R],
-staged as a \f[CR][build_deps]\f[R] entry would be\. For trying a build dependency
-before declaring it; a recipe that needs it should say so\.
+Can be repeated\. An extra package for the buildroot, \f[I]name\f[R] or
+\f[I]name\f[R]/\f[I]subpkg\f[R], staged the way a \f[CR][build_deps]\f[R] entry would be\. It's for
+trying out a build dependency before you declare it\. A recipe that needs it
+should say so\.
 .TP
 \f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
-Repeatable\. An Ed25519 public key trusted to sign buildroot manifests,
-beyond the keys that signed this machine's installed packages\. Needed on a
-machine with nothing installed from the chain it builds against\.
+Can be repeated\. An Ed25519 public key trusted to sign buildroot
+manifests, on top of the keys that signed this machine's installed
+packages\. You need it on a machine that has nothing installed from the
+chain it builds against\.
 .TP
 \f[B]\f[CB]\-\-work\f[B] \f[BI]DIR\f[B]\f[R]
 Scratch directory for the sysroot, the source cache and the build tree\.
-Default \f[I]$XDG_CACHE_HOME/pkg/build/<name>\-<version>\-<release>\f[R]\. A
-sysroot runs to hundreds of megabytes, which is why the default is not
-\f[CR]/tmp\f[R]\. The tree is removed after a successful build unless \f[CR]\-\-keep\f[R], so a
-directory named here must not exist, be empty, or be one pkg made (it
-carries a \f[I]\.pkg\-work\f[R] marker); anything else is refused before it is
+Defaults to \f[I]$XDG_CACHE_HOME/pkg/build/<name>\-<version>\-<release>\f[R], or
+\f[I]~/\.cache/pkg/build/\.\.\.\f[R] without it\. As root, it's
+\f[I]/var/cache/pkg/build/\.\.\.\f[R], whatever the environment says\. A sysroot runs
+to hundreds of megabytes, which is why the default isn't \f[CR]/tmp\f[R]\.
+.IP
+The tree is removed after a successful build unless you pass \f[CR]\-\-keep\f[R]\. So a
+directory you name here has to be new, empty, or one pkg made itself (it
+carries a \f[I]\.pkg\-work\f[R] marker)\. Anything else is refused before it's
 touched\.
 .TP
 \f[B]\f[CB]\-\-keep\f[B]\f[R]
 Keep the scratch directory after a successful build\. A failed build always
-keeps it, and says where\.
+keeps it, and tells you where\.
 .TP
 \f[B]\f[CB]\-\-replace\f[B]\f[R]
 Retract a build of the same N\-V\-R from \f[CR]\-\-out\f[R] before publishing, instead
 of refusing the new one\.
 .PP
-All global options apply; see pkg(1)\. \f[CR]\-v\f[R] reports each phase with its counts;
-the build log itself always goes to stderr\.
+All global options apply; see pkg(1)\. \f[CR]\-v\f[R] reports each phase with its counts\.
+The build log itself always goes to stderr\.
 
 .SH "OUTPUT"
 .RS
@@ -298,35 +328,6 @@ trust anchor /home/u/work/out/metadata/1\.root\.json (key 63d3\.\.\.cdff)
 }
 .fi
 .RE
-
-.SH "FILES"
-.TP
-\f[B]\f[BI]$XDG_CONFIG_HOME/pkg/build\.key\f[B]\f[R]
-The build key\. See pkg\-keygen(1)\.
-.TP
-\f[B]\f[BI]$XDG_CACHE_HOME/pkg/build/\f[B]\f[R]
-Default scratch space, one directory per N\-V\-R\.
-.TP
-\f[B]\f[BI]<out>/metadata/1\.root\.json\f[B]\f[R]
-The output repository's trust anchor\.
-
-.SH "ENVIRONMENT"
-.TP
-\f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
-Where the build key lives\. Falls back to \f[I]~/\.config\f[R]\.
-.TP
-\f[B]\f[CB]XDG_CACHE_HOME\f[B]\f[R]
-Base for the scratch directory\. Falls back to \f[I]~/\.cache\f[R]\.
-.TP
-\f[B]\f[CB]UR_SYSUSERS_BIN\f[B]\f[R]
-The \f[CR]systemd\-sysusers\f[R] binary run against the sysroot\. The build host needs
-it, and unshare(1) from util\-linux\.
-
-.SH "EXIT STATUS"
-.PP
-0 when every subpackage was published\. 1 on any failure: no key, a recipe that
-does not load, no applicable probe, a buildroot the chain cannot supply, a
-failed build phase, or a refused publish\.
 
 .SH "EXAMPLES"
 
@@ -367,7 +368,7 @@ ls ~/\.cache/pkg/build/which\-2\.25\-9/sysroot
 
 .SS "Installing what you built"
 .PP
-With the output repository in the chain (see \f[B]USING THE OUTPUT\f[R]):
+With the output repository in the chain (see USING THE OUTPUT):
 .RS
 .PP
 .nf
@@ -392,6 +393,37 @@ pkg bundle create \-\-from\-repo\-dir ~/work/out \e
     \-\-output which\-bin\.pkgtar \-\-closure which
 .fi
 .RE
+
+.SH "EXIT STATUS"
+.PP
+0 when every subpackage was published\. 1 on any failure: no key, a recipe that
+doesn't load, no probe that applies, a buildroot the chain can't supply, a
+failed build phase, or a refused publish\.
+
+.SH "ENVIRONMENT"
+.TP
+\f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
+Where the build key lives\. Falls back to \f[I]~/\.config\f[R]\.
+.TP
+\f[B]\f[CB]XDG_CACHE_HOME\f[B]\f[R]
+Base for the scratch directory\. Falls back to \f[I]~/\.cache\f[R]\. Ignored when
+running as root\.
+.TP
+\f[B]\f[CB]UR_SYSUSERS_BIN\f[B]\f[R]
+The \f[CR]systemd\-sysusers\f[R] binary to run against the sysroot\. The build host
+needs it, and unshare(1) from util\-linux as well\.
+
+.SH "FILES"
+.TP
+\f[B]\f[BI]$XDG_CONFIG_HOME/pkg/build\.key\f[B]\f[R]
+The build key\. See pkg\-keygen(1)\.
+.TP
+\f[B]\f[BI]$XDG_CACHE_HOME/pkg/build/\f[B]\f[R]
+Default scratch space, one directory per N\-V\-R\. \f[I]/var/cache/pkg/build/\f[R]
+for root\.
+.TP
+\f[B]\f[BI]<out>/metadata/1\.root\.json\f[B]\f[R]
+The output repository's trust anchor\.
 
 .SH "SEE ALSO"
 .PP

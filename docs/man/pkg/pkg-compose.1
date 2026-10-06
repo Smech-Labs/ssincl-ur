@@ -6,51 +6,62 @@ pkg\-compose \- compose a closure into a deployable artifact
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg compose\f[R] \f[CR]\-\-composition\f[R] \f[I]FILE\f[R] [\f[CR]\-\-output\f[R] \f[I]PATH\f[R]] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]
+\f[CR]pkg compose\f[R] \f[CR]\-\-composition\f[R] \f[I]FILE\f[R] [\f[CR]\-\-output\f[R] \f[I]PATH\f[R] | \f[CR]\-\-target\f[R]
+\f[I]DEVICE\f[R]] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-force\f[R]] [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]]
+[\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
+.PP
+\f[CR]pkg compose root\f[R] \f[CR]\-\-output\f[R] \f[I]DIR\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R]
+\f[I]HEX\f[R]\.\.\. [\f[CR]\-\-state\-dir\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]] [\f[CR]\-\-licenses\f[R]]
 [\f[CR]\-\-dry\-run\f[R]]
 .PP
-\f[CR]pkg compose root\f[R] \f[CR]\-\-output\f[R] \f[I]DIR\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R] \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]
-[\f[CR]\-\-state\-dir\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-dry\-run\f[R]]
+\f[CR]pkg compose slice\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R]
+\f[I]HEX\f[R]\.\.\. [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]] [\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
 .PP
-\f[CR]pkg compose slice\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R] \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]
-[\f[CR]\-\-dry\-run\f[R]]
+\f[CR]pkg compose oci\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R]
+\f[I]HEX\f[R]\.\.\. [\f[CR]\-\-layout\f[R] \f[I]MODE\f[R]] [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]] [\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
 .PP
-\f[CR]pkg compose oci\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R] \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]
-[\f[CR]\-\-layout\f[R] \f[I]MODE\f[R]] [\f[CR]\-\-dry\-run\f[R]]
-.PP
-\f[CR]pkg compose image\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R] \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]
-[\f[CR]\-\-dry\-run\f[R]]
+\f[CR]pkg compose image\f[R] (\f[CR]\-\-output\f[R] \f[I]PATH\f[R] | \f[CR]\-\-target\f[R] \f[I]DEVICE\f[R]) \f[CR]\-\-closure\f[R]
+\f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]\.\.\. [\f[CR]\-\-force\f[R]] [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]]
+[\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
 
 .SH "DESCRIPTION"
 .PP
-Resolves a closure from the given specs and materializes it into a deployable
-shape\. All four backends share the same front half \-\- expand specs, resolve the
-closure, verify signatures against the trusted keys \-\- and differ only in what
-they write\.
+Packages are the raw material\. What you actually run is something built out of
+them: a container image, a VM disk, a live ISO, a plain directory tree you can
+chroot into\. That's a \f[I]composition\f[R], and \f[CR]pkg compose\f[R] is the tool that makes
+one\.
 .PP
-Composition is not installation\. Nothing about the running system changes, and
-the local state database is not touched (except that \f[B]compose root\f[R] writes a
-fresh one \f[I]inside\f[R] its output)\.
+The recipe is always the same\. Take a list of what you want, resolve it into a
+closure (everything those packages need, transitively), verify every manifest's
+signature against the keys you trust, and lay the result down in some shape\.
+All the backends share that front half\. They only differ in what they write at
+the end\.
 
-.SH "TWO FORMS"
+.SS "Composing is not installing"
 .PP
-There are two ways to say what to compose, and they build the same artifacts\.
+Nothing on the running system changes\. The local package database isn't
+touched either\. The one exception is \f[B]compose root\f[R], which writes a fresh
+database \f[I]inside\f[R] its output, because that tree is a system of its own\.
+
+.SS "Two ways to say what you want"
+.PP
+You can describe the artifact in a file, or you can spell it out on the
+command line\. Both build the same artifacts\.
 .TP
 \f[B]\f[B]A descriptor\f[B]\f[R]
-\f[CR]pkg compose \-\-composition\f[R] \f[I]FILE\f[R] reads a \f[I]composition\.toml\f[R] that names
-its own backend, its own repositories, its own trust keys and its own
-selection\. No subcommand is needed \-\- the file is self\-describing\. This is
-the reproducible form: the descriptor is reviewed and kept in git, so the
-same file produces the same artifact rather than depending on a command
-line somebody has to retype correctly\. See \f[B]COMPOSITION DESCRIPTORS\f[R]
-below\.
+\f[CR]pkg compose \-\-composition\f[R] \f[I]FILE\f[R] reads a \f[I]composition\.toml\f[R]\. The file
+names its own backend, its own repositories, its own trust keys and its own
+selection, so there's no subcommand\. This is the one you want for anything
+you'll build twice\. The descriptor gets reviewed and kept in git, and the
+same file produces the same artifact\. Nobody has to retype a long command
+line correctly\. See COMPOSITION DESCRIPTORS, below\.
 .TP
 \f[B]\f[B]A backend subcommand\f[B]\f[R]
-\f[CR]pkg compose root\f[R], \f[CR]slice\f[R], \f[CR]oci\f[R], \f[CR]image\f[R] take the selection and the keys
-on argv\. This is the form for a one\-off, and what the descriptor form
-dispatches to internally\.
+\f[CR]pkg compose root\f[R], \f[CR]slice\f[R], \f[CR]oci\f[R] and \f[CR]image\f[R] take the selection and the
+keys as arguments\. Good for a one\-off\. It's also what the descriptor form
+turns into internally\.
 .PP
-The two are mutually exclusive\. Given neither:
+You pick one or the other\. Give neither and you're told so:
 .RS
 .PP
 .nf
@@ -62,97 +73,43 @@ subcommand (root | slice | oci | image); see \(gapkg compose \-\-help\(ga
 .SH "BACKENDS"
 .TP
 \f[B]\f[CB]root\f[B]\f[R]
-Materializes the closure into a target directory as an ordinary FHS tree\.
-The composed tree carries its own package database at
-\f[I]<output>/var/lib/pkg\f[R] by default, so the result is self\-contained: chroot
-it, tar it, or boot it\.
+Lays the closure down in a directory as an ordinary FHS tree\. That tree
+carries its own package database at \f[I]<output>/var/lib/pkg\f[R] by default,
+the same path a live system uses\. So the result stands on its own: chroot
+into it, tar it up, or boot it\.
 .TP
 \f[B]\f[CB]slice\f[B]\f[R]
-Composes an immutable signed erofs slice\.
+Writes an immutable, signed erofs slice\.
 .TP
 \f[B]\f[CB]oci\f[B]\f[R]
-Composes an OCI image\. \f[CR]\-\-layout\f[R] selects the layer layout: \f[CR]merged\f[R]
-(default) or \f[CR]per\-slice\f[R]\.
+Writes an OCI image layout\. \f[CR]\-\-layout\f[R] picks the layer layout: \f[CR]merged\f[R]
+(the default) or \f[CR]per\-slice\f[R]\. The tree is staged next to the output, at the
+output path with its extension replaced by \f[I]\.staging\f[R]\.
 .TP
 \f[B]\f[CB]image\f[B]\f[R]
-Composes a bootable disk image: GPT with an ESP, systemd\-boot, default
-partition layout\. The closure is materialized into a staging tree beside
-the image, named \f[I]<output>\.staging\f[R]\. The tree is left in place after the
-compose\. A later compose into the same output removes it first, so a
-smaller closure never inherits the files and installed records of the
-previous one; it refuses instead while anything is mounted under it\.
-
-.SH "OPTIONS"
-.TP
-\f[B]\f[CB]\-\-composition\f[B] \f[BI]FILE\f[B]\f[R]
-Compose from a \f[I]composition\.toml\f[R] descriptor instead of a backend
-subcommand\. Mutually exclusive with one\.
-.TP
-\f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
-Where to write\. A directory for \f[CR]root\f[R], a file for the others\. Required
-with a backend subcommand; optional under \f[CR]\-\-composition\f[R], which otherwise
-writes beside the descriptor\.
-.TP
-\f[B]\f[CB]\-\-closure\f[B] \f[BI]SPEC\f[B]\f[R]
-Repeatable\. The specs forming the closure\. Accepts the same grammar as
-pkg\-install(1), including \f[CR]+\f[R]\f[I]set\f[R] references\. Required with a backend
-subcommand; under \f[CR]\-\-composition\f[R] the selection comes from
-\f[CR][packages]\.needed\f[R] instead\.
-.TP
-\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
-Repeatable\. A hex\-encoded Ed25519 public key to trust\. Every manifest in
-the closure must verify against one of them\. Required with a backend
-subcommand; under \f[CR]\-\-composition\f[R] it \f[I]adds\f[R] to the keys the descriptor's
-repositories name or their root chains enroll (below), and is never
-required\.
-.TP
-\f[B]\f[CB]\-\-state\-dir\f[B] \f[BI]DIR\f[B]\f[R]
-(\f[CR]root\f[R] only) Where to put the composed tree's package database\. Defaults
-to \f[I]<output>/var/lib/pkg\f[R]\.
-.TP
-\f[B]\f[CB]\-\-layout\f[B] \f[BI]MODE\f[B]\f[R]
-(\f[CR]oci\f[R] only) \f[CR]merged\f[R] or \f[CR]per\-slice\f[R]\. Default \f[CR]merged\f[R]\.
-.TP
-\f[B]\f[CB]\-\-sbom\f[B] \f[BI]FORMAT\f[B]\f[R]
-Also write a software bill of materials beside the artifact: \f[CR]spdx\f[R],
-\f[CR]cyclonedx\f[R], or both, comma\-separated\. The document lands at
-\f[I]<artifact>\f[R]\f[CR]\.spdx\.json\f[R] / \f[I]<artifact>\f[R]\f[CR]\.cdx\.json\f[R] \-\- the artifact's
-whole name plus an extension, so the pair stays together under a glob\.
+Writes a bootable disk image: GPT with an ESP, systemd\-boot, the default
+partition layout\. The closure is staged in a tree beside the image, at the
+output path with its extension replaced by \f[I]\.staging\f[R]\. The image is built
+raw first, and that raw intermediate stays beside the staging tree\. The
+file at \f[CR]\-\-output\f[R] is converted from it: qcow2 from the subcommand, or
+whatever a descriptor's \f[CR][disk]\.format\f[R] asks for (\f[CR]qcow2\f[R], \f[CR]raw\f[R] or
+\f[CR]iso\f[R])\.
 .IP
-The component list is the closure that was just resolved, not a scan of the
-produced tree, and the document is written only after the backend has
-produced something\. Its timestamp is pinned rather than taken from the
-clock, so it reproduces alongside the artifact\. See pkg\-sbom(1) for what
-the projection guarantees\.
+The staging tree is left in place afterwards\. The next compose into the
+same output removes it first, so a smaller closure never inherits the files
+and installed records of the previous one\. If anything is still mounted
+under it, that compose refuses instead of deleting through the mount\. The
+same goes for the \f[I]oci\f[R] staging tree\.
 .IP
-Refused with \f[CR]\-\-target\f[R], as \f[CR]\-\-licenses\f[R] is: a device publishes no file, so
-there is nowhere beside it for a sidecar to go\. Compose to \f[CR]\-\-output\f[R] and
-write the device from that\.
-.TP
-\f[B]\f[CB]\-\-licenses\f[B]\f[R]
-Also write \f[I]<artifact>\f[R]\f[CR]\.licenses\.json\f[R] beside the artifact: each
-package's declared expression, the per\-file evidence behind it, and how
-much of the closure could not be identified\.
-.IP
-Beside the SBOM rather than inside it\. The SBOM states every declared
-expression exactly, in a format an auditor's tooling already reads; bending
-it to also carry per\-file scanner evidence would be bending a standard to
-hold something it does not model\.
-.IP
-Licence \f[I]text\f[R] is not carried\. It is inside the artifact, at the paths the
-report names\.
-.TP
-\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
-Print the resolved closure; write nothing\. No reports either: there is no
-artifact for one to describe\.
-.PP
-All global options apply; see pkg(1)\.
+With \f[CR]\-\-target\f[R] instead of \f[CR]\-\-output\f[R], the image is written straight onto
+a block device, and no image file is published at all\. See \f[CR]\-\-target\f[R],
+below\.
 
 .SH "COMPOSITION DESCRIPTORS"
 .PP
-A \f[I]composition\.toml\f[R] carries everything the backend subcommands take on argv,
-plus the chain it resolves against\. The schema is \f[I]docs/design/images\.md\f[R]; the
-shape is:
+A \f[I]composition\.toml\f[R] carries everything the subcommands take as arguments,
+plus the chain it resolves against\. The full schema is in
+\f[I]docs/design/images\.md\f[R]\. Here's the shape:
 .RS
 .PP
 .nf
@@ -176,69 +133,117 @@ trust_key = "543df494\.\.\.9bb4"
 needed = ["+sys", "openssh/server"]
 .fi
 .RE
+
+.SS "What does type do?"
 .PP
-\f[CR][composition]\.type\f[R] \-\- \f[CR]slice\f[R], \f[CR]disk\f[R], \f[CR]oci\f[R], \f[CR]pkgtar\f[R], \f[CR]fhs\f[R] or \f[CR]pins\f[R] \-\-
-names the backend, which is why no subcommand is given\. The backend table
-present in the file must match it: a \f[CR]type = "disk"\f[R] descriptor carrying only
-\f[CR][oci]\f[R] is refused rather than composed with every disk default and the
-author's \f[CR][oci]\f[R] silently ignored\.
+\f[CR][composition]\.type\f[R] names the backend, which is why there's no subcommand\. It
+is one of \f[CR]disk\f[R], \f[CR]oci\f[R], \f[CR]wsl\f[R], \f[CR]slice\f[R], \f[CR]fhs\f[R], \f[CR]pins\f[R] or \f[CR]pkgtar\f[R]:
+.RS
+.IP \(bu 4
+\f[CR]disk\f[R]: the \f[CR]image\f[R] backend, shaped by the \f[CR][disk]\f[R], \f[CR][guest]\f[R] and \f[CR][seed]\f[R]
+tables\.
+.IP \(bu 4
+\f[CR]oci\f[R]: the \f[CR]oci\f[R] backend, shaped by \f[CR][oci]\f[R]\.
+.IP \(bu 4
+\f[CR]wsl\f[R]: a WSL distribution, which is the merged OCI layer as one gzip tar\.
+.IP \(bu 4
+\f[CR]slice\f[R]: the \f[CR]slice\f[R] backend\.
+.IP \(bu 4
+\f[CR]fhs\f[R]: the \f[CR]root\f[R] backend, with the database inside the tree\.
+.IP \(bu 4
+\f[CR]pins\f[R]: no artifact at all; see below\.
+.IP \(bu 4
+\f[CR]pkgtar\f[R]: refused\. A bundle is made by pkg\-bundle(1), which needs a
+\f[CR]\-\-tuf\-dir\f[R] a descriptor has no field for\.
+.RE
 .PP
-\f[CR][[repos]]\f[R] replaces whatever the command line configured, so the composition
-resolves against the chain the file names rather than the invoking shell's
+The backend table in the file has to match the type\. A \f[CR]type = "disk"\f[R] file
+that only carries \f[CR][oci]\f[R] is refused\. The alternative is composing it with
+every disk default while the author's \f[CR][oci]\f[R] gets silently ignored, and
+nobody wants that\.
+
+.SS "Where do the packages come from?"
+.PP
+\f[CR][[repos]]\f[R] replaces whatever the command line configured\. The composition
+resolves against the chain the file names, not against the invoking shell's
 \f[CR]\-\-repo\f[R]\. File order is chain order, lowest precedence first\. An empty or
-absent \f[CR][[repos]]\f[R] leaves the command\-line configuration alone\. Relative \f[CR]path\f[R]
-and \f[CR]trust_key_file\f[R] values resolve against the descriptor's own directory, so
-a composition and its repositories and keys move as a unit\. A \f[CR]trust_key_file\f[R]
-holds one hex key per line; blank lines and lines starting with \f[CR]#\f[R] are
-ignored\. A repository whose signing key has rotated holds packages signed by
-every key that built one still published, so its file lists them all, and a
-rotation appends one line\. A file with no key in it is refused\.
+absent \f[CR][[repos]]\f[R] leaves the command line's configuration alone\.
 .PP
-A repository that names neither \f[CR]trust_key\f[R] nor \f[CR]trust_key_file\f[R] trusts every
-key its verified root chain has enrolled for the targets role, in any version,
-walked forward from its anchor: the \f[CR]tuf_root\f[R] of a \f[CR]url\f[R] repository, or
-\f[I]metadata/1\.root\.json\f[R] of a \f[CR]path\f[R] repository\. A clerk rotation then needs no
-edit, and packages a retired clerk signed stay composable\. A key revoked for
-compromise is trusted too; name the keys explicitly to refuse it\. With no
-\f[CR][[repos]]\f[R] at all, the command line's chain is walked the same way\.
+Relative \f[CR]path\f[R] and \f[CR]trust_key_file\f[R] values resolve against the descriptor's
+own directory\. A composition, its repositories and its keys move as one unit\.
 .PP
-A string entry names a repository instead of describing it: \f[CR]repos = ["Dev"]\f[R]
-takes the repository of that name from \f[CR]\-\-repos\-dir\f[R], with every repository it
-consumes, transitively, and walks their chains for trust\. A name that is not
-configured is refused\. Strings and tables may be mixed in one inline array\. The
-dispatcher composes a descriptor that names a repository against a \f[I]repos\.d\f[R] it
-writes from its topology\.
+You can also name a repository instead of describing it\. \f[CR]repos = ["Dev"]\f[R]
+takes the repository called \f[I]Dev\f[R] from \f[CR]\-\-repos\-dir\f[R], plus every repository it
+consumes, transitively\. A name that isn't configured is refused\. Strings and
+tables can be mixed in one inline array\. The dispatcher uses this: it composes
+descriptors that name repositories, against a \f[I]repos\.d\f[R] it writes from its own
+topology\.
+
+.SS "Which keys does it trust?"
 .PP
-\f[CR][packages]\.needed\f[R] takes the same grammar as \f[CR]\-\-closure\f[R], including \f[CR]+\f[R]\f[I]set\f[R]
-references, and takes no version pins: an artifact is composed from the
-repository's current set, so a pin could only restate what is current or name
-something the current set does not carry\. \f[CR][packages]\.excluded\f[R] is parsed but
-not implemented, and a descriptor that lists exclusions is refused rather than
-composed without them\.
+A \f[CR]trust_key\f[R] is one hex key\. A \f[CR]trust_key_file\f[R] holds one hex key per line;
+blank lines and anything after a \f[CR]#\f[R] are skipped, and a file with no key in it
+is refused\. A repository whose signing key has rotated still carries packages
+signed by every key that built something it still publishes\. So its file lists
+them all, and a rotation is one appended line\.
 .PP
-\f[CR][seed]\f[R] names a directory of NoCloud documents (\f[CR]user\-data\f[R], optionally
-\f[CR]meta\-data\f[R]) a disk provisions its account from\. \f[CR]layout = "nocloud"\f[R] (the
-default) writes them onto a FAT partition labelled \f[CR]cidata\f[R], and needs a
-nonzero \f[CR][disk]\.seed_mib\f[R]\. \f[CR]layout = "baked"\f[R] partitions nothing: after the
-closure is installed, the target's own \f[CR]instance\-setup \-\-offline\f[R] writes the
-account into the installed root\. It needs \f[CR]\-\-target\f[R], \f[CR]seed_mib\f[R] 0 or absent
-and no \f[CR]label\f[R], and fails the compose if the target has no
-\f[CR]/usr/bin/instance\-setup\f[R] or the run exits nonzero\. See
-\f[I]docs/design/bootable\-images\.md\f[R]\.
+A repository that names neither trusts every key its own verified root chain
+ever enrolled for the targets role\. For a \f[CR]path\f[R] repository that walk starts
+at \f[I]metadata/1\.root\.json\f[R]\. For a \f[CR]url\f[R] repository it starts at the first
+published root when that chain passes through the \f[CR]tuf_root\f[R] anchor, and at
+the anchor otherwise\. That way a clerk rotation needs no edit, and packages a
+retired clerk signed stay composable\. The catch: a key revoked for compromise
+is trusted too\. If that matters to you, name the keys explicitly\.
 .PP
-Without \f[CR]\-\-output\f[R], the artifact is written beside the descriptor as
-\f[I]<name>\.<ext>\f[R], where the extension follows the type: \f[I]\.qcow2\f[R], \f[I]\.oci\f[R],
-\f[I]\.erofs\f[R], \f[I]\.root\f[R], \f[I]\.pkgtar\f[R] or \f[I]\.pins\.toml\f[R]\.
+With no \f[CR][[repos]]\f[R] at all, the command line's chain is walked the same way\.
+\f[CR]\-\-trust\-key\f[R] on the command line adds to all of this\. If the whole lot comes
+up empty, the compose is refused and told where a key could come from\.
+
+.SS "What goes in?"
 .PP
-\f[CR]type = "pins"\f[R] materializes nothing: it resolves the closure, verifies every
+\f[CR][packages]\.needed\f[R] takes the same grammar as \f[CR]\-\-closure\f[R], \f[CR]+\f[R]\f[I]set\f[R]
+references included\. It takes no version pins\. An artifact is composed from
+the repository's current set, so a pin could only repeat what's already current
+or name something the current set doesn't carry\.
+.PP
+\f[CR][packages]\.excluded\f[R] is parsed, but not implemented\. A descriptor that lists
+exclusions is refused, rather than quietly composed without them\.
+
+.SS "Seeding an account"
+.PP
+\f[CR][seed]\f[R] points \f[CR]path\f[R] (default \f[I]seed\f[R], relative to the descriptor) at a
+directory of NoCloud documents\. \f[CR]user\-data\f[R] is required; \f[CR]meta\-data\f[R] and
+\f[CR]network\-config\f[R] are optional\. A disk provisions its first account from them\.
+.PP
+\f[CR]layout = "nocloud"\f[R], the default, writes them onto a FAT partition labelled
+\f[CR]cidata\f[R], and needs a nonzero \f[CR][disk]\.seed_mib\f[R]\.
+.PP
+\f[CR]layout = "baked"\f[R] partitions nothing\. After the closure is installed, the
+target's own \f[CR]instance\-setup \-\-offline\f[R] writes the account into the installed
+root\. That needs \f[CR]\-\-target\f[R], a \f[CR]seed_mib\f[R] of 0 or absent, and no \f[CR]label\f[R]\. The
+compose fails if the target has no \f[CR]/usr/bin/instance\-setup\f[R], or if the run
+exits nonzero\. An image \f[I]file\f[R] with a baked account in it would be a shared
+credential in a published artifact, which is why this only works onto a device\.
+See \f[I]docs/design/bootable\-images\.md\f[R]\.
+
+.SS "Where does it write?"
+.PP
+Without \f[CR]\-\-output\f[R], the artifact lands beside the descriptor as
+\f[I]<name>\.<ext>\f[R]\. The extension follows the type: \f[I]\.iso\f[R] for a \f[CR]disk\f[R] whose
+\f[CR][disk]\.format\f[R] is \f[CR]iso\f[R] and \f[I]\.qcow2\f[R] for any other \f[CR]disk\f[R], then \f[I]\.oci\f[R],
+\f[I]\.wsl\f[R], \f[I]\.erofs\f[R], \f[I]\.root\f[R] and \f[I]\.pins\.toml\f[R]\.
+
+.SS "A composition that builds nothing"
+.PP
+\f[CR]type = "pins"\f[R] materializes nothing\. It resolves the closure, verifies every
 manifest's signature against the trust keys, and writes the closure as a pins
-file in the format \f[CR]pkg offline export\-pins\f[R] writes\. A host that updates in
-place compares its own export against it\.
+file, in the format \f[CR]pkg offline export\-pins\f[R] writes (see pkg\-offline(1))\. A
+host that updates in place can compare its own export against it\.
 
 .SH "HELD MEMBERS ARE FATAL HERE"
 .PP
-An interactive pkg\-install(1) proceeds when a set member is held, reporting it
-and installing the rest\. A composition does not:
+An interactive pkg\-install(1) carries on when a set member is held: it reports
+the member and installs the rest\. A composition won't:
 .RS
 .PP
 .nf
@@ -246,9 +251,97 @@ error: compose: set member(s) no repo in the chain pins: bzip2, tar
 .fi
 .RE
 .PP
-An image assembled from a set that could not be fully resolved is not the image
-anyone asked for, and is not reproducible\. Fix the chain, or name the members
+An image built from a set that didn't fully resolve isn't the image anyone
+asked for, and it isn't reproducible either\. Fix the chain, or name the members
 you want explicitly\.
+
+.SH "OPTIONS"
+.TP
+\f[B]\f[CB]\-\-composition\f[B] \f[BI]FILE\f[B]\f[R]
+Compose from a \f[I]composition\.toml\f[R] instead of a backend subcommand\. You
+can't use both\.
+.TP
+\f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
+Where to write\. A directory for \f[CR]root\f[R], a file for everything else\.
+Required with a backend subcommand, except that \f[CR]image\f[R] takes \f[CR]\-\-target\f[R]
+in its place\. Optional with \f[CR]\-\-composition\f[R], which otherwise writes beside
+the descriptor\.
+.TP
+\f[B]\f[CB]\-\-target\f[B] \f[BI]DEVICE\f[B]\f[R]
+(\f[CR]\-\-composition\f[R] with \f[CR]type = "disk"\f[R], or \f[CR]image\f[R]\.) Compose straight onto
+this block device, in place\. The device's own size is used, nothing is
+created or truncated, and no image file is published\. The device has to
+be an empty whole disk: unmounted, not held by anything, with no partition
+table and no filesystem signature on it\. Can't be combined with
+\f[CR]\-\-output\f[R], \f[CR]\-\-sbom\f[R] or \f[CR]\-\-licenses\f[R]\.
+.IP
+A writable root is mounted under \f[I]/run\f[R] and installed onto directly\. A
+read\-only root is staged first, under \f[I]/var/tmp\f[R], not under \f[I]/tmp\f[R]\. That
+staging tree is the whole closure uncompressed, and \f[I]/tmp\f[R] is usually
+tmpfs\.
+.TP
+\f[B]\f[CB]\-\-force\f[B]\f[R]
+(With \f[CR]\-\-target\f[R]\.) Write the device even though it isn't an empty whole
+disk\. Everything it overrides is named on stderr\. It never implies
+\f[CR]\-\-yes\f[R]: under the default \f[CR]confirm\f[R] setting, passing it is exactly what
+makes the command ask first\.
+.TP
+\f[B]\f[CB]\-\-closure\f[B] \f[BI]SPEC\f[B]\f[R]
+Can be repeated\. The specs the closure is built from: a bare name,
+\f[I]name\f[R]/\f[I]subpkg\f[R], or \f[CR]+\f[R]\f[I]set\f[R], the same grammar as pkg\-install(1), minus
+version pins\. Required with a backend subcommand\. With \f[CR]\-\-composition\f[R] the
+selection comes from \f[CR][packages]\.needed\f[R] instead\.
+.TP
+\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
+Can be repeated\. A hex\-encoded Ed25519 public key to trust\. Every manifest
+in the closure has to verify against one of them\. Required with a backend
+subcommand\. With \f[CR]\-\-composition\f[R] it \f[I]adds\f[R] to the keys the descriptor's
+repositories name or their root chains enrolled (see above), and it's
+never required\.
+.TP
+\f[B]\f[CB]\-\-state\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+(\f[CR]root\f[R] only\.) Where to put the composed tree's package database\. Defaults
+to \f[I]<output>/var/lib/pkg\f[R]\.
+.TP
+\f[B]\f[CB]\-\-layout\f[B] \f[BI]MODE\f[B]\f[R]
+(\f[CR]oci\f[R] only\.) \f[CR]merged\f[R] or \f[CR]per\-slice\f[R]\. Default \f[CR]merged\f[R]\.
+.TP
+\f[B]\f[CB]\-\-sbom\f[B] \f[BI]FORMAT\f[B]\f[R]
+Also write a software bill of materials beside the artifact: \f[CR]spdx\f[R],
+\f[CR]cyclonedx\f[R], or both, comma\-separated\. The document lands at
+\f[I]<artifact>\f[R]\f[CR]\.spdx\.json\f[R] or \f[I]<artifact>\f[R]\f[CR]\.cdx\.json\f[R]: the artifact's whole
+name plus an extension, so the pair stays together under a glob\.
+.IP
+The component list is the closure that was just resolved, not a scan of
+the produced tree\. The document is only written after the backend produced
+something\. Its timestamp is pinned rather than read from the clock, so it
+reproduces along with the artifact\. See pkg\-sbom(1) for what the
+projection guarantees\.
+.IP
+Refused with \f[CR]\-\-target\f[R], like \f[CR]\-\-licenses\f[R]\. A device publishes no file, so
+there's nowhere beside it for a sidecar to go\. Compose to \f[CR]\-\-output\f[R] and
+write the device from that\.
+.TP
+\f[B]\f[CB]\-\-licenses\f[B]\f[R]
+Also write \f[I]<artifact>\f[R]\f[CR]\.licenses\.json\f[R] beside the artifact: each
+package's declared expression, the per\-file evidence behind it, and how
+much of the closure couldn't be identified\.
+.IP
+Why not inside the SBOM? The SBOM already states every declared expression
+exactly, in a format an auditor's tooling reads\. Bending it to also carry
+per\-file scanner evidence means bending a standard to hold something it
+doesn't model\.
+.IP
+License \f[I]text\f[R] isn't carried\. It's already inside the artifact, at the
+paths the report names\.
+.TP
+\f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
+Print the resolved closure and write nothing\. No reports either, since
+there's no artifact for them to describe\. With \f[CR]\-\-target\f[R], the device
+isn't even looked at\. That's what lets an installer size a disk before
+you've picked one\.
+.PP
+All global options apply; see pkg(1)\.
 
 .SH "OUTPUT"
 .RS
@@ -263,8 +356,8 @@ composed target root: /srv/roots/console
 .fi
 .RE
 .PP
-The header counts subpackages \-\- what the closure is and what will be fetched
-\-\- while the rows below it are collapsed to one per package\. Pass
+The header counts subpackages, because that's what the closure is and what gets
+fetched\. The rows below it are collapsed to one per package\. Pass
 \f[CR]\-\-collapse=\f[R]\f[I]none\f[R] for one row per subpackage; see pkg(1)\.
 
 .SH "JSON"
@@ -284,11 +377,15 @@ The plan, printed before anything is fetched:
 .RE
 .PP
 \f[CR]\-\-dry\-run\f[R] stops there\. Otherwise, once the artifact and its sidecars are
-written, a second document follows with the same shape and \f[CR]kind\f[R]
-\f[CR]compose\-result\f[R]: the closure the artifact was composed from, so a caller
-records what was installed without resolving the descriptor again\. \f[I]output\f[R] is
+written, a second document follows\. It has the same shape, with \f[CR]kind\f[R]
+\f[CR]compose\-result\f[R], and it's the closure the artifact was composed from\. A caller
+can record what went in without resolving the descriptor again\. \f[I]output\f[R] is
 the artifact, or the device under \f[CR]\-\-target\f[R]\. A failed compose emits the error
 envelope instead, and no result\.
+.PP
+The \f[I]release\f[R] and \f[I]digest\f[R] fields are there for a caller deciding whether
+anything moved\. A rebuild at the same version, which is what a release bump
+produces, would otherwise look identical to no change at all\.
 
 .SH "EXAMPLES"
 
@@ -300,7 +397,8 @@ pkg compose \-\-composition generic\-cloud/composition\.toml
 .fi
 .RE
 .PP
-Writes \f[I]generic\-cloud/generic\-cloud\.qcow2\f[R] and announces what it is building:
+This writes \f[I]generic\-cloud/generic\-cloud\.qcow2\f[R], and says what it's building
+first:
 .RS
 .PP
 .nf
@@ -308,7 +406,7 @@ composition generic\-cloud (disk) \-> \.\.\./generic\-cloud\.qcow2
 .fi
 .RE
 
-.SS "Redirecting a descriptor's output"
+.SS "Somewhere else"
 .RS
 .PP
 .nf
@@ -326,10 +424,13 @@ pkg compose \-\-composition generic\-cloud/composition\.toml \-\-dry\-run
 .RE
 
 .SS "A descriptor that names its repositories"
+.PP
+The \f[CR]repos\f[R] line has to come before any \f[CR][table]\f[R], or TOML puts it inside that
+table:
 .RS
 .PP
 .nf
-printf \(aqrepos = ["Sandcastle\-Common"]\en\(aq > min\.toml    # before any [table]
+printf \(aqrepos = ["Sandcastle\-Common"]\en\(aq > min\.toml
 printf \(aq[composition]\enname = "min"\entype = "fhs"\en\(aq >> min\.toml
 printf \(aq[packages]\enneeded = ["+console"]\en\(aq >> min\.toml
 pkg compose \-\-composition min\.toml \-\-dry\-run
@@ -375,9 +476,9 @@ pkg compose root \-\-output /srv/roots/dev \e
 .fi
 .RE
 
-.SS "Including development content deliberately"
+.SS "Including development content on purpose"
 .PP
-Compose does not read \f[B][install] include_subpkgs\f[R], so name what you want:
+Compose doesn't read \f[B][install] include_subpkgs\f[R], so name what you want:
 .RS
 .PP
 .nf
@@ -387,7 +488,7 @@ pkg compose root \-\-output /srv/roots/build \e
 .fi
 .RE
 
-.SS "Inspecting what came out"
+.SS "Looking at what came out"
 .RS
 .PP
 .nf
@@ -397,7 +498,7 @@ pkg \-\-state\-root /srv/roots/console/var/lib/pkg \e
 .fi
 .RE
 
-.SS "Entering it"
+.SS "Going in"
 .RS
 .PP
 .nf
@@ -440,15 +541,23 @@ pkg compose oci \-\-output /srv/oci/console \e
 .RS
 .PP
 .nf
-pkg compose image \-\-output /srv/images/ur\.raw \e
+pkg compose image \-\-output /srv/images/ur\.qcow2 \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
 ls \-d /srv/images/ur\.staging
 .fi
 .RE
 
+.SS "Straight onto a disk"
+.RS
+.PP
+.nf
+pkg compose \-\-composition server/composition\.toml \-\-target /dev/sdb
+.fi
+.RE
+
 .SS "Trusting more than one key"
 .PP
-During a key rollover both are accepted:
+During a key rollover, accept both:
 .RS
 .PP
 .nf
@@ -468,7 +577,7 @@ pkg \-\-repo /srv/mirror/Common \-\-repos\-dir /nonexistent \e
 .fi
 .RE
 
-.SS "Extracting the closure list for review"
+.SS "Pulling out the closure list for review"
 .RS
 .PP
 .nf
@@ -478,7 +587,7 @@ pkg \-\-json compose root \-\-output /tmp/x \e
 .fi
 .RE
 
-.SS "Watching the materialize"
+.SS "Watching it work"
 .RS
 .PP
 .nf
@@ -489,23 +598,31 @@ pkg \-v compose root \-\-output /srv/roots/console \e
 
 .SH "NOTES"
 .PP
-\f[B]compose slice , compose oci and compose image\f[R] read the single \f[CR]\-\-repo\f[R]
-directory rather than the configured chain\. \f[B]compose root\f[R] uses the chain\. A
-descriptor that declares \f[CR][[repos]]\f[R] supplies the chain itself, for every
-backend\.
+Every backend resolves against the configured chain, the same one
+pkg\-install(1) uses, and falls back to the single \f[CR]\-\-repo\f[R] directory only
+when no chain is configured\. A descriptor that declares \f[CR][[repos]]\f[R] brings its
+own chain, for every backend\.
 .PP
-Triggers are prebaked into composed artifacts rather than run against the live
+Triggers are prebaked into composed artifacts, rather than run against the live
 system; see pkg\-triggers(1) and \f[I]docs/design/triggers\.md\f[R]\.
+
+.SH "ENVIRONMENT"
+.TP
+\f[B]\f[CB]PKG_COMPOSE_SCRATCH\f[B]\f[R]
+Where a read\-only root is staged before it's written onto a \f[CR]\-\-target\f[R]
+device\. Defaults to \f[I]/var/tmp\f[R]\.
 
 .SH "EXIT STATUS"
 .PP
-0 on success, 1 on any failure: an unresolvable closure, a held set member, a
-manifest that does not verify against the trusted keys, or a write error\.
+0 on success\. 1 on any failure: a closure that doesn't resolve, a held set
+member, a manifest that doesn't verify against the trusted keys, a refused
+device, or a write error\.
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-bundle(1), pkg\-install(1), pkg\-sbom(1), pkg\-set(1), pkg\-sign(1),
-pkg\-triggers(1), pkg\-state(5), pkg\-sets(7), pkg\-chain(7)
+pkg(1), pkg\-bundle(1), pkg\-install(1), pkg\-offline(1), pkg\-sbom(1),
+pkg\-set(1), pkg\-sign(1), pkg\-triggers(1), pkg\-state(5), pkg\-sets(7),
+pkg\-chain(7)
 .PP
 \f[I]docs/design/composition\.md\f[R], \f[I]docs/design/images\.md\f[R],
 \f[I]docs/components/compose\-core\.md\f[R], \f[I]docs/components/compose\-fhs\.md\f[R],

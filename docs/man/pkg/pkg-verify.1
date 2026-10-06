@@ -12,31 +12,60 @@ pkg\-verify \- verify the on\-disk state of an installed package
 
 .SH "DESCRIPTION"
 .PP
-Checks every file an installed package's manifest claims against what is
-actually on disk\.
+Files change after they're installed\. Somebody hand\-edits a binary to test a
+fix and forgets about it, a disk write fails halfway, or someone who shouldn't
+have been on the box replaced something\. The package manager is the one thing
+on the system that knows what every file is supposed to be, so it should be
+able to tell you\.
 .PP
-\f[I]name\f[R] may be a bare name, which verifies every installed subpackage of it, or
-\f[I]name\f[R]/\f[I]subpkg\f[R]\.
+That's what this does\. Every installed manifest lists every file its package
+shipped, with its type, size, permission bits and sha256\. \f[CR]pkg verify\f[R] walks
+that list and compares each entry against what's actually on disk\.
 .PP
-Each file gets one verdict\. For a regular file: existence, that it is a regular
-file, size, permission bits, then sha256\. For a symlink: existence, that it is
-a symlink, and its target\. For a directory: existence and that it is a
-directory\.
+\f[I]name\f[R] is a bare name, which verifies every installed subpackage of it, or
+\f[I]name\f[R]/\f[I]subpkg\f[R] for just one\.
+
+.SS "What gets checked"
 .PP
-This detects drift, whether accidental (a hand\-edit, a failed write) or not (a
-tampered binary)\. It is not a substitute for signature verification of the
-repository \-\- the manifest itself is what is being trusted here\. See
-pkg\-verify\-sig(1)\.
+Each file gets one verdict, and the first check that fails decides it\.
+.RS
+.IP \(bu 4
+A regular file: that it exists, that it's a regular file, its size, its
+permission bits (setuid and friends included), and then its sha256\.
+.IP \(bu 4
+A symlink: that it exists, that it's a symlink, and where it points\.
+.IP \(bu 4
+A directory: that it exists and is a directory\.
+.RE
+.PP
+Ownership and timestamps aren't compared\. Manifests don't record timestamps
+at all, on purpose: if you want to know whether a file changed, you have to
+read its contents\. A timestamp can't tell you that\.
+
+.SS "What it doesn't tell you"
+.PP
+Whether the manifest itself can be trusted\. Verify takes the installed
+manifest as the truth and checks the disk against it\. It catches drift,
+accidental or not, but it doesn't verify any signature\. That's
+pkg\-verify\-sig(1), and for a published build, pkg\-provenance(1)\.
+
+.SS "Run it as root"
+.PP
+Some files are only readable by root\. When a file can't be read, verify
+can't say anything about it, so it reports \f[CR]io\f[R] instead of guessing\. If
+\f[I]every\f[R] failure was an unreadable file, the error says so and suggests
+running it again as root, rather than pointing you at a repair that won't
+help\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
-Filesystem root the package's absolute paths are checked against\. Defaults
-to \f[CR]/\f[R], the live system\. Point it at a staged tree or a mounted image to
-verify offline\.
+The filesystem root that the package's absolute paths are checked under\.
+Defaults to \f[CR]/\f[R], the live system\. Point it at a staged tree or a mounted
+image to verify it offline\.
 .TP
 \f[B]\f[CB]\-\-quiet\f[B]\f[R]
-Report only files that fail; omit the \f[CR]ok\f[R] lines\.
+Only report the files that fail\. The \f[CR]ok\f[R] lines are left out\.
 .PP
 All global options apply; see pkg(1)\.
 
@@ -54,14 +83,14 @@ gzip/bin
 .fi
 .RE
 .PP
-The token after \f[CR]ok\f[R] is the file type (\f[CR]f\f[R], \f[CR]l\f[R], \f[CR]d\f[R])\. The token after \f[CR]FAIL\f[R]
-is why:
+The token after \f[CR]ok\f[R] is the file type: \f[CR]f\f[R], \f[CR]l\f[R] or \f[CR]d\f[R]\. The token after
+\f[CR]FAIL\f[R] says why:
 .TP
 \f[B]\f[CB]missing\f[B]\f[R]
-Not present at all\.
+Not there at all\.
 .TP
 \f[B]\f[CB]type\f[B]\f[R]
-Present, but not the expected kind\.
+There, but not the expected kind of thing\.
 .TP
 \f[B]\f[CB]mode\f[B]\f[R]
 Permission bits differ\.
@@ -70,20 +99,29 @@ Permission bits differ\.
 Size differs\.
 .TP
 \f[B]\f[CB]sha256\f[B]\f[R]
-Content differs\.
+Same size, different content\.
 .TP
 \f[B]\f[CB]target\f[B]\f[R]
-Symlink points somewhere else\.
+The symlink points somewhere else\.
 .TP
 \f[B]\f[CB]io\f[B]\f[R]
-Unreadable\.
+Couldn't be read, so no verdict\.
 .PP
-When anything failed, the command exits non\-zero with:
+When anything failed, the command exits non\-zero and tells you what to do
+next:
 .RS
 .PP
 .nf
 error: verify: 2 of 47 files failed verification;
 run \(aqpkg repair gzip\(aq to restore them from the package
+.fi
+.RE
+.PP
+When every failure was unreadable:
+.RS
+.PP
+.nf
+error: verify: 3 of 47 files could not be read (permission?); re\-run as root
 .fi
 .RE
 
@@ -101,29 +139,24 @@ run \(aqpkg repair gzip\(aq to restore them from the package
 .fi
 .RE
 .PP
-Note that \f[CR]ok\f[R] here reflects the verification result, not command success\. Only
-failing lines appear in \f[CR]problems\f[R]\.
+Here \f[CR]ok\f[R] is the verification result, not whether the command ran\. Only
+failing lines go in \f[CR]problems\f[R]\.
 
 .SH "EXAMPLES"
 
-.SS "Verify one package"
+.SS "One package, or one subpackage"
 .RS
 .PP
 .nf
 pkg verify gzip
 pkg verify gzip \-\-quiet
-.fi
-.RE
-
-.SS "Verify one subpackage"
-.RS
-.PP
-.nf
 pkg verify gzip/bin
 .fi
 .RE
 
-.SS "Verify everything installed"
+.SS "Everything installed"
+.PP
+There's no \f[CR]\-\-all\f[R]\. The installed list is one command away:
 .RS
 .PP
 .nf
@@ -132,7 +165,7 @@ pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
 .fi
 .RE
 .PP
-Or, keeping only the failures:
+Or just the failures:
 .RS
 .PP
 .nf
@@ -143,10 +176,10 @@ pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
 .fi
 .RE
 
-.SS "Verify a mounted image"
+.SS "A mounted image"
 .PP
-Both flags are needed: \f[CR]\-\-state\-root\f[R] picks the database, \f[CR]\-\-root\f[R] picks the
-filesystem\.
+You need both flags\. \f[CR]\-\-state\-root\f[R] picks the package database, and \f[CR]\-\-root\f[R]
+picks the filesystem the paths are checked in:
 .RS
 .PP
 .nf
@@ -155,7 +188,7 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg \e
 .fi
 .RE
 
-.SS "Verify a composed root"
+.SS "A composed root"
 .RS
 .PP
 .nf
@@ -164,7 +197,7 @@ pkg \-\-state\-root /srv/roots/minimal/var/lib/pkg \e
 .fi
 .RE
 
-.SS "Just the count"
+.SS "Just the numbers"
 .RS
 .PP
 .nf
@@ -172,7 +205,7 @@ pkg \-\-json verify coreutils | jq \(aq{checked, failed}\(aq
 .fi
 .RE
 
-.SS "Just the drifted paths"
+.SS "Just the paths that drifted"
 .RS
 .PP
 .nf
@@ -181,11 +214,10 @@ pkg \-\-json verify coreutils \e
 .fi
 .RE
 
-.SS "Distinguishing config drift from tampering"
+.SS "Config drift, or tampering?"
 .PP
-Permission and content changes on a binary are worth investigating; content
-changes on a configuration file usually are not, since that is what
-configuration is for:
+A changed binary is worth a closer look\. A changed config file usually isn't\.
+That's what config files are for\. So filter those out first:
 .RS
 .PP
 .nf
@@ -193,7 +225,7 @@ pkg verify openssh \-\-quiet | grep \-v \(aq /etc/\(aq
 .fi
 .RE
 
-.SS "Fixing what verify found"
+.SS "Fixing what it found"
 .RS
 .PP
 .nf
@@ -203,7 +235,7 @@ pkg verify gzip \-\-quiet
 .fi
 .RE
 
-.SS "Watching the scan"
+.SS "Watching it work"
 .RS
 .PP
 .nf
@@ -214,7 +246,7 @@ pkg \-vvv verify coreutils 2>&1 | grep FAIL
 
 .SH "EXIT STATUS"
 .PP
-0 when every file verified\. 1 when any file failed, or when the name is not
+0 when every file verified\. 1 when any file failed, or when the name isn't
 installed\.
 
 .SH "SEE ALSO"

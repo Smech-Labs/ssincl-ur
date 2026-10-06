@@ -12,91 +12,111 @@ pkg-offline - update an air-gapped system by hand-carried bundle
 `pkg offline bundle-create` `--pins` *FILE* `--tuf-dir` *DIR* [`--output`
 *PATH*] [`--output-dir` *DIR*] [`--provisional`]
 
-`pkg offline upgrade` *bundle* [`--trust-key` *HEX*] [`--dry-run`]
+`pkg offline upgrade` *bundle* [`--trust-key` *HEX*]... [`--trust-key-file`
+*PATH*]... [`--no-verify`] [`--dry-run`] [`--keep-staged`] [`--force`]
 
 # DESCRIPTION
 
-A system with no route to a repository still has to be updatable. These three
-commands are one round trip that makes that work, carried on removable media.
+Some systems never see a network. Maybe they shouldn't, maybe they can't, or
+maybe somebody broke the network config and now the box can't reach anything
+until it's fixed. Either way, that system still needs updates, and somebody is
+going to walk over with a USB stick.
 
-    A# pkg offline export-pins                  # air-gapped system
-                                                #   -> airgap-1.pins.toml
-    C# pkg offline bundle-create \              # connected system
-           --pins airgap-1.pins.toml \
+That walk should happen exactly once in each direction. You carry a small
+file from the air-gapped system to a connected one, and you carry one bundle
+back. Everything in that bundle is verified on arrival, just like it would be
+online.
+
+## The round trip
+
+On the air-gapped system (*A*), write down what's installed. Then on a
+connected system (*C*), build a bundle for exactly that system. Back on *A*,
+apply it:
+
+    A# pkg offline export-pins
+    C# pkg offline bundle-create --pins airgap-1.pins.toml \
            --tuf-dir /var/lib/pkg/repo/metadata
-                                                #   -> airgap-1.pkgtar
     A# pkg offline upgrade airgap-1.pkgtar
 
-The hostname stamped into both file names is operator convenience. Nothing
-parses it and nothing compares it: a bundle applies because its contents
-verify, not because its name matches.
+- *Three commands, two walks, one bundle*
 
-## Why not bundle create plus upgrade
+The hostname ends up in both file names, but only so you can tell your USB
+sticks apart. Nothing parses it, and nothing compares it. A bundle applies
+because its contents verify, not because its name matches.
 
-pkg-bundle(1) already transfers a closure, but neither end of an air gap knows
-what the other has. pkg-upgrade(1) holds any package no repository in the chain
-pins; extract a partial bundle into the local repository and every *unchanged*
-package becomes held, indistinguishable from one that genuinely lost its pin.
-The pins file is what lets the connected side compute a delta, and knowing
-which names the bundle speaks for is what lets the air-gapped side leave the
-rest alone.
+## Why not just make a bundle?
+
+pkg-bundle(1) can already carry a closure across. The problem is that neither
+side of an air gap knows what the other side has.
+
+pkg-upgrade(1) holds any package that no repository in the chain pins. So if
+you extract a partial bundle into a local repository, every package that
+*didn't* change suddenly looks held, and you can't tell it apart from one that
+really lost its pin. The pins file fixes the first half: it lets the connected
+side compute an actual delta. And because the bundle knows which names it
+speaks for, the air-gapped side can leave everything else alone.
+
+# COMMANDS
 
 ## export-pins
 
-Writes one entry per installed subpackage -- name, subpackage, version, release
-and payload digest -- plus the chain this system follows and the keys that
-signed what it runs. Read-only, so it needs no privilege.
+Writes one entry per installed subpackage: name, subpackage, version, release
+and payload digest. It also records the chain this system follows and the keys
+that signed what it runs. It only reads, so it needs no privileges.
 
-The digest is not decoration. Convergence is identity against the pinned
-artifact's bytes, never a version comparison, so a rebuild at an unchanged
-N-V-R is real work. A delta computed from versions alone would skip it.
+The digest isn't there for decoration. Convergence is about identity: the
+installed bytes either are the pinned artifact, or they aren't. A rebuild at
+the same N-V-R is real work, and a delta computed from version numbers alone
+would skip it.
 
 ## bundle-create
 
-Converges each installed subpackage the pins file lists onto what this host's
-chain pins for it, resolves the closure, and bundles the packages whose bytes
-the air-gapped system does not already have.
+Takes every installed subpackage in the pins file, converges it onto what
+this host's chain pins for it, resolves the closure, and bundles the packages
+whose bytes the air-gapped system doesn't already have.
 
-"Does not already have" is decided on the payload digest alone -- the same rule
-pkg-upgrade(1) converges by. A release bump that reproduced byte-identically is
-not work, and shipping it would only be freight the receiving side declines to
-install.
+"Doesn't already have" is decided on the payload digest alone. That's the same
+rule pkg-upgrade(1) converges by. A release bump that rebuilt byte-for-byte
+identical isn't work, and shipping it would just be freight that the other side
+declines to install.
 
-The delta is decided per package name, and every subpackage of a moving name
-ships -- including ones that did not change. A pin names a name, and the
-receiving side derives the bundle's pin map from the bundle's own contents, so
-a half-shipped name would read as a build that sheds the missing subpackage.
+The delta is decided per package name, though. If a name moves, every one of
+its subpackages ships, including the ones that didn't change. A pin names a
+name, and the receiving side builds its pin map from what's inside the bundle.
+Ship only half a name and it reads as a build that dropped the other half.
 
-A name no repository in this chain pins is reported held and left out:
+A name no repository in this chain pins is reported as held, and left out:
 
     2 package(s) held -- no repo in this chain pins them: bzip2, tar
 
-When nothing moved, no bundle is written:
+If nothing moved at all, you get no bundle:
 
     airgap-1 is already current against this chain; no bundle written
 
 ## upgrade
 
-Reads the bundle, verifies every manifest, treats its contents as a one-repo
-chain, and converges -- same planner, same confirmation gate, same triggers as
-an ordinary pkg-upgrade(1). Nothing is extracted to disk: the payloads are
-served from the bundle in memory, so the system accumulates no superseded
-builds.
+Reads the bundle, verifies every manifest, treats the bundle as a chain with
+one repository in it, and converges. It's the same planner, the same
+confirmation prompt and the same triggers as a normal pkg-upgrade(1).
 
-A name the bundle does not carry is left alone, not reported held: absence from
-a delta means unchanged. A name it carries but this system has not installed is
-pulled in only if something converging onto it requires it.
+Nothing gets extracted to disk. The payloads are served from the bundle in
+memory, so the system doesn't slowly fill up with superseded builds.
+
+A name the bundle doesn't carry is left alone, and not reported as held:
+missing from a delta means unchanged. A name the bundle carries but this
+system never installed is only pulled in when something that converges needs
+it.
 
 # OPTIONS
 
 ## export-pins
 
 `--output` *PATH*
-:   A directory (or a path ending in `/`) receives *\<hostname>.pins.toml*;
-    anything else is used verbatim. Defaults to the current directory.
+:   A directory, or a path ending in `/`, gets *\<hostname>.pins.toml*.
+    Anything else is used as the file name. Defaults to the current directory.
 
 `--hostname` *NAME*
-:   Override the stamped hostname.
+:   Use *NAME* instead of this machine's hostname, in the file and in its name.
 
 ## bundle-create
 
@@ -104,95 +124,110 @@ pulled in only if something converging onto it requires it.
 :   Required. The pins file the air-gapped system exported.
 
 `--tuf-dir` *DIR*
-:   Required. Directory holding *targets.json*, *snapshot.json* and
-    *timestamp.json* to embed, as for pkg-bundle(1).
+:   Required. The directory holding *targets.json*, *snapshot.json* and
+    *timestamp.json* to embed, same as for pkg-bundle(1).
 
 `--output` *PATH*
 :   The bundle to write. Defaults to *\<output-dir>/\<hostname>.pkgtar*.
 
 `--output-dir` *DIR*
-:   Where to write *\<hostname>.pkgtar*. Defaults to the current directory.
-    Ignored when `--output` is given.
+:   Where *\<hostname>.pkgtar* goes. Defaults to the current directory, and
+    is ignored when you pass `--output`.
 
 `--provisional`
-:   Build against the staged provisional pins rather than the blessed ones.
+:   Build against the staged provisional pins instead of the blessed ones.
 
 ## upgrade
 
 `--trust-key` *HEX*
-:   Repeatable. A hex-encoded Ed25519 public key a bundled manifest may be
-    signed with, in addition to the keys that signed what this system already
-    runs. See `TRUST` below.
+:   Can be repeated. A hex-encoded Ed25519 public key that a bundled manifest
+    may be signed with, on top of the keys that signed what this system already
+    runs. See TRUST, below.
 
 `--trust-key-file` *PATH*
-:   Repeatable. A file holding such keys, one per line; blank lines and lines
-    starting with `#` are ignored.
+:   Can be repeated. A file with such keys, one per line. Blank lines and lines
+    starting with `#` are skipped.
 
 `--no-verify`
-:   Apply without checking manifest signatures at all, including against the
-    keys the system already runs software from. Warns on stderr.
+:   Apply without checking manifest signatures at all, not even against the
+    keys the system already runs software from. It warns on stderr, and it
+    should.
 
 `--dry-run`
-:   Print the plan and change nothing.
+:   Print the plan, change nothing.
 
 `--keep-staged`
-:   Keep payloads staged by pkg-stage-update(1) after they have been installed.
-    A bundle carries its own payloads, but applying one still installs
-    artifacts an earlier online staging may have fetched, and those staged
-    copies become the same bytes stored twice.
+:   Keep payloads that pkg-stage-update(1) staged, after they're installed. A
+    bundle brings its own payloads, but applying one can still install
+    artifacts an earlier online staging fetched. Without this, those staged
+    copies are dropped, since they'd be the same bytes stored twice.
 
 `--force`
-:   Proceed even when the pre-flight GC scan flags a removal as unsafe.
-    Bypassed blockers are reported, never silenced.
+:   I know, do it anyway. Gets past a dependency the bundle can't satisfy, and
+    past a pre-flight GC blocker on a removal. It still won't install a package
+    the bundle doesn't carry, and it won't break a hold. Everything it
+    overrides is reported, never silenced, and passing it makes the command ask
+    for confirmation.
 
 # TRUST
 
-Online, every manifest arrives through a verified TUF chain. A bundle on
-removable media has none of that, and *root.json* deliberately does not travel
-inside a *.pkgtar* -- a bundle carrying its own trust anchor would verify
-against itself. That leaves the per-manifest signature as the only trust left
+## Where does the trust come from?
+
+Online, every manifest arrives through a verified TUF chain. A bundle on a USB
+stick has none of that. And *root.json* deliberately does not travel inside a
+*.pkgtar*: a bundle that carries its own trust anchor would just verify
+against itself. That leaves the signature on each manifest as the only trust
 on this path.
 
-It does not follow that you have to supply the key. Every installed manifest
-records the key that signed it -- one per repository in practice -- so the
-system already holds the anchors for the software it is running, and
-`pkg offline upgrade` reads them out of pkg-state(5). Each key is trusted for
-the package names it already signs here, and no others: a key from the
-repository that supplies firefox cannot replace glibc through a bundle, just as
-it could not online. A name the system has never had is accepted from a key
-that, in the same bundle, signs names it is trusted for -- a new dependency
-from the same repository.
+## Do I have to hand it a key?
 
-So the ordinary update needs no flag:
+Usually, no. Every installed manifest records the key that signed it, and in
+practice that's one key per repository. So the system already holds the
+anchors for the software it's running, and `pkg offline upgrade` reads them
+out of pkg-state(5).
+
+Each of those keys is trusted for the package names it already signs here,
+and nothing else. The key from the repository that gives you firefox can't
+replace glibc through a bundle, just like it couldn't online. A name the
+system has never had is accepted from a key that, in the same bundle, also
+signs names it's trusted for. That's a new dependency from the same
+repository, and it's fine.
+
+So the everyday update needs no flags at all:
 
     pkg offline upgrade /mnt/usb/airgap-1.pkgtar
 
-`--trust-key` is for the case that genuinely is a new decision -- a rotated
-signing key, a repository this system has never installed from, a key crossing
-into names another key owns here, or a first bundle onto a machine with nothing
-installed. A key named this way is trusted for every name, for that run. A
-manifest nothing vouches for is named, with the flag that would accept it:
+## When do I need --trust-key?
+
+When it's genuinely a new decision. A rotated signing key. A repository this
+system never installed from. A key reaching into names that another key owns
+here. Or the very first bundle onto a machine with nothing installed. A key
+you name this way is trusted for every name, for that one run.
+
+When a manifest has nothing vouching for it, the error tells you which flag
+would accept it:
 
     error: offline: openssl/lib 3.5.6-14 is signed by 5a31eaacac5c4b64, which signs
     nothing installed here; pass --trust-key 5a31...2384 to accept it
 
-`bundle-create` predicts that refusal while it can still be fixed, from the key
-set the pins file carries:
+You'd rather find that out before the walk, so `bundle-create` predicts the
+refusal from the keys the pins file carries:
 
     warning: 3 of this bundle's manifests are signed by 1 key(s) airgap-1 has
     never installed from (543df49455f62f44). It will refuse them unless that
     host is given the key: pkg offline upgrade --trust-key <hex>.
 
-The pins file's copy of that set is advisory only, and the receiving side does
-not read it. The file crosses the same media as the bundle, so a key list that
-conferred trust would be rewritten alongside the signatures it was meant to
-check; the receiving side re-derives the set locally instead.
+That key list in the pins file is advice, nothing more, and the receiving side
+never reads it. The pins file travels on the same USB stick as the bundle. If
+its key list conferred trust, anyone able to rewrite the signatures could
+rewrite the key list right alongside them. So the receiving side works the set
+out locally instead.
 
 # EXIT STATUS
 
-0 on success, 1 on any failure: an unreadable or malformed pins file, an
-unresolvable closure, a missing payload, a bundle that fails verification, or a
-write error.
+0 on success. 1 on any failure: a pins file that can't be read or parsed, a
+closure that doesn't resolve, a missing payload, a bundle that fails
+verification, or a write error.
 
 # SEE ALSO
 

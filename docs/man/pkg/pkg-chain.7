@@ -6,126 +6,173 @@ pkg\-chain \- how pkg orders repositories and decides which build is current
 
 .SH "DESCRIPTION"
 .PP
-Every \f[CR]pkg\f[R] command that names a package resolves it against the \f[I]chain\f[R]: the
-configured repositories arranged in a precedence order, highest first\.
+Most machines get their packages from more than one repository\. There's a
+base layer, something stacked on top of it, maybe a local overlay with a
+couple of packages you built yourself\. Sooner or later two of those carry the
+same name, and something has to decide which one you get\.
 .PP
-The chain is not a version comparison\. Two rules govern it, and neither one
-looks at a version number\.
+Most package managers decide that by comparing version numbers, and pick the
+highest\. \f[CR]pkg\f[R] never picks a package that way, anywhere\. Version comparison
+is how a stale copy in a forgotten repository quietly wins, and how a
+downgrade turns into a special case that needs its own flag\. So I threw it
+out\.
+.PP
+Instead, every \f[CR]pkg\f[R] command that names a package resolves it against the
+\f[I]chain\f[R]: the configured repositories, arranged in a precedence order, highest
+first\. Two rules govern it, and neither of them looks at a version number\.
 
 .SS "Position decides"
 .PP
-The first repository in the chain that \f[I]pins\f[R] a name answers for that name,
-full stop\.
+The first repository in the chain that \f[I]pins\f[R] a name answers for that name\.
+Full stop\.
 .PP
-A repository that has deleted a package simply has no pin for it, and so has no
-answer\. Its archived copy can never win by sorting higher\. This is what makes
-deletion in a higher repository mean something: Base dropping \f[I]openssh\f[R] leaves
-it with no pin, so Common's pin is the pin\.
+A pin is the repository saying "this build is the current one for this
+name"\. A repository that deleted a package simply has no pin for it, so it
+has no answer, and its archived copy can never win by sorting higher\. That's
+what makes deletion in a higher repository mean something: when Base drops
+\f[I]openssh\f[R], Base has no pin for it, and Common's pin is the pin\.
 .PP
-A repository that publishes no pins at all (a bare development directory) is
-consulted only if no repository above it pins the name\. In that case its index
-must hold exactly one build for the identifier; several coexisting builds with
-no pointer naming a current one is an error, never a silent maximum\. The error
-names the versions and tells you to pass \f[I]name\f[R]\f[CR]=\f[R]\f[I]version\f[R] or to publish the
-repository properly\.
+What about a repository that publishes no pins at all, like a bare development
+directory? It gets asked only when no repository above it pins the name\. Then
+its index has to hold exactly one build of that name\. Several builds sitting
+side by side with nothing saying which one is current is an error, never a
+silent maximum\. The error names the versions and tells you to pass
+\f[I]name\f[R]\f[CR]=\f[R]\f[I]version\f[R], or to publish the repository properly\.
 
-.SS "Shadowing is name\-level"
+.SS "Shadowing is per name, not per subpackage"
 .PP
 Every subpackage of a name comes from the one repository that wins that name\.
-There is no subpackage\-level fall\-through\.
+There's no falling through to a lower repository for a subpackage the winner
+doesn't have\.
 .PP
-This matters because two repositories can publish the same name at the same
-version\-release with different payloads: Common ships \f[I]expect/debugsrc\f[R] where
-Base does not, and their \f[I]expect/bin\f[R] payloads differ even at an identical
-version\. Assembling a package from two repositories at once would produce a
-machine that exists nowhere upstream\.
+That sounds strict, and it is, for a good reason\. Two repositories can publish
+the same name at the same version\-release with different payloads\. Common
+ships \f[I]expect/debugsrc\f[R] where Base doesn't, and their \f[I]expect/bin\f[R] payloads
+differ even at an identical version\. Build a package out of pieces from both
+and you've made a machine that exists nowhere upstream\.
 
 .SS "Identity, not comparison"
 .PP
-The pin is a \f[I]named pointer\f[R], not a version floor\. Convergence asks whether the
-installed artifact \f[I]is\f[R] the artifact the pin names, comparing payload digests\.
-Three consequences:
+The pin is a \f[I]named pointer\f[R], not a version floor\. Convergence asks one
+question: is the installed artifact \f[I]the\f[R] artifact the pin names? It answers
+it by comparing payload digests, the sha256 of the bytes\. That has three
+consequences:
 .RS
 .IP \(bu 4
-Moving a package from Base to Common is real work even at an identical
+Moving a package from Base to Common is real work, even at the same
 version\-release, because the payload digests differ\.
 .IP \(bu 4
-A release bump that reproduced identical bytes is not work at all and is left
-alone\.
+A release bump that rebuilt byte\-for\-byte identical isn't work at all, and
+is left alone\.
 .IP \(bu 4
-A downgrade needs no special case\. The pin points where it points\.
+A downgrade needs no special case\. The pin points where it points, and you
+follow it\.
 .RE
 
 .SH "ORDERING"
+
+.SS "Who decides the order?"
 .PP
-The configured repositories are ordered by three rules, applied in order:
+The repositories themselves, mostly\. A repository knows what it was built on
+top of, so it says so in its signed metadata, and that beats anything the
+local configuration guesses\. The configured repositories are ordered by three
+rules, applied in this order:
 .RS
 .IP 1. 4
-\f[B]Attested consume edges win\.\f[R] A repository states its own position in its
-signed metadata (\f[I]metadata/provisional_pins\.json\f[R])\. Common attests that it
-consumes Base, so Common sits above Base regardless of what the local
-configuration guesses\.
+\f[B]Attested consume edges win\.\f[R] A repository states its own position in
+its signed \f[I]metadata/provisional_pins\.json\f[R]\. Common attests that it
+consumes Base, so Common sits above Base, whatever the local configuration
+says\. Attested edges that name a repository this machine doesn't configure
+(a build\-only repository, say) are dropped, not treated as an error\.
 .IP 2. 4
-\f[B]Configured consume edges\f[R] order repositories that publish no attested
-edge\. See the \f[CR]consumes\f[R] key in pkg\-repos\.d(5)\.
+\f[B]Configured consume edges\f[R] order the repositories that attest nothing\.
+See the \f[CR]consumes\f[R] key in pkg\-repos\.d(5)\.
 .IP 3. 4
-\f[CR]Priority\f[R] (descending) orders repositories that no edge relates\.
+\f[B]\f[CB]priority\f[B]\f[R], highest first, orders the repositories that no edge
+relates\. Equal priorities fall back to the repository name, so the order is
+always the same\.
 .RE
 .PP
 A consumed repository can never outrank its consumer, whatever the priorities
 say\.
+
+.SS "What gets refused"
 .PP
-The following are refused rather than silently ordered:
+Some configurations are refused outright, instead of being ordered somehow:
 .RS
 .IP \(bu 4
-a \f[CR]consumes\f[R] edge naming a repository that is not configured (dangling
+a \f[CR]consumes\f[R] edge naming a repository that isn't configured (a dangling
 consume);
 .IP \(bu 4
 a cycle in the consume edges;
 .IP \(bu 4
-two enabled drop\-ins carrying the same \f[CR]name\f[R];
+two enabled drop\-ins with the same \f[CR]name\f[R];
 .IP \(bu 4
-\f[CR]url\f[R] without \f[CR]tuf_root\f[R];
+a drop\-in with an empty \f[CR]name\f[R];
 .IP \(bu 4
-\f[CR]url\f[R] and \f[CR]path\f[R] together\.
+\f[CR]url\f[R] without \f[CR]tuf_root\f[R], or \f[CR]tuf_root\f[R] on a \f[CR]path\f[R] repository;
+.IP \(bu 4
+\f[CR]url\f[R] and \f[CR]path\f[R] together, or neither\.
 .RE
 .PP
-A dangling edge does not surface where it was created\. It refuses the \f[I]next\f[R]
-\f[CR]pkg\f[R] command, which is why pkg\-repo(1) checks the post\-change chain before
-writing anything\.
+A dangling edge doesn't blow up where you created it\. It refuses the \f[I]next\f[R]
+\f[CR]pkg\f[R] command instead, which is why pkg\-repo(1) checks what the chain would
+look like after the change before it writes anything\.
+.PP
+A chain that spans two product lines (streams) isn't refused, but \f[CR]pkg\f[R] warns
+about it every time it builds the chain\. Packages would resolve across builds
+that were never made or tested together, which you should only see while
+migrating from one stream to another\.
 
 .SH "WHERE PINS COME FROM"
+
+.SS "Local pins, above everything"
 .PP
 Above every repository sit the local pins in \f[CR]/etc/pkg/pins\.d\f[R], written by
-pkg\-pin(1) and pkg\-rollback(1) or by hand\. A name pinned there resolves to that
-build first, which is how a rollback survives the next upgrade; see
+pkg\-pin(1) and pkg\-rollback(1), or by hand\. A name pinned there resolves to
+that build first\. That's how a rollback survives the next upgrade\. See
 pkg\-pins\.d(5)\.
+
+.SS "A repository's own pins"
 .PP
-For each repository in the chain, \f[CR]pkg\f[R] reads the current pointer from the
-first of these that exists:
+For a local \f[CR]path\f[R] repository, \f[CR]pkg\f[R] reads the current pointer from the first
+of these that exists:
 .RS
 .IP 1. 4
 \f[I]metadata/pins\.json\f[R] \-\- the blessed pins\.
 .IP 2. 4
-\f[I]metadata/provisional_pins\.json\f[R] \-\- the staged pins, used when no blessed
-set has been published yet\.
+\f[I]metadata/provisional_pins\.json\f[R] \-\- the staged pins, for when nothing has
+been blessed yet\.
 .IP 3. 4
-\f[I]metadata/targets\.json\f[R] \-\- the TUF target list, which already names one
-build per identifier\.
+\f[I]metadata/targets\.json\f[R] \-\- the signed TUF target list, which already names
+one build per identifier (through \f[I]metadata/current\.json\f[R] in a repository
+published since that split)\.
 .RE
 .PP
-\f[CR]pkg upgrade \-\-provisional\f[R] deliberately converges onto \f[I]provisional_pins\.json\f[R]
-even when a blessed \f[I]pins\.json\f[R] exists\. See pkg\-upgrade(1)\.
+If none of them exist, it's the one\-build\-or\-refuse rule from DESCRIPTION\.
 .PP
-Set membership comes from \f[I]metadata/sets\.json\f[R], which is unioned across the
-chain rather than shadowed\. See pkg\-sets(7)\.
+A remote \f[CR]url\f[R] repository serves its staged pins, so \f[CR]pkg\f[R] reads
+\f[I]metadata/provisional_pins\.json\f[R] there, verified through the TUF chain like
+everything else\. A remote repository that predates pin files falls back to the
+current set its signed targets name\.
+.PP
+\f[CR]pkg upgrade \-\-provisional\f[R] deliberately converges a local repository onto
+\f[I]provisional_pins\.json\f[R], even when a blessed \f[I]pins\.json\f[R] exists\. It only
+changes which file a local repository is read from; a remote one is read from
+its staged pins either way\. See pkg\-upgrade(1)\.
+
+.SS "Sets are the exception"
+.PP
+Set membership comes from \f[I]metadata/sets\.json\f[R], and that one is unioned across
+the chain rather than shadowed\. See pkg\-sets(7)\.
 
 .SH "BYPASSING THE CHAIN"
 .PP
 Naming repositories on the command line with \f[CR]\-\-repo\-url\f[R] and \f[CR]\-\-tuf\-root\f[R]
-overrides the configured set entirely\. That is a deliberate bypass, used for
-testing\. \f[CR]\-\-repo\f[R] alone points at a single local repository and is what a
-machine with no \f[I]repos\.d\f[R] falls back to\.
+replaces the configured set entirely\. That's a deliberate bypass, for testing\.
+Each \f[CR]\-\-repo\-url\f[R] is verified by the \f[CR]\-\-tuf\-root\f[R] in the same position,
+highest precedence first\. \f[CR]\-\-repo\f[R] alone points at a single local repository,
+and it's what a machine with nothing in \f[I]repos\.d\f[R] falls back to\.
 
 .SH "EXAMPLES"
 
@@ -144,7 +191,7 @@ themselves outrank the configuration\.
 
 .SS "Seeing the runtime order"
 .PP
-The chain is announced at \f[CR]\-v\f[R]:
+The chain is announced on stderr at \f[CR]\-v\f[R]:
 .RS
 .PP
 .nf
@@ -163,7 +210,7 @@ pkg set show +console
 .RE
 .PP
 \f[CR]pkg set show\f[R] prints, per member, which repository contributed it and what it
-resolves to, which is the quickest way to see the chain make a decision\.
+resolves to\. It's the quickest way to watch the chain make a decision\.
 
 .SS "Diagnosing a held package"
 .RS
@@ -175,8 +222,8 @@ pkg upgrade \-\-dry\-run
 .PP
 A line reading "\f[B]held (no repo in the chain pins these): \.\.\.\f[R]" means exactly
 what it says: no repository in the chain answers for that name any more\.
-Nothing is removed and nothing is guessed\. Either a repository is disabled that
-should not be, or the package genuinely left the distribution\.
+Nothing gets removed and nothing gets guessed\. Either a repository is disabled
+that shouldn't be, or the package really did leave the distribution\.
 
 .SS "Testing a staging repository without reconfiguring"
 .RS
@@ -190,8 +237,8 @@ pkg \-\-repo\-url http://staging:8082/Common \e
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-repo(1), pkg\-upgrade(1), pkg\-set(1), pkg\-repos\.d(5),
-pkg\-repository\-layout(7), pkg\-sets(7), pkg\-subpkgs(7)
+pkg(1), pkg\-repo(1), pkg\-upgrade(1), pkg\-set(1), pkg\-pin(1), pkg\-repos\.d(5),
+pkg\-pins\.d(5), pkg\-repository\-layout(7), pkg\-sets(7), pkg\-subpkgs(7)
 .PP
 \f[I]docs/design/repo\.md\f[R], \f[I]docs/design/federation\.md\f[R],
 \f[I]docs/design/staged\-promotion\.md\f[R]

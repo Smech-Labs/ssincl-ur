@@ -11,34 +11,40 @@ pkg-info - print details of a manifest, by name or by path
 
 # DESCRIPTION
 
-Prints the header of a package manifest: identity, payload, license, file
-count.
+Every subpackage is published as a signed manifest: a small TOML file that
+says what the package is, which payload it ships and what's in it. The bytes
+themselves live elsewhere, by checksum. `pkg info` prints the top of one of
+those manifests: identity, payload, license and file count.
 
-*target* is resolved in one of two ways:
+This is a question for the repository, not for your machine. It tells you
+what's on offer. For what's actually installed, use pkg-query(1).
+
+## Name or path?
+
+*target* can be either, and pkg works out which:
 
 **A path**
-:   If the argument names an existing file, it is parsed as a manifest
-    directly. This works on any manifest anywhere, including one not published
-    in a repository.
+:   If the argument names a file that exists, it's parsed as a manifest
+    directly. That works on any manifest anywhere, including one that was
+    never published in a repository.
 
 **A spec**
-:   Otherwise it is treated as *name* or *name*/*subpkg* and looked up in the
-    repository chain, at the build the named pointer makes current -- never a
-    maximum over whatever is on disk.
+:   Otherwise it's taken as *name* or *name*/*subpkg* and looked up in the
+    repository chain, at the build the named pointer makes current. It's
+    never "the highest version I can find on disk".
 
-Because `info` renders exactly one manifest, a bare name must land on exactly
-one runtime subpackage. When several qualify, they are named and you are asked
-to pick:
+## Why won't it take a bare name?
+
+It will, as long as that name means one thing. `info` prints exactly one
+manifest, so a bare name has to land on exactly one runtime subpackage. When
+several qualify, pkg won't pick one for you. It names them and asks:
 
     error: invalid argument: alsa-lib is 3 runtime subpackages;
     name one (alsa-lib/bin, alsa-lib/data, alsa-lib/lib)
 
-This is a repository query, not a state query. For what is actually installed,
-use pkg-query(1).
-
 # OPTIONS
 
-No command-specific options. All global options apply; see pkg(1).
+None of its own. All global options apply; see pkg(1).
 
 # OUTPUT
 
@@ -72,7 +78,7 @@ No command-specific options. All global options apply; see pkg(1).
 
     pkg info /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
 
-## Against an unconfigured repository
+## Against a repository that isn't configured
 
     pkg --repo /srv/mirror/Common --repos-dir /nonexistent info gzip/bin
 
@@ -86,13 +92,16 @@ No command-specific options. All global options apply; see pkg(1).
     sha=$(pkg --json info gzip/bin | jq -r .payload.sha256)
     echo "data/${sha:0:2}/${sha:2:2}/$sha"
 
-## Comparing what is offered with what is installed
+The digest is the payload's address in the repository. That's the whole
+trick.
+
+## Is what's offered what I have?
 
     pkg info openssl/lib
     pkg query openssl/lib
 
-Differing versions mean an upgrade is pending; identical versions with
-differing payload digests mean a rebuild or a repository move. See
+Different versions mean an upgrade is pending. The same version with a
+different payload digest means a rebuild, or a repository move. See
 pkg-upgrade(1).
 
 ## Licenses across a set
@@ -108,19 +117,19 @@ pkg-upgrade(1).
           pkg --json info "$p" | jq -r '"\(.payload.size)\t\(.name)/\(.subpkg)"'
         done | sort -rn | head -20
 
-## Verifying the signature of the same manifest
+## Checking the signature on the same manifest
 
     pkg verify-sig /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
 
-## Following it to its provenance
+## Following it back to where it was built
 
     pkg provenance verify /data/repo/Common/pkgs/gzip/bin/1.13/4/x86_64/pkg-meta
 
 # EXIT STATUS
 
-0 on success; 1 when the target is neither an existing file nor a resolvable
-spec, when a bare name is ambiguous across runtime subpackages, or when a
-pointerless repository holds the name at several builds.
+0 on success. 1 when the target is neither an existing file nor a spec that
+resolves, when a bare name matches several runtime subpackages, or when a
+repository without a pointer holds the name at several builds.
 
 # SEE ALSO
 

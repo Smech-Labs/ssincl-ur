@@ -9,129 +9,137 @@ license text
 .PP
 \f[CR]pkg license\f[R] [\f[I]options\f[R]]
 .PP
-\f[CR]pkg license\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+\f[CR]pkg license\f[R] [\f[I]options\f[R]] \f[I]name\f[R][/\f[I]subpkg\f[R]]
 
 .SH "DESCRIPTION"
 .PP
-Answers two questions that a package manager is the only thing on the system
-able to answer honestly: what every installed package is licensed under, and
-what the license actually says\.
+Sooner or later somebody asks what your machine is licensed under\. Maybe it's
+legal, maybe it's a customer, maybe it's you\. There are really two questions
+there: what is every installed package licensed under, and what does that
+license actually say\. The package manager is the only thing on the system
+that can answer both honestly, so it does\.
 .PP
-Both answers are local\. Each installed manifest carries a \f[CR][license]\f[R] table
-holding \f[I]spdx\f[R], the license expression the recipe declared, and \f[I]files\f[R], the
-license files the build found, installed under
-\f[CR]/usr/share/pkg\-licenses/<pkg>/\f[R]\. Nothing is fetched and nothing is rescanned\.
+Both answers are local\. Every installed manifest carries a \f[CR][license]\f[R] table
+with two things in it\. \f[I]spdx\f[R] is the license expression the recipe declared\.
+\f[I]files\f[R] is the list of license files the build found, installed under
+\f[CR]/usr/share/pkg\-licenses/<pkg>/\f[R]\. Nothing is fetched, and nothing is
+rescanned\.
 .PP
-With no \f[I]name\f[R], reports the whole installed set, one row per package, collapsed
-per \f[CR]\-\-collapse\f[R]\. With a \f[I]name\f[R], reports that one package in detail\.
+With no \f[I]name\f[R], you get the whole installed set, one row per package,
+collapsed per \f[CR]\-\-collapse\f[R]\. With a \f[I]name\f[R], you get that one package in
+detail\.
 
 .SS "Declared and detected"
 .PP
-The two are reported side by side and never reconciled\. \f[I]declared\f[R] is the
-package\-level expression, carried verbatim from the recipe's \f[CR]license_hint\f[R] and
-authoritative\. \f[I]text\f[R] is per\-file evidence: each file the license scan matched,
-with the SPDX id it matched for \f[I]that file\f[R] alone\.
+The two are shown side by side, and never reconciled\. \f[I]declared\f[R] is the
+package\-level expression, carried verbatim from the recipe's
+\f[CR]license_hint\f[R], and it's the authoritative one\. \f[I]text\f[R] is evidence, per file:
+every file the license scan matched, with the SPDX id it matched for \f[I]that
+file\f[R] alone\.
 .PP
-They can disagree, and the disagreement is usually not a defect \-\- a vendored
-source file under a compatible license the package\-level expression does not
-name is ordinary\. The command's job is to put it in front of a human, not to
-rule on it\.
+They can disagree, and usually that's not a bug\. A vendored source file under
+a compatible license that the package\-level expression doesn't name is
+completely ordinary\. This command's job is to put that in front of a human,
+not to rule on it\.
 
-.SS "What cannot be identified"
+.SS "What can't be identified?"
 .PP
-Two states are called out rather than passed over, because an unknown that
-looks like an answer is worse than an unknown that says so:
+Two states get called out instead of passed over\. An unknown that looks like
+an answer is worse than an unknown that says so\.
 .TP
 \f[B]\f[CB]unidentified\f[B]\f[R]
 The expression uses the SPDX \f[CR]LicenseRef\-\f[R] (or \f[CR]DocumentRef\-\f[R]) escape
-hatch, which is part of the SPDX standard but names a license no id
+hatch\. That's part of the SPDX standard, but it names a license no SPDX id
 resolves\.
 .TP
 \f[B]\f[B]no text\f[B]\f[R]
-\f[B][license] files\f[R] is empty: the license scan matched nothing in the
-source tree, so no license text was installed and the declared expression
-stands on the recipe's hint alone\.
+\f[B][license] files\f[R] is empty\. The license scan matched nothing in the
+source tree, so no license text was installed, and the declared
+expression stands on the recipe's hint alone\.
 .PP
-The two are independent \-\- a package can be either, both or neither\.
+The two are independent\. A package can be either, both or neither, and
 \f[CR]\-\-unknown\f[R] is the standing report of everything in either state\.
 
-.SS "Which set answers"
+.SS "Installed, or in the repository?"
 .PP
-A \f[I]name\f[R] is resolved against the installed set first and the repository chain
-second, and the report says which answered: \f[CR](installed)\f[R] or \f[CR](repo)\f[R]\. "What am
-I running" and "what would I be agreeing to" are both questions about one name,
-and \f[CR]\-\-all\f[R] forces the second\.
+A \f[I]name\f[R] is looked up in the installed set first, and the repository chain
+second\. The report tells you which one answered: \f[CR](installed)\f[R] or \f[CR](repo)\f[R]\.
+"What am I running" and "what would I be agreeing to" are both questions
+about one name\. \f[CR]\-\-all\f[R] forces the second one\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-text\f[B]\f[R]
-Print the license text, each file under a \f[CR]==>\f[R] \f[I]path\f[R] \f[CR]<==\f[R] header, in the
-order \f[B][license] files\f[R] lists them\. Requires a \f[I]name\f[R]\.
+Print the license text, each file under a \f[CR]==>\f[R] \f[I]path\f[R] \f[CR]<==\f[R] header, in
+the order \f[B][license] files\f[R] lists them\. Needs a \f[I]name\f[R], and the package
+has to be installed, because it reads the installed files\.
 .IP
-Exits non\-zero when there is nothing to print, rather than succeeding
-silently: a caller that asked for the license text must not be able to read
-an empty answer as a permissive license\. A file that cannot be read warns
-on standard error and the others still print\.
+It exits non\-zero when there's nothing to print, instead of succeeding
+silently\. If you asked for the license text, an empty answer must never
+look like a permissive license\. A file that can't be read gets a warning
+on stderr, and the others still print\.
 .TP
 \f[B]\f[CB]\-\-files\f[B]\f[R]
-List the license files as \f[I]spdx path\f[R], one per line \-\- the per\-file
-evidence without the surrounding block\. Requires a \f[I]name\f[R]\.
+List the license files as \f[I]spdx path\f[R], one per line\. That's the per\-file
+evidence, without the block around it\. Needs a \f[I]name\f[R]\.
 .TP
 \f[B]\f[CB]\-\-unknown\f[B]\f[R]
-Report only the packages that are \f[CR]unidentified\f[R] or ship no text, each with
-the reason, followed by a count of how many of the listed rows that is\.
-Exits zero: it is a report, not a check\.
+Report only the packages that are \f[CR]unidentified\f[R] or ship no text, each
+with the reason, followed by a count of how many rows that is\. Exits zero:
+it's a report, not a check\.
 .TP
 \f[B]\f[CB]\-\-summary\f[B]\f[R]
-Count packages per license id instead of listing them, commonest first,
+Count packages per license id instead of listing them, most common first,
 with totals underneath\.
 .IP
-A count is followed by (\f[I]N\f[R] optional) when \f[I]N\f[R] of those packages name the
-id only on a branch of an \f[CR]OR\f[R]: a license they are offered, not one they
-are bound by\. Without that split a dual\-licensed corpus reads as far more
-encumbered than it is, which is the misreading this report exists to
-prevent\.
+A count is followed by (\f[I]N\f[R] optional) when \f[I]N\f[R] of those packages only name
+the id on one branch of an \f[CR]OR\f[R]\. That's a license you're offered, not one
+you're bound by\. Without that split, a dual\-licensed set reads as far
+more encumbered than it really is, and avoiding that misreading is the
+point of this report\.
 .TP
 \f[B]\f[CB]\-\-match=\f[B]\f[BI]GLOB\f[B]\f[R]
-Report only packages whose expression names a matching license id or \f[CR]WITH\f[R]
-exception\. Case\-insensitive \-\- SPDX ids are, and their canonical spelling
-is not something to have to reproduce \-\- with \f[CR]*\f[R] and \f[CR]?\f[R] globbing (\f[CR]GPL\-*\f[R])\.
-Each row then says which term matched, and whether the package is actually
-bound by it\.
+Report only packages whose expression names a matching license id or
+\f[CR]WITH\f[R] exception\. Case\-insensitive, because SPDX ids are, and nobody
+should have to reproduce their canonical spelling\. \f[CR]*\f[R] and \f[CR]?\f[R] glob
+(\f[CR]GPL\-*\f[R])\. Each row then says which term matched, and whether the package
+is actually bound by it\.
 .IP
-A filter rather than a report, applied before every other one, so it
+It's a filter, not a report, and it applies before everything else\. So it
 narrows the listing, the summary and the policy check alike\.
 .TP
 \f[B]\f[CB]\-\-mismatch\f[B]\f[R]
-Report packages shipping a license file whose detected id the declared
-expression does not name, with the file each came from\.
+Report packages that ship a license file whose detected id the declared
+expression doesn't name, with the file each one came from\.
 .IP
-A review aid, not a defect list\. A vendored source file under a compatible
-license the package\-level expression does not mention is ordinary\. The
-grant suffix is not a mismatch either: declaring \f[CR]GPL\-2\.0\-or\-later\f[R] while
-shipping the text of \f[CR]GPL\-2\.0\-only\f[R] is how a GPL package is normally
-packaged, and comparing those verbatim reported two thirds of a real
-installed set as disagreeing with itself\.
+It's a review aid, not a list of defects\. A vendored source file under a
+compatible license is ordinary\. The grant suffix isn't a mismatch either:
+declaring \f[CR]GPL\-2\.0\-or\-later\f[R] while shipping the text of \f[CR]GPL\-2\.0\-only\f[R] is
+how a GPL package is normally packaged\. Comparing those verbatim reported
+two thirds of a real installed set as disagreeing with itself\.
 .TP
 \f[B]\f[CB]\-\-check\f[B]\f[R]
-Check the reported set against \f[CR][license]\f[R] in pkg\.toml(5) and exit 1 if
+Check the reported set against \f[CR][license]\f[R] in pkg\.toml(5), and exit 1 if
 anything violates it, naming the refused term on each row\.
 .IP
-This is the report for what is \f[I]already\f[R] installed, which the install\-time
-gate never saw: a policy written on Tuesday has nothing to say about what
-arrived on Monday until something asks\. It never prompts and never changes
-anything\.
+This is for what's \f[I]already\f[R] installed\. A policy written on Tuesday has
+nothing to say about what arrived on Monday, until something asks\. It
+never prompts and never changes anything\.
 .IP
-With no \f[CR][license]\f[R] table configured it says so and exits 0\. That is not a
-clean bill of health, and it does not claim to be one\.
+With no \f[CR][license]\f[R] table configured, it says so and exits 0\. That's not
+a clean bill of health, and it doesn't pretend to be one\.
 .TP
 \f[B]\f[CB]\-\-all\f[B]\f[R]
 Report the repository chain instead of the installed set\. With a \f[I]name\f[R],
-answer from the chain rather than preferring the installed copy\.
+answer from the chain instead of preferring the installed copy\.
 .PP
-All global options apply; see pkg(1)\. \f[CR]\-\-collapse\f[R] accepts \f[CR]main\f[R] (the default)
-and \f[CR]none\f[R]; \f[CR]sets\f[R] and \f[CR]roots\f[R] explain an installed set from its selection
-roots, which only pkg\-list(1) can do\.
+\f[CR]\-\-summary\f[R], \f[CR]\-\-unknown\f[R], \f[CR]\-\-mismatch\f[R] and \f[CR]\-\-check\f[R] are separate reports:
+ask for one at a time\. They, and \f[CR]\-\-match\f[R], work over a set, so they take no
+\f[I]name\f[R]\.
+.PP
+All global options apply; see pkg(1)\. \f[CR]\-\-collapse\f[R] accepts \f[CR]main\f[R] (the
+default) and \f[CR]none\f[R]\. \f[CR]sets\f[R] and \f[CR]roots\f[R] explain an installed set from its
+selection roots, which only pkg\-list(1) can do\.
 
 .SH "OUTPUT"
 
@@ -146,9 +154,9 @@ tzdata          LicenseRef\-public\-domain  [/data]  (unidentified, no text)
 .fi
 .RE
 .PP
-The bracket is the runtime subpackages the row collapsed, as in pkg\-list(1)\.
-The parenthesised trailing flag is never a second license: silence means the
-expression is an SPDX id and the text is on disk\.
+The bracket lists the runtime subpackages the row collapsed, same as
+pkg\-list(1)\. The flag in parentheses at the end is never a second license\.
+No flag means the expression is an SPDX id and the text is on disk\.
 
 .SS "One package"
 .RS
@@ -162,11 +170,11 @@ text:      /usr/share/pkg\-licenses/acl/doc/COPYING       GPL\-2\.0\-only
 .fi
 .RE
 .PP
-One block per distinct license fact rather than per subpackage: \f[CR][license]\f[R] is
-the same table across a source build, so printing it once per subpackage would
-repeat itself\. Two blocks under one name therefore mean something real \-\- a
-half\-upgraded package, or subpackages that genuinely differ\. \f[CR]\-\-collapse=none\f[R]
-asks for a block per subpackage anyway\.
+You get one block per distinct license fact, not one per subpackage\.
+\f[CR][license]\f[R] is the same table across a whole source build, so printing it
+for each subpackage would just repeat itself\. Two blocks under one name
+therefore mean something real: a half\-upgraded package, or subpackages that
+genuinely differ\. \f[CR]\-\-collapse=none\f[R] asks for a block per subpackage anyway\.
 
 .SS "A summary"
 .RS
@@ -194,7 +202,7 @@ p7zip    LGPL\-2\.1\-or\-later AND LicenseRef\-unRAR  [/bin]  (denied: LicenseRe
 
 .SH "EXAMPLES"
 
-.SS "What is this machine licensed under"
+.SS "What is this machine licensed under?"
 .RS
 .PP
 .nf
@@ -202,7 +210,7 @@ pkg license
 .fi
 .RE
 
-.SS "What cannot be identified"
+.SS "What can't be identified?"
 .RS
 .PP
 .nf
@@ -210,7 +218,7 @@ pkg license \-\-unknown
 .fi
 .RE
 
-.SS "What is this machine mostly licensed under"
+.SS "What is it mostly licensed under?"
 .RS
 .PP
 .nf
@@ -218,7 +226,7 @@ pkg license \-\-summary
 .fi
 .RE
 
-.SS "Is there any AGPL here, and am I bound by it"
+.SS "Is there any AGPL here, and am I bound by it?"
 .RS
 .PP
 .nf
@@ -226,7 +234,7 @@ pkg license \-\-match \(aqAGPL\-*\(aq
 .fi
 .RE
 
-.SS "Does anything installed violate the configured policy"
+.SS "Does anything installed violate my policy?"
 .RS
 .PP
 .nf
@@ -234,7 +242,7 @@ pkg license \-\-check
 .fi
 .RE
 
-.SS "Where a shipped license file says something the package does not"
+.SS "Where does a shipped license file disagree with its package?"
 .RS
 .PP
 .nf
@@ -252,7 +260,7 @@ pkg license openssl \-\-text | less
 .fi
 .RE
 
-.SS "What a package you have not installed would commit you to"
+.SS "What would a package I haven't installed commit me to?"
 .RS
 .PP
 .nf
@@ -278,7 +286,7 @@ pkg \-\-json license \e
 .fi
 .RE
 
-.SS "Everything shipping no license text"
+.SS "Everything that ships no license text"
 .RS
 .PP
 .nf
@@ -299,46 +307,47 @@ pkg \-\-json license \e
 .SH "EXIT STATUS"
 .TP
 \f[B]\f[CB]0\f[B]\f[R]
-The question was answered \-\- including an answer of "six packages cannot be
-identified"\.
+The question was answered\. That includes an answer like "six packages
+can't be identified"\.
 .TP
 \f[B]\f[CB]1\f[B]\f[R]
-\f[CR]\-\-check\f[R] found a violation; \f[CR]\-\-text\f[R] had no license text to print; an
-unusable argument; a name in neither the installed set nor the chain, which
-reports both failures\.
+\f[CR]\-\-check\f[R] found a violation, \f[CR]\-\-text\f[R] had no license text to print, an
+argument was unusable, or the name is in neither the installed set nor
+the chain (and the error reports both misses)\.
 .IP
-A \f[CR]\-\-check\f[R] violation is a successful report, not a failed command: under
+A \f[CR]\-\-check\f[R] violation is a successful report, not a failed command\. Under
 \f[CR]\-\-json\f[R] the document still carries \f[B]ok: true\f[R], and the verdict rides on
 this exit code alone\. Same split as pkg\-check\-update(1)\.
 
 .SH "FILES"
 .TP
 \f[B]\f[CB]/usr/share/pkg\-licenses/<pkg>/\f[B]\f[R]
-License text as installed by the build, at the paths \f[B][license] files\f[R]
-records\.
+License text as the build installed it, at the paths
+\f[B][license] files\f[R] records\.
 .TP
 \f[B]\f[CB]/var/lib/pkg/installed/\f[B]\f[R]
 The manifests every answer is read from\.
 .TP
 \f[B]\f[CB]/etc/pkg\.toml\f[B]\f[R]
-The \f[CR][license]\f[R] policy \f[CR]\-\-check\f[R] evaluates\. See pkg\.toml(5)\.
+The \f[CR][license]\f[R] policy that \f[CR]\-\-check\f[R] evaluates\. See pkg\.toml(5)\.
 
 .SH "NOTES"
 .PP
-Every judgement about an expression goes through the parse in \f[CR]pkg\-format\f[R],
-never a test over the raw string\. The difference between \f[B]Apache\-2\.0 OR MIT\f[R]
-and \f[B]GPL\-2\.0\-only AND MIT\f[R] is the whole question: denying Apache\-2\.0 leaves
-the first installable under MIT and makes no difference to the second, and a
-denial over the id list gets both wrong in opposite directions\.
+Every judgement about an expression goes through the parser in \f[CR]pkg\-format\f[R],
+never a test on the raw string\. The difference between
+\f[B]Apache\-2\.0 OR MIT\f[R] and \f[B]GPL\-2\.0\-only AND MIT\f[R] is the whole question\.
+Denying Apache\-2\.0 leaves the first one installable under MIT, and makes no
+difference to the second\. A denial that only looked at the list of ids would
+get both wrong, in opposite directions\.
 .PP
-Not here yet: prompting before accepting a license, the cache of what has
-already been accepted, and the gate that applies \f[CR][license]\f[R] at install time
-rather than after the fact\. Those need a terminal and a decision record; this
-command reports, and reporting needs neither\.
+Not here yet: prompting before you accept a license, a cache of what you
+already accepted, and a gate that applies \f[CR][license]\f[R] at install time instead
+of after the fact\. Those need a terminal and a record of decisions\. This
+command only reports, and reporting needs neither\.
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-info(1), pkg\-list(1), pkg\-query(1), pkg\.toml(5), pkg\-state(5),
-pkg\-subpkgs(7)
+pkg(1), pkg\-info(1), pkg\-list(1), pkg\-query(1), pkg\-check\-update(1),
+pkg\.toml(5), pkg\-state(5), pkg\-subpkgs(7)
 .PP
 \f[I]docs/design/format\.md\f[R], \f[I]docs/design/sbom\.md\f[R]

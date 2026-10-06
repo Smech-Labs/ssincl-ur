@@ -10,66 +10,72 @@ pkg\-bundle \- produce or install an offline \.pkgtar bundle
 \f[I]DIR\f[R]] [\f[CR]\-\-closure\f[R] \f[I]SPEC\f[R]]\.\.\. [\f[CR]\-\-sign\-key\f[R] \f[I]FILE\f[R]] [\f[CR]\-\-full\-closure\f[R]]
 .PP
 \f[CR]pkg bundle install\f[R] \f[I]bundle\f[R] [\f[CR]\-\-spec\f[R] \f[I]SPEC\f[R]]\.\.\. [\f[CR]\-\-full\-closure\f[R]]
-[\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-dry\-run\f[R]]
+[\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-trust\-key\-file\f[R] \f[I]FILE\f[R]]\.\.\. [\f[CR]\-\-no\-verify\f[R]]
+[\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-force\f[R]] [\f[CR]\-\-keep\-staged\f[R]]
 
 .SH "DESCRIPTION"
 .PP
-A \f[I]\.pkgtar\f[R] bundle is a self\-contained transfer format: the manifests of a
-resolved closure, their payload blobs, and the TUF metadata needed to verify
-them, in one file\.
+Sometimes a repository URL just doesn't reach\. The machine is on the other side
+of an air gap, or on a network that can't see the repository server, or you
+want to hand somebody your build on a USB stick\. A \f[I]\.pkgtar\f[R] bundle is for
+exactly that\.
 .PP
-This is how packages cross a boundary that a repository URL cannot: an air gap,
-removable media, a machine on a network that cannot reach the repository
-server\.
+It's one file\. Inside are the manifests of a set of packages, their payload
+blobs, and the TUF metadata that lists them\. You make one with
+\f[CR]pkg bundle create\f[R], carry it over, and install it with \f[CR]pkg bundle install\f[R]\.
+.PP
+If what you want is to keep an air\-gapped machine up to date over time, look at
+pkg\-offline(1) instead\. It builds on the same format, but it only carries what
+actually changed\.
 
-.SS "create"
+.SS "A bundle carries what you name"
 .PP
-Collects the manifests and payloads of the packages it is told to bundle and
-writes them into one archive, alongside TUF metadata signed as the bundle is
-written, listing exactly the manifests it carries\.
+Nothing more\. That's the default, and it's deliberate: the common case is
+handing over something you built\. Expand a 40 KB package's closure and the
+distribution's libc comes along behind it, and the machine receiving it almost
+always has libc already\.
 .PP
-A bundle carries what it names and nothing else\. \f[CR]\-\-full\-closure\f[R] additionally
-resolves those packages' runtime requirements through the chain and carries
-whatever they reach, for the bundle that must install where none of its
-dependencies exist \-\- an air\-gapped machine being seeded, a customer drop\. It
-is off by default because the common case is handing over what you built:
-expanding a 40 KB package's closure drags the distribution's libc in behind it,
-and the machine receiving it usually has libc already\. That metadata is what a
-repository populated by \f[B]bundle install\f[R] reads as its current set, which is
-why it is generated rather than copied from a repository: a repository's own
-\f[I]targets\.json\f[R] names that repository's current set, so a closure spanning a
-chain would travel with its dependencies unlisted\. It says what the bundle
-carries, never whether to trust it \-\- \f[I]root\.json\f[R] does not travel in a bundle\.
-The key is the pkg\-keygen(1) build key unless \f[CR]\-\-sign\-key\f[R] names another\. The
-chain is the configured one, from \f[CR]/etc/pkg/repos\.d\f[R]; when nothing is
-configured, it is the single local repository at \f[CR]\-\-repo\f[R]\. Payloads are fetched
-the way pkg\-install(1) fetches them: read from local repository directories,
-downloaded from remote ones\.
+\f[CR]\-\-full\-closure\f[R] is for when it doesn't\. It also resolves the runtime
+requirements of the packages you named, through the chain, and carries
+everything they reach\. That's the bundle you want for an air\-gapped machine
+being seeded from nothing, or a drop for a customer\.
+
+.SS "What gets bundled?"
 .PP
-\f[CR]\-\-from\-repo\-dir\f[R] adds one local repository directory \-\- typically a
-pkg\-build(1) output \-\- on top of that chain for this command only, as if it had
-a drop\-in with the highest priority, and takes its \f[I]metadata/\f[R] as the
-\f[CR]\-\-tuf\-dir\f[R]\.
+With \f[CR]\-\-closure\f[R], the roots are the specs you give; see SPECS\.
 .PP
-The closure's roots come from \f[CR]\-\-closure\f[R] when it is given; see \f[CR]SPECS\f[R]\.
-Without it, the roots are everything the repository behind \f[CR]\-\-tuf\-dir\f[R]
-currently ships: every package manifest its signed \f[I]targets\.json\f[R] lists, every
-subpackage\. That is the form for a pkg\-build(1) output repository: bundle the
-directory, not a list of names\. Each such root must resolve through the chain
-to exactly the build \f[I]targets\.json\f[R] lists: the pkg\-meta whose digest
-\f[I]targets\.json\f[R] signs, not merely the same version, since two repositories
-routinely carry one version built to different bytes\. When the repository is
-not in the chain, or a higher\-priority repository carries the same name, the
-bundle is refused naming those packages:
+Without it, the roots are everything one repository currently ships: every
+package manifest its signed \f[I]targets\.json\f[R] lists, every subpackage\. That
+repository is the one behind \f[CR]\-\-tuf\-dir\f[R], or \f[CR]\-\-from\-repo\-dir\f[R]\. This is the
+form for a pkg\-build(1) output\. You bundle the directory, not a list of names\.
+.PP
+Each of those roots has to resolve through the chain to exactly the build
+\f[I]targets\.json\f[R] lists\. That means the pkg\-meta whose digest \f[I]targets\.json\f[R]
+signs, not just the same version\. Two repositories quite often carry the same
+version built to different bytes\. If the repository isn't in the chain, or a
+higher\-priority repository carries the same name, the bundle is refused and
+the packages are named:
 .RS
 .PP
 .nf
 error: bundle: the chain does not resolve the packages /home/u/work/out/metadata lists to those builds \-\- configure that repo in repos\.d, above the repos it builds on, or pass \-\-from\-repo\-dir: which/bin 2\.25\-9 (the chain resolves another build: 2\.25\-9)
 .fi
 .RE
+
+.SS "Which chain?"
 .PP
-Because a bundle must be complete to be useful, a held set member \-\- one no
-repository in the chain pins \-\- is fatal, exactly as for pkg\-compose(1):
+The configured one, from \f[CR]/etc/pkg/repos\.d\f[R]\. When nothing is configured, it's
+the single local repository at \f[CR]\-\-repo\f[R]\. Payloads are fetched the way
+pkg\-install(1) fetches them: read from local repository directories,
+downloaded from remote ones\.
+.PP
+\f[CR]\-\-from\-repo\-dir\f[R] puts one more local repository on top of that chain, for
+this command only\. Typically it's a pkg\-build(1) output\. It behaves as if it
+had a drop\-in with the highest priority, and its \f[I]metadata/\f[R] doubles as the
+\f[CR]\-\-tuf\-dir\f[R]\. So bundling your own build needs no repos\.d edit at all\.
+.PP
+A bundle has to be complete to be useful\. So a held set member, one that no
+repository in the chain pins, is fatal here, just like for pkg\-compose(1):
 .RS
 .PP
 .nf
@@ -77,32 +83,51 @@ error: bundle: set member(s) no repo in the chain pins: bzip2, tar
 .fi
 .RE
 
-.SS "install"
+.SS "Why sign new metadata?"
 .PP
-Installs the bundle onto this system\. The transaction is recorded in the client
-state like any other install, so pkg\-remove(1) and pkg\-autoremove(1) see those
-packages afterwards\.
+The bundle's TUF metadata is signed as the bundle is written, and it lists
+exactly the manifests the bundle carries\. It isn't copied from a repository\. A
+repository's own \f[I]targets\.json\f[R] names that repository's current set, so a
+closure that spans a chain would travel with its dependencies unlisted\. And
+when a bundle is unpacked into a repository, that list is what the repository
+reads as its current set\.
 .PP
-The bundle is its own index and its own payload store, both held in memory:
-nothing is written to a repository directory, and the machine needs no
-repository configured to accept one\. Every manifest states its package name and
-its subpackage separately, so the names come out of the bundle itself; each is
-installed as its runtime content, exactly as \f[CR]pkg install <name>\f[R] would, plus
-whatever \f[B][install] include_subpkgs\f[R] adds\. A bundle carrying \f[I]hello/bin\f[R],
-\f[I]hello/debug\f[R] and forty\-six \f[I]hello/lang/*\f[R] installs \f[I]hello/bin\f[R] and leaves the
-rest carried but uninstalled\.
+That metadata says what the bundle carries\. It never says whether to trust it:
+\f[I]root\.json\f[R] does not travel in a bundle\. The key is your pkg\-keygen(1) build
+key, unless \f[CR]\-\-sign\-key\f[R] names another\.
+
+.SS "Installing a bundle"
 .PP
-\f[CR]\-\-spec\f[R] narrows that to the specs named; \f[CR]\-\-full\-closure\f[R] widens it to every
-manifest the bundle carries\.
+\f[CR]pkg bundle install\f[R] puts the bundle's packages on this system\. It's recorded
+in the client state like any other install, so pkg\-remove(1) and
+pkg\-autoremove(1) see those packages afterwards\.
 .PP
-Trust is the per\-manifest signature, checked before anything is planned,
-against the key that signs that package name on this system, or any
-\f[CR]\-\-trust\-key\f[R]\. \f[I]root\.json\f[R] never travels in a bundle, so that signature is the
-only trust on this path \-\- the same rule, and the same code, as pkg\-offline(1)\.
+The bundle is its own index and its own payload store, both held in memory\.
+Nothing is written to a repository directory, and the machine doesn't need any
+repository configured to accept one\.
 .PP
-A bundle is not a repository\. If a persistent one is wanted, the layout inside
-a \f[I]\.pkgtar\f[R] is the repository layout, so unpacking the tar into a directory
-produces one\.
+Every manifest states its package name and its subpackage separately, so the
+names come straight out of the bundle\. Each name is installed as its runtime
+content, exactly like \f[CR]pkg install <name>\f[R] would, plus whatever
+\f[B][install] include_subpkgs\f[R] adds\. A bundle carrying \f[I]hello/bin\f[R],
+\f[I]hello/debug\f[R] and forty\-six \f[I]hello/lang/*\f[R] installs \f[I]hello/bin\f[R], and leaves
+the rest carried but not installed\.
+.PP
+\f[CR]\-\-spec\f[R] narrows that down to the specs you name\. \f[CR]\-\-full\-closure\f[R] widens it to
+every manifest in the bundle\.
+
+.SS "Who vouches for it?"
+.PP
+The signature on each manifest, and nothing else\. It's checked before anything
+is planned, against the key that signs that package name on this system, or
+any \f[CR]\-\-trust\-key\f[R] you pass\. Since \f[I]root\.json\f[R] never travels in a bundle, that
+signature is the only trust on this path\. It's the same rule, and the same
+code, as pkg\-offline(1); see TRUST there for the long version\.
+
+.SS "A bundle is not a repository"
+.PP
+But it's close\. The layout inside a \f[I]\.pkgtar\f[R] is the repository layout, so if
+you want a persistent repository, untar it into a directory and you have one\.
 
 .SH "SPECS"
 .PP
@@ -118,83 +143,89 @@ Exactly one subpackage\. The name is split at the first \f[CR]/\f[R], so
 \f[B]\f[CB]+\f[B]\f[BI]set\f[B]\f[R]
 Every member of a set published across the chain\. See pkg\-sets(7)\.
 .PP
-\f[I]name\f[R]=\f[I]version\f[R] is refused\. A bundle is built from the chain's current set, so
-a pin could only restate what is already current or name something the current
-set does not carry\.
+The restriction: \f[I]name\f[R]=\f[I]version\f[R] is refused\. A bundle is built from the
+chain's current set, so a pin could only repeat what's already current, or name
+something the current set doesn't carry\.
 
 .SH "OPTIONS"
 
 .SS "create"
 .TP
 \f[B]\f[CB]\-\-output\f[B] \f[BI]PATH\f[B]\f[R]
-Required\. The \f[I]\.pkgtar\f[R] file to write\.
+Required\. The \f[I]\.pkgtar\f[R] file to write\. It's written beside that path and
+renamed into place, so a failed run never leaves half a bundle there\.
 .TP
 \f[B]\f[CB]\-\-from\-repo\-dir\f[B] \f[BI]DIR\f[B]\f[R]
 A local repository to bundle from, put on top of the configured chain for
-this command only\. Its \f[I]metadata/\f[R] is the \f[CR]\-\-tuf\-dir\f[R] unless one is given\.
-Cannot be combined with \f[CR]\-\-repo\-url\f[R], which replaces the configured chain
-rather than adding to it\.
+this command only\. Its \f[I]metadata/\f[R] is the \f[CR]\-\-tuf\-dir\f[R] unless you give one\.
+Can't be combined with \f[CR]\-\-repo\-url\f[R], which replaces the configured chain
+instead of adding to it\.
 .TP
 \f[B]\f[CB]\-\-tuf\-dir\f[B] \f[BI]DIR\f[B]\f[R]
-A repository's \f[I]metadata/\f[R] directory, whose \f[I]targets\.json\f[R] supplies the
-roots when \f[CR]\-\-closure\f[R] is omitted\. Required unless \f[CR]\-\-from\-repo\-dir\f[R] or
-\f[CR]\-\-closure\f[R] is given\. Nothing from it is embedded: the bundle's metadata is
-signed at bundle time\.
+A repository's \f[I]metadata/\f[R] directory\. Its \f[I]targets\.json\f[R] supplies the roots
+when \f[CR]\-\-closure\f[R] is left out\. Required unless \f[CR]\-\-from\-repo\-dir\f[R] or
+\f[CR]\-\-closure\f[R] is given\. Nothing from it is embedded; the bundle's metadata
+is signed at bundle time\.
 .TP
 \f[B]\f[CB]\-\-sign\-key\f[B] \f[BI]FILE\f[B]\f[R]
-Ed25519 private key, 32 raw bytes, to sign the bundle's TUF metadata with
-\-\- the format pkg\-sign(1) reads\. Defaults to the pkg\-keygen(1) build key\.
+The Ed25519 private key, 32 raw bytes, to sign the bundle's TUF metadata
+with\. That's the format pkg\-sign(1) reads\. Defaults to the pkg\-keygen(1)
+build key\.
 .TP
 \f[B]\f[CB]\-\-full\-closure\f[B]\f[R]
 Also carry everything the named packages need at runtime, resolved through
-the chain\. Without it the bundle is exactly what it names\.
+the chain\. Without it, the bundle is exactly what it names\.
 .TP
 \f[B]\f[CB]\-\-closure\f[B] \f[BI]SPEC\f[B]\f[R]
-Repeatable\. The roots of the closure\. Omitted: every package the
-\f[CR]\-\-tuf\-dir\f[R] repository currently ships\.
+Can be repeated\. The roots of the closure\. Left out, it's every package
+the \f[CR]\-\-tuf\-dir\f[R] repository currently ships\.
 
 .SS "install"
 .PP
 Takes the bundle path, plus:
 .TP
 \f[B]\f[CB]\-\-spec\f[B] \f[BI]SPEC\f[B]\f[R]
-Repeatable\. Install only these, in the spec grammar of pkg(1) (\f[I]name\f[R],
-\f[I]name\f[R]/\f[I]subpkg\f[R]), resolved against the bundle rather than the chain\.
-Default: every name the bundle carries, as its runtime content\.
+Can be repeated\. Install only these, in the spec grammar of pkg(1)
+(\f[I]name\f[R], \f[I]name\f[R]/\f[I]subpkg\f[R]), resolved against the bundle instead of the
+chain\. By default, every name the bundle carries, as its runtime content\.
 .TP
 \f[B]\f[CB]\-\-full\-closure\f[B]\f[R]
 Install every manifest in the bundle, debug symbols and translations
 included\.
 .TP
 \f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
-Repeatable\. A key a bundled manifest may be signed with, beyond the keys
-that signed what this system already runs\. For a rotated key, a repository
-this system has never installed from, or a first bundle onto a bare
-machine\.
+Can be repeated\. A key a bundled manifest may be signed with, on top of the
+keys that signed what this system already runs\. You need it for a rotated
+key, a repository this system has never installed from, or the first
+bundle onto a bare machine\.
 .TP
 \f[B]\f[CB]\-\-trust\-key\-file\f[B] \f[BI]FILE\f[B]\f[R]
-Repeatable\. A file holding such keys, one per line; blank lines and lines
-starting with \f[CR]#\f[R] are ignored\.
+Can be repeated\. A file with such keys, one per line\. Blank lines and
+anything after a \f[CR]#\f[R] are skipped, and a file with no key in it is refused\.
 .TP
 \f[B]\f[CB]\-\-no\-verify\f[B]\f[R]
-Apply without checking manifest signatures\. Discards the only trust on this
-path; lab use\.
+Apply without checking manifest signatures at all\. That throws away the
+only trust on this path, so it's for the lab, and it warns on stderr\. It
+also sticks: the key each installed manifest names is trusted for later
+bundles, until that package is removed\. Refused together with a trust
+key; say one or the other\.
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
-Print the plan and stop\.
+Print the plan, change nothing\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-Proceed past a dependency the bundle cannot satisfy, and past a pre\-flight
-GC blocker\. Reported, never silenced, and it makes the command confirm\.
+Push past a dependency the bundle can't satisfy, and past a pre\-flight GC
+blocker\. Everything it overrides is reported, never silenced, and passing
+it makes the command ask for confirmation\.
 .TP
 \f[B]\f[CB]\-\-keep\-staged\f[B]\f[R]
-Keep payloads an earlier \f[CR]pkg stage\-update\f[R] left staged\.
+Keep payloads that an earlier \f[CR]pkg stage\-update\f[R] staged, after they're
+installed\.
 .PP
-All global options apply; see pkg(1)\. For \f[CR]create\f[R], a configured chain takes
-precedence over \f[CR]\-\-repo\f[R], so to bundle from a bare repository directory on a
-machine that has repositories configured, pass \f[CR]\-\-repos\-dir /nonexistent\f[R] as
-well\. \f[CR]install\f[R] reads no repository at all: the bundle is the index and the
-store\.
+All global options apply; see pkg(1)\. For \f[CR]create\f[R], a configured chain wins
+over \f[CR]\-\-repo\f[R]\. So to bundle from a bare repository directory on a machine that
+has repositories configured, pass \f[CR]\-\-repos\-dir /nonexistent\f[R] as well\. \f[CR]install\f[R]
+reads no repository at all: the bundle is the index and the store\.
 
 .SH "EXAMPLES"
 
@@ -211,7 +242,7 @@ pkg \-\-repo /srv/repo/Common \-\-repos\-dir /nonexistent bundle create \e
 .fi
 .RE
 
-.SS "Bundling explicit packages"
+.SS "Bundling a few packages"
 .RS
 .PP
 .nf
@@ -242,10 +273,10 @@ pkg bundle create \-\-from\-repo\-dir ~/work/out \e
 .fi
 .RE
 
-.SS "The full air\-gap round trip"
+.SS "The whole air\-gap round trip"
 .PP
-On the connected side\. The isolated machine cannot fetch what the set depends
-on, so this is a \f[CR]\-\-full\-closure\f[R] bundle:
+On the connected side\. The isolated machine can't fetch what the set depends
+on, so this has to be a \f[CR]\-\-full\-closure\f[R] bundle:
 .RS
 .PP
 .nf
@@ -257,7 +288,7 @@ pkg bundle create \e
 .fi
 .RE
 .PP
-On the isolated side, one step \-\- the bundle installs itself:
+On the isolated side, it's one step:
 .RS
 .PP
 .nf
@@ -276,8 +307,8 @@ pkg bundle install /mnt/usb/console\.pkgtar \-\-dry\-run
 .fi
 .RE
 .PP
-The bundle's layout is the repository layout, so its contents can also be read
-without pkg at all, or unpacked and inspected as a repository:
+The bundle's layout is the repository layout, so you can read it without pkg
+at all, or unpack it and check it as a repository:
 .RS
 .PP
 .nf
@@ -296,7 +327,9 @@ pkg \-vvv bundle create \-\-from\-repo\-dir ~/work/out \e
 .fi
 .RE
 
-.SS "Sizing a bundle before building it"
+.SS "Sizing a full\-closure bundle before building it"
+.PP
+A compose dry run resolves the same closure and writes nothing:
 .RS
 .PP
 .nf
@@ -306,10 +339,11 @@ pkg \-\-json compose root \-\-output /tmp/x \e
 .fi
 .RE
 
-.SS "Seeding a fresh machine from media"
+.SS "Seeding a fresh machine"
 .PP
-A bare machine has no installed package to learn a trust key from, so the first
-bundle names one:
+A bare machine has no installed package to learn a trust key from, so the
+first bundle names one\. Without it, the install refuses before planning
+anything:
 .RS
 .PP
 .nf
@@ -320,9 +354,9 @@ pkg bundle install /mnt/usb/console\.pkgtar
 
 .SH "EXIT STATUS"
 .PP
-0 on success, 1 on any failure: no signing key, an unresolvable closure, a held
-set member, a version\-pinned spec, a root the chain resolves to another build,
-a missing payload, a malformed bundle, or a write error\.
+0 on success\. 1 on any failure: no signing key, a closure that doesn't
+resolve, a held set member, a version\-pinned spec, a root the chain resolves to
+another build, a missing payload, a malformed bundle, or a write error\.
 
 .SH "SEE ALSO"
 .PP

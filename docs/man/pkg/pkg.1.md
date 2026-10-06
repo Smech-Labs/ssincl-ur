@@ -11,160 +11,77 @@ pkg - Ur Project package and composition CLI
 
 # DESCRIPTION
 
-`pkg` is the single client-facing binary of the Ur Project. It installs,
-removes, upgrades, inspects and verifies packages on a running system, manages
-the repositories those packages come from, and composes closures into
-deployable artifacts (filesystem trees, immutable slices, OCI images, bootable
-disk images).
+`pkg` is the one program you talk to on an Ur Project system. It installs,
+removes, upgrades, inspects and verifies packages. It manages the
+repositories those packages come from. And it turns a set of packages into
+something you can deploy: a filesystem tree, an immutable slice, an OCI image
+or a bootable disk image.
 
-The binary is a thin presentation layer. Resolution, transaction application,
-state tracking, signature verification and composition all live in library
-crates; every rule described in these pages is enforced there, not in the
-argument parser.
+It's also a thin layer. Resolving dependencies, applying transactions,
+tracking state, checking signatures and composing images all live in library
+crates. Every rule in these pages is enforced there, not in the argument
+parser, so the same rules hold no matter what is calling them.
 
-Three ideas run through the whole tool and are worth reading before anything
-else:
+This page is the map. Each command has its own page, listed under COMMANDS,
+and the ideas that run through all of them have pages in section 7. Three of
+those ideas are worth reading before anything else, because they're where
+`pkg` behaves differently from what you might expect.
 
-**The chain, not the version**
-:   Repositories are stacked in a precedence order. The first repository in the
-    chain that pins a name answers for that name, full stop. Nothing anywhere
-    in `pkg` picks a package by comparing version numbers. See pkg-chain(7).
+## The chain, not the version
 
-**Convergence, not comparison**
-:   `pkg upgrade` asks whether the installed artifact *is* the artifact the pin
-    names, comparing payload digests. A move between repositories at an
-    identical version is real work; a rebuild that reproduced identical bytes
-    is not; a downgrade needs no special case. See pkg-upgrade(1).
+Repositories are stacked in a precedence order. The first repository in the
+chain that pins a name answers for that name. Full stop. Nothing anywhere in
+`pkg` picks a package by comparing version numbers, so a stale copy in some
+lower repository can never win by being "newer". See pkg-chain(7).
 
-**Selection roots, not a manual flag**
-:   What you explicitly asked for is recorded as a *selection root*. Everything
-    installed that no root reaches is a dependency, and pkg-autoremove(1)
-    sweeps it. Roots record intent (a bare name, a bare set name), never a
-    frozen expansion. See pkg-sets(7).
+## Convergence, not comparison
 
-# GLOBAL OPTIONS
+`pkg upgrade` doesn't ask whether something is newer. It asks whether the
+installed artifact *is* the artifact the pin names, by comparing payload
+digests. So moving between repositories at an identical version is real work,
+a rebuild that came out byte-for-byte identical is no work at all, and a
+downgrade needs no special case. See pkg-upgrade(1).
 
-These are accepted before or after the subcommand and apply to every command.
+## Selection roots, not a manual flag
 
-`--json`
-:   Emit JSON on stdout instead of human text. Errors become
-    "`{"ok": false, "error": "..."}`" on stderr. Schemas are documented per
-    command and in *pkg-cli/JSON.md*. A `--json` run can never answer a
-    confirmation prompt, so system-modifying commands also need `--yes`.
+What you explicitly asked for is recorded as a *selection root*. Everything
+installed that no root reaches is a dependency, and pkg-autoremove(1) sweeps
+it. A root records your intent, a bare name or a bare set name, never a
+frozen list of what that expanded to on the day. See pkg-sets(7).
 
-`-y`, `--yes`
-:   Assume yes: skip the confirmation prompt for system-modifying operations.
-    What is prompted for is governed by the top-level `confirm` key in
-    pkg.toml(5) (`none` | `dangerous` | `destructive` | `all`; default
-    `destructive`). `--yes` is also how a script or a `--json` run proceeds
-    non-interactively, since a prompt cannot be answered without a terminal.
-    `--yes` does *not* bypass the trust-on-first-use prompt in pkg-repo(1).
+# SPECS
 
-`--collapse=`*LEVEL*
-:   How far a human listing folds the subpackages a package was split into.
-    (`bin`, `lib`, `data`, `boot`, `mod` and the rest are content classes
-    assigned by the classifier, not things an operator names --
-    pkg-subpkgs(7).)
+## How do I name a package?
 
-    - `main`: Each package's runtime subpackages collapse into one row carrying
-      the classes in brackets, "**name V-R [/bin, /lib]**"; non-runtime ones
-      (`dev`, `man`, `doc`, `lang`, `server`, `debug`, `debugsrc`, `source`) stay
-      on their own *name/subpkg* row. The default everywhere but pkg-list(1).
+Every command that takes package names accepts the same grammar.
 
-    - `none`: One row per subpackage.
+*name*
+:   The package's runtime content: every subpackage the winning repository
+    carries for that name, minus build-derived output, development content,
+    server daemons and interpreter-bound scripts. There's no *main*
+    subpackage to fall back to. See pkg-subpkgs(7).
 
-    - `sets`, `roots`: Collapse further, onto what the operator selected rather
-      than onto the package name. pkg-list(1) alone can answer these -- the
-      question is about an installed set and the selection roots that produced it
-      -- and `roots` is its default. Asked of anything else, they are refused by
-      name rather than quietly treated as `main`.
+*name*/*subpkg*
+:   One subpackage, checked against the repository. A subpackage the winning
+    repository doesn't carry is refused by name, with a list of what's on
+    offer.
 
-    It applies to the transaction plan (pkg-install(1), pkg-upgrade(1),
-    pkg-remove(1), pkg-autoremove(1), pkg-offline(1)), the closure
-    pkg-compose(1) prints, the name and capability hits of pkg-search(1), and
-    the listing of pkg-list(1). Presentation only: it changes no behaviour, and
-    `--json` is always the flat per-subpackage list.
+*name*=*version*
+:   An explicit version. This is the only form that looks at superseded
+    builds, so it can name an artifact that's no longer current.
 
-`-v`, `-vv`, `-vvv`
-:   Trace what `pkg` is doing, on stderr. stdout stays clean, so `--json | jq`
-    works at any level. Cumulative:
+`+`*set*
+:   A set: a named, unversioned member list, resolved across the whole chain.
+    See pkg-sets(7).
 
-    - `-v`: outcome. One line per phase with its duration and the counts it
-      produced.
+No spec takes an `@`*repo* suffix. The chain decides which repository answers
+for a name, not you, and not the command line.
 
-    - `-vv`: progress. The same phases announced as they start, plus per-repo and
-      per-package step detail.
-
-    - `-vvv`: per-item waterfall. Every manifest read, goal, closure member, blob
-      and fetch URL. Deliberately voluminous.
-
-    Levels past `-vvv` behave as `-vvv`. Verbosity never changes behaviour,
-    exit codes or stdout bytes. The full contract and a per-command map live in
-    *pkg-cli/VERBOSITY.md*.
-
-    Byte counts are printed as magnitudes (**152.4 MiB**). From `-vv` up the
-    exact count rides along with each one (**152.4 MiB (159771259 bytes)**),
-    which is the tier for reconciling a number against something else.
-
-`--no-progress`
-:   Do not draw the download progress line. While `pkg` waits on the network --
-    the per-manifest metadata walk, and each payload fetch -- a single line is
-    repainted on stderr naming what is in flight, how far in it is and how
-    fast:
-
-        metadata Common [ 145/1674]
-        fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
-
-It is already off whenever stderr is not a terminal or `--json` was given, so a
-redirected log, a timer and a pipeline all get nothing to filter; this flag is
-for the interactive run that wants silence anyway. Progress is never drawn for
-a local repository directory or for payloads already staged by
-`pkg stage-update` -- those are file reads, not downloads.
-
-`--state-root` *DIR*
-:   Root directory holding the client state database. Default `/var/lib/pkg`.
-    See pkg-state(5).
-
-`--repo` *DIR*
-:   Directory containing package manifests for a single local repository.
-    Default `/var/lib/pkg/repo`. Used when no repositories are configured and
-    no `--repo-url` is given. See pkg-repository-layout(7).
-
-`--payload-dir` *DIR*
-:   Directory holding payload blobs. Canonical layout is
-    *\<dir>/data/\<sha[0:2]>/\<sha[2:4]>/\<sha>*; a flat development layout
-    (*\<dir>/\<sha>.pkg-data*) is tried as a fallback. Defaults to `--repo`, so
-    a single canonical-layout root works without passing both flags.
-
-`--repos-dir` *DIR*
-:   Directory of drop-in repository definitions. Default `/etc/pkg/repos.d`.
-    This is the normal way to configure repositories. A missing directory
-    simply means no configured repositories. See pkg-repos.d(5).
-
-`--pins-dir` *DIR*
-:   Directory of local pins. Default `/etc/pkg/pins.d`. A missing directory
-    means no local pins. See pkg-pins.d(5).
-
-`--repo-url` *URL*
-:   Base URL of a remote repository. Repeatable. Combined with `--tuf-root`,
-    builds a TUF client that fetches and verifies signed metadata from
-    *\<url>/metadata/*. The Nth `--repo-url` is verified by the Nth
-    `--tuf-root`, highest precedence first. Overrides `--repos-dir` entirely.
-
-`--tuf-root` *FILE*
-:   Path to a TUF *1.root.json* holding the trust anchor for the
-    correspondingly-positioned `--repo-url`. The root must be obtained
-    out-of-band, never over the same URL the metadata lives at.
-
-`--config` *FILE*
-:   System client configuration. Default `/etc/pkg.toml`. A missing file means
-    the defaults. See pkg.toml(5).
-
-`-h`, `--help`
-:   Print help. Works per subcommand: `pkg install --help`.
-
-`-V`, `--version`
-:   Print the version. Derived from the git tag at build time.
+Commands that produce an artifact, pkg-compose(1) and `pkg bundle create`,
+refuse *name*=*version*, because an artifact is built from the chain's
+current set. `pkg build --with` takes only *name* and *name*/*subpkg*, and
+reads a bare name by the buildroot rules of pkg-build(1), not as runtime
+content.
 
 # COMMANDS
 
@@ -178,25 +95,25 @@ pkg-remove(1)
     `uninstall`, `erase`.
 
 pkg-autoremove(1)
-:   Remove installed packages no selection root still reaches.
+:   Remove installed packages that no selection root reaches any more.
 
 pkg-upgrade(1)
 :   Converge the installed set onto what the repository chain pins, or with
-    `--to` onto one published build's pins file or *image.json*.
+    `--to`, onto one published build's pins file or *image.json*.
 
 pkg-check-update(1)
 :   Report whether updates are available, changing nothing. Cheap enough for a
-    timer; exits 100 when there are.
+    timer, and exits 100 when there are. Alias: `check-updates`.
 
 pkg-stage-update(1)
-:   Pre-download the payloads an upgrade would install, so the upgrade itself
-    is fast and needs no network.
+:   Download the payloads an upgrade would install ahead of time, so the
+    upgrade itself is fast and needs no network.
 
 pkg-repair(1)
 :   Restore an installed package's drifted files from its payload.
 
 pkg-triggers(1)
-:   Run or list the system trigger ruleset (cache and preset regeneration).
+:   Run or list the system trigger ruleset: cache and preset regeneration.
 
 pkg-rollback(1)
 :   Undo the newest transaction, or return to the state after an earlier one,
@@ -204,20 +121,21 @@ pkg-rollback(1)
 
 pkg-pin(1)
 :   Hold packages at their installed build, list local pins, or release them
-    (`pkg unpin`).
+    again with `pkg unpin`.
 
 ## Inspecting
 
 pkg-history(1)
-:   The transactions this machine committed, numbered as `/var/log/pkg.log`
-    numbers them; one in detail, or exported as a pins file.
+:   The transactions this machine committed, numbered the way
+    `/var/log/pkg.log` numbers them. One in detail, or exported as a pins
+    file.
 
 pkg-search(1)
-:   Search the chain by name, capability, or shipped file.
+:   Search the chain by name, capability, or shipped file. Alias: `find`.
 
 pkg-list(1)
 :   List installed packages, or every package the chain makes current. By
-    default everything a selection root reaches collapses into that root's row;
+    default, everything a selection root reaches folds into that root's row;
     `--collapse` walks down from there to `sets`, `main` and `none`.
 
 pkg-query(1)
@@ -236,7 +154,7 @@ pkg-sbom(1)
     CycloneDX.
 
 pkg-verify(1)
-:   Verify the on-disk state of an installed package against its manifest.
+:   Check the files of an installed package on disk against its manifest.
     Alias: `check`.
 
 pkg-list-sets(1)
@@ -254,8 +172,8 @@ pkg-repo(1)
 ## Provenance and signatures
 
 pkg-provenance(1)
-:   Verify a published package's buildroot-attestation record, reproduce it
-    offline, or download the upstream sources it was built from.
+:   Verify a published package's buildroot-attestation record, reproduce the
+    build offline, or download the upstream sources it was built from.
 
 pkg-sign(1)
 :   Sign a manifest with an Ed25519 key.
@@ -290,139 +208,147 @@ pkg-keygen(1)
 pkg-completion(1)
 :   Print a shell completion script.
 
-# SPECS
+# GLOBAL OPTIONS
 
-Every command that names packages accepts the same grammar.
+These go before or after the subcommand, and apply to every command.
 
-*name*
-:   The package's runtime content: every subpackage the winning repository
-    carries for that name, minus build-derived output, development content and
-    server daemons. There is no *main* subpackage to default to. See
-    pkg-subpkgs(7).
+`--json`
+:   Emit JSON on stdout instead of human text. Errors become
+    "`{"ok": false, "error": "..."}`" on stderr. The schemas are documented
+    per command and in *pkg-cli/JSON.md*. A `--json` run can never answer a
+    confirmation prompt, so commands that change the system also need `--yes`.
 
-*name*/*subpkg*
-:   One subpackage, validated against the repository. A subpackage the winning
-    repository does not carry is refused by name, listing what is on offer.
+`-y`, `--yes`
+:   Assume yes, and skip the confirmation prompt for operations that change the
+    system. What gets a prompt is set by the top-level `confirm` key in
+    pkg.toml(5): `none`, `dangerous`, `destructive` or `all`, default
+    `destructive`. `--yes` is also how a script or a `--json` run gets through
+    without a terminal, since nobody is there to answer the prompt. It does
+    *not* get you past the trust-on-first-use prompt in pkg-repo(1).
 
-*name*=*version*
-:   An explicit version. This is the only form that folds in superseded builds,
-    so it can name an artifact that is no longer current.
+`--collapse=`*LEVEL*
+:   How far a human listing folds up the subpackages a package was split into.
+    (`bin`, `lib`, `data`, `boot`, `mod` and the rest are content classes that
+    the classifier assigns, not something you name -- see pkg-subpkgs(7).)
 
-`+`*set*
-:   A set: a named, unversioned member list resolved chain-wide. See
-    pkg-sets(7). A set never takes an `@`*repo* qualifier.
+    - `main`: each package's runtime subpackages fold into one row, with the
+      classes in brackets: "**name V-R [/bin, /lib]**". Non-runtime ones
+      (`dev`, `man`, `doc`, `lang`, `server`, `debug`, `debugsrc`, `source`,
+      and the interpreter classes) stay on their own *name/subpkg* row. This
+      is the default everywhere except pkg-list(1).
 
-No spec takes an `@`*repo* suffix: the chain decides which repository answers
-for a name. Commands that produce an artifact -- pkg-compose(1) and
-`pkg bundle create` -- refuse *name*=*version*, because an artifact is built
-from the chain's current set. `pkg build --with` takes only *name* and
-*name*/*subpkg*, and reads a bare name by the buildroot rules of pkg-build(1),
-not as runtime content.
+    - `none`: one row per subpackage.
 
-# FILES
+    - `sets`, `roots`: fold further, onto what you selected instead of onto
+      the package name. Only pkg-list(1) can answer these, because the question
+      is about an installed set and the selection roots that produced it.
+      `roots` is its default for the installed set. Ask anything else for them,
+      or ask `pkg list --all` for `roots`, and you get refused by name rather
+      than quietly handed `main`.
 
-`/etc/pkg.toml`
-:   System client configuration: `confirm`, **[install] include_subpkgs**. See
-    pkg.toml(5).
+    It applies to the transaction plan (pkg-install(1), pkg-upgrade(1),
+    pkg-remove(1), pkg-autoremove(1), pkg-offline(1)), the closure
+    pkg-compose(1) prints, the name and capability hits of pkg-search(1), and
+    the listing of pkg-list(1). It's presentation only. It changes no
+    behaviour, and `--json` always gets the flat per-subpackage list.
 
-`/etc/pkg/repos.d/*.toml`
-:   Repository drop-ins, one file per repository. See pkg-repos.d(5).
+`-v`, `-vv`, `-vvv`
+:   Show what `pkg` is doing, on stderr. stdout stays clean, so `--json | jq`
+    works at any level. Each level adds to the one below:
 
-`/etc/pkg/pins.d/*.toml`
-:   Local pins, above every repository. See pkg-pins.d(5).
+    - `-v`: outcome. One line per phase, with how long it took and the counts
+      it produced.
 
-`/etc/pkg/*.root.json`
-:   TUF trust anchors, one per remote repository, named after the repository in
-    lowercase. Written by `pkg repo add`.
+    - `-vv`: progress. The same phases announced as they start, plus per-repo
+      and per-package step detail.
 
-`/var/lib/pkg/`
-:   Client state root: *installed/*, *installed.staging/*, *index/*,
-    *roots.toml*, *history/*, *.lock*. See pkg-state(5).
+    - `-vvv`: per-item waterfall. Every manifest read, goal, closure member,
+      blob and fetch URL. It's a lot, on purpose.
 
-`/var/log/pkg.log`
-:   One line per committed transaction, starting with its time and #*number*.
-    See pkg-history(1).
+    Anything past `-vvv` behaves as `-vvv`. Verbosity never changes behaviour,
+    exit codes or the bytes on stdout. The full contract and a per-command map
+    live in *pkg-cli/VERBOSITY.md*.
 
-`/var/lib/pkg/repo/`
-:   Default single local repository, used when nothing is configured.
+    Byte counts are printed as magnitudes (**152.4 MiB**). From `-vv` up, the
+    exact count rides along with each one (**152.4 MiB (159771259 bytes)**),
+    for when you need to reconcile a number against something else.
 
-*~/.cache/pkg/rebuild/*
-:   Scratch space for `pkg provenance rebuild`, honouring `$XDG_CACHE_HOME`.
-    For root, every cache below lives under `/var/cache/pkg/` instead, whatever
-    the environment says.
+`--no-progress`
+:   Don't draw the download progress line. While `pkg` waits on the network,
+    during the per-manifest metadata walk and each payload fetch, it repaints
+    a single line on stderr saying what's in flight, how far along it is and
+    how fast:
 
-*~/.config/pkg/build.key*
-:   The key `pkg build` signs with, honouring `$XDG_CONFIG_HOME`. Created by
-    pkg-keygen(1).
+        metadata Common [ 145/1674]
+        fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
 
-*~/.cache/pkg/build/*
-:   Scratch space for `pkg build`, one directory per N-V-R, honouring
-    `$XDG_CACHE_HOME`.
+    That line is already off whenever stderr isn't a terminal, or `--json` was
+    given, so a redirected log, a timer and a pipeline get nothing to filter
+    out. This flag is for the interactive run that wants silence anyway.
+    Progress is never drawn for a local repository directory, or for payloads
+    pkg-stage-update(1) already staged. Those are file reads, not downloads.
 
-*~/.cache/pkg/metadata/*
-:   Verified TUF metadata, per user. Lets a repeated query cost one
-    *timestamp.json* request per repository instead of a full refresh, and lets
-    pkg-list(1) answer at all when a repository is unreachable. Honours
-    `$XDG_CACHE_HOME`.
+`--state-root` *DIR*
+:   The root directory of the client state database. Default `/var/lib/pkg`.
+    See pkg-state(5).
 
-*~/.cache/pkg/targets/*
-:   Fetched pkg-meta files, addressed by the sha256 the verified *targets*
-    metadata names for them. A published pkg-meta never changes, so a cached
-    copy is reused across snapshot rolls; it is re-hashed against the freshly
-    verified metadata before it is parsed. Honours `$XDG_CACHE_HOME`.
+`--repo` *DIR*
+:   A single local repository. Default `/var/lib/pkg/repo`. Used when no
+    repositories are configured and no `--repo-url` is given. See
+    pkg-repository-layout(7).
 
-*~/.cache/pkg/index/*
-:   The parsed index of each repository, so the next command does not parse the
-    same manifests again. One entry per repository, overwritten when the
-    repository rolls. A local repository without *targets.json* is never
-    cached. Honours `$XDG_CACHE_HOME`.
+`--payload-dir` *DIR*
+:   Where payload blobs live. The canonical layout is
+    *\<dir>/data/\<sha[0:2]>/\<sha[2:4]>/\<sha>*; a flat development layout
+    (*\<dir>/\<sha>.pkg-data*) is tried as a fallback. Defaults to `--repo`,
+    so one canonical-layout root works without passing both.
 
-`/usr/share/bash-completion/completions/pkg`
-:   Where a generated bash completion script belongs.
+`--repos-dir` *DIR*
+:   The directory of drop-in repository definitions. Default
+    `/etc/pkg/repos.d`. This is the normal way to configure repositories. A
+    missing directory just means no configured repositories. See
+    pkg-repos.d(5).
 
-# ENVIRONMENT
+`--pins-dir` *DIR*
+:   The directory of local pins. Default `/etc/pkg/pins.d`. A missing
+    directory means no local pins. See pkg-pins.d(5).
 
-`XDG_CACHE_HOME`
-:   Base for the verified metadata cache and the `pkg provenance rebuild` and
-    `pkg build` scratch directories. Ignored when running as root, which always
-    uses `/var/cache/pkg`: a cache there is trusted without being verified
-    again, so it has to be root's own. Otherwise falls back to *~/.cache*.
+`--repo-url` *URL*
+:   The base URL of a remote repository. Can be repeated. Together with
+    `--tuf-root`, it fetches and verifies signed metadata from
+    *\<url>/metadata/*. The Nth `--repo-url` is verified by the Nth
+    `--tuf-root`, highest precedence first. Replaces `--repos-dir` entirely.
 
-`XDG_CONFIG_HOME`
-:   Where the `pkg build` key lives. Falls back to *~/.config*.
+`--tuf-root` *FILE*
+:   A TUF *1.root.json* holding the trust anchor for the `--repo-url` in the
+    same position. Get it out-of-band, never over the same URL the metadata
+    lives at, or it proves nothing.
 
-# EXIT STATUS
+`--config` *FILE*
+:   The system client configuration. Default `/etc/pkg.toml`. A missing file
+    means the defaults. See pkg.toml(5).
 
-`pkg` exits 0 on success and 1 on any failure. The message on stderr is the
-discriminator. A command line that does not parse exits 2; under `--json` its
-message is the same error envelope as any other failure.
+`-h`, `--help`
+:   Print help. Works per subcommand too: `pkg install --help`.
 
-Some commands treat a non-empty result as failure by design: `pkg verify`,
-which exits non-zero when any file fails verification; `pkg triggers run`,
-which exits non-zero when any trigger failed; and `pkg provenance rebuild`,
-which exits non-zero when the rebuild diverged.
-
-One command carries its answer in the exit code rather than a failure.
-pkg-check-update(1) exits `0` when nothing is available, `100` when updates
-are, and `1` when it could not tell -- the `dnf` convention, so an existing
-timer or monitoring check works unchanged. `100` is the only exit code outside
-0 and 1 that `pkg` produces.
+`-V`, `--version`
+:   Print the version, taken from the git tag at build time.
 
 # EXAMPLES
 
 ## First contact with a machine
 
-What is configured, what is installed, and what the chain offers:
+What's configured, what's installed, and what the chain offers:
 
     pkg repo list
     pkg list
     pkg list --all
     pkg list-sets --all
 
-`pkg list` already reads through this machine's selection roots -- one row per
-root, then only what no root explains. To credit a set with what it literally
-names rather than with everything its closure pulled in, or to drop the overlay
-entirely:
+`pkg list` already reads through this machine's selection roots: one row per
+root, then only what no root explains. To credit a set with only what it
+literally names, instead of everything its closure pulled in, or to drop the
+overlay entirely:
 
     pkg list --collapse=sets
     pkg list --collapse=main
@@ -442,9 +368,9 @@ entirely:
     pkg autoremove --dry-run
     pkg autoremove
 
-## The same loop, split for a metered or slow link
+## The same loop, on a metered or slow link
 
-Ask cheaply, pull on your own schedule, apply in a window:
+Ask cheaply, download on your own schedule, apply in a window:
 
     pkg check-update
     pkg stage-update
@@ -457,13 +383,13 @@ Ask cheaply, pull on your own schedule, apply in a window:
     pkg search --file /usr/bin/gzip
     pkg search --file '*.so.6'
 
-## Asking what a package is and what it owns
+## Asking what a package is, and what it owns
 
     pkg info gzip
     pkg query gzip --files
     pkg query gzip --requires --provides
 
-## Checking a machine has not drifted
+## Checking that a machine hasn't drifted
 
     pkg verify coreutils --quiet
     pkg repair coreutils --dry-run
@@ -471,7 +397,8 @@ Ask cheaply, pull on your own schedule, apply in a window:
 
 ## Installing more than the runtime content
 
-Manual pages and headers are not part of a bare name:
+Manual pages and headers aren't part of a bare name, and neither is a
+daemon:
 
     pkg install vim/man
     pkg install openssl/dev
@@ -481,15 +408,16 @@ To opt a whole machine in, use **[install] include_subpkgs** in pkg.toml(5).
 
 ## Scripting
 
-Every command takes `--json`, and system-modifying ones also need `--yes`:
+Every command takes `--json`, and the ones that change the system also need
+`--yes`:
 
     pkg --json list | jq -r '.packages[].name' | sort -u
     pkg --json --yes install vim | jq '.installed_count'
     pkg --json upgrade --dry-run | jq '.upgrade[] | .from.name'
 
-## Working against a repository that is not configured
+## Working against a repository that isn't configured
 
-Explicit flags override *repos.d* entirely. Useful for testing a staging
+Explicit flags replace *repos.d* entirely. That's handy for testing a staging
 repository without touching the machine's configuration:
 
     pkg --repo /srv/mirror/Common --repos-dir /nonexistent list --all
@@ -505,9 +433,9 @@ repository without touching the machine's configuration:
 
 ## Building a package and handing it to someone
 
-The key once per user, then a build per recipe. `--from-repo-dir` puts the
-output repository on top of the configured chain for the bundle, so the bundle
-carries the dependencies too:
+Make the key once per user, then build each recipe. `--from-repo-dir` puts
+the output repository on top of the configured chain for the bundle, so the
+bundle carries the dependencies too:
 
     pkg keygen
     pkg build ./which --out ~/work/out
@@ -519,11 +447,103 @@ carries the dependencies too:
     pkg -vv install vim
     pkg -vvv install vim 2> /tmp/pkg-trace.log
 
-## Auditing what you are actually running
+## Auditing what you're actually running
 
     pkg provenance verify openssl
     pkg provenance download-sources openssl --out /tmp/src
     pkg provenance rebuild openssl
+
+# EXIT STATUS
+
+`pkg` exits 0 on success and 1 on any failure. The message on stderr tells
+you which failure. A command line that doesn't parse exits 2; under `--json`
+its message comes in the same error envelope as any other failure.
+
+Some commands treat a non-empty result as a failure, on purpose:
+`pkg verify` exits non-zero when any file fails verification,
+`pkg triggers run` when any trigger failed, `pkg provenance rebuild` when the
+rebuild diverged, and `pkg license --check` when anything installed violates
+the **[license]** policy.
+
+One command carries its answer in the exit code. pkg-check-update(1) exits
+`0` when nothing is available, `100` when updates are, and `1` when it
+couldn't tell. That's the `dnf` convention, so an existing timer or
+monitoring check works unchanged. `100` is the only exit code outside 0, 1 and
+2 that `pkg` produces.
+
+# FILES
+
+`/etc/pkg.toml`
+:   System client configuration: `confirm`, **[install] include_subpkgs**,
+    **[license]** and **[history]**. See pkg.toml(5).
+
+`/etc/pkg/repos.d/*.toml`
+:   Repository drop-ins, one file per repository. See pkg-repos.d(5).
+
+`/etc/pkg/pins.d/*.toml`
+:   Local pins, above every repository. See pkg-pins.d(5).
+
+`/etc/pkg/*.root.json`
+:   TUF trust anchors, one per remote repository, named after the repository
+    in lowercase. Written by `pkg repo add`.
+
+`/var/lib/pkg/`
+:   The client state root: *installed/*, *installed.staging/*, *index/*,
+    *roots.toml*, *history/*, *.lock*. See pkg-state(5).
+
+`/var/log/pkg.log`
+:   One line per committed transaction, starting with its time and
+    #*number*. See pkg-history(1).
+
+`/var/lib/pkg/repo/`
+:   The default single local repository, used when nothing is configured.
+
+*~/.cache/pkg/metadata/*
+:   Verified TUF metadata, per user. A repeated query then costs one
+    *timestamp.json* request per repository instead of a full refresh, and
+    pkg-list(1) can still answer when a repository is unreachable.
+
+*~/.cache/pkg/targets/*
+:   Fetched pkg-meta files, addressed by the sha256 the verified metadata
+    names for them. A published pkg-meta never changes, so a cached copy is
+    reused across snapshot rolls. It's re-hashed against the freshly verified
+    metadata before it's parsed.
+
+*~/.cache/pkg/index/*
+:   The parsed index of each repository, so the next command doesn't parse
+    the same manifests again. One entry per repository, overwritten when the
+    repository rolls. A local repository without *targets.json* is never
+    cached.
+
+*~/.cache/pkg/provenance/*
+:   Provenance records and blobs that pkg-provenance(1) fetched on demand.
+
+*~/.cache/pkg/rebuild/*
+:   Scratch space for `pkg provenance rebuild`.
+
+*~/.cache/pkg/build/*
+:   Scratch space for `pkg build`, one directory per N-V-R.
+
+*~/.config/pkg/build.key*
+:   The key `pkg build` signs with. Created by pkg-keygen(1).
+
+`/usr/share/bash-completion/completions/pkg`
+:   Where a generated bash completion script belongs.
+
+Every *~/.cache/pkg* path honours `$XDG_CACHE_HOME`, and lives under
+`/var/cache/pkg/` instead when running as root, whatever the environment
+says. See ENVIRONMENT.
+
+# ENVIRONMENT
+
+`XDG_CACHE_HOME`
+:   The base for every per-user cache above. Ignored when running as root,
+    which always uses `/var/cache/pkg`: a cache there is trusted without being
+    verified again, so it has to be root's own. Falls back to *~/.cache*, and
+    to *.pkg-cache* in the current directory when there's no home either.
+
+`XDG_CONFIG_HOME`
+:   Where the `pkg build` key lives. Falls back to *~/.config*.
 
 # SEE ALSO
 

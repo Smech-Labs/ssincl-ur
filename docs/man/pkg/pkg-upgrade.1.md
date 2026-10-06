@@ -7,208 +7,245 @@ pkg-upgrade - converge the installed set onto what the chain pins
 
 # SYNOPSIS
 
-`pkg upgrade` [*options*] [*name*...]
+`pkg upgrade` [`--dry-run`] [`--provisional`] [`--keep-staged`] [`--force`]
+[*name*...]
 
-`pkg upgrade` [*options*] `--to` *file*
+`pkg upgrade` [`--dry-run`] [`--keep-staged`] [`--force`] `--to` *file*
 
 # DESCRIPTION
 
-Converges the installed set onto the artifacts the repository chain pins.
+Every repository in the chain publishes *pins*: for each package name, the one
+build that's current. `pkg upgrade` makes this system match them. That's
+called converging, and it's a different question from "is there something
+newer?". You'll see why below.
 
-With no names, every installed package is converged, and every selection root
-is re-expanded so that what the roots want and is not installed gets installed;
-see **SELECTION ROOTS**. With names, only those are converged -- and they must
-already be installed: a scoped `upgrade` never installs a fresh name. A bare
-name means the package, not one guessed subpackage of it.
+With no names, every installed package is converged. Every selection root is
+also expanded again, so anything the roots want that isn't installed gets
+installed; see **SELECTION ROOTS**.
 
-With `--to`, the target is one published build rather than the chain's pins;
+With names, only those are converged, and they have to be installed already.
+A scoped `upgrade` never installs a fresh name. A bare name means the whole
+package, not one subpackage of it that `pkg` guessed at.
+
+With `--to`, the target is one published build instead of the chain's pins;
 see **CONVERGING ONTO A BUILD**.
 
-`update` is an undocumented alias with identical behaviour.
+`update` is an undocumented alias, and it does exactly the same thing.
 
-# SELECTION ROOTS
+## Why "converge" and not "upgrade"?
 
-The roots recorded by pkg-install(1) are intent, not a frozen expansion. A bare
-`pkg upgrade` expands them again against the current chain, exactly as
-`pkg install` would:
+Because a pin is a named pointer, not a version floor. Convergence asks one
+thing: is the installed artifact the one the pin names? It compares payload
+digests to find out. It never asks whether something is newer.
 
-- A set root expands to its current members, so a member the producer added to
-  the set is installed.
+That gets you three things a version comparison can't express:
 
-- A bare name -- a package root, or a bare set member -- expands to its runtime
-  subpackages at the winning pin, plus whatever **[install] include_subpkgs** in
-  pkg.toml(5) selects. A runtime subpackage the package gained since it was
-  installed is installed, and so is one a newly added selector covers.
-
-- A *name*`/`*subpkg* coordinate expands to that subpackage alone.
-
-Anything that expansion names that is not installed is installed at its pin.
-This side only adds: nothing is removed because a root no longer wants it.
-Removal is pkg-autoremove(1).
-
-A root the chain cannot answer -- a set no repository defines, a name no
-repository pins, a coordinate whose pinned build no longer carries that
-subpackage -- is held and reported, and the rest of the upgrade proceeds:
-
-    held (selection roots the chain cannot answer): +ghostset, foo/bin
-
-A subpackage removed by hand under a bare root comes back on the next upgrade,
-because the root still asks for it. Record the coordinates you want instead, or
-remove the selector from pkg.toml(5). A system with no roots recorded installs
-nothing new.
-
-# CONVERGENCE IS NOT COMPARISON
-
-The pin is a named pointer, not a version floor. Convergence asks whether the
-installed artifact *is* the one the pin names, comparing payload digests. It
-never asks whether something is newer.
-
-Three consequences that a version comparison cannot express:
-
-- Moving a package between repositories in the chain is real work even at an
-  identical version-release, because the payloads differ. Two repositories can
+- Moving a package to another repository in the chain is real work, even at
+  the same version-release, because the payloads differ. Two repositories can
   publish the same version-release built against different buildroots.
 
-- A release bump that reproduced identical bytes is not work at all, and is left
-  alone.
+- A release bump that rebuilt to identical bytes isn't work at all, and is
+  left alone.
 
 - A downgrade needs no special case. The pin points where it points.
 
-Every installed target is converged, including one already at its pin digest.
-That emits no work for the package itself, but it still walks its requirements
--- which is the only thing that pulls in a dependency the package gained, or
-one an earlier install left behind, or a replacement provider for a subpackage
-that was split out upstream.
+Every installed package is converged, even one that's already at its pin's
+digest. That emits no work for the package itself, but it still walks its
+requirements. And that walk is the only thing that pulls in a dependency the
+package gained, one an earlier install left behind, or a new provider for a
+subpackage that upstream split out.
 
-# SHED SUBPACKAGES AND HELD NAMES
+# SELECTION ROOTS
 
-The two failure modes are handled differently, and the difference matters.
+The roots that pkg-install(1) records are intent, not a frozen list. A bare
+`pkg upgrade` expands them again against the current chain, exactly the way
+`pkg install` would:
+
+- A set root expands to its current members. A member the producer added to
+  the set gets installed.
+
+- A bare name, whether a package root or a bare set member, expands to its
+  runtime subpackages at the winning pin, plus whatever
+  **[install] include_subpkgs** in pkg.toml(5) selects. A runtime subpackage
+  the package gained since you installed it gets installed, and so does one a
+  newly added selector covers.
+
+- A *name*`/`*subpkg* coordinate expands to that one subpackage.
+
+Anything that expansion names that isn't installed is installed at its pin.
+This side only adds. Nothing is removed because a root stopped wanting it;
+that's pkg-autoremove(1).
+
+A root the chain can't answer (a set no repository defines, a name no
+repository pins, a coordinate whose pinned build no longer has that
+subpackage) is held and reported, and the rest of the upgrade goes ahead:
+
+    held (selection roots the chain cannot answer): +ghostset, foo/bin
+
+## Why did the subpackage I removed come back?
+
+Because a bare root still asks for it. Removing a subpackage by hand doesn't
+change the root. Record the coordinates you want instead of the bare name, or
+take the selector out of pkg.toml(5). A system with no roots recorded installs
+nothing new.
+
+# REMOVED, HELD, OR LEFT ALONE
+
+Things can go missing from the chain in different ways, and they're handled
+differently. The difference matters.
 
 **A subpackage the pin no longer carries is removed.**
-:   Its files belong to a version-release that is no longer current. This
-    happens only when the winning repository demonstrably carries the pinned
-    build without it.
+:   Its files belong to a version-release that's no longer current. This only
+    happens when the winning repository demonstrably carries the pinned build
+    without it.
 
 **A name no repository in the chain pins is held.**
 :   No pin means no answer, and guessing one is how a system silently loses a
-    package that merely moved between repositories. Held names are reported and
+    package that just moved between repositories. Held names are reported and
     left alone:
 
         held (no repo in the chain pins these): foo/bin, foo/lib
 
-    A repository that cannot answer for the name *at all* is a reason to hold,
-    never to remove.
+    A repository that can't answer for the name *at all* is a reason to hold.
+    Never a reason to remove.
 
 **A name a local pin holds stays at its pin.**
-:   Pins in pkg-pins.d(5) sit above every repository, so the upgrade leaves the
-    name where it is and says so, with both builds and the pins file:
+:   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
+    name where it is and tells you, with both builds and the pins file:
 
         openssl held by pin at 3.5.1-2 (Base has 3.5.2-1) -- /etc/pkg/pins.d/rollback-50.toml
 
-    `--to` refuses a file that would move a pinned name; release it with
-    `pkg unpin` first. See pkg-pin(1).
+    `--force` doesn't get past a pin. Release it with `pkg unpin` first; see
+    pkg-pin(1).
 
 # CONVERGING ONTO A BUILD
 
-`pkg upgrade --to` *file* converges onto the entries of one build instead of
-onto whatever the chain pins when it runs. This is how a host that updates in
-place lands on the build it was told to test. *file* is either a pins file
-(*name*.pins.toml, as a `pins` composition publishes it and
-`pkg offline export-pins` writes it) or a published build's *image.json*, whose
-`closure` lists the same entries. Which one it is is decided by content, not by
-name.
+Sometimes you don't want whatever the chain pins right now. You want the exact
+build somebody told you to test. `pkg upgrade --to` *file* converges onto the
+entries of one build, and that's how a host that updates in place lands on
+it.
+
+*file* is either a pins file (*name*.pins.toml, as a `pins` composition
+publishes it and `pkg offline export-pins` writes it) or a published build's
+*image.json*, whose `closure` lists the same entries. Which one it is gets
+decided by content, not by file name.
 
 In one transaction, every *name*/*subpkg* the file names ends up installed at
-exactly the payload digest it names: upgraded, downgraded, moved to another
-build at the same version-release, or installed fresh. An entry installed fresh
-is recorded as a *name*/*subpkg* selection root, so pkg-autoremove(1) does not
-take back what the build put there.
+exactly the payload digest it names. That can mean upgraded, downgraded, moved
+to another build at the same version-release, or installed fresh. An entry
+that's installed fresh is recorded as a *name*/*subpkg* selection root, so
+pkg-autoremove(1) doesn't take back what the build put there.
 
-Installed packages the file does not name are left alone:
+## What about packages the file doesn't name?
 
-- A plan that would upgrade or remove one is refused, naming it, with or without
-  `--force`. A build that needs it changed has to name it.
+They're left alone, and that's enforced:
+
+- A plan that would upgrade or remove one is refused, naming it, with or
+  without `--force`. A build that needs it changed has to name it.
 
 - A plan that would leave one with a requirement nothing satisfies is refused,
-  naming it and the requirement. With `--force` the plan proceeds and reports the
-  requirement with the rest of what force overrode. A requirement that was
-  already unsatisfied before the plan is not counted against it.
+  naming it and the requirement. With `--force` the plan goes ahead and reports
+  that requirement with everything else force overrode. A requirement that was
+  already unsatisfied before the plan doesn't count against it.
 
-The digests only select. Every manifest the transaction uses comes from the
-configured repository chain and verifies exactly as it would for a plain
-upgrade; the file's `repos` and `trust_keys` are not consulted. Entries are
-looked up in the chain's current sets first, and only the ones those do not
-serve are looked up in the superseded history of their names. An entry no
-configured repository serves at all is refused, naming each one:
+## Where does the trust come from?
+
+Not from the file. The digests only select. Every manifest the transaction uses
+comes from the configured repository chain and is verified exactly as it would
+be for a plain upgrade. The file's `repos` and `trust_keys` aren't consulted.
+
+Entries are looked up in the chain's current sets first, and only the ones
+those don't serve are looked up in the superseded history of their names. An
+entry no configured repository serves at all is refused, naming each one,
+rather than quietly converging onto some other build:
 
     error: resolve: 1 entr(ies) name a digest no configured repo serves, current or superseded; refusing rather than converging onto another build:
       NetworkManager/bin 1.51.4-1 ffff...ffff
 
 After the transaction commits, the installed state is checked against every
-entry, so a successful run means `pkg offline export-pins` carries the file's
-digest for each entry the file names.
+entry. So a successful run means `pkg offline export-pins` carries the file's
+digest for every entry the file names.
 
 # OPTIONS
 
 `--dry-run`
-:   Compute and print the plan; do not apply.
+:   Compute and print the plan, change nothing.
 
 `--provisional`
 :   Converge onto the staged pins (*metadata/provisional_pins.json*) instead of
-    the blessed ones (*metadata/pins.json*). This is how a staged promotion is
-    tested before it is blessed. See pkg-chain(7).
+    the blessed ones (*metadata/pins.json*). This is how you test a staged
+    promotion before it's blessed. Only a repository read from a local
+    directory can have both files; a remote repository serves the staged pins
+    either way. See pkg-chain(7).
 
 `--to` *file*
 :   Converge onto the build *file* describes; see **CONVERGING ONTO A BUILD**.
-    Cannot be combined with package names or `--provisional`.
+    Can't be combined with package names or `--provisional`.
 
 `--keep-staged`
-:   Keep payloads staged by pkg-stage-update(1) after they have been installed.
-    By default a successful upgrade drops the ones it consumed: once a payload
-    is unpacked into the system, its staged copy is the same bytes stored
-    twice. Keep them to re-apply the same upgrade offline, or when the cache is
-    deliberately shared.
+:   Keep staged payloads after they're installed. By default a successful
+    upgrade drops every staged payload whose bytes are now installed, whether
+    pkg-stage-update(1) or this upgrade's own prefetch put it there. Once a
+    payload is unpacked into the system, its staged copy is the same bytes
+    stored twice. Keep them to apply the same upgrade again offline, or when
+    the cache is deliberately shared.
 
 `--force`
-:   Proceed even when the pre-flight scan flags a removal as unsafe: a running
-    process maps an outgoing file, an installed binary still needs a soname, a
-    kernel module is loaded. Bypassed blockers are reported, never silenced.
+:   I know, do it anyway. Proceeds past a dependency the chain can't satisfy
+    (that edge is dropped and the rest of the closure installs) and past a
+    pre-flight GC blocker on a removal: a running process maps an outgoing
+    file, an installed binary still needs a soname, a kernel module is loaded.
+    It won't install a package that doesn't exist, and it won't break a pin.
+    Everything it overrides is reported, never silenced, and passing it makes
+    the command ask for confirmation.
 
 All global options apply; see pkg(1).
 
 # CONFIRMATION
 
-At the default `confirm` level of `destructive`, an upgrade does *not* prompt:
-removals incidental to an upgrade -- a shed subpackage, a replaced provider --
-are not treated as destructive. `--force` does prompt. Set `confirm = all` in
-pkg.toml(5) to be asked every time.
+At the default `confirm` level, `destructive`, an upgrade does *not* prompt.
+Removals that come with an upgrade (a shed subpackage, a replaced provider)
+aren't treated as destructive. `--force` does prompt. Set `confirm = all` in
+pkg.toml(5) if you want to be asked every time.
 
 # OUTPUT
 
-The plan uses the shape described in pkg-install(1). With `--to`, a line before
-it names the file, its format, how many entries came from superseded history,
-and how many installed packages the file leaves alone, and a line after a
-committed transaction confirms every entry is at its digest. Under `--json`,
-the plan document gains `target` (`file`, `format`, `entries`, `composition`,
-`build_id`), `from_history` and `untouched`; the result document gains
-`target`, `converged` and `roots_added`. See *pkg-cli/JSON.md*.
-Rebuild-in-place and repository moves are shown with their digests:
+The plan uses the shape described in pkg-install(1). Rebuilds in place and
+repository moves show their digests:
 
     Plan:
+      remove:
+        - util-linux  2.42.2-7  [/lib]
       upgrade:
         ~ openssl  3.5.4-2 -> 3.5.5-1    [/bin, /data, /lib]
         ~ expect   5.45.4-6 -> 5.45.4-6  [/bin]  (rebuild a1b2c3d4e5f6 -> 0f9e8d7c6b5a)
-      remove:
-        - util-linux  2.42.2-7  [/lib]
 
-A bare upgrade converges every installed subpackage, so the uncollapsed plan
-repeats each name once per class it was split into. That is what
-`--collapse=`*none* prints; the default folds it the way pkg-list(1) folds a
+A bare upgrade converges every installed subpackage, so an uncollapsed plan
+repeats each name once for every class it was split into. That's what
+`--collapse=`*none* prints. The default folds it the way pkg-list(1) folds a
 listing. See pkg(1) and pkg-subpkgs(7).
 
-Watch for the **needs restart** block after the transaction: a process still
+Payloads are pulled four at a time into the staged cache before anything is
+extracted, so one big payload doesn't hold up the rest. After a committed
+transaction, the staged copies of what's now installed are dropped, and a line
+says how much that freed:
+
+    reclaimed 9 staged package(s), freed 152.4 MiB (--keep-staged to retain)
+
+Watch for the **needs restart** block after the transaction. A process still
 mapping the replaced files keeps running the old code, and this is the only
 notice you get.
+
+With `--to`, a line before the plan names the file, its format, how many
+entries came out of superseded history, and how many installed packages the
+file leaves alone. After a committed transaction, another line confirms every
+entry is at its digest.
+
+Under `--json`, the plan document gains `orphaned` (held names), `held_roots`
+and `held_by_pin`. With `--to` it also gains `target` (`file`, `format`,
+`entries`, `composition`, `build_id`), `from_history` and `untouched`, and the
+result document gains `target`, `converged` and `roots_added`. See
+*pkg-cli/JSON.md*.
 
 # EXAMPLES
 
@@ -226,7 +263,7 @@ notice you get.
 
     pkg upgrade openssl/lib
 
-## Testing a staged promotion before it is blessed
+## Testing a staged promotion before it's blessed
 
     pkg upgrade --provisional --dry-run
     pkg upgrade --provisional
@@ -243,23 +280,23 @@ the plan:
 
     pkg --json upgrade --to image.json --dry-run | jq .target
 
-## Understanding a held report
+## Why is this package held?
 
     pkg upgrade --dry-run
     pkg repo list --all
     pkg set show +console
 
-A held name usually means a repository is disabled that should not be. If the
-package genuinely left the distribution, remove it deliberately:
+A held name usually means a repository is disabled that shouldn't be. If the
+package really did leave the distribution, remove it yourself:
 
     pkg remove foo
 
-## Understanding a same-version upgrade
+## Why is it upgrading to the same version?
 
     pkg upgrade --dry-run | grep rebuild
     pkg info expect/bin
 
-The two digests differ, so the artifacts differ, so it is real work. This is
+The two digests differ, so the artifacts differ, so it's real work. That's
 normal after a package moves from one repository to another in the chain.
 
 ## Non-interactive
@@ -267,7 +304,7 @@ normal after a package moves from one repository to another in the chain.
     pkg --yes upgrade
     pkg --json upgrade --dry-run | jq '.upgrade | length'
 
-## Finding out what will be fetched, and how much
+## How much will it fetch?
 
     pkg --json upgrade --dry-run | jq '.estimated_disk_bytes'
     pkg --json upgrade --dry-run | jq '.fetches | length'
@@ -277,33 +314,34 @@ normal after a package moves from one repository to another in the chain.
     pkg -v upgrade --dry-run
     pkg -vvv upgrade --dry-run 2>&1 | grep 'closure ~'
 
-## Converging against a repository that is not configured
+## Converging against a repository that isn't configured
 
     pkg --repo-url http://staging:8082/Common \
         --tuf-root /etc/pkg/common.root.json \
         upgrade --dry-run
 
-## Finding processes that need restarting afterwards
+## Which processes need a restart afterwards?
 
     pkg --json --yes upgrade | jq -r '.needs_restart[] | "\(.pid) \(.command)"'
 
-Every pid listed is a real process. When the scan itself could not run,
-`needs_restart` is empty and `restart_scan_unavailable` carries the reason;
-check it before trusting an empty list.
+Every pid listed is a real process. But when the scan itself couldn't run,
+`needs_restart` is empty and `restart_scan_unavailable` carries the reason.
+Check it before you trust an empty list.
 
 # EXIT STATUS
 
-0 on success, including a plan with nothing to do, and 1 on any failure or a
-declined confirmation. Held names are not a failure. With `--to`, every refusal
-(an entry no repository serves, a package the file does not name that the plan
-would change or break, a file that is neither format) is a failure, and nothing
-is applied.
+0 on success, including a plan with nothing to do. 1 on any failure or a
+declined confirmation. Held names aren't a failure.
+
+With `--to`, every refusal is a failure, and nothing is applied: an entry no
+repository serves, a package the file doesn't name that the plan would change
+or break, a file that's neither format.
 
 # SEE ALSO
 
 pkg(1), pkg-install(1), pkg-remove(1), pkg-autoremove(1), pkg-check-update(1),
-pkg-stage-update(1), pkg-repo(1), pkg-triggers(1), pkg.toml(5), pkg-repos.d(5),
-pkg-chain(7), pkg-subpkgs(7)
+pkg-stage-update(1), pkg-offline(1), pkg-pin(1), pkg-repo(1), pkg-triggers(1),
+pkg.toml(5), pkg-pins.d(5), pkg-repos.d(5), pkg-chain(7), pkg-subpkgs(7)
 
 *docs/design/repo.md*, *docs/design/downgrades.md*,
 *docs/design/staged-promotion.md*, *docs/design/abi-rebuild.md*

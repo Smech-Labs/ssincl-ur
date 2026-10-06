@@ -11,95 +11,136 @@ pkg-rollback - return the installed set to a recorded transaction
 
 # DESCRIPTION
 
-Without `--to`, undoes the newest transaction in pkg-history(1). With `--to`
-*N*, returns to the state right after transaction *N*; `--to 0` on a machine
-whose history starts at #1 returns to the state before it.
+The upgrade went in, and now something's broken. You want yesterday back.
 
-One transaction, which:
+Without `--to`, `pkg rollback` undoes the newest transaction in
+pkg-history(1). With `--to` *N*, it returns to the state right after
+transaction *N*. `--to 0`, on a machine whose history starts at #1, goes back
+to the state before that.
 
-- installs every subpackage the target names at exactly its payload digest,
-  whichever way that moves it;
+## What does it actually do?
 
-- removes every installed subpackage the target does not name;
+It's one transaction, and it:
 
-- sets the selection roots to the target's.
+- installs every subpackage the target names, at exactly its payload digest,
+  whichever direction that moves it;
 
-Builds are found as `pkg upgrade --to` finds them: the current sets of the
-configured repositories first, then their superseded history. If any target
-build is no longer served, the rollback is refused before anything changes,
-naming each one.
+- removes every installed subpackage the target doesn't name;
 
-The rollback is itself a numbered transaction. Undoing it is another rollback.
+- sets the selection roots to what they were in the target.
+
+It finds the old builds the same way `pkg upgrade --to` does: in the current
+sets of the configured repositories first, then in their superseded history.
+If any build the target needs is no longer served, the rollback is refused
+before anything changes, and every missing build is named.
+
+The rollback gets a number of its own, like any other transaction. Undoing
+it is just another rollback.
 
 # PINS
 
-Without pins, the next `pkg upgrade` would move everything back. So a rollback
-writes `/etc/pkg/pins.d/rollback-<seq>.toml`, *\<seq>* being its own number.
-The file pins every name whose target build differs from what the repositories
-name, and the next upgrade reports those names as held by a pin. Release them
-with `pkg unpin` (see pkg-pin(1)).
+## Why does it write a pins file?
 
-A rollback to a point before an earlier rollback removes that rollback's pins.
-Any other pin that conflicts with the target refuses the rollback.
+Because otherwise the very next `pkg upgrade` moves everything right back to
+where you just left. So a rollback writes
+`/etc/pkg/pins.d/rollback-<seq>.toml`, where *\<seq>* is the rollback's own transaction number. That file pins every
+name whose target build differs from what the repositories currently name.
+The next upgrade reports those names as held by a pin. When you're ready to
+move forward again, release them with `pkg unpin` (see pkg-pin(1)).
 
-# REFUSALS
+Rolling back to a point before an earlier rollback removes that rollback's
+pins. Any other pin that conflicts with the target refuses the rollback.
 
-**The store changed outside pkg**
-:   When the installed set is not what the newest transaction left, no recorded
-    state describes where the machine is, and nothing is done.
-
-**Beyond the history**
-:   A number newer than or equal to the newest, or older than what retention
-    kept; see pkg.toml(5) `[history]`.
-
-**A build no repository serves**
-:   Named, before anything changes.
+If you only want to try whether an older build helps, pass `--transient` and
+nothing gets pinned at all.
 
 # WHAT IS NOT ROLLED BACK
 
-Files are rolled back; system state is not. Triggers have already run, and data
-a newer version migrated stays migrated. Edited files under `/etc` follow the
-usual rules: your edits stay, and a changed default lands as *.pkgnew*. An
-atomic rollback is what slice and image deployments are for.
+Files are rolled back. System state is not. Triggers have already run, and
+data a newer version migrated stays migrated. Edited files under `/etc`
+follow the usual rules: your edits stay, and a changed default lands as
+*.pkgnew*. pkg says so at the end of every rollback, because it's easy to
+forget.
+
+If you need an atomic rollback, that's what slice and image deployments are
+for.
+
+# REFUSALS
+
+A rollback refuses, and changes nothing, when:
+
+**Nothing is recorded**
+:   There's no transaction in the history to go back from.
+
+**The store changed outside pkg**
+:   The installed set isn't what the newest transaction left. Then no
+    recorded state describes where the machine is, and pkg won't guess.
+
+**The target is beyond the history**
+:   A number equal to or newer than the newest, or older than what retention
+    kept; see `[history]` in pkg.toml(5).
+
+**A build no repository serves**
+:   Each one is named, before anything changes.
+
+**A pin is in the way**
+:   A local pin, other than an earlier rollback's that this one undoes, holds
+    a name at a different build than the target.
 
 # OPTIONS
 
 `--to` *N*
-:   Return to the state right after transaction *N*.
+:   Return to the state right after transaction *N*, as pkg-history(1) lists
+    it.
 
 `--transient`
-:   Pin nothing. The output says how many packages the next `pkg upgrade` moves
-    forward again. For trying whether an older build helps.
+:   Pin nothing. The output tells you how many packages the next
+    `pkg upgrade` will move forward again. For trying whether an older build
+    helps.
 
 `--dry-run`
-:   Print the plan; change nothing.
+:   Print the plan, change nothing.
 
 `--force`
-:   Proceed past removal blockers: a running process maps an outgoing file, a
-    kernel module is loaded. Never past a pin.
+:   Push past removal blockers: a running process that maps an outgoing file,
+    a kernel module that's loaded. Never past a pin.
 
 All global options apply; see pkg(1).
 
 # CONFIRMATION
 
-A rollback can remove packages, so it prompts at the default `confirm` level of
-`destructive`.
+A rollback can remove packages, so it prompts at the default `confirm` level
+of `destructive`.
 
 # JSON
 
-The plan document of pkg-upgrade(1), plus `rollback_to`, `pin` (names to pin)
-and `unpin_files` (earlier rollbacks' pins it removes).
+The plan document of pkg-upgrade(1), plus `rollback_to`, `pin` (the names it
+pins) and `unpin_files` (earlier rollbacks' pins files it removes).
 
 # EXAMPLES
+
+## Undo the last thing that happened
+
+Look first, then do it:
 
     pkg history -n 5
     pkg rollback --dry-run
     pkg rollback
+
+## Go back further
+
     pkg rollback --to 41
+
+## Done debugging, let upgrades through again
+
     pkg unpin --all
+
+# EXIT STATUS
+
+0 on success. 1 on any refusal above, or any failure applying the plan.
 
 # SEE ALSO
 
-pkg-history(1), pkg-pin(1), pkg-upgrade(1), pkg-pins.d(5)
+pkg-history(1), pkg-pin(1), pkg-upgrade(1), pkg-pins.d(5), pkg.toml(5)
 
 *docs/design/history.md*

@@ -10,22 +10,30 @@ pkg\-list\-sets \- list installed package sets, or every set in the chain
 
 .SH "DESCRIPTION"
 .PP
-With no options, lists the sets this machine is rooted on: the set selection
-roots recorded in \f[CR]/var/lib/pkg/roots\.toml\f[R]\.
+A set is a named list of packages, like \f[CR]+console\f[R] or \f[CR]+xfce\f[R]\. Install one and
+pkg remembers the set itself, not just the packages it expanded to\. That's
+what makes it a \f[I]selection root\f[R]: when the set changes upstream, the next
+upgrade follows it\. See pkg\-sets(7)\.
 .PP
-With \f[CR]\-\-all\f[R], lists every set published across the repository chain as well,
-annotated with whether it is installed\.
+With no options, \f[CR]pkg list\-sets\f[R] lists the sets this machine is rooted on:
+the set roots recorded in \f[CR]/var/lib/pkg/roots\.toml\f[R]\.
 .PP
-An installed root the chain no longer defines is listed either way\. A set that
-vanished upstream is exactly what an operator needs to see, so it is never
-silently dropped; it shows a \f[CR]\-\f[R] member count and a note explaining why it did
-not resolve\.
+With \f[CR]\-\-all\f[R], it lists every set published across the repository chain as
+well, and says for each one whether it's installed\.
+
+.SS "What about a set that vanished?"
+.PP
+An installed root the chain no longer defines is listed either way\. A set
+that disappeared upstream is exactly the thing you need to see, so it's never
+silently dropped\. It shows \f[CR]\-\f[R] for a member count, and a note saying why it
+didn't resolve\.
+
+.SS "How is this different from pkg list?"
+.PP
+This command asks how much of each set is installed\. \f[CR]pkg list \-\-collapse sets\f[R] asks the same roots the other way round: how much of what's installed
+each set explains, and it folds the listing accordingly\. See pkg\-list(1)\.
 .PP
 \f[CR]pkg set list\f[R] is an older spelling of \f[CR]pkg list\-sets \-\-all\f[R]\.
-.PP
-This command asks how much of each set is installed\. \f[CR]pkg list \-\-collapse sets\f[R]
-asks the same roots the other way round \-\- how much of what is installed each
-set explains \-\- and collapses the listing accordingly\. See pkg\-list(1)\.
 
 .SH "OPTIONS"
 .TP
@@ -36,10 +44,13 @@ All global options apply; see pkg(1)\.
 
 .SH "STATE HANDLING"
 .PP
-Listing the installed sets \f[I]is\f[R] a state query, so an unreadable state database
-is fatal there\. Under \f[CR]\-\-all\f[R] the chain is the answer and the installed state
-only annotates it, so an unreadable state (the common non\-root case) degrades
-to a warning and a \f[CR]?\f[R] in the state column\.
+Listing the installed sets \f[I]is\f[R] a question about installed state, so a state
+database that can't be read is fatal there\.
+.PP
+Under \f[CR]\-\-all\f[R] the chain is the answer, and the installed state only annotates
+it\. So an unreadable state, which is the normal case when you're not root,
+just gets a warning\. The state column drops out, and the member count shows
+the total alone\.
 
 .SH "OUTPUT"
 .PP
@@ -52,7 +63,7 @@ set        members  description
 .fi
 .RE
 .PP
-With \f[CR]\-\-all\f[R], a state column appears:
+With \f[CR]\-\-all\f[R], there's a state column:
 .RS
 .PP
 .nf
@@ -63,10 +74,11 @@ set          state      members  description
 .fi
 .RE
 .PP
-The member count is \f[I]installed\f[R]/\f[I]total\f[R], or just \f[I]total\f[R] when the installed
-state is unknown, or \f[CR]\-\f[R] for a set that does not expand\.
+The member count is \f[I]installed\f[R]/\f[I]total\f[R]\. It's just \f[I]total\f[R] when the installed
+state is unknown, and \f[CR]\-\f[R] for a set that doesn't expand, with the reason in
+place of the description\.
 .PP
-With nothing to show:
+When there's nothing to show, it's one of:
 .RS
 .PP
 .nf
@@ -89,13 +101,14 @@ With nothing to show:
 .fi
 .RE
 .PP
-\f[CR]member_count\f[R] is the direct member count; \f[CR]members_total\f[R] is after nested set
-references are expanded\. \f[CR]unresolved\f[R] carries the reason string when a set
-could not be expanded\.
+\f[CR]member_count\f[R] counts the direct members\. \f[CR]members_total\f[R] counts them after
+nested set references are expanded\. \f[CR]installed\f[R] and \f[CR]members_installed\f[R] are
+null when the installed state couldn't be read\. \f[CR]unresolved\f[R] carries the
+reason when a set couldn't be expanded\.
 
 .SH "EXAMPLES"
 
-.SS "What is this machine rooted on"
+.SS "What is this machine rooted on?"
 .RS
 .PP
 .nf
@@ -103,7 +116,7 @@ pkg list\-sets
 .fi
 .RE
 
-.SS "What could it be rooted on"
+.SS "What could it be rooted on?"
 .RS
 .PP
 .nf
@@ -113,6 +126,8 @@ pkg set list
 .RE
 
 .SS "Before installing a set"
+.PP
+Look at what's there, look inside the one you want, then install it:
 .RS
 .PP
 .nf
@@ -133,7 +148,7 @@ pkg \-\-json list\-sets \-\-all \e
 .fi
 .RE
 .PP
-A partially installed set that is not a root is just a coincidence of
+A partially installed set that isn't a root is just a coincidence of
 dependencies\. A partially installed set that \f[I]is\f[R] a root means members are
 held; see pkg\-upgrade(1)\.
 
@@ -145,8 +160,8 @@ pkg \-\-json list\-sets | jq \-r \(aq\.sets[] | select(\.unresolved) | \.name\(a
 .fi
 .RE
 .PP
-A root in this state holds the orphan sweep; see pkg\-autoremove(1)\. Either fix
-the chain or drop the root:
+A root in this state holds up the orphan sweep; see pkg\-autoremove(1)\. Either
+fix the chain or drop the root:
 .RS
 .PP
 .nf
@@ -173,8 +188,8 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg list\-sets
 
 .SH "EXIT STATUS"
 .PP
-0 on success, including an empty list\. 1 when the installed state cannot be
-read and \f[CR]\-\-all\f[R] was not given\.
+0 on success, including an empty list\. 1 when the installed state can't be
+read and \f[CR]\-\-all\f[R] wasn't given\.
 
 .SH "SEE ALSO"
 .PP

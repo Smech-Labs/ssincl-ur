@@ -9,55 +9,94 @@ pkg-provenance - verify, reproduce, or fetch the sources of a published build
 
 `pkg provenance verify` *target* [`--trust-key` *HEX*]...
 
-`pkg provenance rebuild` *target* [`--recipe` *DIR*] [`--work` *DIR*]
-[`--keep`] [`--license-corpus` *DIR*]
+`pkg provenance rebuild` *target* [`--trust-key` *HEX*]... [`--recipe` *DIR*]
+[`--work` *DIR*] [`--keep`] [`--license-corpus` *DIR*]
 
 `pkg provenance download-sources` *target* `--out` *DIR*
+[`--trust-key` *HEX*]...
 
 # DESCRIPTION
 
-Every published build carries a signed *buildroot-attestation record* that pins
-what went into it: the exact buildroot inputs, the upstream sources and their
-signature attestations, the recipe, and the outputs it produced. These three
-subcommands read that record.
+A signature on a package tells you who published it. It doesn't tell you
+what it was built from, or whether anybody could build it again. Those are
+the questions that matter when you're auditing a system, and this command
+answers them.
 
-*target* is either:
+Every published build carries a signed *buildroot-attestation record*. It
+pins everything that went into the build: the exact buildroot inputs, the
+upstream sources and their signature attestations, the recipe, and the
+outputs it produced. The three subcommands each read that record:
 
-**an installed package NAME**
-:   Its current build's manifest is located in `--repo` from the installed
-    version-release.
+- `verify` checks that the record is genuine, and that everything it names
+  is still there to rebuild from.
 
-**a PATH to a published manifest**
-:   Any *pkg-meta* in a repository tree.
+- `rebuild` actually rebuilds it, offline, and compares the result
+  byte for byte.
 
-Either way, the sibling *provenance.toml* stub beside the manifest points at
-the signed record, and input repositories resolve as siblings of `--repo`.
+- `download-sources` hands you the upstream source archives it was built
+  from.
 
-The manifest is the anchor, so it is checked before the record is read: its own
-signature must verify, and for an installed NAME it must be byte-identical to
-the installed manifest; for a PATH its signer must be a key an installed
-package is signed with, or one named with `--trust-key`. The record must be
-signed by that same key -- a repository signs its packages and their records
-with one key -- and a record from any other signer is refused.
+## What can target be?
 
-`--trust-key` *HEX*
-:   Repeatable, on all three subcommands. Another key a manifest given by PATH
-    may be signed with.
+An installed package NAME, or a PATH to a published manifest (a *pkg-meta*
+in a repository tree).
 
-# pkg provenance verify
+A bare word is treated as an installed NAME first, so a stray file called
+`attr` in the current directory never shadows the installed `attr` package.
+A word with a `/` in it that names an existing file is a PATH. A bare word
+that isn't installed falls back to a file of that name in the current
+directory.
 
-Verifies the record without rebuilding anything:
+For a NAME, the manifest of the installed build is looked for under `--repo`
+first. That's where it is on the build host, or on a machine that mirrors the
+repository. If it isn't there, `pkg` asks each configured repository in turn
+and fetches the manifest, the record and every input it reads into a local
+cache as it goes. Plain HTTP is fine for that, because none of the trust comes
+from the transport; see below.
+
+Either way, a *provenance.toml* stub beside the manifest points at the signed
+record. The record names its inputs by repository name, and each one is found
+next to the target's repository: the one that states that name in its signed
+pin file, or else a directory of that name.
+
+## Why trust the record?
+
+The manifest is the anchor, so it's checked before the record is even read.
+Its own signature has to verify. For an installed NAME, it also has to be
+byte-identical to the manifest installed here. For a PATH, its signer has to
+be a key some installed package is signed with, or one you named with
+`--trust-key`.
+
+Then the record has to be signed by that same key. A repository signs its
+packages and their records with one key, so a record from anyone else is
+refused. And the record has to list this exact manifest among its signed
+outputs. The stub is only a pointer, and a pointer alone could aim at
+someone else's record.
+
+Everything else -- every input manifest, every payload, every source
+archive -- is checked against a hash in that record.
+
+# COMMANDS
+
+## verify
+
+Checks the record without rebuilding anything:
 
 - the record's signature, and who signed it;
 
 - that the record's outputs bind to this package;
 
-- that every pinned input is present in the repository and hash-intact --
-  reproduction-completeness, which is what makes an offline rebuild possible at
-  all;
+- that every pinned input is present in the repository and hash-intact.
+  That's *reproduction-completeness*: whether an offline rebuild is possible
+  at all;
 
 - each upstream source, with its pin-time signature attestation: which key
-  verified it, and when it was signed.
+  verified it, and when it was signed;
+
+- which builder, at which version, made it, and which probe policy -- the
+  flag contract -- it was built under.
+
+For gzip, that looks like this:
 
     verified gzip/bin 1.13-4.x86_64
       record         9f2c1a...
@@ -67,35 +106,59 @@ Verifies the record without rebuilding anything:
       inputs         214 present + hash-intact
       sources        1 (1 signature-verified)
         main         b41c8e...  gpg 8A1F9A6C (created 2023-08-19)
+      builder        ur v0.3.1-42-gda5cbbe3
+      probe policy   5d0e7a... (policies/)
 
-A source with no attestation reads `unsigned` instead. That is a fact about the
-upstream project, recorded at pin time, not a verification failure.
+A source with no attestation says `unsigned` instead. That's a fact about the
+upstream project, recorded when the source was pinned. It isn't a
+verification failure.
 
-# pkg provenance rebuild
+Older records carry less. A record from before schema 6 says `unknown` for
+the builder and `unrecorded` for the probe policy, and a schema-6 record
+with no pinned policy says it was built with the default of its time, which
+can't be checked anymore.
 
-Reproduces the build offline and diffs the result against the record.
+When inputs are missing or damaged, you get every problem at once (the first
+20 of them, anyway), each naming the repository and the input:
 
-It materializes the record's pinned input sysroot content-addressed, re-runs
+    reproduction-INCOMPLETE: 2 problem(s) across 214 input(s):
+
+## rebuild
+
+Reproduces the build offline, and diffs the result against the record.
+
+It materializes the record's pinned input sysroot by content address,
+restores the probe policy the build ran under, seeds the sources from the
+repository's *sources/* store so nothing is fetched from upstream, re-runs
 the recipe build in the sandbox, and compares the rebuilt payload hashes
-against the record's signed outputs. Each output lands in one of five buckets:
+against the record's signed outputs.
+
+If the record pins a probe policy this `pkg` doesn't carry, and the
+repository's *policies/* store doesn't have it either, the rebuild refuses.
+Building with different compiler flags than the record attests would only
+prove that different flags give different bytes.
+
+Each output lands in one of five buckets:
 
 `ok`
 :   Rebuilt byte-identically.
 
 `MISSING`
-:   The recipe did not re-emit this subpackage.
+:   The recipe didn't produce this subpackage again.
 
 `EXTRA`
-:   Rebuilt, but not in the attested outputs.
+:   Rebuilt, but not among the attested outputs.
 
 `UNVERIFIED`
-:   The payload matched but the published manifest is absent.
+:   The payload matched, but the published manifest is missing.
 
 `DIVERGED`
-:   Rebuilt differently. The delta follows, with `-` for the attested artifact
-    and `+` for this rebuild.
+:   Rebuilt differently. The delta follows, with `-` for the attested
+    artifact and `+` for this rebuild.
 
-    rebuild REPRODUCED gzip 1.13 rel 4  (full-manifest)
+A clean run looks like this:
+
+    rebuild REPRODUCED gzip-1.13 rel 4  (full-manifest)
       record         9f2c1a...
       signed_by      3a7f...c2e1
       buildroot      Buildroot-3.3
@@ -103,52 +166,72 @@ against the record's signed outputs. Each output lands in one of five buckets:
         ok         gzip/bin
         ok         gzip/debug
 
-The command exits non-zero when the rebuild diverged. That is the point: it is
-a gate, not a report.
+Anything other than every output `ok` is a non-zero exit. That's the point:
+this is a gate, not a report.
 
 Rebuilding needs a sandbox with user namespaces. On a kernel without
-`CONFIG_USER_NS`, the sandbox fails to start.
+`CONFIG_USER_NS`, the sandbox won't start.
 
-## Options
+## download-sources
 
-`--recipe` *DIR*
-:   Recipe tree (a directory holding *recipe.toml* and its sidecars) whose
-    name-version-release matches the record. Optional for a schema-5 record,
-    which pins the recipe by content address and reads the bundle from the
-    repository's *recipes/* store -- this flag overrides it. Required for older
-    records, which carry no bundle.
-
-`--work` *DIR*
-:   Scratch directory for the materialized sysroot, source cache and build
-    tree. Defaults to a disk-backed per-user directory under
-    *$XDG_CACHE_HOME/pkg/rebuild* (else *~/.cache/pkg/rebuild*), removed on
-    exit. Deliberately never `/tmp`, which is often a small tmpfs that a full
-    sysroot would overflow. Point it at a large mount for big builds.
-
-`--keep`
-:   Keep the scratch tree after the run for inspection instead of removing it.
-    The path is printed.
-
-`--license-corpus` *DIR*
-:   Fallback operator SPDX reference-text corpus, for schema-1 records that
-    predate license-reference pinning. Schema-2 and later records carry their
-    used license texts and assemble the corpus from the repository
-    automatically, ignoring this flag.
-
-# pkg provenance download-sources
-
-Downloads the upstream source archives the package was built from, resolved via
-the signed record and fetched from the repository's *sources/* store,
-sha-verified.
-
-`--out` *DIR*
-:   Required. Directory to write into, created if absent. Each archive is
-    written under its recipe source name, or under its sha256 on a name
-    collision.
+Downloads the upstream source archives the package was built from. They're
+found through the signed record, fetched from the repository's *sources/*
+store, and checked against their sha256 before they're written.
 
     downloaded 2 source(s) to /tmp/gzip-src
       main             b41c8e...  -> /tmp/gzip-src/main
       patches          7d02f9...  -> /tmp/gzip-src/patches
+
+# OPTIONS
+
+`--trust-key` *HEX*
+:   All three subcommands. Can be repeated. Another key a manifest given by
+    PATH may be signed with, on top of the keys installed packages are signed
+    with. The record still has to be signed by the same key as its manifest.
+
+## rebuild
+
+`--recipe` *DIR*
+:   A recipe tree (a directory holding *recipe.toml* and its sidecars) whose
+    name, version and release match the record. Optional for a schema-5 or
+    newer record, which pins the recipe by content address and reads it from
+    the repository's *recipes/* store; this flag overrides that. Required for
+    older records, which carry no recipe bundle.
+
+`--work` *DIR*
+:   Scratch directory for the materialized sysroot, the source cache and the
+    build tree. A directory you name here has to be new, empty, or one `pkg`
+    made on an earlier run, so it can't wipe out something of yours. The
+    default is a per-record directory under *$XDG_CACHE_HOME/pkg/rebuild*
+    (else *~/.cache/pkg/rebuild*, and */var/cache/pkg/rebuild* for root),
+    removed on exit. It's deliberately never `/tmp`, which is often a small
+    tmpfs that a full sysroot would overflow. Point it at a big disk for big
+    builds.
+
+`--keep`
+:   Keep the scratch tree after the run so you can look at it, instead of
+    removing it. Its path is printed.
+
+`--license-corpus` *DIR*
+:   A fallback SPDX reference-text corpus, for schema-1 records from before
+    license references were pinned. Schema-2 and later records carry the
+    license texts they used and build the corpus from the repository
+    themselves, ignoring this flag.
+
+## download-sources
+
+`--out` *DIR*
+:   Required. The directory to write into, created if it doesn't exist. Each
+    archive is written under its recipe source name, or under its sha256 when
+    two names collide or a name isn't safe as a file name.
+
+# FILES
+
+*$XDG_CACHE_HOME/pkg/provenance/*
+:   Manifests, records and inputs fetched from a configured repository, laid
+    out like the repository itself. Falls back to *~/.cache/pkg/provenance/*;
+    root always uses */var/cache/pkg/provenance/*. It's a cache: deleting it
+    costs a re-fetch, nothing more.
 
 # EXAMPLES
 
@@ -174,7 +257,7 @@ sha-verified.
     pkg --json provenance verify openssl \
       | jq '{total: .sources_total, verified: .sources_signature_verified}'
 
-And which ones are not:
+And which ones aren't:
 
     pkg --json provenance verify openssl \
       | jq -r '.sources[] | select(.verified_by == "") | .name'
@@ -212,15 +295,15 @@ And which ones are not:
 
     pkg provenance rebuild openssl --keep
 
-The scratch tree path is printed; the diverged outputs are listed with their
-deltas, attested side as `-`, rebuilt side as `+`.
+The scratch tree's path is printed, and the diverged outputs are listed with
+their deltas, attested side as `-`, rebuilt side as `+`.
 
 ## Reproducing with a local recipe tree
 
     pkg provenance rebuild gzip --recipe /data/recipes/common/gzip
 
-Needed for records older than schema 5, and useful for testing a recipe change
-against a known-good record.
+You need this for records older than schema 5. It's also a handy way to test
+a recipe change against a known-good record.
 
 ## Scripting a reproducibility sweep
 
@@ -240,28 +323,31 @@ against a known-good record.
     pkg provenance rebuild gzip
     pkg verify gzip
 
-In order: the manifest is intact; the record is signed, output-bound and its
-inputs are complete; the build reproduces byte-identically from those inputs;
-and the files on this machine match the manifest.
+In order: the manifest is intact; the record is signed, bound to its outputs
+and its inputs are complete; the build reproduces byte for byte from those
+inputs; and the files on this machine match the manifest.
 
 # JSON
 
-`verify` emits `record`, `signed_by`, `output_bound`, `inputs_total`,
-`inputs_verified`, `buildroot_repo`, `sources_total`,
-`sources_signature_verified` and a `sources` array of {`name`, `sha256`,
-`verified_by`, `key_fpr`, `sig_created`}.
+`verify` emits `meta`, `record`, `signed_by`, `output_bound`,
+`inputs_total`, `inputs_verified`, `buildroot_repo`, `sources_total`,
+`sources_signature_verified`, a `sources` array of {`name`, `sha256`,
+`verified_by`, `key_fpr`, `sig_created`}, and `builder`, `builder_version`
+and `probe_policy_sha256`.
 
-`rebuild` emits `outputs_total`, `matched`, `diverged` (with per-output
+`rebuild` emits `reproduced`, `verdict`, `meta`, `record`, `signed_by`,
+`outputs_total`, `matched`, `diverged` (each with its `output` and
 `delta`), `missing`, `extra` and `unverified`.
 
-`download-sources` emits `count` and a `sources` array of {name, sha256, path}.
+`download-sources` emits `meta`, `record`, `count` and a `sources` array of
+{`name`, `sha256`, `path`}.
 
 # EXIT STATUS
 
 `verify` exits 0 when the record verifies and every input is present and
-hash-intact. `rebuild` exits 0 only when the rebuild reproduced; a divergence
-is a non-zero exit. `download-sources` exits 0 when every archive was fetched
-and sha-verified.
+hash-intact. `rebuild` exits 0 only when every output reproduced; any
+divergence, missing, extra or unverified output is a non-zero exit.
+`download-sources` exits 0 when every archive was fetched and sha-verified.
 
 # SEE ALSO
 

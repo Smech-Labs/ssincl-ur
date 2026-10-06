@@ -14,44 +14,86 @@ pkg\-pin, pkg\-unpin \- hold packages at a build, or release them
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]pkg pin\f[R] \f[I]NAME\f[R] holds each named package at the build installed now\. It writes
-\f[CR]/etc/pkg/pins\.d/local\.toml\f[R]: the version and release, and the payload digest
-of every installed subpackage\. There is no separate hold: a hold is a pin at
-the installed build\. See pkg\-pins\.d(5)\.
+Sometimes you need a package to stay where it is\. The new openssl breaks the
+one application you can't fix this week, or you're in the middle of
+debugging something and don't want it to move under you\. \f[CR]pkg pin\f[R] holds a
+package at the build that's installed right now, and \f[CR]pkg upgrade\f[R] leaves it
+alone until you say otherwise\.
 .PP
-A pin sits above every repository, so \f[CR]pkg upgrade\f[R] leaves the name where it
-is\. A package that is not installed, a multi\-installable one, and one whose
-subpackages sit at different builds are refused\. A name already pinned by
-another file, such as a rollback's, is refused until that pin is released\.
-.PP
-\f[CR]pkg pin\f[R] with no names lists every local pin: the name, the pinned build, how
-it compares with what the repositories name, its origin and its file\.
-.PP
-\f[CR]pkg unpin\f[R] removes the pins of the named packages, from whichever file holds
-them, and deletes a file it leaves empty\. \f[CR]\-\-all\f[R] removes every pin\.
-.PP
-Both also delete a rollback's pins file whose rollback never committed\.
+\f[CR]pkg pin\f[R] \f[I]NAME\f[R] writes the pin to \f[I]/etc/pkg/pins\.d/local\.toml\f[R]: the version
+and release, and the payload digest of every installed subpackage\. There's no
+separate "hold" feature\. A hold is just a pin at the installed build\. See
+pkg\-pins\.d(5) for the file\.
 
-.SH "STAYING VISIBLE"
+.SS "Where does a pin sit?"
 .PP
-A pin is how a machine stops receiving fixes for a package while every command
-succeeds, so it is reported: pkg\-upgrade(1) and pkg\-check\-update(1) list each
-pinned package the repositories would move, as held by a pin (which
-\f[CR]check\-update\f[R] does not count as an available update), and pkg\-list(1) shows
-\f[CR]pins\.d\f[R] as its repository\.
+Above every repository\. When pkg asks the chain which build of a name to
+use, the pin answers first, so the repositories never get a say\.
 
-.SH "NOTHING WALKS PAST A PIN"
+.SS "What can't be pinned?"
 .PP
-\f[CR]pkg install\f[R] name\f[CR]=\f[R]version, \f[CR]pkg upgrade \-\-to\f[R], an offline or bundle upgrade,
-and a rollback all refuse to move a pinned package off its pin, naming the
-file\. \f[CR]\-\-force\f[R] does not override it: release the pin first\.
+A package that isn't installed\. A multi\-installable one, since a pin names
+one build and there are several side by side\. And one whose subpackages are
+at different builds: run \f[CR]pkg upgrade\f[R] on it first, so there's one build to
+hold\. A name another file already pins, such as a rollback's, is refused too,
+until that pin is released\.
+.PP
+Pinning a name that's already in \f[I]local\.toml\f[R] just replaces its pin with the
+installed build\.
+
+.SS "Listing and releasing"
+.PP
+\f[CR]pkg pin\f[R] with no names lists every local pin: the name, the pinned build,
+how that compares to what the repositories name, where it came from and which
+file holds it\.
+.PP
+\f[CR]pkg unpin\f[R] removes the pins of the names you give it, from whichever file
+holds them, and deletes a file it leaves empty\. \f[CR]\-\-all\f[R] removes every pin\.
+.PP
+Pinning or unpinning also cleans up a rollback's pins file whose rollback
+never committed\. Listing doesn't touch anything\.
+
+.SS "A pin stays visible"
+.PP
+A pin is how a machine stops getting fixes for a package while every command
+still succeeds\. That's dangerous if nobody notices, so it's always reported\.
+pkg\-upgrade(1) and pkg\-check\-update(1) list every pinned package the
+repositories would move, as held by a pin, and \f[CR]check\-update\f[R] doesn't count
+it as an available update\. pkg\-list(1) shows \f[CR]pins\.d\f[R] as its repository\.
+
+.SS "Nothing walks past a pin"
+.PP
+\f[CR]pkg install\f[R] \f[I]name\f[R]\f[CR]=\f[R]\f[I]version\f[R], \f[CR]pkg upgrade \-\-to\f[R], an offline or bundle
+upgrade, and a rollback all refuse to move a pinned package off its pin, and
+they name the file that pins it\. \f[CR]\-\-force\f[R] doesn't override that\. Release the
+pin first\. That's the point of having one\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-all\f[B]\f[R]
-(\f[CR]unpin\f[R]) Release every local pin\.
+(\f[CR]unpin\f[R] only\.) Release every local pin\. Can't be combined with names\.
 .PP
 All global options apply, including \f[CR]\-\-pins\-dir\f[R]; see pkg(1)\.
+
+.SH "OUTPUT"
+.RS
+.PP
+.nf
+pinned openssl at 3\.5\.1\-2 (/etc/pkg/pins\.d/local\.toml)
+.fi
+.RE
+.PP
+The listing, one line per pin:
+.RS
+.PP
+.nf
+openssl 3\.5\.1\-2  [Common has 3\.5\.1\-4]  pkg pin  \-\- /etc/pkg/pins\.d/local\.toml
+.fi
+.RE
+.PP
+The bracket says how the pin compares to the chain: \f[CR]matches the chain\f[R], the
+repository and build it would otherwise get, \f[CR]no repo pins it\f[R], or
+\f[CR]chain not reachable\f[R] when the repositories couldn't be read\.
 
 .SH "EXAMPLES"
 .RS
@@ -64,6 +106,13 @@ pkg unpin openssl
 .fi
 .RE
 
+.SH "EXIT STATUS"
+.PP
+0 on success\. 1 when a name can't be pinned for one of the reasons above,
+\f[CR]pkg unpin\f[R] names a package that isn't pinned or gets neither a name nor
+\f[CR]\-\-all\f[R], or a pins file can't be read or written\.
+
 .SH "SEE ALSO"
 .PP
-pkg\-rollback(1), pkg\-upgrade(1), pkg\-pins\.d(5), pkg\-chain(7)
+pkg\-rollback(1), pkg\-upgrade(1), pkg\-check\-update(1), pkg\-list(1),
+pkg\-pins\.d(5), pkg\-chain(7)

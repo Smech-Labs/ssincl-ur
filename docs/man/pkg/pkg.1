@@ -10,168 +10,77 @@ pkg \- Ur Project package and composition CLI
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]pkg\f[R] is the single client\-facing binary of the Ur Project\. It installs,
-removes, upgrades, inspects and verifies packages on a running system, manages
-the repositories those packages come from, and composes closures into
-deployable artifacts (filesystem trees, immutable slices, OCI images, bootable
-disk images)\.
+\f[CR]pkg\f[R] is the one program you talk to on an Ur Project system\. It installs,
+removes, upgrades, inspects and verifies packages\. It manages the
+repositories those packages come from\. And it turns a set of packages into
+something you can deploy: a filesystem tree, an immutable slice, an OCI image
+or a bootable disk image\.
 .PP
-The binary is a thin presentation layer\. Resolution, transaction application,
-state tracking, signature verification and composition all live in library
-crates; every rule described in these pages is enforced there, not in the
-argument parser\.
+It's also a thin layer\. Resolving dependencies, applying transactions,
+tracking state, checking signatures and composing images all live in library
+crates\. Every rule in these pages is enforced there, not in the argument
+parser, so the same rules hold no matter what is calling them\.
 .PP
-Three ideas run through the whole tool and are worth reading before anything
-else:
-.TP
-\f[B]\f[B]The chain, not the version\f[B]\f[R]
-Repositories are stacked in a precedence order\. The first repository in the
-chain that pins a name answers for that name, full stop\. Nothing anywhere
-in \f[CR]pkg\f[R] picks a package by comparing version numbers\. See pkg\-chain(7)\.
-.TP
-\f[B]\f[B]Convergence, not comparison\f[B]\f[R]
-\f[CR]pkg upgrade\f[R] asks whether the installed artifact \f[I]is\f[R] the artifact the pin
-names, comparing payload digests\. A move between repositories at an
-identical version is real work; a rebuild that reproduced identical bytes
-is not; a downgrade needs no special case\. See pkg\-upgrade(1)\.
-.TP
-\f[B]\f[B]Selection roots, not a manual flag\f[B]\f[R]
-What you explicitly asked for is recorded as a \f[I]selection root\f[R]\. Everything
-installed that no root reaches is a dependency, and pkg\-autoremove(1)
-sweeps it\. Roots record intent (a bare name, a bare set name), never a
-frozen expansion\. See pkg\-sets(7)\.
+This page is the map\. Each command has its own page, listed under COMMANDS,
+and the ideas that run through all of them have pages in section 7\. Three of
+those ideas are worth reading before anything else, because they're where
+\f[CR]pkg\f[R] behaves differently from what you might expect\.
 
-.SH "GLOBAL OPTIONS"
+.SS "The chain, not the version"
 .PP
-These are accepted before or after the subcommand and apply to every command\.
-.TP
-\f[B]\f[CB]\-\-json\f[B]\f[R]
-Emit JSON on stdout instead of human text\. Errors become
-"\f[CR]{"ok": false, "error": "\.\.\."}\f[R]" on stderr\. Schemas are documented per
-command and in \f[I]pkg\-cli/JSON\.md\f[R]\. A \f[CR]\-\-json\f[R] run can never answer a
-confirmation prompt, so system\-modifying commands also need \f[CR]\-\-yes\f[R]\.
-.TP
-\f[B]\f[CB]\-y\f[B], \f[CB]\-\-yes\f[B]\f[R]
-Assume yes: skip the confirmation prompt for system\-modifying operations\.
-What is prompted for is governed by the top\-level \f[CR]confirm\f[R] key in
-pkg\.toml(5) (\f[CR]none\f[R] | \f[CR]dangerous\f[R] | \f[CR]destructive\f[R] | \f[CR]all\f[R]; default
-\f[CR]destructive\f[R])\. \f[CR]\-\-yes\f[R] is also how a script or a \f[CR]\-\-json\f[R] run proceeds
-non\-interactively, since a prompt cannot be answered without a terminal\.
-\f[CR]\-\-yes\f[R] does \f[I]not\f[R] bypass the trust\-on\-first\-use prompt in pkg\-repo(1)\.
-.TP
-\f[B]\f[CB]\-\-collapse=\f[B]\f[BI]LEVEL\f[B]\f[R]
-How far a human listing folds the subpackages a package was split into\.
-(\f[CR]bin\f[R], \f[CR]lib\f[R], \f[CR]data\f[R], \f[CR]boot\f[R], \f[CR]mod\f[R] and the rest are content classes
-assigned by the classifier, not things an operator names \-\-
-pkg\-subpkgs(7)\.)
-.RS
-.IP \(bu 4
-\f[CR]main\f[R]: Each package's runtime subpackages collapse into one row carrying
-the classes in brackets, "\f[B]name V\-R [/bin, /lib]\f[R]"; non\-runtime ones
-(\f[CR]dev\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]lang\f[R], \f[CR]server\f[R], \f[CR]debug\f[R], \f[CR]debugsrc\f[R], \f[CR]source\f[R]) stay
-on their own \f[I]name/subpkg\f[R] row\. The default everywhere but pkg\-list(1)\.
-.IP \(bu 4
-\f[CR]none\f[R]: One row per subpackage\.
-.IP \(bu 4
-\f[CR]sets\f[R], \f[CR]roots\f[R]: Collapse further, onto what the operator selected rather
-than onto the package name\. pkg\-list(1) alone can answer these \-\- the
-question is about an installed set and the selection roots that produced it
-\-\- and \f[CR]roots\f[R] is its default\. Asked of anything else, they are refused by
-name rather than quietly treated as \f[CR]main\f[R]\.
-.RE
-.IP
-It applies to the transaction plan (pkg\-install(1), pkg\-upgrade(1),
-pkg\-remove(1), pkg\-autoremove(1), pkg\-offline(1)), the closure
-pkg\-compose(1) prints, the name and capability hits of pkg\-search(1), and
-the listing of pkg\-list(1)\. Presentation only: it changes no behaviour, and
-\f[CR]\-\-json\f[R] is always the flat per\-subpackage list\.
-.TP
-\f[B]\f[CB]\-v\f[B], \f[CB]\-vv\f[B], \f[CB]\-vvv\f[B]\f[R]
-Trace what \f[CR]pkg\f[R] is doing, on stderr\. stdout stays clean, so \f[CR]\-\-json | jq\f[R]
-works at any level\. Cumulative:
-.RS
-.IP \(bu 4
-\f[CR]\-v\f[R]: outcome\. One line per phase with its duration and the counts it
-produced\.
-.IP \(bu 4
-\f[CR]\-vv\f[R]: progress\. The same phases announced as they start, plus per\-repo and
-per\-package step detail\.
-.IP \(bu 4
-\f[CR]\-vvv\f[R]: per\-item waterfall\. Every manifest read, goal, closure member, blob
-and fetch URL\. Deliberately voluminous\.
-.RE
-.IP
-Levels past \f[CR]\-vvv\f[R] behave as \f[CR]\-vvv\f[R]\. Verbosity never changes behaviour,
-exit codes or stdout bytes\. The full contract and a per\-command map live in
-\f[I]pkg\-cli/VERBOSITY\.md\f[R]\.
-.IP
-Byte counts are printed as magnitudes (\f[B]152\.4 MiB\f[R])\. From \f[CR]\-vv\f[R] up the
-exact count rides along with each one (\f[B]152\.4 MiB (159771259 bytes)\f[R]),
-which is the tier for reconciling a number against something else\.
-.TP
-\f[B]\f[CB]\-\-no\-progress\f[B]\f[R]
-Do not draw the download progress line\. While \f[CR]pkg\f[R] waits on the network \-\-
-the per\-manifest metadata walk, and each payload fetch \-\- a single line is
-repainted on stderr naming what is in flight, how far in it is and how
-fast:
-.RS
+Repositories are stacked in a precedence order\. The first repository in the
+chain that pins a name answers for that name\. Full stop\. Nothing anywhere in
+\f[CR]pkg\f[R] picks a package by comparing version numbers, so a stale copy in some
+lower repository can never win by being "newer"\. See pkg\-chain(7)\.
+
+.SS "Convergence, not comparison"
 .PP
-.nf
-metadata Common [ 145/1674]
-fetch [ 2/9] gcc/lib               86\.4 MiB / 92\.8 MiB   93%  13\.4 MiB/s
-.fi
-.RE
+\f[CR]pkg upgrade\f[R] doesn't ask whether something is newer\. It asks whether the
+installed artifact \f[I]is\f[R] the artifact the pin names, by comparing payload
+digests\. So moving between repositories at an identical version is real work,
+a rebuild that came out byte\-for\-byte identical is no work at all, and a
+downgrade needs no special case\. See pkg\-upgrade(1)\.
+
+.SS "Selection roots, not a manual flag"
 .PP
-It is already off whenever stderr is not a terminal or \f[CR]\-\-json\f[R] was given, so a
-redirected log, a timer and a pipeline all get nothing to filter; this flag is
-for the interactive run that wants silence anyway\. Progress is never drawn for
-a local repository directory or for payloads already staged by
-\f[CR]pkg stage\-update\f[R] \-\- those are file reads, not downloads\.
+What you explicitly asked for is recorded as a \f[I]selection root\f[R]\. Everything
+installed that no root reaches is a dependency, and pkg\-autoremove(1) sweeps
+it\. A root records your intent, a bare name or a bare set name, never a
+frozen list of what that expanded to on the day\. See pkg\-sets(7)\.
+
+.SH "SPECS"
+
+.SS "How do I name a package?"
+.PP
+Every command that takes package names accepts the same grammar\.
 .TP
-\f[B]\f[CB]\-\-state\-root\f[B] \f[BI]DIR\f[B]\f[R]
-Root directory holding the client state database\. Default \f[CR]/var/lib/pkg\f[R]\.
-See pkg\-state(5)\.
+\f[B]\f[BI]name\f[B]\f[R]
+The package's runtime content: every subpackage the winning repository
+carries for that name, minus build\-derived output, development content,
+server daemons and interpreter\-bound scripts\. There's no \f[I]main\f[R]
+subpackage to fall back to\. See pkg\-subpkgs(7)\.
 .TP
-\f[B]\f[CB]\-\-repo\f[B] \f[BI]DIR\f[B]\f[R]
-Directory containing package manifests for a single local repository\.
-Default \f[CR]/var/lib/pkg/repo\f[R]\. Used when no repositories are configured and
-no \f[CR]\-\-repo\-url\f[R] is given\. See pkg\-repository\-layout(7)\.
+\f[B]\f[BI]name\f[B]/\f[BI]subpkg\f[B]\f[R]
+One subpackage, checked against the repository\. A subpackage the winning
+repository doesn't carry is refused by name, with a list of what's on
+offer\.
 .TP
-\f[B]\f[CB]\-\-payload\-dir\f[B] \f[BI]DIR\f[B]\f[R]
-Directory holding payload blobs\. Canonical layout is
-\f[I]<dir>/data/<sha[0:2]>/<sha[2:4]>/<sha>\f[R]; a flat development layout
-(\f[I]<dir>/<sha>\.pkg\-data\f[R]) is tried as a fallback\. Defaults to \f[CR]\-\-repo\f[R], so
-a single canonical\-layout root works without passing both flags\.
+\f[B]\f[BI]name\f[B]=\f[BI]version\f[B]\f[R]
+An explicit version\. This is the only form that looks at superseded
+builds, so it can name an artifact that's no longer current\.
 .TP
-\f[B]\f[CB]\-\-repos\-dir\f[B] \f[BI]DIR\f[B]\f[R]
-Directory of drop\-in repository definitions\. Default \f[CR]/etc/pkg/repos\.d\f[R]\.
-This is the normal way to configure repositories\. A missing directory
-simply means no configured repositories\. See pkg\-repos\.d(5)\.
-.TP
-\f[B]\f[CB]\-\-pins\-dir\f[B] \f[BI]DIR\f[B]\f[R]
-Directory of local pins\. Default \f[CR]/etc/pkg/pins\.d\f[R]\. A missing directory
-means no local pins\. See pkg\-pins\.d(5)\.
-.TP
-\f[B]\f[CB]\-\-repo\-url\f[B] \f[BI]URL\f[B]\f[R]
-Base URL of a remote repository\. Repeatable\. Combined with \f[CR]\-\-tuf\-root\f[R],
-builds a TUF client that fetches and verifies signed metadata from
-\f[I]<url>/metadata/\f[R]\. The Nth \f[CR]\-\-repo\-url\f[R] is verified by the Nth
-\f[CR]\-\-tuf\-root\f[R], highest precedence first\. Overrides \f[CR]\-\-repos\-dir\f[R] entirely\.
-.TP
-\f[B]\f[CB]\-\-tuf\-root\f[B] \f[BI]FILE\f[B]\f[R]
-Path to a TUF \f[I]1\.root\.json\f[R] holding the trust anchor for the
-correspondingly\-positioned \f[CR]\-\-repo\-url\f[R]\. The root must be obtained
-out\-of\-band, never over the same URL the metadata lives at\.
-.TP
-\f[B]\f[CB]\-\-config\f[B] \f[BI]FILE\f[B]\f[R]
-System client configuration\. Default \f[CR]/etc/pkg\.toml\f[R]\. A missing file means
-the defaults\. See pkg\.toml(5)\.
-.TP
-\f[B]\f[CB]\-h\f[B], \f[CB]\-\-help\f[B]\f[R]
-Print help\. Works per subcommand: \f[CR]pkg install \-\-help\f[R]\.
-.TP
-\f[B]\f[CB]\-V\f[B], \f[CB]\-\-version\f[B]\f[R]
-Print the version\. Derived from the git tag at build time\.
+\f[B]\f[CB]+\f[B]\f[BI]set\f[B]\f[R]
+A set: a named, unversioned member list, resolved across the whole chain\.
+See pkg\-sets(7)\.
+.PP
+No spec takes an \f[CR]@\f[R]\f[I]repo\f[R] suffix\. The chain decides which repository answers
+for a name, not you, and not the command line\.
+.PP
+Commands that produce an artifact, pkg\-compose(1) and \f[CR]pkg bundle create\f[R],
+refuse \f[I]name\f[R]=\f[I]version\f[R], because an artifact is built from the chain's
+current set\. \f[CR]pkg build \-\-with\f[R] takes only \f[I]name\f[R] and \f[I]name\f[R]/\f[I]subpkg\f[R], and
+reads a bare name by the buildroot rules of pkg\-build(1), not as runtime
+content\.
 
 .SH "COMMANDS"
 
@@ -185,25 +94,25 @@ Remove installed packages, or drop a set root\. Aliases: \f[CR]delete\f[R],
 \f[CR]uninstall\f[R], \f[CR]erase\f[R]\.
 .TP
 \f[B]pkg\-autoremove(1)\f[R]
-Remove installed packages no selection root still reaches\.
+Remove installed packages that no selection root reaches any more\.
 .TP
 \f[B]pkg\-upgrade(1)\f[R]
 Converge the installed set onto what the repository chain pins, or with
-\f[CR]\-\-to\f[R] onto one published build's pins file or \f[I]image\.json\f[R]\.
+\f[CR]\-\-to\f[R], onto one published build's pins file or \f[I]image\.json\f[R]\.
 .TP
 \f[B]pkg\-check\-update(1)\f[R]
 Report whether updates are available, changing nothing\. Cheap enough for a
-timer; exits 100 when there are\.
+timer, and exits 100 when there are\. Alias: \f[CR]check\-updates\f[R]\.
 .TP
 \f[B]pkg\-stage\-update(1)\f[R]
-Pre\-download the payloads an upgrade would install, so the upgrade itself
-is fast and needs no network\.
+Download the payloads an upgrade would install ahead of time, so the
+upgrade itself is fast and needs no network\.
 .TP
 \f[B]pkg\-repair(1)\f[R]
 Restore an installed package's drifted files from its payload\.
 .TP
 \f[B]pkg\-triggers(1)\f[R]
-Run or list the system trigger ruleset (cache and preset regeneration)\.
+Run or list the system trigger ruleset: cache and preset regeneration\.
 .TP
 \f[B]pkg\-rollback(1)\f[R]
 Undo the newest transaction, or return to the state after an earlier one,
@@ -211,20 +120,21 @@ and pin what moved\.
 .TP
 \f[B]pkg\-pin(1)\f[R]
 Hold packages at their installed build, list local pins, or release them
-(\f[CR]pkg unpin\f[R])\.
+again with \f[CR]pkg unpin\f[R]\.
 
 .SS "Inspecting"
 .TP
 \f[B]pkg\-history(1)\f[R]
-The transactions this machine committed, numbered as \f[CR]/var/log/pkg\.log\f[R]
-numbers them; one in detail, or exported as a pins file\.
+The transactions this machine committed, numbered the way
+\f[CR]/var/log/pkg\.log\f[R] numbers them\. One in detail, or exported as a pins
+file\.
 .TP
 \f[B]pkg\-search(1)\f[R]
-Search the chain by name, capability, or shipped file\.
+Search the chain by name, capability, or shipped file\. Alias: \f[CR]find\f[R]\.
 .TP
 \f[B]pkg\-list(1)\f[R]
 List installed packages, or every package the chain makes current\. By
-default everything a selection root reaches collapses into that root's row;
+default, everything a selection root reaches folds into that root's row;
 \f[CR]\-\-collapse\f[R] walks down from there to \f[CR]sets\f[R], \f[CR]main\f[R] and \f[CR]none\f[R]\.
 .TP
 \f[B]pkg\-query(1)\f[R]
@@ -243,7 +153,7 @@ Emit a software bill of materials for the installed set, in SPDX or
 CycloneDX\.
 .TP
 \f[B]pkg\-verify(1)\f[R]
-Verify the on\-disk state of an installed package against its manifest\.
+Check the files of an installed package on disk against its manifest\.
 Alias: \f[CR]check\f[R]\.
 .TP
 \f[B]pkg\-list\-sets(1)\f[R]
@@ -261,8 +171,8 @@ Add, remove, enable, disable and list configured repositories\.
 .SS "Provenance and signatures"
 .TP
 \f[B]pkg\-provenance(1)\f[R]
-Verify a published package's buildroot\-attestation record, reproduce it
-offline, or download the upstream sources it was built from\.
+Verify a published package's buildroot\-attestation record, reproduce the
+build offline, or download the upstream sources it was built from\.
 .TP
 \f[B]pkg\-sign(1)\f[R]
 Sign a manifest with an Ed25519 key\.
@@ -297,129 +207,145 @@ Create the key \f[CR]pkg build\f[R] signs with\.
 \f[B]pkg\-completion(1)\f[R]
 Print a shell completion script\.
 
-.SH "SPECS"
+.SH "GLOBAL OPTIONS"
 .PP
-Every command that names packages accepts the same grammar\.
+These go before or after the subcommand, and apply to every command\.
 .TP
-\f[B]\f[BI]name\f[B]\f[R]
-The package's runtime content: every subpackage the winning repository
-carries for that name, minus build\-derived output, development content and
-server daemons\. There is no \f[I]main\f[R] subpackage to default to\. See
-pkg\-subpkgs(7)\.
+\f[B]\f[CB]\-\-json\f[B]\f[R]
+Emit JSON on stdout instead of human text\. Errors become
+"\f[CR]{"ok": false, "error": "\.\.\."}\f[R]" on stderr\. The schemas are documented
+per command and in \f[I]pkg\-cli/JSON\.md\f[R]\. A \f[CR]\-\-json\f[R] run can never answer a
+confirmation prompt, so commands that change the system also need \f[CR]\-\-yes\f[R]\.
 .TP
-\f[B]\f[BI]name\f[B]/\f[BI]subpkg\f[B]\f[R]
-One subpackage, validated against the repository\. A subpackage the winning
-repository does not carry is refused by name, listing what is on offer\.
+\f[B]\f[CB]\-y\f[B], \f[CB]\-\-yes\f[B]\f[R]
+Assume yes, and skip the confirmation prompt for operations that change the
+system\. What gets a prompt is set by the top\-level \f[CR]confirm\f[R] key in
+pkg\.toml(5): \f[CR]none\f[R], \f[CR]dangerous\f[R], \f[CR]destructive\f[R] or \f[CR]all\f[R], default
+\f[CR]destructive\f[R]\. \f[CR]\-\-yes\f[R] is also how a script or a \f[CR]\-\-json\f[R] run gets through
+without a terminal, since nobody is there to answer the prompt\. It does
+\f[I]not\f[R] get you past the trust\-on\-first\-use prompt in pkg\-repo(1)\.
 .TP
-\f[B]\f[BI]name\f[B]=\f[BI]version\f[B]\f[R]
-An explicit version\. This is the only form that folds in superseded builds,
-so it can name an artifact that is no longer current\.
+\f[B]\f[CB]\-\-collapse=\f[B]\f[BI]LEVEL\f[B]\f[R]
+How far a human listing folds up the subpackages a package was split into\.
+(\f[CR]bin\f[R], \f[CR]lib\f[R], \f[CR]data\f[R], \f[CR]boot\f[R], \f[CR]mod\f[R] and the rest are content classes that
+the classifier assigns, not something you name \-\- see pkg\-subpkgs(7)\.)
+.RS
+.IP \(bu 4
+\f[CR]main\f[R]: each package's runtime subpackages fold into one row, with the
+classes in brackets: "\f[B]name V\-R [/bin, /lib]\f[R]"\. Non\-runtime ones
+(\f[CR]dev\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]lang\f[R], \f[CR]server\f[R], \f[CR]debug\f[R], \f[CR]debugsrc\f[R], \f[CR]source\f[R],
+and the interpreter classes) stay on their own \f[I]name/subpkg\f[R] row\. This
+is the default everywhere except pkg\-list(1)\.
+.IP \(bu 4
+\f[CR]none\f[R]: one row per subpackage\.
+.IP \(bu 4
+\f[CR]sets\f[R], \f[CR]roots\f[R]: fold further, onto what you selected instead of onto
+the package name\. Only pkg\-list(1) can answer these, because the question
+is about an installed set and the selection roots that produced it\.
+\f[CR]roots\f[R] is its default for the installed set\. Ask anything else for them,
+or ask \f[CR]pkg list \-\-all\f[R] for \f[CR]roots\f[R], and you get refused by name rather
+than quietly handed \f[CR]main\f[R]\.
+.RE
+.IP
+It applies to the transaction plan (pkg\-install(1), pkg\-upgrade(1),
+pkg\-remove(1), pkg\-autoremove(1), pkg\-offline(1)), the closure
+pkg\-compose(1) prints, the name and capability hits of pkg\-search(1), and
+the listing of pkg\-list(1)\. It's presentation only\. It changes no
+behaviour, and \f[CR]\-\-json\f[R] always gets the flat per\-subpackage list\.
 .TP
-\f[B]\f[CB]+\f[B]\f[BI]set\f[B]\f[R]
-A set: a named, unversioned member list resolved chain\-wide\. See
-pkg\-sets(7)\. A set never takes an \f[CR]@\f[R]\f[I]repo\f[R] qualifier\.
+\f[B]\f[CB]\-v\f[B], \f[CB]\-vv\f[B], \f[CB]\-vvv\f[B]\f[R]
+Show what \f[CR]pkg\f[R] is doing, on stderr\. stdout stays clean, so \f[CR]\-\-json | jq\f[R]
+works at any level\. Each level adds to the one below:
+.RS
+.IP \(bu 4
+\f[CR]\-v\f[R]: outcome\. One line per phase, with how long it took and the counts
+it produced\.
+.IP \(bu 4
+\f[CR]\-vv\f[R]: progress\. The same phases announced as they start, plus per\-repo
+and per\-package step detail\.
+.IP \(bu 4
+\f[CR]\-vvv\f[R]: per\-item waterfall\. Every manifest read, goal, closure member,
+blob and fetch URL\. It's a lot, on purpose\.
+.RE
+.IP
+Anything past \f[CR]\-vvv\f[R] behaves as \f[CR]\-vvv\f[R]\. Verbosity never changes behaviour,
+exit codes or the bytes on stdout\. The full contract and a per\-command map
+live in \f[I]pkg\-cli/VERBOSITY\.md\f[R]\.
+.IP
+Byte counts are printed as magnitudes (\f[B]152\.4 MiB\f[R])\. From \f[CR]\-vv\f[R] up, the
+exact count rides along with each one (\f[B]152\.4 MiB (159771259 bytes)\f[R]),
+for when you need to reconcile a number against something else\.
+.TP
+\f[B]\f[CB]\-\-no\-progress\f[B]\f[R]
+Don't draw the download progress line\. While \f[CR]pkg\f[R] waits on the network,
+during the per\-manifest metadata walk and each payload fetch, it repaints
+a single line on stderr saying what's in flight, how far along it is and
+how fast:
+.RS
 .PP
-No spec takes an \f[CR]@\f[R]\f[I]repo\f[R] suffix: the chain decides which repository answers
-for a name\. Commands that produce an artifact \-\- pkg\-compose(1) and
-\f[CR]pkg bundle create\f[R] \-\- refuse \f[I]name\f[R]=\f[I]version\f[R], because an artifact is built
-from the chain's current set\. \f[CR]pkg build \-\-with\f[R] takes only \f[I]name\f[R] and
-\f[I]name\f[R]/\f[I]subpkg\f[R], and reads a bare name by the buildroot rules of pkg\-build(1),
-not as runtime content\.
-
-.SH "FILES"
+.nf
+metadata Common [ 145/1674]
+fetch [ 2/9] gcc/lib               86\.4 MiB / 92\.8 MiB   93%  13\.4 MiB/s
+.fi
+.RE
+.IP
+That line is already off whenever stderr isn't a terminal, or \f[CR]\-\-json\f[R] was
+given, so a redirected log, a timer and a pipeline get nothing to filter
+out\. This flag is for the interactive run that wants silence anyway\.
+Progress is never drawn for a local repository directory, or for payloads
+pkg\-stage\-update(1) already staged\. Those are file reads, not downloads\.
 .TP
-\f[B]\f[CB]/etc/pkg\.toml\f[B]\f[R]
-System client configuration: \f[CR]confirm\f[R], \f[B][install] include_subpkgs\f[R]\. See
-pkg\.toml(5)\.
+\f[B]\f[CB]\-\-state\-root\f[B] \f[BI]DIR\f[B]\f[R]
+The root directory of the client state database\. Default \f[CR]/var/lib/pkg\f[R]\.
+See pkg\-state(5)\.
 .TP
-\f[B]\f[CB]/etc/pkg/repos\.d/*\.toml\f[B]\f[R]
-Repository drop\-ins, one file per repository\. See pkg\-repos\.d(5)\.
+\f[B]\f[CB]\-\-repo\f[B] \f[BI]DIR\f[B]\f[R]
+A single local repository\. Default \f[CR]/var/lib/pkg/repo\f[R]\. Used when no
+repositories are configured and no \f[CR]\-\-repo\-url\f[R] is given\. See
+pkg\-repository\-layout(7)\.
 .TP
-\f[B]\f[CB]/etc/pkg/pins\.d/*\.toml\f[B]\f[R]
-Local pins, above every repository\. See pkg\-pins\.d(5)\.
+\f[B]\f[CB]\-\-payload\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+Where payload blobs live\. The canonical layout is
+\f[I]<dir>/data/<sha[0:2]>/<sha[2:4]>/<sha>\f[R]; a flat development layout
+(\f[I]<dir>/<sha>\.pkg\-data\f[R]) is tried as a fallback\. Defaults to \f[CR]\-\-repo\f[R],
+so one canonical\-layout root works without passing both\.
 .TP
-\f[B]\f[CB]/etc/pkg/*\.root\.json\f[B]\f[R]
-TUF trust anchors, one per remote repository, named after the repository in
-lowercase\. Written by \f[CR]pkg repo add\f[R]\.
+\f[B]\f[CB]\-\-repos\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+The directory of drop\-in repository definitions\. Default
+\f[CR]/etc/pkg/repos\.d\f[R]\. This is the normal way to configure repositories\. A
+missing directory just means no configured repositories\. See
+pkg\-repos\.d(5)\.
 .TP
-\f[B]\f[CB]/var/lib/pkg/\f[B]\f[R]
-Client state root: \f[I]installed/\f[R], \f[I]installed\.staging/\f[R], \f[I]index/\f[R],
-\f[I]roots\.toml\f[R], \f[I]history/\f[R], \f[I]\.lock\f[R]\. See pkg\-state(5)\.
+\f[B]\f[CB]\-\-pins\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+The directory of local pins\. Default \f[CR]/etc/pkg/pins\.d\f[R]\. A missing
+directory means no local pins\. See pkg\-pins\.d(5)\.
 .TP
-\f[B]\f[CB]/var/log/pkg\.log\f[B]\f[R]
-One line per committed transaction, starting with its time and #\f[I]number\f[R]\.
-See pkg\-history(1)\.
+\f[B]\f[CB]\-\-repo\-url\f[B] \f[BI]URL\f[B]\f[R]
+The base URL of a remote repository\. Can be repeated\. Together with
+\f[CR]\-\-tuf\-root\f[R], it fetches and verifies signed metadata from
+\f[I]<url>/metadata/\f[R]\. The Nth \f[CR]\-\-repo\-url\f[R] is verified by the Nth
+\f[CR]\-\-tuf\-root\f[R], highest precedence first\. Replaces \f[CR]\-\-repos\-dir\f[R] entirely\.
 .TP
-\f[B]\f[CB]/var/lib/pkg/repo/\f[B]\f[R]
-Default single local repository, used when nothing is configured\.
+\f[B]\f[CB]\-\-tuf\-root\f[B] \f[BI]FILE\f[B]\f[R]
+A TUF \f[I]1\.root\.json\f[R] holding the trust anchor for the \f[CR]\-\-repo\-url\f[R] in the
+same position\. Get it out\-of\-band, never over the same URL the metadata
+lives at, or it proves nothing\.
 .TP
-\f[B]\f[BI]~/\.cache/pkg/rebuild/\f[B]\f[R]
-Scratch space for \f[CR]pkg provenance rebuild\f[R], honouring \f[CR]$XDG_CACHE_HOME\f[R]\.
-For root, every cache below lives under \f[CR]/var/cache/pkg/\f[R] instead, whatever
-the environment says\.
+\f[B]\f[CB]\-\-config\f[B] \f[BI]FILE\f[B]\f[R]
+The system client configuration\. Default \f[CR]/etc/pkg\.toml\f[R]\. A missing file
+means the defaults\. See pkg\.toml(5)\.
 .TP
-\f[B]\f[BI]~/\.config/pkg/build\.key\f[B]\f[R]
-The key \f[CR]pkg build\f[R] signs with, honouring \f[CR]$XDG_CONFIG_HOME\f[R]\. Created by
-pkg\-keygen(1)\.
+\f[B]\f[CB]\-h\f[B], \f[CB]\-\-help\f[B]\f[R]
+Print help\. Works per subcommand too: \f[CR]pkg install \-\-help\f[R]\.
 .TP
-\f[B]\f[BI]~/\.cache/pkg/build/\f[B]\f[R]
-Scratch space for \f[CR]pkg build\f[R], one directory per N\-V\-R, honouring
-\f[CR]$XDG_CACHE_HOME\f[R]\.
-.TP
-\f[B]\f[BI]~/\.cache/pkg/metadata/\f[B]\f[R]
-Verified TUF metadata, per user\. Lets a repeated query cost one
-\f[I]timestamp\.json\f[R] request per repository instead of a full refresh, and lets
-pkg\-list(1) answer at all when a repository is unreachable\. Honours
-\f[CR]$XDG_CACHE_HOME\f[R]\.
-.TP
-\f[B]\f[BI]~/\.cache/pkg/targets/\f[B]\f[R]
-Fetched pkg\-meta files, addressed by the sha256 the verified \f[I]targets\f[R]
-metadata names for them\. A published pkg\-meta never changes, so a cached
-copy is reused across snapshot rolls; it is re\-hashed against the freshly
-verified metadata before it is parsed\. Honours \f[CR]$XDG_CACHE_HOME\f[R]\.
-.TP
-\f[B]\f[BI]~/\.cache/pkg/index/\f[B]\f[R]
-The parsed index of each repository, so the next command does not parse the
-same manifests again\. One entry per repository, overwritten when the
-repository rolls\. A local repository without \f[I]targets\.json\f[R] is never
-cached\. Honours \f[CR]$XDG_CACHE_HOME\f[R]\.
-.TP
-\f[B]\f[CB]/usr/share/bash\-completion/completions/pkg\f[B]\f[R]
-Where a generated bash completion script belongs\.
-
-.SH "ENVIRONMENT"
-.TP
-\f[B]\f[CB]XDG_CACHE_HOME\f[B]\f[R]
-Base for the verified metadata cache and the \f[CR]pkg provenance rebuild\f[R] and
-\f[CR]pkg build\f[R] scratch directories\. Ignored when running as root, which always
-uses \f[CR]/var/cache/pkg\f[R]: a cache there is trusted without being verified
-again, so it has to be root's own\. Otherwise falls back to \f[I]~/\.cache\f[R]\.
-.TP
-\f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
-Where the \f[CR]pkg build\f[R] key lives\. Falls back to \f[I]~/\.config\f[R]\.
-
-.SH "EXIT STATUS"
-.PP
-\f[CR]pkg\f[R] exits 0 on success and 1 on any failure\. The message on stderr is the
-discriminator\. A command line that does not parse exits 2; under \f[CR]\-\-json\f[R] its
-message is the same error envelope as any other failure\.
-.PP
-Some commands treat a non\-empty result as failure by design: \f[CR]pkg verify\f[R],
-which exits non\-zero when any file fails verification; \f[CR]pkg triggers run\f[R],
-which exits non\-zero when any trigger failed; and \f[CR]pkg provenance rebuild\f[R],
-which exits non\-zero when the rebuild diverged\.
-.PP
-One command carries its answer in the exit code rather than a failure\.
-pkg\-check\-update(1) exits \f[CR]0\f[R] when nothing is available, \f[CR]100\f[R] when updates
-are, and \f[CR]1\f[R] when it could not tell \-\- the \f[CR]dnf\f[R] convention, so an existing
-timer or monitoring check works unchanged\. \f[CR]100\f[R] is the only exit code outside
-0 and 1 that \f[CR]pkg\f[R] produces\.
+\f[B]\f[CB]\-V\f[B], \f[CB]\-\-version\f[B]\f[R]
+Print the version, taken from the git tag at build time\.
 
 .SH "EXAMPLES"
 
 .SS "First contact with a machine"
 .PP
-What is configured, what is installed, and what the chain offers:
+What's configured, what's installed, and what the chain offers:
 .RS
 .PP
 .nf
@@ -430,10 +356,10 @@ pkg list\-sets \-\-all
 .fi
 .RE
 .PP
-\f[CR]pkg list\f[R] already reads through this machine's selection roots \-\- one row per
-root, then only what no root explains\. To credit a set with what it literally
-names rather than with everything its closure pulled in, or to drop the overlay
-entirely:
+\f[CR]pkg list\f[R] already reads through this machine's selection roots: one row per
+root, then only what no root explains\. To credit a set with only what it
+literally names, instead of everything its closure pulled in, or to drop the
+overlay entirely:
 .RS
 .PP
 .nf
@@ -465,9 +391,9 @@ pkg autoremove
 .fi
 .RE
 
-.SS "The same loop, split for a metered or slow link"
+.SS "The same loop, on a metered or slow link"
 .PP
-Ask cheaply, pull on your own schedule, apply in a window:
+Ask cheaply, download on your own schedule, apply in a window:
 .RS
 .PP
 .nf
@@ -488,7 +414,7 @@ pkg search \-\-file \(aq*\.so\.6\(aq
 .fi
 .RE
 
-.SS "Asking what a package is and what it owns"
+.SS "Asking what a package is, and what it owns"
 .RS
 .PP
 .nf
@@ -498,7 +424,7 @@ pkg query gzip \-\-requires \-\-provides
 .fi
 .RE
 
-.SS "Checking a machine has not drifted"
+.SS "Checking that a machine hasn't drifted"
 .RS
 .PP
 .nf
@@ -510,7 +436,8 @@ pkg repair coreutils
 
 .SS "Installing more than the runtime content"
 .PP
-Manual pages and headers are not part of a bare name:
+Manual pages and headers aren't part of a bare name, and neither is a
+daemon:
 .RS
 .PP
 .nf
@@ -524,7 +451,8 @@ To opt a whole machine in, use \f[B][install] include_subpkgs\f[R] in pkg\.toml(
 
 .SS "Scripting"
 .PP
-Every command takes \f[CR]\-\-json\f[R], and system\-modifying ones also need \f[CR]\-\-yes\f[R]:
+Every command takes \f[CR]\-\-json\f[R], and the ones that change the system also need
+\f[CR]\-\-yes\f[R]:
 .RS
 .PP
 .nf
@@ -534,9 +462,9 @@ pkg \-\-json upgrade \-\-dry\-run | jq \(aq\.upgrade[] | \.from\.name\(aq
 .fi
 .RE
 
-.SS "Working against a repository that is not configured"
+.SS "Working against a repository that isn't configured"
 .PP
-Explicit flags override \f[I]repos\.d\f[R] entirely\. Useful for testing a staging
+Explicit flags replace \f[I]repos\.d\f[R] entirely\. That's handy for testing a staging
 repository without touching the machine's configuration:
 .RS
 .PP
@@ -560,9 +488,9 @@ pkg compose image \-\-output /srv/images/ur\.raw \e
 
 .SS "Building a package and handing it to someone"
 .PP
-The key once per user, then a build per recipe\. \f[CR]\-\-from\-repo\-dir\f[R] puts the
-output repository on top of the configured chain for the bundle, so the bundle
-carries the dependencies too:
+Make the key once per user, then build each recipe\. \f[CR]\-\-from\-repo\-dir\f[R] puts
+the output repository on top of the configured chain for the bundle, so the
+bundle carries the dependencies too:
 .RS
 .PP
 .nf
@@ -582,7 +510,7 @@ pkg \-vvv install vim 2> /tmp/pkg\-trace\.log
 .fi
 .RE
 
-.SS "Auditing what you are actually running"
+.SS "Auditing what you're actually running"
 .RS
 .PP
 .nf
@@ -591,6 +519,98 @@ pkg provenance download\-sources openssl \-\-out /tmp/src
 pkg provenance rebuild openssl
 .fi
 .RE
+
+.SH "EXIT STATUS"
+.PP
+\f[CR]pkg\f[R] exits 0 on success and 1 on any failure\. The message on stderr tells
+you which failure\. A command line that doesn't parse exits 2; under \f[CR]\-\-json\f[R]
+its message comes in the same error envelope as any other failure\.
+.PP
+Some commands treat a non\-empty result as a failure, on purpose:
+\f[CR]pkg verify\f[R] exits non\-zero when any file fails verification,
+\f[CR]pkg triggers run\f[R] when any trigger failed, \f[CR]pkg provenance rebuild\f[R] when the
+rebuild diverged, and \f[CR]pkg license \-\-check\f[R] when anything installed violates
+the \f[B][license]\f[R] policy\.
+.PP
+One command carries its answer in the exit code\. pkg\-check\-update(1) exits
+\f[CR]0\f[R] when nothing is available, \f[CR]100\f[R] when updates are, and \f[CR]1\f[R] when it
+couldn't tell\. That's the \f[CR]dnf\f[R] convention, so an existing timer or
+monitoring check works unchanged\. \f[CR]100\f[R] is the only exit code outside 0, 1 and
+2 that \f[CR]pkg\f[R] produces\.
+
+.SH "FILES"
+.TP
+\f[B]\f[CB]/etc/pkg\.toml\f[B]\f[R]
+System client configuration: \f[CR]confirm\f[R], \f[B][install] include_subpkgs\f[R],
+\f[B][license]\f[R] and \f[B][history]\f[R]\. See pkg\.toml(5)\.
+.TP
+\f[B]\f[CB]/etc/pkg/repos\.d/*\.toml\f[B]\f[R]
+Repository drop\-ins, one file per repository\. See pkg\-repos\.d(5)\.
+.TP
+\f[B]\f[CB]/etc/pkg/pins\.d/*\.toml\f[B]\f[R]
+Local pins, above every repository\. See pkg\-pins\.d(5)\.
+.TP
+\f[B]\f[CB]/etc/pkg/*\.root\.json\f[B]\f[R]
+TUF trust anchors, one per remote repository, named after the repository
+in lowercase\. Written by \f[CR]pkg repo add\f[R]\.
+.TP
+\f[B]\f[CB]/var/lib/pkg/\f[B]\f[R]
+The client state root: \f[I]installed/\f[R], \f[I]installed\.staging/\f[R], \f[I]index/\f[R],
+\f[I]roots\.toml\f[R], \f[I]history/\f[R], \f[I]\.lock\f[R]\. See pkg\-state(5)\.
+.TP
+\f[B]\f[CB]/var/log/pkg\.log\f[B]\f[R]
+One line per committed transaction, starting with its time and
+#\f[I]number\f[R]\. See pkg\-history(1)\.
+.TP
+\f[B]\f[CB]/var/lib/pkg/repo/\f[B]\f[R]
+The default single local repository, used when nothing is configured\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/metadata/\f[B]\f[R]
+Verified TUF metadata, per user\. A repeated query then costs one
+\f[I]timestamp\.json\f[R] request per repository instead of a full refresh, and
+pkg\-list(1) can still answer when a repository is unreachable\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/targets/\f[B]\f[R]
+Fetched pkg\-meta files, addressed by the sha256 the verified metadata
+names for them\. A published pkg\-meta never changes, so a cached copy is
+reused across snapshot rolls\. It's re\-hashed against the freshly verified
+metadata before it's parsed\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/index/\f[B]\f[R]
+The parsed index of each repository, so the next command doesn't parse
+the same manifests again\. One entry per repository, overwritten when the
+repository rolls\. A local repository without \f[I]targets\.json\f[R] is never
+cached\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/provenance/\f[B]\f[R]
+Provenance records and blobs that pkg\-provenance(1) fetched on demand\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/rebuild/\f[B]\f[R]
+Scratch space for \f[CR]pkg provenance rebuild\f[R]\.
+.TP
+\f[B]\f[BI]~/\.cache/pkg/build/\f[B]\f[R]
+Scratch space for \f[CR]pkg build\f[R], one directory per N\-V\-R\.
+.TP
+\f[B]\f[BI]~/\.config/pkg/build\.key\f[B]\f[R]
+The key \f[CR]pkg build\f[R] signs with\. Created by pkg\-keygen(1)\.
+.TP
+\f[B]\f[CB]/usr/share/bash\-completion/completions/pkg\f[B]\f[R]
+Where a generated bash completion script belongs\.
+.PP
+Every \f[I]~/\.cache/pkg\f[R] path honours \f[CR]$XDG_CACHE_HOME\f[R], and lives under
+\f[CR]/var/cache/pkg/\f[R] instead when running as root, whatever the environment
+says\. See ENVIRONMENT\.
+
+.SH "ENVIRONMENT"
+.TP
+\f[B]\f[CB]XDG_CACHE_HOME\f[B]\f[R]
+The base for every per\-user cache above\. Ignored when running as root,
+which always uses \f[CR]/var/cache/pkg\f[R]: a cache there is trusted without being
+verified again, so it has to be root's own\. Falls back to \f[I]~/\.cache\f[R], and
+to \f[I]\.pkg\-cache\f[R] in the current directory when there's no home either\.
+.TP
+\f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
+Where the \f[CR]pkg build\f[R] key lives\. Falls back to \f[I]~/\.config\f[R]\.
 
 .SH "SEE ALSO"
 

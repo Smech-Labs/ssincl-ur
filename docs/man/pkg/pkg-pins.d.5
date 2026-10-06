@@ -10,13 +10,18 @@ pkg\-pins\.d \- local pins: packages this machine resolves to an exact build
 
 .SH "DESCRIPTION"
 .PP
-Each file holds pins\. pkg\-pin(1) writes \f[I]local\.toml\f[R]; pkg\-rollback(1) writes
-\f[I]rollback\-<seq>\.toml\f[R], \f[I]<seq>\f[R] being the rollback's own transaction number\.
-An operator may write others by hand\. Files are read in name order; the
-directory is overridable with \f[CR]pkg \-\-pins\-dir\f[R]\.
+A pin says "this name resolves to this build", and this directory is where a
+machine keeps its own\. Two commands write here\. pkg\-pin(1) writes
+\f[I]local\.toml\f[R], and pkg\-rollback(1) writes \f[I]rollback\-<seq>\.toml\f[R], where
+\f[I]<seq>\f[R] is the rollback's own transaction number\. You can write others by
+hand\.
 .PP
-The pins sit above every configured repository in the chain, so the first
-answer for a pinned name is the pin\. See pkg\-chain(7)\.
+Every \f[I]\.toml\f[R] file in the directory is read, in name order\. The directory
+itself can be moved with \f[CR]pkg \-\-pins\-dir\f[R]\.
+.PP
+The pins sit above every configured repository in the chain\. When pkg asks
+which build of a pinned name to use, the pin answers first\. See
+pkg\-chain(7)\.
 
 .SH "FORMAT"
 .RS
@@ -33,42 +38,57 @@ origin = "rollback #50"
 .RE
 .TP
 \f[B]\f[CB]name\f[B]\f[R]
-The package name\. A pin covers every subpackage of the name, as a
-repository's pin does\.
+The package name\. A pin covers every subpackage of the name, the same way
+a repository's pin does\.
 .TP
 \f[B]\f[CB]version\f[B], \f[CB]release\f[B]\f[R]
 The build's label\.
 .TP
 \f[B]\f[CB]sha256\f[B]\f[R]
-Subpackage to payload digest, for every subpackage known when the pin was
-taken\. Two repositories can publish one version and release with different
-bytes; the digests decide which\. A subpackage without a digest here
-resolves at the pinned label from the repository serving the others\.
+Subpackage to payload digest, for every subpackage that was known when
+the pin was taken\. Two repositories can publish the same version and
+release with different bytes, and the digests decide which one is meant\.
+A subpackage that has no digest here resolves at the pinned label, from
+the repository serving the others\.
 .TP
 \f[B]\f[CB]origin\f[B]\f[R]
-Free text for people\.
+Free text, for people\. Optional\.
 .PP
-Unknown keys are an error\. One name pinned twice, in one file or across two, is
-an error naming both\.
+Unknown keys are an error\. So is one name pinned twice, in one file or across
+two, and the error names both places\. One name, one pin\.
 
 .SH "RULES"
-.TP
-\f[B]\f[B]A pin is not a root\f[B]\f[R]
-It decides which build of an installed name\. It neither installs the name
-nor keeps it from removal or pkg\-autoremove(1)\.
-.TP
-\f[B]\f[B]A pin outlives the repositories\f[B]\f[R]
-A name every repository dropped still resolves to its pinned build while
-some repository serves it, out of history if need be\. When none does, the
-name is held and a warning says why; the pin is not dropped\.
-.TP
-\f[B]\f[B]A rollback's pins need their rollback\f[B]\f[R]
-\f[I]rollback\-<seq>\.toml\f[R] is ignored, with a warning, when transaction
-\f[I]<seq>\f[R] never committed: it is newer than the newest record, or the record
-of that number is not the rollback that names the file\. The next \f[CR]pkg pin\f[R]
-or \f[CR]pkg unpin\f[R] deletes it\. A record pruned from history does not unpin
-anything\.
+
+.SS "A pin is not a root"
+.PP
+A pin decides \f[I]which build\f[R] of an installed name\. That's all it does\. It
+doesn't install the name, and it doesn't keep it from being removed, by hand
+or by pkg\-autoremove(1)\.
+
+.SS "A pin outlives the repositories"
+.PP
+When every repository drops a name, the pin still resolves to its pinned
+build as long as some repository serves that build, out of its history if it
+has to\. When none does, the name is held, and a warning says why:
+.RS
+.PP
+.nf
+warning: openssl is pinned at 3\.5\.1\-2 by /etc/pkg/pins\.d/local\.toml, and no configured repo serves that build; holding openssl
+.fi
+.RE
+.PP
+The pin isn't dropped\. You put it there, so you take it away\.
+
+.SS "A rollback's pins need their rollback"
+.PP
+A \f[I]rollback\-<seq>\.toml\f[R] is ignored, with a warning, when transaction
+\f[I]<seq>\f[R] never committed\. That means it's newer than the newest record in the
+history, or the record with that number isn't the rollback that names this
+file\. The next \f[CR]pkg pin\f[R] or \f[CR]pkg unpin\f[R] deletes it\.
+.PP
+A record pruned from history doesn't count as never committed\. Pruning
+history doesn't unpin anything\.
 
 .SH "SEE ALSO"
 .PP
-pkg\-pin(1), pkg\-rollback(1), pkg\-history(1), pkg\-chain(7)
+pkg\-pin(1), pkg\-rollback(1), pkg\-history(1), pkg\-autoremove(1), pkg\-chain(7)

@@ -6,25 +6,38 @@ pkg\-autoremove \- remove installed packages no selection root still reaches
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg autoremove\f[R] [\f[I]options\f[R]]
+\f[CR]pkg autoremove\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-force\f[R]]
 
 .SH "DESCRIPTION"
 .PP
-Computes the closure of the recorded selection roots and removes everything
-installed that the closure does not reach\.
+Install something big, remove it again, and the dependencies it pulled in are
+still sitting there\. Nothing needs them anymore, but nothing removed them
+either\. This command cleans that up\.
 .PP
-The rule is \f[I]remove = installed \- closure(roots)\f[R]\. Roots are what you
-explicitly asked for; see pkg\-sets(7) for what records them and where they
-live\.
+It works from what you asked for\. Every package and set you named to
+pkg\-install(1) is recorded as a \f[I]selection root\f[R]\. \f[CR]autoremove\f[R] follows the
+roots through their dependencies, and everything installed that it can't
+reach from them gets removed\. Put as a rule:
+.RS
+.PP
+.nf
+remove = installed \- closure(roots)
+.fi
+.RE
+.PP
+That's the whole algorithm\. See pkg\-sets(7) for what records the roots and
+where they live\.
 
-.SH "DECLINING RATHER THAN GUESSING"
+.SS "When does it refuse to guess?"
 .PP
-Two cases where \f[CR]autoremove\f[R] does nothing at all, on purpose\.
+There are two cases where \f[CR]autoremove\f[R] does nothing at all, and that's on
+purpose\. Both are cases where following the rule literally would do real
+damage\.
 .TP
 \f[B]\f[B]No roots recorded\f[B]\f[R]
-An empty roots file means "we do not know what was wanted", not "nothing
-was wanted"\. Applying the rule literally would remove everything installed\.
-Instead nothing is removed and the command says:
+An empty roots file means "we don't know what was wanted", not "nothing
+was wanted"\. Apply the rule literally and it removes everything installed\.
+So nothing is removed, and the command says:
 .RS
 .PP
 .nf
@@ -33,38 +46,64 @@ Mark what you want kept with \(gapkg install <name>\(ga\.
 .fi
 .RE
 .IP
-This is the safe posture for a machine that predates root tracking, or one
+That's the safe answer for a machine that predates root tracking, or one
 whose last root was just dropped\.
 .TP
-\f[B]\f[B]An unresolvable set root\f[B]\f[R]
-If a set root cannot be resolved against the current chain \-\- its
-\f[I]sets\.json\f[R] is unreachable, or the set was removed upstream \-\- the whole
-converge is held, and nothing is removed\. Letting the set contribute no
-members would wrongly orphan everything it wanted\.
+\f[B]\f[B]A set root that doesn't resolve\f[B]\f[R]
+If a set root can't be resolved against the current chain (its
+\f[I]sets\.json\f[R] is unreachable, the set was removed upstream, or its expansion
+loops), the whole sweep is held, and nothing is removed\. Letting that set
+contribute no members would orphan everything it wanted\. This one is an
+error, because you have something to fix:
+.RS
+.PP
+.nf
+error: set: set root +xfce is not resolvable in the current chain
+(its sets\.json is unreachable, or the set was removed); holding the
+converge \-\- nothing removed
+.fi
+.RE
 .IP
-Fix the chain (re\-enable a repository, restore connectivity) and run again,
-or drop the stale root with \f[CR]pkg remove +name\f[R]\.
+Fix the chain (re\-enable a repository, get the network back) and run it
+again, or drop the stale root with \f[CR]pkg remove +name\f[R]\.
+.PP
+An empty roots file exits 0: declining isn't failing\. A held set root exits
+1, because the chain is broken and you should hear about it\.
 
 .SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-dry\-run\f[B]\f[R]
-Compute and print the sweep; remove nothing\.
+Compute and print the sweep, and remove nothing\.
 .TP
 \f[B]\f[CB]\-\-force\f[B]\f[R]
-Proceed even when the pre\-flight scan flags a removal as unsafe: a running
-process maps an outgoing file, an installed binary still needs a soname, a
-kernel module is loaded\.
+I know, do it anyway\. Proceeds past a pre\-flight GC blocker on a removal:
+a running process maps an outgoing file, an installed binary still needs a
+soname, a kernel module is loaded\. Everything it bypasses is reported,
+never silenced, and passing it makes the command ask for confirmation\.
 .PP
 All global options apply; see pkg(1)\.
 
 .SH "CONFIRMATION"
 .PP
-\f[CR]autoremove\f[R] is an explicit deletion, so it prompts at the default \f[CR]confirm\f[R]
-level of \f[CR]destructive\f[R]\.
+\f[CR]autoremove\f[R] is an explicit deletion, so it asks at the default \f[CR]confirm\f[R]
+level, \f[CR]destructive\f[R]\.
+
+.SH "OUTPUT"
+.PP
+When there's nothing to sweep:
+.RS
+.PP
+.nf
+0 orphans \-\- nothing to remove\.
+.fi
+.RE
+.PP
+Otherwise you get the plan and the completion line of pkg\-install(1)\.
 
 .SH "JSON"
 .PP
-When nothing is swept:
+When nothing is swept, because no roots are recorded or because there are
+no orphans:
 .RS
 .PP
 .nf
@@ -94,9 +133,9 @@ pkg autoremove \-\-dry\-run
 .fi
 .RE
 
-.SS "Checking what is keeping something alive"
+.SS "What's keeping this package around?"
 .PP
-There is no direct query for this; the two halves are:
+There's no direct query for this\. The two halves are:
 .RS
 .PP
 .nf
@@ -105,10 +144,10 @@ pkg set show +console
 .fi
 .RE
 .PP
-A package reachable from a package root, or from any member of any set root, is
-kept\.
+A package that's reachable from a package root, or from any member of any set
+root, is kept\.
 
-.SS "Bootstrapping roots on a machine that has none"
+.SS "Starting roots on a machine that has none"
 .RS
 .PP
 .nf
@@ -116,7 +155,7 @@ pkg autoremove \-\-dry\-run
 .fi
 .RE
 .PP
-If it reports no roots, mark what the machine is for before sweeping:
+If it reports no roots, mark what the machine is for before you sweep:
 .RS
 .PP
 .nf
@@ -135,7 +174,7 @@ pkg \-\-json \-\-yes autoremove | jq \(aq\.removed_count // 0\(aq
 .fi
 .RE
 
-.SS "Seeing the keep set size"
+.SS "How big is the keep set?"
 .RS
 .PP
 .nf
@@ -145,7 +184,7 @@ pkg \-v autoremove \-\-dry\-run
 .PP
 The \f[CR]\-v\f[R] line reports how many names the roots expanded to\.
 
-.SS "Sweeping a mounted image rather than the live system"
+.SS "Sweeping a mounted image instead of the live system"
 .RS
 .PP
 .nf
@@ -155,8 +194,8 @@ pkg \-\-state\-root /mnt/image/var/lib/pkg autoremove \-\-dry\-run
 
 .SH "EXIT STATUS"
 .PP
-0 on success, including the two declining cases above\. 1 on failure or a
-declined confirmation\.
+0 on success, including when no roots are recorded\. 1 on any failure,
+including a set root that doesn't resolve and a declined confirmation\.
 
 .SH "SEE ALSO"
 .PP
