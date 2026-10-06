@@ -15,7 +15,7 @@ The kernel, the bootloader binary and the init all come from the closure as pack
 
 ## Position in architecture
 
-- **Depends on:** compose-core (`Composer` pipeline, `extract_closure`, `record_installed`, `record_roots`, `run_prebake_triggers`), pkg-install (`PayloadStore`), pkg-resolve (`RepoIndex`), pkg-set (`+set` expansion), pkg-format, pkg-tuf and repo-layout (reading a repo's signed pointer and pkg-meta in `repo.rs`). compose-slice and pkg-payload are declared in `Cargo.toml` but not used by the source. External tools at runtime: `sgdisk`, `mkfs.fat`/mtools, `mke2fs`, `mkfs.erofs`, `mkfs.xfs`, `mkfs.btrfs`, `qemu-img`, `xorriso` (ISO), and the staged `boot-manager` for seeding the menu.
+- **Depends on:** compose-core (`Composer` pipeline, `extract_closure`, `record_installed`, `record_roots`, `run_prebake_triggers`), pkg-install (`PayloadStore`), pkg-resolve (`RepoIndex`), pkg-set (`+set` expansion), pkg-format, pkg-tuf and repo-layout (reading a repo's signed pointer and pkg-meta in `repo.rs`). It does not link compose-slice or pkg-payload: the erofs root is built by shelling out to `mkfs.erofs`. External tools at runtime: `sgdisk`, `mkfs.fat`/mtools, `mke2fs`, `mkfs.erofs`, `mkfs.xfs`, `mkfs.btrfs`, `qemu-img`, `xorriso` (ISO), and the staged `boot-manager` for seeding the menu.
 - **Depended on by:** pkg-cli (`pkg compose`, `cmd/compose.rs`). No signing-farm-controller consumer exists.
 
 ## Public API surface
