@@ -1845,6 +1845,113 @@ mod compare_tab_tests {
     }
 
     #[test]
+    fn w_cycles_waves_and_the_window_stays_inside_the_wave() {
+        let d = deployment(&[
+            ("Buildroot-8.1", "z", true),
+            ("Buildroot-8.2", "z", true),
+            ("Buildroot-8.3", "z", true),
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let mut c = Compare::new(deploy_env::Layout::under(d.path()));
+        c.enter();
+        c.enter();
+        assert_eq!(c.selection().unwrap().generation, 9);
+        c.key(term::Key::Char(']'));
+        assert_eq!(c.selection().unwrap().names()[0], "Buildroot-9.1");
+        c.key(term::Key::Char('w'));
+        assert_eq!(c.selection().unwrap().generation, 8);
+        c.key(term::Key::Char('w'));
+        assert_eq!(c.selection().unwrap().generation, 9);
+        c.key(term::Key::Char('x'));
+        let mut empty = Compare::new(deploy_env::Layout::under(d.path().join("none")));
+        empty.key(term::Key::Char('w'));
+        assert!(empty.selection().is_none());
+    }
+
+    #[test]
+    fn up_and_down_walk_the_drift_and_stop_at_its_ends() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "DIFFERENT", false),
+        ]);
+        let mut c = compared(&d);
+        assert!(plain(&c).contains("changed: /usr/bin/zstd"));
+        c.key(term::Key::Down);
+        c.key(term::Key::Down);
+        c.key(term::Key::Down);
+        assert!(!plain(&c).contains("changed: /usr/bin/zstd"), "{}", plain(&c));
+        c.key(term::Key::Up);
+        c.key(term::Key::Up);
+        c.key(term::Key::Up);
+        assert!(plain(&c).contains("changed: /usr/bin/zstd"));
+    }
+
+    #[test]
+    fn a_running_comparison_shows_progress_and_takes_no_window_keys() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let mut c = Compare::new(deploy_env::Layout::under(d.path()));
+        c.enter();
+        c.key(term::Key::Enter);
+        assert!(c.running());
+        let before = c.selection().unwrap().names().map(String::from);
+        c.key(term::Key::Char('['));
+        c.key(term::Key::Char('w'));
+        assert_eq!(c.selection().unwrap().names().map(String::from), before);
+        let mut s = String::new();
+        c.frame(100, 40, &mut s);
+        assert!(strip_ansi(&c.keys(200)).contains("the comparison only reads"));
+        assert!(c.drift().is_empty());
+        for _ in 0..2000 {
+            c.pump();
+            if !c.running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!c.running());
+        c.pump();
+    }
+
+    #[test]
+    fn a_round_with_no_tree_fails_the_comparison_visibly() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        std::fs::remove_dir_all(d.path().join("repos/Buildroot-9.2")).unwrap();
+        let p = plain(&compared(&d));
+        assert!(p.contains("could not compare: buildroot-9.2: no repo tree"), "{p}");
+    }
+
+    #[test]
+    fn a_grown_round_and_a_duplicate_are_both_shown_for_what_they_are() {
+        let d = deployment(&[
+            ("Buildroot-9.1", "z", false),
+            ("Buildroot-9.2", "z", false),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let p = plain(&compared(&d));
+        assert!(p.contains("grew"), "{p}");
+        assert!(p.contains("added"), "{p}");
+
+        let dup = d.path().join("repos/Buildroot-9.3/pkgs/zzz/bin/1.0/1/x86_64");
+        std::fs::create_dir_all(&dup).unwrap();
+        std::fs::write(dup.join("pkg-meta"), meta("other")).unwrap();
+        let c = compared(&d);
+        assert_eq!(c.drift()[0].1.label(), "duplicate");
+        let p = plain(&c);
+        assert!(p.contains("buildroot-9.3 holds two pkg-meta with different content"), "{p}");
+    }
+
+    #[test]
     fn no_terminal_size_makes_the_compare_tab_panic() {
         let d = deployment(&[
             ("Buildroot-9.1", "z", true),

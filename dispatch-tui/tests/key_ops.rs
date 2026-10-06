@@ -281,3 +281,54 @@ fn reload_alone_reports_what_the_daemon_now_holds() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].need(), Need::Ready);
 }
+
+#[test]
+fn a_seed_directory_that_is_missing_or_a_file_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("gone");
+    let api = Fake::new(local(&gone, "Buildroot-5.1"));
+    let e = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap_err().to_string();
+    assert!(e.starts_with(&gone.display().to_string()), "{e}");
+
+    let file = d.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let api = Fake::new(local(&file, "Buildroot-5.1"));
+    let e = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap_err().to_string();
+    assert!(e.contains("is not a directory"), "{e}");
+}
+
+#[test]
+fn a_key_directory_owned_by_someone_else_needs_sudo() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let api = Fake::new(local(Path::new("/"), "Buildroot-5.1").replace("//", "/"));
+    let e = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap_err().to_string();
+    assert!(e.contains("is owned by uid 0"), "{e}");
+    assert!(e.contains("Re-run under sudo"), "{e}");
+}
+
+#[test]
+fn a_seed_that_cannot_be_written_or_handed_over_leaves_nothing_behind() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Buildroot-5.1"));
+    let mut plan = key::plan(&api.snapshot().unwrap(), "Buildroot-5.1").unwrap();
+
+    let tmp = plan.seed_path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, "someone else's").unwrap();
+    let e = key::apply(&plan, &api).unwrap_err().to_string();
+    assert!(e.starts_with(&tmp.display().to_string()), "{e}");
+    assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "someone else's");
+    std::fs::remove_file(&tmp).unwrap();
+
+    if unsafe { libc::geteuid() } != 0 {
+        plan.owner = (0, 0);
+        let e = key::apply(&plan, &api).unwrap_err().to_string();
+        assert!(e.starts_with(&tmp.display().to_string()), "{e}");
+        assert!(entries(d.path()).is_empty(), "{:?}", entries(d.path()));
+    }
+
+    plan.seed_path = d.path().join("no-such-dir/Buildroot-5.1.seed");
+    assert!(key::apply(&plan, &api).is_err());
+    assert_eq!(api.reloads.get(), 0);
+}

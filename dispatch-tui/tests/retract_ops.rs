@@ -399,3 +399,53 @@ fn a_missing_unreadable_or_malformed_seed_is_refused_with_its_path() {
         assert!(why.contains("not readable by this process"), "{why}");
     }
 }
+
+#[test]
+fn a_repo_with_no_gated_seed_path_is_refused() {
+    let f = fixture();
+    let snap: Snapshot = serde_json::from_str(&format!(
+        r#"{{"repos":[{{"name":"{REPO}","trust":{{"trust_root_path":"/t.json","has_signing_key":true}}}}]}}"#
+    ))
+    .unwrap();
+    let why = refusal(retract::plan(&f.topo, &snap, REPO, &nvra("4.0.1"), Scope::Whole));
+    assert!(why.contains("no gated seed path for Sandcastle-Base"), "{why}");
+}
+
+#[test]
+fn a_root_that_will_not_verify_or_is_absent_is_refused() {
+    let f = fixture();
+    f.lose("4.0.1");
+    let path = f.root.join("metadata/1.root.json");
+    let good = f.meta("1.root.json");
+    std::fs::write(&path, b"{}").unwrap();
+    let why = refusal(f.plan("4.0.1", Scope::Missing));
+    assert!(why.contains("1.root.json does not verify"), "{why}");
+
+    std::fs::remove_file(&path).unwrap();
+    let why = refusal(f.plan("4.0.1", Scope::Missing));
+    assert!(why.contains("has no root metadata to check the key against"), "{why}");
+    std::fs::write(&path, good).unwrap();
+    assert!(f.plan("4.0.1", Scope::Missing).is_ok());
+}
+
+#[test]
+fn apply_refuses_a_build_retracted_since_the_plan() {
+    let f = fixture();
+    f.lose("4.0.1");
+    let plan = f.plan("4.0.1", Scope::Missing).unwrap();
+    retract::apply(&plan).unwrap();
+    match retract::apply(&plan) {
+        Err(Error::Refused { reason }) => assert!(reason.contains("no longer names"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_malformed_archive_json_is_a_wire_error_not_an_empty_repo() {
+    let f = fixture();
+    std::fs::write(f.root.join("metadata/archive.json"), b"{not json").unwrap();
+    match retract::lookup(&f.root, "openssl") {
+        Err(Error::Wire(m)) => assert!(m.contains("archive.json"), "{m}"),
+        other => panic!("expected a wire error, got {other:?}"),
+    }
+}
