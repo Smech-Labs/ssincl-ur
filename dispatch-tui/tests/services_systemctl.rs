@@ -1,5 +1,7 @@
 //! The systemctl shell-outs against a fake on PATH; its own test binary because PATH is process-wide.
 
+mod common;
+
 use dispatch_tui::ops::services::{self, Verb};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -69,8 +71,35 @@ fn the_systemctl_shell_outs() {
     assert!(services::units().unwrap().is_empty());
     assert_eq!(calls(d.path()).len(), 2, "no show of an empty id list");
 
+    std::fs::remove_file(d.path().join("empty")).unwrap();
+    let layout = deploy_env::Layout::under(d.path());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = dispatch_tui::cli::run(
+        &["services".to_string()],
+        &common::Fake::new(),
+        &layout,
+        &mut dispatch_tui::cli::Io { out: &mut out, err: &mut err },
+    );
+    let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+    assert_eq!(code, std::process::ExitCode::SUCCESS, "{out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("UNIT") && lines[0].ends_with("DESCRIPTION"), "{out}");
+    assert!(lines[1].starts_with("a ") && lines[1].contains("Ur Project a"), "{out}");
+    assert!(lines[2].starts_with("b ") && lines[2].contains("Ur Project b"), "{out}");
+    assert!(out.contains("SOCKET"), "{out}");
+    calls(d.path());
+
     std::fs::remove_file(d.path().join("systemctl")).unwrap();
     assert!(services::units().is_err());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = dispatch_tui::cli::run(
+        &["services".to_string()],
+        &common::Fake::new(),
+        &layout,
+        &mut dispatch_tui::cli::Io { out: &mut out, err: &mut err },
+    );
+    assert_eq!(code, std::process::ExitCode::FAILURE);
+    assert!(String::from_utf8(err).unwrap().starts_with("dispatch-tui: "));
 
     // Named for an allowlisted binary: nothing else is asked its version.
     let chatty = script(

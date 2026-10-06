@@ -5,6 +5,7 @@
 //! path: `deploy_env::Layout` resolves the deployment, and the daemon's
 //! layout API names the gated file it wants a key installed at.
 
+pub mod cli;
 pub mod client;
 pub mod error;
 pub mod ops;
