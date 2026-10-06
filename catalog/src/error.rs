@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::types::{Arch, KeyFingerprint, RegistryName, RepoName, RepoSnapshotRef};
+use crate::types::{KeyFingerprint, RegistryName, RepoName, RepoSnapshotRef};
 
 /// Every documented failure mode for catalog loading + validation.
 ///
@@ -84,7 +84,4 @@ pub enum Error {
         repo: RepoName,
         registries: Vec<RegistryName>,
     },
-
-    #[error("architecture not supported: {0:?}")]
-    ArchUnsupported(Arch),
 }

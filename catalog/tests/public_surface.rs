@@ -296,9 +296,6 @@ fn pin_error_variants(e: &Error) {
             let _: &RepoName = repo;
             let _: &Vec<RegistryName> = registries;
         }
-        Error::ArchUnsupported(a) => {
-            let _: &Arch = a;
-        }
     }
 }
 
