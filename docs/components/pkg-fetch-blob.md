@@ -55,6 +55,7 @@ impl TufClient {
     pub fn with_root_bytes(base_url, root_bytes: &[u8]) -> Result<Self, Error>;
     pub fn with_metadata_cache(self, MetadataCache) -> Self;
     pub fn with_trusted_versions(self, TrustedVersions) -> Self;
+    pub fn with_fail_fast(self) -> Self;
     // with_metadata_max_bytes, with_target_max_bytes, with_retries, with_retry_backoff
     pub fn refresh(&self) -> Result<TufView, Error>;
     pub fn fetch_timestamp(&self) -> Result<(Vec<u8>, Timestamp), Error>;
@@ -112,6 +113,12 @@ pub use pkg_tuf::CURRENT_TARGET_KEY;
   times the base); 404 and other 4xx are terminal. A partially consumed
   stream is never re-driven. One pooled `ureq` agent per store or client;
   no per-read timeout, only the connect timeout and the overall deadline.
+- **`with_fail_fast` stops retrying a repo that never answered.** Until
+  any request on the client gets an HTTP response (a 404 counts), a
+  transport error is final and every later request fails with it at once.
+  The retry budget is for a conversation that degrades mid-run; spent on
+  a repo with no route, it cost a one-shot command 7s of backoff per
+  request. Opt-in: a long-lived client must not stay offline for good.
 - **`fetch_to` is atomic per process.** It writes through
   `repo_layout::atomic_write_streamed`, so a hash mismatch removes the
   tmp file before any rename. The tmp name is pid-suffixed only: two

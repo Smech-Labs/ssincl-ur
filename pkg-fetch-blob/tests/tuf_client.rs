@@ -2075,3 +2075,75 @@ fn a_root_only_rotation_keeps_the_cached_timestamp_floor() {
         .expect_err("the timestamp keys did not change");
     assert!(format!("{err}").contains("timestamp rollback"), "{err}");
 }
+
+/// A listener that answers its first `answer` connections with a bare 404 and
+/// drops every later one unanswered -- a transport error to the client. The
+/// count is every connection accepted, answered or not.
+fn dropping_listener(answer: usize) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = accepted.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            if count.fetch_add(1, Ordering::SeqCst) < answer {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+    (base_url, accepted)
+}
+
+fn any_root_bytes() -> Vec<u8> {
+    let scratch = tempfile::tempdir().unwrap();
+    publish_one(scratch.path(), &fresh_signer(), "x", b"x");
+    std::fs::read(scratch.path().join("metadata/1.root.json")).unwrap()
+}
+
+#[test]
+fn fail_fast_gives_up_on_first_contact_and_stays_down() {
+    let (url, accepted) = dropping_listener(0);
+    let client = TufClient::with_root_bytes(&url, &any_root_bytes())
+        .unwrap()
+        .with_retries(2)
+        .with_retry_backoff(std::time::Duration::ZERO)
+        .with_fail_fast();
+    let first = client.refresh().expect_err("nothing answers");
+    let again = client.refresh().expect_err("still down");
+    assert!(matches!(first, Error::Http { .. }), "{first}");
+    assert!(matches!(again, Error::Http { .. }), "{again}");
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn without_fail_fast_first_contact_spends_the_retry_budget() {
+    let (url, accepted) = dropping_listener(0);
+    let client = TufClient::with_root_bytes(&url, &any_root_bytes())
+        .unwrap()
+        .with_retries(2)
+        .with_retry_backoff(std::time::Duration::ZERO);
+    client.refresh().expect_err("nothing answers");
+    client.refresh().expect_err("nothing answers");
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 6);
+}
+
+// The slirp case the retry budget exists for: the repo answered, then started
+// refusing mid-run. A 404 is an answer.
+#[test]
+fn fail_fast_keeps_the_retry_budget_once_the_repo_has_answered() {
+    let (url, accepted) = dropping_listener(1);
+    let client = TufClient::with_root_bytes(&url, &any_root_bytes())
+        .unwrap()
+        .with_retries(2)
+        .with_retry_backoff(std::time::Duration::ZERO)
+        .with_fail_fast();
+    client.refresh().expect_err("timestamp.json is dropped");
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 4);
+}

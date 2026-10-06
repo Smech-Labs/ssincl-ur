@@ -246,6 +246,12 @@ pub struct TufClient {
     target_max_bytes: u64,
     retries: u32,
     retry_backoff: Duration,
+    /// See [`TufClient::with_fail_fast`].
+    fail_fast: bool,
+    /// Set once any request got an HTTP answer, whatever its status.
+    answered: OnceLock<()>,
+    /// The transport error that ended a fail-fast first contact.
+    unreachable: OnceLock<String>,
     /// The connection pool: one agent per GET meant a TLS handshake per
     /// metadata file. Built lazily so the `with_*` builders still apply.
     agent: OnceLock<ureq::Agent>,
@@ -307,6 +313,9 @@ impl TufClient {
             target_max_bytes: DEFAULT_MAX_BYTES,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            fail_fast: false,
+            answered: OnceLock::new(),
+            unreachable: OnceLock::new(),
             agent: OnceLock::new(),
             role_cache: None,
             trusted_versions: None,
@@ -350,6 +359,16 @@ impl TufClient {
 
     pub fn with_retry_backoff(mut self, backoff: Duration) -> Self {
         self.retry_backoff = backoff;
+        self
+    }
+
+    /// Until the repo has answered once, a transport error is final, and
+    /// every later request on this client fails with it at once. Retries
+    /// exist for a conversation that degrades mid-run; a repo with no route
+    /// cost a one-shot command seconds of backoff per request. Opt-in, since
+    /// a long-lived client must not stay offline for good.
+    pub fn with_fail_fast(mut self) -> Self {
+        self.fail_fast = true;
         self
     }
 
@@ -889,9 +908,7 @@ impl TufClient {
                 limit: self.target_max_bytes,
             });
         }
-        let get = |url: &str| {
-            http_get_streaming(self.agent(), url, self.retries, self.retry_backoff)
-        };
+        let get = |url: &str| self.get(url);
         // A `metadata/` target is rewritten in place under its key, so under
         // consistent snapshots it is read from its hash-named copy, which a
         // later roll never touches. `pkgs/` and `data/` are write-once already.
@@ -1044,9 +1061,31 @@ impl TufClient {
             .get_or_init(crate::build_agent)
     }
 
+    fn get(&self, url: &str) -> Result<Box<dyn Read + Send>, Error> {
+        if let Some(why) = self.unreachable.get() {
+            return Err(Error::Http {
+                url: url.to_string(),
+                message: why.clone(),
+            });
+        }
+        let first = self.fail_fast && self.answered.get().is_none();
+        let retries = if first { 0 } else { self.retries };
+        let got = get_with_retry(self.agent(), url, retries, self.retry_backoff);
+        match &got {
+            Err(ureq::Error::Transport(t)) if first => {
+                let _ = self.unreachable.set(t.to_string());
+            }
+            Err(ureq::Error::Transport(_)) => {}
+            _ => {
+                let _ = self.answered.set(());
+            }
+        }
+        response_reader(url, got)
+    }
+
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let reader = http_get_streaming(self.agent(), &url, self.retries, self.retry_backoff)?;
+        let reader = self.get(&url)?;
         read_capped(reader, url, self.metadata_max_bytes)
     }
 }
@@ -1191,7 +1230,14 @@ pub(crate) fn http_get_streaming(
 ) -> Result<Box<dyn Read + Send>, Error> {
     // NB: no timeout_read -- it throttles ureq body reads to ~KB/s. The
     // shared agent uses a connect timeout + an overall deadline instead.
-    let resp = match get_with_retry(agent, url, retries, retry_backoff) {
+    response_reader(url, get_with_retry(agent, url, retries, retry_backoff))
+}
+
+fn response_reader(
+    url: &str,
+    got: Result<ureq::Response, ureq::Error>,
+) -> Result<Box<dyn Read + Send>, Error> {
+    let resp = match got {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => {
             return Err(Error::NotFound {
