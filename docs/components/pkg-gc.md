@@ -2,7 +2,7 @@
 
 **Layer:** Install
 **Sizing:** M (~3 weeks)
-**Status:** MVP (~90%); consumed by pkg-install and pkg-cli
+**Status:** MVP (~90%); consumed by pkg-install
 
 ## Purpose
 
@@ -10,23 +10,25 @@ GC-style remove safety. Refuses to remove a package whose libraries are still re
 
 1. Installed binaries (DT_NEEDED in shipped ELFs).
 2. Currently running processes (`/proc/*/maps`).
-3. Loaded kernel modules (`lsmod`).
+3. Loaded kernel modules (`/proc/modules`).
 
 The same scan answers `needs-restart` after upgrade.
 
 ## Position in architecture
 
-- **Depends on:** pkg-state.
-- **Depended on by:** pkg-install, pkg-cli.
+- **Depends on:** pkg-state, pkg-format, elf-read.
+- **Depended on by:** pkg-install.
 
 ## Public API surface
 
+This block is the whole public surface; the ELF and `/proc` readers are private.
+
 ```rust
-/// Filesystem and /proc sources the scan reads. Defaults to the real
-/// system view; tests inject fake roots.
+/// Filesystem and /proc sources the scan reads. The caller names both;
+/// tests inject fake roots.
 pub struct Scanner {
-    pub rootfs: PathBuf,     // default "/"
-    pub proc_dir: PathBuf,   // default "/proc"
+    pub rootfs: PathBuf,
+    pub proc_dir: PathBuf,
 }
 
 impl Scanner {
@@ -46,10 +48,6 @@ impl Scanner {
         -> Result<Vec<NeedsRestart>, RestartScanUnavailable>;
 }
 
-// Free functions -- the same calls against `Scanner::default()`.
-pub fn check_removable(state: &State, candidate: &PackageId) -> Result<(), RemoveBlocker>;
-pub fn needs_restart(transaction: &Transaction<'_>)
-    -> Result<Vec<NeedsRestart>, RestartScanUnavailable>;
 /// The live-process scan could not run: which processes still map replaced
 /// files is unknown, not none. Never encoded as a fake process.
 pub struct RestartScanUnavailable { pub what: String }
