@@ -113,3 +113,92 @@ pub fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         trust_key_dir: None,
     }
 }
+
+// -- Publish fixtures ----------------------------------------------
+
+pub fn sample_payload() -> Vec<u8> {
+    b"PAYLOAD-BYTES-v1".to_vec()
+}
+
+/// A stable on-disk file holding `sample_payload()`, written once.
+/// `PublishItem` now references its payload by path.
+pub fn sample_payload_file() -> PathBuf {
+    use std::sync::OnceLock;
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    P.get_or_init(|| {
+        let p = std::env::temp_dir()
+            .join(format!("ur-pubfs-sample-{}.pkg-data", std::process::id()));
+        fs::write(&p, sample_payload()).unwrap();
+        p
+    })
+    .clone()
+}
+
+/// SHA-256 of `sample_payload()` precomputed below; tests reuse so
+/// the fixture sha is stable across runs.
+pub const SAMPLE_PAYLOAD_SHA: &str = "a4504217b439e8e7ffa02674edec3d4ecc779290689dbdf2ca92afb6b5c4b01a";
+
+pub fn sample_artifact(name: &str, subpkg: &str, ver: &str, rel: u64) -> dispatcher::ArtifactRef {
+    dispatcher::ArtifactRef {
+        name: name.into(),
+        subpkg: subpkg.into(),
+        version: ver.into(),
+        release: rel,
+        arch: "x86_64".into(),
+        sha256: SAMPLE_PAYLOAD_SHA.into(),
+    }
+}
+
+/// Canonical manifest bytes for the coordinates; `tag` names its one file,
+/// so two tags at one path are two different manifests.
+pub fn manifest(name: &str, subpkg: &str, ver: &str, rel: u64, tag: &[u8]) -> Vec<u8> {
+    use pkg_format::{FileEntry, Manifest, PackageHeader, PayloadRef, RegularFile};
+    let m = Manifest {
+        meta: Default::default(),
+        package: PackageHeader {
+            name: name.into(),
+            subpkg: subpkg.into(),
+            version: ver.into(),
+            release: rel.try_into().unwrap(),
+            arch: "x86_64".into(),
+        },
+        payload: PayloadRef {
+            algorithm: "tar.zst".into(),
+            sha256: SAMPLE_PAYLOAD_SHA.into(),
+            size: sample_payload().len() as u64,
+        },
+        deps: Default::default(),
+        multi_installable: pkg_format::MultiInstallable { enabled: false },
+        drops: Default::default(),
+        license: pkg_format::License { spdx: "MIT".into(), files: Vec::new() },
+        files: vec![FileEntry::Regular(RegularFile {
+            path: format!("/usr/share/{name}/{}", String::from_utf8_lossy(tag)),
+            mode: 0o644,
+            sha256: "11".repeat(32),
+            size: 0,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })],
+        signature: pkg_format::Signature {
+            algorithm: "ed25519".into(),
+            public_key: "00".repeat(32),
+            value: "00".repeat(64),
+        },
+    };
+    pkg_format::canonical_bytes(&m)
+}
+
+pub fn item(name: &str, subpkg: &str, ver: &str, rel: u64, tag: &[u8]) -> dispatcher::PublishItem {
+    dispatcher::PublishItem {
+        manifest_bytes: manifest(name, subpkg, ver, rel, tag),
+        payload_path: sample_payload_file(),
+        artifact: sample_artifact(name, subpkg, ver, rel),
+    }
+}
+
+pub fn make_signer(seed: u8) -> pkg_tuf::Signer {
+    let priv_bytes = [seed; 32];
+    let privkey = pkg_sign::PrivateKey::from_bytes(priv_bytes);
+    pkg_tuf::Signer::new(privkey).expect("signer")
+}

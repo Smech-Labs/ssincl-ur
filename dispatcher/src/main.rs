@@ -1239,7 +1239,7 @@ fn stage_repo_retract(args: &[String]) -> Result<(), Error> {
 }
 
 /// Compute what `retract_package_nvra` would do without touching the
-/// filesystem. Reads targets.json, filters to matching keys, and
+/// filesystem. Reads archive.json, filters to matching keys, and
 /// returns the list. No re-sign, no remove.
 fn preview_retract(
     stage_root: &std::path::Path,
@@ -1257,38 +1257,37 @@ fn preview_retract(
             ),
         });
     }
-    let bytes = std::fs::read(&targets_path).map_err(|e| Error::ConfigInvalid {
-        message: format!("read {}: {e}", targets_path.display()),
-    })?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-        Error::ConfigInvalid {
-            message: format!("parse {}: {e}", targets_path.display()),
+    // targets.json no longer lists pkg-meta keys; the history index does.
+    let archive_path = stage_root.join("metadata").join("archive.json");
+    let archive = match std::fs::read(&archive_path) {
+        Ok(bytes) => pkg_tuf::parse_target_map(&bytes).map_err(|e| Error::ConfigInvalid {
+            message: format!("parse {}: {e}", archive_path.display()),
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => {
+            return Err(Error::ConfigInvalid {
+                message: format!("read {}: {e}", archive_path.display()),
+            });
         }
-    })?;
+    };
     let prefix = format!("pkgs/{name}/");
     let suffix = format!("/{version}/{release}/{arch}/pkg-meta");
     let mut keys: Vec<String> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
-    if let Some(targets) = v
-        .get("signed")
-        .and_then(|s| s.get("targets"))
-        .and_then(|t| t.as_object())
-    {
-        for key in targets.keys() {
-            if key.starts_with(&prefix) && key.ends_with(&suffix) {
-                let p = stage_root.join(key);
-                if p.exists() {
-                    files.push(p);
-                }
-                keys.push(key.clone());
+    for key in archive.keys() {
+        if key.starts_with(&prefix) && key.ends_with(&suffix) {
+            let p = stage_root.join(key);
+            if p.exists() {
+                files.push(p);
             }
+            keys.push(key.clone());
         }
     }
     if keys.is_empty() {
         return Err(Error::ConfigInvalid {
             message: format!(
                 "no targets matching {name}/_/{version}-{release}/{arch} in {}",
-                targets_path.display()
+                archive_path.display()
             ),
         });
     }

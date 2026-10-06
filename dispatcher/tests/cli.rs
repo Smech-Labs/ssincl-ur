@@ -4,6 +4,8 @@ use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_dispatch");
 
+mod common;
+
 fn run(args: &[&str]) -> Output {
     Command::new(BIN).args(args).output().expect("spawn dispatch")
 }
@@ -162,4 +164,93 @@ fn stage_repo_without_a_subcommand_says_so() {
     let o = run_in(root.path(), &["stage-repo", "bogus"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(stderr(&o).contains("unknown subcommand 'bogus'"), "{}", stderr(&o));
+}
+
+/// A configured root whose topology holds a signed native "Dev" (seed in the
+/// keys dir) carrying foo-1.0-1 and bar-2.0-1, and an unsigned "Bare".
+fn root_with_a_published_repo() -> tempfile::TempDir {
+    use dispatcher::StageRepoPublisher;
+    use std::os::unix::fs::PermissionsExt;
+    let root = configured_root();
+    let lib = root.path().join("var/lib/dispatcher");
+    let dev = lib.join("repos/Dev");
+    let topology = dispatcher::Topology {
+        registries: Vec::new(),
+        stage_repos: vec![common::stage_repo("Dev", dev.clone()), common::stage_repo("Bare", lib.join("repos/Bare"))],
+    };
+    std::fs::write(lib.join("topology.toml"), toml::to_string(&topology).unwrap()).unwrap();
+    let seed = lib.join("keys/Dev.seed");
+    std::fs::write(&seed, "0b".repeat(32)).unwrap();
+    std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+    dispatcher::FilesystemPublisher::new([("Dev".to_string(), dev)])
+        .with_tuf_signer("Dev", common::make_signer(11))
+        .publish_layer(
+            &dispatcher::StageRepoName::from("Dev"),
+            &[common::item("foo", "bin", "1.0", 1, b"foo"), common::item("bar", "bin", "2.0", 1, b"bar")],
+            &dispatcher::RunId::from("R1"),
+        )
+        .unwrap();
+    root
+}
+
+fn retract(root: &std::path::Path, repo: &str, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "stage-repo", "retract", "--stage-repo", repo, "--name", "foo", "--version", "1.0", "--release", "1",
+        "--arch", "x86_64",
+    ];
+    args.extend_from_slice(extra);
+    run_in(root, &args)
+}
+
+#[test]
+fn stage_repo_retract_previews_then_removes_one_nvra() {
+    let root = root_with_a_published_repo();
+    let r = root.path();
+    let meta = r.join("var/lib/dispatcher/repos/Dev/pkgs/foo/bin/1.0/1/x86_64/pkg-meta");
+
+    let o = retract(r, "Dev", &["--dry-run"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).starts_with("dry-run: would remove 1 target key(s) and 1 on-disk file(s)"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("target: pkgs/foo/bin/1.0/1/x86_64/pkg-meta"), "{}", stdout(&o));
+    assert!(meta.exists(), "a dry run writes nothing");
+
+    let o = retract(r, "Dev", &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).starts_with("retracted 1 target key(s) and 1 on-disk file(s)"), "{}", stdout(&o));
+    assert!(!meta.exists());
+    assert!(r.join("var/lib/dispatcher/repos/Dev/pkgs/bar/bin/2.0/1/x86_64/pkg-meta").exists());
+
+    let o = retract(r, "Dev", &["--dry-run"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("no targets matching foo/_/1.0-1/x86_64"), "{}", stderr(&o));
+}
+
+#[test]
+fn stage_repo_retract_refuses_an_unsigned_repo_and_bad_flags() {
+    let root = root_with_a_published_repo();
+    let r = root.path();
+
+    let o = retract(r, "Bare", &["--dry-run"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("no targets.json at"), "{}", stderr(&o));
+
+    let o = retract(r, "Bare", &[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("stage repo 'Bare' has no signing_key_seed_hex"), "{}", stderr(&o));
+
+    let o = run_in(r, &["stage-repo", "retract", "--stage-repo", "Dev", "--name", "foo", "--version", "1.0", "--release", "one", "--arch", "x86_64"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("--release: "), "{}", stderr(&o));
+
+    for (missing, args) in [
+        ("--stage-repo", vec!["stage-repo", "retract"]),
+        ("--name", vec!["stage-repo", "retract", "--stage-repo", "Dev"]),
+        ("--version", vec!["stage-repo", "retract", "--stage-repo", "Dev", "--name", "foo"]),
+        ("--release", vec!["stage-repo", "retract", "--stage-repo", "Dev", "--name", "foo", "--version", "1"]),
+        ("--arch", vec!["stage-repo", "retract", "--stage-repo", "Dev", "--name", "foo", "--version", "1", "--release", "1"]),
+    ] {
+        let o = run_in(r, &args);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(stderr(&o).contains(&format!("requires {missing} ")), "{missing}: {}", stderr(&o));
+    }
 }
