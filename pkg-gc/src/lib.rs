@@ -6,8 +6,8 @@ pub mod proc_maps;
 pub mod proc_modules;
 mod restart;
 
-pub use check::{RemoveBlocker, check_removable};
-pub use restart::{NeedsRestart, RestartScanUnavailable, needs_restart};
+pub use check::RemoveBlocker;
+pub use restart::{NeedsRestart, RestartScanUnavailable};
 
 use std::path::{Path, PathBuf};
 
@@ -20,21 +20,11 @@ pub(crate) fn regular_files(manifest: &Manifest) -> impl Iterator<Item = &Regula
     })
 }
 
-/// Filesystem and /proc sources used by the scanner. Defaults to a real
-/// system view; tests inject fake roots.
+/// Filesystem and /proc sources used by the scanner; tests inject fake roots.
 #[derive(Debug, Clone)]
 pub struct Scanner {
     pub rootfs: PathBuf,
     pub proc_dir: PathBuf,
-}
-
-impl Default for Scanner {
-    fn default() -> Self {
-        Self {
-            rootfs: PathBuf::from("/"),
-            proc_dir: PathBuf::from("/proc"),
-        }
-    }
 }
 
 impl Scanner {

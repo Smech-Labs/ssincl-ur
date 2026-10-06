@@ -29,10 +29,6 @@ impl std::fmt::Display for RestartScanUnavailable {
 
 impl std::error::Error for RestartScanUnavailable {}
 
-pub fn needs_restart(transaction: &Transaction<'_>) -> Result<Vec<NeedsRestart>, RestartScanUnavailable> {
-    Scanner::default().needs_restart(transaction)
-}
-
 impl Scanner {
     pub fn needs_restart(
         &self,

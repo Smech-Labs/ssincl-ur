@@ -37,34 +37,6 @@ fn remove_blocker_display_for_each_variant() {
 }
 
 #[test]
-fn free_check_removable_uses_real_root() {
-    // The free function delegates to Scanner::default() which points at "/"
-    // and "/proc". For a package the real system has never heard of, every
-    // blocker check returns clean and we see Ok(()).
-    let pkg_root = tempdir().unwrap();
-    let state = State::open(pkg_root.path()).unwrap();
-    pkg_gc::check_removable(&state, &PackageId::new("definitely-not-installed", "bin"))
-        .unwrap();
-}
-
-#[test]
-fn free_needs_restart_uses_real_proc() {
-    // Empty transaction -> nothing touched -> empty result. Hits the
-    // free `needs_restart` entry point that constructs a default Scanner.
-    let pkg_root = tempdir().unwrap();
-    let mut state = State::open(pkg_root.path()).unwrap();
-    let txn = state.begin_transaction().unwrap();
-    assert!(pkg_gc::needs_restart(&txn).unwrap().is_empty());
-}
-
-#[test]
-fn scanner_default_points_at_real_root() {
-    let s = Scanner::default();
-    assert_eq!(s.rootfs, PathBuf::from("/"));
-    assert_eq!(s.proc_dir, PathBuf::from("/proc"));
-}
-
-#[test]
 fn proc_maps_scan_on_a_file_returns_error() {
     // proc_dir is a regular file; read_dir returns a non-NotFound error
     // (NotADirectory on Linux). The scanner propagates it.

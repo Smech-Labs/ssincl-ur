@@ -63,13 +63,6 @@ impl std::fmt::Display for RemoveBlocker {
     }
 }
 
-pub fn check_removable(
-    state: &State,
-    candidate: &PackageId,
-) -> Result<(), RemoveBlocker> {
-    Scanner::default().check_removable(state, candidate)
-}
-
 impl Scanner {
     pub fn check_removable(
         &self,
