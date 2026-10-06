@@ -233,32 +233,24 @@ pub(crate) fn reconcile_repo(
     Ok(ReconcileAction::Rerolled)
 }
 
-/// The desired current-version pin map for `registry`: its floor chain
-/// overlaid by its own recipe pins. Mirrors the worker's
-/// `canonical_pins` (see `worker_pipeline.rs`) so a build's published pointer
-/// and this reconcile agree -- keep the two in sync. Filesystem I/O (loads the
-/// registry), so callers should sweep on an interval, not a tight loop.
+/// The membership map of `registry`'s pointer: its own recipe pins and
+/// nothing from its floor chain. The worker's resolution map overlays the floor
+/// too, but a floor name is not this repo's to advertise -- a recipe moved down
+/// to the floor would stay pinned here at whatever N-V-R this repo last built.
+/// Filesystem I/O (loads the registry), so callers should sweep on an
+/// interval, not a tight loop.
 pub(crate) fn desired_registry_pins(cfg: &Config, registry: &str) -> Result<PinMap, Error> {
     let rc = cfg
         .registries
         .iter()
         .find(|r| r.name == registry)
         .ok_or_else(|| Error::RegistryUnknown(registry.to_string()))?;
-    // The registry's primary realizer is the target repo whose floor chain
-    // supplies the consumed pins (empty when it has no realizer).
-    let target_repo = crate::config::primary_repo_for(&cfg.stage_repos, registry)
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| registry.to_string());
-    let mut pins = crate::worker_pipeline::consumed_registry_pins(
-        &cfg.registries,
-        &cfg.stage_repos,
-        &target_repo,
-    );
     let reg = autobuilder_deps::load(&rc.local_path)?;
-    for (name, r) in &reg.recipes {
-        pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
-    }
-    Ok(pins)
+    Ok(reg
+        .recipes
+        .iter()
+        .map(|(name, r)| (name.as_str().to_string(), (r.version.clone(), r.release as u32)))
+        .collect())
 }
 
 /// Built `(version, release)` pairs per package name, derived from a repo's
@@ -956,6 +948,69 @@ mod tests {
         assert_eq!(stats.cleared, 0, "a bump in flight must never clear a name");
         assert!(pub_.pins_calls.lock().unwrap().is_empty());
         assert!(pub_.clear_calls.lock().unwrap().is_empty());
+    }
+
+    // The live Common/sqlite shape: sqlite moved from common down to base, so
+    // common's registry no longer carries it, but Common's archive still holds
+    // the 3.53.4-2 it built. Base carrying the name must not keep it pinned in
+    // Common -- a floor registry is never a member of this repo's pointer.
+    #[test]
+    fn a_recipe_moved_to_the_floor_leaves_the_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base_reg = write_registry(tmp.path(), "base-reg", &[("sqlite", "3.53.4", 6)]);
+        let common_reg = write_registry(tmp.path(), "common-reg", &[("zlib", "1.3.1", 2)]);
+        let common_root = tmp.path().join("Common");
+        write_archive(&common_root, &[("sqlite", "3.53.4", 2), ("zlib", "1.3.1", 2)]);
+        write_pins_with_facts(
+            &common_root,
+            &[("sqlite", "3.53.4", 2), ("zlib", "1.3.1", 2)],
+            "",
+            "Common",
+            &[],
+        );
+        let reg = |name: &str, local_path| crate::config::RegistryConfig {
+            name: name.into(),
+            git_url: "https://example.invalid/r".into(),
+            local_path,
+            default_mode: crate::BuildMode::Release,
+            closure: None,
+        };
+        let cfg = config(
+            vec![reg("common", common_reg), reg("base", base_reg)],
+            vec![
+                crate::StageRepoConfig {
+                    name: "Common".into(),
+                    root: common_root.clone(),
+                    trust_root_path: std::path::PathBuf::from("/t.root.json"),
+                    realizes: Some("common".into()),
+                    primary: true,
+                    buildroot_repo: Some("Base".into()),
+                    ..Default::default()
+                },
+                crate::StageRepoConfig {
+                    name: "Base".into(),
+                    root: tmp.path().join("Base"),
+                    trust_root_path: std::path::PathBuf::from("/t.root.json"),
+                    realizes: Some("base".into()),
+                    primary: true,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(
+            desired_pointer(&cfg, "common", &common_root).unwrap(),
+            pin_map(&[("zlib", "1.3.1", 2)]),
+        );
+        let drift = check_all(&cfg);
+        assert_eq!(drift.drifted(), 1);
+        assert_eq!(
+            drift.repos[0].changes,
+            vec![NameDrift {
+                name: "sqlite".into(),
+                observed: Some(("3.53.4".into(), 2)),
+                desired: None,
+            }]
+        );
     }
 
     #[test]

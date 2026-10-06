@@ -181,6 +181,11 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
     // <closure_store>/pins.toml (filled below). Either way the worker
     // selects the named build instead of max-over-available.
     let mut canonical_pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+    // The build's own registry alone: the membership of the repo's pointer. A
+    // floor-chain name is resolvable here but never this repo's to advertise --
+    // with it in, a recipe moved down to the floor kept its old N-V-R pinned
+    // here forever, since that N-V-R is still in this repo's archive.
+    let mut pointer_members: BTreeMap<String, (String, u32)> = BTreeMap::new();
     let recipe_owned: autobuilder_deps::RecipeRef = match &run.recipe_path {
         None => {
             let registry_cfg = cfg
@@ -199,8 +204,9 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
             ));
             let mut registry = autobuilder_deps::load(&registry_cfg.local_path)?;
             for (name, r) in &registry.recipes {
-                canonical_pins.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
+                pointer_members.insert(name.as_str().to_string(), (r.version.clone(), r.release as u32));
             }
+            canonical_pins.extend(pointer_members.clone());
             let recipe_name = autobuilder_deps::RecipeName::from(job.recipe.as_str());
             registry.recipes.remove(&recipe_name).ok_or_else(|| {
                 Error::Publish {
@@ -317,6 +323,7 @@ pub fn run_demo_worker(args: DemoWorkerArgs) -> Result<(), Error> {
         &buildroot_cfg,
         &store,
         &dep_pins,
+        &pointer_members,
         pins_soft,
         &consumed_repos,
         &crate::base_sync::cache_root_for(&cfg.cache_dir),
@@ -434,6 +441,7 @@ fn run_real_pipeline(
     buildroot_cfg: &crate::buildroot_config::BuildrootConfig,
     store: &dyn StateStore,
     dep_pins: &BTreeMap<String, (String, u32)>,
+    pointer_members: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
     consumed_repos: &[PathBuf],
     upstream_cache: &Path,
@@ -713,7 +721,7 @@ fn run_real_pipeline(
     let rolled: Vec<autobuilder_api::ArtifactRef> =
         items.iter().map(|i| i.artifact.clone()).collect();
     publisher
-        .publish_provisional_pins(publish_target, dep_pins, &published_nvrs(&rolled))
+        .publish_provisional_pins(publish_target, pointer_members, &published_nvrs(&rolled))
         .map_err(|e| Error::Publish {
             message: format!("real-pipeline provisional pins: {e}"),
         })?;
