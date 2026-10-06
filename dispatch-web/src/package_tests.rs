@@ -25,10 +25,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::designer::table_exists;
+use crate::designer::{open_read_only, table_exists};
 
 /// Axum state: the orchestrator DB (check results) and, optionally, the
 /// designer journal (curator verdicts). `db_path` is `None` when dispatch-web
@@ -114,11 +114,7 @@ struct CheckRow {
 /// `orchestrator.db` is a backend error (the resolver only sets `db_path` when
 /// the file exists); an absent or pre-0017 journal just yields no verdicts.
 pub fn load_tests_view(db_path: &Path, journal_path: Option<&Path>) -> Result<TestsView, String> {
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let conn = open_read_only(db_path)?;
     let rows = read_check_rows(&conn).map_err(|e| format!("read {}: {e}", db_path.display()))?;
 
     let verdicts = match journal_path {
@@ -227,11 +223,7 @@ fn load_verdicts(journal_path: &Path) -> Result<HashMap<(String, String, u64), V
     if !journal_path.exists() {
         return Ok(HashMap::new());
     }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {}: {e}", journal_path.display()))?;
+    let conn = open_read_only(journal_path)?;
     if !table_exists(&conn, "test_verdicts").map_err(|e| e.to_string())? {
         return Ok(HashMap::new());
     }

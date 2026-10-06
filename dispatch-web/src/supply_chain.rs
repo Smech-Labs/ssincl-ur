@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use pkg_format::{Manifest, Namespace};
-use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 /// One stage repo's metadata dir + the logical name to tag rows with.
@@ -232,24 +231,12 @@ pub fn load_view(
 /// today, of which two are live). Same reason the block queue has to be
 /// joined to target state before it means anything.
 fn load_waves(journal_path: &Path) -> Result<Vec<WaveView>, String> {
-    if !journal_path.is_file() {
-        return Err(format!("journal {} does not exist", journal_path.display()));
-    }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let conn = crate::designer::open_journal(journal_path)?;
     // plan_id arrived in migration 0022. An older journal has no plans
     // to report rather than a failed request.
-    let has_plan_id: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('targets') WHERE name = 'plan_id'",
-            [],
-            |row| row.get(0),
-        )
+    let has_plan_id = crate::designer::column_exists(&conn, "targets", "plan_id")
         .map_err(|e| format!("pragma targets: {e}"))?;
-    if has_plan_id == 0 {
+    if !has_plan_id {
         return Ok(Vec::new());
     }
     let mut stmt = conn
@@ -712,6 +699,7 @@ fn provider_of(m: &Manifest, abi: &str) -> ProviderView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use std::path::PathBuf;
 
     use pkg_format::{

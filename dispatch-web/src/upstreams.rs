@@ -21,6 +21,8 @@ use dispatch_token::verify::PasetoVerifier;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::designer::open_read_only;
+
 /// Axum state: the data-dir holding `state/upstream-watcher/upstreams.db`,
 /// plus the token verifier that gates curation writes. `verifier` is
 /// `None` when dispatch-web was launched without an auth key -- then the
@@ -65,8 +67,7 @@ pub struct AssignBody {
 /// The registry `name`'s recipe lives in, for scoping a curation write.
 /// `None` when there is no such row or its recipe_dir names no registry.
 pub fn row_registry(db_path: &Path, name: &str) -> Result<Option<String>, String> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| e.to_string())?;
+    let conn = open_read_only(db_path)?;
     let dir: Option<String> = conn
         .query_row("SELECT recipe_dir FROM upstreams WHERE name = ?1", params![name], |r| r.get(0))
         .optional()
@@ -302,7 +303,7 @@ fn open_ro(db_path: &Path) -> Result<Connection, String> {
     if !db_path.exists() {
         return Err("no watch DB under the data tree".into());
     }
-    Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())
+    open_read_only(db_path)
 }
 
 /// Curator request: re-emit `name`'s in-flight bump candidate. Sets the
@@ -440,11 +441,7 @@ pub fn load_upstreams(data_dir: &Path, now: u64) -> Result<Option<UpstreamsView>
     if !db_path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let conn = open_read_only(&db_path)?;
     let rows = read_rows(&conn).map_err(|e| format!("read {}: {e}", db_path.display()))?;
 
     let mut counts = Counts {
@@ -546,11 +543,7 @@ pub fn load_upstream_events(data_dir: &Path, name: &str) -> Result<Option<Events
     if !db_path.exists() {
         return Ok(None);
     }
-    let conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let conn = open_read_only(&db_path)?;
     let events = match read_events(&conn, name) {
         Ok(v) => v,
         Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.starts_with("no such table") => {

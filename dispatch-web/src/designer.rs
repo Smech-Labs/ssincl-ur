@@ -462,18 +462,23 @@ pub struct TargetDetailRow {
 
 use crate::recipe_nvr::read_recipe_vr as read_recipe_nvr;
 
-pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
+pub(crate) fn open_journal(journal_path: &Path) -> Result<Connection, String> {
     if !journal_path.is_file() {
         return Err(format!(
             "journal {} does not exist (is designer initialised?)",
             journal_path.display()
         ));
     }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    open_read_only(journal_path)
+}
+
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, String> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("open {} read-only: {e}", path.display()))
+}
+
+pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
+    let conn = open_journal(journal_path)?;
 
     let schema_version: i64 = conn
         .query_row(
@@ -515,17 +520,7 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
 /// scratch-dispatching attempt, newest first, deduplicated by run-id
 /// (an attempt mints a unique scratch run, but guard anyway).
 pub fn load_run_index(journal_path: &Path) -> Result<RunIndexView, String> {
-    if !journal_path.is_file() {
-        return Err(format!(
-            "journal {} does not exist (is designer initialised?)",
-            journal_path.display()
-        ));
-    }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let conn = open_journal(journal_path)?;
     let runs = load_run_closures(&conn).map_err(|e| format!("run index: {e}"))?;
     Ok(RunIndexView { runs })
 }
@@ -570,17 +565,7 @@ fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>>
 /// index. Tolerates a pre-0016 journal (no `closures.registry`) by
 /// projecting `registry: None`.
 pub fn load_candidates(journal_path: &Path) -> Result<CandidateIndexView, String> {
-    if !journal_path.is_file() {
-        return Err(format!(
-            "journal {} does not exist (is designer initialised?)",
-            journal_path.display()
-        ));
-    }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let conn = open_journal(journal_path)?;
     let candidates = load_candidate_rows(&conn).map_err(|e| format!("candidates: {e}"))?;
     Ok(CandidateIndexView { candidates })
 }
@@ -593,7 +578,7 @@ fn recipe_vr(recipe_path: Option<&str>) -> (Option<String>, Option<u32>) {
     }
 }
 
-fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
+pub(crate) fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
         rusqlite::params![table, col],
@@ -643,17 +628,7 @@ pub fn load_target_detail(
     topology_path: Option<&Path>,
     target_id: &str,
 ) -> Result<TargetDetailView, String> {
-    if !journal_path.is_file() {
-        return Err(format!(
-            "journal {} does not exist (is designer initialised?)",
-            journal_path.display()
-        ));
-    }
-    let conn = Connection::open_with_flags(
-        journal_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .map_err(|e| format!("open {} read-only: {e}", journal_path.display()))?;
+    let conn = open_journal(journal_path)?;
 
     let target = load_target_row(&conn, target_id)
         .map_err(|e| format!("target: {e}"))?
@@ -821,12 +796,7 @@ fn baseline_registry(
 fn closure_registry(conn: &Connection, closure_id: &str) -> rusqlite::Result<Option<String>> {
     // The `registry` column arrived with migration 0016; tolerate older
     // journals that lack it.
-    let has_col: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('closures') WHERE name = 'registry'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_col == 0 {
+    if !column_exists(conn, "closures", "registry")? {
         return Ok(None);
     }
     conn.query_row(
@@ -1126,25 +1096,7 @@ fn load_open_blocks_for_target(
          WHERE b.target_id = ?1 AND b.state = 'open'
          ORDER BY b.created_at DESC",
     )?;
-    let rows = stmt.query_map(rusqlite::params![target_id], |row| {
-        let target_name: Option<String> = row.get(7)?;
-        let recipe_path: Option<String> = row.get(8)?;
-        let closure_name: Option<String> = row.get(9)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(BlockView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            closure_id: row.get(2)?,
-            closure_name,
-            kind: row.get(3)?,
-            summary: row.get(4)?,
-            state: row.get(5)?,
-            created_at: row.get(6)?,
-            target_name,
-            target_version,
-            target_release,
-        })
-    })?;
+    let rows = stmt.query_map(rusqlite::params![target_id], block_from_row)?;
     rows.collect()
 }
 
@@ -1154,6 +1106,7 @@ fn load_pending_proposal_for_target(
 ) -> rusqlite::Result<Option<ProposalView>> {
     let mut stmt = conn.prepare(
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
+                p.decided_at, p.decided_by, p.decision_note,
                 t.name, wa.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
@@ -1165,24 +1118,7 @@ fn load_pending_proposal_for_target(
     )?;
     let mut rows = stmt.query(rusqlite::params![target_id])?;
     if let Some(row) = rows.next()? {
-        let target_name: Option<String> = row.get(6)?;
-        let recipe_path: Option<String> = row.get(7)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(Some(ProposalView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            winning_attempt_id: row.get(2)?,
-            rationale: row.get(3)?,
-            state: row.get(4)?,
-            created_at: row.get(5)?,
-            decided_at: None,
-            decided_by: None,
-            decision_note: None,
-            target_name,
-            target_version,
-            target_release,
-            closure_name: row.get(8)?,
-        }))
+        proposal_from_row(row, false).map(Some)
     } else {
         Ok(None)
     }
@@ -1203,26 +1139,7 @@ fn load_decided_proposals_for_target(
          WHERE p.target_id = ?1 AND p.state != 'pending' AND p.decided_at IS NOT NULL
          ORDER BY p.decided_at DESC",
     )?;
-    let rows = stmt.query_map(rusqlite::params![target_id], |row| {
-        let target_name: Option<String> = row.get(9)?;
-        let recipe_path: Option<String> = row.get(10)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(ProposalView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            winning_attempt_id: row.get(2)?,
-            rationale: row.get(3)?,
-            state: row.get(4)?,
-            created_at: row.get(5)?,
-            decided_at: row.get(6)?,
-            decided_by: row.get(7)?,
-            decision_note: row.get(8)?,
-            target_name,
-            target_version,
-            target_release,
-            closure_name: row.get(11)?,
-        })
-    })?;
+    let rows = stmt.query_map(rusqlite::params![target_id], |row| proposal_from_row(row, true))?;
     rows.collect()
 }
 
@@ -1360,6 +1277,7 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
         // a NULL closure (orphan / operator target) can't be attributed
         // to a dead closure, so it stays too.
         "SELECT p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state, p.created_at,
+                p.decided_at, p.decided_by, p.decision_note,
                 t.name, wa.recipe_path, c.name
          FROM proposals p
          LEFT JOIN targets t ON t.id = p.target_id
@@ -1369,26 +1287,7 @@ fn load_pending_proposals(conn: &Connection) -> rusqlite::Result<Vec<ProposalVie
            AND (c.id IS NULL OR c.state IN ('active', 'paused'))
          ORDER BY p.created_at DESC",
     )?;
-    let rows = stmt.query_map([], |row| {
-        let target_name: Option<String> = row.get(6)?;
-        let recipe_path: Option<String> = row.get(7)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(ProposalView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            winning_attempt_id: row.get(2)?,
-            rationale: row.get(3)?,
-            state: row.get(4)?,
-            created_at: row.get(5)?,
-            decided_at: None,
-            decided_by: None,
-            decision_note: None,
-            target_name,
-            target_version,
-            target_release,
-            closure_name: row.get(8)?,
-        })
-    })?;
+    let rows = stmt.query_map([], |row| proposal_from_row(row, false))?;
     rows.collect()
 }
 
@@ -1410,26 +1309,7 @@ fn load_recent_proposal_decisions(
          ORDER BY p.decided_at DESC
          LIMIT ?1",
     )?;
-    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| {
-        let target_name: Option<String> = row.get(9)?;
-        let recipe_path: Option<String> = row.get(10)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(ProposalView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            winning_attempt_id: row.get(2)?,
-            rationale: row.get(3)?,
-            state: row.get(4)?,
-            created_at: row.get(5)?,
-            decided_at: row.get(6)?,
-            decided_by: row.get(7)?,
-            decision_note: row.get(8)?,
-            target_name,
-            target_version,
-            target_release,
-            closure_name: row.get(11)?,
-        })
-    })?;
+    let rows = stmt.query_map([RECENT_LIMIT as i64], |row| proposal_from_row(row, true))?;
     rows.collect()
 }
 
@@ -1444,25 +1324,7 @@ fn load_open_blocks(conn: &Connection) -> rusqlite::Result<Vec<BlockView>> {
          WHERE b.state = 'open' AND c.state = 'active'
          ORDER BY b.kind ASC, b.created_at DESC",
     )?;
-    let rows = stmt.query_map([], |row| {
-        let target_name: Option<String> = row.get(7)?;
-        let recipe_path: Option<String> = row.get(8)?;
-        let closure_name: Option<String> = row.get(9)?;
-        let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
-        Ok(BlockView {
-            id: row.get(0)?,
-            target_id: row.get(1)?,
-            closure_id: row.get(2)?,
-            closure_name,
-            kind: row.get(3)?,
-            summary: row.get(4)?,
-            state: row.get(5)?,
-            created_at: row.get(6)?,
-            target_name,
-            target_version,
-            target_release,
-        })
-    })?;
+    let rows = stmt.query_map([], block_from_row)?;
     rows.collect()
 }
 
@@ -1498,6 +1360,54 @@ fn load_recent_attempts(conn: &Connection) -> rusqlite::Result<Vec<AttemptView>>
         })
     })?;
     rows.collect()
+}
+
+/// Columns: p.id, p.target_id, p.winning_attempt_id, p.rationale, p.state,
+/// p.created_at, p.decided_at, p.decided_by, p.decision_note, t.name,
+/// wa.recipe_path, c.name. A pending row reports no decision fields.
+fn proposal_from_row(row: &rusqlite::Row<'_>, decided: bool) -> rusqlite::Result<ProposalView> {
+    let recipe_path: Option<String> = row.get(10)?;
+    let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
+    let (decided_at, decided_by, decision_note) = if decided {
+        (row.get(6)?, row.get(7)?, row.get(8)?)
+    } else {
+        (None, None, None)
+    };
+    Ok(ProposalView {
+        id: row.get(0)?,
+        target_id: row.get(1)?,
+        winning_attempt_id: row.get(2)?,
+        rationale: row.get(3)?,
+        state: row.get(4)?,
+        created_at: row.get(5)?,
+        decided_at,
+        decided_by,
+        decision_note,
+        target_name: row.get(9)?,
+        target_version,
+        target_release,
+        closure_name: row.get(11)?,
+    })
+}
+
+/// Columns: b.id, b.target_id, b.closure_id, b.kind, b.summary, b.state,
+/// b.created_at, t.name, t.recipe_path, c.name.
+fn block_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlockView> {
+    let recipe_path: Option<String> = row.get(8)?;
+    let (target_version, target_release) = recipe_vr(recipe_path.as_deref());
+    Ok(BlockView {
+        id: row.get(0)?,
+        target_id: row.get(1)?,
+        closure_id: row.get(2)?,
+        closure_name: row.get(9)?,
+        kind: row.get(3)?,
+        summary: row.get(4)?,
+        state: row.get(5)?,
+        created_at: row.get(6)?,
+        target_name: row.get(7)?,
+        target_version,
+        target_release,
+    })
 }
 
 #[cfg(test)]
@@ -1697,6 +1607,36 @@ mod tests {
         assert_eq!(recipe_vr(dir.to_str()), (Some("1.3.1".into()), Some(4)));
         assert_eq!(recipe_vr(Some("/no/such/recipe")), (None, None));
         assert_eq!(recipe_vr(None), (None, None));
+    }
+
+    #[test]
+    fn open_journal_needs_a_readable_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = open_journal(&tmp.path().join("journal.sqlite")).unwrap_err();
+        assert!(missing.contains("does not exist"), "{missing}");
+        let dir = open_journal(tmp.path()).unwrap_err();
+        assert!(dir.contains("does not exist"), "{dir}");
+        let path = tmp.path().join("ok.sqlite");
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (a);").unwrap();
+        let conn = open_journal(&path).unwrap();
+        assert!(table_exists(&conn, "t").unwrap());
+        assert!(conn.execute_batch("CREATE TABLE u (a);").is_err());
+        assert!(column_exists(&conn, "t", "a").unwrap());
+        assert!(!column_exists(&conn, "t", "b").unwrap());
+    }
+
+    #[test]
+    fn a_pending_proposal_row_reports_no_decision() {
+        let conn = Connection::open_in_memory().unwrap();
+        let sql = "SELECT 'p1', 't1', 'a1', 'why', 'pending', 'c0', 'd0', 'op', 'note', 'tn', NULL, 'cn'";
+        let pending = conn.query_row(sql, [], |r| proposal_from_row(r, false)).unwrap();
+        assert_eq!((pending.decided_at, pending.decided_by, pending.decision_note), (None, None, None));
+        assert_eq!(pending.closure_name.as_deref(), Some("cn"));
+        assert_eq!(pending.target_name.as_deref(), Some("tn"));
+        let decided = conn.query_row(sql, [], |r| proposal_from_row(r, true)).unwrap();
+        assert_eq!(decided.decided_at.as_deref(), Some("d0"));
+        assert_eq!(decided.decided_by.as_deref(), Some("op"));
+        assert_eq!(decided.decision_note.as_deref(), Some("note"));
     }
 
     #[test]
