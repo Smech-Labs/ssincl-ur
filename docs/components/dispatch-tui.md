@@ -27,7 +27,8 @@ the gated files. The look is shared with the other urlinux consoles; see
   `pkg-format` (reading repo metadata and manifests), `fixed-point` (the
   comparison rule), `pkg-payload` (`verify_only` for per-file hashes),
   `repo-server` (retract and gc under the repo lock), `version-stamp`;
-  `libc` for raw-mode termios. No terminal toolkit: the binary runs as
+  `rustix` for termios, poll, window size and process-group kill, and
+  `libc` only for getpwnam/getgrnam. No terminal toolkit: the binary runs as
   root against key material, so its dependency graph stays inside the
   workspace.
 - **Depended on by:** nothing; it is a leaf binary. `style.rs` is the
