@@ -1344,14 +1344,16 @@ mod tests {
         std::fs::create_dir_all(&meta).unwrap();
         // One exact match, one same-name wrong-arch (prefix matches but
         // suffix does not), one unrelated package (neither matches).
-        let targets = r#"{
-          "signed": { "targets": {
-            "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta": {},
-            "pkgs/m4/bin/1.4.19/1/aarch64/pkg-meta": {},
-            "pkgs/bzip2/bin/1.0.8/1/x86_64/pkg-meta": {}
-          }}
-        }"#;
-        std::fs::write(meta.join("targets.json"), targets).unwrap();
+        let t = r#"{"length": 1, "hashes": {"sha256": "aa"}}"#;
+        let archive = format!(
+            r#"{{"schema": 1, "targets": {{
+              "pkgs/m4/bin/1.4.19/1/x86_64/pkg-meta": {t},
+              "pkgs/m4/bin/1.4.19/1/aarch64/pkg-meta": {t},
+              "pkgs/bzip2/bin/1.0.8/1/x86_64/pkg-meta": {t}
+            }}}}"#
+        );
+        std::fs::write(meta.join("targets.json"), r#"{"signed": {"targets": {}}}"#).unwrap();
+        std::fs::write(meta.join("archive.json"), archive).unwrap();
 
         let out = preview_retract(stage, "m4", "1.4.19", 1, "x86_64").unwrap();
         assert_eq!(
