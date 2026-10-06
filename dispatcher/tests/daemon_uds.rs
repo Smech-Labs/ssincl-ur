@@ -246,3 +246,46 @@ async fn graceful_shutdown_interrupts_running_jobs_and_unlinks_the_socket() {
     assert!(running.is_empty(), "{running:?}");
     assert_eq!(store.get_job(&JobId::from("J1")).unwrap().unwrap().state, JobState::Interrupted);
 }
+
+#[tokio::test]
+async fn every_optional_loop_starts_and_the_daemon_still_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let compositions = tmp.path().join("compositions/broken");
+    std::fs::create_dir_all(&compositions).unwrap();
+    std::fs::write(compositions.join("composition.toml"), "[composition\n").unwrap();
+    let socket_path = tmp.path().join("api.sock");
+    let mut cfg = sample_config(state_dir, socket_path.clone());
+    cfg.stage_repos[0].root = tmp.path().join("stage");
+    cfg.stage_repos.push(dispatcher::StageRepoConfig {
+        url: Some("http://127.0.0.1:9/Remote".into()),
+        ..common::stage_repo("Remote", tmp.path().join("upstream/Remote"))
+    });
+    cfg.gc.enabled = true;
+    cfg.gc.min_free_bytes = u64::MAX;
+    std::fs::create_dir_all(cfg.work_root()).unwrap();
+    cfg.compose.enabled = true;
+    cfg.converge.enabled = true;
+    cfg.trust.probe_urls = vec!["http://127.0.0.1:9/timestamp.json".into()];
+    cfg.trust.heartbeat_interval_secs = 3600;
+    cfg.federation.enabled = true;
+
+    let daemon = Daemon::from_config(cfg, None).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let handle = tokio::spawn(daemon.run_until(async {
+        let _ = stopped.await;
+    }));
+    wait_for_socket(&socket_path, &handle).await;
+    // Past the 500 ms converge debounce, so each loop's first tick has run.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!handle.is_finished(), "a loop's first tick took the daemon down");
+
+    stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), handle)
+        .await
+        .expect("daemon stops within 10s")
+        .expect("daemon task joins");
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!socket_path.exists());
+}

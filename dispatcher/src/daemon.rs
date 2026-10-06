@@ -2027,6 +2027,32 @@ mod tests {
     }
 
     #[test]
+    fn a_round_for_an_unknown_registry_is_refused() {
+        let err = round_blocking(&[], &[], "x86_64", None, "ghost", "s1", "s2").unwrap_err();
+        assert!(matches!(&err, Error::RegistryUnknown(r) if r == "ghost"), "{err}");
+    }
+
+    #[test]
+    fn the_attestation_signer_takes_only_a_32_byte_hex_seed() {
+        use crate::signing::SigningKeyRole::Attestation;
+        assert!(attestation_signer(None).unwrap().public_key(Attestation).is_none());
+        assert!(attestation_signer(Some(&"11".repeat(32))).unwrap().public_key(Attestation).is_some());
+        for bad in ["zz", "1111"] {
+            let err = attestation_signer(Some(bad)).unwrap_err();
+            assert!(
+                matches!(&err, Error::ConfigInvalid { message } if message.contains("attestation_key_seed_hex")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn git_head_sha_is_none_outside_a_git_checkout() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(git_head_sha(&d.path().join("missing")), None);
+    }
+
+    #[test]
     fn reconcile_resumes_a_running_job_under_cap() {
         let store = store();
         make_run(&store, "R1", false);

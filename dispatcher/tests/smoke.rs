@@ -25,7 +25,9 @@ fn daemon_from_config_builds_against_tempdir() {
     cfg.state_dir = dir.path().to_path_buf();
     cfg.auth_verify_key_hex = "ab".repeat(32); // any valid hex+length
     let daemon = Daemon::from_config(cfg, None).expect("from_config");
-    let _ = daemon.app_state();
+    assert!(format!("{daemon:?}").starts_with("Daemon { socket_path: "));
+    let daemon = daemon.with_sysconf_dir(dir.path().join("etc"));
+    assert_eq!(daemon.app_state().sysconf_dir.as_deref(), Some(dir.path().join("etc").as_path()));
 }
 
 #[test]
