@@ -419,7 +419,7 @@ pub trait SigningService: Send + Sync {
 // produced", the image key attests "this artifact is what the composition
 // produced", and one key for both would let a compromise of either surface
 // forge the other. See docs/design/image-store.md.
-pub enum SigningKeyRole { StageHot, ReleaseTarget, Attestation, Image }
+pub enum SigningKeyRole { Attestation, Image }
 
 pub struct Daemon { /* opaque */ }
 
