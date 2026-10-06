@@ -5,6 +5,9 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
+# Workspace-only: reference.rs include_str!s docs/design/*.md from outside
+# the crate, so a crate-only tarball cannot build.
+publish = false
 description = "Browser-facing surface for the dispatch daemon: loopback HTTP server that reverse-proxies /api/v1/* and SSE endpoints to the daemon's Unix domain socket and serves a static read-only dashboard SPA."
 
 [lib]
