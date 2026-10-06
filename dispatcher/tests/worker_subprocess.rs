@@ -323,3 +323,22 @@ fn cancel_kills_the_workers_grandchildren_too() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn spawn_errors_when_the_log_file_cannot_be_created() {
+    let (_tmp, sd) = state_dir();
+    let h = harness_with_bin("/bin/true", sd);
+    let job = JobId::from("j");
+    std::fs::create_dir_all(h.log_path_for(&job)).unwrap();
+    let err = h.spawn(&job).expect_err("the log path is a directory");
+    assert!(matches!(&err, Error::WorkerSpawn { message } if message.starts_with("create log file ")), "{err:?}");
+}
+
+#[test]
+fn debug_names_the_state_dir_and_in_flight_count() {
+    let (_tmp, sd) = state_dir();
+    let h = harness_with_bin("/bin/true", sd.clone());
+    let s = format!("{h:?}");
+    assert!(s.starts_with("SubprocessWorkerHarness {"), "{s}");
+    assert!(s.contains(&format!("{sd:?}")) && s.contains("in_flight: 0"), "{s}");
+}
