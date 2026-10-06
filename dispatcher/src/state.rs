@@ -476,3 +476,216 @@ pub trait StateStore: Send + Sync {
         Ok(Vec::new())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state_sqlite::SqliteStateStore;
+    use autobuilder_api::{BuildMode, JobKind, Trigger};
+
+    /// Delegates only the required methods, so every defaulted one runs
+    /// its own body against a real store.
+    struct Thin(SqliteStateStore);
+
+    impl StateStore for Thin {
+        fn create_run(&self, run: &Run) -> Result<(), Error> {
+            self.0.create_run(run)
+        }
+        fn create_job(&self, job: &Job) -> Result<(), Error> {
+            self.0.create_job(job)
+        }
+        fn update_job_state(&self, id: &JobId, new: JobState) -> Result<bool, Error> {
+            self.0.update_job_state(id, new)
+        }
+        fn set_job_failure_kind(&self, id: &JobId, kind: JobFailureKind) -> Result<(), Error> {
+            self.0.set_job_failure_kind(id, kind)
+        }
+        fn set_job_check_result(&self, id: &JobId, check: &CheckCounts) -> Result<(), Error> {
+            self.0.set_job_check_result(id, check)
+        }
+        fn bump_interrupt_count(&self, id: &JobId) -> Result<u32, Error> {
+            self.0.bump_interrupt_count(id)
+        }
+        fn set_dep_fingerprint(&self, id: &JobId, fingerprint: &str) -> Result<(), Error> {
+            self.0.set_dep_fingerprint(id, fingerprint)
+        }
+        fn update_job_artifacts(&self, id: &JobId, artifacts: &[ArtifactRef]) -> Result<(), Error> {
+            self.0.update_job_artifacts(id, artifacts)
+        }
+        fn append_event(&self, id: &JobId, event: &JobEvent) -> Result<i64, Error> {
+            self.0.append_event(id, event)
+        }
+        fn list_jobs(&self, filter: &JobFilter) -> Result<Vec<Job>, Error> {
+            self.0.list_jobs(filter)
+        }
+        fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error> {
+            self.0.list_backoff_rows()
+        }
+        fn get_job(&self, id: &JobId) -> Result<Option<Job>, Error> {
+            self.0.get_job(id)
+        }
+        fn list_runs(&self, stage_repo: &StageRepoName) -> Result<Vec<Run>, Error> {
+            self.0.list_runs(stage_repo)
+        }
+        fn get_run(&self, id: &RunId) -> Result<Option<Run>, Error> {
+            self.0.get_run(id)
+        }
+        fn update_run_summary(&self, id: &RunId, summary: &RunSummary) -> Result<(), Error> {
+            self.0.update_run_summary(id, summary)
+        }
+        fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
+            self.0.set_run_finished_at(id, finished_at)
+        }
+        fn list_events(&self, job_id: &JobId, after_id: Option<i64>, limit: usize) -> Result<Vec<(i64, JobEvent)>, Error> {
+            self.0.list_events(job_id, after_id, limit)
+        }
+        fn events_after_global(&self, after_id: i64, limit: usize) -> Result<Vec<(JobId, i64, JobEvent)>, Error> {
+            self.0.events_after_global(after_id, limit)
+        }
+        fn max_event_id(&self) -> Result<i64, Error> {
+            self.0.max_event_id()
+        }
+        fn audit_append(&self, entry: &AuditEntry) -> Result<(), Error> {
+            self.0.audit_append(entry)
+        }
+        fn audit_tail(&self, limit: usize) -> Result<Vec<AuditEntry>, Error> {
+            self.0.audit_tail(limit)
+        }
+    }
+
+    fn thin() -> Thin {
+        Thin(SqliteStateStore::open_in_memory().unwrap())
+    }
+
+    fn run(id: &str) -> Run {
+        Run {
+            id: RunId::from(id),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            kind: JobKind::Build,
+            registry: RegistryName::from("base"),
+            registry_sha: "deadbeef".into(),
+            stage_repo: StageRepoName::from("Base"),
+            started_at: "2026-10-05T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary { recipes_total: 2, recipes_ok: 1, recipes_fail: 0, recipes_skip: 0 },
+            recipe_path: None,
+        }
+    }
+
+    fn job(id: &str, run_id: &str, state: JobState) -> Job {
+        Job {
+            id: JobId::from(id),
+            run_id: RunId::from(run_id),
+            recipe: "m4".into(),
+            kind: JobKind::Build,
+            state,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+            check: None,
+        }
+    }
+
+    #[test]
+    fn default_create_run_with_jobs_writes_the_run_and_every_job() {
+        let s = thin();
+        s.create_run_with_jobs(&run("R"), &[job("J1", "R", JobState::Pending), job("J2", "R", JobState::Pending)], Some("store"))
+            .unwrap();
+        assert!(s.get_run(&RunId::from("R")).unwrap().is_some());
+        assert!(s.get_job(&JobId::from("J1")).unwrap().is_some());
+        assert!(s.get_job(&JobId::from("J2")).unwrap().is_some());
+
+        let err = s.create_run_with_jobs(&run("R"), &[], None).unwrap_err();
+        assert!(!matches!(err, Error::NotImplemented), "{err:?}");
+    }
+
+    #[test]
+    fn default_update_job_state_if_moves_only_from_the_expected_state() {
+        let s = thin();
+        s.create_run(&run("R")).unwrap();
+        s.create_job(&job("J", "R", JobState::Pending)).unwrap();
+        let id = JobId::from("J");
+        assert!(!s.update_job_state_if(&id, JobState::Running, JobState::Cancelled).unwrap());
+        assert!(s.update_job_state_if(&id, JobState::Pending, JobState::Running).unwrap());
+        assert_eq!(s.get_job(&id).unwrap().unwrap().state, JobState::Running);
+        assert!(matches!(
+            s.update_job_state_if(&JobId::from("nope"), JobState::Pending, JobState::Running),
+            Err(Error::JobNotFound(j)) if j == "nope"
+        ));
+    }
+
+    #[test]
+    fn default_add_run_summary_adds_saturating_and_needs_the_run() {
+        let s = thin();
+        s.create_run(&run("R")).unwrap();
+        let id = RunId::from("R");
+        s.add_run_summary(&id, &RunSummary { recipes_total: u32::MAX, recipes_ok: 1, recipes_fail: 2, recipes_skip: 3 })
+            .unwrap();
+        let got = s.get_run(&id).unwrap().unwrap().summary;
+        assert_eq!(
+            got,
+            RunSummary { recipes_total: u32::MAX, recipes_ok: 2, recipes_fail: 2, recipes_skip: 3 }
+        );
+        assert!(matches!(
+            s.add_run_summary(&RunId::from("nope"), &RunSummary { recipes_total: 0, recipes_ok: 0, recipes_fail: 0, recipes_skip: 0 }),
+            Err(Error::RunNotFound(r)) if r == "nope"
+        ));
+    }
+
+    #[test]
+    fn defaulted_writers_are_inert() {
+        let s = thin();
+        s.upsert_source_attestation(&SourceAttestationInput {
+            sha256: "aa".into(),
+            verified_by: "gpg".into(),
+            key_fpr: "f".into(),
+            sig_created: None,
+        })
+        .unwrap();
+        assert!(s.source_attestation("aa").unwrap().is_none());
+        s.record_composition_build(&CompositionBuild {
+            build_id: "b".into(),
+            composition: "c".into(),
+            run_id: "r".into(),
+            descriptor_sha256: "d".into(),
+            closure_fingerprint: "f".into(),
+            published_at: "t".into(),
+            artifact_sha256: "a".into(),
+        })
+        .unwrap();
+        assert!(s.composition_builds("c").unwrap().is_empty());
+        let record = ImageTestRunRecord {
+            run_id: "r".into(),
+            host: "h".into(),
+            composition: "c".into(),
+            build_id: "b".into(),
+            environment: "vm".into(),
+            environment_kind: autobuilder_api::ImageTestEnvironmentKind::Hardware,
+            started_at: "t".into(),
+            finished_at: "t".into(),
+            received_at: "t".into(),
+            signature_verified: false,
+            counts: autobuilder_api::ImageTestCounts { pass: 0, fail: 0, skip: 0, error: 0 },
+            report_sha256: "d".into(),
+        };
+        assert!(matches!(s.insert_image_test_run(&record, "{}", &[], &[]), Err(Error::NotImplemented)));
+        assert!(s.image_test_runs(&ImageTestRunFilter::default()).unwrap().is_empty());
+        s.append_layout_audit(&LayoutAuditEntry {
+            rev: 1,
+            at: "t".into(),
+            actor: "a".into(),
+            action: "x".into(),
+            target: "y".into(),
+            before_json: None,
+            after_json: None,
+        })
+        .unwrap();
+        assert!(s.layout_audit_tail(5).unwrap().is_empty());
+    }
+}

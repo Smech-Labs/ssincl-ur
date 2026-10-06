@@ -448,4 +448,5 @@ fn defaulted_trait_methods_are_inert() {
     publisher.publish_provisional_pins(&s, &pins, &pins).unwrap();
     publisher.clear_provisional_pins(&s).unwrap();
     assert_eq!(publisher.published_facts(&s), (String::new(), Vec::new()));
+    assert!(!publisher.publish_sets(&s, &pkg_set::SetsJson::default()).unwrap());
 }
