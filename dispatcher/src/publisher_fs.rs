@@ -917,4 +917,55 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Publish { .. }));
     }
+
+    fn publish_err(r: Result<(), Error>, starts: &str) {
+        let err = r.expect_err(starts);
+        assert!(matches!(&err, Error::Publish { message } if message.starts_with(starts)), "{err:?}");
+    }
+
+    #[test]
+    fn content_addressed_writers_refuse_a_malformed_sha() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = FilesystemPublisher::new([("stage".to_string(), tmp.path().join("stage"))]);
+        let name = StageRepoName::from("stage");
+        let good = "ab".repeat(32);
+        let out = pkg_format::provenance::OutputRef {
+            name: "../x".into(),
+            subpkg: "bin".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            payload_sha256: "00".into(),
+        };
+        publish_err(
+            p.write_provenance_record(&name, &good, b"x", b"y", &[], &[("nope", b"t")]),
+            "license_ref_path(nope): ",
+        );
+        publish_err(p.write_provenance_record(&name, &good, b"x", b"y", &[out], &[]), "provenance_stub_path: ");
+        publish_err(p.publish_sources(&name, &[("nope".into(), tmp.path().join("c"))]), "sources_path(nope): ");
+        publish_err(p.publish_recipe_bundle(&name, "nope", b"r"), "recipe bundle path (nope): ");
+        assert!(matches!(
+            p.publish_probe_policy(&StageRepoName::from("other"), &good, b"p"),
+            Err(Error::StageRepoUnknown(r)) if r == "other"
+        ));
+    }
+
+    #[test]
+    fn a_source_blob_that_cannot_be_copied_or_placed_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unreadable = tmp.path().join("dir-not-file");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        publish_err(reflink_or_copy(&unreadable, &tmp.path().join("out")), "cp --reflink ");
+
+        let src = tmp.path().join("src");
+        std::fs::write(&src, b"s").unwrap();
+        let blocked = tmp.path().join("file");
+        std::fs::write(&blocked, b"f").unwrap();
+        publish_err(reflink_or_copy(&src, &blocked.join("under/dst")), "mkdir ");
+
+        let occupied = tmp.path().join("occupied");
+        std::fs::create_dir_all(occupied.join("full")).unwrap();
+        publish_err(reflink_or_copy(&src, &occupied), "rename ");
+        assert!(!repo_layout::tmp_path(&occupied).exists(), "the staged copy is cleaned up");
+    }
 }
