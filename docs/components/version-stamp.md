@@ -87,14 +87,18 @@ in.
 - **No runtime git.** The version is resolved at build time and baked in;
   nothing looks for `.git` at run time, and an installed binary works
   with no git present.
-- **Rebuild triggers are load-bearing.** `build.rs` declares
-  `rerun-if-changed` on `../.git/logs/HEAD` first: the reflog is appended
-  on every commit, checkout, reset and merge. `../.git/HEAD` and
-  `../.git/packed-refs` are kept for a repo with no reflog, but neither
-  is sufficient on its own -- committing on a branch leaves `HEAD` at
-  `ref: refs/heads/<branch>` byte for byte, so watching only those two
-  (as the pkg-cli original did) let the baked version go stale until an
-  unrelated edit forced a rebuild.
+- **Rebuild triggers are load-bearing.** `build.rs` asks
+  `git rev-parse --git-dir --git-common-dir` where they live (in a
+  worktree or submodule `.git` is a file), then declares
+  `rerun-if-changed` on each that exists: `<git-dir>/logs/HEAD` first,
+  since the reflog is appended on every commit, checkout, reset and
+  merge; `<git-dir>/HEAD` and `<common-dir>/packed-refs` for a repo with
+  no reflog; and `<common-dir>/refs/tags`, because `git tag` moves no
+  HEAD and only that directory's mtime catches a new tag. `HEAD` and
+  `packed-refs` are not sufficient on their own -- committing on a branch
+  leaves `HEAD` at `ref: refs/heads/<branch>` byte for byte, so watching
+  only those two (as the pkg-cli original did) let the baked version go
+  stale until an unrelated edit forced a rebuild.
 - **Known limitation: the `-dirty` suffix can lag.** Going dirty or clean
   in place is not a rebuild trigger, and making one out of it would mean
   recompiling this crate and everything downstream of it on every single
