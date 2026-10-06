@@ -74,13 +74,16 @@ pub enum Drift {
         first: PathBuf,
         witness: PathBuf,
     },
+    /// Two `pkg-meta` with differing content share this coordinate in
+    /// `round`; keeping either would leave the other uncompared.
+    Duplicate { coord: Coord, round: String },
 }
 
 impl Drift {
     pub fn coord(&self) -> &Coord {
         match self {
             Drift::Absent(c) | Drift::Added(c) => c,
-            Drift::Content { coord, .. } => coord,
+            Drift::Content { coord, .. } | Drift::Duplicate { coord, .. } => coord,
         }
     }
 
@@ -89,6 +92,7 @@ impl Drift {
             Drift::Absent(_) => "absent",
             Drift::Added(_) => "added",
             Drift::Content { .. } => "content",
+            Drift::Duplicate { .. } => "duplicate",
         }
     }
 }
@@ -131,6 +135,7 @@ pub struct Boundary {
     pub content: usize,
     pub absent: usize,
     pub added: usize,
+    pub duplicate: usize,
     /// Every drift, sorted by coordinate. Content drifts are not localized
     /// here; see [`localize`].
     pub drift: Vec<Drift>,
@@ -142,7 +147,7 @@ impl Boundary {
     /// `Filling` because a target set that moved invalidates the comparison
     /// rather than merely delaying it.
     pub fn verdict(&self) -> Verdict {
-        if self.content > 0 {
+        if self.content + self.duplicate > 0 {
             Verdict::Diverged
         } else if self.added > 0 {
             Verdict::Grew
@@ -172,7 +177,10 @@ impl Boundary {
             ),
             Verdict::Diverged => format!(
                 "{} of {} targets came out different between {} and {}",
-                self.content, self.total, self.first, self.witness
+                self.content + self.duplicate,
+                self.total,
+                self.first,
+                self.witness
             ),
         }
     }
@@ -552,7 +560,7 @@ pub fn run(sel: &Selection, on: &mut dyn FnMut(Event)) -> Result<Triple, Error> 
     let mut read = [0usize; 3];
     let mut unreadable = Vec::new();
     let mut lineage: [Lineage; 3] = Default::default();
-    let mut rounds: Vec<BTreeMap<Coord, Fingerprint>> = Vec::with_capacity(3);
+    let mut rounds: Vec<Fingerprints> = Vec::with_capacity(3);
 
     for (i, round) in sel.rounds.iter().enumerate() {
         on(Event::Round {
@@ -561,7 +569,7 @@ pub fn run(sel: &Selection, on: &mut dyn FnMut(Event)) -> Result<Triple, Error> 
             total: 3,
         });
         let (fps, seen, bad) = read_round(round, on)?;
-        read[i] = fps.len();
+        read[i] = fps.by_coord.len();
         lineage[i] = seen;
         for b in bad {
             unreadable.push(plain(&format!("{}: {b}", round.name)));
@@ -639,7 +647,12 @@ fn read_lineage(root: &Path, metas: &[PathBuf]) -> Lineage {
 
 /// A round as the comparison holds it: its targets, what its provenance says
 /// it was built against, and what could not be read.
-type RoundRead = (BTreeMap<Coord, Fingerprint>, Lineage, Vec<String>);
+type RoundRead = (Fingerprints, Lineage, Vec<String>);
+
+struct Fingerprints {
+    by_coord: BTreeMap<Coord, Fingerprint>,
+    duplicates: BTreeSet<Coord>,
+}
 
 /// Every `pkg-meta` under a round's `pkgs/`, fingerprinted.
 ///
@@ -660,7 +673,10 @@ fn read_round(
     }
     let (metas, mut bad) = walk_pkg_metas(&round.root);
     let total = metas.len() as u64;
-    let mut out = BTreeMap::new();
+    let mut out = Fingerprints {
+        by_coord: BTreeMap::new(),
+        duplicates: BTreeSet::new(),
+    };
     for (done, path) in metas.iter().enumerate() {
         if done % 256 == 0 {
             on(Event::Progress {
@@ -679,10 +695,15 @@ fn read_round(
         };
         match pkg_format::parse(&bytes) {
             Ok(m) => {
-                out.insert(
-                    Coord::of(&m),
+                let coord = Coord::of(&m);
+                let content = fixed_point::Fingerprint::of(&m);
+                if out.by_coord.get(&coord).is_some_and(|prev| prev.content != content) {
+                    out.duplicates.insert(coord.clone());
+                }
+                out.by_coord.insert(
+                    coord,
                     Fingerprint {
-                        content: fixed_point::Fingerprint::of(&m),
+                        content,
                         path: path.clone(),
                     },
                 );
@@ -698,16 +719,30 @@ fn read_round(
 fn boundary(
     first_name: &str,
     witness_name: &str,
-    first: &BTreeMap<Coord, Fingerprint>,
-    witness: &BTreeMap<Coord, Fingerprint>,
+    first: &Fingerprints,
+    witness: &Fingerprints,
 ) -> Boundary {
-    let keys: BTreeSet<&Coord> = first.keys().chain(witness.keys()).collect();
+    let keys: BTreeSet<&Coord> = first.by_coord.keys().chain(witness.by_coord.keys()).collect();
     let total = keys.len();
     let mut matched = 0;
     let mut drift = Vec::new();
 
     for k in keys {
-        match (first.get(k), witness.get(k)) {
+        let held_twice = if first.duplicates.contains(k) {
+            Some(first_name)
+        } else if witness.duplicates.contains(k) {
+            Some(witness_name)
+        } else {
+            None
+        };
+        if let Some(round) = held_twice {
+            drift.push(Drift::Duplicate {
+                coord: k.clone(),
+                round: round.to_string(),
+            });
+            continue;
+        }
+        match (first.by_coord.get(k), witness.by_coord.get(k)) {
             (Some(_), None) => drift.push(Drift::Absent(k.clone())),
             (None, Some(_)) => drift.push(Drift::Added(k.clone())),
             (Some(a), Some(b)) => {
@@ -736,6 +771,10 @@ fn boundary(
         .filter(|d| matches!(d, Drift::Absent(_)))
         .count();
     let added = drift.iter().filter(|d| matches!(d, Drift::Added(_))).count();
+    let duplicate = drift
+        .iter()
+        .filter(|d| matches!(d, Drift::Duplicate { .. }))
+        .count();
 
     Boundary {
         first: first_name.to_string(),
@@ -745,6 +784,7 @@ fn boundary(
         content,
         absent,
         added,
+        duplicate,
         drift,
     }
 }
@@ -755,8 +795,14 @@ fn boundary(
 /// diverged target would be the largest thing in memory, and an operator
 /// reads one target at a time. The two manifests are re-read here.
 pub fn localize(drift: &Drift) -> Result<Vec<String>, Error> {
-    let Drift::Content { first, witness, .. } = drift else {
-        return Ok(Vec::new());
+    let (first, witness) = match drift {
+        Drift::Content { first, witness, .. } => (first, witness),
+        Drift::Duplicate { round, .. } => {
+            return Ok(vec![plain(&format!(
+                "{round} holds two pkg-meta with different content at this coordinate"
+            ))]);
+        }
+        Drift::Absent(_) | Drift::Added(_) => return Ok(Vec::new()),
     };
     Ok(fixed_point::delta(&read_manifest(first)?, &read_manifest(witness)?)
         .iter()

@@ -458,6 +458,20 @@ fn compare_rounds(layout: &deploy_env::Layout, rest: &[String]) -> ExitCode {
         );
     }
 
+    let duplicates: std::collections::BTreeSet<String> = [&triple.ab, &triple.bc]
+        .iter()
+        .flat_map(|b| &b.drift)
+        .filter_map(|d| match d {
+            compare::Drift::Duplicate { coord, round } => {
+                Some(format!("DUPLICATE {coord} in {}", short(round)))
+            }
+            _ => None,
+        })
+        .collect();
+    for l in duplicates {
+        println!("{l}");
+    }
+
     let mut localized = 0;
     for b in [&triple.ab, &triple.bc] {
         for d in b.drift.iter().filter(|d| matches!(d, compare::Drift::Content { .. })) {

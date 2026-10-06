@@ -273,7 +273,7 @@ impl Compare {
             return;
         }
         let lines = match self.drift().get(cursor) {
-            Some((_, d @ Drift::Content { .. })) => match compare::localize(d) {
+            Some((_, d)) => match compare::localize(d) {
                 Ok(l) => l,
                 Err(e) => vec![e.to_string()],
             },
@@ -663,7 +663,7 @@ fn boundary_tag(first: &str, witness: &str) -> String {
 /// or by the wave being restarted.
 fn rank(d: &Drift) -> u8 {
     match d {
-        Drift::Content { .. } => 0,
+        Drift::Content { .. } | Drift::Duplicate { .. } => 0,
         Drift::Added(_) => 1,
         Drift::Absent(_) => 2,
     }
@@ -672,6 +672,7 @@ fn rank(d: &Drift) -> u8 {
 fn class_badge(d: &Drift) -> (&'static str, &'static str) {
     match d {
         Drift::Content { .. } => ("content", term::RED),
+        Drift::Duplicate { .. } => ("duplicate", term::RED),
         Drift::Added(_) => ("added", term::RED),
         Drift::Absent(_) => ("absent", term::YELLOW),
     }

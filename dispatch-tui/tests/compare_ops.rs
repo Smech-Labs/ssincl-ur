@@ -645,3 +645,42 @@ fn a_malformed_record_sha_is_skipped_not_followed() {
         assert_eq!(t.lineage[2].sampled, 1, "{bad}: {:?}", t.lineage[2]);
     }
 }
+
+fn write_meta_at(d: &Deployment, repo: &str, rel: &str, t: &Target) {
+    let dir = d.root(repo).join(rel);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pkg-meta"), pkg_format::write(&t.manifest())).unwrap();
+}
+
+/// A matching copy sorted after a drifted original must not paper over it.
+#[test]
+fn a_differing_duplicate_coordinate_diverges_whichever_copy_reads_last() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    write_meta_at(&d, "Buildroot-9.2", "pkgs/zstd/bin/1.0/1/x86_64", &Target::new("zstd", "drifted"));
+    write_meta_at(&d, "Buildroot-9.2", "pkgs/zzz/bin/1.0/1/x86_64", &Target::new("zstd", "z"));
+
+    let t = run(&d, &topo, &[]);
+    assert!(!t.holds(), "{}", t.summary());
+    for b in [&t.ab, &t.bc] {
+        assert_eq!(b.verdict(), Verdict::Diverged, "{}", b.summary());
+        assert_eq!((b.duplicate, b.content, b.matched), (1, 0, 1));
+        let dup = b.drift.iter().find(|d| d.label() == "duplicate").expect("a duplicate drift");
+        assert!(matches!(dup, Drift::Duplicate { round, .. } if round == "Buildroot-9.2"));
+        assert_eq!(dup.coord().to_string(), "zstd/bin 1.0-1 x86_64");
+        let why = compare::localize(dup).unwrap();
+        assert_eq!(why, vec!["Buildroot-9.2 holds two pkg-meta with different content at this coordinate"]);
+    }
+    assert!(t.summary().contains("1 of 2 targets came out different"), "{}", t.summary());
+}
+
+#[test]
+fn an_identical_duplicate_coordinate_is_tolerated() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    write_meta_at(&d, "Buildroot-9.2", "pkgs/zzz/bin/1.0/1/x86_64", &Target::new("zstd", "z"));
+
+    let t = run(&d, &topo, &[]);
+    assert!(t.holds(), "{}", t.summary());
+    assert_eq!(t.bc.duplicate, 0);
+}
