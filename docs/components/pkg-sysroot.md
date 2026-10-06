@@ -142,15 +142,26 @@ pub struct InstalledPackage {
 
 pub enum Error {
     NotADirectory(PathBuf),
-    StageRepoEmpty { root: PathBuf },
+    NoStageRepos,                         // empty stage_repos list
+    StageRepoEmpty { root: PathBuf },     // never constructed today
+    InvalidSpec(String),                  // no "/", or a name/subpkg segment that is not a safe path component
+    ManifestMismatch { path: PathBuf, expected: String, found: String },
     PackageNotFound { name: String, subpkg: String, root: PathBuf },
     PackageDirEmpty { name: String, subpkg: String, dir: PathBuf },
     PayloadMissing { path: PathBuf },
     Read { path: PathBuf, source: io::Error },
     Parse { path: PathBuf, source: pkg_format::Error },
-    /* ... see error.rs */
+    Extract(Box<ExtractFailure>),
+    ChmodPass { sysroot: PathBuf, source: pkg_payload::Error },  // deferred directory chmod pass
+    PathConflict { path: String, first: String, second: String },
+    Io(io::Error),
 }
 ```
+
+`ManifestMismatch` is a pkg-meta whose declared name/subpkg is not the
+one the request resolved. `PathConflict` is two packages in one install
+set shipping the same path with different content: extraction order would
+otherwise pick the winner, so the sysroot would vary run to run.
 
 ## Bare names
 
