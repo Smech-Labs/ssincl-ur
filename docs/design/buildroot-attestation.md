@@ -193,6 +193,10 @@ self-verifying (the sha is both address and integrity check) and is **not a
 TUF target**; trust flows through the record's signature, which covers
 `recipe_bundle_sha256`.
 
+Nothing else in the recipe directory is bundled. `upstream-key.asc` is left
+out on purpose: it is consulted only when the designer pins a source, and a
+rebuild fetches by the pinned sha256, so `UpstreamTree::load` never reads it.
+
 Why a bundle rather than inlining the `[build]`/`[rust]`/`[env]` sections into
 the record: the recipe is already a coherent, parseable artifact, and patches
 are files (bytes, not TOML). Content-addressing the whole tree reuses the
