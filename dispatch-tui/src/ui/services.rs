@@ -645,4 +645,150 @@ mod tests {
         s.key(Key::Char('g'), &l);
         assert!(s.status_line(400).contains("healthy"));
     }
+
+    fn troubled(_: &deploy_env::Layout) -> Report {
+        let mut units = services::parse_show(
+            "Id=dispatcher.service\nDescription=Ur Project dispatcher\nActiveState=failed\n\
+             SubState=failed\nResult=exit-code\nNRestarts=3\n\n\
+             Id=first-boot.service\nDescription=Ur Project first boot\nActiveState=failed\n\
+             SubState=failed\nResult=exit-code\nConditionResult=no\n\n\
+             Id=dispatch-web.service\nDescription=Ur Project web\nActiveState=active\n\
+             SubState=running\nMainPID=42\nActiveEnterTimestampMonotonic=1000000\n\n\
+             Id=mirror.service\nDescription=Ur Project mirror\nActiveState=active\n\
+             SubState=running\nMainPID=43\n\n\
+             Id=push.timer\nDescription=Ur Project push\nActiveState=inactive\n\
+             UnitFileState=disabled\n",
+        );
+        units[2].build.running = Some("0.0.44".into());
+        units[3].exec_path = "/usr/bin/mirror".into();
+        units[3].build = services::Build {
+            running: Some("0.0.44".into()),
+            installed: Some("0.0.44".into()),
+            replaced: true,
+        };
+        let ep = |home, path: &str, error: Option<&str>| services::Endpoint {
+            home,
+            path: path.into(),
+            reachable: error.is_none(),
+            error: error.map(String::from),
+        };
+        Report {
+            units,
+            sockets: vec![
+                Socket {
+                    name: "dispatch-web".into(),
+                    endpoints: vec![
+                        ep(Home::Runtime, "/run/ur/web.sock", None),
+                        ep(Home::Client, "/run/web/web.sock", Some("connection refused")),
+                    ],
+                },
+                Socket {
+                    name: "dispatcher".into(),
+                    endpoints: vec![ep(Home::Runtime, "/run/ur/d.sock", Some("no such file"))],
+                },
+            ],
+            host_uptime_s: 3601,
+            systemd_error: None,
+        }
+    }
+
+    fn detail_at(s: &mut Services, cursor: usize) -> String {
+        s.cursor = cursor;
+        s.detail().unwrap_or_default()
+    }
+
+    #[test]
+    fn each_row_explains_itself() {
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(troubled, record);
+        assert!(s.status_line(200).contains("not loaded"));
+        s.enter(&layout);
+        let d = detail_at(&mut s, 0);
+        assert!(d.contains("failed with result 'exit-code'") && d.contains("journalctl -u dispatcher.service"), "{d}");
+        assert!(d.contains("3 restart(s) since boot"), "{d}");
+        let d = detail_at(&mut s, 1);
+        assert!(d.contains("systemctl reset-failed first-boot.service"), "{d}");
+        let d = detail_at(&mut s, 2);
+        assert!(!d.contains("running build unknown") && !d.contains("reinstalled"), "{d}");
+        let d = detail_at(&mut s, 3);
+        assert!(d.contains("/usr/bin/mirror was reinstalled"), "{d}");
+        let d = detail_at(&mut s, 5);
+        assert!(d.contains("runtime /run/ur/web.sock accepting"), "{d}");
+        assert!(d.contains("client /run/web/web.sock stale (connection refused) -- an orphan"), "{d}");
+        let d = detail_at(&mut s, 6);
+        assert_eq!(d, "runtime /run/ur/d.sock no such file");
+        assert_eq!(detail_at(&mut s, 9), "");
+
+        let st = strip(&s.status_line(200));
+        assert!(st.contains("1 unit(s) failed, 1 daemon(s) unreachable"), "{st}");
+        let mut f = String::new();
+        s.cursor = 0;
+        s.frame(200, 40, &mut f);
+        let f = strip(&f);
+        for want in ["dispatch-web", "1h 0m", "42", "refused", "1 stale", "/run/ur/web.sock", "disabled"] {
+            assert!(f.contains(want), "{want}: {f}");
+        }
+    }
+
+    fn strip(s: &str) -> String {
+        crate::ui::tests::strip_ansi(s)
+    }
+
+    #[test]
+    fn a_reinstalled_binary_at_the_same_version_is_noted() {
+        let mut u = troubled(&deploy_env::Layout::under(std::path::Path::new("/"))).units.remove(3);
+        assert_eq!(build_note(&u).as_deref(), Some("/usr/bin/mirror was reinstalled after this process started, at the same version"));
+        u.build.running = None;
+        assert!(build_note(&u).unwrap().starts_with("running build unknown: /proc/43/exe"));
+        u.pid = 0;
+        u.build.replaced = false;
+        assert_eq!(build_note(&u), None);
+    }
+
+    #[test]
+    fn systemd_that_cannot_be_asked_is_the_status() {
+        fn broken(_: &deploy_env::Layout) -> Report {
+            Report {
+                systemd_error: Some("systemctl: not found".into()),
+                ..Report::default()
+            }
+        }
+        let layout = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(broken, record);
+        s.enter(&layout);
+        assert!(strip(&s.status_line(200)).contains("systemd could not be consulted: systemctl: not found"));
+        s.key(Key::Char('s'), &layout);
+        assert!(strip(&s.status_line(200)).contains("no unit owns this socket"));
+    }
+
+    #[test]
+    fn j_k_move_and_escape_cancels_with_a_word() {
+        let (mut s, l) = tab(record);
+        s.key(Key::Char('j'), &l);
+        s.key(Key::Char('j'), &l);
+        assert_eq!(s.cursor, 1);
+        s.key(Key::Char('k'), &l);
+        s.key(Key::Char('k'), &l);
+        assert_eq!(s.cursor, 0);
+        s.key(Key::Char('r'), &l);
+        assert!(strip(&s.keys(200)).contains("confirm"));
+        s.key(Key::Esc, &l);
+        assert!(!s.armed());
+        assert!(strip(&s.status_line(200)).contains("cancelled"));
+        assert!(strip(&s.keys(200)).contains("restart"));
+        s.key(Key::Char('z'), &l);
+        assert!(calls().is_empty());
+    }
+
+    #[test]
+    fn every_state_has_a_colour() {
+        for st in [
+            State::Running, State::Working, State::Failed, State::Waiting, State::Exited,
+            State::Inactive, State::Disabled, State::Starting, State::Stopping, State::Unknown,
+        ] {
+            let _ = state_colour(st);
+        }
+        assert_eq!(state_colour(State::Failed), term::RED);
+        assert_eq!(state_colour(State::Starting), "");
+    }
 }
