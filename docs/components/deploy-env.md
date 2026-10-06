@@ -38,7 +38,14 @@ pub const STATEDIR:   &str = "/var/lib/dispatcher";    // durable
 pub const CACHEDIR:   &str = "/var/cache/dispatcher";  // regenerable
 pub const LOGDIR:     &str = "/var/log/dispatcher";    // per-job build logs
 pub const RUNTIMEDIR: &str = "/run/dispatcher";        // sockets
+pub const RUNDIR:     &str = "/run";                   // parent of client_socket dirs
+pub const PKG_TRUSTDIR: &str = "/etc/pkg";             // pkg client trust anchors
+
+pub fn perf_log(line: &str);  // appends `<unix-ms> <line>` to $UR_PERF_LOG if set
 ```
+
+`PERF_LOG_VAR` (`UR_PERF_LOG`) is private; `perf_log` is best-effort and
+swallows every error.
 
 ## `Layout`
 
@@ -48,15 +55,23 @@ Pure path arithmetic: no I/O, no environment, no validation, std-only.
 Layout::system()            // the installed system -- what every daemon uses
 Layout::under(prefix)       // re-root the whole tree; test harnesses only
 Layout::from_root_arg(opt)  // None -> system(), Some(p) -> under(p)
+prefix()                    // the test prefix; None on the real system
 
-config_file(f)
+sysconf()  config_file(f)  pkg_trust_root(repo)
 statedir()  topology()  state()  keys()  key_file(f)  component(n)
-repo()  recipes()  catalog()  bootstrap()
-cache()  sources()  work(job)  upstream_cache()
-logs()  socket(n)
+repos()  recipes()  compositions()  images()  catalog()  bootstrap()
+cache()  sources()  work(job)  scratch_repos()  upstream_cache()
+logs()  socket(n)  client_socket(n)
 ```
 
-Three of these encode boundaries that matter, not just naming:
+`repos()` is the parent of every repo, not one repo: a repo sits at
+`<root>/<name>` or, in a stream, `<root>/<stream>/<name>`, so the
+topology's `root` is the authoritative path. `pkg_trust_root(repo)` is
+`/etc/pkg/<lowercased repo>.root.json` and does not validate `repo`.
+`scratch_repos()` is under the cache, outside `repos()`, so the published
+tree mirrors verbatim.
+
+These encode boundaries that matter, not just naming:
 
 - **`topology()`** is `/var/lib/dispatcher/topology.toml`, not a file
   under `/etc`. The layout API rewrites the topology at runtime, so it
@@ -65,7 +80,10 @@ Three of these encode boundaries that matter, not just naming:
   [`../design/topology-store.md`](../design/topology-store.md).
 - **`socket(n)`** is under `/run`, not the state dir. `RuntimeDirectory=`
   creates and tears it down per start, so a stale socket cannot outlive
-  the process that bound it.
+  the process that bound it. **`client_socket(n)`** is
+  `/run/<n>/<n>.sock` instead: a socket that grants a client group is
+  bound by systemd with `SocketGroup=` in its own directory, so
+  `/run/dispatcher` stays 0750 and untraversable.
 - **`cache()`** and the paths under it are regenerable by definition:
   `rm -rf /var/cache/dispatcher` must cost only rebuild time. Anything
   that fails that test belongs under `statedir()`.
