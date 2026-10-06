@@ -19,7 +19,7 @@ ureq = { workspace = true }
 # parse a detached signature, parse a transferable public-key
 # block, verify the signature against the tarball bytes. No key
 # generation, no encryption, no agent integration.
-pgp = { version = "0.14", default-features = false }
+pgp = { workspace = true }
 # The same parser ureq connects with (already in the graph through it),
 # so the allowed-hosts check reads the host ureq will actually dial.
 url = "2.5"
@@ -33,8 +33,8 @@ fuzz = []
 tempfile = { workspace = true }
 # Key generation for tests only. The library itself never
 # generates keys; operators install them out-of-band.
-rand = "0.8"
-smallvec = "1"
+rand = { workspace = true }
+smallvec = { workspace = true }
 # Timestamps for test keys and signatures; pgp already pulls it with
 # these features, so the graph does not grow.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

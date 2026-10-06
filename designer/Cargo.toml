@@ -108,9 +108,9 @@ tempfile = { workspace = true }
 # recipe_gen GPG happy path is self-contained (no checked-in
 # fixtures, no system gpg dependency). Mirrors pkg-fetch's own
 # test pattern.
-pgp = { version = "0.14", default-features = false }
-rand = "0.8"
-smallvec = "1"
+pgp = { workspace = true }
+rand = { workspace = true }
+smallvec = { workspace = true }
 # Test-only: parse designer-generated recipe.toml through
 # autobuilder-core's actual parser so the recipe-shape contract
 # is enforced by the consumer side, not just a literal-string

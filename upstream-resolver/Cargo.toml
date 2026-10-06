@@ -39,7 +39,7 @@ ureq = { workspace = true }
 # rpgp -- pure-Rust OpenPGP. Used only to read a detached signature's
 # issuer and to parse + re-armor a transferable public key. No key
 # generation, no signing. Same dep pkg-fetch already carries.
-pgp = { version = "0.14", default-features = false }
+pgp = { workspace = true }
 # Shared synchronous HTTP/1.1-over-UDS server harness (accept loop,
 # worker pool, per-request panic isolation) for the secondary HTTP/UDS
 # API; also re-exports tiny_http. No async runtime.
@@ -50,9 +50,9 @@ tempfile = { workspace = true }
 # Test-only: mint a fresh PGP keypair / detached signature (with the
 # pgp dependency above) so the sig_inspect + key_lookup paths are
 # self-contained. Mirrors pkg-fetch's test pattern.
-rand = "0.8"
+rand = { workspace = true }
 proptest = "1"
-smallvec = "1"
+smallvec = { workspace = true }
 # Test-only: derive a verification key from a seed + mint PASETO
 # tokens to exercise the HTTP API's RBAC gate end-to-end.
 ed25519-dalek = { workspace = true }
