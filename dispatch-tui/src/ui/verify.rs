@@ -713,4 +713,214 @@ mod tests {
         assert!(t.contains("cancelled"), "{t}");
         assert!(!t.contains("retracted "), "{t}");
     }
+
+    fn frame_of(v: &Verify, rows: u16) -> String {
+        let mut s = String::new();
+        v.frame(100, rows, &mut s);
+        strip_ansi(&s)
+    }
+
+    fn finding() -> Finding {
+        Finding {
+            repo: "Sandcastle-Base".to_string(),
+            stage: Stage::Payloads,
+            subject: "data/ab/cd/abcd".to_string(),
+            detail: "sha256 mismatch".to_string(),
+        }
+    }
+
+    fn running() -> (Verify, std::sync::mpsc::Sender<Event>, Outcome) {
+        let mut v = Verify::new(deploy_env::Layout::under(std::path::Path::new(
+            "/nonexistent-dispatch-tui",
+        )));
+        let (tx, rx) = channel();
+        let outcome: Outcome = Arc::new(Mutex::new(None));
+        v.run = Run::Running {
+            rx,
+            outcome: outcome.clone(),
+            started: std::time::Instant::now(),
+        };
+        (v, tx, outcome)
+    }
+
+    #[test]
+    fn idle_cycles_its_preset_and_contents_and_says_what_each_costs() {
+        let mut v = done(&[]);
+        v.run = Run::Idle;
+        let api = empty_api();
+        assert!(frame_of(&v, 40).contains("nothing has been verified yet"));
+        assert!(frame_of(&v, 40).contains("seconds -- chain and signatures"));
+        v.key(term::Key::Char('p'), &api);
+        assert!(v.preset == Preset::Pins && frame_of(&v, 40).contains("adds payload hashing"));
+        v.key(term::Key::Char('p'), &api);
+        assert!(v.preset == Preset::Full && frame_of(&v, 40).contains("every NVR"));
+        v.key(term::Key::Char('p'), &api);
+        assert!(v.preset == Preset::Quick);
+        v.key(term::Key::Char('c'), &api);
+        assert!(v.contents);
+        let f = frame_of(&v, 40);
+        assert!(f.contains("contents on") && f.contains("hours -- every file"), "{f}");
+        assert!(strip_ansi(&v.keys(200)).contains("verify"));
+        v.key(term::Key::Char('x'), &api);
+        assert!(!v.armed());
+    }
+
+    #[test]
+    fn a_running_sweep_shows_its_place_and_ignores_the_setup_keys() {
+        let (mut v, tx, outcome) = running();
+        let api = empty_api();
+        tx.send(Event::Repo { name: "Sandcastle-Base".into(), index: 0, total: 2 }).unwrap();
+        tx.send(Event::Stage(Stage::Payloads)).unwrap();
+        tx.send(Event::Progress { done: 3, total: 4 }).unwrap();
+        tx.send(Event::Note("reading targets".into())).unwrap();
+        tx.send(Event::Finding(finding())).unwrap();
+        v.pump();
+        assert!(v.running());
+        let f = frame_of(&v, 40);
+        assert!(f.contains("[1/2] Sandcastle-Base"), "{f}");
+        assert!(f.contains(Stage::Payloads.label()), "{f}");
+        assert!(f.contains("3/4"), "{f}");
+        assert!(f.contains("OUTPUT -- 1 FINDING(S)"), "{f}");
+        assert!(f.contains("Sandcastle-Base [payloads] data/ab/cd/abcd: sha256 mismatch"), "{f}");
+        assert!(f.contains("reading targets"), "{f}");
+        assert!(strip_ansi(&v.keys(200)).contains("the sweep is read-only"));
+        for k in ['v', 'p', 'c'] {
+            v.key(term::Key::Char(k), &api);
+        }
+        assert!(v.preset == Preset::Quick && !v.contents && v.running());
+
+        *outcome.lock().unwrap() = Some(Ok(Box::new(Report {
+            repos: Vec::new(),
+            counts: Counts::default(),
+        })));
+        drop(tx);
+        v.pump();
+        assert!(!v.running());
+        let f = frame_of(&v, 40);
+        assert!(f.contains("clean") && f.contains("0 roots, 0 manifests"), "{f}");
+        v.pump();
+    }
+
+    #[test]
+    fn a_sweep_that_failed_or_whose_worker_died_says_so() {
+        let (mut v, tx, outcome) = running();
+        *outcome.lock().unwrap() = Some(Err("topology.toml: unreadable".into()));
+        drop(tx);
+        v.pump();
+        assert!(frame_of(&v, 40).contains("could not run: topology.toml: unreadable"));
+
+        let (mut v, tx, _) = running();
+        drop(tx);
+        v.pump();
+        assert!(frame_of(&v, 40).contains("the verification worker stopped unexpectedly"));
+    }
+
+    #[test]
+    fn a_finished_sweep_with_findings_is_red_and_counted() {
+        let mut v = done(&[]);
+        if let Run::Done { report, .. } = &mut v.run {
+            report.repos[0].findings.push(finding());
+        }
+        v.findings = 1;
+        let f = frame_of(&v, 40);
+        assert!(f.contains("1 finding(s)  in 1.0s"), "{f}");
+    }
+
+    #[test]
+    fn the_output_pane_scrolls_and_keeps_a_bounded_scrollback() {
+        let mut v = done(&[]);
+        let api = empty_api();
+        for i in 0..SCROLLBACK + 5 {
+            v.push(Line::Note(format!("line {i}")));
+        }
+        assert_eq!(v.lines.len(), SCROLLBACK);
+        assert!(text(&v).starts_with("line 5\n"));
+        let f = frame_of(&v, 20);
+        assert!(f.contains(&format!("line {}", SCROLLBACK + 4)), "{f}");
+        v.key(term::Key::Up, &api);
+        v.key(term::Key::Up, &api);
+        let f = frame_of(&v, 20);
+        assert!(f.contains("... 2 more line(s) below"), "{f}");
+        assert!(!f.contains(&format!("line {}", SCROLLBACK + 4)), "{f}");
+        v.key(term::Key::Down, &api);
+        v.key(term::Key::Down, &api);
+        v.key(term::Key::Down, &api);
+        assert_eq!(v.scroll, 0);
+    }
+
+    #[test]
+    fn escape_cancels_the_dialog_too() {
+        let mut v = done(&[GONE]);
+        v.retraction = Some(Retraction {
+            plans: vec![plan()],
+            refused: Vec::new(),
+        });
+        v.key(term::Key::Esc, &empty_api());
+        assert!(!v.armed());
+        assert!(text(&v).contains("retraction cancelled"));
+    }
+
+    #[test]
+    fn answering_yes_reports_each_plan_that_failed_and_each_refusal() {
+        let mut v = done(&[GONE]);
+        v.retraction = Some(Retraction {
+            plans: vec![plan()],
+            refused: vec!["openssl-3.0.0-1.x86_64 in Sandcastle-Base: still on disk".into()],
+        });
+        v.key(term::Key::Char('y'), &empty_api());
+        assert!(!v.armed());
+        let t = text(&v);
+        assert!(t.contains("openssl-4.0.1-1.x86_64 in Sandcastle-Base: "), "{t}");
+        assert!(t.contains("not retracted: openssl-3.0.0-1.x86_64"), "{t}");
+        assert!(t.ends_with("re-run verify to confirm the repo is clean"), "{t}");
+        v.retract();
+    }
+
+    fn deployment() -> (tempfile::TempDir, deploy_env::Layout) {
+        let d = tempfile::tempdir().unwrap();
+        let layout = deploy_env::Layout::under(d.path());
+        let root = d.path().join("repos/Sandcastle-Base");
+        std::fs::create_dir_all(root.join("pkgs")).unwrap();
+        std::fs::create_dir_all(layout.topology().parent().unwrap()).unwrap();
+        std::fs::write(
+            layout.topology(),
+            format!("[[stage_repos]]\nname = \"Sandcastle-Base\"\nroot = \"{}\"\n", root.display()),
+        )
+        .unwrap();
+        (d, layout)
+    }
+
+    #[test]
+    fn a_retraction_preflight_refuses_every_build_opens_no_dialog() {
+        let (_d, layout) = deployment();
+        let mut v = done(&[GONE]);
+        v.layout = layout;
+        v.key(term::Key::Char('x'), &empty_api());
+        assert!(!v.armed());
+        assert!(text(&v).contains("not retracting openssl-4.0.1-1.x86_64 in Sandcastle-Base"), "{}", text(&v));
+    }
+
+    #[test]
+    fn v_starts_a_real_sweep_that_finishes_clean() {
+        let (_d, layout) = deployment();
+        let mut v = Verify::new(layout);
+        v.key(term::Key::Char('v'), &empty_api());
+        assert!(v.running());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while v.running() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            v.pump();
+        }
+        assert!(!v.running());
+        let f = frame_of(&v, 40);
+        assert!(f.contains("clean"), "{f}");
+    }
+
+    #[test]
+    fn sizes_and_bars() {
+        assert_eq!(human(0), "0.0B");
+        assert_eq!(human(1536), "1.5K");
+        assert_eq!(human(5 * 1024 * 1024 * 1024 * 1024 * 1024), "5120.0T");
+        assert_eq!(bar((0, 0), 40), "");
+    }
 }
