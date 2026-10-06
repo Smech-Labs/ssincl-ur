@@ -12,7 +12,8 @@ After=dispatcher.service designer-api.service license-api.service cve-api.servic
 Type=simple
 User=dispatch
 Group=dispatch
-ExecStart=/usr/bin/dispatch-web serve --listen 0.0.0.0:8081
+# Loopback by default; widen with [web] in /etc/dispatcher/dispatch.toml.
+ExecStart=/usr/bin/dispatch-web serve
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

@@ -166,3 +166,11 @@ sweep_interval_secs = 3600
 # https://cloud.foo-projects.org:444/ur; ntfy_token_file names a file
 # holding a bearer token, for a topic that needs one.
 [alerts]
+
+# dispatch-web's listener; the daemon ignores this section. Loopback by
+# default. To serve the LAN, bind a wider address and name the host names
+# browsers use (localhost, this machine's hostname and IP literals are
+# always accepted).
+[web]
+# listen = "127.0.0.1:8081"
+# allowed_hosts = []

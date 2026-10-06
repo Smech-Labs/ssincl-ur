@@ -162,11 +162,12 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
         (None, TokenSource::None)
     };
 
-    let config = Config {
+    let mut config = Config {
         socket_path,
         viewer_token_path: None,
         ..Config::default()
     };
+    crate::config::apply_web_section(&mut config, &layout.config_file("dispatch.toml"))?;
 
     // Every path below is a fixed layout location, set whether or not it
     // exists yet: this server usually starts before the journal, the search
@@ -297,6 +298,18 @@ mod tests {
         // Sockets live in /run, not under the state dir.
         assert_eq!(r.config.socket_path, layout.socket("api"));
         assert!(!r.config.socket_path.starts_with(layout.statedir()));
+    }
+
+    #[test]
+    fn listens_on_loopback_unless_dispatch_toml_widens_it() {
+        let (_d, layout) = make_tree();
+        assert!(resolve_data_dir(&layout).unwrap().config.listen.ip().is_loopback());
+        let cfg = layout.config_file("dispatch.toml");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        fs::write(&cfg, "[web]\nlisten = \"0.0.0.0:8081\"\nallowed_hosts = [\"ur-build.lan\"]\n").unwrap();
+        let c = resolve_data_dir(&layout).unwrap().config;
+        assert_eq!(c.listen.to_string(), "0.0.0.0:8081");
+        assert_eq!(c.allowed_hosts, vec!["ur-build.lan".to_string()]);
     }
 
     #[test]

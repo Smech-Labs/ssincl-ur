@@ -290,11 +290,17 @@ fn a_commented_factory_key_shows_the_real_default() {
     let examples = ["max_parallel_builds", "license_reference_dir"];
 
     let mut section: Option<&str> = None;
+    // [web] is dispatch-web's; the daemon has no default to compare with.
+    let mut foreign = false;
     let mut wrong: Vec<String> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             section = top.get(name).map(|_| name);
+            foreign = name == "web";
+            continue;
+        }
+        if foreign {
             continue;
         }
         let Some(assignment) = line.strip_prefix("# ") else { continue };

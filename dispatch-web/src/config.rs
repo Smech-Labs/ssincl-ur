@@ -2,7 +2,8 @@
 //!
 //! Per-host shape: the listen address (default `127.0.0.1:8081`)
 //! and the dispatcher UDS path to proxy to (default
-//! `/run/dispatch/api.sock`). Everything else is post-MVP.
+//! `/run/dispatch/api.sock`). Layout mode instead reads `listen` and
+//! `allowed_hosts` from `dispatch.toml`'s `[web]` section.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -101,6 +102,47 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     Ok(config)
 }
 
+/// The `[web]` section of the daemon's `dispatch.toml`; the rest of that
+/// file is the daemon's and is ignored here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSection {
+    listen: Option<SocketAddr>,
+    #[serde(default)]
+    allowed_hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct DispatchToml {
+    #[serde(default)]
+    web: WebSection,
+}
+
+/// Applies `dispatch.toml`'s `[web]` onto `config`. A missing file means the
+/// defaults; anything unreadable or malformed is an error, so a typo cannot
+/// fall back to loopback unnoticed.
+pub(crate) fn apply_web_section(config: &mut Config, path: &Path) -> Result<(), Error> {
+    let bytes = match fs::read_to_string(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(Error::ConfigRead {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let file: DispatchToml = toml::from_str(&bytes).map_err(|source| Error::ConfigParse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if let Some(listen) = file.web.listen {
+        config.listen = listen;
+    }
+    config.allowed_hosts.extend(file.web.allowed_hosts);
+    Ok(())
+}
+
 fn validate(config: &Config) -> Result<(), Error> {
     if config.socket_path.as_os_str().is_empty() {
         return Err(Error::ConfigInvalid("socket_path must not be empty".into()));
@@ -151,6 +193,42 @@ cors_origin = "https://example.com"
         .unwrap();
         let err = load_config(tmp.path()).unwrap_err();
         assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
+    }
+
+    fn web_section(body: &str) -> Result<Config, Error> {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), body).unwrap();
+        let mut c = Config::default();
+        apply_web_section(&mut c, tmp.path())?;
+        Ok(c)
+    }
+
+    #[test]
+    fn web_section_widens_the_listener_and_ignores_the_daemons_keys() {
+        let c = web_section(
+            "max_parallel_builds = 4\n[gc]\nenabled = true\n\n\
+             [web]\nlisten = \"0.0.0.0:8081\"\nallowed_hosts = [\"ur-build.lan\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.listen, "0.0.0.0:8081".parse::<SocketAddr>().unwrap());
+        assert_eq!(c.allowed_hosts, vec!["ur-build.lan".to_string()]);
+    }
+
+    #[test]
+    fn no_web_section_or_no_file_keeps_loopback() {
+        assert_eq!(web_section("[gc]\nenabled = true\n").unwrap(), Config::default());
+        let mut c = Config::default();
+        apply_web_section(&mut c, Path::new("/nonexistent/dispatch.toml")).unwrap();
+        assert_eq!(c, Config::default());
+        assert!(c.listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn a_web_typo_or_bad_address_is_refused() {
+        let e = web_section("[web]\nlisten_addr = \"0.0.0.0:8081\"\n").unwrap_err();
+        assert!(matches!(e, Error::ConfigParse { .. }), "got {e:?}");
+        let e = web_section("[web]\nlisten = \"ur-build.lan:8081\"\n").unwrap_err();
+        assert!(matches!(e, Error::ConfigParse { .. }), "got {e:?}");
     }
 
     #[test]
