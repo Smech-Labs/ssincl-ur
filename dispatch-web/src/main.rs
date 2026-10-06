@@ -61,6 +61,7 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug)]
 enum UsageError {
     Missing(String),
     Unknown(String),
@@ -119,12 +120,12 @@ fn serve(args: &[String]) -> Result<(), UsageError> {
         let layout = deploy_env::Layout::from_root_arg(
             parse_flag(args, "--root").map(PathBuf::from),
         );
-        return serve_layout(&layout, args);
+        return layout_server(&layout, args)?.run().map_err(UsageError::from);
     }
-    serve_explicit(args)
+    explicit_server(args)?.run().map_err(UsageError::from)
 }
 
-fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), UsageError> {
+fn layout_server(layout: &deploy_env::Layout, rest: &[String]) -> Result<Server, UsageError> {
     let data_dir = layout.statedir();
     let data_dir = data_dir.as_path();
     let mut listen_override: Option<String> = None;
@@ -441,8 +442,7 @@ fn serve_layout(layout: &deploy_env::Layout, rest: &[String]) -> Result<(), Usag
         .with_local_search(local_search)
         .with_local_sets(local_sets)
         .with_local_tests(local_tests);
-    server.run()?;
-    Ok(())
+    Ok(server)
 }
 
 enum Curation {
@@ -475,7 +475,7 @@ fn load_curation_verifier(keys_dir: &Path, override_file: Option<&Path>) -> Resu
     }
 }
 
-fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
+fn explicit_server(args: &[String]) -> Result<Server, UsageError> {
     let mut config_path: Option<PathBuf> = None;
     let mut listen_override: Option<String> = None;
     let mut allow_hosts: Vec<String> = Vec::new();
@@ -539,9 +539,7 @@ fn serve_explicit(args: &[String]) -> Result<(), UsageError> {
         config.socket_path = sock;
     }
 
-    let server = Server::from_config(config)?;
-    server.run()?;
-    Ok(())
+    Ok(Server::from_config(config)?)
 }
 
 /// Whether argv carries an explicit-config-mode flag (`--config` /
@@ -654,5 +652,180 @@ mod tests {
         assert!(!has_explicit_mode_flag(&["/some/data/dir".into()]));
         assert!(!has_explicit_mode_flag(&["--verbose".into()]));
         assert!(!has_explicit_mode_flag(&[]));
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn free_listen() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().to_string()
+    }
+
+    fn layout_in(root: &Path) -> deploy_env::Layout {
+        let layout = deploy_env::Layout::under(root);
+        std::fs::create_dir_all(layout.statedir()).unwrap();
+        layout
+    }
+
+    async fn get(listen: &str, path: &str, host: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tries = 0;
+        let mut s = loop {
+            match tokio::net::TcpStream::connect(listen).await {
+                Ok(s) => break s,
+                Err(_) if tries < 200 => {
+                    tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(e) => panic!("connect {listen}: {e}"),
+            }
+        };
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+    }
+
+    #[test]
+    fn layout_flags_without_a_value_or_unknown_are_usage_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = layout_in(tmp.path());
+        for flag in [
+            "--auth-verify-key-file", "--allow-host", "--listen", "--designer-dir",
+            "--stage-repo", "--scratch-root", "--root",
+        ] {
+            let r = layout_server(&layout, &args(&[flag]));
+            assert!(matches!(r, Err(UsageError::Missing(_))), "{flag}");
+        }
+        assert!(matches!(
+            layout_server(&layout, &args(&["--socket-path", "x"])),
+            Err(UsageError::Unknown(_))
+        ));
+        assert!(matches!(
+            layout_server(&layout, &args(&["--listen", "nowhere"])),
+            Err(UsageError::Other(_))
+        ));
+        let missing = tmp.path().join("no-key.hex");
+        let r = layout_server(&layout, &args(&["--auth-verify-key-file", missing.to_str().unwrap()]));
+        assert!(matches!(r, Err(UsageError::Other(_))));
+    }
+
+    #[test]
+    fn a_layout_without_a_state_dir_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = deploy_env::Layout::under(tmp.path());
+        assert!(matches!(layout_server(&layout, &[]), Err(UsageError::Other(_))));
+    }
+
+    #[test]
+    fn a_layout_server_builds_with_each_token_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = layout_in(tmp.path());
+        let root = format!("--root={}", tmp.path().display());
+        assert!(layout_server(&layout, &args(&[&root])).is_ok());
+        std::fs::create_dir_all(layout.keys()).unwrap();
+        std::fs::write(layout.keys().join("auth.seed"), KEY).unwrap();
+        std::fs::write(layout.keys().join("auth.pub.hex"), KEY).unwrap();
+        assert!(layout_server(&layout, &[]).is_ok());
+        std::fs::write(layout.keys().join("viewer.token"), "v4.public.x\n").unwrap();
+        assert!(layout_server(&layout, &args(&["--root", "ignored"])).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_layout_server_serves_its_local_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = layout_in(tmp.path());
+        let listen = free_listen();
+        let d = tmp.path().display();
+        let server = layout_server(
+            &layout,
+            &args(&[
+                "--listen", &listen,
+                "--allow-host", "ur-test.lan",
+                "--designer-dir", &format!("{d}/designer-x"),
+                "--stage-repo", &format!("{d}/stage-x"),
+                "--scratch-root", &format!("{d}/scratch-x"),
+            ]),
+        )
+        .unwrap();
+        let task = tokio::spawn(server.run_async());
+        assert_eq!(get(&listen, "/local/paths", "localhost").await, 200);
+        assert_eq!(get(&listen, "/local/diskfree", "localhost").await, 200);
+        assert_eq!(get(&listen, "/local/designer", "localhost").await, 404);
+        assert_eq!(get(&listen, "/", "ur-test.lan").await, 200);
+        assert_eq!(get(&listen, "/", "evil.example").await, 421);
+        assert_eq!(get(&listen, "/api/v1/jobs", "localhost").await, 502);
+        task.abort();
+    }
+
+    #[test]
+    fn explicit_flags_without_a_value_or_unknown_are_usage_errors() {
+        for flag in ["--config", "--allow-host", "--listen", "--socket"] {
+            assert!(matches!(explicit_server(&args(&[flag])), Err(UsageError::Missing(_))), "{flag}");
+        }
+        assert!(matches!(
+            explicit_server(&args(&["--socket", "/x.sock", "--root", "/r"])),
+            Err(UsageError::Unknown(_))
+        ));
+        assert!(matches!(
+            explicit_server(&args(&["--socket", "/x.sock", "--listen", "nowhere"])),
+            Err(UsageError::Other(_))
+        ));
+        assert!(matches!(
+            explicit_server(&args(&["--config", "/nonexistent/web.toml"])),
+            Err(UsageError::Other(_))
+        ));
+    }
+
+    #[test]
+    fn an_explicit_config_with_an_unknown_key_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("web.toml");
+        std::fs::write(&cfg, "cors_origin = \"https://example.com\"\n").unwrap();
+        assert!(matches!(
+            explicit_server(&args(&["--config", cfg.to_str().unwrap()])),
+            Err(UsageError::Other(_))
+        ));
+        assert!(matches!(check_config(&args(&[cfg.to_str().unwrap()])), Err(UsageError::Other(_))));
+        std::fs::write(&cfg, "").unwrap();
+        assert!(check_config(&args(&[cfg.to_str().unwrap()])).is_ok());
+        assert!(matches!(check_config(&[]), Err(UsageError::Missing(_))));
+    }
+
+    #[tokio::test]
+    async fn an_explicit_server_proxies_and_has_no_local_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("web.toml");
+        let listen = free_listen();
+        std::fs::write(&cfg, "listen = \"127.0.0.1:1\"\n").unwrap();
+        let sock = tmp.path().join("api.sock");
+        let server = explicit_server(&args(&[
+            "--config", cfg.to_str().unwrap(),
+            "--listen", &listen,
+            "--socket", sock.to_str().unwrap(),
+            "--allow-host", "ur-test.lan",
+        ]))
+        .unwrap();
+        let task = tokio::spawn(server.run_async());
+        assert_eq!(get(&listen, "/local/diskfree", "localhost").await, 404);
+        assert_eq!(get(&listen, "/api/v1/jobs", "ur-test.lan").await, 502);
+        task.abort();
+    }
+
+    #[test]
+    fn serve_refuses_a_positional_path() {
+        assert!(matches!(serve(&args(&["/var/lib/dispatcher"])), Err(UsageError::Other(_))));
+    }
+
+    #[test]
+    fn parse_flag_takes_both_spellings() {
+        assert_eq!(parse_flag(&args(&["--root", "/a"]), "--root").as_deref(), Some("/a"));
+        assert_eq!(parse_flag(&args(&["--root=/b"]), "--root").as_deref(), Some("/b"));
+        assert_eq!(parse_flag(&args(&["--rooted", "/c"]), "--root"), None);
+        assert_eq!(parse_flag(&args(&["--root"]), "--root"), None);
     }
 }
