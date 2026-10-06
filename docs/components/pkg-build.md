@@ -10,8 +10,8 @@ Build phase runner. Executes configure -> build -> install in sequence, each pha
 
 ## Position in architecture
 
-- **Depends on:** pkg-sandbox, pkg-format, pkg-payload (for emitting `.pkg-data`), pkg-lua (for phase override scripts).
-- **Hermetic-mode also depends on:** pkg-resolve (closure computation) and compose-fhs (closure materialization). See [`../design/buildroot.md`](../design/buildroot.md) for the layering.
+- **Depends on:** pkg-sandbox, pkg-format, pkg-lua (for phase override scripts), pkg-strip (debuginfo split during install).
+- **Hermetic mode** is assembled outside this crate: the buildroot closure is resolved and materialized by pkg-sysroot (pkg-resolve + pkg-payload) and handed to pkg-build as a sysroot path. See [`../design/buildroot.md`](../design/buildroot.md) for the layering.
 - **Depended on by:** autobuilder-core.
 
 ## Public API surface
