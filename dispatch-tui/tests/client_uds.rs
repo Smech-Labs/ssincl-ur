@@ -94,6 +94,17 @@ fn a_non_2xx_is_an_api_error_carrying_the_status() {
 }
 
 #[test]
+fn an_error_body_reaches_the_caller_without_control_characters() {
+    let s = Stub::new();
+    let h = s.answer(409, "no\x1b[2J\x1b]52;c;eA==\x07");
+    match s.uds().delete_repo("Base", false) {
+        Err(Error::Api { body, .. }) => assert_eq!(body, "no?[2J?]52;c;eA==?"),
+        other => panic!("{other:?}"),
+    }
+    h.join().unwrap();
+}
+
+#[test]
 fn force_sets_the_override_query() {
     let s = Stub::new();
     let h = s.answer(200, EMPTY);

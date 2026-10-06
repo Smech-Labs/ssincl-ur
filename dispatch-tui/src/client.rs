@@ -314,10 +314,12 @@ impl Uds {
                 method: method.to_string(),
                 path: path.to_string(),
                 status: resp.status,
-                body: String::from_utf8_lossy(&resp.body)
-                    .chars()
-                    .take(400)
-                    .collect(),
+                body: crate::style::plain(
+                    &String::from_utf8_lossy(&resp.body)
+                        .chars()
+                        .take(400)
+                        .collect::<String>(),
+                ),
             });
         }
         Ok(resp.body)
