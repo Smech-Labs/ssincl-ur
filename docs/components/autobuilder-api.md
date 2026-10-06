@@ -57,7 +57,11 @@ The blocks below name the load-bearing types rather than every one.
 Types delivered beyond what this section spells out: `RecipeSummary`,
 `RecipeDetail`, `RecipeFile`, `SourceDiffStatus`, `SourceDiffEntry`,
 `SourceDiffStat`, `SourceDiffFile`, `CheckCounts`, `AuditEntry`,
-`JobFailureKind`, and the `Curator` role.
+`JobFailureKind`, `JobKind`, the composition views
+(`CompositionSummary`, `CompositionDetail`, `ImageBuildSummary`), and
+the image-test types (`ImageTestReport` and its parts, the
+`ImageTestRun*` / `ImageTestBuild*` views, `ImageTestIngestResponse`,
+`IMAGE_TEST_REPORT_SCHEMA`).
 
 ### Wire types (DTOs)
 
@@ -75,6 +79,7 @@ pub enum JobState {
     Failed,
     Skipped,
     Cancelled,
+    Interrupted,
 }
 
 pub enum BuildMode {
@@ -173,7 +178,7 @@ pub enum JobEvent {
 ### Auth claims
 
 ```rust
-pub enum Role { Viewer, Operator, Admin, Signer }
+pub enum Role { Viewer, Operator, Submitter, Curator, Admin, Signer, Tester }
 
 pub struct Scope {
     pub registries: Vec<String>,    // glob patterns
@@ -187,10 +192,22 @@ pub struct TokenClaims {
     pub iat: i64,                   // unix seconds
     pub exp: i64,
     pub aud: String,                // must equal TOKEN_AUDIENCE
+    pub name: Option<String>,       // optional; absent on machine tokens
+    pub email: Option<String>,
+}
+
+impl TokenClaims {
+    pub fn identity(&self) -> Option<(&str, &str)>;   // (name, email) when both set
 }
 
 pub const TOKEN_AUDIENCE: &str = "autobuilder-pipeline";
 ```
+
+`Submitter` writes candidates and drives builds in closures it
+created; `Curator` decides recipe-level outcomes; `Tester` is one test
+host's credential and only publishes image test results. `identity()`
+is what an action recording a durable author (a promotion commit)
+requires; `name` and `email` are optional so older tokens still parse.
 
 The crate defines claim *shape* (serde-compatible). PASETO token
 minting and verification live in the daemon and in an offline minting
@@ -236,6 +253,7 @@ pub const ERR_BAD_REQUEST: &str = "bad-request";
 pub const ERR_CONFLICT: &str = "conflict";
 pub const ERR_INTERNAL: &str = "internal";
 pub const ERR_NOT_IMPLEMENTED: &str = "not-implemented";
+pub const ERR_SOURCE_NOT_CACHED: &str = "source-not-cached";
 ```
 
 ### Version
