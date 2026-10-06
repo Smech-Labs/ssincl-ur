@@ -1,0 +1,337 @@
+.TH DISPATCH.TOML 5 "2026-10-05" "Ur Project" "Ur Project Manual"
+.SH NAME
+dispatch.toml \- operator policy for the dispatcher build host
+.SH SYNOPSIS
+.I /etc/dispatcher/dispatch.toml
+.SH DESCRIPTION
+.I /etc/dispatcher/dispatch.toml
+is the operator-owned policy file of the producer-side stack: the
+.B dispatch
+daemon, its subprocess workers, and
+.BR dispatch-web (1).
+It is TOML, owned by root, group
+.BR dispatch ,
+mode 0640. The daemon reads it and never writes it.
+.PP
+tmpfiles seeds it from
+.I /usr/share/factory/etc/dispatcher/dispatch.toml
+when it is absent, and never again, so edits survive every upgrade. To start
+over, delete the file and run
+.BR "systemd\-tmpfiles \-\-create" .
+The daemon refuses to start without it.
+.PP
+The factory file shows every key at its built-in default, commented out.
+Uncomment a key to tune it, or to pin today's value against a future default
+change.
+.PP
+Changes take effect when the reading service restarts:
+.B dispatcher.service
+for every section but
+.BR [web] ,
+.B dispatch\-web.service
+for
+.BR [web] .
+.PP
+What is
+.I not
+here, deliberately:
+.IP \(bu 2
+The topology: registries, stage repos, and which repo is the scratch floor.
+The layout API rewrites it at runtime, so it lives in
+.IR /var/lib/dispatcher/topology.toml ,
+which the daemon owns.
+.IP \(bu 2
+Key material. Signing seeds and the auth verify key are files under
+.IR /var/lib/dispatcher/keys/ ,
+written by
+.BR "dispatch init" .
+No secret ever appears in this file; a key that needs a secret names a file
+holding it.
+.IP \(bu 2
+Paths. They are fixed by the deployment layout.
+.SH TOP-LEVEL KEYS
+.TP
+.BI worker_mode " = " \(dqsubprocess\(dq " | " \(dqnoop\(dq
+How a build job runs.
+.B subprocess
+(the default) runs each build in a supervised worker process;
+.B noop
+runs nothing and is for testing the daemon itself.
+.TP
+.BI worker_run_pipeline " = " BOOL
+Whether a worker fetches, builds, checks reproducibility, signs and publishes.
+Default true. False fails every build job without building anything; compose
+jobs are unaffected.
+.TP
+.BI seccomp_deny_action " = " \(dqfatal\(dq " | " \(dqsoftgap\(dq " | " \(dqerrno\(dq
+What a build sandbox does with a syscall its seccomp allowlist does not name.
+.B fatal
+(the built-in default) kills the build with SIGSYS and a coredump.
+.B softgap
+keeps the dangerous deny set fatal but returns ENOSYS for the unclassified
+tail, so a build tool reaching for a benign unlisted syscall degrades instead
+of dying.
+.B errno
+returns ENOSYS for every blocked syscall. The factory file sets
+.BR softgap .
+A recipe's
+.B [build] seccomp
+overrides this per package.
+.TP
+.BI max_parallel_builds " = " N
+Concurrent worker processes across all runs. Default: half the available
+parallelism, at least 1.
+.TP
+.BI interrupt_retry_cap " = " N
+How many times a job interrupted by a daemon death (crash, SIGKILL, reboot) is
+resumed before it fails. Default 3. Without a cap, a job that kills the daemon
+on every boot wedges it in a restart loop.
+.TP
+.BI license_reference_dir " = " \(dqDIR\(dq
+Directory of SPDX reference texts
+.RI ( id .txt)
+that extends the bundled license-template corpus during license discovery.
+Default unset: the bundled corpus only. Set but unreadable or empty fails the
+build.
+.SH THE [gc] TABLE
+Reclaims per-job build trees under
+.I /var/cache/dispatcher/work/
+and logs. A succeeded job's tree is reaped as soon as it finishes; a failed
+one is kept while it is both among the newest
+.B max_kept_failures
+and younger than
+.BR work_retention_days .
+.TP
+.BI enabled " = " BOOL
+Default true. False stops the eager reap and the sweep;
+.B "dispatch gc"
+still works.
+.TP
+.BI work_retention_days " = " N
+Default 7.
+.TP
+.BI max_kept_failures " = " N
+Default 20.
+.TP
+.BI max_kept_scratch " = " N
+Succeeded designer closure and scratch trees kept for inspection, newest
+first. Default 20.
+.TP
+.BI log_retention_days " = " N
+Default 5, independent of the work tree's lifetime.
+.TP
+.BI sweep_interval_secs " = " N
+Default 3600.
+.TP
+.BI min_free_bytes " = " N
+Disk-pressure floor for the filesystem holding the work trees. Below it the
+sweep reaps the oldest kept failures ahead of the windows above. Default
+53687091200 (50 GiB); 0 disables.
+.TP
+.BI pressure_check_interval_secs " = " N
+How often free space is checked against that floor. Default 60.
+.SH THE [converge] TABLE
+Drives each registry toward its stage repo: builds recipes missing at their
+current N-V-R whose build dependencies are present.
+.B "dispatch\-cli converge"
+still works as a one-shot when this is disabled.
+.TP
+.BI enabled " = " BOOL
+Default true.
+.TP
+.BI interval_secs " = " N
+Default 120.
+.TP
+.BI max_in_flight " = " N
+Convergence builds in flight at once. Default 4.
+.TP
+.BI arch " = " \(dqARCH\(dq
+Architecture the built-state check matches. Default
+.BR x86_64 .
+.TP
+.BI retry_base_secs " = " N
+Delay before retrying a same-input failure, doubling with each consecutive
+failure. Default 3600.
+.TP
+.BI max_auto_retries " = " N
+Retries after the first attempt; then the recipe is suppressed until its
+inputs change or an operator rebuilds it. Default 3.
+.SH THE [compose] TABLE
+The composition drift sweep, image-store retention, and what an image build
+publishes beside its artifact. A composition descriptor says what to compose;
+how often this machine is willing to is set here.
+.TP
+.BI enabled " = " BOOL
+The automatic sweep. Default true. A manual compose request works either way.
+.TP
+.BI interval_secs " = " N
+Default 300. The sweep also wakes when a build completes.
+.TP
+.BI max_in_flight " = " N
+Default 1.
+.TP
+.BI hold_off_secs " = " N
+Minimum time between two successful builds of one composition. Drift inside
+the window is deferred, not dropped. Default 3600.
+.TP
+.BI retry_base_secs " = " N
+Backoff after a failed compose, doubling per consecutive failure. Default 3600.
+.TP
+.BI max_auto_retries " = " N
+Default 3.
+.TP
+.BI keep_builds " = " N
+Builds kept per composition. Default 5.
+.TP
+.BI pkg_binary " = " \(dqPATH\(dq
+The binary a compose job runs. Default
+.IR /usr/bin/pkg .
+.TP
+.BI resolve_timeout_secs " = " N
+Limit on the sweep's
+.BR "pkg compose \-\-dry\-run" ;
+a timeout reads as unresolvable. Default 600; 0 means no limit.
+.TP
+.BI timeout_secs " = " N
+Limit on one real compose; the job fails on expiry. Default 7200; 0 means no
+limit.
+.TP
+.BI sbom " = " [ ... ]
+SBOM formats written beside every image:
+.BR spdx ,
+.BR cyclonedx .
+Default both; empty writes none.
+.TP
+.BI licenses " = " BOOL
+Whether a license report is written beside every image. Default true.
+.SH THE [federation] TABLE
+Polls each remote stage repo (one carrying a url) into the upstream cache and
+reaps blobs no upstream references.
+.B "dispatch base\-sync"
+still works as a one-shot when this is disabled.
+.TP
+.BI enabled " = " BOOL
+Default true.
+.TP
+.BI poll_interval_secs " = " N
+Default 3600. A cheap timestamp check; a full fetch only when it advanced.
+.TP
+.BI gc_interval_secs " = " N
+Default 86400.
+.TP
+.BI retention_days " = " N
+Grace before an unreferenced blob is reaped. Default 14.
+.TP
+.BI min_free_bytes " = " N
+Below this many free bytes on the cache filesystem, unreferenced blobs are
+reaped ahead of the grace. Default 21474836480 (20 GiB); 0 disables.
+.SH THE [trust] TABLE
+Freshness of the repos this daemon signs. A repo is public once its root key
+is offline; internal repos ignore these and keep a far-future expiry.
+.TP
+.BI timestamp_ttl_secs " = " N
+Default 345600 (4 days).
+.TP
+.BI metadata_ttl_secs " = " N
+Lifetime of targets.json and snapshot.json. Default 31536000 (365 days).
+.TP
+.BI heartbeat_interval_secs " = " N
+How often every public repo's timestamp is re-signed. Default 21600; 0
+disables.
+.TP
+.BI root_expiry_warn_days " = " N
+Alert when the newest root expires sooner. Default 90.
+.TP
+.BI probe_urls " = " [ ... ]
+Public repo base URLs whose published
+.I metadata/timestamp.json
+is probed, to catch a dead mirror or a stuck push. Default empty.
+.TP
+.BI probe_interval_secs " = " N
+Default 3600.
+.SH THE [alerts] TABLE
+Where alerts go. With neither key set, alerts are only logged.
+.TP
+.BI ntfy_url " = " \(dqURL\(dq
+The ntfy topic.
+.TP
+.BI ntfy_token_file " = " \(dqPATH\(dq
+A file holding a bearer token, for a topic that needs one.
+.SH THE [web] TABLE
+Read by
+.BR dispatch-web (1),
+ignored by the daemon. Unknown keys in this table, and an address that does
+not parse, stop
+.B dispatch\-web
+from starting, so a typo cannot silently leave it on loopback.
+.TP
+.BI listen " = " \(dqADDR:PORT\(dq
+The web UI's bind address. Default
+.BR 127.0.0.1:8081 .
+.TP
+.BI allowed_hosts " = " [ ... ]
+.B Host
+header names accepted beside localhost, this machine's hostname and its first
+label, and IP literals. Default empty. Any other name gets 421 Misdirected
+Request, which is the guard against DNS rebinding.
+.SH LEGACY KEYS
+Still parsed, not to be set on a new host:
+.B scratch_buildroot_repo
+(alias
+.BR default_buildroot_repo )
+seeds the scratch floor once when no repo in the topology carries it;
+.B scratch_repo_root
+and
+.B attestation_key_seed_hex
+are development-only.
+.SH NOTES
+Unknown keys outside
+.B [web]
+are ignored rather than refused. Check a change against the factory file or
+this page.
+.SH EXAMPLES
+.SS Serving the web UI on the LAN
+.PP
+.EX
+[web]
+listen = "0.0.0.0:8081"
+allowed_hosts = ["ur\-build.lan"]
+.EE
+.PP
+Anyone who can reach the port reads the dashboard; every write still needs
+the caller's own token. Widen it only on a trusted network.
+.SS Alerts to ntfy
+.PP
+.EX
+[alerts]
+ntfy_url = "https://ntfy.example.org/builds"
+ntfy_token_file = "/etc/dispatcher/ntfy.token"
+.EE
+.SS A build host that recomposes images at most every six hours
+.PP
+.EX
+[compose]
+hold_off_secs = 21600
+.EE
+.SH FILES
+.TP
+.I /etc/dispatcher/dispatch.toml
+This file.
+.TP
+.I /usr/share/factory/etc/dispatcher/dispatch.toml
+The shipped defaults it is seeded from.
+.TP
+.I /var/lib/dispatcher/topology.toml
+Registries and stage repos, written by the daemon.
+.TP
+.I /var/lib/dispatcher/keys/
+Signing seeds and the auth verify key.
+.SH SEE ALSO
+.BR dispatch-web (1),
+.BR pkg-compose (1),
+.BR systemd-tmpfiles (8)
+.PP
+.IR docs/components/dispatcher.md ,
+.IR docs/components/dispatch-web.md ,
+.IR docs/design/deployment-layout.md ,
+.IR docs/design/trust.md
