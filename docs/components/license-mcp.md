@@ -47,7 +47,7 @@ agent (or any MCP client) as the inference partner.
 ```
 caller (designer at scaffold time;
         dispatcher at build time;       per-file submissions
-        ad-hoc CLI)              ----bytes----> license-mcp ---read+write--> data/license/journal.sqlite
+        ad-hoc CLI)              ----bytes----> license-mcp -> license-api ---read+write--> journal.sqlite
                                                      |                                ^
                                                      | resolve_unknown                |
                                                      v                                |
@@ -161,7 +161,7 @@ aggregator turns that into the SPDX expression that lands in
 - Exclude generated parsers / translations: `*.pb.{c,h,go,py}`,
   `*.tab.{c,h}`, `*.lex.{c,h}`, `*.po`, `*.gmo`, `*.mo`.
 - Exclude common test-fixture locations: `tests/data/`,
-  `test/fixtures/`, `testdata/`, `fixtures/`.
+  `test/fixtures/`, `testdata/`.
 
 Pattern-match kinds (deliberately tiny, no glob dep):
 
@@ -173,9 +173,12 @@ Pattern-match kinds (deliberately tiny, no glob dep):
   autotools script names a substring rule would over-skip
   (`compile` would otherwise swallow `compiler.c`; `missing`
   would swallow `lib/missing.h`).
-- anything else -- substring match on the whole label
-  (`vendor/` matches any path containing it; `ltmain.sh` is
-  distinctive enough to be safe as a substring).
+- anything else -- substring match on the whole label, with no
+  component boundary: `vendor/` matches any path containing it
+  (`convendor/x.c` too), `deps/` matches `hwdeps/gpl.c`, and
+  `depcomp` matches `src/depcompat.c`. An empty pattern in
+  `extra_skip` matches every label, and an empty `extra_include`
+  re-includes every file.
 
 The aggregator combines remaining files with the conservative
 `A AND B` rule from `autobuilder-license` (distinct licenses get
@@ -251,28 +254,36 @@ Read-only tools (idempotent, safe for ad-hoc agent inspection):
 
 | Tool | Args | Returns |
 |---|---|---|
-| `scan` | `submissions: [{label: string, bytes: base64-string}]` | `{report: {per_file: [{label, spdx?, source, pattern_id?}], unknowns: [{id, snippet, label, suggested_spdx?}], stats}}` (a low-confidence match appears in both per_file and unknowns; `suggested_spdx` set marks it) |
-| `pattern_list` | `status?: candidate|proposed|curated|retired, limit?: int` | `[{id, snippet_head, spdx, status, hit_count, created_at}]` |
-| `pattern_inspect` | `id: string` | full pattern row including snippet text + history |
-| `corpus_stats` | -- | counts per status, total patterns, recent activity |
-| `scan_history_list` | `limit?: int` | recent scan invocations (labels + verdict counts; no bytes) |
+| `scan` | `submissions: [{label: string, bytes_base64: string}], policy?: {extra_skip?, extra_include?, override_aggregate?}` | `{scan_id, aggregate, stats, unknowns_persisted, unknowns_files, unknowns_discarded_no_signal}`; not the per-file report. Unknowns land in the journal, grouped by notice; read them with `unknown_group_list` |
+| `unknown_group_list` | `limit?: int` (default 200) | the unresolved queue, one entry per distinct notice, most files first: `representative` (the unknown id the decide tools take), `notice` (<= 400 chars), `label`, `snippet_head` (<= 1200 chars), the scanner's suggestion, any advisory `opinion` |
+| `pattern_list` | `status?: candidate|proposed|curated|retired` | `{count, patterns: [{id, spdx, status, hit_count, created_by, created_at, decided_by, decided_at, retire_reason, snippet_head, retired_from?}]}`, oldest first |
+| `pattern_inspect` | `id: string` | full pattern row including snippet text + its `pattern_events` history |
+| `corpus_stats` | -- | pattern counts per status plus `total` |
+| `blacklist_list` / `translation_list` | `include_retired?: bool` | the curated lists, active-only by default |
 
-Decide / mutate tools (agent or human authored, all decisions
-recorded in the journal):
+Decide / mutate tools:
 
 | Tool | Args | Returns |
 |---|---|---|
-| `resolve_unknown` | `unknown_id: string, spdx: string, snippet: string, confidence: 0.0..1.0, decided_by: string` | new pattern row; the next `scan` of the same bytes will match |
-| `exclude_unknown` | `unknown_id: string, decided_by: string` | the "no license" disposition (see below): suppresses the unknown's exact snippet; books no pattern, no SPDX |
-| `pattern_promote` | `id: string, decided_by: string, note?: string` | candidate -> proposed -> curated lifecycle step |
-| `pattern_retire` | `id: string, decided_by: string, note: string` | marks the pattern retired; future scans skip it but past reports replay deterministically |
-| `blacklist_add` / `blacklist_remove` | `token: string, decided_by: string` | edits the curated blacklist |
-| `translation_add` / `translation_remove` | `from: string, to: string, decided_by: string` | edits the curated translations map |
+| `resolve_unknown` | `unknown_id, spdx, decided_by, snippet?` | inserts the snippet as a Candidate pattern and stamps the unknown resolved; the pattern matches only after `pattern_promote` |
+| `exclude_unknown` | `unknown_id, decided_by` | the "no license" disposition (see below): suppresses the unknown's exact snippet; books no pattern, no SPDX |
+| `pattern_promote` | `id, decided_by, note?` | candidate -> proposed -> curated lifecycle step |
+| `pattern_retire` | `id, decided_by, reason` | marks the pattern retired; future scans skip it but past reports replay deterministically |
+| `blacklist_add` / `blacklist_retire` | `token, decided_by` (+ `reason` to retire) | edits the curated blacklist |
+| `translation_add` / `translation_retire` | `from_string, to_string, decided_by` / `from_string, decided_by, reason` | edits the curated translations map |
+
+The schemas still require `decided_by`, but every decide call is a
+`license-api` request and the server stamps the actor from the token's
+`sub`; a `decided_by` in the body is ignored. Reversing an exclusion
+(`POST /license/v1/excluded/{id}/retire`) is HTTP-only.
 
 Source of truth is the SQLite journal at
-`data/license/journal.sqlite`. The MCP server holds a read-write
-handle; the journal can be inspected with `sqlite3` for debugging
-but tool calls are the supported mutation path.
+`/var/lib/dispatcher/license/journal.sqlite`. Only `license-api` opens it; the
+`license-mcp` binary is a client of `license-api` over
+`/run/license-api/license-api.sock` with a PASETO token from
+`--token-file` (default `$XDG_CONFIG_HOME/dispatch/license-token`). The
+journal can be inspected with `sqlite3` for debugging, but the API is the
+supported mutation path.
 
 ## The "no license" disposition (`exclude_unknown`)
 
@@ -317,12 +328,13 @@ but keyed on snippet content rather than an SPDX token.
 The crate ships a second binary, `license-api`, alongside the MCP
 server. It is the human-facing twin of the agent-facing MCP server:
 the same dual-surface-over-one-journal split designer uses
-(`designer-mcp` + `designer-api`). `license-api serve <data-dir>`
-exposes a small RBAC-gated HTTP API over a Unix socket
-(`<data-dir>/license-api.sock`) that `dispatch-web` proxies at
+(`designer-mcp` + `designer-api`). `license-api serve` takes no
+data-dir argument: it opens the journal from the fixed deployment layout
+and exposes a small RBAC-gated HTTP API over a Unix socket
+(`/run/license-api/license-api.sock`) that `dispatch-web` proxies at
 `/license/v1/*` for the corpus-review SPA. It is sync `tiny_http`, no
 async runtime, mirroring `designer-api`. At startup a missing
-`<data-dir>/reference` prints a warning and serves on the bundled
+`/var/lib/dispatcher/license/reference` prints a warning and serves on the bundled
 templates (run `license-api seed-reference`); any other error reading it
 refuses to start.
 
@@ -457,7 +469,7 @@ real code -- so an OpenBSD-style header keeps its `$OpenBSD$` RCS
 tag line, the blank, and the full license block, then stops at the
 first `#include`. Files that do not open with a comment (plain
 `LICENSE` / `COPYING`, data files, code-first sources) keep the
-captured head as-is. A 4096-byte ceiling backstops both paths.
+captured head as-is. An 8192-byte ceiling backstops both paths.
 This keeps the seeded tier-3 pattern free of trailing source, which
 both reads better in review and gives askalono a cleaner template.
 
@@ -483,11 +495,11 @@ Callers (designer, dispatcher, an ad-hoc CLI) own:
 
 License-mcp does not unpack, does not fetch, does not touch
 disk except its own data dir. Process is landlock-safe with
-read-only access to `/` and read-write only to `data/license/`.
+read-only access to `/` and read-write only to `/var/lib/dispatcher/license/`.
 
 ## Persistence
 
-`data/license/journal.sqlite` -- SQLite with WAL mode, schema
+`/var/lib/dispatcher/license/journal.sqlite` -- SQLite with WAL mode, schema
 versioned, same protocol as designer's journal. Tables:
 
 - `patterns`: `id, snippet_text, spdx, status, created_by,
