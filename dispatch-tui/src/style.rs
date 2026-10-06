@@ -41,48 +41,63 @@ pub const MARGIN: usize = 2;
 /// than it looks, and padding on `str::len` shears every column after it.
 pub fn visible_len(s: &str) -> usize {
     let mut n = 0;
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            n += 1;
-            continue;
-        }
-        for c2 in chars.by_ref() {
-            if c2.is_ascii_alphabetic() {
-                break;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        match sgr_len(rest) {
+            Some(len) => rest = &rest[len..],
+            None => {
+                n += 1;
+                rest = &rest[c.len_utf8()..];
             }
         }
     }
     n
 }
 
-/// The first `n` printable characters, escapes preserved. Truncating a
+/// The first `n` printable characters, colour preserved. Truncating a
 /// coloured string by bytes would cut an escape in half and leave the rest
-/// of the screen painted. Any other control character becomes a space: a
+/// of the screen painted. Only SGR passes: any other escape is data that
+/// would move the cursor, retitle the window or write the clipboard, so its
+/// ESC is drawn as `?`. Any other control character becomes a space: a
 /// stray CR or tab from a device model string moves the cursor, and the
 /// frame never lines up again.
 pub fn take_visible(s: &str, n: usize) -> String {
     let mut out = String::new();
     let mut seen = 0;
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            out.push(c);
-            for c2 in chars.by_ref() {
-                out.push(c2);
-                if c2.is_ascii_alphabetic() {
-                    break;
-                }
-            }
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if let Some(len) = sgr_len(rest) {
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
             continue;
         }
         if seen == n {
             break;
         }
-        out.push(if c.is_control() { ' ' } else { c });
+        out.push(match c {
+            '\x1b' => '?',
+            c if c.is_control() => ' ',
+            c => c,
+        });
         seen += 1;
+        rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+/// Byte length of the `ESC [ <digits and ;> m` that `s` starts with.
+fn sgr_len(s: &str) -> Option<usize> {
+    let body = s.strip_prefix("\x1b[")?;
+    let params = body.bytes().take_while(|b| b.is_ascii_digit() || *b == b';').count();
+    (body.as_bytes().get(params) == Some(&b'm')).then_some(2 + params + 1)
+}
+
+/// Untrusted text made inert for a terminal: every control character,
+/// C0, DEL and C1, becomes `?`. A file name, a unit description or an HTTP
+/// body goes through this before it is mixed with this file's own escapes,
+/// after which nothing can tell the two apart.
+pub fn plain(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// Cut to `n` characters, marking the cut with `~` so a truncated name is
@@ -255,7 +270,7 @@ pub fn keybar(keys: &[(&str, &str)], cols: usize) -> Vec<String> {
 pub fn status(text: &str, colour: &str, cols: usize) -> Vec<String> {
     wrap(text, cols.saturating_sub(MARGIN * 2).max(8))
         .into_iter()
-        .map(|l| format!("{}{colour}{l}{RESET}", " ".repeat(MARGIN)))
+        .map(|l| format!("{}{colour}{}{RESET}", " ".repeat(MARGIN), plain(&l)))
         .collect()
 }
 
@@ -335,7 +350,7 @@ pub fn bar(fraction: f64, label: &str, width: usize) -> String {
 mod tests {
     use super::*;
 
-    fn plain(s: &str) -> String {
+    fn strip(s: &str) -> String {
         let mut out = String::new();
         let mut chars = s.chars();
         while let Some(c) = chars.next() {
@@ -373,6 +388,42 @@ mod tests {
     }
 
     #[test]
+    fn plain_leaves_no_control_character() {
+        assert_eq!(plain("a\x1b[2Jb\x1b]0;x\x07c\u{9b}d\x7f\n"), "a?[2Jb?]0;x?c?d??");
+        assert_eq!(plain("pkgs/ok-1.0"), "pkgs/ok-1.0");
+    }
+
+    /// Only SGR is ours. Anything else that starts with ESC came from data
+    /// and would clear the screen, move the cursor or set the title.
+    #[test]
+    fn take_visible_passes_only_sgr() {
+        let s = format!("{GREEN}ok{RESET} \x1b[2J\x1b[H\x1b]0;pwned\x07\x1b[?25l");
+        let t = take_visible(&s, 80);
+        assert!(t.starts_with(&format!("{GREEN}ok{RESET}")), "{t:?}");
+        assert_eq!(t.matches('\x1b').count(), 2, "{t:?}");
+        assert_eq!(visible_len(&t), visible_len(&s));
+        assert_eq!(visible_len(&t), t.chars().count() - GREEN.len() - RESET.len());
+    }
+
+    #[test]
+    fn an_sgr_is_zero_width_and_a_bare_esc_is_not() {
+        assert_eq!(visible_len("\x1b[m"), 0);
+        assert_eq!(visible_len("\x1b[1;31mx"), 1);
+        assert_eq!(visible_len("\x1b"), 1);
+        assert_eq!(visible_len("\x1b[2J"), 4);
+        assert_eq!(take_visible("\x1b[31", 9), "?[31");
+    }
+
+    #[test]
+    fn a_status_line_carries_no_escape_from_its_text() {
+        let lines = status("refused: \x1b]52;c;ZXZpbA==\x07 \x1b[1A done", RED, 80);
+        for l in &lines {
+            assert_eq!(strip(l).chars().filter(|c| c.is_control()).count(), 0, "{l:?}");
+            assert_eq!(l.matches('\x1b').count(), 2, "{l:?}");
+        }
+    }
+
+    #[test]
     fn trunc_marks_the_cut() {
         assert_eq!(trunc("abcdef", 4), "abc~");
         assert_eq!(trunc("abc", 4), "abc");
@@ -393,8 +444,8 @@ mod tests {
 
     #[test]
     fn the_selected_row_is_marked_without_colour_too() {
-        assert!(plain(&row("sda", 40, true)).starts_with("> sda"));
-        assert!(plain(&row("sda", 40, false)).starts_with("  sda"));
+        assert!(strip(&row("sda", 40, true)).starts_with("> sda"));
+        assert!(strip(&row("sda", 40, false)).starts_with("  sda"));
     }
 
     #[test]
@@ -410,15 +461,15 @@ mod tests {
 
     #[test]
     fn the_title_keeps_the_name_and_loses_the_right_side_first() {
-        let t = plain(&title("live-install", "/run/very/long/socket/path", 24));
+        let t = strip(&title("live-install", "/run/very/long/socket/path", 24));
         assert!(t.starts_with("  live-install"), "{t:?}");
         assert!(t.chars().count() <= 24);
     }
 
     #[test]
     fn a_focused_button_says_so_in_text() {
-        assert_eq!(plain(&button("Erase", true, ON_DANGER)), "> Erase <");
-        assert_eq!(plain(&button("Erase", false, ON_DANGER)), "  Erase  ");
+        assert_eq!(strip(&button("Erase", true, ON_DANGER)), "> Erase <");
+        assert_eq!(strip(&button("Erase", false, ON_DANGER)), "  Erase  ");
     }
 
     #[test]
@@ -432,7 +483,7 @@ mod tests {
         let lines = keybar(&keys, 30);
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|l| visible_len(l) <= 30), "{lines:?}");
-        assert!(plain(lines.last().unwrap()).contains("q  quit"));
+        assert!(strip(lines.last().unwrap()).contains("q  quit"));
     }
 
     #[test]
@@ -466,7 +517,7 @@ mod tests {
         assert_eq!(visible_len(&c), 6);
         assert!(c.starts_with(GREEN));
         assert_eq!(cell("ok", 6, GREEN, true), "ok    ");
-        assert_eq!(plain(&opt_cell(None, 3, false)), "-  ");
+        assert_eq!(strip(&opt_cell(None, 3, false)), "-  ");
     }
 
     #[test]

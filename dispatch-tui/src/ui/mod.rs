@@ -1092,7 +1092,8 @@ mod tests {
             Tab::Bless,
         ] {
             a.tab = tab;
-            for line in a.frame(80, 40).split("\r\n") {
+            let f = a.frame(80, 40);
+            for line in f.strip_prefix(term::CLEAR).unwrap().split("\r\n") {
                 assert!(
                     term::visible_len(line) <= 80,
                     "overflows 80 columns: {line:?}"
@@ -1111,7 +1112,7 @@ mod tests {
         let mut a = app(&api);
         a.stage();
         let f = a.frame(80, 40);
-        for line in f.split("\r\n") {
+        for line in f.strip_prefix(term::CLEAR).unwrap().split("\r\n") {
             assert!(
                 term::visible_len(line) <= 80,
                 "line runs off an 80-column terminal: {line:?}"
