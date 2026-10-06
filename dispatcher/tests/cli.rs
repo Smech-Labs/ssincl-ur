@@ -167,16 +167,25 @@ fn stage_repo_without_a_subcommand_says_so() {
 }
 
 /// A configured root whose topology holds a signed native "Dev" (seed in the
-/// keys dir) carrying foo-1.0-1 and bar-2.0-1, and an unsigned "Bare".
+/// keys dir) carrying foo-1.0-1 and bar-2.0-1 and realizing registry "test"
+/// (foo 1.0-1), and an unsigned "Bare".
 fn root_with_a_published_repo() -> tempfile::TempDir {
     use dispatcher::StageRepoPublisher;
     use std::os::unix::fs::PermissionsExt;
     let root = configured_root();
     let lib = root.path().join("var/lib/dispatcher");
     let dev = lib.join("repos/Dev");
+    let recipes = lib.join("recipes/test");
+    common::write_registry(&recipes, &[("foo", "1.0", &[])]);
     let topology = dispatcher::Topology {
-        registries: Vec::new(),
-        stage_repos: vec![common::stage_repo("Dev", dev.clone()), common::stage_repo("Bare", lib.join("repos/Bare"))],
+        registries: vec![common::registry("test", recipes)],
+        stage_repos: vec![
+            dispatcher::StageRepoConfig {
+                buildroot_repo: Some("Bare".into()),
+                ..common::realizing("Dev", dev.clone(), "test", true)
+            },
+            common::stage_repo("Bare", lib.join("repos/Bare")),
+        ],
     };
     std::fs::write(lib.join("topology.toml"), toml::to_string(&topology).unwrap()).unwrap();
     let seed = lib.join("keys/Dev.seed");
@@ -253,4 +262,51 @@ fn stage_repo_retract_refuses_an_unsigned_repo_and_bad_flags() {
         assert_eq!(o.status.code(), Some(1));
         assert!(stderr(&o).contains(&format!("requires {missing} ")), "{missing}: {}", stderr(&o));
     }
+}
+
+#[test]
+fn reconcile_pins_reports_drift_then_rolls_the_pointer() {
+    let root = root_with_a_published_repo();
+    let r = root.path();
+
+    let o = run_in(r, &["reconcile-pins", "--check"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stdout(&o).contains("Dev (test): 1 change(s)"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("  foo  (absent) -> 1.0-1"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("1 repo(s) drifted (1 name change(s))"), "{}", stdout(&o));
+
+    let o = run_in(r, &["reconcile-pins"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).contains("reconcile-pins: 1 re-rolled, 0 cleared, 0 unchanged, 0 errored"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("reconcile-sets: "), "{}", stdout(&o));
+
+    let o = run_in(r, &["reconcile-pins", "--dry-run"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert!(stdout(&o).contains("0 repo(s) drifted (0 name change(s)), 1 in sync, 0 errored"), "{}", stdout(&o));
+}
+
+#[test]
+fn the_worker_installs_probes_toml_and_refuses_a_broken_one() {
+    let root = configured_root();
+    let r = root.path();
+    let probes = r.join("etc/dispatcher/probes.toml");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../autobuilder-core/contrib/factory/probes.toml"), &probes)
+        .unwrap();
+    let o = run_in(r, &["worker", "--job", "nope"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains(&format!("({})", probes.display())), "{}", stdout(&o));
+
+    std::fs::write(&probes, "[env\n").unwrap();
+    let o = run_in(r, &["worker", "--job", "nope"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("probes.toml: "), "{}", stderr(&o));
+}
+
+#[test]
+fn check_config_refuses_a_missing_state_dir() {
+    let root = configured_root();
+    std::fs::remove_dir_all(root.path().join("var/lib/dispatcher/state")).unwrap();
+    let o = run_in(root.path(), &["check-config"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("is not a directory"), "{}", stderr(&o));
 }
