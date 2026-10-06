@@ -54,6 +54,7 @@ pub struct FetchRequest<'a> {
     pub verification: Verification<'a>,
     pub destination: &'a Path,
     pub max_bytes: Option<u64>,         // defaults to 4 GiB
+    pub allowed_hosts: Option<&'a [String]>,
 }
 
 pub enum Verification<'a> {
@@ -106,9 +107,17 @@ explicit.
 ## Key invariants
 
 - **Verify-before-commit.** Bytes are streamed through sha256
-  into `<destination>.tmp`. The rename onto `destination` happens
+  into a pid-suffixed tmp sibling of `destination` (via
+  `repo_layout::atomic_write_streamed`). The rename onto `destination` happens
   only after verification passes. On any failure, the tmp file
   is removed and `destination` is untouched.
+- **Retry on transport faults only.** A transport error or an HTTP
+  408, 429 or 5xx gets up to `DEFAULT_FETCH_ATTEMPTS` (4) attempts with
+  2s/4s/8s backoff between them. Verification, size, policy and other
+  status errors fail at once: they answer the same way every time, and
+  retrying a wrong body would mask a substitution. Budget up to 14s of
+  backoff on top of the per-read timeout (`DEFAULT_READ_TIMEOUT_SECS`,
+  60s) when timing a call.
 - **Streaming.** The whole body is never buffered before
   hashing. `max_bytes` caps every response.
 - **No silent verification downgrades.** Every code path that
@@ -187,13 +196,13 @@ effective coverage:
 
 ## Acceptance for MVP
 
-- [x] All five verification modes work (GpgSig verifies a detached
+- [x] All four verification modes work (GpgSig verifies a detached
       signature against a caller keyring via rpgp, rejecting revoked
       and expired keys).
 - [ ] Stream-and-hash invariants hold under fuzz.
 - [ ] Auto-mode covers ftp.gnu.org (sibling .sha256 today; GPG
       later) and GitHub release assets (sibling SHA256SUMS).
-- [ ] Designer consumes pkg-fetch from its add-seed path.
+- [x] Designer consumes pkg-fetch from its add-seed path.
 - [ ] Coverage >=90%.
 
 ## Out of scope (v0)
