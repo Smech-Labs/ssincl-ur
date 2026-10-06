@@ -295,4 +295,55 @@ mod tests {
         assert!(t.error.is_none());
         assert_eq!(t.key(Key::Esc, dir.path()), Outcome::Quit);
     }
+
+    #[test]
+    fn every_text_field_takes_input_and_the_cursor_stays_on_the_form() {
+        let dir = keys();
+        let mut t = Tokens::new();
+        t.key(Key::Up, dir.path());
+        assert!(crate::ui::tests::strip_ansi(&t.keys(200)).contains("role"));
+        for _ in 0..9 {
+            t.key(Key::Down, dir.path());
+        }
+        t.key(Key::Char('\x15'), dir.path());
+        typed(&mut t, dir.path(), "7");
+        t.key(Key::Char('\x01'), dir.path());
+        t.key(Key::Up, dir.path());
+        typed(&mut t, dir.path(), "a@b");
+        t.key(Key::Char('\x08'), dir.path());
+        t.key(Key::Up, dir.path());
+        typed(&mut t, dir.path(), "Auke");
+        t.key(Key::Up, dir.path());
+        typed(&mut t, dir.path(), "host1");
+        assert_eq!(
+            (t.req.sub.as_str(), t.req.name.as_str(), t.req.email.as_str(), t.req.days.as_str()),
+            ("host1", "Auke", "a@", "7")
+        );
+        let k = crate::ui::tests::strip_ansi(&t.keys(200));
+        assert!(k.contains("edit") && k.contains("quit"), "{k}");
+        let mut f = String::new();
+        t.frame(200, 40, &mut f);
+        let f = crate::ui::tests::strip_ansi(&f);
+        assert!(f.contains("host1_") && f.contains("Auke") && f.contains("lifetime"), "{f}");
+    }
+
+    #[test]
+    fn a_refused_mint_is_drawn_and_esc_is_offered_as_clear() {
+        let dir = keys();
+        let mut t = Tokens::new();
+        t.key(Key::Down, dir.path());
+        typed(&mut t, dir.path(), "sofar");
+        t.key(Key::Down, dir.path());
+        t.key(Key::Down, dir.path());
+        t.key(Key::Down, dir.path());
+        t.key(Key::Char('\x15'), dir.path());
+        typed(&mut t, dir.path(), "0");
+        t.key(Key::Enter, dir.path());
+        assert!(t.minted.is_none());
+        let mut f = String::new();
+        t.frame(200, 40, &mut f);
+        let f = crate::ui::tests::strip_ansi(&f);
+        assert!(f.contains("days must be a number"), "{f}");
+        assert!(crate::ui::tests::strip_ansi(&t.keys(200)).contains("clear"));
+    }
 }
