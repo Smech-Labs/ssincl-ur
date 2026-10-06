@@ -612,12 +612,11 @@ enum RepoSrc {
 /// build. A name no configured repo answers for is simply absent (the caller
 /// renders it as `-`).
 pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, String>, Error> {
-    let cache = listing_cache();
     let mut owners = std::collections::BTreeMap::new();
-    for (name, src) in ordered_repo_srcs_cached(ctx, Some(&cache))? {
+    for (name, src) in label_srcs(ctx)? {
         // Per repo, not per chain: an unreachable Common must not cost the
         // caller Base's names too.
-        match owner_names(&src, Some(&cache)) {
+        match owner_names(&src) {
             Ok(names) => {
                 for pkg in names {
                     owners.entry(pkg).or_insert_with(|| name.clone());
@@ -639,20 +638,74 @@ fn listing_cache() -> pkg_fetch_blob::MetadataCache {
     pkg_fetch_blob::MetadataCache::new(cache::metadata_dir())
 }
 
+/// One metadata target for a labelling read: the newest cached copy, and the
+/// network only when nothing is cached at all.
+///
+/// A listing of /var/lib/pkg asks the repos nothing it needs. Even a
+/// timestamp GET per repo made `pkg list` 3.4s online and a black-holed link
+/// a connect timeout per repo. The bytes were verified when cached; a label
+/// that lags a roll catches up the next time any command goes online.
+fn label_target(
+    url: &str,
+    root: &std::path::Path,
+    key: &str,
+) -> Result<Option<(Vec<u8>, pins::PinSource)>, Error> {
+    if let Some(bytes) = newest_cached(url, key) {
+        return Ok(Some((bytes, pins::PinSource::Cache)));
+    }
+    // Absence is never cached, so a repo that publishes no sets would send
+    // every listing to the network. Its pin file being cached says the repo
+    // has been read; what is missing beside it, it does not publish.
+    if key != repo_server_pins_key() && newest_cached(url, repo_server_pins_key()).is_some() {
+        return Ok(None);
+    }
+    remote_metadata_cached(url, root, Some(&listing_cache()), key, true)
+}
+
+/// This user's cache or the system's, whichever saw the later timestamp.
+/// Root's commands keep the system one current, and a user who only ever
+/// runs `sudo pkg upgrade` would otherwise be labelled from their own first
+/// listing forever.
+fn newest_cached(url: &str, key: &str) -> Option<Vec<u8>> {
+    let own = listing_cache().load(url, key);
+    let system = match cache::system_metadata_dir() {
+        d if d == cache::metadata_dir() => None,
+        d => pkg_fetch_blob::MetadataCache::new(d).load(url, key),
+    };
+    pick_newest(own, system).map(|c| c.bytes)
+}
+
+/// Versions only count against the same timestamp signers; across a rotation
+/// the system's copy, what the package manager last verified, wins.
+fn pick_newest(
+    own: Option<pkg_fetch_blob::CachedTarget>,
+    system: Option<pkg_fetch_blob::CachedTarget>,
+) -> Option<pkg_fetch_blob::CachedTarget> {
+    match (own, system) {
+        (Some(o), Some(s))
+            if o.timestamp_signers == s.timestamp_signers
+                && o.timestamp_version > s.timestamp_version =>
+        {
+            Some(o)
+        }
+        (o, s) => s.or(o),
+    }
+}
+
 /// Each configured repo's published `sets.json`, highest precedence first, in
 /// the same order [`build_chain`] would produce -- but reading metadata only,
 /// never a manifest index. The cheap counterpart to `chain.merged_sets()` for
 /// the one question the `pkg list` set overlay asks of the chain: which sets exist, and
 /// which repos define them.
 pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
-    let cache = listing_cache();
     let mut out = Vec::new();
-    for (name, src) in ordered_repo_srcs_cached(ctx, Some(&cache))? {
+    for (name, src) in label_srcs(ctx)? {
         let sets = match &src {
             RepoSrc::Local(dir) => read_sets(&dir.join("metadata").join("sets.json")),
             RepoSrc::Remote { url, root } => {
-                match remote_sets_cached(url, root, Some(&cache), true) {
+                match label_target(url, root, repo_server_sets_key()) {
                     Ok(b) => b
+                        .map(|(b, _)| b)
                         .and_then(|b| {
                             pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok()
                         })
@@ -681,6 +734,29 @@ pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
 fn ordered_repo_srcs_cached(
     ctx: &Ctx,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
+) -> Result<Vec<(String, RepoSrc)>, Error> {
+    ordered_repo_srcs_with(ctx, &|src| src_consumes(src, cache))
+}
+
+/// [`ordered_repo_srcs_cached`] for labelling reads: the consume edge comes
+/// from [`label_target`], like everything else they read.
+fn label_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
+    ordered_repo_srcs_with(ctx, &|src| match src {
+        RepoSrc::Local(_) => src_consumes(src, None),
+        RepoSrc::Remote { url, root } => {
+            match label_target(url, root, repo_server_pins_key()).ok().flatten() {
+                Some((bytes, source)) => (chain::parse_consumes(&bytes), Some(source)),
+                None => (Vec::new(), None),
+            }
+        }
+    })
+}
+
+type ConsumesOf<'a> = dyn Fn(&RepoSrc) -> (Vec<String>, Option<pins::PinSource>) + 'a;
+
+fn ordered_repo_srcs_with(
+    ctx: &Ctx,
+    consumes_of: &ConsumesOf<'_>,
 ) -> Result<Vec<(String, RepoSrc)>, Error> {
     if !ctx.repo_url.is_empty() {
         if ctx.repo_url.len() != ctx.tuf_root.len() {
@@ -713,7 +789,7 @@ fn ordered_repo_srcs_cached(
         let mut cfgs = ctx.configured.clone();
         for cfg in &mut cfgs {
             let p = verbose::phase(format!("consumes {}", cfg.name));
-            let (attested, source) = src_consumes(&src_of_cfg(cfg)?, cache);
+            let (attested, source) = consumes_of(&src_of_cfg(cfg)?);
             match source {
                 Some(s) => p.done_with(format!("{} edge(s) [{s:?}]", attested.len())),
                 None => p.done_with(format!("{} edge(s)", attested.len())),
@@ -786,10 +862,7 @@ fn src_consumes(
 
 /// The names a repo answers for: its pinned names (blessed, else staged), or --
 /// for a pointerless local repo -- the package directories under `pkgs/`.
-fn owner_names(
-    src: &RepoSrc,
-    cache: Option<&pkg_fetch_blob::MetadataCache>,
-) -> Result<Vec<String>, Error> {
+fn owner_names(src: &RepoSrc) -> Result<Vec<String>, Error> {
     match src {
         RepoSrc::Local(dir) => {
             if let Some(pins) = local_pins(dir, false)? {
@@ -799,7 +872,7 @@ fn owner_names(
         }
         RepoSrc::Remote { url, root } => {
             Ok(
-                remote_metadata_cached(url, root, cache, repo_server_pins_key(), true)?
+                label_target(url, root, repo_server_pins_key())?
                     .map(|(b, _)| b)
                     .as_deref()
                     .and_then(chain::parse_pins)
@@ -858,7 +931,7 @@ fn remote_chain_repo(
 /// through the same signature chain as pins and manifests. `None` when the
 /// repo publishes no sets target (it predates sets, or defines none).
 fn remote_sets_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
-    remote_sets_cached(url, root_path, None, false)
+    remote_sets_cached(url, root_path, Some(&listing_cache()), false)
 }
 
 /// [`remote_sets_bytes`] through the metadata cache. Without this the set
@@ -885,8 +958,10 @@ fn repo_server_sets_key() -> &'static str {
     "metadata/sets.json"
 }
 
+/// Through the metadata cache, so a chain build leaves fresh bytes behind
+/// for [`label_target`] at the cost of nothing the build was not reading.
 fn remote_pins_bytes(url: &str, root_path: &std::path::Path) -> Result<Option<Vec<u8>>, Error> {
-    Ok(remote_pins_cached(url, root_path, None)?.map(|(b, _)| b))
+    Ok(remote_pins_cached(url, root_path, Some(&listing_cache()))?.map(|(b, _)| b))
 }
 
 /// The current set for one repo, memoized per process: `FullManifests` asks
@@ -1194,6 +1269,32 @@ pub fn pin_chain(
     Ok(pins::PinChain::from_repos(repos))
 }
 
+/// [`pin_chain`] for a read that only labels: every remote pin file through
+/// [`label_target`]. A repo with nothing cached and no route is unbacked.
+pub fn label_pin_chain(ctx: &Ctx) -> Result<pins::PinChain, Error> {
+    let mut repos = Vec::new();
+    for (name, src) in label_srcs(ctx)? {
+        let (pins, pin_backed, source) = match &src {
+            RepoSrc::Local(_) => src_pins(&src, None, false)?,
+            RepoSrc::Remote { url, root } => {
+                parsed_pins(label_target(url, root, repo_server_pins_key())?)
+            }
+        };
+        repos.push(pins::PinnedRepo { name, pins, pin_backed, source });
+    }
+    Ok(pins::PinChain::from_repos(repos))
+}
+
+fn parsed_pins(got: Option<(Vec<u8>, pins::PinSource)>) -> (chain::Pins, bool, pins::PinSource) {
+    match got {
+        Some((bytes, source)) => match chain::parse_pins(&bytes) {
+            Some(p) => (p, true, source),
+            None => (chain::Pins::new(), false, source),
+        },
+        None => (chain::Pins::new(), false, pins::PinSource::Network),
+    }
+}
+
 /// One repo's pin map, whether it published one at all, and where it came from.
 fn src_pins(
     src: &RepoSrc,
@@ -1209,13 +1310,7 @@ fn src_pins(
                 None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
             }
         }
-        RepoSrc::Remote { url, root } => match remote_pins_cached(url, root, cache)? {
-            Some((bytes, source)) => match chain::parse_pins(&bytes) {
-                Some(p) => Ok((p, true, source)),
-                None => Ok((chain::Pins::new(), false, source)),
-            },
-            None => Ok((chain::Pins::new(), false, pins::PinSource::Network)),
-        },
+        RepoSrc::Remote { url, root } => Ok(parsed_pins(remote_pins_cached(url, root, cache)?)),
     }
 }
 
@@ -1966,6 +2061,35 @@ mod tests {
             collapse: None,
             json: false,
         }
+    }
+
+    fn cached(signers: &str, version: u64, bytes: &[u8]) -> pkg_fetch_blob::CachedTarget {
+        pkg_fetch_blob::CachedTarget {
+            base_url: "https://r".into(),
+            target_key: "metadata/sets.json".into(),
+            timestamp_version: version,
+            timestamp_signers: signers.into(),
+            snapshot_sha256: String::new(),
+            target_sha256: String::new(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_label_reads_whichever_cache_saw_the_later_timestamp() {
+        let pick = |o, s| pick_newest(o, s).map(|c| c.bytes);
+        assert_eq!(pick(Some(cached("k", 7, b"own")), Some(cached("k", 5, b"sys"))), Some(b"own".to_vec()));
+        assert_eq!(pick(Some(cached("k", 5, b"own")), Some(cached("k", 7, b"sys"))), Some(b"sys".to_vec()));
+        assert_eq!(pick(Some(cached("k", 7, b"own")), Some(cached("k", 7, b"sys"))), Some(b"sys".to_vec()));
+        assert_eq!(pick(Some(cached("k", 7, b"own")), None), Some(b"own".to_vec()));
+        assert_eq!(pick(None, Some(cached("k", 1, b"sys"))), Some(b"sys".to_vec()));
+        assert_eq!(pick(None, None), None);
+    }
+
+    #[test]
+    fn across_a_timestamp_rotation_the_system_cache_wins() {
+        let got = pick_newest(Some(cached("old", 900, b"own")), Some(cached("new", 3, b"sys")));
+        assert_eq!(got.map(|c| c.bytes), Some(b"sys".to_vec()));
     }
 
     #[test]

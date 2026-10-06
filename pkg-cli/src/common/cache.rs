@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+const SYSTEM: &str = "/var/cache/pkg";
+
 /// Disk-backed per-user base: `$XDG_CACHE_HOME/pkg`, else `~/.cache/pkg`,
 /// else `$PWD/.pkg-cache`. Root always uses `/var/cache/pkg`.
 pub fn base() -> PathBuf {
@@ -25,7 +27,7 @@ fn base_from(
     cwd: impl FnOnce() -> PathBuf,
 ) -> PathBuf {
     if root {
-        return PathBuf::from("/var/cache/pkg");
+        return PathBuf::from(SYSTEM);
     }
     if let Some(v) = xdg.filter(|v| !v.is_empty()) {
         return PathBuf::from(v).join("pkg");
@@ -56,6 +58,12 @@ const STALE_TMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 /// is what makes a cheap "did anything change?" possible at all.
 pub fn metadata_dir() -> PathBuf {
     base().join("metadata")
+}
+
+/// Root's [`metadata_dir`], which every user can read: what the package
+/// manager itself last verified.
+pub fn system_metadata_dir() -> PathBuf {
+    PathBuf::from(SYSTEM).join("metadata")
 }
 
 /// Verified TUF *metadata targets*, content-addressed by the target's own

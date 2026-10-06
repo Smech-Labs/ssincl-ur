@@ -8,8 +8,8 @@
 //! the column reading `-`).
 //!
 //! Real transport, real signed metadata: repo_server publishes a signed
-//! canonical repo, tiny_http serves it, the cache warms, the server is then
-//! stopped and the port closed before the second run.
+//! canonical repo, tiny_http serves it, the cache warms, and every later run
+//! reads the cache alone, the server stopped or not.
 
 mod support;
 use support::StaticServer;
@@ -40,6 +40,12 @@ fn publish_item(manifest: &Manifest, tmp: &Path, payload: &[u8]) -> PublishItem 
 /// A signed repo carrying one pinned package, plus an installed state holding
 /// the same one. Returns (base_url, tuf_root, state_root, server, guard).
 fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) {
+    served_repo_with(false)
+}
+
+/// [`served_repo`], optionally publishing `+sys` = [zlib] and recording it as
+/// an installed set root.
+fn served_repo_with(sys_set: bool) -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     let state_root = tmp.path().join("state");
@@ -66,6 +72,14 @@ fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) 
         Nvr { version: item.version.clone(), release: item.release },
     );
     repo.publish_layer(&[], Some(&PinSet { current, ..Default::default() }), Some(&signer)).unwrap();
+    if sys_set {
+        let mut sets = pkg_set::SetsJson::default();
+        sets.sets.insert(
+            "sys".into(),
+            pkg_set::SetEntry { description: None, members: vec!["zlib".into()] },
+        );
+        repo.publish_sets(&sets, &signer).unwrap();
+    }
 
     let mut state = pkg_state::open(&state_root).unwrap();
     {
@@ -74,6 +88,9 @@ fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) 
         tx.commit().unwrap();
     }
     drop(state);
+    if sys_set {
+        support::record_roots(&state_root, &[], &["sys"]);
+    }
 
     let tuf_root = repo_root.join("metadata/1.root.json");
     assert!(tuf_root.exists(), "publish should have written 1.root.json");
@@ -82,6 +99,16 @@ fn served_repo() -> (String, PathBuf, PathBuf, StaticServer, tempfile::TempDir) 
 }
 
 fn list(base_url: &str, tuf_root: &Path, state_root: &Path, cache: &Path) -> std::process::Output {
+    run(base_url, tuf_root, state_root, cache, "list")
+}
+
+fn run(
+    base_url: &str,
+    tuf_root: &Path,
+    state_root: &Path,
+    cache: &Path,
+    cmd: &str,
+) -> std::process::Output {
     Command::new(pkg_bin())
         .arg("--repos-dir")
         .arg(support::empty_repos_dir())
@@ -92,7 +119,7 @@ fn list(base_url: &str, tuf_root: &Path, state_root: &Path, cache: &Path) -> std
             tuf_root.to_str().unwrap(),
             "--state-root",
             state_root.to_str().unwrap(),
-            "list",
+            cmd,
         ])
         // The metadata cache follows $XDG_CACHE_HOME, so each test gets its
         // own and never reads the developer's real one.
@@ -102,7 +129,7 @@ fn list(base_url: &str, tuf_root: &Path, state_root: &Path, cache: &Path) -> std
 }
 
 #[test]
-fn list_survives_an_unreachable_repo_and_says_so() {
+fn a_warm_cache_lists_without_asking_the_repo() {
     let (base_url, tuf_root, state_root, server, tmp) = served_repo();
     let cache = tmp.path().join("cache");
 
@@ -111,6 +138,11 @@ fn list_survives_an_unreachable_repo_and_says_so() {
     let online = String::from_utf8_lossy(&warm.stdout).to_string();
     assert!(online.contains("zlib"), "{online}");
     assert!(online.contains(&base_url), "repo column should name the repo:\n{online}");
+    assert!(!server.take_hits().is_empty(), "a cold cache is filled from the repo");
+
+    let again = list(&base_url, &tuf_root, &state_root, &cache);
+    assert_eq!(String::from_utf8_lossy(&again.stdout), online);
+    assert_eq!(server.take_hits(), Vec::<String>::new(), "a listing of local state asks the repo nothing");
 
     server.shutdown();
 
@@ -120,13 +152,8 @@ fn list_survives_an_unreachable_repo_and_says_so() {
         "an unreachable repo must not fail a query about local state; stderr: {}",
         String::from_utf8_lossy(&offline.stderr)
     );
-    let out = String::from_utf8_lossy(&offline.stdout).to_string();
-    let err = String::from_utf8_lossy(&offline.stderr).to_string();
-    assert_eq!(out, online, "cached metadata should give the same listing:\n{out}");
-    assert!(err.contains("unreachable"), "the staleness must be announced: {err}");
-    assert!(err.contains("cached metadata"), "{err}");
-    // Once per repo, not once per metadata target: pins and sets are both read.
-    assert_eq!(err.matches("unreachable").count(), 1, "one warning per repo: {err}");
+    assert_eq!(String::from_utf8_lossy(&offline.stdout), online);
+    assert_eq!(String::from_utf8_lossy(&offline.stderr), "", "nothing was asked, so nothing failed");
 }
 
 /// Unreachable with nothing cached is not the same as a repo that publishes
@@ -147,4 +174,24 @@ fn an_uncached_unreachable_repo_still_lists_and_warns() {
     let err = String::from_utf8_lossy(&cold.stderr).to_string();
     assert!(out.contains("zlib"), "the installed set is local and must still list:\n{out}");
     assert!(err.contains("nothing cached"), "{err}");
+}
+
+/// The installed sets are a fact about this machine. They used to cost a full
+/// chain build, and offline that failed the command outright.
+#[test]
+fn list_sets_answers_offline_from_the_cache() {
+    let (base_url, tuf_root, state_root, server, tmp) = served_repo_with(true);
+    let cache = tmp.path().join("cache");
+
+    let warm = run(&base_url, &tuf_root, &state_root, &cache, "list-sets");
+    assert!(warm.status.success(), "stderr: {}", String::from_utf8_lossy(&warm.stderr));
+    let online = String::from_utf8_lossy(&warm.stdout).to_string();
+    assert!(online.contains("+sys") && online.contains("1/1"), "{online}");
+
+    server.shutdown();
+
+    let offline = run(&base_url, &tuf_root, &state_root, &cache, "list-sets");
+    assert!(offline.status.success(), "stderr: {}", String::from_utf8_lossy(&offline.stderr));
+    assert_eq!(String::from_utf8_lossy(&offline.stdout), online);
+    assert_eq!(String::from_utf8_lossy(&offline.stderr), "");
 }

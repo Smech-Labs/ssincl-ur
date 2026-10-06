@@ -126,8 +126,9 @@ fn report(ctx: &Ctx, verb: &str, done: &[String], at: &std::path::Path) {
 
 fn list(ctx: &Ctx) -> Result<(), Error> {
     let pins = local_pins::load_for(ctx)?;
-    // The comparison is a label, never a reason to fail the listing.
-    let chain = crate::common::pin_chain(ctx, None, false).ok();
+    // The comparison is a label, never a reason to fail the listing. A repo
+    // whose pins cannot be read would read as "no repo pins it".
+    let chain = crate::common::label_pin_chain(ctx).ok().filter(|c| c.unbacked().is_empty());
     let held = chain
         .as_ref()
         .map(|c| local_pins::held(&pins, None, local_pins::below_pins(c)))

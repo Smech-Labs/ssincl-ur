@@ -159,8 +159,15 @@ pub fn list(ctx: &Ctx, args: ListSetsArgs) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let chain = build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
-    let merged = chain.merged_sets();
+    // The installed view asks only what the sets say, which the cached
+    // metadata answers offline; --all lists the chain, so it builds one.
+    let merged = if args.all {
+        build_chain(ctx, false, crate::common::repo::Facet::Resolve)?.merged_sets()
+    } else {
+        let per_repo: Vec<pkg_set::SetsJson> =
+            crate::common::repo_sets(ctx)?.into_iter().map(|(_, s)| s).collect();
+        pkg_set::MergedSets::union_chain(&per_repo)
+    };
     let mut names: BTreeSet<String> = roots;
     if args.all {
         names.extend(merged.names().map(str::to_string));
