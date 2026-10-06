@@ -20,6 +20,7 @@
 
 use crate::error::Error;
 use crate::ops::topology;
+use crate::style;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -116,6 +117,17 @@ pub struct Finding {
     pub detail: String,
 }
 
+impl Finding {
+    fn plain(self) -> Finding {
+        Finding {
+            repo: style::plain(&self.repo),
+            subject: style::plain(&self.subject),
+            detail: style::plain(&self.detail),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub roots: usize,
@@ -204,13 +216,23 @@ pub fn run(
 
     let mut report = Report::default();
     let total = topo.stage_repos.len();
+    // Subjects and details carry file names from a tree the daemon's user
+    // writes; the console mixes them with its own escapes.
+    let on = &mut |ev: Event| {
+        on(match ev {
+            Event::Note(s) => Event::Note(style::plain(&s)),
+            Event::Finding(f) => Event::Finding(f.plain()),
+            ev => ev,
+        })
+    };
     for (i, repo) in topo.stage_repos.iter().enumerate() {
         on(Event::Repo {
             name: repo.name.clone(),
             index: i,
             total,
         });
-        let r = verify_repo(layout, repo, opts, on);
+        let mut r = verify_repo(layout, repo, opts, on);
+        r.findings = r.findings.into_iter().map(Finding::plain).collect();
         report.counts.add(&r.counts);
         report.repos.push(r);
     }

@@ -418,6 +418,32 @@ fn findings_stream_as_they_are_found_not_only_at_the_end() {
     assert!(streamed > 0);
 }
 
+/// A pinned name comes from a tree the daemon's user writes, and every
+/// finding about it is drawn on a root console.
+#[test]
+fn a_hostile_target_name_is_inert_in_findings_and_their_stream() {
+    let repo = deployment("Buildroot-1.5");
+    repo.write_topology("Buildroot-1.5");
+    repo.roll(vec![(
+        "pkgs/\x1b[2J\x1b]0;x\x07/lib/1/1/x86_64/pkg-meta".to_string(),
+        b"a".to_vec(),
+    )]);
+    let mut streamed = Vec::new();
+    let report = verify::run(&repo.layout(), &Options::quick(), &mut |ev| {
+        if let verify::Event::Finding(f) = ev {
+            streamed.push(f);
+        }
+    })
+    .unwrap();
+    let all: Vec<_> = report.findings().cloned().chain(streamed).collect();
+    assert!(!all.is_empty());
+    for f in &all {
+        let text = format!("{}{}{}", f.repo, f.subject, f.detail);
+        assert!(!text.chars().any(char::is_control), "{f:?}");
+    }
+    assert!(all.iter().any(|f| f.subject.contains("pkgs/?[2J?]0;x?/lib")), "{all:?}");
+}
+
 #[test]
 fn a_missing_topology_is_an_error_not_an_empty_clean_report() {
     let dir = tempfile::tempdir().unwrap();
