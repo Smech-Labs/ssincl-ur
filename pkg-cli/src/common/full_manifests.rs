@@ -2,7 +2,9 @@
 //! resolved against [`super::repo::Facet::Resolve`] heads.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use pkg_format::Manifest;
 use pkg_resolve::{RepoIndex, Selected};
@@ -23,19 +25,73 @@ use crate::cmd::Error;
 /// read. The remote arm goes through the content-addressed target cache the
 /// index build already populated, so it is a file read there too rather than
 /// a GET.
+///
+/// A remote manifest is also checked against the keys its repo's root chain
+/// enrolled for targets before it is handed out (docs/design/repo.md, read
+/// model step 4). One that fails is refused, not skipped for the next repo.
 pub struct FullManifests<'a> {
     heads: &'a RepoIndex,
     srcs: Vec<(String, RepoSrc)>,
+    /// Per `srcs` entry, loaded on first use: the chain walk is a few GETs.
+    keys: Vec<OnceLock<Result<BTreeSet<String>, String>>>,
+    reported: Mutex<BTreeSet<String>>,
 }
 
 impl<'a> FullManifests<'a> {
     /// `heads` is the index resolution ran against -- it supplies the arch,
     /// which `Selected` does not carry but the canonical repo path needs.
     pub fn new(ctx: &Ctx, heads: &'a RepoIndex) -> Result<Self, Error> {
+        let srcs = ordered_repo_srcs_cached(ctx, None)?;
         Ok(Self {
             heads,
-            srcs: ordered_repo_srcs_cached(ctx, None)?,
+            keys: srcs.iter().map(|_| OnceLock::new()).collect(),
+            srcs,
+            reported: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    /// Why `m`, read from `srcs[i]`, must not be installed, if it must not.
+    fn refusal(&self, i: usize, m: &Manifest) -> Option<String> {
+        let (name, RepoSrc::Remote { url, root }) = &self.srcs[i] else {
+            return None;
+        };
+        let keys = self.keys[i].get_or_init(|| {
+            super::chain_keys::url_targets_keys(name, url, root)
+                .map(|k| k.into_iter().collect())
+                .map_err(|e| e.to_string())
+        });
+        let who = format!(
+            "{name}: {}/{} {}-{}",
+            m.package.name, m.package.subpkg, m.package.version, m.package.release
+        );
+        let keys = match keys {
+            Ok(k) => k,
+            Err(e) => return Some(format!("{who}: no package keys to check it against: {e}")),
+        };
+        let key_hex = m.signature.public_key.to_ascii_lowercase();
+        if !keys.contains(&key_hex) {
+            let short = &key_hex[..16.min(key_hex.len())];
+            return Some(format!(
+                "{who} is signed by {short}, which {name}'s root chain never enrolled"
+            ));
+        }
+        let checked = pkg_sign::decode_pubkey(&key_hex)
+            .map_err(|e| format!("unreadable signing key: {e}"))
+            .and_then(|key| {
+                let sig = pkg_sign::Signature::from_hex(&m.signature.value)
+                    .map_err(|e| format!("unreadable signature: {e}"))?;
+                pkg_sign::verify(&key, m, &sig).map_err(|e| format!("signature INVALID: {e}"))
+            });
+        checked.err().map(|e| format!("{who}: {e}"))
+    }
+
+    /// Say once per manifest why it was refused; the engine then fails on
+    /// the missing manifest without knowing why.
+    fn report(&self, why: String) {
+        let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.insert(why.clone()) {
+            eprintln!("error: {why}; refusing it");
+        }
     }
 
     /// The repo-relative pkg-meta key for `selected`. repo-layout owns the
@@ -61,12 +117,16 @@ impl<'a> FullManifests<'a> {
 impl pkg_install::ManifestSource for FullManifests<'_> {
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
         let key = self.key(selected)?;
-        for (name, src) in &self.srcs {
+        for (i, (name, src)) in self.srcs.iter().enumerate() {
             match read_one(src, &key, selected) {
                 // The caller re-checks the digest; a repo answering for this
                 // key with another artifact is not this one, so keep looking
                 // rather than handing back the first hit.
                 Ok(Some(m)) if m.payload.sha256 == selected.digest => {
+                    if let Some(why) = self.refusal(i, &m) {
+                        self.report(why);
+                        return None;
+                    }
                     if let RepoSrc::Remote { url, .. } = src {
                         super::store::note_origin(&selected.digest, url);
                     }

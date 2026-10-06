@@ -33,8 +33,7 @@ fn item(name: &str, subpkg: &str, version: &str, content: &[u8]) -> (PublishItem
 
 fn publish(repo_root: &Path, items: &[(PublishItem, Manifest)], consumes: Option<Vec<String>>) {
     std::fs::create_dir_all(repo_root).unwrap();
-    let (_, priv_key) = pkg_sign::generate();
-    let signer = pkg_tuf::Signer::new(priv_key).unwrap();
+    let signer = support::RepoKey::fresh();
     let publishes: Vec<PublishItem> = items.iter().map(|(p, _)| p.clone()).collect();
     let pins = PinSet { current: support::current_of(&publishes), consumes, ..Default::default() };
     support::publish_pinned(repo_root, &publishes, pins, &signer);

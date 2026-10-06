@@ -254,17 +254,61 @@ pub fn current_of(
         .collect()
 }
 
-/// Publish `new`, then roll `pins`. A pin set replaces rather than merges, so
-/// every still-current name has to be in it -- as in a real republish.
+/// One repo's online key. As in production it signs both the TUF roles and
+/// every manifest published into the repo, which an online install checks.
+pub struct RepoKey {
+    pub tuf: pkg_tuf::Signer,
+    sk: pkg_sign::PrivateKey,
+}
+
+impl RepoKey {
+    pub fn fresh() -> Self {
+        Self::from_private(pkg_sign::generate().1)
+    }
+
+    pub fn from_private(sk: pkg_sign::PrivateKey) -> Self {
+        Self { tuf: pkg_tuf::Signer::new(sk.clone()).unwrap(), sk }
+    }
+
+    pub fn public_hex(&self) -> String {
+        pkg_sign::encode_pubkey(&self.sk.public_key())
+    }
+
+    /// `item` with its manifest re-signed by this key.
+    pub fn signed(&self, item: &repo_server::PublishItem) -> repo_server::PublishItem {
+        let mut m = pkg_format::parse(&item.manifest_bytes).unwrap();
+        m.signature.public_key = self.public_hex();
+        m.signature.value = pkg_sign::sign(&self.sk, &m).to_hex();
+        repo_server::PublishItem {
+            manifest_bytes: pkg_format::canonical_bytes(&m),
+            ..item.clone()
+        }
+    }
+}
+
+/// Publish `new`, each manifest signed by `key`, then roll `pins`. A pin set
+/// replaces rather than merges, so every still-current name has to be in it
+/// -- as in a real republish.
 pub fn publish_pinned(
     repo_root: &Path,
     new: &[repo_server::PublishItem],
     pins: repo_server::PinSet,
-    signer: &pkg_tuf::Signer,
+    key: &RepoKey,
 ) {
+    // Debug-build ed25519 is milliseconds a signature; a big fixture signs
+    // hundreds.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let per = new.len().div_ceil(cores).max(1);
+    let signed: Vec<_> = std::thread::scope(|s| {
+        let parts: Vec<_> = new
+            .chunks(per)
+            .map(|c| s.spawn(move || c.iter().map(|i| key.signed(i)).collect::<Vec<_>>()))
+            .collect();
+        parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
     let repo = repo_server::Repo::open(repo_root).unwrap();
-    repo.publish_layer(new, None, Some(signer)).unwrap();
-    repo.publish_layer(&[], Some(&pins), Some(signer)).unwrap();
+    repo.publish_layer(&signed, None, Some(&key.tuf)).unwrap();
+    repo.publish_layer(&[], Some(&pins), Some(&key.tuf)).unwrap();
 }
 
 /// Write `metadata/<file>` in `repo` naming each `(name, version, release)`

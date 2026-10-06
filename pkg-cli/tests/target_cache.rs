@@ -28,7 +28,7 @@ fn publish_current(
     repo_root: &Path,
     new_items: &[PublishItem],
     pinned: &[PublishItem],
-    signer: &pkg_tuf::Signer,
+    signer: &support::RepoKey,
 ) {
     let pins = PinSet { current: current_of(pinned), ..Default::default() };
     publish_pinned(repo_root, new_items, pins, signer);
@@ -40,7 +40,7 @@ struct Fixture {
     repo_root: PathBuf,
     state_root: PathBuf,
     server: StaticServer,
-    signer: pkg_tuf::Signer,
+    signer: support::RepoKey,
     items: Vec<PublishItem>,
 }
 
@@ -50,8 +50,7 @@ fn fixture() -> Fixture {
     let state_root = tmp.path().join("state");
     std::fs::create_dir_all(&repo_root).unwrap();
     std::fs::create_dir_all(&state_root).unwrap();
-    let (_, priv_key) = pkg_sign::generate();
-    let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
+    let signer = support::RepoKey::fresh();
     let items: Vec<PublishItem> = ["alpha", "beta", "gamma"]
         .iter()
         .map(|n| build_item(n, &format!("/usr/bin/{n}"), n.as_bytes()))

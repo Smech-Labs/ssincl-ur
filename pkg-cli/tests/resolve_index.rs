@@ -36,7 +36,7 @@ struct Fixture {
     tmp: tempfile::TempDir,
     repo_root: PathBuf,
     server: StaticServer,
-    signer: pkg_tuf::Signer,
+    signer: support::RepoKey,
     names: Vec<String>,
 }
 
@@ -64,8 +64,7 @@ fn fixture_named(names: Vec<String>) -> Fixture {
     let repo_root = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_root).unwrap();
     std::fs::create_dir_all(tmp.path().join("state")).unwrap();
-    let (_, priv_key) = pkg_sign::generate();
-    let signer = pkg_tuf::Signer::new(priv_key).expect("tuf signer");
+    let signer = support::RepoKey::fresh();
     let items: Vec<PublishItem> = names.iter().map(|n| build_item(n)).collect();
     let pins = PinSet { current: current_of(&items), ..Default::default() };
     publish_pinned(&repo_root, &items, pins, &signer);
@@ -208,7 +207,7 @@ impl Fixture {
         // current.json is pinned by targets.json, so re-pin it at its on-disk bytes.
         self.sync_current(&mut targets);
 
-        let signed = self.signer.sign_role(targets).unwrap();
+        let signed = self.signer.tuf.sign_role(targets).unwrap();
         let targets_bytes = signed.to_json_bytes().unwrap();
         repo_layout::atomic_write(&meta.join("targets.json"), &targets_bytes).unwrap();
         let v = signed.signed.version;
@@ -234,7 +233,7 @@ impl Fixture {
                 hex::encode(Sha256::digest(&targets_bytes)),
             );
         }
-        let signed_snap = self.signer.sign_role(snapshot).unwrap();
+        let signed_snap = self.signer.tuf.sign_role(snapshot).unwrap();
         let snap_bytes = signed_snap.to_json_bytes().unwrap();
         repo_layout::atomic_write(&meta.join("snapshot.json"), &snap_bytes).unwrap();
         let v = signed_snap.signed.version;
@@ -257,7 +256,7 @@ impl Fixture {
                 hex::encode(Sha256::digest(&snap_bytes)),
             );
         }
-        let signed_ts = self.signer.sign_role(timestamp).unwrap();
+        let signed_ts = self.signer.tuf.sign_role(timestamp).unwrap();
         repo_layout::atomic_write(
             &meta.join("timestamp.json"),
             &signed_ts.to_json_bytes().unwrap(),

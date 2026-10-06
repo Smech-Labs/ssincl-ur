@@ -29,14 +29,13 @@ fn build_item(name: &str, abs_path: &str, content: &[u8]) -> PublishItem {
     publish_item(&m, &bytes)
 }
 
-fn fresh_signer() -> pkg_tuf::Signer {
-    let (_, priv_key) = pkg_sign::generate();
-    pkg_tuf::Signer::new(priv_key).expect("tuf signer")
+fn fresh_signer() -> support::RepoKey {
+    support::RepoKey::fresh()
 }
 
 /// Publish `item` and pin it current, so it lands in `targets.json` (the
 /// install-latest / search / info hot path reads only the current set now).
-fn publish_current(repo_root: &Path, item: &PublishItem, signer: &pkg_tuf::Signer) {
+fn publish_current(repo_root: &Path, item: &PublishItem, signer: &support::RepoKey) {
     let items = std::slice::from_ref(item);
     let pins = PinSet { current: current_of(items), ..Default::default() };
     publish_pinned(repo_root, items, pins, signer);
@@ -448,4 +447,64 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("no package named libhistory"), "{err}");
+}
+
+/// Publish `item` exactly as given, pinned current, under `key`'s TUF roles.
+fn publish_as_is(repo_root: &Path, item: PublishItem, key: &support::RepoKey) {
+    let items = [item];
+    let pins = PinSet { current: current_of(&items), ..Default::default() };
+    let repo = repo_server::Repo::open(repo_root).unwrap();
+    repo.publish_layer(&items, None, Some(&key.tuf)).unwrap();
+    repo.publish_layer(&[], Some(&pins), Some(&key.tuf)).unwrap();
+}
+
+fn plan_install(repo_root: &Path, name: &str) -> std::process::Output {
+    let server = StaticServer::new(repo_root.to_path_buf());
+    let state_root = repo_root.with_file_name("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    support::pkg_cmd()
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args(["--repo-url", &server.base_url, "--tuf-root"])
+        .arg(repo_root.join("metadata/1.root.json"))
+        .arg("--state-root")
+        .arg(&state_root)
+        .args(["install", "--dry-run", name])
+        .output()
+        .expect("spawn pkg")
+}
+
+#[test]
+fn a_pinned_manifest_with_a_zeroed_signature_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let key = fresh_signer();
+    let mut item = key.signed(&build_item("forged", "/usr/bin/forged", b"f"));
+    let mut m = pkg_format::parse(&item.manifest_bytes).unwrap();
+    m.signature.value = "00".repeat(64);
+    item.manifest_bytes = pkg_format::canonical_bytes(&m);
+    publish_as_is(&repo_root, item, &key);
+
+    let out = plan_install(&repo_root, "forged");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "a hash-pinned but unsigned manifest installed: {err}");
+    assert!(err.contains("forged/bin 1.0.0-1: signature INVALID"), "{err}");
+}
+
+#[test]
+fn a_manifest_signed_by_a_key_the_chain_never_enrolled_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let (key, stranger) = (fresh_signer(), fresh_signer());
+    let item = stranger.signed(&build_item("stray", "/usr/bin/stray", b"s"));
+    publish_as_is(&repo_root, item, &key);
+
+    let out = plan_install(&repo_root, "stray");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "a manifest from an unenrolled key installed: {err}");
+    let short = &stranger.public_hex()[..16];
+    assert!(err.contains(&format!("stray/bin 1.0.0-1 is signed by {short}")), "{err}");
+    assert!(err.contains("root chain never enrolled"), "{err}");
 }

@@ -44,7 +44,7 @@ fn publish_repo_as(
         name: attest_name.map(str::to_string),
         stream: attest_stream.map(str::to_string),
     };
-    support::publish_pinned(repo_root, &items, pins, &fresh_signer());
+    support::publish_pinned(repo_root, &items, pins, &support::RepoKey::fresh());
 }
 
 /// Serve `serve_root` with an empty repos.d beside it.
@@ -844,14 +844,14 @@ fn rotated(name: &str) -> (Fixture, String, String) {
     let serve_root = tmp.path().join("srv");
     let repo_root = serve_root.join(name);
     std::fs::create_dir_all(&repo_root).unwrap();
-    let online = fresh_signer();
+    let online = support::RepoKey::fresh();
     let content = b"#!/bin/sh\necho hi\n";
     let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
     let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
     let items = [support::publish_item(&m, &bytes)];
     let pins = PinSet { current: support::current_of(&items), ..Default::default() };
     support::publish_pinned(&repo_root, &items, pins, &online);
-    let v1 = rotate_to(&repo_root, &online, 2);
+    let v1 = rotate_to(&repo_root, &online.tuf, 2);
     let fx = serve(tmp, serve_root);
     let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
     (fx, v1, v2)
@@ -881,6 +881,18 @@ fn rotate_to(repo_root: &Path, old_root: &pkg_tuf::Signer, version: u64) -> Stri
 
 fn json(out: &std::process::Output) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", stdout(out)))
+}
+
+#[test]
+fn a_retired_clerks_packages_still_install_once_pinned_past_it() {
+    // `hi` was signed by the v1 online key; v2 enrolled a new clerk. The
+    // client pins v2, so only the walk from 1.root.json still trusts v1.
+    let (fx, _, v2) = rotated("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["install", "--dry-run", "hi"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("hi"), "{}", stdout(&out));
 }
 
 #[test]
@@ -950,7 +962,7 @@ fn list_trust_walks_past_an_old_anchor_to_the_rotated_root() {
     let serve_root = tmp.path().join("srv");
     let repo_root = serve_root.join("Common");
     std::fs::create_dir_all(&repo_root).unwrap();
-    let online = fresh_signer();
+    let online = support::RepoKey::fresh();
     let content = b"#!/bin/sh\necho hi\n";
     let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
     let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
@@ -959,7 +971,7 @@ fn list_trust_walks_past_an_old_anchor_to_the_rotated_root() {
     support::publish_pinned(&repo_root, &items, pins, &online);
     let fx = serve(tmp, serve_root);
     assert!(fx.add("Common").status.success());
-    rotate_to(&repo_root, &online, 2);
+    rotate_to(&repo_root, &online.tuf, 2);
     let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
 
     let s = stdout(&fx.pkg(&["repo", "list", "--trust"]));

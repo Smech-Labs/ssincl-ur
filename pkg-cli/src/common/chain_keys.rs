@@ -1,5 +1,6 @@
-//! The keys a repo's own root chain has enrolled to sign packages, for a
-//! composition repo that names none. See docs/design/trust.md, "Compositions".
+//! The keys a repo's own root chain has enrolled to sign packages: what a
+//! composition repo that names none trusts, and what every manifest an online
+//! install lays down must be signed by. See docs/design/trust.md.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -20,21 +21,26 @@ pub fn targets_keys(cfg: &RepoConfig) -> Result<Vec<String>, Error> {
             let anchor = cfg.tuf_root.as_deref().ok_or_else(|| {
                 Error::Repo(format!("{}: a url repo needs tuf_root to walk its chain", cfg.name))
             })?;
-            let start = std::fs::read(anchor).map_err(|source| Error::Io {
-                path: anchor.to_path_buf(),
-                source,
-            })?;
-            match full_chain_through(url, &start) {
-                Some(chain) => chain,
-                None => pkg_fetch_blob::walk_root_chain(url, start).map_err(|e| {
-                    Error::Repo(format!("{}: walk root chain from {url}: {e}", cfg.name))
-                })?,
-            }
+            return url_targets_keys(&cfg.name, url, anchor);
         }
         (None, Some(dir)) => local_chain(&cfg.name, &dir.join("metadata"))?,
         (None, None) => return Ok(Vec::new()),
     };
     keys_of(&cfg.name, &roots)
+}
+
+/// [`targets_keys`] for a url repo pinned at `anchor`.
+pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<String>, Error> {
+    let start = std::fs::read(anchor).map_err(|source| Error::Io {
+        path: anchor.to_path_buf(),
+        source,
+    })?;
+    let roots = match full_chain_through(url, &start) {
+        Some(chain) => chain,
+        None => pkg_fetch_blob::walk_root_chain(url, start)
+            .map_err(|e| Error::Repo(format!("{name}: walk root chain from {url}: {e}")))?,
+    };
+    keys_of(name, &roots)
 }
 
 /// The chain from `1.root.json`, if it passes through `anchor` byte for byte.
