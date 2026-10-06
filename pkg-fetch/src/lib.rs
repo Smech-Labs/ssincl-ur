@@ -1329,7 +1329,6 @@ mod tests {
     /// stored file and its sha256 must be the wire bytes, not the
     /// inner tar.
     #[test]
-    #[ignore = "FIX-4: needs gzip dropped from the workspace ureq features"]
     fn a_gzip_content_encoding_is_stored_as_wire_bytes() {
         let base = stub("127.0.0.1", |_, _| {
             resp(200, "Content-Encoding: x-gzip\r\n", GZIP_WIRE)
