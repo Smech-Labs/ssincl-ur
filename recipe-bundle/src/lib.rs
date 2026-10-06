@@ -18,16 +18,10 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// Files a recipe tree can hold. Only these are bundled; anything else in the
-/// directory (editor droppings, VCS metadata, build scratch) is skipped so the
-/// bundle is exactly the recipe and nothing incidental. `patches/` is walked
-/// recursively; the rest are top-level files.
-const TOP_LEVEL_FILES: &[&str] = &[
-    "recipe.toml",
-    "sources.toml",
-    "overrides.toml",
-    "overrides.lua",
-];
+/// The top-level files a rebuild reads. Anything else in the directory
+/// (`upstream-key.asc`, editor droppings, VCS metadata) is skipped, so the
+/// bundle is exactly the recipe. `patches/` is walked recursively.
+const TOP_LEVEL_FILES: &[&str] = &["recipe.toml", "overrides.lua"];
 const PATCHES_DIR: &str = "patches";
 
 /// What a bundled entry is. `exec` and symlinks matter only for in-tree
@@ -446,6 +440,17 @@ mod tests {
         // A stray editor file and a VCS dir must not change the address.
         write(a.path(), "recipe.toml.swp", b"junk");
         write(a.path(), ".git/config", b"[core]");
+        assert_eq!(address(a.path()).unwrap(), base);
+    }
+
+    #[test]
+    fn retired_sidecars_and_the_upstream_key_are_not_bundled() {
+        let a = tempfile::tempdir().unwrap();
+        sample(a.path());
+        let base = address(a.path()).unwrap();
+        write(a.path(), "sources.toml", b"[[source]]\n");
+        write(a.path(), "overrides.toml", b"[recipe]\n");
+        write(a.path(), "upstream-key.asc", b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n");
         assert_eq!(address(a.path()).unwrap(), base);
     }
 
