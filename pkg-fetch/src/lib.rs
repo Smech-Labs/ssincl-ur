@@ -243,7 +243,7 @@ fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            let resp = http_agent().get(url).call().map_err(|e| http_error(url, e))?;
+            let resp = http_get(url).call().map_err(|e| http_error(url, e))?;
             check_final_host(url, resp.get_url(), allowed_hosts)?;
             Ok(Box::new(resp.into_reader()))
         }
@@ -566,10 +566,15 @@ fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error
     }
 }
 
-fn http_agent() -> ureq::Agent {
+/// The stored bytes and their sha256 must be the wire bytes. ureq's gzip
+/// feature decodes any `Content-Encoding: gzip` body, so a server
+/// labelling foo.tar.gz that way would hand us the inner tar.
+fn http_get(url: &str) -> ureq::Request {
     ureq::AgentBuilder::new()
         .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
         .build()
+        .get(url)
+        .set("Accept-Encoding", "identity")
 }
 
 fn http_error(url: &str, e: ureq::Error) -> Error {
@@ -627,7 +632,7 @@ fn try_fetch_sidecar(
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            match http_agent().get(url).call() {
+            match http_get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
                     read_body(resp).map(Some)
@@ -1263,6 +1268,85 @@ mod tests {
 
     fn stub_http_on(bind_ip: &str, body: &'static [u8]) -> String {
         stub(bind_ip, move |_, _| resp(200, "", body))
+    }
+
+    /// `printf 'gzip-wrapped tarball bytes\n' | gzip -n -9`
+    const GZIP_WIRE: &[u8] = &[
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x03, 0x4b, 0xaf, 0xca, 0x2c, 0xd0,
+        0x2d, 0x2f, 0x4a, 0x2c, 0x28, 0x48, 0x4d, 0x51, 0x28, 0x49, 0x2c, 0x4a, 0x4a, 0xcc, 0xc9,
+        0x51, 0x48, 0xaa, 0x2c, 0x49, 0x2d, 0xe6, 0x02, 0x00, 0xe5, 0xe1, 0x1b, 0x43, 0x1b, 0x00,
+        0x00, 0x00,
+    ];
+
+    #[test]
+    fn every_request_asks_for_identity_encoding() {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let body: &'static [u8] = b"tarball\n";
+        let listing = format!("{}  f.tar.xz\n", sha256_hex(body));
+        std::thread::spawn(move || {
+            for sock in listener.incoming() {
+                let Ok(mut sock) = sock else { continue };
+                let mut reader = std::io::BufReader::new(&sock);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line.to_ascii_lowercase());
+                }
+                let r = if head.starts_with("get /f.tar.xz.sha256 ") {
+                    resp(200, "", listing.as_bytes())
+                } else {
+                    resp(200, "", body)
+                };
+                log.lock().unwrap().push(head);
+                let _ = sock.write_all(&r);
+            }
+        });
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("out.bin");
+        fetch(&FetchRequest {
+            url: &format!("{base}/f.tar.xz"),
+            verification: Verification::Auto,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "tarball and sidecar: {seen:?}");
+        for head in seen.iter() {
+            assert!(head.contains("\r\naccept-encoding: identity\r\n"), "{head}");
+        }
+    }
+
+    /// The classic `AddEncoding x-gzip .gz` misconfiguration: the
+    /// stored file and its sha256 must be the wire bytes, not the
+    /// inner tar.
+    #[test]
+    #[ignore = "FIX-4: needs gzip dropped from the workspace ureq features"]
+    fn a_gzip_content_encoding_is_stored_as_wire_bytes() {
+        let base = stub("127.0.0.1", |_, _| {
+            resp(200, "Content-Encoding: x-gzip\r\n", GZIP_WIRE)
+        });
+        let dir = tempdir().unwrap();
+        let dest = dir.path().join("f.tar.gz");
+        let want = sha256_hex(GZIP_WIRE);
+        let got = fetch(&FetchRequest {
+            url: &format!("{base}/f.tar.gz"),
+            verification: Verification::KnownSha256 { sha256: &want },
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .unwrap();
+        assert_eq!(got.sha256, want);
+        assert_eq!(std::fs::read(&dest).unwrap(), GZIP_WIRE);
     }
 
     /// The blocker: a host on the allow-list 30x-es onto one that is
