@@ -494,14 +494,24 @@ fn run_real_pipeline(
 
     phase_start("sysroot");
     let sysroot_started = Instant::now();
-    let (sysroot, closure_manifests, buildroot_inputs) = match assemble_sysroot_if_needed(&job_work, &cache_root, recipe, stage_repos, buildroot_name, &stage_cfg.name, closure_store, WORKER_STRIP_POLICY, &probe_tools, &buildroot_cfg.floor.base, dep_pins, pins_soft, consumed_repos, upstream_cache)? {
-        Some((dir, manifests, inputs)) => (Some(dir), manifests, inputs),
-        None => (None, Vec::new(), Vec::new()),
-    };
+    let (sysroot, closure_manifests, buildroot_inputs) = assemble_sysroot(&SysrootRequest {
+        job_work: &job_work,
+        cache_root: &cache_root,
+        recipe,
+        stage_repos,
+        buildroot_name,
+        overlay_name: &stage_cfg.name,
+        closure_store,
+        strip: WORKER_STRIP_POLICY,
+        probe_tools: &probe_tools,
+        floor_base: &buildroot_cfg.floor.base,
+        pins: dep_pins,
+        pins_soft,
+        consumed_repos,
+        upstream_cache,
+    })?;
     phase_end("sysroot", sysroot_started.elapsed().as_secs());
-    let eu_strip_present = sysroot
-        .as_deref()
-        .is_some_and(|s| s.join("usr/bin/eu-strip").exists());
+    let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
     let run_strip = effective_strip(WORKER_STRIP_POLICY, eu_strip_present);
 
     // Defense-in-depth alongside pkg-sandbox's pivot_root /build:
@@ -562,7 +572,7 @@ fn run_real_pipeline(
             work_root: build_link.clone(),
             cache_root: cache_root.clone(),
             scratch_base: Some(scratch_base.to_path_buf()),
-            sysroot: sysroot.clone(),
+            sysroot: Some(sysroot.clone()),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
@@ -641,7 +651,7 @@ fn run_real_pipeline(
             work_root: build_link.clone(),
             cache_root: cache_root.clone(),
             scratch_base: Some(scratch_base.to_path_buf()),
-            sysroot: sysroot.clone(),
+            sysroot: Some(sysroot.clone()),
             identity_hint: identity_hint.clone(),
             closure_manifests: closure_manifests.clone(),
             strip: run_strip,
@@ -1132,27 +1142,129 @@ fn fetch_on_demand(
     Ok(())
 }
 
+/// Everything [`assemble_sysroot`] needs to build one job's sysroot.
+struct SysrootRequest<'a> {
+    job_work: &'a Path,
+    cache_root: &'a Path,
+    recipe: &'a autobuilder_deps::RecipeRef,
+    stage_repos: &'a [StageRepoConfig],
+    buildroot_name: &'a str,
+    overlay_name: &'a str,
+    closure_store: Option<&'a Path>,
+    strip: autobuilder_core::StripPolicy,
+    probe_tools: &'a [String],
+    floor_base: &'a [String],
+    pins: &'a BTreeMap<String, (String, u32)>,
+    pins_soft: bool,
+    consumed_repos: &'a [PathBuf],
+    upstream_cache: &'a Path,
+}
+
+/// What every sysroot install pass adds to: the deferred dir chmods, the
+/// assembled-sysroot listing, the attestation inputs, the totals and the
+/// closure manifests.
+struct SysrootPasses<'a> {
+    sysroot: &'a Path,
+    stage_repos: &'a [StageRepoConfig],
+    upstream_cache: &'a Path,
+    pins_soft: bool,
+    repo_labels: Vec<(&'a Path, &'a str)>,
+    all_pending: Vec<(PathBuf, u32)>,
+    installed_pkgs: Vec<String>,
+    inputs: Vec<pkg_format::provenance::InputRef>,
+    total_pkgs: usize,
+    total_bytes: u64,
+    closure_manifests: Vec<pkg_format::Manifest>,
+}
+
+impl SysrootPasses<'_> {
+    /// Fetch, extract and record one install set. Returns what it installed
+    /// and the range of `closure_manifests` its packages added.
+    fn install(
+        &mut self,
+        label: &str,
+        tag: &str,
+        chain: &[&Path],
+        install: &[String],
+        context: pkg_sysroot::Context,
+        pins: &BTreeMap<String, (String, u32)>,
+    ) -> Result<(Vec<pkg_sysroot::InstalledPackage>, std::ops::Range<usize>), Error> {
+        let start = self.closure_manifests.len();
+        if install.is_empty() {
+            return Ok((Vec::new(), start..start));
+        }
+        fetch_on_demand(self.stage_repos, self.upstream_cache, chain, install)?;
+        let (summary, pending) = pkg_sysroot::assemble_deferred_dir_chmod(&pkg_sysroot::AssembleRequest {
+            stage_repos: chain,
+            install,
+            context,
+            sysroot: self.sysroot,
+            pins,
+            soft_pins: self.pins_soft,
+        })
+        .map_err(|e| Error::Publish {
+            message: format!("sysroot assembly ({label} pass) failed: {e}"),
+        })?;
+        self.all_pending.extend(pending);
+        for p in &summary.installed {
+            let repo = repo_label(&p.origin, &self.repo_labels);
+            self.installed_pkgs.push(format_installed(p, repo));
+            self.inputs.push(input_ref(p, repo, tag));
+        }
+        self.total_pkgs += summary.installed.len();
+        self.total_bytes += summary.bytes_extracted;
+        self.closure_manifests
+            .extend(collect_closure_manifests(&summary.installed, chain));
+        Ok((summary.installed, start..self.closure_manifests.len()))
+    }
+}
+
+/// Fail a hard-pinned build whose `what` names are pinned at an N-V-R no
+/// repo in `chain` has built.
+fn refuse_unbacked(
+    what: &str,
+    names: &[String],
+    chain: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+) -> Result<(), Error> {
+    let unbacked = hard_pin_unbacked(names, chain, pins)?;
+    if unbacked.is_empty() {
+        return Ok(());
+    }
+    Err(Error::PinUnbacked {
+        message: format!(
+            "{what} pinned ahead of any built artifact: {}. \
+             Build the pinned N-V-R into the closure store or stage repo before \
+             this member.",
+            unbacked.join(", "),
+        ),
+    })
+}
+
 /// Assemble `<job_work>/sysroot`: `buildroot_name` is the floor, and
 /// `overlay_name`'s rebuilds shadow it for the declared cross-recipe deps.
 /// An unconfigured buildroot is refused with [`Error::ConfigInvalid`]
 /// rather than falling through to the host toolchain. Both repro runs
 /// share the one sysroot.
-fn assemble_sysroot_if_needed(
-    job_work: &Path,
-    cache_root: &Path,
-    recipe: &autobuilder_deps::RecipeRef,
-    stage_repos: &[StageRepoConfig],
-    buildroot_name: &str,
-    overlay_name: &str,
-    closure_store: Option<&Path>,
-    strip: autobuilder_core::StripPolicy,
-    probe_tools: &[String],
-    floor_base: &[String],
-    pins: &BTreeMap<String, (String, u32)>,
-    pins_soft: bool,
-    consumed_repos: &[PathBuf],
-    upstream_cache: &Path,
-) -> Result<Option<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>)>, Error> {
+fn assemble_sysroot(
+    req: &SysrootRequest<'_>,
+) -> Result<(PathBuf, Vec<pkg_format::Manifest>, Vec<pkg_format::provenance::InputRef>), Error> {
+    let SysrootRequest {
+        job_work,
+        cache_root,
+        recipe,
+        stage_repos,
+        buildroot_name,
+        overlay_name,
+        closure_store,
+        strip,
+        probe_tools,
+        floor_base,
+        pins,
+        pins_soft,
+        consumed_repos,
+        upstream_cache,
+    } = *req;
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
     // bootstrap-assets for stage1, all of bootstrap-stage1 for
@@ -1258,7 +1370,6 @@ fn assemble_sysroot_if_needed(
     // needs to write into (libxcrypt-devel writes `/usr/include/
     // crypt.h`). The two-pass accumulator extends the deferral
     // model the same way pkg-sysroot extends pkg-payload's.
-    let mut all_pending: Vec<(PathBuf, u32)> = Vec::new();
 
     // Origin-repo display names, by chain-repo root. Drives the
     // `repo:pkg` coordinate in the assembled-sysroot listing.
@@ -1308,26 +1419,23 @@ fn assemble_sysroot_if_needed(
     // still-lib64-split dep's `/usr/lib64/*` content. usrmerge_lib64 (after
     // all passes) re-collapses it into the canonical `/usr/lib64 -> lib`.
     crate::floor_cache::desymlink_lib64(&sysroot_dir)?;
-    all_pending.extend(
-        floor
-            .pending
-            .iter()
-            .map(|(rel, mode)| (sysroot_dir.join(rel), *mode)),
-    );
-    let mut installed_pkgs: Vec<String> = floor
+    let all_pending: Vec<(PathBuf, u32)> = floor
+        .pending
+        .iter()
+        .map(|(rel, mode)| (sysroot_dir.join(rel), *mode))
+        .collect();
+    let installed_pkgs: Vec<String> = floor
         .installed
         .iter()
         .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels)))
         .collect();
     // Structured input set for the buildroot-attestation record, tagged
     // by provisioning pass. Built alongside the human-readable listing.
-    let mut inputs: Vec<pkg_format::provenance::InputRef> = floor
+    let inputs: Vec<pkg_format::provenance::InputRef> = floor
         .installed
         .iter()
         .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "floor"))
         .collect();
-    let mut total_pkgs = floor.installed.len();
-    let mut total_bytes = floor.bytes;
 
     // The declared build deps installed by the direct passes below (needed,
     // host_only, probe tools). Seeds for the runtime-requires closure pass:
@@ -1340,7 +1448,19 @@ fn assemble_sysroot_if_needed(
     // docs/design/autobuilder.md). Ownership is by package name, so
     // collecting both passes -- including a stage0 package later
     // shadowed by its dev rebuild of the same name -- is harmless.
-    let mut closure_manifests = collect_closure_manifests(&floor.installed, &floor_chain);
+    let mut passes = SysrootPasses {
+        sysroot: &sysroot_dir,
+        stage_repos,
+        upstream_cache,
+        pins_soft,
+        all_pending,
+        installed_pkgs,
+        inputs,
+        total_pkgs: floor.installed.len(),
+        total_bytes: floor.bytes,
+        closure_manifests: collect_closure_manifests(&floor.installed, &floor_chain),
+        repo_labels,
+    };
     // Manifests staged for the recipe's OWN declared build-deps (the dev and
     // host_only passes below), kept apart from `closure_manifests`, which also
     // carries the floor, injected tools and the runtime closure. Only these
@@ -1374,6 +1494,7 @@ fn assemble_sysroot_if_needed(
     // subpkgs against our names and resolve incompletely.
     let genuine_deps = collect_registry_closure(recipe);
     let cross_deps = with_strip_toolchain(genuine_deps.clone(), strip);
+    // Every pass below resolves overlay-first, then from the buildroot.
     let mut chain: Vec<&Path> = overlay_repos.clone();
     chain.push(stage0.root.as_path());
     let enum_repos: Vec<&Path> = if wholesale_floor {
@@ -1387,61 +1508,20 @@ fn assemble_sysroot_if_needed(
     let dev_pins = needed_pass_pins(pins, recipe.name.as_str(), &genuine_deps, strip);
     let dev_install = pkg_sysroot::expand(&cross_deps, pkg_sysroot::Context::Build, &enum_repos, &dev_pins, pins_soft)?;
     if enforce_hard_pins {
-        let unbacked = hard_pin_unbacked(&cross_deps, &enum_repos, &dev_pins)?;
-        if !unbacked.is_empty() {
-            return Err(Error::PinUnbacked {
-                message: format!(
-                    "cross-recipe build dep(s) pinned ahead of any built artifact: {}. \
-                     Build the pinned N-V-R into the closure store or stage repo before \
-                     this member.",
-                    unbacked.join(", "),
-                ),
-            });
-        }
+        refuse_unbacked("cross-recipe build dep(s)", &cross_deps, &enum_repos, &dev_pins)?;
     }
-    if !dev_install.is_empty() {
-        fetch_on_demand(stage_repos, upstream_cache, &chain, &dev_install)?;
-        let (summary1, pending1) = pkg_sysroot::assemble_deferred_dir_chmod(
-            &pkg_sysroot::AssembleRequest {
-                stage_repos: &chain,
-                install: &dev_install,
-                context: pkg_sysroot::Context::Build,
-                sysroot: &sysroot_dir,
-                // Same injected-tool/self-pin-dropped map the enumeration used,
-                // so assembly resolves the strip toolchain to the newest built
-                // elfutils instead of the unbuilt pinned N-V-R.
-                pins: &dev_pins,
-                soft_pins: pins_soft,
-            },
-        )
-        .map_err(|e| Error::Publish {
-            message: format!("sysroot assembly (cross-recipe pass) failed: {e}"),
-        })?;
-        all_pending.extend(pending1);
-        installed_pkgs.extend(
-            summary1
-                .installed
-                .iter()
-                .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-        );
-        inputs.extend(
-            summary1
-                .installed
-                .iter()
-                .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "build_dep")),
-        );
-        total_pkgs += summary1.installed.len();
-        total_bytes += summary1.bytes_extracted;
-        seed_installed.extend(summary1.installed.iter().cloned());
-        let staged1 = collect_closure_manifests(&summary1.installed, &chain);
-        // `cross_deps` is `genuine_deps` plus the INJECTED strip toolchain, so
-        // filter the latter back out before it can seed the inherited-pkgconfig
-        // harvest -- see `dev_pass_declared`. `closure_manifests` still takes
-        // the full set: the toolchain is genuinely staged, it just is not a
-        // thing the recipe asked for.
-        declared_manifests.extend(dev_pass_declared(&staged1, &genuine_deps, strip));
-        closure_manifests.extend(staged1);
-    }
+    // Same injected-tool/self-pin-dropped map the enumeration used, so
+    // assembly resolves the strip toolchain to the newest built elfutils
+    // instead of the unbuilt pinned N-V-R.
+    let (installed, staged) =
+        passes.install("cross-recipe", "build_dep", &chain, &dev_install, pkg_sysroot::Context::Build, &dev_pins)?;
+    seed_installed.extend(installed);
+    // `cross_deps` is `genuine_deps` plus the INJECTED strip toolchain, so
+    // filter the latter back out before it can seed the inherited-pkgconfig
+    // harvest -- see `dev_pass_declared`. `closure_manifests` still takes
+    // the full set: the toolchain is genuinely staged, it just is not a
+    // thing the recipe asked for.
+    declared_manifests.extend(dev_pass_declared(&passes.closure_manifests[staged], &genuine_deps, strip));
 
     // Provision `[build_deps].host_only` tools: a host-only dep is a build
     // tool, not a link dep of this stage. Resolve it current-level-first
@@ -1467,8 +1547,6 @@ fn assemble_sysroot_if_needed(
         .filter(|n| !is_pkgconfig_dep(n))
         .collect();
     if !host_only_names.is_empty() {
-        let mut host_chain: Vec<&Path> = overlay_repos.clone();
-        host_chain.push(stage0.root.as_path());
         // Drop the self-pin: a recipe that host_only-depends on itself (rust's
         // bootstrap snapshot) is stamped in pins.toml at its own target N-V-R,
         // which is exactly the build that does not exist yet. Honoring it makes
@@ -1481,58 +1559,17 @@ fn assemble_sysroot_if_needed(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let host_install =
-            pkg_sysroot::expand(&host_only_names, pkg_sysroot::Context::Host, &host_chain, &host_pins, pins_soft)?;
+            pkg_sysroot::expand(&host_only_names, pkg_sysroot::Context::Host, &chain, &host_pins, pins_soft)?;
         if enforce_hard_pins {
-            let unbacked = hard_pin_unbacked(&host_only_names, &host_chain, &host_pins)?;
-            if !unbacked.is_empty() {
-                return Err(Error::PinUnbacked {
-                    message: format!(
-                        "host_only build tool(s) pinned ahead of any built artifact: {}. \
-                         Build the pinned N-V-R into the closure store or stage repo before \
-                         this member.",
-                        unbacked.join(", "),
-                    ),
-                });
-            }
+            refuse_unbacked("host_only build tool(s)", &host_only_names, &chain, &host_pins)?;
         }
-        if !host_install.is_empty() {
-            fetch_on_demand(stage_repos, upstream_cache, &host_chain, &host_install)?;
-            let (summary_host, pending_host) = pkg_sysroot::assemble_deferred_dir_chmod(
-                &pkg_sysroot::AssembleRequest {
-                    stage_repos: &host_chain,
-                    install: &host_install,
-                    context: pkg_sysroot::Context::Host,
-                    sysroot: &sysroot_dir,
-                    // Same self-pin-dropped map the enumeration used: with the
-                    // full pins the assembler would re-resolve the recipe's own
-                    // host_only at its unbuilt target N-V-R and fail hard.
-                    pins: &host_pins,
-                    soft_pins: pins_soft,
-                },
-            )
-            .map_err(|e| Error::Publish {
-                message: format!("sysroot assembly (host-only tool pass) failed: {e}"),
-            })?;
-            all_pending.extend(pending_host);
-            installed_pkgs.extend(
-                summary_host
-                    .installed
-                    .iter()
-                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-            );
-            inputs.extend(
-                summary_host
-                    .installed
-                    .iter()
-                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "host_only")),
-            );
-            total_pkgs += summary_host.installed.len();
-            total_bytes += summary_host.bytes_extracted;
-            seed_installed.extend(summary_host.installed.iter().cloned());
-            let staged_host = collect_closure_manifests(&summary_host.installed, &host_chain);
-            declared_manifests.extend(staged_host.iter().cloned());
-            closure_manifests.extend(staged_host);
-        }
+        // Same self-pin-dropped map the enumeration used: with the full pins
+        // the assembler would re-resolve the recipe's own host_only at its
+        // unbuilt target N-V-R and fail hard.
+        let (installed, staged) =
+            passes.install("host-only tool", "host_only", &chain, &host_install, pkg_sysroot::Context::Host, &host_pins)?;
+        seed_installed.extend(installed);
+        declared_manifests.extend(passes.closure_manifests[staged].iter().cloned());
     }
 
     // Provision the winning probe's build-system tool(s) (cmake, meson,
@@ -1544,8 +1581,6 @@ fn assemble_sysroot_if_needed(
     // that need it. `probe_tools` is empty unless buildroot.toml maps the
     // detected probe to packages, so this is inert by default.
     if !probe_tools.is_empty() {
-        let mut tool_chain: Vec<&Path> = overlay_repos.clone();
-        tool_chain.push(stage0.root.as_path());
         // Host semantics: a build-system tool is run, not linked, so take
         // its bin/data/lib and never its dev.
         //
@@ -1558,54 +1593,13 @@ fn assemble_sysroot_if_needed(
         // treatment the needed pass gives the injected strip toolchain.
         let tool_pins = injected_tool_pins(pins, recipe.name.as_str(), probe_tools);
         let tool_install =
-            pkg_sysroot::expand(probe_tools, pkg_sysroot::Context::Host, &tool_chain, &tool_pins, pins_soft)?;
+            pkg_sysroot::expand(probe_tools, pkg_sysroot::Context::Host, &chain, &tool_pins, pins_soft)?;
         if enforce_hard_pins {
-            let unbacked = hard_pin_unbacked(probe_tools, &tool_chain, &tool_pins)?;
-            if !unbacked.is_empty() {
-                return Err(Error::PinUnbacked {
-                    message: format!(
-                        "probe build tool(s) pinned ahead of any built artifact: {}. \
-                         Build the pinned N-V-R into the closure store or stage repo before \
-                         this member.",
-                        unbacked.join(", "),
-                    ),
-                });
-            }
+            refuse_unbacked("probe build tool(s)", probe_tools, &chain, &tool_pins)?;
         }
-        if !tool_install.is_empty() {
-            fetch_on_demand(stage_repos, upstream_cache, &tool_chain, &tool_install)?;
-            let (summary_tools, pending_tools) = pkg_sysroot::assemble_deferred_dir_chmod(
-                &pkg_sysroot::AssembleRequest {
-                    stage_repos: &tool_chain,
-                    install: &tool_install,
-                    context: pkg_sysroot::Context::Host,
-                    sysroot: &sysroot_dir,
-                    pins: &tool_pins,
-                    soft_pins: pins_soft,
-                },
-            )
-            .map_err(|e| Error::Publish {
-                message: format!("sysroot assembly (probe-tool pass) failed: {e}"),
-            })?;
-            all_pending.extend(pending_tools);
-            installed_pkgs.extend(
-                summary_tools
-                    .installed
-                    .iter()
-                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-            );
-            inputs.extend(
-                summary_tools
-                    .installed
-                    .iter()
-                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "probe_tool")),
-            );
-            total_pkgs += summary_tools.installed.len();
-            total_bytes += summary_tools.bytes_extracted;
-            seed_installed.extend(summary_tools.installed.iter().cloned());
-            closure_manifests
-                .extend(collect_closure_manifests(&summary_tools.installed, &tool_chain));
-        }
+        let (installed, _) =
+            passes.install("probe-tool", "probe_tool", &chain, &tool_install, pkg_sysroot::Context::Host, &tool_pins)?;
+        seed_installed.extend(installed);
     }
 
     // Runtime-requires closure. The passes above stage the declared build-dep
@@ -1615,45 +1609,9 @@ fn assemble_sysroot_if_needed(
     // any provider the floor does not already carry. Resolved overlay-first
     // then from the buildroot, the same chain and pins the direct passes use.
     // See docs/design/buildroot.md.
-    {
-        let mut closure_chain: Vec<&Path> = overlay_repos.clone();
-        closure_chain.push(stage0.root.as_path());
-        let extra_specs =
-            runtime_closure_specs(&closure_manifests, &seed_installed, &closure_chain, pins, pins_soft)?;
-        if !extra_specs.is_empty() {
-            fetch_on_demand(stage_repos, upstream_cache, &closure_chain, &extra_specs)?;
-            let (summary_rt, pending_rt) = pkg_sysroot::assemble_deferred_dir_chmod(
-                &pkg_sysroot::AssembleRequest {
-                    stage_repos: &closure_chain,
-                    install: &extra_specs,
-                    context: pkg_sysroot::Context::Build,
-                    sysroot: &sysroot_dir,
-                    pins,
-                    soft_pins: pins_soft,
-                },
-            )
-            .map_err(|e| Error::Publish {
-                message: format!("sysroot assembly (runtime-closure pass) failed: {e}"),
-            })?;
-            all_pending.extend(pending_rt);
-            installed_pkgs.extend(
-                summary_rt
-                    .installed
-                    .iter()
-                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-            );
-            inputs.extend(
-                summary_rt
-                    .installed
-                    .iter()
-                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "runtime_closure")),
-            );
-            total_pkgs += summary_rt.installed.len();
-            total_bytes += summary_rt.bytes_extracted;
-            closure_manifests
-                .extend(collect_closure_manifests(&summary_rt.installed, &closure_chain));
-        }
-    }
+    let extra_specs =
+        runtime_closure_specs(&passes.closure_manifests, &seed_installed, &chain, pins, pins_soft)?;
+    passes.install("runtime-closure", "runtime_closure", &chain, &extra_specs, pkg_sysroot::Context::Build, pins)?;
 
     // pkgconfig build-sysroot pass. Two things feed it.
     //
@@ -1674,52 +1632,13 @@ fn assemble_sysroot_if_needed(
     // has no `pkgconfig:` dep and its deps' `.pc` requires are all already
     // satisfied -- the overwhelmingly common case, in which the pass is
     // skipped entirely.
-    {
-        let mut pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
-        pkgconfig_reqs.extend(inherited_pkgconfig_reqs(
-            &declared_manifests,
-            &closure_manifests,
-        ));
-        pkgconfig_reqs.sort();
-        pkgconfig_reqs.dedup();
-        let mut sys_chain: Vec<&Path> = overlay_repos.clone();
-        sys_chain.push(stage0.root.as_path());
-        let sys_specs =
-            sysbuild_pkgconfig_specs(&closure_manifests, &pkgconfig_reqs, &sys_chain, pins, pins_soft)?;
-        if !sys_specs.is_empty() {
-            fetch_on_demand(stage_repos, upstream_cache, &sys_chain, &sys_specs)?;
-            let (summary_sys, pending_sys) = pkg_sysroot::assemble_deferred_dir_chmod(
-                &pkg_sysroot::AssembleRequest {
-                    stage_repos: &sys_chain,
-                    install: &sys_specs,
-                    context: pkg_sysroot::Context::Build,
-                    sysroot: &sysroot_dir,
-                    pins,
-                    soft_pins: pins_soft,
-                },
-            )
-            .map_err(|e| Error::Publish {
-                message: format!("sysroot assembly (-sys pkgconfig pass) failed: {e}"),
-            })?;
-            all_pending.extend(pending_sys);
-            installed_pkgs.extend(
-                summary_sys
-                    .installed
-                    .iter()
-                    .map(|p| format_installed(p, repo_label(&p.origin, &repo_labels))),
-            );
-            inputs.extend(
-                summary_sys
-                    .installed
-                    .iter()
-                    .map(|p| input_ref(p, repo_label(&p.origin, &repo_labels), "sys_pkgconfig")),
-            );
-            total_pkgs += summary_sys.installed.len();
-            total_bytes += summary_sys.bytes_extracted;
-            closure_manifests
-                .extend(collect_closure_manifests(&summary_sys.installed, &sys_chain));
-        }
-    }
+    let mut pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
+    pkgconfig_reqs.extend(inherited_pkgconfig_reqs(&declared_manifests, &passes.closure_manifests));
+    pkgconfig_reqs.sort();
+    pkgconfig_reqs.dedup();
+    let sys_specs =
+        sysbuild_pkgconfig_specs(&passes.closure_manifests, &pkgconfig_reqs, &chain, pins, pins_soft)?;
+    passes.install("-sys pkgconfig", "sys_pkgconfig", &chain, &sys_specs, pkg_sysroot::Context::Build, pins)?;
 
     // Collapse a lib64 seed sysroot to single-libdir (`/usr/lib`, with
     // `/usr/lib64 -> lib`) so a lib-only toolchain builds against it
@@ -1732,6 +1651,15 @@ fn assemble_sysroot_if_needed(
     // no-op once `/usr/lib64` is already a symlink (any lib-only stage),
     // so a self-hosting chain passes through unchanged.
     crate::floor_cache::usrmerge_lib64(&sysroot_dir)?;
+    let SysrootPasses {
+        mut all_pending,
+        installed_pkgs,
+        inputs,
+        total_pkgs,
+        total_bytes,
+        closure_manifests,
+        ..
+    } = passes;
     for (p, _) in all_pending.iter_mut() {
         if let Some(np) = p
             .strip_prefix(&sysroot_dir)
@@ -1777,7 +1705,7 @@ fn assemble_sysroot_if_needed(
     for line in &installed_pkgs {
         eprintln!("  {line}");
     }
-    Ok(Some((sysroot_dir, closure_manifests, inputs)))
+    Ok((sysroot_dir, closure_manifests, inputs))
 }
 
 /// Run `systemd-sysusers --root=<sysroot>` so the assembled floor gets
@@ -3441,6 +3369,64 @@ mod tests {
             hard_pin_unbacked(&names, &repos, &pins).unwrap(),
             vec!["openssl=3.5.6-2".to_string()],
         );
+    }
+
+    #[test]
+    fn refuse_unbacked_names_the_pass_and_the_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closure-store");
+        let meta = repo_layout::pkgs_path(&store, "openssl", "dev", "3.5.6", 1, "x86_64").unwrap();
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+        let names = vec!["openssl".to_string()];
+        let repos: Vec<&Path> = vec![store.as_path()];
+        let mut pins: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        pins.insert("openssl".to_string(), ("3.5.6".to_string(), 1));
+        refuse_unbacked("probe build tool(s)", &names, &repos, &pins).unwrap();
+
+        pins.insert("openssl".to_string(), ("3.5.6".to_string(), 2));
+        let err = refuse_unbacked("probe build tool(s)", &names, &repos, &pins).unwrap_err();
+        assert!(
+            matches!(&err, Error::PinUnbacked { message }
+                if message.starts_with("probe build tool(s) pinned ahead of any built artifact: openssl=3.5.6-2.")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_sysroot_pass_failure_names_its_pass_and_an_empty_one_is_inert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let missing = tmp.path().join("no-such-repo");
+        let mut passes = SysrootPasses {
+            sysroot: &sysroot,
+            stage_repos: &[],
+            upstream_cache: tmp.path(),
+            pins_soft: false,
+            repo_labels: Vec::new(),
+            all_pending: Vec::new(),
+            installed_pkgs: Vec::new(),
+            inputs: Vec::new(),
+            total_pkgs: 0,
+            total_bytes: 0,
+            closure_manifests: Vec::new(),
+        };
+        let chain: Vec<&Path> = vec![missing.as_path()];
+        let pins = BTreeMap::new();
+
+        let (installed, staged) =
+            passes.install("probe-tool", "probe_tool", &chain, &[], pkg_sysroot::Context::Host, &pins).unwrap();
+        assert!(installed.is_empty() && staged.is_empty());
+        assert!(!sysroot.exists());
+
+        let err = passes
+            .install("probe-tool", "probe_tool", &chain, &["cmake".to_string()], pkg_sysroot::Context::Host, &pins)
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Publish { message } if message.starts_with("sysroot assembly (probe-tool pass) failed: ")),
+            "{err:?}"
+        );
+        assert_eq!(passes.total_pkgs, 0);
     }
 
     #[test]
