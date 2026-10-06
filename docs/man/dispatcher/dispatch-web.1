@@ -1,213 +1,164 @@
-.TH DISPATCH\-WEB 1 "2026-10-05" "Ur Project" "Ur Project Manual"
-.SH NAME
-dispatch-web \- web UI and HTTP proxy for the dispatcher build host
-.SH SYNOPSIS
-.B dispatch\-web serve
-.RB [ \-\-root
-.IR DIR ]
-.RB [ \-\-listen
-.IR ADDR:PORT ]
-.RB [ \-\-allow\-host
-.IR NAME ]...
-.RB [ \-\-designer\-dir
-.IR DIR ]
-.RB [ \-\-stage\-repo
-.IR DIR ]
-.RB [ \-\-scratch\-root
-.IR DIR ]
-.RB [ \-\-auth\-verify\-key\-file
-.IR PATH ]
-.br
-.B dispatch\-web serve
-.RB [ \-\-config
-.IR PATH ]
-.RB [ \-\-socket
-.IR PATH ]
-.RB [ \-\-listen
-.IR ADDR:PORT ]
-.RB [ \-\-allow\-host
-.IR NAME ]...
-.br
-.B dispatch\-web check\-config
-.I PATH
-.br
-.B dispatch\-web version
-.SH DESCRIPTION
-.B dispatch\-web
-serves the build host's web dashboard and proxies the browser to the
-dispatcher, designer-api, license-api, cve-api and malware-api, which listen
-on Unix sockets only. The dashboard is read-only by default: proxied reads
-carry a Viewer-role token that
-.B dispatch\-web
-holds, and every write needs the caller's own token.
+.TH "DISPATCH\-WEB" 1
+
+.SH "NAME"
 .PP
-It runs as
-.B dispatch\-web.service
-under the
-.B dispatch
-user.
-.SH LISTENER
-The listener is
-.B 127.0.0.1:8081
-unless the operator widens it. On a deployed host, widen it in the
-.B [web]
-table of
-.BR dispatch.toml (5),
-not in a unit drop-in:
+dispatch\-web \- web UI and HTTP proxy for the dispatcher build host
+
+.SH "SYNOPSIS"
 .PP
-.EX
+\f[CR]dispatch\-web serve\f[R] [\f[CR]\-\-root\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-listen\f[R] \f[I]ADDR:PORT\f[R]] [\f[CR]\-\-allow\-host\f[R] \f[I]NAME\f[R]]\.\.\. [\f[CR]\-\-designer\-dir\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-stage\-repo\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-scratch\-root\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-auth\-verify\-key\-file\f[R] \f[I]PATH\f[R]]
+.PP
+\f[CR]dispatch\-web serve\f[R] [\f[CR]\-\-config\f[R] \f[I]PATH\f[R]] [\f[CR]\-\-socket\f[R] \f[I]PATH\f[R]] [\f[CR]\-\-listen\f[R] \f[I]ADDR:PORT\f[R]] [\f[CR]\-\-allow\-host\f[R] \f[I]NAME\f[R]]\.\.\.
+.PP
+\f[CR]dispatch\-web check\-config\f[R] \f[I]PATH\f[R]
+.PP
+\f[CR]dispatch\-web version\f[R]
+
+.SH "DESCRIPTION"
+.PP
+\f[CR]dispatch\-web\f[R] serves the build host's web dashboard and proxies the browser
+to the dispatcher, designer\-api, license\-api, cve\-api and malware\-api, which
+listen on Unix sockets only\. The dashboard is read\-only by default: proxied
+reads carry a Viewer\-role token that \f[CR]dispatch\-web\f[R] holds, and every write
+needs the caller's own token\.
+.PP
+It runs as \f[CR]dispatch\-web\.service\f[R] under the \f[CR]dispatch\f[R] user\.
+
+.SH "LISTENER"
+.PP
+The listener is \f[CR]127\.0\.0\.1:8081\f[R] unless the operator widens it\. On a deployed
+host, widen it in the \f[CR][web]\f[R] table of dispatch\.toml(5), not in a unit
+drop\-in:
+.RS
+.PP
+.nf
 [web]
-listen = "0.0.0.0:8081"
-allowed_hosts = ["ur\-build.lan"]
-.EE
+listen = "0\.0\.0\.0:8081"
+allowed_hosts = ["ur\-build\.lan"]
+.fi
+.RE
 .PP
-then
-.BR "systemctl restart dispatch\-web" .
-.B \-\-listen
-overrides
-.BR listen ,
-and
-.B \-\-allow\-host
-adds to
-.BR allowed_hosts .
+then run \f[CR]systemctl restart dispatch\-web\f[R]\. \f[CR]\-\-listen\f[R] overrides \f[CR]listen\f[R], and
+\f[CR]\-\-allow\-host\f[R] adds to \f[CR]allowed_hosts\f[R]\.
 .PP
-A request whose
-.B Host
-header names anything but localhost, this machine's hostname or its first
-label, an IP literal, or an allowed host is refused with 421 Misdirected
-Request. That stops a web page in a LAN browser from reading the dashboard by
-DNS rebinding. A browser that reaches the UI by a DNS name the machine does
-not call itself needs that name in
-.BR allowed_hosts .
+A request whose \f[CR]Host\f[R] header names anything but localhost, this machine's
+hostname or its first label, an IP literal, or an allowed host is refused with
+421 Misdirected Request\. That stops a web page in a LAN browser from reading
+the dashboard by DNS rebinding\. A browser that reaches the UI by a DNS name the
+machine does not call itself needs that name in \f[CR]allowed_hosts\f[R]\.
 .PP
-Anyone who can reach a widened listener reads the dashboard. Widen it only on
-a trusted network.
-.SH COMMANDS
-.SS serve (layout mode)
-The default. Every path comes from the deployment layout: the dispatcher
-socket under
-.IR /run/dispatcher/ ,
-keys, journals and repos under
-.IR /var/lib/dispatcher/ ,
-caches under
-.IR /var/cache/dispatcher/ ,
-and the
-.B [web]
-table of
-.IR /etc/dispatcher/dispatch.toml .
-A missing
-.I dispatch.toml
-or
-.B [web]
-table means the defaults. An unreadable or malformed file, an unknown key in
-.BR [web] ,
-or an address that does not parse fails startup.
+Anyone who can reach a widened listener reads the dashboard\. Widen it only on
+a trusted network\.
+
+.SH "COMMANDS"
+
+.SS "serve (layout mode)"
 .PP
-The Viewer token is read from
-.IR /var/lib/dispatcher/keys/viewer.token ;
-failing that, one is minted in-process from the auth seed and renewed at half
-its 24-hour life. With neither, the server starts and dispatcher reads return
-401.
-.TP
-.BI \-\-root " DIR"
-Re-root the whole layout under
-.IR DIR ,
-for a test tree.
-.TP
-.BI \-\-listen " ADDR:PORT"
-Bind address, overriding
-.BR "[web] listen" .
-.TP
-.BI \-\-allow\-host " NAME"
-Accept
-.I NAME
-as a
-.B Host
-header, in addition to
-.BR "[web] allowed_hosts" .
-Repeatable.
-.TP
-.BI \-\-designer\-dir " DIR"
-Read the designer journal from
-.IR DIR /journal.sqlite.
-.TP
-.BI \-\-stage\-repo " DIR"
-Pin the trust and packages views to the repo at
-.IR DIR .
-.TP
-.BI \-\-scratch\-root " DIR"
-Read scratch build output from
-.IR DIR .
-.TP
-.BI \-\-auth\-verify\-key\-file " PATH"
-The token verify key, in place of the layout's.
-.SS serve (explicit-config mode)
-Selected by
-.B \-\-config
-or
-.BR \-\-socket .
-Reads a standalone TOML config, by default
-.I /etc/dispatch/web.toml
-(missing means defaults), and proxies only the dispatcher socket. For
-development; a deployed host uses layout mode.
-.TP
-.BI \-\-config " PATH"
-The config file.
-.TP
-.BI \-\-socket " PATH"
-The dispatcher socket.
-.TP
-.BR \-\-listen ", " \-\-allow\-host
-As in layout mode.
-.SS check\-config
-Parse and validate an explicit-mode config file without starting the server.
-Prints
-.B ok
-and exits 0, or prints the error.
-.SS version
-Print the version.
-.SH EXIT STATUS
-.TP
-.B 0
-Success.
-.TP
-.B 1
-A runtime or configuration error.
-.TP
-.B 2
-A usage error: a missing or unknown subcommand or flag.
-.SH FILES
-.TP
-.I /etc/dispatcher/dispatch.toml
-The
-.B [web]
-table.
-.TP
-.I /var/lib/dispatcher/keys/viewer.token
-A pre-minted Viewer token, used in preference to minting.
-.TP
-.I /var/lib/dispatcher/keys/auth.seed
-The auth seed a Viewer token is minted from.
-.TP
-.I /run/dispatcher/api.sock
-The dispatcher socket.
-.SH EXAMPLES
-.SS Reach the UI from a laptop without widening the listener
+The default\. Every path comes from the deployment layout: the dispatcher
+socket under \f[CR]/run/dispatcher/\f[R], keys, journals and repos under
+\f[CR]/var/lib/dispatcher/\f[R], caches under \f[CR]/var/cache/dispatcher/\f[R], and the \f[CR][web]\f[R]
+table of \f[CR]/etc/dispatcher/dispatch\.toml\f[R]\. A missing \f[CR]dispatch\.toml\f[R] or \f[CR][web]\f[R]
+table means the defaults\. An unreadable or malformed file, an unknown key in
+\f[CR][web]\f[R], or an address that does not parse fails startup\.
 .PP
-.EX
-ssh \-L 8081:127.0.0.1:8081 build\-host
-.EE
+The Viewer token is read from \f[CR]/var/lib/dispatcher/keys/viewer\.token\f[R]; failing
+that, one is minted in\-process from the auth seed and renewed at half its
+24\-hour life\. With neither, the server starts and dispatcher reads return 401\.
+.TP
+\f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
+Re\-root the whole layout under \f[I]DIR\f[R], for a test tree\.
+.TP
+\f[B]\f[CB]\-\-listen\f[B] \f[BI]ADDR:PORT\f[B]\f[R]
+Bind address, overriding \f[CR][web] listen\f[R]\.
+.TP
+\f[B]\f[CB]\-\-allow\-host\f[B] \f[BI]NAME\f[B]\f[R]
+Accept \f[I]NAME\f[R] as a \f[CR]Host\f[R] header, in addition to \f[CR][web] allowed_hosts\f[R]\.
+Repeatable\.
+.TP
+\f[B]\f[CB]\-\-designer\-dir\f[B] \f[BI]DIR\f[B]\f[R]
+Read the designer journal from \f[I]DIR\f[R]\f[CR]/journal\.sqlite\f[R]\.
+.TP
+\f[B]\f[CB]\-\-stage\-repo\f[B] \f[BI]DIR\f[B]\f[R]
+Pin the trust and packages views to the repo at \f[I]DIR\f[R]\.
+.TP
+\f[B]\f[CB]\-\-scratch\-root\f[B] \f[BI]DIR\f[B]\f[R]
+Read scratch build output from \f[I]DIR\f[R]\.
+.TP
+\f[B]\f[CB]\-\-auth\-verify\-key\-file\f[B] \f[BI]PATH\f[B]\f[R]
+The token verify key, in place of the layout's\.
+
+.SS "serve (explicit\-config mode)"
 .PP
-then open
-.BR http://localhost:8081/ .
-.SS Try a wider bind once, without editing dispatch.toml
+Selected by \f[CR]\-\-config\f[R] or \f[CR]\-\-socket\f[R]\. Reads a standalone TOML config, by
+default \f[CR]/etc/dispatch/web\.toml\f[R] (missing means defaults), and proxies only the
+dispatcher socket\. For development; a deployed host uses layout mode\.
+.TP
+\f[B]\f[CB]\-\-config\f[B] \f[BI]PATH\f[B]\f[R]
+The config file\.
+.TP
+\f[B]\f[CB]\-\-socket\f[B] \f[BI]PATH\f[B]\f[R]
+The dispatcher socket\.
+.TP
+\f[B]\f[CB]\-\-listen\f[B], \f[CB]\-\-allow\-host\f[B]\f[R]
+As in layout mode\.
+
+.SS "check\-config"
 .PP
-.EX
-sudo \-u dispatch dispatch\-web serve \-\-listen 0.0.0.0:8082 \e
-    \-\-allow\-host build\-host.example.org
-.EE
-.SH SEE ALSO
-.BR dispatch.toml (5)
+Parse and validate an explicit\-mode config file without starting the server\.
+Prints \f[CR]ok\f[R] and exits 0, or prints the error\.
+
+.SS "version"
 .PP
-.IR docs/components/dispatch-web.md ,
-.IR docs/design/deployment-layout.md
+Print the version\.
+
+.SH "EXIT STATUS"
+.TP
+\f[B]\f[CB]0\f[B]\f[R]
+Success\.
+.TP
+\f[B]\f[CB]1\f[B]\f[R]
+A runtime or configuration error\.
+.TP
+\f[B]\f[CB]2\f[B]\f[R]
+A usage error: a missing or unknown subcommand or flag\.
+
+.SH "FILES"
+.TP
+\f[B]\f[CB]/etc/dispatcher/dispatch\.toml\f[B]\f[R]
+The \f[CR][web]\f[R] table\.
+.TP
+\f[B]\f[CB]/var/lib/dispatcher/keys/viewer\.token\f[B]\f[R]
+A pre\-minted Viewer token, used in preference to minting\.
+.TP
+\f[B]\f[CB]/var/lib/dispatcher/keys/auth\.seed\f[B]\f[R]
+The auth seed a Viewer token is minted from\.
+.TP
+\f[B]\f[CB]/run/dispatcher/api\.sock\f[B]\f[R]
+The dispatcher socket\.
+
+.SH "EXAMPLES"
+.PP
+Reach the UI from a laptop without widening the listener:
+.RS
+.PP
+.nf
+ssh \-L 8081:127\.0\.0\.1:8081 build\-host
+.fi
+.RE
+.PP
+then open \f[CR]http://localhost:8081/\f[R]\.
+.PP
+Try a wider bind once, without editing \f[CR]dispatch\.toml\f[R]:
+.RS
+.PP
+.nf
+sudo \-u dispatch dispatch\-web serve \-\-listen 0\.0\.0\.0:8082 \e
+    \-\-allow\-host build\-host\.example\.org
+.fi
+.RE
+
+.SH "SEE ALSO"
+.PP
+dispatch\.toml(5)
+.PP
+\f[CR]docs/components/dispatch\-web\.md\f[R], \f[CR]docs/design/deployment\-layout\.md\f[R]
