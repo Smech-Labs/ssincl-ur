@@ -500,10 +500,7 @@ fn router(
             paths: local_paths.clone(),
         });
 
-    // The published image store. Read locally for the same reason packages
-    // are: it is a projection of files under the data dir, and the daemon
-    // holds nothing about a published build that the build's own manifest
-    // does not already say.
+    // Read locally: the daemon knows nothing a build's own manifest does not.
     let local_img = Router::new()
         .route("/local/images", get(serve_local_images))
         .route(

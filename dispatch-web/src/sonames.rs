@@ -1,25 +1,8 @@
-//! Who ships a soname inside one closure store.
+//! Who ships a soname inside one closure store, so a soname-abi refusal
+//! can point at the candidate to accept first.
 //!
-//! The soname-abi promotion gate refuses a candidate that links a library
-//! interface no repo in its promotion path offers yet, and the refusal
-//! names the soname. The operator's next question is always the same one:
-//! is the package that ships it already sitting in this closure, waiting
-//! for review? Accepting that one first clears the gate, because a staged
-//! batch flushes together.
-//!
-//! The journal cannot answer it -- the relationship lives in the
-//! candidates' `pkg-meta`, not in any table -- and guessing a recipe name
-//! out of the soname answers it for 1 candidate in 48 on a live KDE/GNOME
-//! closure (`libKF6ConfigCore.so.6` is shipped by `kconfig`). So: walk the
-//! store and read it.
-//!
-//! Deliberately no ABI token and no newest-N-V-R selection, both of which
-//! the gate already did with designer's own pointer-aware implementation.
-//! All this adds is the provider's *identity*, and no N-V-R choice can
-//! change that -- every release of `kconfig` is still `kconfig`. Answering
-//! "is the floor met" here would mean re-deriving a gate verdict from a
-//! second, worse copy of the gate, which is the one thing the review
-//! surface must never do.
+//! Only the provider's identity: the floor verdict stays with designer's
+//! gate, never a second copy of it here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

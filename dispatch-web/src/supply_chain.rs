@@ -1,67 +1,14 @@
-//! Local rust supply-chain read endpoint.
+//! `GET /local/supply-chain`: coherence, wave heads and recipe drift over
+//! the `rustlib:` graph.
 //!
-//! `GET /local/supply-chain` -- not proxied. Three gates over the
-//! `rustlib:` graph, each one a check that is run by hand today:
-//! **coherence**, **wave heads** and **recipe drift**.
-//!
-//! **Coherence.**
-//! A `rustlib:` require is an exact hash match. There is no compatible
-//! fallback the way a lingering `.so.N` gives one, so a require naming a
-//! hash nothing provides is a package that can no longer be rebuilt, and
-//! at promotion it is a refused flush. The dangling count is therefore
-//! the flush predictor, and zero is the only good answer.
-//!
-//! **The graph comes from `metadata/resolve-index`, never from the
-//! manifest tree.** The index is one zstd artifact carrying every current
-//! manifest minus the `[[files]]` bulk (2.7 MiB over Common's ~19k
-//! manifests), and `pkg_format::index::decode` is its only reader.
-//! Walking `pkgs/**/pkg-meta` would be thousands of opens per request for
-//! the same answer. It is also the correctness argument: the index is the
-//! projection `pkg-resolve` itself consumes, so coherence here cannot
-//! disagree with what resolution does at install time. A repo with no
-//! index reports unavailable rather than falling back to a walk.
-//!
-//! Only the current set is in the index, which is exactly the question
-//! being asked: superseded builds are not consumers any more.
-//!
-//! **Wave heads.**
-//! A lock closure lands all-or-none, so the question that matters is
-//! which member the set is still waiting for. The closure's own
-//! per-state target counts do not answer it: one closure can hold
-//! several plans plus unplanned hand-filed targets, and a single
-//! `blocked` count says nothing about which plan is held. The plan
-//! arithmetic here mirrors designer's `incomplete_plans` exactly --
-//! notably that an `Abandoned` member leaves the denominator, because a
-//! member the operator withdrew is a decision rather than an omission
-//! and must not hold the plan forever.
-//!
-//! **Recipe drift.**
-//! A schema-5 provenance record pins the recipe a build actually ran by
-//! `recipe_bundle_sha256`, and `recipe_bundle::address` recomputes that
-//! same address from a recipe tree on disk. Drift is therefore one hash
-//! comparison per package between the registry's current tree and the
-//! tree the published build was cut from -- no history, no diff, no
-//! subprocess.
-//!
-//! Comparing addresses rather than parsed recipes is the point. A TOML
-//! diff cannot see a dropped comment and a `recipe.toml` diff cannot see
-//! a dropped `patches/` entry, and both of those have silently degraded
-//! a recipe on this instance. The bundle address covers the whole tree,
-//! bytes included, which is exactly what a rebuild would reconstruct.
-//!
-//! A record older than schema 5 carries no `recipe_bundle_sha256` at
-//! all, so drift is not answerable for it. That is reported as its own
-//! total rather than folded into either "clean" or "unreadable": a
-//! package built before the attestation upgrade is not known-good, and
-//! it is not broken either.
-//!
-//! The registry to compare against is read from the record's own
-//! `buildroot.registry` rather than guessed from the repo name, so the
-//! mapping is self-describing. The record's `registry_sha` would pin the
-//! registry commit too, but `autobuilder-core` writes it empty today, so
-//! there is nothing to join a package to a revision with -- which is why
-//! "what was silently dropped between two revisions" is deliberately not
-//! a gate here.
+//! The graph comes from `metadata/resolve-index`, the projection
+//! `pkg-resolve` consumes, so coherence cannot disagree with install-time
+//! resolution; a repo without one reports unavailable, never a walk.
+//! Wave-head arithmetic mirrors designer's `incomplete_plans` (an
+//! `Abandoned` member leaves the denominator). Drift compares
+//! `recipe_bundle::address` with the record's `recipe_bundle_sha256`
+//! because a TOML diff misses dropped comments and `patches/` entries;
+//! a pre-schema-5 record is counted as unpinned, neither clean nor broken.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -215,14 +162,25 @@ pub struct DriftTotals {
     pub unreadable: u64,
 }
 
+/// Declared in wire-name order: rows sort by class, and the SPA lists them
+/// in that order.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum DriftClass {
+    /// Registry tree and built tree hash differently.
+    Modified,
+    /// A published package with no registry recipe.
+    Orphaned,
+    /// A registry recipe with nothing published.
+    Unbuilt,
+    /// The provenance chain broke; `detail` says where.
+    Unreadable,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct DriftRow {
     pub package: String,
-    /// `modified`  -- registry tree and built tree hash differently.
-    /// `unbuilt`   -- a registry recipe with nothing published.
-    /// `orphaned`  -- a published package with no registry recipe.
-    /// `unreadable`-- the provenance chain broke; `detail` says where.
-    pub class: String,
+    pub class: DriftClass,
     pub registry: Option<String>,
     pub built_version: Option<String>,
     pub built_release: Option<u32>,
@@ -558,8 +516,8 @@ pub(crate) fn drift(
             Ok(Compared::Drifted(registry, row)) => {
                 registries.insert(registry);
                 let row = *row;
-                match row.class.as_str() {
-                    "modified" => totals.modified += 1,
+                match row.class {
+                    DriftClass::Modified => totals.modified += 1,
                     _ => totals.orphaned += 1,
                 }
                 rows.push(row);
@@ -568,7 +526,7 @@ pub(crate) fn drift(
                 totals.unreadable += 1;
                 rows.push(DriftRow {
                     package: (*name).to_string(),
-                    class: "unreadable".to_string(),
+                    class: DriftClass::Unreadable,
                     registry: None,
                     built_version: Some(m.package.version.clone()),
                     built_release: Some(m.package.release),
@@ -602,7 +560,7 @@ pub(crate) fn drift(
             totals.unbuilt += 1;
             rows.push(DriftRow {
                 package: name,
-                class: "unbuilt".to_string(),
+                class: DriftClass::Unbuilt,
                 registry: Some(registry.clone()),
                 built_version: None,
                 built_release: None,
@@ -615,7 +573,7 @@ pub(crate) fn drift(
         }
     }
 
-    rows.sort_by(|a, b| (&a.class, &a.package).cmp(&(&b.class, &b.package)));
+    rows.sort_by(|a, b| (a.class, &a.package).cmp(&(b.class, &b.package)));
     DriftView {
         repo: repo.to_string(),
         available: true,
@@ -690,7 +648,7 @@ fn compare_one(
             registry.clone(),
             Box::new(DriftRow {
                 package: name.to_string(),
-                class: "orphaned".to_string(),
+                class: DriftClass::Orphaned,
                 registry: Some(registry),
                 built_version: Some(m.package.version.clone()),
                 built_release: Some(m.package.release),
@@ -712,7 +670,7 @@ fn compare_one(
         registry.clone(),
         Box::new(DriftRow {
             package: name.to_string(),
-            class: "modified".to_string(),
+            class: DriftClass::Modified,
             registry: Some(registry),
             built_version: Some(m.package.version.clone()),
             built_release: Some(m.package.release),
@@ -1181,10 +1139,30 @@ mod tests {
         );
         let v = f.run(&[manifest("widget", "bin", 1)]);
         assert_eq!(v.totals.modified, 1);
-        assert_eq!(v.rows[0].class, "modified");
+        assert_eq!(v.rows[0].class, DriftClass::Modified);
         assert_eq!(v.rows[0].registry_version.as_deref(), Some("2.0"));
         assert_eq!(v.rows[0].built_version.as_deref(), Some("1.0"));
         assert_ne!(v.rows[0].built_bundle, v.rows[0].registry_bundle);
+    }
+
+    #[test]
+    fn drift_classes_keep_their_wire_names_and_sort_order() {
+        let all = [
+            DriftClass::Unreadable,
+            DriftClass::Modified,
+            DriftClass::Unbuilt,
+            DriftClass::Orphaned,
+        ];
+        let mut sorted = all;
+        sorted.sort();
+        let names: Vec<String> = sorted
+            .iter()
+            .map(|c| serde_json::to_string(c).unwrap())
+            .collect();
+        assert_eq!(names, ["\"modified\"", "\"orphaned\"", "\"unbuilt\"", "\"unreadable\""]);
+        let mut by_name = names.clone();
+        by_name.sort();
+        assert_eq!(names, by_name);
     }
 
     #[test]
@@ -1241,7 +1219,7 @@ mod tests {
         let v = f.run(&[manifest("widget", "bin", 1), manifest("other", "bin", 1)]);
         assert_eq!(v.totals.orphaned, 1);
         let row = v.rows.iter().find(|r| r.package == "widget").unwrap();
-        assert_eq!(row.class, "orphaned");
+        assert_eq!(row.class, DriftClass::Orphaned);
     }
 
     #[test]
@@ -1253,7 +1231,7 @@ mod tests {
         let v = f.run(&[manifest("widget", "bin", 1)]);
         assert_eq!(v.totals.unbuilt, 1);
         let row = v.rows.iter().find(|r| r.package == "newcomer").unwrap();
-        assert_eq!(row.class, "unbuilt");
+        assert_eq!(row.class, DriftClass::Unbuilt);
         assert_eq!(row.built_version, None);
     }
 
