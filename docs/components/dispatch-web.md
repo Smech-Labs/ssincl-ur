@@ -141,13 +141,13 @@ one binary:
   `<data-dir>/designer/journal.sqlite`; overridable via
   `--designer-dir`) read-only and projects a snapshot of
   closures + proposals + blocks + recent attempts. `GET /local/repos` enumerates every immediate child
-  of `<data-dir>/repo/` carrying `metadata/targets.json` and
+  of `<data-dir>/repos/` carrying `metadata/targets.json` and
   projects per-repo TUF version/expires + package counts;
   `GET /local/repos/{name}` returns one repo's detail plus a
   `recent_runs` walk of `<stage_root>/runs/<run-id>/`;
   `GET /local/runs` flattens runs across every repo into a
   cross-repo timeline. `GET /local/packages` reads each stage
-  repo's TUF `targets.json` under `<data-dir>/repo/<name>/`
+  repo's TUF `targets.json` under `<data-dir>/repos/<name>/`
   (overridable via `--stage-repo` for a single-repo pin) and
   projects a grouped package -> subpackage -> versions wire
   shape; every VersionView carries a `repo` tag and the
@@ -178,6 +178,22 @@ one binary:
   journal for wave heads, and the recipe registry plus each repo's
   provenance store for recipe drift. It takes `?repo=<name>` to narrow
   to one repo, the same way `/local/packages` does.
+  `GET /local/scratch` walks the scratch-publish root
+  (`Layout::scratch_repos`, overridable via `--scratch-root`) and
+  projects each scratch job's published pkg-metas.
+  `GET /local/stages` projects the bootstrap stage chain the catalog
+  declares, with each stage's built state and fixed-point attestation;
+  `GET /local/blessed` lists which repo each generation blessed
+  (`<data-dir>/config/blessed-bases.list`).
+  `GET /local/federation` and `GET /local/federated-repos` read the
+  federated upstream views under `<data-dir>/state/upstream/`, the blob
+  cache and `topology.toml` for the topology view.
+  `GET /local/search` queries the dispatcher's repo-search FTS5 index
+  (`<data-dir>/state/search.sqlite`) read-only.
+  The remaining local reads: `/local/candidates`, `/local/sets`,
+  `/local/paths`, `/local/tests`, `/local/upstreams` (plus its curator
+  writes), and the recipe inspectors `/local/recipe-nvr`,
+  `/local/recipe-toml` and `/local/recipe-files`.
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
@@ -196,8 +212,8 @@ one binary:
   verify pass belongs in a future hardening surface; the local
   views are operator-facing introspection, not the source of
   trust. Each returns 404 with a JSON reason when the
-  underlying files are missing or dispatch-web ran without a
-  data-dir. The `/local/designer` read is a read-only projection
+  underlying files are missing or dispatch-web ran in
+  explicit-config mode. The `/local/designer` read is a read-only projection
   of *what designer has proposed*; the decision actions
   (approve / reject / resolve) are not part of this projection.
   They POST through the authenticated designer-api RBAC proxy
@@ -217,7 +233,8 @@ Tier 5 (consumer of dispatcher's wire API; depends on no other Ur Project
 crates for runtime behavior).
 
 - **Depends on:**
-  - Runtime: `tokio` (single-thread runtime is sufficient), `axum`
+  - Runtime: `tokio` (multi-thread runtime, so a slow local read cannot
+    stall the proxy), `axum`
     (HTTP server + UDS client via `hyper` underneath), `hyper-util`
     for the UDS connector. Same dependency choices as `dispatcher`'s
     server side; matches the established pattern.
@@ -254,12 +271,11 @@ daemon.
 | `config`     | TOML config: listen address (default `127.0.0.1:8081`),     |
 |              | dispatcher UDS path, optional viewer-token file             |
 |              | (trust-bridge shape, see below). Unknown keys are refused.  |
-| `data_dir`   | Derives a `Config` + viewer token from a dispatcher data    |
-|              | tree (the trivial-startup `serve <data-dir>` shape).        |
-| `mint`       | In-process mint of a short-lived Viewer-role PASETO when    |
-|              | `serve <data-dir>` finds an auth seed on disk and no        |
-|              | pre-minted token. Uses the shared mint helper in            |
-|              | `autobuilder-api`.                                          |
+| `data_dir`   | Derives a `Config` + viewer token + every local root from   |
+|              | the deployment layout (layout-mode `serve`).                |
+| `mint`       | In-process mint of a 24h Viewer-role PASETO, renewed at     |
+|              | half life, when layout-mode `serve` finds an auth seed and  |
+|              | no pre-minted token.                                        |
 | `proxy`      | Forward `/api/v1/*` and SSE endpoints to the dispatcher's   |
 |              | UDS. Streams response bodies end-to-end (no buffering),     |
 |              | so SSE frames reach the browser as they arrive. Injects a   |
@@ -270,6 +286,12 @@ daemon.
 |              | so the deployed binary is self-contained.                   |
 | `server`     | Top-level wiring: build the runtime, start the HTTP server, |
 |              | install signal handlers.                                    |
+| `host_guard` | Refuses a `Host` naming another machine (421).              |
+| local reads  | One module per `/local/*` family: `catalog`, `designer`,    |
+|              | `packages`, `repos`, `scratch`, `stages`, `blessed`,        |
+|              | `federation`, `trust`, `images`, `search`, `sets`, `paths`, |
+|              | `package_tests`, `upstreams`, `supply_chain`, `sonames`,    |
+|              | `diskfree`, `recipe_nvr`.                                   |
 
 The SPA itself lives under `dispatch-web/spa/`:
 
@@ -300,50 +322,44 @@ The single binary `dispatch-web` dispatches by subcommand. `serve`
 has two forms; the first positional argument selects between them.
 
 ```
-dispatch-web serve <data-dir> [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]
-    Trivial-startup mode. Derives the dispatcher UDS path, the
-    Viewer-role token, the local catalog root, the local
-    designer journal, and the local stage-repo metadata from a
-    dispatcher data tree:
+dispatch-web serve [--root DIR] [--listen ADDR] [--designer-dir PATH] [--stage-repo PATH]
+                   [--scratch-root PATH] [--auth-verify-key-file PATH] [--allow-host NAME]...
+    Layout mode. Every path comes from the deployment layout
+    (deploy-env), re-rooted under --root DIR when given; <data-dir>
+    below is the layout's state dir:
 
-      <data-dir>/state/api.sock                       -- UDS to proxy to
-      <data-dir>/keys/viewer.token                    -- pre-minted token (preferred)
-      <data-dir>/keys/auth.seed.hex                   -- production auth seed
-      <data-dir>/keys/auth-dev.seed.hex               -- dev auth seed
-      <data-dir>/catalog/                             -- local catalog tree
-      <data-dir>/keys/owner.pub.hex                   -- catalog owner key
-      <data-dir>/keys/owner-dev.pub.hex               -- catalog owner key (dev)
-      <data-dir>/designer/journal.sqlite              -- designer journal
-      <data-dir>/repo/stage-dev/metadata/targets.json -- stage repo TUF targets
-      <data-dir>/repo/stage-dev/metadata/<N>.root.json
-      <data-dir>/repo/stage-dev/metadata/snapshot.json
-      <data-dir>/repo/stage-dev/metadata/timestamp.json -- TUF trust roots (highest <N>.root.json wins)
+      /run/dispatcher/api.sock              -- UDS to proxy to
+      <data-dir>/keys/viewer.token          -- pre-minted token (preferred)
+      <data-dir>/keys/auth.seed             -- auth seed (`dispatch init`)
+      <data-dir>/keys/auth-dev.seed.hex     -- dev auth seed
+      <data-dir>/catalog/                   -- local catalog tree
+      <data-dir>/keys/owner[-dev].pub.hex   -- catalog owner key
+      <data-dir>/designer/journal.sqlite    -- designer journal
+      <data-dir>/repos/<name>/metadata/     -- stage / release repo TUF metadata
 
     Token resolution priority is file > prod seed > dev seed > none.
-    If a seed is present and no pre-minted token, dispatch-web mints
-    a fresh Viewer-role v4.public PASETO in-process (1h expiry,
-    sub=dispatch-web). If neither file nor seed is present, the
-    server still starts but prints one stderr warning that
-    dispatcher reads will return 401.
+    With a seed and no pre-minted token, dispatch-web mints a
+    Viewer-role v4.public PASETO in-process (24h expiry, re-minted at
+    half life). With neither, the server still starts but prints one
+    stderr warning that dispatcher reads will return 401.
 
-    The local catalog + designer + packages + trust reads are
-    best-effort: missing files leave the corresponding /local/*
-    endpoint returning 404 with a JSON reason, the proxied
-    surface is unaffected.
+    The local reads are best-effort: missing files leave the
+    corresponding /local/* endpoint returning 404 with a JSON reason;
+    the proxied surface is unaffected.
 
     --listen overrides [web] listen, whose default is 127.0.0.1:8081.
     --allow-host adds to [web] allowed_hosts.
-    --designer-dir PATH overrides the conventional designer
-    journal location (the journal is then read from
-    `<PATH>/journal.sqlite`).
-    --stage-repo PATH overrides the conventional stage-repo
-    location (the metadata is then read from
-    `<PATH>/metadata/`; both /local/packages and /local/trust
-    share this directory).
+    --designer-dir PATH reads the journal from `<PATH>/journal.sqlite`.
+    --stage-repo PATH pins /local/packages and /local/trust to
+    `<PATH>/metadata/`.
+    --scratch-root PATH overrides the scratch-publish root.
+    --auth-verify-key-file PATH names the key that gates upstream
+    curation writes; it must load or startup fails. Without it the
+    key resolves from <data-dir>/keys.
 
 dispatch-web serve [--config PATH] [--listen ADDR] [--socket PATH]
     Explicit-config mode. Reads TOML config from --config; falls
-    back to /etc/dispatch/web.toml. Binds an HTTP server on
+    back to /etc/dispatch/web.toml. An unknown key is an error. Binds an HTTP server on
     --listen (or config.listen; default 127.0.0.1:8081). Forwards
     API requests to the dispatcher's UDS at --socket (or
     config.socket_path; default /run/dispatch/api.sock).
@@ -357,8 +373,9 @@ dispatch-web version
     (autobuilder-api's API_VERSION) for compatibility checks.
 ```
 
-The two `serve` forms dispatch on whether the first positional
-arg begins with `--`. Anything else is treated as `<data-dir>`.
+`--config` or `--socket` selects explicit-config mode; anything else is
+layout mode. A positional argument is refused: paths come from the
+layout.
 
 ## Public API surface
 
@@ -380,6 +397,12 @@ pub struct Config {
     /// hostname (and its first label) and IP literals. Also
     /// `--allow-host NAME`, repeatable.
     pub allowed_hosts:      Vec<String>,
+    /// RBAC upstreams; `None` leaves `/designer/v1/*`, `/license/v1/*`,
+    /// `/cve/v1/*` or `/malware/v1/*` unmounted.
+    pub designer_api_socket: Option<PathBuf>,
+    pub license_api_socket:  Option<PathBuf>,
+    pub cve_api_socket:      Option<PathBuf>,
+    pub malware_api_socket:  Option<PathBuf>,
 }
 
 pub fn load_config(path: &Path) -> Result<Config, Error>;
@@ -395,7 +418,7 @@ impl Server {
     /// The caller has already resolved the token (in-process mint,
     /// pre-minted file load, or None) and the server bypasses
     /// `config.viewer_token_path`.
-    pub fn with_token(config: Config, viewer_token: Option<String>) -> Server;
+    pub fn with_token(config: Config, viewer_token: Option<ViewerToken>) -> Server;
 
     /// Attach a local catalog root + owner-key path. When both
     /// are `Some`, `GET /local/catalog` reads, validates, and
@@ -429,40 +452,29 @@ impl Server {
     /// header indicator stays hidden.
     pub fn with_local_diskfree(self, df: LocalDiskFree) -> Server;
 
-    pub async fn run(self) -> Result<(), Error>;
+    /// Builds the multi-thread runtime and blocks on `run_async`.
+    pub fn run(self) -> Result<(), Error>;
+    pub async fn run_async(self) -> Result<(), Error>;
 }
 
-/// Derive a Config + viewer token + (optional) catalog refs from
-/// a dispatcher data tree. See "CLI surface" for the layout
-/// convention and the token resolution priority.
-pub fn resolve_data_dir(data_dir: &Path) -> Result<ResolvedDataDir, Error>;
+/// Derive a Config + viewer token + every local root from the
+/// deployment layout. See "CLI surface" for the paths and the token
+/// resolution priority.
+pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, Error>;
 
 pub struct ResolvedDataDir {
-    pub config:                  Config,
-    pub viewer_token:            Option<String>,
-    pub token_source:            TokenSource,
-    pub catalog_root:            Option<PathBuf>,  // <data-dir>/catalog if it exists
-    pub owner_key_path:          Option<PathBuf>,  // <data-dir>/keys/owner[-dev].pub.hex
-    pub designer_journal_path:   Option<PathBuf>,  // <data-dir>/designer/journal.sqlite
-    pub stage_repo_metadata_dir: Option<PathBuf>,  // <data-dir>/repo/stage-dev/metadata
+    pub config:       Config,         // socket from the layout, [web] applied
+    pub viewer_token: Option<ViewerToken>,
+    pub token_source: TokenSource,
+    // One path per local read and proxied api socket (catalog, owner key,
+    // designer journal, closures, repos, scratch, search index,
+    // orchestrator db, federation roots, topology, blessed bases,
+    // designer/license/cve/malware api sockets).
+    ...
 }
 
-pub struct LocalCatalog {
-    pub catalog_root:   Option<Arc<PathBuf>>,
-    pub owner_key_path: Option<Arc<PathBuf>>,
-}
-
-pub struct LocalDesigner {
-    pub journal_path: Option<Arc<PathBuf>>,
-}
-
-pub struct LocalPackages {
-    pub metadata_dir: Option<Arc<PathBuf>>,
-}
-
-pub struct LocalTrust {
-    pub metadata_dir: Option<Arc<PathBuf>>,
-}
+/// Each `with_local_*` takes a `Local*` struct of `Option<Arc<PathBuf>>`
+/// roots; a `None` root leaves its endpoint answering 404.
 
 pub enum TokenSource {
     File(PathBuf),
