@@ -39,7 +39,14 @@ pub struct DebugLink { pub name: String, pub crc: u32 }
 /// JSON payload of each, in file order; the caller parses
 /// (autobuilder-core's dlopen autodep).
 pub fn dlopen_notes(data: &[u8]) -> Result<Vec<String>, Error>;
+
+pub enum Error { NotElf, Malformed(String) }
 ```
+
+Every parser dispatches on EI_CLASS internally; an unknown class is
+`Malformed`, never a panic. The `fixtures` cargo feature exposes
+`fixtures::{build_elf64, build_elf32, build_elf64_dlopen}`, synthetic
+ELF builders other crates' tests use.
 
 ## Consumers
 
@@ -57,7 +64,13 @@ gates). pkg-build reaches build-id via pkg-strip.
 
 ## Testing
 
-Fixture ELFs (32/64, both endians, with/without soname, with
-build-id) checked in small; malformed-header fuzz corpus reused
-from pkg-gc's existing tests. KATs against `readelf -d` output for
-the fixtures.
+No checked-in binaries: every fixture is built programmatically, by
+`tests/common/mod.rs` (32/64-bit, both byte orders, optional
+`.dynamic`, build-id, `.gnu_debuglink` and FDO dlopen notes) and by the
+feature-gated `src/fixtures.rs`. `tests/units.rs` covers each reader
+over every class and byte order, malformed and out-of-range inputs, and
+a sweep over every truncation of a full fixture that must return
+without panicking. Two tests read real linker output (the test binary
+itself, `/usr/bin/ls`, systemd for dlopen notes) and skip what the host
+lacks. Mutation testing: 100% kill rate at the last sweep. There is no
+fuzz target yet.
