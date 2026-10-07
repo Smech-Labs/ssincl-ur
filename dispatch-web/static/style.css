@@ -1669,6 +1669,7 @@ ul.activity-list li.activity-item:last-child { border-bottom: none; }
 .activity-source-job      { background: #b8860b; }
 .activity-source-audit    { background: #0b5fff; }
 .activity-source-designer { background: #6f42c1; }
+.activity-source-sync     { background: #1a7f6f; }
 /* Audit subjects: who held the token. dev = operator/CLI;
    designer = autonomous loop; mcp = future MCP-held token. */
 .activity-source-audit-dev      { background: #0b5fff; }
@@ -2863,3 +2864,6 @@ button.chip mark.booked-term { font-size: inherit; }
 .itest-report-body { flex: 1; min-height: 0; display: flex; }
 .itest-report-body .empty { padding: 0 1em; }
 .itest-report-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+
+/* A federated base sync in flight (federation tab). */
+.federation-syncing { color: var(--warn); font-weight: 600; }

@@ -68,6 +68,36 @@ pub struct FederationBaseView {
     /// since it looks complete in the topology and fails once an hour in the
     /// log. Now it appears with the reason.
     pub blocked: String,
+    /// A sync running right now, first or later. A fresh install's first
+    /// sync takes minutes and holds every build until it completes.
+    pub syncing: Option<SyncingView>,
+}
+
+/// On-disk `.federation-sync` (mirror of dispatcher `base_sync`'s writer),
+/// present at a view's root only while a sync runs.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncingView {
+    pub started_at: String,
+    pub timestamp_version: u64,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// The dispatcher rewrites the marker every few seconds while it syncs, so
+/// an older one was left behind by a sync that died (mirrors base_sync).
+const SYNC_MARKER_STALE: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn read_syncing(dir: &Path) -> Option<SyncingView> {
+    let marker = dir.join(".federation-sync");
+    let age = std::fs::metadata(&marker).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    if age >= SYNC_MARKER_STALE {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(&marker).ok()?).ok()
+}
+
+fn first_sync_running(s: &SyncingView) -> String {
+    format!("first sync in progress ({}/{} manifests)", s.done, s.total)
 }
 
 /// One "floors on this base" relation, for the topology display.
@@ -176,7 +206,10 @@ pub fn load_view(
 /// view on disk, with the most specific reason we can name locally.
 fn unsynced_base(s: &StageRepo, cfg: &Topology) -> FederationBaseView {
     let anchor = Path::new(&s.trust_root_path);
-    let blocked = if s.trust_root_path.is_empty() {
+    let syncing = if s.root.is_empty() { None } else { read_syncing(Path::new(&s.root)) };
+    let blocked = if let Some(running) = &syncing {
+        first_sync_running(running)
+    } else if s.trust_root_path.is_empty() {
         "no trust_root_path configured".to_string()
     } else if !anchor.exists() {
         // Ordered first on purpose: base-sync reads the anchor before it
@@ -200,6 +233,7 @@ fn unsynced_base(s: &StageRepo, cfg: &Topology) -> FederationBaseView {
         default_buildroot: is_scratch_floor(cfg, &s.name),
         root: s.root.clone(),
         blocked,
+        syncing,
     }
 }
 
@@ -245,14 +279,16 @@ fn load_base(dir: &Path, name: String, cfg: &Topology) -> FederationBaseView {
     let consumers = derive_consumers(&name, cfg);
     let default_buildroot = is_scratch_floor(cfg, &name);
     let configured = cfg.stage_repos.iter().find(|s| s.name == name);
+    let syncing = read_syncing(dir);
     // A view dir with no `.federation-meta` is a sync that never completed
     // (the marker is written last), not a healthy base.
     let blocked = match (synced, meta_err) {
         (true, _) => String::new(),
         (false, Some(e)) => e,
-        (false, None) => {
-            "mirror dir exists but no completed sync (.federation-meta absent)".to_string()
-        }
+        (false, None) => match &syncing {
+            Some(running) => first_sync_running(running),
+            None => "mirror dir exists but no completed sync (.federation-meta absent)".to_string(),
+        },
     };
     FederationBaseView {
         name,
@@ -266,6 +302,7 @@ fn load_base(dir: &Path, name: String, cfg: &Topology) -> FederationBaseView {
         default_buildroot,
         root: configured.map(|s| s.root.clone()).unwrap_or_default(),
         blocked,
+        syncing,
     }
 }
 
@@ -513,6 +550,27 @@ mod tests {
         assert_eq!(view.bases.len(), 1);
         assert!(!view.bases[0].synced);
         assert!(view.bases[0].blocked.contains(".federation-meta"), "{}", view.bases[0].blocked);
+    }
+
+    #[test]
+    fn a_view_mid_first_sync_says_how_far_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Half/pkgs")).unwrap();
+        std::fs::write(
+            up.join("Half/.federation-sync"),
+            br#"{"started_at":"t","timestamp_version":4,"done":12,"total":340}"#,
+        )
+        .unwrap();
+
+        let view = load_view(Some(&up), None, None);
+        let b = &view.bases[0];
+        assert!(!b.synced);
+        assert_eq!(b.blocked, "first sync in progress (12/340 manifests)");
+        assert_eq!(
+            b.syncing,
+            Some(SyncingView { started_at: "t".into(), timestamp_version: 4, done: 12, total: 340 })
+        );
     }
 
     #[test]

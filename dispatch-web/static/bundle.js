@@ -1977,7 +1977,7 @@
     {
       key: "source",
       label: "source",
-      values: ["job", "audit", "designer"],
+      values: ["job", "audit", "designer", "sync"],
       match: (e, v) => e.source === v,
     },
     {
@@ -1994,7 +1994,7 @@
       // `build` is a package build and `compose` a composition build --
       // two pipelines, one feed, and the pair is the whole reason this
       // facet distinguishes them (see eventsFromJobs).
-      values: ["build", "compose", "dispatch", "cancel", "attempt", "proposal", "block"],
+      values: ["build", "compose", "dispatch", "cancel", "attempt", "proposal", "block", "repo-sync"],
       match: (e, v) => e.kind === v || (e.kind || "").startsWith(v + "."),
     },
   ];
@@ -2188,7 +2188,7 @@
   }
 
   async function collectActivity() {
-    const [jobs, audit, designer, registries, packages, recipeMap] = await Promise.all([
+    const [jobs, audit, designer, registries, packages, recipeMap, federation] = await Promise.all([
       api("/api/v1/jobs").catch(() => []),
       api("/api/v1/audit?limit=200").catch(() => []),
       fetch("/local/designer", { headers: { Accept: "application/json" } })
@@ -2199,6 +2199,9 @@
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
       fetchRecipeNvrMap(),
+      fetch("/local/federation", { headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ]);
     const ctx = buildLinkContext(registries, packages);
     ctx.recipeMap = recipeMap;
@@ -2206,6 +2209,7 @@
     eventsFromJobs(jobs, events, ctx);
     eventsFromAudit(audit, events, ctx);
     eventsFromDesigner(designer, events, ctx);
+    eventsFromFederation(federation, events);
     events.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
     // Everything collected, uncapped. ACTIVITY_LIMIT is a RENDERING cap
     // and is applied after filtering -- slicing here filtered a window
@@ -2411,6 +2415,32 @@
         // long-lived objects with a stable ID. Leave id empty.
         id: null,
         tooltip: r.target || "",
+      });
+    }
+  }
+
+  // A federated base sync running right now. A completed one is already in
+  // the feed as the daemon's `upstream-fetch` audit row; this is the part
+  // that used to be invisible -- a fresh install's first sync, which holds
+  // every build until it finishes.
+  function eventsFromFederation(fed, out) {
+    for (const b of (fed && fed.bases) || []) {
+      const s = b.syncing;
+      if (!s || !s.started_at) continue;
+      out.push({
+        ts: s.started_at,
+        source: "sync",
+        outcome: "run",
+        kind: "repo-sync",
+        entity: {
+          kind: "raw",
+          label: `${b.name} v${s.timestamp_version}: ${s.done}/${s.total} manifests`,
+        },
+        href: "#/topology?tab=federation",
+        id: null,
+        tooltip: b.synced
+          ? `${b.name}: syncing a newer upstream version`
+          : `${b.name}: first sync -- builds wait until it completes`,
       });
     }
   }
@@ -2656,6 +2686,20 @@
     publish: "publish",
     check: "check",
   };
+  // Sub-phases the worker runs inside `sysroot` on a cold federated base:
+  // waiting out the base's first sync, then downloading on-demand
+  // payloads. Either can take many minutes with an otherwise silent log,
+  // so the in-flight one is named instead of a bare "sysroot".
+  const SYSROOT_SUBPHASES = [
+    ["repo-sync", "waiting for repo sync"],
+    ["repo-fetch", "fetching repo cache"],
+  ];
+  function sysrootSubPhase(started, ended) {
+    for (const [id, text] of SYSROOT_SUBPHASES) {
+      if (started.has(id) && !ended.has(id)) return text;
+    }
+    return null;
+  }
   // The compact builds-list bar is a fixed width regardless of phase
   // count, so the jobs-done and per-phase bars line up in the column.
   const COMPACT_BAR_WIDTH = 10;
@@ -2671,11 +2715,12 @@
     }
     const total = BUILD_PHASES.length;
     const filled = allDone ? total : Math.max(0, last + 1);
+    const sub = sysrootSubPhase(started, ended);
     const label = allDone
       ? `done (${total}/${total})`
       : last < 0
         ? `queued (0/${total})`
-        : `${BUILD_PHASES[last]} (${last + 1}/${total})`;
+        : `${BUILD_PHASES[last]}${sub ? ": " + sub : ""} (${last + 1}/${total})`;
     // Compact: a bare bar sized to sit beside the jobs-done bar in the
     // builds list -- two cells per phase, the phase/progress text
     // demoted to the hover title so the column stays narrow.
@@ -2711,6 +2756,7 @@
   const PD = { W: 800, H: 104, padX: 70, nodeY: 82, r: 7 };
   function renderPhaseDiagram(started, ended, opts) {
     const failed = !!(opts && opts.failed);
+    const note = opts && opts.note;
     const ids = BUILD_PHASES;
     const n = ids.length;
     const step = n > 1 ? (PD.W - 2 * PD.padX) / (n - 1) : 0;
@@ -2779,6 +2825,8 @@
     else if (allDone) status = "done";
     else if (last < 0) status = "queued";
     else status = PHASE_LABELS[ids[last]] || ids[last];
+    const sub = !failedId && !allDone ? sysrootSubPhase(started, ended) : null;
+    if (sub) status += ` -- ${note || sub}`;
     return h(
       "div",
       { class: "phase-diagram" },
@@ -3681,6 +3729,9 @@
     const outputsSlot = h("div", { class: "outputs-pane" });
     const phaseStarted = new Set();
     const phaseEnded = new Set();
+    // The worker's latest "repo sync:" / "repo cache:" progress line, shown
+    // beside the diagram while a sysroot sub-phase is in flight.
+    let phaseNote = null;
     let jobFailed = false;
     let jobState = null;
     const phaseSlot = h("div", { class: "phase-pane" }, h("h2", null, "build phase"));
@@ -3689,7 +3740,7 @@
     function updatePhaseStrip() {
       clear(phaseStripSlot);
       phaseStripSlot.appendChild(
-        renderPhaseDiagram(phaseStarted, phaseEnded, { failed: jobFailed }),
+        renderPhaseDiagram(phaseStarted, phaseEnded, { failed: jobFailed, note: phaseNote }),
       );
     }
     updatePhaseStrip();
@@ -3830,6 +3881,9 @@
           updatePhaseStrip();
         } else if (ev && ev.kind === "phase-end" && ev.phase) {
           phaseEnded.add(ev.phase);
+          updatePhaseStrip();
+        } else if (ev && ev.kind === "diagnostic" && /^repo (sync|cache): /.test(ev.message || "")) {
+          phaseNote = ev.message;
           updatePhaseStrip();
         } else if (ev && ev.kind === "state-change" && ev.to) {
           const failedNow = isJobFailure(ev.to);
@@ -5952,6 +6006,7 @@
   // stage row links to its repo (#/repos/<name>) for the per-stage
   // run history, and -- conceptually -- to #/convergence for the
   // recipe-level DAG progress within that build.
+  const FEDERATION_POLL_MS = 3000;
   async function viewFederation() {
     const root = h("section");
     root.appendChild(h("h1", null, "Federation"));
@@ -5984,6 +6039,17 @@
       const data = await r.json();
       clear(slot);
       slot.appendChild(renderFederation(data));
+      // Follow a running sync until it finishes; the next navigation
+      // clears the timer.
+      if ((data.bases || []).some((b) => b.syncing)) {
+        pollTimers.push(
+          setTimeout(async () => {
+            if (!root.isConnected) return;
+            const next = await viewFederation();
+            if (root.isConnected) root.replaceWith(next);
+          }, FEDERATION_POLL_MS),
+        );
+      }
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -6046,8 +6112,16 @@
               h("td", { class: "num" }, String(b.packages)),
               h(
                 "td",
-                null,
-                b.synced ? b.synced_at || "yes" : h("span", { class: "empty" }, "not synced"),
+                { title: b.blocked || "" },
+                b.syncing
+                  ? h(
+                      "span",
+                      { class: "federation-syncing" },
+                      `syncing ${b.syncing.done}/${b.syncing.total} manifests`,
+                    )
+                  : b.synced
+                    ? b.synced_at || "yes"
+                    : h("span", { class: "empty" }, "not synced"),
               ),
               h(
                 "td",
