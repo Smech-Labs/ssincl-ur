@@ -512,9 +512,6 @@ mod tests {
         );
     }
 
-    // Manifests list every parent directory, so the bare db directory
-    // rides along with any package that ships a fragment. On its own it
-    // means an empty directory: nothing to compile.
     #[test]
     fn sshd_restart_fires_once_without_operands_and_not_on_nothing() {
         let a = p("/usr/lib/ssh/sshd-session");
@@ -526,6 +523,9 @@ mod tests {
         assert!(derive("sshd-try-restart", &[], no_root()).unwrap().is_empty());
     }
 
+    // Manifests list every parent directory, so the bare db directory
+    // rides along with any package that ships a fragment. On its own it
+    // means an empty directory: nothing to compile.
     #[test]
     fn dconf_ignores_the_bare_directory_and_unrelated_paths() {
         let bare = p("/usr/lib/dconf/db");
