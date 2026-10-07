@@ -432,6 +432,7 @@ fn phase_spec(
         env,
         timeout,
         hostname,
+        kernel: Some(crate::canonical::canonical_kernel()),
         sysroot,
         // Default bind set (usr, etc); a build has no reason to see the sysroot's /var.
         sysroot_binds: None,

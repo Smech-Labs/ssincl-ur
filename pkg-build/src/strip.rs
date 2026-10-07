@@ -269,6 +269,7 @@ fn strip_sandbox_spec(
         env: env.to_vec(),
         timeout,
         hostname: hostname.clone(),
+        kernel: Some(crate::canonical::canonical_kernel()),
         sysroot: sysroot.clone(),
         sysroot_binds: None,
         work_dir: work_dir.clone(),

@@ -87,6 +87,31 @@ fn build_phase_runs_as_the_fixed_build_uid_whoever_calls() {
 }
 
 #[test]
+fn every_command_phase_sees_the_canonical_kernel_in_uname() {
+    skip_unless_userns!();
+    let (_keep, source_tree, staging) = fresh_tree();
+    let check = format!(
+        "test \"$(uname -r)\" = '{}' && test \"$(uname -v)\" = '{}'",
+        pkg_build::CANONICAL_KERNEL_RELEASE,
+        pkg_build::CANONICAL_KERNEL_VERSION
+    );
+    let cmd = || Command::new("/usr/bin/sh").arg("-c").arg(&check);
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![
+            Phase::Configure(cmd()),
+            Phase::Build(cmd()),
+            Phase::Install(cmd()),
+        ],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+        sysroot: None,
+        work_dir: None,
+    };
+    run(plan, &staging).expect("configure, build and install see the canonical kernel");
+}
+
+#[test]
 fn install_phase_sees_destdir_pointing_at_staging() {
     skip_unless_userns!();
     let (_keep, source_tree, staging) = fresh_tree();

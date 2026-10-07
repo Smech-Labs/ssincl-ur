@@ -53,6 +53,21 @@ pub fn merge_env(
 /// hostname itself becomes a reproducibility hole.
 pub const CANONICAL_BUILD_DOMAIN: &str = "build";
 
+/// What `uname(2)` reports as the kernel release and version in every build
+/// sandbox, in place of the host's. Fixed like the domain: a build that
+/// captures `uname -r` (perl's `osvers`, python's sysconfig) must not depend
+/// on which kernel the builder booted. Changing either changes those
+/// packages' bytes.
+pub const CANONICAL_KERNEL_RELEASE: &str = "7.0.0-build";
+pub const CANONICAL_KERNEL_VERSION: &str = "#1 SMP PREEMPT_DYNAMIC Thu Jan  1 00:00:00 UTC 1970";
+
+pub fn canonical_kernel() -> pkg_sandbox::KernelIdentity {
+    pkg_sandbox::KernelIdentity {
+        release: CANONICAL_KERNEL_RELEASE.to_string(),
+        version: CANONICAL_KERNEL_VERSION.to_string(),
+    }
+}
+
 /// Linux `HOST_NAME_MAX`. `sethostname(2)` rejects anything longer.
 const HOST_NAME_MAX: usize = 64;
 

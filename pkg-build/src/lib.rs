@@ -12,8 +12,8 @@ mod uid;
 
 pub use build_users::build_users;
 pub use canonical::{
-    canonical_base_env, canonical_build_hostname, canonical_source_date_epoch, env_hash,
-    is_reserved_env_key,
+    CANONICAL_KERNEL_RELEASE, CANONICAL_KERNEL_VERSION, canonical_base_env, canonical_build_hostname,
+    canonical_kernel, canonical_source_date_epoch, env_hash, is_reserved_env_key,
 };
 pub use error::Error;
 pub use output::{BuildOutput, CheckRun, EnvHash};
