@@ -28,6 +28,7 @@ pub struct SandboxSpec {
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
     pub hostname: Option<String>,        // Some => unshare UTS + sethostname (reproducible uname)
+    pub kernel: Option<KernelIdentity>,  // Some => uname(2) reports this release + version, not the host's
     pub sysroot: Option<PathBuf>,        // Some => bind <sysroot>/usr,/etc over the child's /usr,/etc
     pub sysroot_binds: Option<Vec<String>>, // override the ["usr", "etc"] sysroot bind set; no-pivot only
     pub work_dir: Option<PathBuf>,       // Some => pivot_root into a fresh tmpfs, host dir surfaced at /build
@@ -96,6 +97,8 @@ There is no single `root_dir`. Two independent, optional knobs shape the child's
   The scratch mountpoint is `mkdtemp`'d by the parent before fork under `scratch_base`, or `std::env::temp_dir()` when that is `None`. It holds nothing (a tmpfs lands on it) but costs an inode, and a `/tmp` tmpfs with a fixed inode cap is exhausted by a busy build floor, so continuous callers point `scratch_base` at a real filesystem. The userns child cannot modify the host filesystem beyond that directory. `sysroot_binds` cannot be combined with `work_dir` (`validate()` refuses it): the pivot binds only `usr` and `etc`.
 
 `hostname: Some(name)` is the third reproducibility knob: the launcher unshares a UTS namespace, `sethostname`s to `name`, and clears the NIS domainname so `uname(2)`/`gethostname(2)` return a host-invariant value (build callers set a per-package canonical name so anything embedding the build host stays reproducible).
+
+`kernel: Some(KernelIdentity { release, version })` is the fourth. A UTS namespace covers the nodename and domainname only, so without it `uname -r` and `uname -v` report the host kernel. PID 1 installs a one-syscall seccomp layer (before the deny and gap layers, which do not allow `seccomp(2)`) that turns `uname` into a user notification, and passes the listener to the supervisor over a socketpair, keeping no copy. The supervisor answers each call by writing its own `struct utsname`, with the two fields replaced, into the caller through `/proc/<pid>/mem`, re-checking the notification after the open so a reused pid is never written. When an enclosing sandbox already holds the chain's one listener (`EBUSY`), the inner layer is skipped and the outer supervisor answers. `/proc/version` and `/proc/sys/kernel/{osrelease,version}` still show the host: a memfd cannot be a bind source, and nothing a build runs is known to read them in place of `uname(2)`. `pkg-build` sets `CANONICAL_KERNEL_RELEASE` / `CANONICAL_KERNEL_VERSION` on every phase.
 
 ## Key invariants
 

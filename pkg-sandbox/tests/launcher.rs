@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Command, Error, FsAccess, FsRule, IdRange, NetMode, Output, SandboxSpec, SyscallProfile,
-    spawn_command,
+    Command, Error, FsAccess, FsRule, IdRange, KernelIdentity, NetMode, Output, SandboxSpec,
+    SyscallProfile, spawn_command,
 };
 
 #[macro_use]
@@ -385,6 +385,83 @@ fn no_hostname_leaves_uts_unchanged() {
     let host = String::from_utf8_lossy(&o.stdout);
     assert!(!host.trim().is_empty());
     assert_ne!(host.trim(), "perl-5.40.4-1.build");
+}
+
+fn host_uts() -> (String, String, String) {
+    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::uname(&mut u) }, 0);
+    let s = |f: &[libc::c_char]| {
+        unsafe { std::ffi::CStr::from_ptr(f.as_ptr()) }.to_string_lossy().into_owned()
+    };
+    (s(&u.release), s(&u.version), s(&u.machine))
+}
+
+fn fixed_kernel() -> KernelIdentity {
+    KernelIdentity {
+        release: "7.0.0".into(),
+        version: "#1 SMP PREEMPT_DYNAMIC Thu Jan  1 00:00:00 UTC 1970".into(),
+    }
+}
+
+#[test]
+fn kernel_identity_replaces_uname_release_and_version_only() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.hostname = Some("entr-5.9-1.build".to_string());
+    spec.kernel = Some(fixed_kernel());
+    let cmd = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("uname -s; uname -n; uname -r; uname -v; uname -m");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "uname failed: {:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+    let (_, _, machine) = host_uts();
+    let want = format!(
+        "Linux\nentr-5.9-1.build\n7.0.0\n#1 SMP PREEMPT_DYNAMIC Thu Jan  1 00:00:00 UTC 1970\n{machine}\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&o.stdout), want);
+}
+
+#[test]
+fn kernel_identity_answers_every_call_from_every_descendant() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.kernel = Some(fixed_kernel());
+    // 300 short-lived uname processes, four at a time: each is a fresh
+    // descendant whose call must be answered, none may hang.
+    let cmd = Command::new("/bin/sh").arg("-c").arg(
+        "for i in $(seq 75); do uname -r & uname -r & uname -r & uname -r; wait; done | sort | uniq -c",
+    );
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "{:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "300 7.0.0");
+}
+
+#[test]
+fn no_kernel_identity_leaves_uname_on_the_host() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
+    let cmd = Command::new("/bin/sh").arg("-c").arg("uname -r; uname -v");
+    let o: Output = spawn_command(spec, cmd).unwrap();
+    assert!(o.success(), "{:?}", o.status);
+    let (release, version, _) = host_uts();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("{release}\n{version}\n"));
+}
+
+#[test]
+fn kernel_identity_does_not_stop_the_timeout_kill() {
+    skip_unless_userns!();
+    let mut spec = launchable("/tmp");
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.kernel = Some(fixed_kernel());
+    spec.timeout = Duration::from_millis(200);
+    let cmd = Command::new("/bin/sh").arg("-c").arg("uname -r; sleep 5");
+    let started = std::time::Instant::now();
+    let o = spawn_command(spec, cmd).unwrap();
+    assert!(o.status.timed_out, "expected timed_out, got {o:?}");
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
 }
 
 #[test]

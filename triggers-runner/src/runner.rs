@@ -335,6 +335,7 @@ impl Runner {
             env: self.prebake_env(),
             timeout: rule.timeout,
             hostname: None,
+            kernel: None,
             sysroot: Some(self.root.clone()),
             // var carries the cache targets: /var/cache/man,
             // /var/cache/fontconfig, /var/lib/texmf, the CA store.

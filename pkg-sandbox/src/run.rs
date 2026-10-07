@@ -311,6 +311,13 @@ where
         };
         (idmap, None)
     };
+    let (uts, uts_fds) = match &spec.kernel {
+        Some(k) => {
+            let (uts, fds) = crate::uts_notify::UtsNotify::new(k).map_err(Error::Spawn)?;
+            (Some(uts), Some(fds))
+        }
+        None => (None, None),
+    };
     let (pid1_rd, pid1_wr) = create_pipe().map_err(Error::Spawn)?;
     let (step_rd, step_wr) = create_pipe().map_err(Error::Spawn)?;
     unsafe { libc::fcntl(step_rd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
@@ -321,6 +328,7 @@ where
         step_wr: step_wr.as_raw_fd(),
         net: spec.net,
         hostname: spec.hostname.as_ref().map(|h| h.as_bytes().to_vec()),
+        uts,
         mounts,
         run_masks,
         tmp_mask,
@@ -338,6 +346,7 @@ where
     drop(parent_child_ends);
     drop(pid1_wr);
     drop(step_wr);
+    drop(uts_fds);
     let spawn_result =
         spawn_result.map_err(|e| setup_error(read_step(&step_rd), e, &spec.fs_allow));
     // The helper may still be blocked on a pipe whether spawn succeeded or
@@ -1137,6 +1146,7 @@ unsafe fn apply_uts_hostname(hostname: Option<&[u8]>) -> std::io::Result<()> {
 unsafe fn enter_pid_namespace(
     pid1_report: libc::c_int,
     profile: &coverage::Sink,
+    uts: Option<&crate::uts_notify::UtsNotify>,
 ) -> std::io::Result<()> {
     unsafe {
         if libc::unshare(libc::CLONE_NEWPID) != 0 {
@@ -1154,7 +1164,7 @@ unsafe fn enter_pid_namespace(
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             return Ok(());
         }
-        supervise_pid1_and_exit(pid, pid1_report, profile);
+        supervise_pid1_and_exit(pid, pid1_report, profile, uts);
     }
 }
 
@@ -1167,6 +1177,7 @@ unsafe fn supervise_pid1_and_exit(
     pid1: libc::pid_t,
     pid1_report: libc::c_int,
     profile: &coverage::Sink,
+    uts: Option<&crate::uts_notify::UtsNotify>,
 ) -> ! {
     unsafe {
         // The launcher kills PID 1 by pidfd on timeout; it needs the host pid.
@@ -1181,15 +1192,19 @@ unsafe fn supervise_pid1_and_exit(
         // separate fd table, so exec-failure reporting still flows through it
         // and EOF now fires exactly when PID 1 execs. Dropping our stdio pipe
         // copies likewise lets the drainers see EOF from PID 1's tree alone.
-        // We need no fd ourselves: the wait/mirror path below is pure
-        // syscalls.
-        match profile.supervisor_fd() {
-            None => libc::close_range(0, libc::c_uint::MAX, 0),
-            Some(keep) => {
-                libc::close_range(0, keep as libc::c_uint - 1, 0);
-                libc::close_range(keep as libc::c_uint + 1, libc::c_uint::MAX, 0)
-            }
-        };
+        // The wait/mirror path below needs no fd; the uname listener needs
+        // its socket.
+        let mut keep = [-1 as libc::c_int; 2];
+        if let Some(fd) = profile.supervisor_fd() {
+            keep[0] = fd;
+        }
+        if let Some(u) = uts {
+            keep[1] = u.rx;
+        }
+        close_all_except(keep);
+        if let Some(u) = uts {
+            u.serve(pid1);
+        }
         let mut status: libc::c_int = 0;
         loop {
             let r = libc::waitpid(pid1, &mut status, 0);
@@ -1222,6 +1237,26 @@ unsafe fn supervise_pid1_and_exit(
     }
 }
 
+/// Close every fd but the (up to two) non-negative ones in `keep`.
+/// Async-signal-safe.
+unsafe fn close_all_except(mut keep: [libc::c_int; 2]) {
+    if keep[0] > keep[1] {
+        keep.swap(0, 1);
+    }
+    let mut from: libc::c_uint = 0;
+    for fd in keep {
+        if fd < 0 {
+            continue;
+        }
+        let fd = fd as libc::c_uint;
+        if fd > from {
+            unsafe { libc::close_range(from, fd - 1, 0) };
+        }
+        from = fd + 1;
+    }
+    unsafe { libc::close_range(from, libc::c_uint::MAX, 0) };
+}
+
 /// How the child gets its uid/gid maps. Single-range maps are written by
 /// the child itself; multi-range maps need the setuid helpers, which the
 /// parent runs against the child's PID while it waits on `proceed_rd`.
@@ -1248,6 +1283,7 @@ struct ChildSetup {
     net: NetMode,
     /// Raw bytes, no NUL: sethostname takes an explicit length.
     hostname: Option<Vec<u8>>,
+    uts: Option<crate::uts_notify::UtsNotify>,
     mounts: Vec<MountSpec>,
     /// Empty tmpfs mounts over host /run (see `run_masks`).
     run_masks: Vec<Vec<u8>>,
@@ -1277,10 +1313,11 @@ enum Step {
     WorkingDir,
     Landlock,
     Capabilities,
+    Uname,
     Seccomp,
 }
 
-const STEPS: [Step; 13] = [
+const STEPS: [Step; 14] = [
     Step::ProcessGroup,
     Step::UserNamespace,
     Step::IdMap,
@@ -1293,6 +1330,7 @@ const STEPS: [Step; 13] = [
     Step::WorkingDir,
     Step::Landlock,
     Step::Capabilities,
+    Step::Uname,
     Step::Seccomp,
 ];
 
@@ -1311,6 +1349,7 @@ impl Step {
             Step::WorkingDir => "working directory",
             Step::Landlock => "landlock",
             Step::Capabilities => "capabilities",
+            Step::Uname => "uname listener",
             Step::Seccomp => "seccomp",
         }
     }
@@ -1405,7 +1444,7 @@ unsafe fn child_setup_steps(
         // The payload becomes PID 1, so killing PID 1 reaps the whole
         // namespace. Only PID 1 returns from here; the supervisor never does.
         *step = Step::PidNamespace;
-        enter_pid_namespace(c.pid1_wr, &c.profile)?;
+        enter_pid_namespace(c.pid1_wr, &c.profile, c.uts.as_ref())?;
         *step = Step::Mounts;
 
         // Always a private mount ns, even with no binds and no pivot: /proc
@@ -1484,6 +1523,11 @@ unsafe fn child_setup_steps(
         drop_capabilities()?;
         // Last point where write(2) is sure to be allowed.
         c.profile.dump_setup();
+        // Before the deny and gap layers, which do not allow seccomp(2).
+        *step = Step::Uname;
+        if let Some(uts) = &c.uts {
+            uts.install()?;
+        }
         *step = Step::Seccomp;
         seccomp_apply::apply(&c.seccomp)?;
     }

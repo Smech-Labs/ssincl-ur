@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pkg_sandbox::{
-    Error, FsAccess, FsRule, IdRange, NetMode, SandboxSpec, SeccompDenyAction, SyscallProfile,
-    UidMap,
+    Error, FsAccess, FsRule, IdRange, KernelIdentity, NetMode, SandboxSpec, SeccompDenyAction,
+    SyscallProfile, UidMap,
 };
 
 #[macro_use]
@@ -306,6 +306,7 @@ fn well_formed_full_spec_validates() {
         ],
         timeout: Duration::from_secs(120),
         hostname: None,
+        kernel: None,
         sysroot: None,
         sysroot_binds: None,
         work_dir: None,
@@ -407,6 +408,28 @@ fn a_hostname_the_kernel_would_refuse_is_rejected() {
     }
     let mut spec = launchable();
     spec.hostname = Some("h".repeat(64));
+    spec.validate().unwrap();
+}
+
+#[test]
+fn a_kernel_identity_that_does_not_fit_utsname_is_rejected() {
+    let ok = || KernelIdentity { release: "7.0.0".into(), version: "#1".into() };
+    for (field, bad) in [("release", ""), ("version", "a\0b"), ("release", &"r".repeat(65)[..])] {
+        let mut k = ok();
+        if field == "release" {
+            k.release = bad.to_string();
+        } else {
+            k.version = bad.to_string();
+        }
+        let mut spec = launchable();
+        spec.kernel = Some(k);
+        match spec.validate().unwrap_err() {
+            Error::InvalidKernelIdentity { field: f, .. } => assert_eq!(f, field, "{bad:?}"),
+            e => panic!("{bad:?}: {e:?}"),
+        }
+    }
+    let mut spec = launchable();
+    spec.kernel = Some(KernelIdentity { release: "r".repeat(64), version: "v".repeat(64) });
     spec.validate().unwrap();
 }
 

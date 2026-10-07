@@ -39,6 +39,13 @@ pub struct SandboxSpec {
     /// Config `cf_email`) is reproducible across machines. `None` leaves
     /// the host's UTS values visible.
     pub hostname: Option<String>,
+    /// Optional kernel identity for `uname(2)`. A UTS namespace covers only
+    /// the nodename and domainname, so `release` and `version` always report
+    /// the host kernel; when `Some`, the launcher answers every `uname` in the
+    /// sandbox itself (seccomp user notification), with these two fields in
+    /// place of the host's. `/proc/version` and `/proc/sys/kernel/{osrelease,
+    /// version}` still show the host. `None` leaves `uname` untouched.
+    pub kernel: Option<KernelIdentity>,
     /// Optional sysroot to overlay onto the child's mount namespace.
     ///
     /// When `Some(path)`, the launcher unshares a fresh mount
@@ -149,6 +156,7 @@ impl SandboxSpec {
             env: Vec::new(),
             timeout: Duration::from_secs(60),
             hostname: None,
+            kernel: None,
             sysroot: None,
             sysroot_binds: None,
             work_dir: None,
@@ -226,10 +234,27 @@ impl SandboxSpec {
             return Err(Error::InvalidHostname(h.clone()));
         }
 
+        if let Some(k) = &self.kernel {
+            for (field, v) in [("release", &k.release), ("version", &k.version)] {
+                if v.is_empty() || v.len() > 64 || v.contains('\0') {
+                    return Err(Error::InvalidKernelIdentity { field, value: v.clone() });
+                }
+            }
+        }
+
         self.uid_map.validate()?;
 
         Ok(())
     }
+}
+
+/// What `uname(2)` reports as `release` and `version` inside a sandbox (see
+/// [`SandboxSpec::kernel`]). Each is 1 to 64 bytes with no NUL, the room
+/// `struct utsname` gives a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelIdentity {
+    pub release: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

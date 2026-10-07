@@ -45,6 +45,8 @@ pub enum Error {
 
     #[error("hostname must be 1 to 64 bytes with no NUL: {0:?}")]
     InvalidHostname(String),
+    #[error("kernel {field} must be 1 to 64 bytes with no NUL: {value:?}")]
+    InvalidKernelIdentity { field: &'static str, value: String },
 
     #[error("custom syscall allowlist is empty")]
     EmptySyscallAllowlist,
