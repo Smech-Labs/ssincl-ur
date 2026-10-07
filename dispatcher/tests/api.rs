@@ -5006,6 +5006,182 @@ async fn image_test_build_view_counts_hosts_not_runs() {
     assert_eq!(ids, vec![ITEST_RUN_B, ITEST_RUN_A]);
 }
 
+// -- Reproducibility test results (docs/design/repro-testing.md) --------
+
+const REBUILD_LOG: &[u8] = b"rebuild DIVERGED: 1 diverged\n";
+
+/// Publish a provenance record for `name version-release` in the fixture's
+/// first stage repo; returns its sha256.
+fn publish_record(fx: &Fixture, name: &str, version: &str, release: u32) -> String {
+    let root = fx.topology.read().unwrap().stage_repos[0].root.clone();
+    let body = format!(
+        "[buildroot]\nkind = \"buildroot-attestation\"\nschema = 7\nbuild_id = \"b\"\n\
+         registry = \"base\"\nregistry_sha = \"\"\nbuildroot_repo = \"Buildroot-6.4\"\n\
+         source_date_epoch = 1\nenv_fingerprint = \"\"\nwinning_probe = \"make\"\n\n\
+         [recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n\
+         source_sha256 = \"\"\n"
+    );
+    let sha = sha256_hex(body.as_bytes());
+    let path = repo_layout::provenance_path(&root, &sha).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    sha
+}
+
+fn rtest_report(run_id: &str, results: Vec<serde_json::Value>, log: bool) -> serde_json::Value {
+    let artifacts = if log {
+        serde_json::json!([{ "name": "rebuild.log", "sha256": sha256_hex(REBUILD_LOG),
+                             "size": REBUILD_LOG.len(), "media_type": "text/plain" }])
+    } else {
+        serde_json::json!([])
+    };
+    serde_json::json!({
+        "schema": 1,
+        "run_id": run_id,
+        "started_at": "2026-10-06T10:00:00Z",
+        "finished_at": "2026-10-06T10:40:00Z",
+        "tool": { "name": "ur-test", "version": "0.1.0" },
+        "environment": { "name": "podman", "kind": "container" },
+        "sample": { "method": "random", "seed": "7" },
+        "results": results,
+        "artifacts": artifacts,
+    })
+}
+
+fn rtest_result(record: &str, name: &str, release: u32, verdict: &str) -> serde_json::Value {
+    let pass = verdict == "reproduced";
+    serde_json::json!({
+        "record": record, "name": name, "version": "1.0", "release": release, "arch": "x86_64",
+        "verdict": verdict, "duration_ms": 1000,
+        "outputs": { "total": 2, "matched": if pass { 2 } else { 1 }, "diverged": if pass { 0 } else { 1 },
+                     "missing": 0, "extra": 0, "unverified": 0 },
+        "artifacts": if pass { serde_json::json!([]) } else { serde_json::json!(["rebuild.log"]) },
+    })
+}
+
+fn rtest_run_uri(run_id: &str) -> String {
+    format!("/api/v1/repro-tests/runs/{run_id}")
+}
+
+#[tokio::test]
+async fn repro_test_run_is_published_read_back_and_completed_by_its_blob() {
+    let fx = build_fixture();
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = rtest_report(
+        ITEST_RUN_A,
+        vec![rtest_result(&cpio, "cpio", 6, "reproduced"), rtest_result(&jq, "jq", 3, "diverged")],
+        true,
+    );
+
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ImageTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ingest.missing, vec![sha256_hex(REBUILD_LOG)]);
+    let pretty = serde_json::to_vec_pretty(&report).unwrap();
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, pretty).await;
+    assert_eq!(status, StatusCode::OK, "an identical replay changes nothing");
+
+    let blob = format!("/api/v1/repro-tests/blobs/{}", sha256_hex(REBUILD_LOG));
+    let mut forged = REBUILD_LOG.to_vec();
+    forged[0] = b'!';
+    let (status, _) = itest_put(&fx, &blob, &lab1, forged).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "bytes that do not hash to the path");
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let (status, _) = itest_put(&fx, &blob, &lab2, REBUILD_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "lab-2 declared no such blob");
+    let (status, _) = itest_put(&fx, &blob, &lab1, REBUILD_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = itest_get(&fx, &rtest_run_uri(ITEST_RUN_A), &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let run: autobuilder_api::ReproTestRun = serde_json::from_slice(&body).unwrap();
+    assert_eq!(run.summary.host, "lab-1");
+    assert_eq!((run.summary.counts.reproduced, run.summary.counts.diverged), (1, 1));
+    assert!(run.summary.complete);
+
+    let req = Request::builder()
+        .uri(format!("{}/artifacts/rebuild.log", rtest_run_uri(ITEST_RUN_A)))
+        .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_SECURITY_POLICY], "sandbox");
+    assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(&resp.collect().await.unwrap().to_bytes()[..], REBUILD_LOG);
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/summary", &viewer).await;
+    let summary: autobuilder_api::ReproTestSummary = serde_json::from_slice(&body).unwrap();
+    assert_eq!((summary.builds, summary.hosts), (2, 1));
+    assert_eq!((summary.counts.reproduced, summary.counts.diverged), (1, 1));
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/builds?verdict=diverged", &viewer).await;
+    let builds: Vec<autobuilder_api::ReproTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.len(), 1);
+    assert_eq!(builds[0].name, "jq");
+    assert_eq!(builds[0].pairs[0].run_id, ITEST_RUN_A);
+
+    let (_, body) = itest_get(&fx, &format!("/api/v1/repro-tests/builds/{cpio}"), &viewer).await;
+    let history: Vec<autobuilder_api::ReproTestBuildResult> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].result.verdict, autobuilder_api::ReproTestVerdict::Reproduced);
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/runs?host=lab-1", &viewer).await;
+    let runs: Vec<autobuilder_api::ReproTestRunSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runs.len(), 1);
+}
+
+#[tokio::test]
+async fn repro_test_publishing_takes_a_tester_and_an_immutable_run_id() {
+    let fx = build_fixture();
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let report = rtest_report(ITEST_RUN_A, vec![rtest_result(&cpio, "cpio", 6, "reproduced")], false);
+    for role in [Role::Viewer, Role::Operator, Role::Admin, Role::Signer] {
+        let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &mint_token(role), json_bytes(&report)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?} must not publish");
+    }
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = itest_get(&fx, "/api/v1/repro-tests/summary", &lab1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing");
+
+    let mut failed = rtest_result(&cpio, "cpio", 6, "error");
+    failed["artifacts"] = serde_json::json!([]);
+    let retold = rtest_report(ITEST_RUN_A, vec![failed], false);
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&retold)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a re-test is a new run id");
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab2, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "one host cannot claim another's run");
+}
+
+#[tokio::test]
+async fn repro_test_results_must_name_a_published_record_and_its_recipe() {
+    let fx = build_fixture();
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+
+    let unknown = rtest_report(ITEST_RUN_A, vec![rtest_result(&"d".repeat(64), "cpio", 6, "reproduced")], false);
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&unknown)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(String::from_utf8_lossy(&body).contains("no repo on this host publishes"));
+
+    let misnamed = rtest_report(ITEST_RUN_B, vec![rtest_result(&cpio, "cpio", 7, "reproduced")], false);
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&misnamed)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(String::from_utf8_lossy(&body).contains("is the build of cpio 1.0-6"));
+
+    let mut lying = rtest_result(&cpio, "cpio", 6, "reproduced");
+    lying["outputs"]["missing"] = 1.into();
+    let lying = rtest_report(ITEST_RUN_C, vec![lying], false);
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_C), &lab1, json_bytes(&lying)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a pass with a missing output is no pass");
+}
+
 #[tokio::test]
 async fn closed_check_refuses_without_a_token() {
     let fx = build_fixture();
@@ -5294,6 +5470,14 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("PUT", "/api/v1/image-tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
     ("GET", "/api/v1/image-tests/builds", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/image-tests/builds/c/b", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/runs", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/runs/r1", None, Role::Viewer, Role::Signer),
+    ("PUT", "/api/v1/repro-tests/runs/r1", Some("{}"), Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/repro-tests/runs/r1/artifacts/a", None, Role::Viewer, Role::Signer),
+    ("PUT", "/api/v1/repro-tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/repro-tests/summary", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/builds", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/builds/00", None, Role::Viewer, Role::Signer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {

@@ -336,6 +336,46 @@ const MIGRATIONS: &[&str] = &[
     // (recent_compose_attempts) no longer scan the append-only jobs table.
     "CREATE INDEX idx_jobs_nvr ON jobs(recipe, version, release);
      CREATE INDEX idx_jobs_kind_recipe ON jobs(kind, recipe, id);",
+    // v24: reproducibility test results (docs/design/repro-testing.md). A run
+    // is one harness invocation; each result is one package build, keyed by
+    // its provenance record and kept whole as JSON beside the columns the
+    // reads filter on. Results and artifacts cascade with their run.
+    "CREATE TABLE repro_test_runs (
+        run_id           TEXT PRIMARY KEY NOT NULL,
+        host             TEXT NOT NULL,
+        environment      TEXT NOT NULL,
+        environment_kind TEXT NOT NULL,
+        started_at       TEXT NOT NULL,
+        finished_at      TEXT NOT NULL,
+        received_at      TEXT NOT NULL,
+        reproduced_count INTEGER NOT NULL,
+        diverged_count   INTEGER NOT NULL,
+        incomplete_count INTEGER NOT NULL,
+        error_count      INTEGER NOT NULL,
+        report_sha256    TEXT NOT NULL,
+        report           TEXT NOT NULL
+     );
+     CREATE INDEX idx_repro_test_runs_finished ON repro_test_runs(finished_at);
+     CREATE TABLE repro_test_results (
+        run_id  TEXT NOT NULL REFERENCES repro_test_runs(run_id) ON DELETE CASCADE,
+        ord     INTEGER NOT NULL,
+        record  TEXT NOT NULL,
+        name    TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        result  TEXT NOT NULL,
+        PRIMARY KEY (run_id, record)
+     );
+     CREATE INDEX idx_repro_test_results_record ON repro_test_results(record);
+     CREATE TABLE repro_test_artifacts (
+        run_id     TEXT NOT NULL REFERENCES repro_test_runs(run_id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        sha256     TEXT NOT NULL,
+        size       INTEGER NOT NULL,
+        media_type TEXT NOT NULL,
+        PRIMARY KEY (run_id, name)
+     );
+     CREATE INDEX idx_repro_test_artifacts_sha256 ON repro_test_artifacts(sha256);
+     ",
 ];
 
 impl SqliteStateStore {
@@ -713,6 +753,41 @@ fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunR
             error: row.get(13)?,
         },
         report_sha256: row.get(14)?,
+    })
+}
+
+const REPRO_TEST_RUN_COLUMNS: &str = "run_id, host, environment, environment_kind, started_at, \
+     finished_at, received_at, reproduced_count, diverged_count, incomplete_count, error_count, \
+     report_sha256";
+
+fn repro_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ReproTestRunRecord> {
+    let kind: String = row.get(3)?;
+    Ok(crate::state::ReproTestRunRecord {
+        run_id: row.get(0)?,
+        host: row.get(1)?,
+        environment: row.get(2)?,
+        environment_kind: crate::image_tests::parse_kind(&kind)
+            .ok_or_else(|| unknown_token(3, "environment kind", &kind))?,
+        started_at: row.get(4)?,
+        finished_at: row.get(5)?,
+        received_at: row.get(6)?,
+        counts: autobuilder_api::ReproTestCounts {
+            reproduced: row.get(7)?,
+            diverged: row.get(8)?,
+            incomplete: row.get(9)?,
+            error: row.get(10)?,
+        },
+        report_sha256: row.get(11)?,
+    })
+}
+
+fn artifact_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestArtifactRow> {
+    Ok(crate::state::ImageTestArtifactRow {
+        run_id: row.get(0)?,
+        name: row.get(1)?,
+        sha256: row.get(2)?,
+        size: row.get::<_, i64>(3)? as u64,
+        media_type: row.get(4)?,
     })
 }
 
@@ -1731,6 +1806,231 @@ impl StateStore for SqliteStateStore {
         for sha in cited {
             let still: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM image_test_artifacts WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )?;
+            if still == 0 {
+                orphaned.push(sha);
+            }
+        }
+        tx.commit()?;
+        Ok(orphaned)
+    }
+
+    // -- Reproducibility test results. docs/design/repro-testing.md. --
+
+    fn insert_repro_test_run(
+        &self,
+        run: &crate::state::ReproTestRunRecord,
+        report_json: &str,
+        results: &[crate::state::ReproTestResultRecord],
+        artifacts: &[crate::state::ImageTestArtifactRow],
+    ) -> Result<crate::state::ImageTestInsert, Error> {
+        use crate::state::ImageTestInsert;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT host, report_sha256 FROM repro_test_runs WHERE run_id = ?1",
+                params![run.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((host, digest)) = existing {
+            return Ok(if host != run.host {
+                ImageTestInsert::Conflict(format!(
+                    "run {} was published by another host",
+                    run.run_id
+                ))
+            } else if digest != run.report_sha256 {
+                ImageTestInsert::Conflict(format!(
+                    "run {} exists with a different report; a re-test is a new run id",
+                    run.run_id
+                ))
+            } else {
+                ImageTestInsert::Identical
+            });
+        }
+
+        tx.execute(
+            &format!(
+                "INSERT INTO repro_test_runs ({REPRO_TEST_RUN_COLUMNS}, report)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+            ),
+            params![
+                run.run_id,
+                run.host,
+                run.environment,
+                crate::image_tests::kind_token(run.environment_kind),
+                run.started_at,
+                run.finished_at,
+                run.received_at,
+                run.counts.reproduced,
+                run.counts.diverged,
+                run.counts.incomplete,
+                run.counts.error,
+                run.report_sha256,
+                report_json,
+            ],
+        )?;
+        for r in results {
+            let json = serde_json::to_string(&r.result).map_err(|e| Error::State {
+                message: format!("serialize result {}: {e}", r.result.record),
+            })?;
+            tx.execute(
+                "INSERT INTO repro_test_results (run_id, ord, record, name, verdict, result)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    r.run_id,
+                    r.ord,
+                    r.result.record,
+                    r.result.name,
+                    crate::repro_tests::verdict_token(r.result.verdict),
+                    json,
+                ],
+            )?;
+        }
+        for a in artifacts {
+            tx.execute(
+                "INSERT INTO repro_test_artifacts (run_id, name, sha256, size, media_type)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![a.run_id, a.name, a.sha256, a.size as i64, a.media_type],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ImageTestInsert::Inserted)
+    }
+
+    fn repro_test_run(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<crate::state::ReproTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {REPRO_TEST_RUN_COLUMNS} FROM repro_test_runs WHERE run_id = ?1"),
+                params![run_id],
+                repro_test_run_row,
+            )
+            .optional()?)
+    }
+
+    fn repro_test_report(&self, run_id: &str) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT report FROM repro_test_runs WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn repro_test_runs(
+        &self,
+        host: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::state::ReproTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {REPRO_TEST_RUN_COLUMNS} FROM repro_test_runs
+             WHERE (?1 IS NULL OR host = ?1)
+             ORDER BY finished_at DESC, run_id DESC
+             LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![host, limit as i64], repro_test_run_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn repro_test_artifacts(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<crate::state::ImageTestArtifactRow>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT run_id, name, sha256, size, media_type
+             FROM repro_test_artifacts WHERE run_id = ?1 ORDER BY name",
+        )?;
+        let rows = stmt.query_map(params![run_id], artifact_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn repro_test_blob_declarations(&self, sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.host, a.size
+             FROM repro_test_artifacts a JOIN repro_test_runs r ON r.run_id = a.run_id
+             WHERE a.sha256 = ?1",
+        )?;
+        let rows = stmt.query_map(params![sha256], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn repro_test_results(
+        &self,
+        record: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<autobuilder_api::ReproTestBuildResult>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.run_id, r.host, r.environment, r.finished_at, x.result
+             FROM repro_test_results x JOIN repro_test_runs r ON r.run_id = x.run_id
+             WHERE (?1 IS NULL OR x.record = ?1)
+             ORDER BY r.finished_at DESC, r.run_id DESC, x.ord
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![record, limit as i64], |row| {
+            let json: String = row.get(4)?;
+            let result = serde_json::from_str(&json).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    4,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            Ok(autobuilder_api::ReproTestBuildResult {
+                run_id: row.get(0)?,
+                host: row.get(1)?,
+                environment: row.get(2)?,
+                finished_at: row.get(3)?,
+                result,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn repro_test_records(&self) -> Result<Vec<String>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT DISTINCT record FROM repro_test_results ORDER BY record")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
+    fn forget_repro_test_records(&self, records: &[String]) -> Result<Vec<String>, Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        for record in records {
+            tx.execute("DELETE FROM repro_test_results WHERE record = ?1", params![record])?;
+        }
+        let cited: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT a.sha256 FROM repro_test_artifacts a
+                 WHERE NOT EXISTS (SELECT 1 FROM repro_test_results x WHERE x.run_id = a.run_id)",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        tx.execute(
+            "DELETE FROM repro_test_runs
+             WHERE NOT EXISTS (SELECT 1 FROM repro_test_results x WHERE x.run_id = repro_test_runs.run_id)",
+            [],
+        )?;
+        let mut orphaned = Vec::new();
+        for sha in cited {
+            let still: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM repro_test_artifacts WHERE sha256 = ?1",
                 params![sha],
                 |r| r.get(0),
             )?;
@@ -2844,5 +3144,132 @@ mod v19_tests {
         assert!(store.image_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
         assert!(store.image_test_run("R2").unwrap().is_some());
         assert!(store.forget_image_test_build("generic-cloud", "b1").unwrap().is_empty());
+    }
+
+    fn rtest_rows(
+        id: &str,
+        host: &str,
+        finished: &str,
+        results: &[(&str, autobuilder_api::ReproTestVerdict)],
+        blobs: &[(&str, &str)],
+    ) -> (
+        crate::state::ReproTestRunRecord,
+        Vec<crate::state::ReproTestResultRecord>,
+        Vec<crate::state::ImageTestArtifactRow>,
+    ) {
+        let run = crate::state::ReproTestRunRecord {
+            run_id: id.into(),
+            host: host.into(),
+            environment: "podman".into(),
+            environment_kind: autobuilder_api::ImageTestEnvironmentKind::Container,
+            started_at: finished.into(),
+            finished_at: finished.into(),
+            received_at: finished.into(),
+            counts: autobuilder_api::ReproTestCounts { reproduced: 1, ..Default::default() },
+            report_sha256: format!("digest-{id}"),
+        };
+        let results = results
+            .iter()
+            .enumerate()
+            .map(|(ord, (record, verdict))| crate::state::ReproTestResultRecord {
+                run_id: id.into(),
+                ord: ord as u32,
+                result: autobuilder_api::ReproTestResult {
+                    record: (*record).into(),
+                    name: format!("pkg-{record}"),
+                    version: "1".into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                    buildroot_repo: String::new(),
+                    verdict: *verdict,
+                    duration_ms: 1,
+                    outputs: Default::default(),
+                    messages: vec!["m".into()],
+                    artifacts: Vec::new(),
+                },
+            })
+            .collect();
+        let artifacts = blobs
+            .iter()
+            .map(|(name, sha)| crate::state::ImageTestArtifactRow {
+                run_id: id.into(),
+                name: (*name).into(),
+                sha256: (*sha).into(),
+                size: 3,
+                media_type: "text/plain".into(),
+            })
+            .collect();
+        (run, results, artifacts)
+    }
+
+    #[test]
+    fn repro_test_runs_are_immutable_and_round_trip() {
+        use autobuilder_api::ReproTestVerdict::*;
+        use crate::state::ImageTestInsert;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let (run, results, artifacts) =
+            rtest_rows("R1", "lab-1", "2026-10-06T10:00:00Z", &[("a", Reproduced), ("b", Diverged)], &[("b.log", "s1")]);
+        let insert = |r: &crate::state::ReproTestRunRecord| {
+            store.insert_repro_test_run(r, "{}", &results, &artifacts).unwrap()
+        };
+        assert_eq!(insert(&run), ImageTestInsert::Inserted);
+        assert_eq!(insert(&run), ImageTestInsert::Identical);
+        let mut retold = run.clone();
+        retold.report_sha256 = "other".into();
+        assert!(matches!(insert(&retold), ImageTestInsert::Conflict(m) if m.contains("different report")));
+        let mut claimed = run.clone();
+        claimed.host = "lab-2".into();
+        assert!(matches!(insert(&claimed), ImageTestInsert::Conflict(m) if m.contains("another host")));
+
+        assert_eq!(store.repro_test_run("R1").unwrap().unwrap(), run);
+        assert_eq!(store.repro_test_report("R1").unwrap().as_deref(), Some("{}"));
+        assert_eq!(store.repro_test_artifacts("R1").unwrap(), artifacts);
+        assert_eq!(store.repro_test_blob_declarations("s1").unwrap(), [("lab-1".to_string(), 3)]);
+        let got = store.repro_test_results(None, 10).unwrap();
+        assert_eq!(got.iter().map(|r| r.result.clone()).collect::<Vec<_>>(),
+            results.iter().map(|r| r.result.clone()).collect::<Vec<_>>());
+        assert_eq!(got[0].host, "lab-1");
+        assert_eq!(store.repro_test_results(Some("b"), 10).unwrap().len(), 1);
+        assert_eq!(store.repro_test_records().unwrap(), ["a", "b"]);
+    }
+
+    #[test]
+    fn repro_test_runs_list_newest_first_by_host() {
+        use autobuilder_api::ReproTestVerdict::*;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, host, finished) in [
+            ("R1", "lab-1", "2026-10-06T10:00:00Z"),
+            ("R2", "lab-2", "2026-10-06T12:00:00Z"),
+            ("R3", "lab-1", "2026-10-06T11:00:00Z"),
+        ] {
+            let (run, results, artifacts) = rtest_rows(id, host, finished, &[("a", Reproduced)], &[]);
+            store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        }
+        let ids = |host: Option<&str>, limit| {
+            store.repro_test_runs(host, limit).unwrap().into_iter().map(|r| r.run_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None, 10), ["R2", "R3", "R1"]);
+        assert_eq!(ids(Some("lab-1"), 1), ["R3"]);
+        let newest: Vec<String> =
+            store.repro_test_results(Some("a"), 10).unwrap().into_iter().map(|r| r.run_id).collect();
+        assert_eq!(newest, ["R2", "R3", "R1"]);
+    }
+
+    #[test]
+    fn forgetting_records_drops_emptied_runs_and_orphans_their_blobs() {
+        use autobuilder_api::ReproTestVerdict::*;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, results, blobs) in [
+            ("R1", vec![("gone", Diverged)], vec![("g.log", "only-r1"), ("x.log", "shared")]),
+            ("R2", vec![("gone", Error), ("kept", Reproduced)], vec![("y.log", "shared")]),
+        ] {
+            let (run, results, artifacts) = rtest_rows(id, "lab-1", "2026-10-06T10:00:00Z", &results, &blobs);
+            store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        }
+        assert_eq!(store.forget_repro_test_records(&["gone".into()]).unwrap(), ["only-r1"]);
+        assert!(store.repro_test_run("R1").unwrap().is_none());
+        assert!(store.repro_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
+        assert!(store.repro_test_run("R2").unwrap().is_some(), "a run with a result left stays");
+        assert_eq!(store.repro_test_records().unwrap(), ["kept"]);
     }
 }

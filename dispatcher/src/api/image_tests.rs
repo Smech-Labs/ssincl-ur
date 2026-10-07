@@ -47,11 +47,11 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-fn not_found(message: impl Into<String>) -> ApiErr {
+pub(super) fn not_found(message: impl Into<String>) -> ApiErr {
     ApiErr::new(StatusCode::NOT_FOUND, ERR_NOT_FOUND, message)
 }
 
-fn internal(message: impl Into<String>) -> ApiErr {
+pub(super) fn internal(message: impl Into<String>) -> ApiErr {
     ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, message)
 }
 
@@ -61,7 +61,7 @@ fn blob_store(app: &AppState) -> Option<BlobStore> {
     Some(BlobStore::new(&image_tests::results_root_beside(images)))
 }
 
-fn require_tester(app: &AppState, headers: &HeaderMap) -> Result<TokenClaims, ApiErr> {
+pub(super) fn require_tester(app: &AppState, headers: &HeaderMap) -> Result<TokenClaims, ApiErr> {
     let claims = require_role(app, headers, Role::Tester)?;
     if !image_tests::is_host_name(&claims.sub) {
         return Err(ApiErr::forbidden(format!(
@@ -202,6 +202,18 @@ async fn put_blob(
                 claims.sub
             ))
         })?;
+    store_declared_blob(&blobs, &sha256, declared, &headers, body).await
+}
+
+/// Stream a blob a run of this host declared into `blobs`, refusing more
+/// bytes than were declared.
+pub(super) async fn store_declared_blob(
+    blobs: &BlobStore,
+    sha256: &str,
+    declared: u64,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<StatusCode, ApiErr> {
     let announced = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -215,7 +227,7 @@ async fn put_blob(
     }
 
     blobs
-        .put(&sha256, declared, body.into_data_stream())
+        .put(sha256, declared, body.into_data_stream())
         .await
         .map_err(|e| match e {
             BlobError::TooLarge { .. } => {
@@ -332,7 +344,15 @@ async fn get_artifact(
     .ok_or_else(|| {
         not_found(format!("artifact '{name}' of run {run_id} has not been uploaded"))
     })?;
+    Ok(artifact_response(&artifact, file))
+}
 
+/// An artifact's bytes under its declared type, served so a browser never
+/// runs it with the SPA's origin.
+pub(super) fn artifact_response(
+    artifact: &crate::state::ImageTestArtifactRow,
+    file: tokio::fs::File,
+) -> Response {
     let media_type = match artifact.media_type.as_str() {
         "text/plain" => "text/plain; charset=utf-8",
         "text/html" => "text/html; charset=utf-8",
@@ -356,7 +376,7 @@ async fn get_artifact(
     if let Ok(v) = HeaderValue::from_str(&format!("{disposition}; filename=\"{}\"", artifact.name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
-    Ok(resp)
+    resp
 }
 
 /// Stream a file without reading it into memory: an artifact may be hundreds

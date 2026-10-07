@@ -135,6 +135,30 @@ pub enum ImageTestInsert {
     Conflict(String),
 }
 
+/// One reproducibility test run, as `repro_test_runs` records it
+/// (docs/design/repro-testing.md). Its results are rows of their own.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ReproTestRunRecord {
+    pub run_id: String,
+    /// The publishing token's `sub`.
+    pub host: String,
+    pub environment: String,
+    pub environment_kind: autobuilder_api::ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub counts: autobuilder_api::ReproTestCounts,
+    pub report_sha256: String,
+}
+
+/// One package build's result within a run, in report order.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ReproTestResultRecord {
+    pub run_id: String,
+    pub ord: u32,
+    pub result: autobuilder_api::ReproTestResult,
+}
+
 /// One past compose attempt, for the failure backoff. `descriptor_sha256` is
 /// the run's input hash, so editing the descriptor stops old failures counting.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -437,6 +461,59 @@ pub trait StateStore: Send + Sync {
         _composition: &str,
         _build_id: &str,
     ) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+
+    // -- Reproducibility test results (docs/design/repro-testing.md).
+    // Defaulted like the image test ones. --
+
+    /// Record one run with its results and artifact rows, atomically.
+    fn insert_repro_test_run(
+        &self,
+        _run: &ReproTestRunRecord,
+        _report_json: &str,
+        _results: &[ReproTestResultRecord],
+        _artifacts: &[ImageTestArtifactRow],
+    ) -> Result<ImageTestInsert, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn repro_test_run(&self, _run_id: &str) -> Result<Option<ReproTestRunRecord>, Error> {
+        Ok(None)
+    }
+    fn repro_test_report(&self, _run_id: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// Newest first by `finished_at`, then run id.
+    fn repro_test_runs(
+        &self,
+        _host: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<ReproTestRunRecord>, Error> {
+        Ok(Vec::new())
+    }
+    fn repro_test_artifacts(&self, _run_id: &str) -> Result<Vec<ImageTestArtifactRow>, Error> {
+        Ok(Vec::new())
+    }
+    /// `(host, declared size)` for every run that declares this blob.
+    fn repro_test_blob_declarations(&self, _sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        Ok(Vec::new())
+    }
+    /// Results with where they ran, newest run first; one record's when
+    /// `record` is given.
+    fn repro_test_results(
+        &self,
+        _record: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<autobuilder_api::ReproTestBuildResult>, Error> {
+        Ok(Vec::new())
+    }
+    /// Every record some result names.
+    fn repro_test_records(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+    /// Delete every result naming one of `records`, then every run left with
+    /// none, and return the blobs no remaining run cites.
+    fn forget_repro_test_records(&self, _records: &[String]) -> Result<Vec<String>, Error> {
         Ok(Vec::new())
     }
 

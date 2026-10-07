@@ -866,6 +866,12 @@ impl Config {
         self.sibling_of_state(crate::image_tests::RESULTS_DIR)
     }
 
+    /// Reproducibility test results: `/var/lib/dispatcher/repro-results`,
+    /// never web-served. See docs/design/repro-testing.md.
+    pub fn repro_results_root(&self) -> PathBuf {
+        self.sibling_of_state(crate::repro_tests::RESULTS_DIR)
+    }
+
     fn sibling_of_state(&self, name: &str) -> PathBuf {
         self.state_dir
             .parent()

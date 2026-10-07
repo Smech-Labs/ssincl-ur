@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
-    IMAGE_TEST_REPORT_SCHEMA, ImageTestBuildSummary, ImageTestBuildView, ImageTestCheckRow,
-    ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
+    IMAGE_TEST_REPORT_SCHEMA, ImageTestArtifact, ImageTestBuildSummary, ImageTestBuildView,
+    ImageTestCheckRow, ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
     ImageTestRunSummary, ImageTestStatus,
 };
 use sha2::{Digest, Sha256};
@@ -115,7 +115,7 @@ pub fn is_ulid(s: &str) -> bool {
     ulid::Ulid::from_string(s).is_ok_and(|u| u.to_string() == s)
 }
 
-fn parse_time(field: &str, s: &str) -> Result<time::OffsetDateTime, String> {
+pub(crate) fn parse_time(field: &str, s: &str) -> Result<time::OffsetDateTime, String> {
     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .map_err(|e| format!("{field} '{s}' is not RFC3339: {e}"))
 }
@@ -140,7 +140,7 @@ pub fn utc_now() -> String {
     utc_seconds(time::OffsetDateTime::now_utc())
 }
 
-fn normalized(s: &str) -> String {
+pub(crate) fn normalized(s: &str) -> String {
     parse_time("", s).map(utc_seconds).unwrap_or_else(|_| s.to_string())
 }
 
@@ -198,48 +198,7 @@ pub fn validate_report(r: &ImageTestReport, path_run_id: &str) -> Result<(), Str
         ));
     }
 
-    if r.artifacts.len() > MAX_ARTIFACTS {
-        return Err(format!(
-            "{} artifacts exceeds the limit of {MAX_ARTIFACTS}",
-            r.artifacts.len()
-        ));
-    }
-    let mut names = HashSet::new();
-    let mut sizes: HashMap<&str, u64> = HashMap::new();
-    for a in &r.artifacts {
-        if !is_name_segment(&a.name) {
-            return Err(format!(
-                "artifact name '{}' must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$",
-                a.name
-            ));
-        }
-        if !names.insert(a.name.as_str()) {
-            return Err(format!("artifact '{}' is declared twice", a.name));
-        }
-        if !is_sha256_hex(&a.sha256) {
-            return Err(format!("artifact '{}': sha256 is not 64 lowercase hex", a.name));
-        }
-        if a.size > MAX_BLOB_BYTES {
-            return Err(format!(
-                "artifact '{}': {} bytes exceeds the limit of {MAX_BLOB_BYTES}",
-                a.name, a.size
-            ));
-        }
-        if !MEDIA_TYPES.contains(&a.media_type.as_str()) {
-            return Err(format!(
-                "artifact '{}': media type '{}' is not one of {}",
-                a.name,
-                a.media_type,
-                MEDIA_TYPES.join(", ")
-            ));
-        }
-        if *sizes.entry(a.sha256.as_str()).or_insert(a.size) != a.size {
-            return Err(format!(
-                "artifact '{}': sha256 {} is declared with two different sizes",
-                a.name, a.sha256
-            ));
-        }
-    }
+    let names = validate_artifacts(&r.artifacts)?;
 
     if r.checks.is_empty() {
         return Err("checks is empty: a run with no checks has no verdict".into());
@@ -283,6 +242,55 @@ pub fn validate_report(r: &ImageTestReport, path_run_id: &str) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// The run's artifact declarations, shared by every report shape that
+/// uploads through a blob store. Returns the declared names.
+pub fn validate_artifacts(artifacts: &[ImageTestArtifact]) -> Result<HashSet<&str>, String> {
+    if artifacts.len() > MAX_ARTIFACTS {
+        return Err(format!(
+            "{} artifacts exceeds the limit of {MAX_ARTIFACTS}",
+            artifacts.len()
+        ));
+    }
+    let mut names = HashSet::new();
+    let mut sizes: HashMap<&str, u64> = HashMap::new();
+    for a in artifacts {
+        if !is_name_segment(&a.name) {
+            return Err(format!(
+                "artifact name '{}' must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$",
+                a.name
+            ));
+        }
+        if !names.insert(a.name.as_str()) {
+            return Err(format!("artifact '{}' is declared twice", a.name));
+        }
+        if !is_sha256_hex(&a.sha256) {
+            return Err(format!("artifact '{}': sha256 is not 64 lowercase hex", a.name));
+        }
+        if a.size > MAX_BLOB_BYTES {
+            return Err(format!(
+                "artifact '{}': {} bytes exceeds the limit of {MAX_BLOB_BYTES}",
+                a.name, a.size
+            ));
+        }
+        if !MEDIA_TYPES.contains(&a.media_type.as_str()) {
+            return Err(format!(
+                "artifact '{}': media type '{}' is not one of {}",
+                a.name,
+                a.media_type,
+                MEDIA_TYPES.join(", ")
+            ));
+        }
+        if *sizes.entry(a.sha256.as_str()).or_insert(a.size) != a.size {
+            return Err(format!(
+                "artifact '{}': sha256 {} is declared with two different sizes",
+                a.name, a.sha256
+            ));
+        }
+    }
+
+    Ok(names)
 }
 
 /// Every tested file must be one the build's `image.json` lists, byte for

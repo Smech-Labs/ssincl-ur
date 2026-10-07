@@ -35,6 +35,7 @@ use crate::scheduler::{DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 
 mod image_tests;
+mod repro_tests;
 mod log_replay;
 
 /// Application state shared with every handler. All fields are
@@ -166,6 +167,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/source-diff/stat", get(source_diff_stat))
         .route("/api/v1/source-diff/file", get(source_diff_file))
         .merge(image_tests::routes())
+        .merge(repro_tests::routes())
         .with_state(state)
 }
 

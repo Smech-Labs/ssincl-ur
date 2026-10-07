@@ -317,6 +317,12 @@ impl Daemon {
                 self.config.work_root(),
                 self.config.gc.clone(),
             ));
+            tokio::spawn(repro_results_reap_loop(
+                self.app_state.store.clone(),
+                self.app_state.topology.clone(),
+                self.config.repro_results_root(),
+                self.config.gc.sweep_interval_secs,
+            ));
             // A burst of crashed scratch compiles can ENOSPC long before the hourly sweep.
             if self.config.gc.min_free_bytes > 0 {
                 tokio::spawn(gc_pressure_loop(
@@ -432,6 +438,40 @@ fn client_listener() -> Result<Option<UnixListener>, Error> {
 /// first tick fires immediately so a freshly-started daemon reclaims
 /// any backlog. Each sweep runs on a blocking thread (it walks the
 /// filesystem) and never aborts the loop on error.
+/// Results live as long as some repo publishes their build's record
+/// (docs/design/repro-testing.md, "Retention"); repo GC is what retires one.
+async fn repro_results_reap_loop(
+    store: Arc<dyn crate::state::StateStore>,
+    topology: crate::config::SharedTopology,
+    results_root: PathBuf,
+    interval_secs: u64,
+) {
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let roots: Vec<PathBuf> = topology
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .stage_repos
+            .iter()
+            .map(|r| r.root.clone())
+            .collect();
+        let store = store.clone();
+        let blobs = crate::image_tests::BlobStore::new(&results_root);
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::repro_tests::reap(&*store, &roots, &blobs)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(0)) => {}
+            Ok(Ok(n)) => eprintln!("repro-tests: forgot the results of {n} retired build(s)"),
+            Ok(Err(e)) => eprintln!("repro-tests: reap failed: {e}"),
+            Err(e) => eprintln!("repro-tests: reap task join error: {e}"),
+        }
+    }
+}
+
 async fn gc_sweep_loop(
     store: Arc<dyn crate::state::StateStore>,
     state_dir: PathBuf,
