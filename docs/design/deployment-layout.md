@@ -373,6 +373,22 @@ arrive differs. `base-sync`'s `Repo::validate` gate accordingly accepts an
 `on-demand` view with payloads missing, and still refuses one with a blob no
 manifest names.
 
+A fresh install starts with empty views, and its first build would
+otherwise resolve its floor against a view the daemon is still writing:
+the resolver skips a name the view does not carry yet, so that build would
+run on a silently partial floor. A build therefore waits, in a `repo-sync`
+job phase, until every federated repo it reads has a `.federation-meta`
+(written last, by a completed sync). While a sync runs, `base-sync` keeps
+a `.federation-sync` marker at the view root with its progress (`done` /
+`total` manifests), rewritten every few seconds and removed when the sync
+ends, however it ends. A build that sees neither a completed sync nor a
+live marker (one rewritten in the last 10 minutes) for 5 minutes fails,
+naming `dispatch base-sync`, rather than waiting out its whole budget. The
+payload download that follows runs as a `repo-fetch` phase. Both phases
+nest inside `sysroot`, and both write progress lines to the job log and
+as `Diagnostic` job events, because the first build on a cold cache can
+otherwise sit for many minutes with nothing to show.
+
 The cache is why payloads land in the view instead of streaming into one
 sysroot. A payload fetched once serves every later build, until the upstream
 stops publishing that version: `base-sync` then prunes it from the view and

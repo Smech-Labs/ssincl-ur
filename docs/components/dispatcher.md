@@ -636,8 +636,8 @@ Persisted job events are the system of record; the in-process `EventBus`
 the SSE live tail. Two producers partition the event kinds: the executor
 publishes `StateChange` at transition time, and `event_republish_loop`
 tails the persisted log to lift what the worker subprocess wrote
-(`PhaseStart` / `PhaseEnd`, which it cannot publish in-process) onto the
-bus, skipping `StateChange` so nothing is delivered twice. Without that
+(`PhaseStart` / `PhaseEnd` and its `Diagnostic` progress lines, which it
+cannot publish in-process) onto the bus, skipping `StateChange` so nothing is delivered twice. Without that
 loop a live job's phase diagram would only move on reconnect. A
 pending-job cancel recorded by the scheduler is published by neither path.
 

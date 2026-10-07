@@ -680,7 +680,10 @@ Three categories of tool:
 ```rust
 // ---- read (always available, even if designer is down) ----
 closure_list()                              -> Vec<ClosureSummary>  // per-state counts, registry, note
-closure_status(name: &str)                  -> ClosureStatus
+closure_status(name: &str)                  -> ClosureStatus       // counts, plans, open blocks, and
+                                                                   // in_flight: each dispatched, unfinished
+                                                                   // attempt with its job state and, while the
+                                                                   // job waits on a repo sync/fetch, `activity`
 target_inspect(id: &TargetId)               -> TargetDetail        // attempt ladder + state
 attempt_inspect(id: &AttemptId)             -> AttemptDetail       // recipe diff + verdict + excerpt
 attempt_log_tail(id: &AttemptId, bytes: u32) -> String             // full-log tail

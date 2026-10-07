@@ -42,8 +42,12 @@ one binary:
   client-side from the job's ULID since the wire shape carries
   none today), audit entries (`/api/v1/audit`), and the designer
   journal's recent attempts / pending proposals / open blocks
-  (`/local/designer`).
-  All three sources are fetched in parallel and merged in the
+  (`/local/designer`), and any federated base sync running right
+  now (`/local/federation`'s `syncing`, source `sync`, kind
+  `repo-sync`). A completed sync is already in the feed as the
+  daemon's `upstream-fetch` audit row; the in-flight row is what
+  shows a fresh install's first sync, which holds every build.
+  All four sources are fetched in parallel and merged in the
   browser; the feed also pulls `/api/v1/registries` and
   `/local/packages` once per poll to resolve recipe-name
   references into clickable links. Polls every 15s; the timer
@@ -187,7 +191,10 @@ one binary:
   (`<data-dir>/config/blessed-bases.list`).
   `GET /local/federation` and `GET /local/federated-repos` read the
   federated upstream views under `<data-dir>/state/upstream/`, the blob
-  cache and `topology.toml` for the topology view.
+  cache and `topology.toml` for the topology view. A view's
+  `.federation-sync` marker, while fresh, becomes its `syncing`
+  progress (`done` / `total` manifests); the federation tab polls
+  every 3s while any base is syncing.
   `GET /local/search` queries the dispatcher's repo-search FTS5 index
   (`<data-dir>/state/search.sqlite`) read-only.
   The remaining local reads: `/local/candidates`, `/local/sets`,
