@@ -66,6 +66,8 @@ pub enum Error {
         "could not read /etc/subgid for current user ({reason}); install phase needs a subgid range -- {fix}"
     )]
     SubgidMissing { reason: String, fix: String },
+    #[error("build account tables: {0}")]
+    BuildUsers(String),
     #[error("strip pass failed: {0}")]
     Strip(#[source] pkg_strip::Error),
     #[error(

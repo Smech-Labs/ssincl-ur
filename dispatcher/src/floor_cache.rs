@@ -187,7 +187,7 @@ pub fn ensure_floor(
 /// file even to read it, and cp must read every source. Run under a user
 /// namespace that maps the build user to root (`unshare
 /// --map-root-user`, CAP_DAC_OVERRIDE) so the reads succeed -- the same
-/// primitive [`run_sysusers`](crate::worker_pipeline) relies on.
+/// primitive `pkg_build::build_users` relies on.
 /// `--preserve=mode` keeps the 0000 bits in the clone.
 pub fn clone_tree(tree: &Path, dest: &Path) -> Result<(), Error> {
     let cp = std::env::var("UR_FLOOR_CP").unwrap_or_else(|_| "cp".to_string());
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn clone_tree_preserves_files_modes_symlinks_and_hardlinks() {
-        // Gated on the util-linux unshare wrapper, like run_sysusers:
+        // Gated on the util-linux unshare wrapper, like pkg_build::build_users:
         // clone_tree runs cp under `unshare --map-root-user`.
         if std::process::Command::new("unshare")
             .arg("--version")

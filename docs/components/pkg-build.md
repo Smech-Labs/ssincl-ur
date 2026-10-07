@@ -97,7 +97,7 @@ pub struct DebugsrcRequest { pub name: String, pub version: String, pub required
 // Non-fatal test-suite run against an already-built tree. A non-zero
 // suite yields CheckRun { success: false, .. }, never an Error -- the
 // only Err is a sandbox-launch failure. Inherits the Check sandbox
-// posture (net denied, operator uid, no staging write).
+// posture (net denied, build uid, no staging write).
 pub fn run_check(plan: &CheckPlan, timeout: Option<Duration>) -> Result<CheckRun, Error>;
 
 pub struct CheckPlan {
@@ -170,6 +170,8 @@ sysroot".
 - Network access defaults to none. Configure phase may request loopback (some autoconf macros need it). Build and install should never need network -- packages requiring it are flagged.
 - Check runs with `NetMode::Loopback` unconditionally: a private netns with `lo` up and nothing beyond it. It runs after the reproducibility gate, against artifacts already built, compared and published, so nothing the suite observes can reach the output -- which is what makes lo free to grant there and not in the phases that feed the artifact. Suites that stand up a shim daemon on 127.0.0.1 and talk to themselves (rsync's daemon tests, perl's `dist/IO` socket tests) need it; without it they get `ENETUNREACH` and either fail en masse or wedge the run. The netns is per sandbox, so lo reaches neither the host nor a concurrent build.
 - `SOURCE_DATE_EPOCH` set; LANG=C.UTF-8; reproducibility-friendly env.
+- Configure, build, check and strip run as the fixed `BUILD_UID`:`BUILD_GID` (1000:1000, `build-operator`), mapped onto whatever real uid launched the build. Install runs as namespace-root over the subordinate range, as before. The inside id never follows the caller, so a build that embeds `id -u` or a `getpwuid` lookup comes out the same for the dispatcher (uid 989), `pkg build` and a `pkg provenance rebuild` by any user.
+- `build_users(sysroot)` is the one way a builder gives its sysroot account tables: `/etc/{passwd,group}` from the floor's own `sysusers.d` (the host `systemd-sysusers --root`, under `unshare --map-root-user`), plus a `build-operator` row for `BUILD_UID`. The dispatcher, `pkg build` and `pkg provenance rebuild` all call it, so the tables a replay sees are the ones the build saw.
 - Staging directory is empty before first phase, populated by install phase.
 - Install phase output is hashed; `BuildOutput.files` enumerates with content hashes.
 - When `plan.sysroot = Some(_)`: the staging directory lives **outside** the sysroot (so it survives tear-down) but is mounted into the pivoted view as the install destination.

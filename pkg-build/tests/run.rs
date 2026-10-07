@@ -68,6 +68,25 @@ fn build_phase_running_true_succeeds() {
 }
 
 #[test]
+fn build_phase_runs_as_the_fixed_build_uid_whoever_calls() {
+    skip_unless_userns!();
+    let (_keep, source_tree, staging) = fresh_tree();
+    let plan = BuildPlan {
+        source_tree,
+        phases: vec![Phase::Build(Command::new("/usr/bin/sh").arg("-c").arg(format!(
+            "test \"$(id -u)\" = {} && test \"$(id -g)\" = {}",
+            pkg_build::BUILD_UID,
+            pkg_build::BUILD_GID
+        )))],
+        env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+        net: NetMode::None,
+        sysroot: None,
+        work_dir: None,
+    };
+    run(plan, &staging).expect("build phase sees BUILD_UID:BUILD_GID");
+}
+
+#[test]
 fn install_phase_sees_destdir_pointing_at_staging() {
     skip_unless_userns!();
     let (_keep, source_tree, staging) = fresh_tree();

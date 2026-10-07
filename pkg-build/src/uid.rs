@@ -4,6 +4,13 @@ use pkg_sandbox::{IdRange, UidMap};
 
 use crate::Error;
 
+/// The uid every non-install phase runs as inside the sandbox, whoever builds.
+/// Above the system range sysusers allocates from, so it never collides with
+/// an account the floor declares.
+pub const BUILD_UID: u32 = 1000;
+pub const BUILD_GID: u32 = 1000;
+pub const BUILD_USER: &str = "build-operator";
+
 /// Map the operator's real uid/gid to namespace-root (uid 0),
 /// **plus** the full subordinate range from `/etc/subuid` and
 /// `/etc/subgid` so the install phase can resolve and chown to
@@ -157,28 +164,30 @@ fn current_user_name() -> Option<String> {
     }
 }
 
-/// Identity-map the operator's real uid/gid into the namespace:
-/// inside-uid == outside-uid.
+/// Map the operator's real uid/gid to the fixed [`BUILD_UID`]/[`BUILD_GID`].
+///
+/// The inside id is a constant, not the caller's own: anything a build embeds
+/// from `id -u` or `getpwuid` must not depend on which account ran it, or a
+/// rebuild by a different user diverges from the dispatcher's.
 ///
 /// **Use for `Configure` / `Build` / `Check` / `Lua`.** These
 /// phases don't perform privileged file-ownership operations, and
 /// running them as namespace-root has real downsides: tools like
 /// npm/yarn refuse to run as uid 0, some autotools macros switch
 /// behavior under uid 0, and "permission denied" errors from
-/// inside the sandbox become misleading. Identity mapping makes
-/// the build see a regular user just like a developer's
-/// workstation would.
+/// inside the sandbox become misleading. The build sees a regular
+/// user, the same one on every host.
 pub fn current_user_identity() -> UidMap {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     UidMap {
         uid_ranges: vec![IdRange {
-            inside: uid,
+            inside: BUILD_UID,
             outside: uid,
             count: 1,
         }],
         gid_ranges: vec![IdRange {
-            inside: gid,
+            inside: BUILD_GID,
             outside: gid,
             count: 1,
         }],
@@ -314,11 +323,14 @@ mod tests {
     }
 
     #[test]
-    fn current_user_identity_maps_self_to_self() {
+    fn current_user_identity_maps_self_to_the_fixed_build_ids() {
         let m = current_user_identity();
         let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
         assert_eq!(m.uid_ranges.len(), 1);
-        assert_eq!(m.uid_ranges[0].inside, uid);
+        assert_eq!(m.uid_ranges[0].inside, BUILD_UID);
+        assert_eq!(m.gid_ranges[0].inside, BUILD_GID);
+        assert_eq!(m.gid_ranges[0].outside, gid);
         assert_eq!(m.uid_ranges[0].outside, uid);
         assert_eq!(m.uid_ranges[0].count, 1);
     }

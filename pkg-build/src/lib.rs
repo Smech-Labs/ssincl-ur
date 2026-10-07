@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+mod build_users;
 mod canonical;
 mod error;
 mod output;
@@ -9,6 +10,7 @@ mod staging;
 mod strip;
 mod uid;
 
+pub use build_users::build_users;
 pub use canonical::{
     canonical_base_env, canonical_build_hostname, canonical_source_date_epoch, env_hash,
     is_reserved_env_key,
@@ -22,5 +24,6 @@ pub use run::{
 };
 pub use staging::entry_digest_bytes;
 pub use strip::{DebugsrcRequest, StripPolicy};
+pub use uid::{BUILD_GID, BUILD_UID, BUILD_USER};
 
 pub use pkg_sandbox::{Command, NetMode, SeccompDenyAction};

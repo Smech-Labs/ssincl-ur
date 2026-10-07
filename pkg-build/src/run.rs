@@ -463,8 +463,8 @@ pub(crate) fn translate_to_in_sandbox(host_path: &Path, work_dir: Option<&Path>)
 /// `Install` runs as namespace-root because DESTDIR-style installs
 /// frequently set setuid bits and non-default ownership (e.g.
 /// `install -o root -g root -m 4755 ...`), which only succeed when
-/// the caller is uid 0. Every other phase runs as the operator's
-/// real uid (identity-mapped into the namespace), so build tools
+/// the caller is uid 0. Every other phase runs as the fixed
+/// `BUILD_UID`, mapped onto the operator's real uid, so build tools
 /// that refuse to run as root (npm, yarn) and autotools macros
 /// that switch behavior under uid 0 both see a normal user.
 pub(crate) fn uid_map_for_phase(phase: &Phase) -> Result<pkg_sandbox::UidMap, crate::Error> {

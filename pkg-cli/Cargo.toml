@@ -24,6 +24,7 @@ pkg-tar = { path = "../pkg-tar" }
 pkg-tuf = { path = "../pkg-tuf" }
 pkg-sign = { path = "../pkg-sign" }
 pkg-payload = { path = "../pkg-payload" }
+pkg-build = { path = "../pkg-build" }
 pkg-fetch-blob = { path = "../pkg-fetch-blob" }
 autobuilder-core = { path = "../autobuilder-core" }
 autobuilder-probes = { path = "../autobuilder-probes" }

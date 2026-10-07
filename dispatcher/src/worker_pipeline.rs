@@ -1825,23 +1825,11 @@ fn assemble_sysroot(
         }
     })?;
 
-    // Materialize /etc/{passwd,group,shadow,gshadow} from the floor's
-    // own sysusers.d snippets. Without this the bind-mounted sysroot
-    // /etc has no group table, so name-based install steps (util-linux's
-    // `chgrp tty wall`) fail; the Fedora stage0 seed's /etc/group used
-    // to mask it. Runs on the host, outside the sandbox.
-    materialize_sysusers(&sysroot_dir)?;
-
-    // sysusers.d snippets are static, per-package data baked at
-    // recipe-authoring time -- they can declare system/service accounts,
-    // but never the build operator's own uid/gid, which isn't known until
-    // this very process is running. Configure/Build/Check/Lua phases
-    // identity-map the sandboxed uid 1:1 onto this worker's real uid (see
-    // pkg_build::uid::current_user_identity), so any program that calls
-    // getpwuid(getuid()) as a startup self-check (openssh, gpg-error's
-    // t-argparse, ...) hits an empty NSS lookup and fatal-exits before its
-    // own test code runs. Append a synthetic passwd/group row for it.
-    ensure_build_operator_passwd_entry(&sysroot_dir)?;
+    // The same tables `pkg provenance rebuild` gives its sysroot, so a
+    // replay sees the accounts this build saw.
+    pkg_build::build_users(&sysroot_dir).map_err(|e| Error::Publish {
+        message: format!("sysroot account tables: {e}"),
+    })?;
 
     eprintln!(
         "worker: assembled sysroot {} packages, {} bytes -> {} ({} ms):",
@@ -1854,117 +1842,6 @@ fn assemble_sysroot(
         eprintln!("  {line}");
     }
     Ok((sysroot_dir, closure_manifests, inputs))
-}
-
-/// Run `systemd-sysusers --root=<sysroot>` so the assembled floor gets
-/// `/etc/{passwd,group,shadow,gshadow}` generated from its own
-/// `usr/lib/sysusers.d/*.conf`. The sandbox bind-mounts `<sysroot>/etc`
-/// over `/etc`, so without a group table any name-based install step
-/// (e.g. util-linux `chgrp tty wall`) fails. Runs on the host, outside
-/// the sandbox; `--root` prefixes all of systemd-sysusers' config search
-/// and output paths, so it reads the floor's own snippets and writes the
-/// floor's own tables. Idempotent and additive -- safe to run on a floor
-/// that already carries an `/etc/group`. Override the binary via
-/// `UR_SYSUSERS_BIN`; absence is a hard host-setup error.
-fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
-    let bin =
-        std::env::var("UR_SYSUSERS_BIN").unwrap_or_else(|_| "systemd-sysusers".to_string());
-    run_sysusers(&bin, sysroot)
-}
-
-/// A self-hosted floor ships `/etc/{shadow,gshadow}` at mode 0000.
-/// systemd-sysusers must open them to merge new entries, but an
-/// unprivileged owner cannot open a 0000 file -- only CAP_DAC_OVERRIDE
-/// bypasses the permission bits. Run the host tool in a user namespace
-/// that maps the build user to root (`unshare --map-root-user`), so the
-/// open succeeds; sysusers rewrites the tables back at 0000 itself. The
-/// host binary is used deliberately -- the floor need not ship systemd
-/// at all -- so this stays outside the sandbox, reusing the same userns
-/// primitive pkg-sandbox relies on.
-fn run_sysusers(bin: &str, sysroot: &Path) -> Result<(), Error> {
-    let root_arg = format!("--root={}", sysroot.display());
-    let out = std::process::Command::new("unshare")
-        .arg("--map-root-user")
-        .arg(bin)
-        .arg(&root_arg)
-        .output()
-        .map_err(|e| Error::Publish {
-            message: format!(
-                "running unshare --map-root-user {bin} {root_arg}: {e} \
-                 (build host must provide util-linux unshare and systemd-sysusers)"
-            ),
-        })?;
-    if !out.status.success() {
-        return Err(Error::Publish {
-            message: format!(
-                "unshare --map-root-user {bin} {root_arg} failed ({}): {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        });
-    }
-    Ok(())
-}
-
-/// Append a passwd/group row for this process's real uid/gid to the
-/// floor's synthesized NSS tables, unless one already exists for that id.
-/// Runs after `materialize_sysusers` so it never fights systemd-sysusers'
-/// own rewrite of those files.
-fn ensure_build_operator_passwd_entry(sysroot: &Path) -> Result<(), Error> {
-    let (uid, gid) = current_uid_gid()?;
-    append_row_if_id_absent(
-        &sysroot.join("etc/passwd"),
-        uid,
-        &format!("build-operator:x:{uid}:{gid}:hermetic build sandbox operator:/build:/bin/false\n"),
-    )?;
-    append_row_if_id_absent(
-        &sysroot.join("etc/group"),
-        gid,
-        &format!("build-operator:x:{gid}:\n"),
-    )
-}
-
-/// Real uid/gid of this process, read from `/proc/self/status` rather than
-/// a libc dependency dispatcher doesn't otherwise need. Matches exactly
-/// what `pkg_build::uid::current_user_identity` maps into the sandbox,
-/// since both run inside the same `dispatch worker` process.
-fn current_uid_gid() -> Result<(u32, u32), Error> {
-    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| Error::Publish {
-        message: format!("reading /proc/self/status: {e}"),
-    })?;
-    let field = |prefix: &str| {
-        status
-            .lines()
-            .find_map(|l| l.strip_prefix(prefix))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|s| s.parse::<u32>().ok())
-            .ok_or_else(|| Error::Publish {
-                message: format!("could not parse {prefix} from /proc/self/status"),
-            })
-    };
-    Ok((field("Uid:")?, field("Gid:")?))
-}
-
-/// passwd and group rows both carry their id as the third colon-delimited
-/// field; skip the append if a row for `id` is already present (idempotent,
-/// and avoids a duplicate-id row if the operator's uid/gid happens to
-/// collide with a declared sysusers.d account).
-fn append_row_if_id_absent(path: &Path, id: u32, row: &str) -> Result<(), Error> {
-    use std::io::Write;
-    let existing = std::fs::read_to_string(path).map_err(|e| Error::Publish {
-        message: format!("reading {}: {e}", path.display()),
-    })?;
-    let id_str = id.to_string();
-    if existing.lines().any(|l| l.split(':').nth(2) == Some(id_str.as_str())) {
-        return Ok(());
-    }
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(row.as_bytes()))
-        .map_err(|e| Error::Publish {
-            message: format!("appending build-operator row to {}: {e}", path.display()),
-        })
 }
 
 /// Detect the winning probe(s) for `tree` and the build-system tool
@@ -3052,7 +2929,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn assemble_overlay_repos_orders_and_guards_pkgs_dirs() {
@@ -3080,113 +2956,6 @@ mod tests {
         // A store without pkgs/ is skipped; no stage-dev, no consumes.
         let bare = mk("bare", false);
         assert!(assemble_overlay_repos(Some(bare.as_path()), None, &[]).is_empty());
-    }
-
-    #[test]
-    fn run_sysusers_creates_group_table_from_floor_snippets() {
-        // Gated on the host binaries, like the subuid-range tests in
-        // pkg-build: skip cleanly where systemd-sysusers or the
-        // util-linux unshare wrapper is absent.
-        for bin in ["systemd-sysusers", "unshare"] {
-            if std::process::Command::new(bin)
-                .arg("--version")
-                .output()
-                .is_err()
-            {
-                eprintln!("skipping: {bin} not on PATH");
-                return;
-            }
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let sysroot = tmp.path();
-        let conf_dir = sysroot.join("usr/lib/sysusers.d");
-        std::fs::create_dir_all(&conf_dir).unwrap();
-        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
-        std::fs::write(conf_dir.join("x.conf"), "g tty 5 - -\n").unwrap();
-        // Pre-seed a mode-0000 gshadow, as a self-hosted floor ships:
-        // an unprivileged run that fails to map to root cannot open it.
-        let gshadow = sysroot.join("etc/gshadow");
-        std::fs::write(&gshadow, "root:::\n").unwrap();
-        std::fs::set_permissions(&gshadow, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        run_sysusers("systemd-sysusers", sysroot).unwrap();
-
-        let group = std::fs::read_to_string(sysroot.join("etc/group")).unwrap();
-        assert!(
-            group.lines().any(|l| l.starts_with("tty:") && l.contains(":5:")),
-            "expected tty:x:5 in generated /etc/group, got:\n{group}"
-        );
-    }
-
-    #[test]
-    fn run_sysusers_errors_when_binary_missing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let err = run_sysusers("/nonexistent/systemd-sysusers-xyz", tmp.path()).unwrap_err();
-        assert!(
-            matches!(&err, Error::Publish { message } if message.contains("systemd-sysusers")),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn current_uid_gid_matches_coreutils_id() {
-        let (uid, gid) = current_uid_gid().unwrap();
-        let run = |flag: &str| {
-            String::from_utf8(
-                std::process::Command::new("id")
-                    .arg(flag)
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .trim()
-            .parse::<u32>()
-            .unwrap()
-        };
-        assert_eq!(uid, run("-u"));
-        assert_eq!(gid, run("-g"));
-    }
-
-    #[test]
-    fn ensure_build_operator_passwd_entry_appends_real_uid() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sysroot = tmp.path();
-        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
-        std::fs::write(sysroot.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\n").unwrap();
-        std::fs::write(sysroot.join("etc/group"), "root:x:0:\n").unwrap();
-
-        ensure_build_operator_passwd_entry(sysroot).unwrap();
-
-        let (uid, gid) = current_uid_gid().unwrap();
-        let passwd = std::fs::read_to_string(sysroot.join("etc/passwd")).unwrap();
-        assert!(
-            passwd.lines().any(|l| l.split(':').nth(2) == Some(uid.to_string().as_str())),
-            "expected a row for uid {uid} in:\n{passwd}"
-        );
-        let group = std::fs::read_to_string(sysroot.join("etc/group")).unwrap();
-        assert!(
-            group.lines().any(|l| l.split(':').nth(2) == Some(gid.to_string().as_str())),
-            "expected a row for gid {gid} in:\n{group}"
-        );
-    }
-
-    #[test]
-    fn ensure_build_operator_passwd_entry_is_idempotent_when_id_already_present() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sysroot = tmp.path();
-        std::fs::create_dir_all(sysroot.join("etc")).unwrap();
-        let (uid, gid) = current_uid_gid().unwrap();
-        let passwd = format!("root:x:0:0:root:/root:/bin/sh\nalready:x:{uid}:{gid}::/:/bin/sh\n");
-        let group = format!("root:x:0:\nalready:x:{gid}:\n");
-        std::fs::write(sysroot.join("etc/passwd"), &passwd).unwrap();
-        std::fs::write(sysroot.join("etc/group"), &group).unwrap();
-
-        ensure_build_operator_passwd_entry(sysroot).unwrap();
-
-        // No new row appended -- the file is byte-identical to what was written.
-        assert_eq!(std::fs::read_to_string(sysroot.join("etc/passwd")).unwrap(), passwd);
-        assert_eq!(std::fs::read_to_string(sysroot.join("etc/group")).unwrap(), group);
     }
 
     #[test]

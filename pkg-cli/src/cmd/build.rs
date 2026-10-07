@@ -213,7 +213,7 @@ fn build_in(
         .map_err(|e| Error::Compose(e.to_string()))?;
     compose_core::compose(composer, closure, compose_fhs::DEFAULT_MODE, &idx, &trusted)
         .map_err(|e| Error::Compose(e.to_string()))?;
-    materialize_sysusers(&sysroot)?;
+    pkg_build::build_users(&sysroot).map_err(|e| Error::Build(e.to_string()))?;
     p.done();
     // Every phase is spawned as `/bin/sh -c`; without it the sandbox fails
     // with a bare ENOENT that names neither the shell nor the floor.
@@ -426,70 +426,6 @@ fn trusted_keys(ctx: &Ctx, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
         ),
     );
     crate::common::signers::decode_keys(&hex, Error::Build)
-}
-
-/// Generate `/etc/{passwd,group}` from the sysroot's own `sysusers.d`, as the
-/// dispatcher's worker does: the sandbox binds `<sysroot>/etc` over `/etc`, so
-/// without them any name-based install step (`chgrp tty`) fails. The host tool
-/// is used because the floor need not ship systemd. The user namespace is
-/// what lets it open the floor's 0000 `shadow`.
-fn materialize_sysusers(sysroot: &Path) -> Result<(), Error> {
-    if !sysroot.join("usr/lib/sysusers.d").is_dir() {
-        return Ok(());
-    }
-    let bin = std::env::var("UR_SYSUSERS_BIN").unwrap_or_else(|_| "systemd-sysusers".into());
-    let root_arg = format!("--root={}", sysroot.display());
-    let out = std::process::Command::new("unshare")
-        .arg("--map-root-user")
-        .arg(&bin)
-        .arg(&root_arg)
-        .output()
-        .map_err(|e| {
-            Error::Build(format!(
-                "unshare --map-root-user {bin} {root_arg}: {e} (pkg build needs util-linux \
-                 unshare and systemd-sysusers on the host)"
-            ))
-        })?;
-    if !out.status.success() {
-        return Err(Error::Build(format!(
-            "unshare --map-root-user {bin} {root_arg} failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    // The sandbox maps the invoking user in; give it a name to resolve to.
-    let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
-    append_row_if_id_absent(
-        &sysroot.join("etc/passwd"),
-        uid,
-        &format!("build-operator:x:{uid}:{gid}:build sandbox operator:/build:/bin/false\n"),
-    )?;
-    append_row_if_id_absent(
-        &sysroot.join("etc/group"),
-        gid,
-        &format!("build-operator:x:{gid}:\n"),
-    )
-}
-
-fn append_row_if_id_absent(path: &Path, id: u32, row: &str) -> Result<(), Error> {
-    use std::io::Write;
-    let io = |source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    };
-    let existing = std::fs::read_to_string(path).map_err(io)?;
-    let id = id.to_string();
-    if existing
-        .lines()
-        .any(|l| l.split(':').nth(2) == Some(id.as_str()))
-    {
-        return Ok(());
-    }
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(row.as_bytes()))
-        .map_err(io)
 }
 
 fn publish(
@@ -1117,17 +1053,5 @@ mod tests {
         remove_tree(&root).unwrap();
         assert!(!root.exists());
         remove_tree(&root).unwrap();
-    }
-
-    #[test]
-    fn operator_rows_are_appended_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let passwd = tmp.path().join("passwd");
-        std::fs::write(&passwd, "root:x:0:0::/root:/bin/sh\n").unwrap();
-        append_row_if_id_absent(&passwd, 1000, "op:x:1000:1000::/build:/bin/false\n").unwrap();
-        append_row_if_id_absent(&passwd, 1000, "op:x:1000:1000::/build:/bin/false\n").unwrap();
-        append_row_if_id_absent(&passwd, 0, "dup:x:0:0::/:/bin/false\n").unwrap();
-        let text = std::fs::read_to_string(&passwd).unwrap();
-        assert_eq!(text.lines().count(), 2, "{text}");
     }
 }

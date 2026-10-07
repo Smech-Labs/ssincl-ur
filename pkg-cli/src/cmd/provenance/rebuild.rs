@@ -182,8 +182,8 @@ pub(super) fn record_target_arch(outputs: &[pkg_format::provenance::OutputRef]) 
 /// `pkg provenance rebuild` -- materialize the record's pinned `[[input]]` set
 /// into a fresh sysroot, re-run the recipe build in the sandbox, and compare
 /// each rebuilt payload against the record's signed `[[output]]`. The
-/// sysroot does not get the worker's `systemd-sysusers --root` pass, so a
-/// divergence only in passwd/group-reading output may be that gap.
+/// sysroot gets its account tables from `pkg_build::build_users`, as the
+/// worker's does.
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Target is a pkg-meta PATH when it names an existing file, else an
     // installed package NAME whose build we locate -- locally under --repo, or
@@ -650,6 +650,7 @@ pub(super) fn materialize_sysroot(
         .collect();
     pkg_payload::apply_pending_dir_chmods(&remapped)
         .map_err(|e| prov(format!("sysroot dir-chmod pass: {e}")))?;
+    pkg_build::build_users(sysroot).map_err(|e| prov(format!("sysroot account tables: {e}")))?;
     Ok(closure)
 }
 
