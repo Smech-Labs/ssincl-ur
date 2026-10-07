@@ -88,6 +88,80 @@ struct FederationMeta {
 
 const FEDERATION_META: &str = ".federation-meta";
 
+/// In-flight marker at a view's root while a sync runs, so the topology UI
+/// can show "syncing n/m" instead of a base that looks idle and never
+/// synced. Removed when the sync ends, however it ends; read by dispatch-web.
+const FEDERATION_SYNC: &str = ".federation-sync";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SyncProgress {
+    started_at: String,
+    timestamp_version: u64,
+    done: usize,
+    total: usize,
+}
+
+/// Between `.federation-sync` rewrites and between progress log lines.
+const SYNC_PROGRESS_WRITE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const SYNC_PROGRESS_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct SyncMarker {
+    path: std::path::PathBuf,
+    name: String,
+    progress: SyncProgress,
+    written: std::time::Instant,
+    logged: std::time::Instant,
+}
+
+impl SyncMarker {
+    fn start(root: &Path, name: &str, timestamp_version: u64, total: usize) -> Self {
+        eprintln!("federation: {name} syncing v{timestamp_version}: {total} manifest(s)");
+        let now = std::time::Instant::now();
+        let marker = SyncMarker {
+            path: root.join(FEDERATION_SYNC),
+            name: name.to_string(),
+            progress: SyncProgress {
+                started_at: crate::clock::now_rfc3339(),
+                timestamp_version,
+                done: 0,
+                total,
+            },
+            written: now,
+            logged: now,
+        };
+        marker.write();
+        marker
+    }
+
+    fn advance(&mut self) {
+        self.progress.done += 1;
+        if self.written.elapsed() >= SYNC_PROGRESS_WRITE_EVERY {
+            self.write();
+            self.written = std::time::Instant::now();
+        }
+        if self.logged.elapsed() >= SYNC_PROGRESS_LOG_EVERY {
+            eprintln!(
+                "federation: {} syncing v{}: {}/{} manifest(s)",
+                self.name, self.progress.timestamp_version, self.progress.done, self.progress.total
+            );
+            self.logged = std::time::Instant::now();
+        }
+    }
+
+    /// Best-effort: a progress marker must never fail a sync.
+    fn write(&self) {
+        if let Ok(bytes) = serde_json::to_vec(&self.progress) {
+            let _ = repo_layout::atomic_write(&self.path, &bytes);
+        }
+    }
+}
+
+impl Drop for SyncMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// The content-addressed federated-base blob cache: `<cache_dir>/upstream`,
 /// matching `deploy_env::Layout::upstream_cache`.
 ///
@@ -270,7 +344,9 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
             ),
         });
     }
+    let mut marker = SyncMarker::start(view_root, &s.name, timestamp_version, keys.len());
     for key in &keys {
+        marker.advance();
         if !is_plain_key(key) {
             return Err(Error::BaseSync {
                 message: format!("{}: refusing target key {key:?}: not a plain relative path", s.name),
@@ -888,6 +964,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_in_flight_is_marked_at_the_view_root_until_it_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FEDERATION_SYNC);
+        let mut marker = SyncMarker::start(tmp.path(), "Up", 7, 3);
+        let read = || serde_json::from_slice::<SyncProgress>(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((read().timestamp_version, read().done, read().total), (7, 0, 3));
+
+        marker.written -= SYNC_PROGRESS_WRITE_EVERY;
+        marker.advance();
+        assert_eq!(read().done, 1);
+        drop(marker);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn an_unchanged_upstream_is_a_no_op_until_forced() {
         let tmp = tempfile::tempdir().unwrap();
         let upstream = published_upstream(tmp.path(), true);
@@ -895,6 +986,7 @@ mod tests {
         let first = sync_all(&cfg, false).unwrap();
         assert!(!first.repos[0].up_to_date);
         assert!(cfg.stage_repos[0].root.join(FEDERATION_META).is_file());
+        assert!(!cfg.stage_repos[0].root.join(FEDERATION_SYNC).exists());
 
         let second = sync_all(&cfg, false).unwrap();
         assert!(second.repos[0].up_to_date);
