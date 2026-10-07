@@ -187,7 +187,9 @@ in the other. Records live in `orchestrator.db`:
 Results are kept while any repo on the host still publishes the record's
 build, and are reaped with it, the same one-clock rule as image results.
 A record that leaves every repo takes its rows and every blob no remaining
-row references.
+row references. Repo GC is what retires a record, so the dispatcher checks
+on its GC sweep interval rather than at the moment the blob goes; with no
+stage repo root on disk at all it reaps nothing.
 
 ## Reading
 
