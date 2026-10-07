@@ -1,0 +1,233 @@
+# Reproducibility testing results
+
+How test hosts rebuild published packages from their provenance records,
+and how the outcome gets back to the build host. It is the package-shaped
+sibling of [`image-testing.md`](image-testing.md): same transport, same
+`tester` credential, same two-step publish, a different subject.
+
+The build gate already proves every package reproduces twice on the farm
+([`autobuilder-pipeline.md`](autobuilder-pipeline.md)). This tests the
+claim the provenance record makes to everyone else: that anyone, on another
+machine, from the signed record alone, gets the same bytes
+([`buildroot-attestation.md`](buildroot-attestation.md), "The consumer").
+Like image test results, these are **advisory**: recorded and shown, never a
+publish, promotion or retention gate.
+
+## Why not an image test
+
+An image test run belongs to an image build, and a run's verdict is that
+build's. A rebuild belongs to neither:
+
+- A diverging package says nothing about the image the harness ran it in.
+  Filing it there would turn the image's headline red for something the
+  image did not do.
+- Image results are reaped with their build. A package build outlives every
+  image composed from it.
+- The packages are sampled. Two runs name different packages, so a check
+  row keyed by id compares nothing across runs.
+
+So a result is about a **package build**, identified by its provenance
+record.
+
+## What a result is about
+
+- **The build.** The sha256 of its signed provenance record. Every
+  subpackage of one build shares that record, so one rebuild answers for
+  all of them. The report also carries `name`, `version`, `release` and
+  `arch` for display; the dispatcher checks them against the record.
+- **The host.** The `sub` of the `tester` token, exactly as for image tests.
+- **The environment.** `environment.name` and `profile`, exactly as for
+  image tests: what ran the rebuild (`podman` in a `container-base`
+  container, a VM, the machine itself).
+
+A build's result on a `(host, environment)` pair is that pair's newest
+result for the record. Older ones are history.
+
+## Verdicts
+
+| Verdict | Meaning | Whose problem |
+|---|---|---|
+| `reproduced` | Every output the record attests was rebuilt with the same pkg-meta and payload. | -- |
+| `diverged` | The rebuild ran, and an output differs, is missing, is extra, or could not be compared. | The package or the build pipeline. |
+| `incomplete` | The record could not be replayed: an input, source, recipe bundle or policy it pins is missing or damaged, or the record itself is refused. | The archive. |
+| `error` | The harness could not reach a verdict: the sandbox would not start, the build failed or timed out, the network failed. | The test host, or a replay bug. |
+
+Only `diverged` and `incomplete` are findings about what was published.
+`error` is shown apart so an unhealthy host does not read as an unhealthy
+archive.
+
+## Passes are recorded
+
+Every result is recorded, `reproduced` included. A pass is one row and
+uploads nothing, so a run of ten costs ten rows. Without them "reproduced
+on another machine" and "never tried" look the same, and nothing can say
+how much of the archive has been independently reproduced. Evidence (the
+rebuild log, the divergence) is uploaded only for results that are not
+`reproduced`.
+
+## Transport and authentication
+
+As [`image-testing.md`](image-testing.md): dispatch-web proxies
+`/api/v1/*` to the dispatcher. Ingest requires the `tester` role, whose
+`sub` must be a host name; reads require `viewer`.
+
+## Publishing a run
+
+A **run** is one harness invocation: a sample of package builds rebuilt
+one after another. It is published once, after the last rebuild.
+
+1. **`PUT /api/v1/repro-tests/runs/{run_id}`** -- the report below. The
+   dispatcher validates it, records the run and one row per result, and
+   answers `{run_id, complete, missing}` with the artifact blobs it does
+   not hold. `201` when recorded, `200` when the identical report was
+   recorded before, `409` when the id is taken by a different report or
+   another host.
+2. **`PUT /api/v1/repro-tests/blobs/{sha256}`** -- one artifact's bytes,
+   for each sha in `missing`. The body must hash to the path.
+
+Both are idempotent. On any network failure, repeat both from step 1.
+
+## The report (schema 1)
+
+```json
+{
+  "schema": 1,
+  "run_id": "01M4B0Q8Z5J0V7S9T3K2R1N6PA",
+  "started_at": "2026-10-06T10:00:00Z",
+  "finished_at": "2026-10-06T10:41:12Z",
+  "tool": { "name": "ur-test", "version": "0.1.0",
+            "details": { "pkg": "0.0.61", "image": "container-base/01M49X60..." } },
+  "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "rootless podman, container-base",
+    "profile": { "cpu_model": "AMD Ryzen 9 7950X", "host_kernel": "7.2.6" }
+  },
+  "sample": { "method": "random", "seed": "12345", "requested": 10 },
+  "results": [
+    {
+      "record": "<64 hex>",
+      "name": "cpio", "version": "2.15", "release": 6, "arch": "x86_64",
+      "buildroot_repo": "Buildroot-6.4",
+      "verdict": "reproduced",
+      "duration_ms": 53795,
+      "outputs": { "total": 34, "matched": 34, "diverged": 0,
+                   "missing": 0, "extra": 0, "unverified": 0 },
+      "messages": [],
+      "artifacts": []
+    },
+    {
+      "record": "<64 hex>",
+      "name": "jq", "version": "1.8.1", "release": 3, "arch": "x86_64",
+      "buildroot_repo": "Buildroot-6.4",
+      "verdict": "diverged",
+      "duration_ms": 120004,
+      "outputs": { "total": 6, "matched": 5, "diverged": 1,
+                   "missing": 0, "extra": 0, "unverified": 0 },
+      "messages": ["jq/bin 1.8.1-3.x86_64: payload sha differs ..."],
+      "artifacts": ["jq-rebuild.log", "jq-rebuild.json"]
+    }
+  ],
+  "artifacts": [
+    { "name": "jq-rebuild.log", "sha256": "<64 hex>", "size": 81234, "media_type": "text/plain" },
+    { "name": "jq-rebuild.json", "sha256": "<64 hex>", "size": 2211, "media_type": "application/json" }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `schema` | `1`; anything else is refused. |
+| `run_id` | ULID, equal to the path. |
+| `started_at`, `finished_at` | RFC3339; `finished_at` not before `started_at`. |
+| `tool`, `environment` | As in [`image-testing.md`](image-testing.md). `environment.kind` is `vm`, `container` or `hardware`. |
+| `sample` | Free string-valued map saying how the builds were chosen, so a run can be repeated. Shown, never interpreted. |
+| `results` | At least one. |
+| `results[].record` | 64 lowercase hex: the provenance record's sha256. Must be a record a repo on this host publishes, and `name`, `version`, `release` must equal its `[recipe]`. At most once per run. |
+| `results[].arch`, `buildroot_repo` | Display only. |
+| `results[].verdict` | `reproduced`, `diverged`, `incomplete` or `error`. |
+| `results[].outputs` | Counts from `pkg provenance rebuild --json`; all zero when no rebuild ran. `reproduced` requires `matched == total` and every other count zero. |
+| `results[].messages` | Notes and error detail, in order. |
+| `results[].artifacts` | Names from the run's `artifacts`. A `reproduced` result names none. |
+| `artifacts[]` | As in [`image-testing.md`](image-testing.md): name pattern, sha256, size, the same closed media-type list. |
+
+Counts per verdict are not in the report; the dispatcher derives them.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Report body | 4 MiB |
+| Results per run | 1000 |
+| Messages per result | 100, each at most 8 KiB |
+| Artifacts per run | 500 |
+| One artifact | 512 MiB |
+
+## Storage
+
+```
+/var/lib/dispatcher/
+  repro-results/                      0750 dispatch:dispatch
+    blobs/<sha256[0:2]>/<sha256>      one artifact, immutable
+```
+
+Apart from `test-results/`, so reaping one never has to count references
+in the other. Records live in `orchestrator.db`:
+
+- `repro_test_runs` -- one row per run: id, host, environment name, kind,
+  description and profile, tool, sample, timestamps, received time, the
+  digest of the canonical report, and the report.
+- `repro_test_results` -- one row per result: run id, record, name,
+  version, release, arch, buildroot repo, verdict, duration, output counts,
+  messages.
+- `repro_test_artifacts` -- `(run_id, name, sha256, size, media_type)`.
+
+## Retention
+
+Results are kept while any repo on the host still publishes the record's
+build, and are reaped with it, the same one-clock rule as image results.
+A record that leaves every repo takes its rows and every blob no remaining
+row references.
+
+## Reading
+
+All require `viewer`.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/v1/repro-tests/summary` | Distinct builds tested, how many have a `(host, environment)` pair whose newest result is each verdict, and the newest report time. |
+| `GET /api/v1/repro-tests/builds?verdict=&name=&limit=` | Per record, newest first: name, version, release, each pair's newest verdict, and the newest result time. `verdict` keeps records with at least one pair at that verdict. |
+| `GET /api/v1/repro-tests/builds/{record}` | Every result for the record, newest first, with host, environment and run id. |
+| `GET /api/v1/repro-tests/runs?host=&limit=` | Run summaries, newest first, with their verdict counts. |
+| `GET /api/v1/repro-tests/runs/{run_id}` | The full run: report, host, derived counts, which artifacts are present. |
+| `GET /api/v1/repro-tests/runs/{run_id}/artifacts/{name}` | The artifact, served as image test artifacts are. |
+
+dispatch-web shows them on a page of its own, "Reproducibility": the
+summary, the builds whose newest result is not `reproduced` with their
+evidence, and the recent runs.
+
+## What a harness must do
+
+1. Hold a `tester` token whose `sub` is this host's name.
+2. Rebuild with `pkg provenance rebuild --json`, which needs no installed
+   package and fetches what it reads; name the location of input repos no
+   configured repo carries with `--input-base`.
+3. Keep fetched inputs across runs. They are content-addressed and
+   re-checked against every record that names them, so a cache never
+   decides a verdict; it only spares the network the 250 MB a buildroot
+   floor costs on every rebuild.
+4. Tell `incomplete` from `diverged` from `error`: run `pkg provenance
+   verify` first, and treat a rebuild that ends without its JSON report as
+   `error`.
+5. Keep the rebuild log and JSON report as artifacts for every result that
+   is not `reproduced`.
+6. Name each configuration with a stable `environment.name`.
+7. Generate a fresh ULID per run; publish as described above.
+
+## What is deliberately not here
+
+- **Choosing what to rebuild.** The harness samples. Preferring builds no
+  host has tried would need a read the `tester` role does not grant.
+- **A gate.** A divergence is a finding to look at, not a stop.
+- **Rebuilding the image's own packages.** The harness container is a
+  clean `pkg` with a network, not a subject.
