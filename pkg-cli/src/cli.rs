@@ -488,11 +488,11 @@ pub enum ProvenanceCmd {
 pub struct ProvVerifyArgs {
     #[arg(
         required = true,
-        help = "An installed package NAME (its current build's pkg-meta is \
-                located in --repo from the installed N-V-R) or a PATH to a \
-                published pkg-meta. Either way the sibling provenance.toml stub \
-                points at the signed record; input repos resolve as siblings of \
-                --repo."
+        help = "A package NAME (its installed build, else the build the \
+                configured repos publish; its pkg-meta is read from --repo or \
+                fetched) or a PATH to a published pkg-meta. Either way the \
+                sibling provenance.toml stub points at the signed record; input \
+                repos resolve as siblings of --repo."
     )]
     pub target: String,
 
@@ -503,14 +503,25 @@ pub struct ProvVerifyArgs {
                 signed by the same key as the pkg-meta it attests."
     )]
     pub trust_key: Vec<String>,
+
+    #[arg(
+        long = "input-base",
+        value_name = "URL",
+        help = "Where to fetch pinned inputs from a repo no configured drop-in \
+                names, such as the Buildroot-N.R floor a Base package was built \
+                on: <URL>/<repo name>/... . Every input is hash-checked against \
+                the signed record, so this names a location, not a trust root. \
+                Default: beside the repo serving the target."
+    )]
+    pub input_base: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct ProvDownloadSourcesArgs {
     #[arg(
         required = true,
-        help = "An installed package NAME (its pkg-meta is located in --repo \
-                from the installed N-V-R) or a PATH to a published pkg-meta; \
+        help = "A package NAME (its installed build, else the build the \
+                configured repos publish) or a PATH to a published pkg-meta; \
                 the sibling provenance.toml stub points at the signed record \
                 naming the source archives."
     )]
@@ -538,11 +549,11 @@ pub struct ProvDownloadSourcesArgs {
 pub struct ProvRebuildArgs {
     #[arg(
         required = true,
-        help = "An installed package NAME (its current build is rebuilt, its \
-                pkg-meta located in --repo from the installed N-V-R) or a PATH \
-                to a published pkg-meta. Either way the sibling provenance.toml \
-                stub points at the signed record; input repos resolve as \
-                siblings of --repo."
+        help = "A package NAME (its installed build is rebuilt, else the build \
+                the configured repos publish; its pkg-meta is read from --repo \
+                or fetched) or a PATH to a published pkg-meta. Either way the \
+                sibling provenance.toml stub points at the signed record; input \
+                repos resolve as siblings of --repo."
     )]
     pub target: String,
 
@@ -553,6 +564,17 @@ pub struct ProvRebuildArgs {
                 signed by the same key as the pkg-meta it attests."
     )]
     pub trust_key: Vec<String>,
+
+    #[arg(
+        long = "input-base",
+        value_name = "URL",
+        help = "Where to fetch pinned inputs from a repo no configured drop-in \
+                names, such as the Buildroot-N.R floor a Base package was built \
+                on: <URL>/<repo name>/... . Every input is hash-checked against \
+                the signed record, so this names a location, not a trust root. \
+                Default: beside the repo serving the target."
+    )]
+    pub input_base: Option<String>,
 
     #[arg(
         long,

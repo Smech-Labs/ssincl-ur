@@ -38,17 +38,18 @@ outputs it produced. The three subcommands each read that record:
 
 ## What can target be?
 
-An installed package NAME, or a PATH to a published manifest (a *pkg-meta*
-in a repository tree).
+A package NAME, or a PATH to a published manifest (a *pkg-meta* in a
+repository tree).
 
 A bare word is treated as an installed NAME first, so a stray file called
 `attr` in the current directory never shadows the installed `attr` package.
 A word with a `/` in it that names an existing file is a PATH. A bare word
 that isn't installed falls back to a file of that name in the current
-directory.
+directory, and then to the build the configured repositories publish under
+that name: the one `pkg install` would take. So you can audit or rebuild a
+package without installing it.
 
-For a NAME, the manifest of the installed build is looked for under `--repo`
-first. That's where it is on the build host, or on a machine that mirrors the
+For a NAME, the manifest of that build is looked for under `--repo` first. That's where it is on the build host, or on a machine that mirrors the
 repository. If it isn't there, `pkg` asks each configured repository in turn
 and fetches the manifest, the record and every input it reads into a local
 cache as it goes. Plain HTTP is fine for that, because none of the trust comes
@@ -57,13 +58,18 @@ from the transport; see below.
 Either way, a *provenance.toml* stub beside the manifest points at the signed
 record. The record names its inputs by repository name, and each one is found
 next to the target's repository: the one that states that name in its signed
-pin file, or else a directory of that name.
+pin file, or else a directory of that name. Fetched, an input comes from the
+configured repository of that name, or else from beside the target's
+repository. A repository nothing configures and that isn't served there -- the
+*Buildroot-N.R* floor a Base package was built on, say -- needs `--input-base`.
 
 ## Why trust the record?
 
 The manifest is the anchor, so it's checked before the record is even read.
 Its own signature has to verify. For an installed NAME, it also has to be
-byte-identical to the manifest installed here. For a PATH, its signer has to
+byte-identical to the manifest installed here. For a NAME that isn't
+installed, it has to carry the signature the repository's verified index
+lists for that build. For a PATH, its signer has to
 be a key some installed package is signed with, or one you named with
 `--trust-key`.
 
@@ -188,6 +194,12 @@ store, and checked against their sha256 before they're written.
 :   All three subcommands. Can be repeated. Another key a manifest given by
     PATH may be signed with, on top of the keys installed packages are signed
     with. The record still has to be signed by the same key as its manifest.
+
+`--input-base` *URL*
+:   `verify` and `rebuild`. Where to fetch inputs from a repository that no
+    configured repository names: *URL/<repository name>/...*. It names a
+    location, not a trust root; every input is still checked against the
+    signed record.
 
 ## rebuild
 

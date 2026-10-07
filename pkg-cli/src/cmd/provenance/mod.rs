@@ -70,10 +70,21 @@ fn validate_paths(record: &pkg_format::provenance::Record) -> Result<(), Error> 
 }
 
 /// What the target pkg-meta has to be before a record may speak for it: the
-/// installed build itself for a NAME, or signed by a trusted key for a PATH.
+/// build a NAME resolved to, or signed by a trusted key for a PATH.
 struct Anchor<'a> {
-    installed: Option<&'a pkg_format::Manifest>,
+    build: Option<&'a Build>,
     trusted: &'a BTreeSet<String>,
+}
+
+/// The build a NAME target resolved to.
+enum Build {
+    /// Installed here: the pkg-meta must be this manifest.
+    Installed(pkg_format::Manifest),
+    /// Not installed, so taken from the repo chain's TUF-verified index. A
+    /// head carries no file list, so the pkg-meta must name the same build
+    /// with the same payload and signature; that signature covers the whole
+    /// manifest, so one that carries it and verifies is the one indexed.
+    Published(pkg_format::Manifest),
 }
 
 /// Keys a PATH target's pkg-meta may be signed by: every key an installed
@@ -93,17 +104,28 @@ fn check_anchor(manifest: &pkg_format::Manifest, meta_path: &Path, anchor: &Anch
         .map_err(|e| prov(format!("pkg-meta {} signature: {e}", meta_path.display())))?;
     pkg_sign::verify(&key, manifest, &sig)
         .map_err(|e| prov(format!("pkg-meta {} signature INVALID: {e}", meta_path.display())))?;
-    match anchor.installed {
-        Some(m) => {
-            let same = pkg_format::canonical_bytes(m) == pkg_format::canonical_bytes(manifest)
-                && m.signature == manifest.signature;
+    match anchor.build {
+        Some(build) => {
+            let (same, what) = match build {
+                Build::Installed(m) => (
+                    pkg_format::canonical_bytes(m) == pkg_format::canonical_bytes(manifest)
+                        && m.signature == manifest.signature,
+                    "the build installed here",
+                ),
+                Build::Published(head) => (
+                    head.package == manifest.package
+                        && head.payload.sha256 == manifest.payload.sha256
+                        && head.signature == manifest.signature,
+                    "the build the repo chain publishes",
+                ),
+            };
             if !same {
                 // A cached copy that disagrees must not be reused next run.
                 if meta_path.starts_with(provenance_cache_dir()) {
                     let _ = std::fs::remove_file(meta_path);
                 }
                 return Err(prov(format!(
-                    "pkg-meta {} is not the build installed here; refusing to anchor on it",
+                    "pkg-meta {} is not {what}; refusing to anchor on it",
                     meta_path.display()
                 )));
             }
@@ -258,7 +280,7 @@ fn load_verified_record(root: &Path, meta_path: &Path, anchor: &Anchor) -> Resul
 }
 
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
-    let target = resolve_target(ctx, &args.target)?;
+    let target = resolve_target(ctx, &args.target, args.input_base.as_deref())?;
     let root = &target.root;
     let meta_path = &target.meta_path;
 
@@ -503,7 +525,7 @@ fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, Strin
 /// output-bound record as [`verify`], each source blob sha-verified before it
 /// is written into `--out`.
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
-    let target = resolve_target(ctx, &args.target)?;
+    let target = resolve_target(ctx, &args.target, None)?;
     let root = &target.root;
     let meta_path = &target.meta_path;
     let VerifiedRecord { record, record_sha, .. } = load_verified_record(root, meta_path, &target.anchor(&trusted_signers(ctx, &args.trust_key)?))?;
@@ -591,25 +613,35 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
 struct Target {
     root: PathBuf,
     meta_path: PathBuf,
-    /// The installed build, for a target named rather than given as a path.
-    installed: Option<pkg_format::Manifest>,
+    /// The build a NAME resolved to; `None` for a target given as a path.
+    build: Option<Build>,
     _guard: Option<FetcherGuard>,
 }
 
 impl Target {
     fn anchor<'a>(&'a self, trusted: &'a BTreeSet<String>) -> Anchor<'a> {
-        Anchor { installed: self.installed.as_ref(), trusted }
+        Anchor { build: self.build.as_ref(), trusted }
+    }
+}
+
+impl Build {
+    fn manifest(&self) -> &pkg_format::Manifest {
+        match self {
+            Build::Installed(m) | Build::Published(m) => m,
+        }
     }
 }
 
 /// Resolve `target` to a pkg-meta plus the repo root to read provenance under.
-/// An existing file is that pkg-meta directly. Otherwise `target` is an
-/// installed package NAME: its current build's pkg-meta is located from the
-/// installed N-V-R -- first locally under `--repo` (the server host, or a
-/// client that mirrored it), else fetched on demand from a configured repo
-/// server into a local cache tree. Any output of a build shares one provenance
-/// record, so the preferred installed subpkg (`bin` first) is a fine anchor.
-fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
+/// An existing file is that pkg-meta directly. Otherwise `target` is a package
+/// NAME: its installed build, or, when it is not installed, the build the repo
+/// chain pins for it. That build's pkg-meta is located first locally under
+/// `--repo` (the server host, or a client that mirrored it), else fetched on
+/// demand from a configured repo server into a local cache tree. Any output of
+/// a build shares one provenance record, so the preferred subpkg (`bin` first)
+/// is a fine anchor. An input repo no drop-in names is fetched from under
+/// `input_base` when given, else beside the repo serving the target.
+fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<Target, Error> {
     let as_path = Path::new(target);
     // An explicit path (contains a separator) that exists is a pkg-meta on
     // disk, used verbatim. A bare word is treated as an installed package NAME
@@ -619,36 +651,44 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         return Ok(Target {
             root: ctx.repo_dir.clone(),
             meta_path: as_path.to_path_buf(),
-            installed: None,
+            build: None,
             _guard: None,
         });
     }
 
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let mut installed: Vec<(String, pkg_format::Manifest)> = state
+    let mut builds: Vec<(String, Build)> = state
         .list()
         .filter(|(id, _)| id.name == target)
-        .map(|(id, m)| (id.subpkg.clone(), m.clone()))
+        .map(|(id, m)| (id.subpkg.clone(), Build::Installed(m.clone())))
         .collect();
-    if installed.is_empty() {
-        // Not installed -- fall back to a bare pkg-meta filename in the cwd.
+    if builds.is_empty() {
+        // Not installed -- a bare pkg-meta filename in the cwd, else the
+        // build the chain publishes under that name.
         if as_path.is_file() {
             return Ok(Target {
                 root: ctx.repo_dir.clone(),
                 meta_path: as_path.to_path_buf(),
-                installed: None,
+                build: None,
                 _guard: None,
             });
         }
+        builds = published_builds(ctx, target)?;
+    }
+    if builds.is_empty() {
         return Err(Error::Resolve(format!(
-            "{target} is not an installed package name nor a pkg-meta path"
+            "{target} is not installed, not published by any configured repo, nor a pkg-meta path"
         )));
     }
-    installed.sort_by_key(|(sub, _)| (sub != "bin", sub.clone()));
+    builds.sort_by_key(|(sub, _)| (sub != "bin", sub.clone()));
+    let what = match builds[0].1 {
+        Build::Installed(_) => "installed",
+        Build::Published(_) => "published",
+    };
 
     // Local first.
-    for (subpkg, m) in &installed {
-        let p = &m.package;
+    for (i, (subpkg, b)) in builds.iter().enumerate() {
+        let p = &b.manifest().package;
         let meta = repo_layout::pkgs_path(
             &ctx.repo_dir,
             &p.name,
@@ -662,7 +702,7 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
             return Ok(Target {
                 root: ctx.repo_dir.clone(),
                 meta_path: meta,
-                installed: Some(m.clone()),
+                build: Some(builds.swap_remove(i).1),
                 _guard: None,
             });
         }
@@ -673,8 +713,8 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
     // publisher, and its base URL also reaches the sibling input repos. The
     // cache is per-user (not under root-owned --state-root) so this works
     // without sudo.
-    let (subpkg, m) = &installed[0];
-    let p = &m.package;
+    let (subpkg, build) = builds.swap_remove(0);
+    let p = build.manifest().package.clone();
     let tree_root = provenance_cache_dir();
     let mut tried = Vec::new();
     // Every configured repo's name -> its own base URL, handed to each
@@ -706,7 +746,7 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         let meta_path = repo_layout::pkgs_path(
             &root,
             &p.name,
-            subpkg,
+            &subpkg,
             &p.version,
             p.release.into(),
             &p.arch,
@@ -714,46 +754,45 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         .map_err(|e| Error::Resolve(format!("{target}: {e}")))?;
         let fetcher = Fetcher {
             tree_root: tree_root.clone(),
-            base_url: base,
+            base_url: input_base.map(|b| b.trim_end_matches('/').to_string()).unwrap_or(base),
             repo_urls: repo_urls.clone(),
         };
         // Already cached from a prior run, or fetch it now. A real fetch/write
         // failure (network, or an unwritable cache) is surfaced -- only a clean
         // 404 moves on to the next repo.
-        if meta_path.is_file() {
+        let found = if meta_path.is_file() {
             verbose::log(2, format!("provenance: {}/{} cached from {name}", p.name, subpkg));
+            true
+        } else {
+            match fetcher.fetch(&meta_path) {
+                Ok(()) => {
+                    verbose::log(2, format!("provenance: {}/{} fetched from {name}", p.name, subpkg));
+                    true
+                }
+                Err(FetchError::NotFound) => {
+                    verbose::log(2, format!("provenance: {name} does not carry it"));
+                    false
+                }
+                Err(FetchError::Other(m)) => {
+                    return Err(Error::Resolve(format!(
+                        "fetching {}/{} {}-{}.{} from {name}: {m}",
+                        p.name, subpkg, p.version, p.release, p.arch
+                    )));
+                }
+            }
+        };
+        if found {
             return Ok(Target {
-                    root,
-                    meta_path,
-                    installed: Some(m.clone()),
-                    _guard: Some(set_fetcher(fetcher)),
-                });
-        }
-        match fetcher.fetch(&meta_path) {
-            Ok(()) => {
-                verbose::log(2, format!("provenance: {}/{} fetched from {name}", p.name, subpkg));
-                return Ok(Target {
-                    root,
-                    meta_path,
-                    installed: Some(m.clone()),
-                    _guard: Some(set_fetcher(fetcher)),
-                });
-            }
-            Err(FetchError::NotFound) => {
-                verbose::log(2, format!("provenance: {name} does not carry it"));
-                continue;
-            }
-            Err(FetchError::Other(m)) => {
-                return Err(Error::Resolve(format!(
-                    "fetching {}/{} {}-{}.{} from {name}: {m}",
-                    p.name, subpkg, p.version, p.release, p.arch
-                )));
-            }
+                root,
+                meta_path,
+                build: Some(build),
+                _guard: Some(set_fetcher(fetcher)),
+            });
         }
     }
 
     Err(Error::Resolve(format!(
-        "installed {target}: pkg-meta not found locally under {} nor served by any configured \
+        "{what} {target}: pkg-meta not found locally under {} nor served by any configured \
          repo ({}) at {}/{} {}-{}.{}",
         ctx.repo_dir.display(),
         if tried.is_empty() { "none with a url".to_string() } else { tried.join(", ") },
@@ -763,6 +802,17 @@ fn resolve_target(ctx: &Ctx, target: &str) -> Result<Target, Error> {
         p.release,
         p.arch
     )))
+}
+
+/// The build of `name` the repo chain pins, one head per subpkg. Empty when
+/// no configured repo publishes the name.
+fn published_builds(ctx: &Ctx, name: &str) -> Result<Vec<(String, Build)>, Error> {
+    let chain = crate::common::build_chain(ctx, false, crate::common::repo::Facet::Resolve)?;
+    Ok(chain
+        .subpkgs_of(name)
+        .into_iter()
+        .filter_map(|id| chain.pinned(&id).map(|m| (id.subpkg.clone(), Build::Published(m.clone()))))
+        .collect())
 }
 
 /// Split a repo root URL into `(base, repo-name)` -- `http://h:8082/Common` ->
@@ -928,6 +978,30 @@ mod tests {
             err.contains("refuses rather than falling back"),
             "says why it is fatal: {err}"
         );
+    }
+
+    #[test]
+    fn load_pinned_policy_fetches_the_blob_on_a_thin_client() {
+        use tiny_http::{Response, Server};
+        let td = tempfile::tempdir().unwrap();
+        let tree_root = td.path().join("cache");
+        let sha = write_policy(&td.path().join("served"), TINY_POLICY.as_bytes());
+
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(Response::from_data(TINY_POLICY.as_bytes().to_vec()));
+            }
+        });
+        let _guard = set_fetcher(Fetcher {
+            tree_root: tree_root.clone(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            repo_urls: BTreeMap::new(),
+        });
+        let policy = super::load_pinned_policy(&tree_root.join("Base"), &sha).expect("fetched");
+        assert_eq!(policy.fingerprint(), sha);
+        handle.join().unwrap();
     }
 
     #[test]
@@ -1297,12 +1371,12 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
+        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
         // Tamper the input payload -> reproduction-incomplete.
         std::fs::write(&dp, b"tampered").unwrap();
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() }).unwrap_err();
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
@@ -1344,7 +1418,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
             .expect_err("a newer schema must be refused");
         let msg = format!("{err:?}");
         // Both numbers, so the reader knows which side is behind.
@@ -1385,7 +1459,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() });
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None });
         if let Err(e) = &err {
             let m = format!("{e:?}");
             assert!(!m.contains("understands at most"), "bound must not fire here: {m}");
@@ -1423,7 +1497,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust() })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
             .expect_err("a record carrying unsigned content must not verify");
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("does not round-trip")),
@@ -1643,9 +1717,9 @@ mod tests {
         sha
     }
 
-    fn refusal(root: &Path, out_meta: &Path, installed: Option<&Manifest>, trusted: &[String]) -> String {
+    fn refusal(root: &Path, out_meta: &Path, build: Option<&Build>, trusted: &[String]) -> String {
         let trusted: BTreeSet<String> = trusted.iter().cloned().collect();
-        match load_verified_record(root, out_meta, &Anchor { installed, trusted: &trusted }) {
+        match load_verified_record(root, out_meta, &Anchor { build, trusted: &trusted }) {
             Ok(_) => panic!("anchored on a record that should be refused"),
             Err(e) => e.to_string(),
         }
@@ -1711,9 +1785,29 @@ mod tests {
         seal(&root, &out_meta, &mut record, Some(&sk));
         let mut installed = read_manifest(&out_meta).unwrap();
         installed.payload.sha256 = "ee".repeat(32);
-        let installed = signed(installed);
+        let installed = Build::Installed(signed(installed));
         let e = refusal(&root, &out_meta, Some(&installed), &[]);
         assert!(e.contains("not the build installed here"), "{e}");
+    }
+
+    // A package that is not installed anchors on the chain's index head, which
+    // has no file list. The head's own signature is what binds the pkg-meta,
+    // so no --trust-key is needed and no other build passes.
+    #[test]
+    fn a_published_head_anchors_the_pkg_meta_it_signs_and_no_other() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let (_, sk) = test_key();
+        seal(&root, &out_meta, &mut record, Some(&sk));
+        let mut head = read_manifest(&out_meta).unwrap();
+        head.files.clear();
+        let none: BTreeSet<String> = BTreeSet::new();
+        let anchor = Anchor { build: Some(&Build::Published(head.clone())), trusted: &none };
+        assert!(load_verified_record(&root, &out_meta, &anchor).is_ok());
+
+        let mut other = head;
+        other.payload.sha256 = "ee".repeat(32);
+        let e = refusal(&root, &out_meta, Some(&Build::Published(signed(other))), &[]);
+        assert!(e.contains("not the build the repo chain publishes"), "{e}");
     }
 
     #[test]
@@ -1751,7 +1845,7 @@ mod tests {
                 stub_bytes("job-x", &format!("sha256:{record_sha}")),
             )
             .unwrap();
-            let err = match load_verified_record(&root, &out_meta, &Anchor { installed: None, trusted: &test_trust().into_iter().collect() }) {
+            let err = match load_verified_record(&root, &out_meta, &Anchor { build: None, trusted: &test_trust().into_iter().collect() }) {
                 Ok(_) => panic!("{field}: an unsafe record verified"),
                 Err(e) => e,
             };

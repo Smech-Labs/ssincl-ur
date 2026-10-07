@@ -49,6 +49,11 @@ pub(super) fn load_pinned_policy(
     // is the dangling-pin case `repo_server` reports as AuxStoreReport::missing,
     // and it is the most likely failure of the whole path -- the record travels
     // with the package, the policy blob only exists in the repo that built it.
+    // A thin client fetches it first; testing existence alone never did.
+    match ensure_fetched(&path) {
+        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+        r => r?,
+    }
     if !path.exists() {
         return Err(prov(format!(
             "record pins probe policy {sha} but {} is absent. That policy is the \
@@ -186,7 +191,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // `pkg provenance rebuild bash` work: the client already knows bash's
     // installed N-V-R, and the input sysroot + recipe bundle stream from the
     // server as needed.
-    let target = resolve_target(ctx, &args.target)?;
+    let target = resolve_target(ctx, &args.target, args.input_base.as_deref())?;
     let root = &target.root;
     let meta_path = &target.meta_path;
 

@@ -39,17 +39,18 @@ from\.
 
 .SS "What can target be?"
 .PP
-An installed package NAME, or a PATH to a published manifest (a \f[I]pkg\-meta\f[R]
-in a repository tree)\.
+A package NAME, or a PATH to a published manifest (a \f[I]pkg\-meta\f[R] in a
+repository tree)\.
 .PP
 A bare word is treated as an installed NAME first, so a stray file called
 \f[CR]attr\f[R] in the current directory never shadows the installed \f[CR]attr\f[R] package\.
 A word with a \f[CR]/\f[R] in it that names an existing file is a PATH\. A bare word
 that isn't installed falls back to a file of that name in the current
-directory\.
+directory, and then to the build the configured repositories publish under
+that name: the one \f[CR]pkg install\f[R] would take\. So you can audit or rebuild a
+package without installing it\.
 .PP
-For a NAME, the manifest of the installed build is looked for under \f[CR]\-\-repo\f[R]
-first\. That's where it is on the build host, or on a machine that mirrors the
+For a NAME, the manifest of that build is looked for under \f[CR]\-\-repo\f[R] first\. That's where it is on the build host, or on a machine that mirrors the
 repository\. If it isn't there, \f[CR]pkg\f[R] asks each configured repository in turn
 and fetches the manifest, the record and every input it reads into a local
 cache as it goes\. Plain HTTP is fine for that, because none of the trust comes
@@ -58,13 +59,18 @@ from the transport; see below\.
 Either way, a \f[I]provenance\.toml\f[R] stub beside the manifest points at the signed
 record\. The record names its inputs by repository name, and each one is found
 next to the target's repository: the one that states that name in its signed
-pin file, or else a directory of that name\.
+pin file, or else a directory of that name\. Fetched, an input comes from the
+configured repository of that name, or else from beside the target's
+repository\. A repository nothing configures and that isn't served there \-\- the
+\f[I]Buildroot\-N\.R\f[R] floor a Base package was built on, say \-\- needs \f[CR]\-\-input\-base\f[R]\.
 
 .SS "Why trust the record?"
 .PP
 The manifest is the anchor, so it's checked before the record is even read\.
 Its own signature has to verify\. For an installed NAME, it also has to be
-byte\-identical to the manifest installed here\. For a PATH, its signer has to
+byte\-identical to the manifest installed here\. For a NAME that isn't
+installed, it has to carry the signature the repository's verified index
+lists for that build\. For a PATH, its signer has to
 be a key some installed package is signed with, or one you named with
 \f[CR]\-\-trust\-key\f[R]\.
 .PP
@@ -207,6 +213,12 @@ downloaded 2 source(s) to /tmp/gzip\-src
 All three subcommands\. Can be repeated\. Another key a manifest given by
 PATH may be signed with, on top of the keys installed packages are signed
 with\. The record still has to be signed by the same key as its manifest\.
+.TP
+\f[B]\f[CB]\-\-input\-base\f[B] \f[BI]URL\f[B]\f[R]
+\f[CR]verify\f[R] and \f[CR]rebuild\f[R]\. Where to fetch inputs from a repository that no
+configured repository names: \f[I]URL//\.\.\.\f[R]\. It names a
+location, not a trust root; every input is still checked against the
+signed record\.
 
 .SS "rebuild"
 .TP
