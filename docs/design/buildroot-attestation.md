@@ -275,6 +275,12 @@ also considered and rejected: unlike a license text the builder is not
 fetchable from the repo, so a verifier could confirm a mismatch but could not
 obtain the right builder to resolve it.
 
+Not a gate is not the same as silent. Before anything else, `pkg provenance
+rebuild` prints the record's `builder_version` beside its own. A match is one
+ordinary line. A mismatch, or a record with no version, is a framed
+`WARNING`: a divergence from that replay may come from the replayer and not
+the package, and whoever reads the verdict has to see that first.
+
 ### Builder identity is a promotion gate
 
 The section above rejects comparing the record's `builder_version` against the
