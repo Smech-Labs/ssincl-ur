@@ -59,13 +59,13 @@ pub enum Error {
     #[error("unsupported file type at {path:?} (st_mode = {mode:#o})")]
     UnsupportedFileType { path: PathBuf, mode: u32 },
     #[error(
-        "could not read /etc/subuid for current user ({reason}); install phase needs a subuid range for multi-range userns -- see subuid(5)"
+        "could not read /etc/subuid for current user ({reason}); install phase needs a subuid range for multi-range userns -- {fix}"
     )]
-    SubuidMissing { reason: String },
+    SubuidMissing { reason: String, fix: String },
     #[error(
-        "could not read /etc/subgid for current user ({reason}); install phase needs a subgid range -- see subgid(5)"
+        "could not read /etc/subgid for current user ({reason}); install phase needs a subgid range -- {fix}"
     )]
-    SubgidMissing { reason: String },
+    SubgidMissing { reason: String, fix: String },
     #[error("strip pass failed: {0}")]
     Strip(#[source] pkg_strip::Error),
     #[error(

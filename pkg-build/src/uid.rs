@@ -28,10 +28,24 @@ use crate::Error;
 pub fn current_user_to_root() -> Result<UidMap, Error> {
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
-    let (sub_uid_start, sub_uid_count) = read_subid_for_self("/etc/subuid")
-        .map_err(|reason| Error::SubuidMissing { reason })?;
-    let (sub_gid_start, sub_gid_count) = read_subid_for_self("/etc/subgid")
-        .map_err(|reason| Error::SubgidMissing { reason })?;
+    let user = current_user_name();
+    let subuid = read_subid("/etc/subuid", user.as_deref(), uid);
+    let subgid = read_subid("/etc/subgid", user.as_deref(), uid);
+    let fix = || {
+        let mut cmds = Vec::new();
+        for (path, res) in [("/etc/subuid", &subuid), ("/etc/subgid", &subgid)] {
+            if res.is_err() {
+                cmds.push(subid_fix(path, user.as_deref(), uid));
+            }
+        }
+        cmds.join(" && ")
+    };
+    let (sub_uid_start, sub_uid_count) = subuid
+        .clone()
+        .map_err(|reason| Error::SubuidMissing { reason, fix: fix() })?;
+    let (sub_gid_start, sub_gid_count) = subgid
+        .clone()
+        .map_err(|reason| Error::SubgidMissing { reason, fix: fix() })?;
     Ok(UidMap {
         uid_ranges: vec![
             IdRange {
@@ -62,6 +76,7 @@ pub fn current_user_to_root() -> Result<UidMap, Error> {
 
 /// Read `/etc/subuid` or `/etc/subgid` and return `(start, count)`
 /// for the calling user's first entry, keyed by name or numeric uid.
+#[cfg(test)]
 fn read_subid_for_self(path: &str) -> Result<(u32, u32), String> {
     let uid = unsafe { libc::getuid() };
     read_subid(path, current_user_name().as_deref(), uid)
@@ -92,6 +107,31 @@ fn read_subid(path: &str, user: Option<&str>, uid: u32) -> Result<(u32, u32), St
     }
     let who = user.map_or_else(|| format!("uid {uid}"), |u| format!("{u:?} (uid {uid})"));
     Err(format!("no entry for {who} in {path}"))
+}
+
+const SUBID_FLOOR: u64 = 100_000;
+const SUBID_COUNT: u64 = 65_536;
+
+/// The exact command that gives the caller a range in `path`, placed
+/// after every range already allocated there so nothing overlaps.
+fn subid_fix(path: &str, user: Option<&str>, uid: u32) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let uid_key = uid.to_string();
+    let mut start = SUBID_FLOOR;
+    for line in text.lines() {
+        let mut parts = line.splitn(3, ':');
+        let name = parts.next().unwrap_or_default();
+        if name == uid_key || Some(name) == user {
+            return format!("repair the malformed entry for {name:?} in {path}");
+        }
+        let start_n = parts.next().and_then(|s| s.parse::<u64>().ok());
+        let count_n = parts.next().and_then(|s| s.parse::<u64>().ok());
+        if let (Some(s), Some(c)) = (start_n, count_n) {
+            start = start.max(s + c);
+        }
+    }
+    let key = user.map_or(uid_key, str::to_string);
+    format!("run: echo '{key}:{start}:{SUBID_COUNT}' | sudo tee -a {path}")
 }
 
 fn current_user_name() -> Option<String> {
@@ -244,6 +284,33 @@ mod tests {
         std::fs::write(&path, format!("{user}:100000:notanum\n")).unwrap();
         let err = read_subid_for_self(path.to_str().unwrap()).unwrap_err();
         assert!(err.contains("parse count"), "got {err}");
+    }
+
+    #[test]
+    fn subid_fix_appends_after_the_highest_range() {
+        let (_d, path) = subid_file("dispatch:100000:65536\nother:300000:10\n");
+        assert_eq!(
+            subid_fix(&path, Some("sofar"), 1000),
+            format!("run: echo 'sofar:300010:65536' | sudo tee -a {path}")
+        );
+    }
+
+    #[test]
+    fn subid_fix_starts_at_the_floor_for_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent");
+        let path = path.to_str().unwrap();
+        assert_eq!(
+            subid_fix(path, None, 4242),
+            format!("run: echo '4242:100000:65536' | sudo tee -a {path}")
+        );
+    }
+
+    #[test]
+    fn subid_fix_never_appends_over_a_malformed_own_entry() {
+        let (_d, path) = subid_file("alice:x:1\n");
+        let fix = subid_fix(&path, Some("alice"), 1000);
+        assert!(fix.starts_with("repair the malformed entry"), "got {fix}");
     }
 
     #[test]
