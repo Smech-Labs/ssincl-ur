@@ -93,10 +93,12 @@ fn staged_first<'s>(
     fallback: &'s (dyn PayloadStore + Sync),
     sha256: &str,
 ) -> std::io::Result<Box<dyn Read + 's>> {
-    match staged.open(sha256) {
-        Ok(r) => {
+    // find, not open: one `blob` line per payload, which a progress reader
+    // counting packages depends on.
+    match staged.find(sha256) {
+        Ok((f, _)) => {
             blob(sha256, "staged");
-            Ok(r)
+            Ok(Box::new(f))
         }
         // Any staged-side failure falls through: the bytes are an
         // optimization, and a torn or unreadable staged file must not be
@@ -278,21 +280,17 @@ impl PayloadStore for MixedStore {
     }
 }
 
-impl PayloadStore for FilesystemStore {
-    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+impl FilesystemStore {
+    /// The payload and the layout it was found in, with no `blob` line: a
+    /// wrapper that names the source itself must not log the open twice.
+    fn find(&self, sha256: &str) -> std::io::Result<(std::fs::File, &'static str)> {
         let canonical = self.canonical_path(sha256)?;
         match std::fs::File::open(&canonical) {
-            Ok(f) => {
-                blob(sha256, "canonical");
-                Ok(Box::new(f))
-            }
+            Ok(f) => Ok((f, "canonical")),
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let flat = self.flat_path(sha256);
                 match std::fs::File::open(&flat) {
-                    Ok(f) => {
-                        blob(sha256, "flat");
-                        Ok(Box::new(f))
-                    }
+                    Ok(f) => Ok((f, "flat")),
                     Err(e2) if e2.kind() == ErrorKind::NotFound => Err(std::io::Error::new(
                         ErrorKind::NotFound,
                         format!("payload {} not found at {}", sha256, canonical.display()),
@@ -302,6 +300,14 @@ impl PayloadStore for FilesystemStore {
             }
             Err(other) => Err(other),
         }
+    }
+}
+
+impl PayloadStore for FilesystemStore {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let (f, layout) = self.find(sha256)?;
+        blob(sha256, layout);
+        Ok(Box::new(f))
     }
 }
 

@@ -188,19 +188,38 @@ where
     if !enabled() {
         return;
     }
-    let items = selected.into_iter().filter_map(|s| {
-        idx.candidates(&s.id)
-            .iter()
-            .find(|m| m.package.version == s.version && m.package.release == s.release)
-            .map(|m| {
-                (
-                    m.payload.sha256.clone(),
-                    format!("{}/{}", s.id.name, s.id.subpkg),
-                    m.payload.size,
-                )
-            })
-    });
+    expect(closure_payloads(idx, selected));
+}
+
+/// Register payloads already looked up, as `(sha256, label, size)`.
+pub fn expect_payloads<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
     expect(items);
+}
+
+/// Each selection's payload as `(sha256, "name/subpkg", declared size)`,
+/// looked up in `idx` the way [`expect_closure`] does.
+pub fn closure_payloads<'a, I>(
+    idx: &pkg_resolve::RepoIndex,
+    selected: I,
+) -> Vec<(String, String, u64)>
+where
+    I: IntoIterator<Item = &'a pkg_resolve::Selected>,
+{
+    selected
+        .into_iter()
+        .filter_map(|s| {
+            idx.candidates(&s.id)
+                .iter()
+                .find(|m| m.package.version == s.version && m.package.release == s.release)
+                .map(|m| {
+                    (
+                        m.payload.sha256.clone(),
+                        format!("{}/{}", s.id.name, s.id.subpkg),
+                        m.payload.size,
+                    )
+                })
+        })
+        .collect()
 }
 
 fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {

@@ -288,3 +288,93 @@ fn compose_root_pins_the_umask_for_undeclared_directories() {
         }
     }
 }
+
+/// A compose keeps the closure's payloads in its state root's blob cache, so
+/// a retried install onto a device does not download them again. The second
+/// run has no payloads in the repo at all, and logs exactly one `blob` line
+/// per package: live-install counts those lines to name the package being
+/// installed.
+#[test]
+fn compose_keeps_the_closure_blobs_for_a_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    let state = tmp.path().join("host-state");
+    std::fs::create_dir_all(&repo_root).unwrap();
+
+    let mut keys = Vec::new();
+    let mut payload_paths = Vec::new();
+    let mut digests = Vec::new();
+    for name in ["alpha", "beta"] {
+        let path = format!("/usr/bin/{name}");
+        let content = format!("#!/bin/sh\necho {name}\n");
+        let (mut manifest, payload) = build_payload(
+            manifest_with_one_file(name, "1.0.0", &path, content.as_bytes()),
+            &path,
+            content.as_bytes(),
+        );
+        keys.push(sign(&mut manifest));
+        write_manifest_canonical(&repo_root, &manifest);
+        payload_paths.push(write_payload_canonical(
+            &repo_root,
+            &manifest.payload.sha256,
+            &payload,
+        ));
+        digests.push(manifest.payload.sha256.clone());
+    }
+
+    let compose = |target: &std::path::Path, extra: &[&str]| {
+        let mut cmd = Command::new(pkg_bin());
+        cmd.arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .arg("--state-root")
+            .arg(&state)
+            .args(["--repo", repo_root.to_str().unwrap()])
+            .args(extra)
+            .args(["compose", "root", "--output", target.to_str().unwrap()])
+            .args(["--closure", "alpha", "--closure", "beta"]);
+        for k in &keys {
+            cmd.args(["--trust-key", k]);
+        }
+        cmd.output().expect("spawn pkg")
+    };
+
+    let dry = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .arg("--state-root")
+        .arg(&state)
+        .args(["--repo", repo_root.to_str().unwrap()])
+        .args(["compose", "root", "--output"])
+        .arg(tmp.path().join("dry"))
+        .args(["--closure", "alpha", "--closure", "beta", "--dry-run"])
+        .args(keys.iter().flat_map(|k| ["--trust-key", k.as_str()]))
+        .output()
+        .expect("spawn pkg");
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    assert!(!state.join("cache/blobs").exists(), "a dry run fetched payloads");
+
+    let out = compose(&tmp.path().join("first"), &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let blobs = state.join("cache/blobs/data");
+    for sha in &digests {
+        assert!(
+            blobs.join(&sha[..2]).join(&sha[2..4]).join(sha).is_file(),
+            "payload {sha} was not kept"
+        );
+    }
+
+    for p in &payload_paths {
+        std::fs::remove_file(p).unwrap();
+    }
+    let out = compose(&tmp.path().join("second"), &["-vvv"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(tmp.path().join("second/usr/bin/beta").is_file());
+    let opened: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("] blob ") || l.starts_with("blob "))
+        .collect();
+    assert_eq!(opened.len(), 2, "one blob line per package: {opened:?}");
+    assert!(opened.iter().all(|l| l.ends_with("<- staged")), "{opened:?}");
+    assert!(!stderr.contains("-> prefetch"), "everything was already staged: {stderr}");
+}

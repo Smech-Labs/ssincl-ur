@@ -104,7 +104,7 @@ seam when it builds one.
 | `autoremove` | expand roots, orphan sweep, index, resolve + plan, apply | announcements | each kept name, each goal, each closure member |
 | `upgrade` | goals, resolve + plan, closure counts | announcements | closure members |
 | `upgrade --to` | `locate N entr(ies) by digest` (current vs to look up), `history of N name(s)` when any were not current, goals, resolve + plan, closure counts, `check N untouched package(s)` | announcements | closure members |
-| `compose` (all four backends) | expand specs, resolve closure, materialize; `check <device>` (size) and the publish phase (`qcow2`/`raw`) for the disk backend | announcements | each goal, each closure member |
+| `compose` (all four backends) | expand specs, resolve closure, `prefetch N payload(s), K stream(s)` (absent when every payload is already in `<state-root>/cache/blobs`), materialize; `check <device>` (size) and the publish phase (`qcow2`/`raw`) for the disk backend | announcements | each goal, each closure member, each blob fetched by the prefetch, then one blob line per payload opened by materialize (`<- staged` for a cached one) |
 | `bundle create` | index, expand specs, resolve closure, collect payloads | announcements | each bundled package |
 | `bundle install` | read bundle (manifest + payload counts), verify manifests, goals, resolve + plan, apply | announcements | each manifest verified, each closure member, each blob served from the bundle |
 | `offline export-pins` | package + subpkg counts written | -- | -- |

@@ -128,9 +128,57 @@ fn closure_store(
     ctx: &Ctx,
     prep: &Prepared,
 ) -> Result<Box<dyn pkg_install::PayloadStore + Sync>, Error> {
-    let store = payload_store_for(ctx)?;
-    crate::common::progress::expect_closure(&prep.repo_idx, prep.closure.install.iter());
-    Ok(store)
+    use super::stage_update::is_staged;
+    use crate::common::{cache, progress};
+    let payloads = progress::closure_payloads(&prep.repo_idx, prep.closure.install.iter());
+    let dir = cache::blobs_dir(&ctx.state_root);
+    if progress::enabled() {
+        progress::expect_payloads(payloads.iter().filter(|p| !is_staged(&dir, &p.0)).cloned());
+    }
+    prefetch_closure(&*crate::common::payload_store_uncached(ctx)?, &dir, &payloads);
+    // Built after the prefetch: the staged layer is added only when its
+    // directory exists.
+    payload_store_for(ctx)
+}
+
+/// Pull the closure's payloads into the state root's blob cache, several at
+/// a time, and leave them there. Unlike an upgrade, nothing reclaims them
+/// afterwards: a compose onto a device that fails late (dracut, the
+/// bootloader) is retried, and the retry must not download the closure a
+/// second time. `stage-update --prune` bounds the cache.
+///
+/// Never fatal, as in upgrade: whatever is not staged is streamed by
+/// materialize as before. A cache this process cannot create -- a user
+/// composing against root's state root -- is skipped, said only at -vv.
+fn prefetch_closure(
+    store: &(dyn pkg_install::PayloadStore + Sync),
+    dir: &Path,
+    payloads: &[(String, String, u64)],
+) {
+    use super::stage_update::{is_staged, stage_all, FETCH_STREAMS};
+    let missing: Vec<(String, u64)> = payloads
+        .iter()
+        .filter(|(sha, _, _)| !is_staged(dir, sha))
+        .map(|(sha, _, size)| (sha.clone(), *size))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        verbose::log(2, format!("not prefetching: {}: {e}", dir.display()));
+        return;
+    }
+    let p = verbose::phase(format!(
+        "prefetch {} payload(s), {} stream(s)",
+        missing.len(),
+        FETCH_STREAMS
+    ));
+    match stage_all(store, dir, &missing) {
+        Ok((n, bytes)) => {
+            p.done_with(format!("{n} package(s), {}", crate::common::units::bytes(bytes)))
+        }
+        Err(e) => p.done_with(format!("incomplete: {e}; materialize will fetch the rest")),
+    }
 }
 
 pub fn root(ctx: &Ctx, args: ComposeRootArgs) -> Result<(), Error> {
