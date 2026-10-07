@@ -298,7 +298,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // fetching each [[source]] from its upstream URL -- which a thin client
     // (offline, or just no DNS for ftp.gnu.org) cannot reach. The whole point
     // of offline repro is to never touch upstream.
-    for (_name, sha) in record_sources(&record) {
+    for (_name, sha) in remote_sources(&record, &tree.recipe.sources.sources) {
         let blob = repo_layout::sources_path(root, &sha)
             .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
         let bytes = read(&blob).map_err(|_| {
@@ -389,6 +389,25 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     }
 
     emit_rebuild_report(ctx, meta_path, &record, &record_sha, &signed_by, report)
+}
+
+/// The record's sources that come from `sources/`. An in-tree source ships
+/// inside the recipe bundle, which the record already pins, and no repo
+/// ever stores it as an archive: os-release's `path = "source"` was refused
+/// as MISSING.
+pub(super) fn remote_sources(
+    record: &pkg_format::provenance::Record,
+    recipe_sources: &[autobuilder_core::Source],
+) -> Vec<(String, String)> {
+    let in_tree: BTreeSet<&str> = recipe_sources
+        .iter()
+        .filter(|s| s.remote_url().is_none())
+        .map(|s| s.sha256.as_str())
+        .collect();
+    record_sources(record)
+        .into_iter()
+        .filter(|(_, sha)| !in_tree.contains(sha.as_str()))
+        .collect()
 }
 
 /// Per-output outcome of a rebuild. The verdict is FULL-MANIFEST: an output

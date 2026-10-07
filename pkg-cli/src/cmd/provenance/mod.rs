@@ -1950,6 +1950,22 @@ mod tests {
     }
 
     #[test]
+    fn an_in_tree_source_is_not_looked_for_in_the_sources_store() {
+        let src = |sha: &str, origin| autobuilder_core::Source {
+            name: "main".into(),
+            sha256: sha.into(),
+            unpack_to: PathBuf::from("."),
+            origin,
+        };
+        let mut record = record_with_outputs(Vec::new());
+        record.recipe.source_sha256 = "a".repeat(64);
+        let in_tree = [src(&"a".repeat(64), autobuilder_core::SourceOrigin::InTree { path: "source".into() })];
+        assert!(remote_sources(&record, &in_tree).is_empty());
+        let remote = [src(&"a".repeat(64), autobuilder_core::SourceOrigin::Remote { url: "https://x/y.tar.gz".into() })];
+        assert_eq!(remote_sources(&record, &remote).len(), 1);
+    }
+
+    #[test]
     fn source_attestation_lines_render_signed_and_unsigned() {
         let sources = vec![
             pkg_format::provenance::SourceEntry {
