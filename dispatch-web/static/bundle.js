@@ -7860,20 +7860,29 @@
     return Math.floor((Date.now() - newest) / 86400000);
   }
 
-  // A closure is "settled" when it is still active (paused and terminal
-  // closures are exempt), has built something (total > 0), and nothing
-  // is in flight -- no pending / building / proposed / accepted targets,
-  // only promoted or abandoned. Returns the idle age in days once it has
+  // A closure is "settled" when it is either terminal but never reaped
+  // (abandoned by hand without a reap), or still active, has built
+  // something (total > 0), and has nothing in flight -- no pending /
+  // building / proposed / accepted targets, only promoted or abandoned.
+  // Paused closures are exempt. Returns the idle age in days once it has
   // also been quiet past the threshold, else null: the value is truthy
   // exactly for the cleanup-ready rows.
   function closureSettledIdle(c) {
-    if (c.state !== "active") return null;
-    const t = c.target_counts;
-    if (!t || t.total <= 0) return null;
-    if (t.pending + t.building + t.proposed + t.accepted > 0) return null;
+    if (closureIsTerminal(c)) {
+      if (c.reaped_at) return null;
+    } else {
+      if (c.state !== "active") return null;
+      const t = c.target_counts;
+      if (!t || t.total <= 0) return null;
+      if (t.pending + t.building + t.proposed + t.accepted > 0) return null;
+    }
     const d = closureIdleDays(c);
     if (d == null || d < SETTLED_IDLE_DAYS) return null;
     return d;
+  }
+
+  function closureIsTerminal(c) {
+    return c.state === "abandoned" || c.state === "completed";
   }
 
   // One-click cleanup for a settled closure: abandon (which makes it
@@ -7889,17 +7898,21 @@
         const go = await modalConfirm({
           title: `clean up ${c.name}`,
           message:
-            `All ${t.total} targets are settled (promoted / abandoned) and it ` +
-            `has been idle ${idleDays}d. This abandons the closure and reaps ` +
+            (closureIsTerminal(c)
+              ? `It is ${c.state} but was never reaped, idle ${idleDays}d. This reaps `
+              : `All ${t.total} targets are settled (promoted / abandoned) and it ` +
+                `has been idle ${idleDays}d. This abandons the closure and reaps `) +
             `~${fmtBytes(c.disk_bytes || 0)} of store + build logs. Journal ` +
             `history is kept; the on-disk artifacts cannot be restored.`,
-          confirmLabel: "abandon + reap",
+          confirmLabel: closureIsTerminal(c) ? "reap" : "abandon + reap",
           danger: true,
         });
         if (!go) return false;
-        await apiPost(`/designer/v1/closures/${enc}/abandon`, {
-          reason: `settled + idle ${idleDays}d (web cleanup)`,
-        });
+        if (!closureIsTerminal(c)) {
+          await apiPost(`/designer/v1/closures/${enc}/abandon`, {
+            reason: `settled + idle ${idleDays}d (web cleanup)`,
+          });
+        }
         const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
         await modalInfo(
           `cleaned up ${c.name}`,
@@ -7929,7 +7942,7 @@
           const go = await modalConfirm({
             title: "clean up all settled closures",
             message:
-              `Abandon + reap all ${settled.length} settled closures, freeing ` +
+              `Reap all ${settled.length} settled closures (abandoning any still active), freeing ` +
               `~${fmtBytes(totalBytes)} of store + build logs? Journal history ` +
               `is kept; the on-disk artifacts cannot be restored.`,
             confirmLabel: "abandon + reap all",
@@ -7943,9 +7956,11 @@
             const enc = encodeURIComponent(c.name);
             const idle = closureSettledIdle(c);
             try {
-              await apiPost(`/designer/v1/closures/${enc}/abandon`, {
-                reason: `settled + idle ${idle}d (bulk web cleanup)`,
-              });
+              if (!closureIsTerminal(c)) {
+                await apiPost(`/designer/v1/closures/${enc}/abandon`, {
+                  reason: `settled + idle ${idle}d (bulk web cleanup)`,
+                });
+              }
               const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
               freed += (r && r.bytes_freed) || 0;
               done += 1;
