@@ -6779,6 +6779,192 @@
     return root;
   }
 
+  // -- Reproducibility (docs/design/repro-testing.md) ----------------
+  // Test hosts rebuild sampled package builds from their provenance records
+  // and publish to /api/v1/repro-tests. A build is keyed by its record; each
+  // (host, environment) pair counts by its newest result. Everything shown
+  // comes from a test host, so it goes through h() text nodes only.
+
+  const REPRO_VERDICT_CLASS = {
+    reproduced: "cstate-ok",
+    diverged: "cstate-bad",
+    incomplete: "cstate-bad",
+    error: "cstate-drift",
+  };
+
+  function reproArtifactUrl(runId, name) {
+    return `/api/v1/repro-tests/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`;
+  }
+
+  function reproVerdict(v) {
+    return h("span", { class: REPRO_VERDICT_CLASS[v] || "" }, v);
+  }
+
+  function reproCounts(c) {
+    const parts = [];
+    for (const k of ["reproduced", "diverged", "incomplete", "error"]) {
+      if (c[k]) parts.push(h("span", { class: REPRO_VERDICT_CLASS[k] }, `${c[k]} ${k}`));
+    }
+    const out = [];
+    parts.forEach((p, i) => {
+      if (i) out.push(", ");
+      out.push(p);
+    });
+    return out.length ? out : ["--"];
+  }
+
+  async function viewReproducibility() {
+    const root = h("section");
+    root.appendChild(h("h1", null, "reproducibility"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        "Package builds rebuilt by test hosts from their signed provenance records. " +
+          "diverged and incomplete are findings about what was published; error is a " +
+          "host that could not reach a verdict.",
+      ),
+    );
+    const [summary, builds, runs] = await Promise.all([
+      api("/api/v1/repro-tests/summary"),
+      api("/api/v1/repro-tests/builds?limit=1000"),
+      api("/api/v1/repro-tests/runs?limit=20"),
+    ]);
+
+    if (!summary.builds) {
+      root.appendChild(h("p", { class: "empty" }, "no reproducibility results yet"));
+      return root;
+    }
+    root.appendChild(
+      h(
+        "p",
+        null,
+        `${summary.builds} build(s) tested on ${summary.hosts} host(s): `,
+        ...reproCounts(summary.counts),
+        h("span", { class: "muted" }, ` -- last report ${fmtAgo(summary.latest_report_at)}`),
+      ),
+    );
+
+    const open = builds.filter((b) => b.pairs.some((p) => p.verdict !== "reproduced"));
+    root.appendChild(h("h2", null, `not reproduced (${open.length})`));
+    if (!open.length) {
+      root.appendChild(h("p", { class: "empty" }, "every tested build reproduced on every host"));
+    } else {
+      const shown = open.slice(0, 100);
+      const histories = await Promise.all(
+        shown.map((b) =>
+          api(`/api/v1/repro-tests/builds/${encodeURIComponent(b.record)}`).catch(() => []),
+        ),
+      );
+      root.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "build"),
+              h("th", null, "record"),
+              h("th", null, "host / environment"),
+              h("th", null, "verdict"),
+              h("th", null, "evidence"),
+              h("th", null, "when"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            ...shown.flatMap((b, i) =>
+              b.pairs.map((p, j) => {
+                const res = (histories[i] || []).find(
+                  (r) => r.run_id === p.run_id && r.host === p.host,
+                );
+                const r = res ? res.result : null;
+                const evidence = r && r.artifacts && r.artifacts.length
+                  ? r.artifacts.flatMap((n, k) => [
+                      k ? " " : "",
+                      h("a", { href: reproArtifactUrl(p.run_id, n), target: "_blank", rel: "noopener" }, n),
+                    ])
+                  : [h("span", { class: "muted" }, "--")];
+                return h(
+                  "tr",
+                  null,
+                  h(
+                    "td",
+                    null,
+                    j === 0
+                      ? h(
+                          "a",
+                          {
+                            href: `#/packages/${encodeURIComponent(b.name)}/${encodeURIComponent(b.version)}/${b.release}`,
+                          },
+                          `${b.name} ${b.version}-${b.release}`,
+                        )
+                      : "",
+                  ),
+                  h("td", { class: "muted", title: b.record }, j === 0 ? short12(b.record) : ""),
+                  h("td", null, `${p.host} / ${p.environment}`),
+                  h(
+                    "td",
+                    { title: r && r.messages && r.messages.length ? r.messages.join("\n") : "" },
+                    reproVerdict(p.verdict),
+                  ),
+                  h("td", null, ...evidence),
+                  h("td", { class: "muted", title: p.finished_at }, fmtAgo(p.finished_at)),
+                );
+              }),
+            ),
+          ),
+        ),
+      );
+      if (open.length > shown.length) {
+        root.appendChild(h("p", { class: "muted" }, `${open.length - shown.length} more not shown`));
+      }
+    }
+
+    root.appendChild(h("h2", null, "recent runs"));
+    root.appendChild(
+      h(
+        "table",
+        { class: "catalog-list" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "run"),
+            h("th", null, "host"),
+            h("th", null, "environment"),
+            h("th", null, "results"),
+            h("th", null, "evidence"),
+            h("th", null, "finished"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          ...runs.map((r) =>
+            h(
+              "tr",
+              null,
+              h("td", { class: "muted", title: r.run_id }, r.run_id),
+              h("td", null, r.host),
+              h("td", null, r.environment),
+              h("td", null, ...reproCounts(r.counts)),
+              h("td", { class: r.complete ? "muted" : "cstate-drift" }, r.complete ? "complete" : "incomplete upload"),
+              h("td", { class: "muted", title: r.finished_at }, fmtAgo(r.finished_at)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return root;
+  }
+
   // -- Image test results (docs/design/image-testing.md) -------------
   // Test hosts run ur-test against published builds and publish back to
   // /api/v1/image-tests. A build is never reduced to one pass: every
@@ -12783,6 +12969,7 @@
     // because neither moves on a human timescale.
     compositions: 120000,
     images: 180000,
+    reproducibility: 300000,
   };
 
   // Re-render the current view in place on its cadence. Skips the tick
@@ -16148,6 +16335,8 @@
         view = await viewUpstreams();
       } else if (parts[0] === "tests") {
         view = await viewTests();
+      } else if (parts[0] === "reproducibility") {
+        view = await viewReproducibility();
       } else if (parts[0] === "reference") {
         view = await viewReference(
           parts[1] ? decodeURIComponent(parts[1]) : undefined,
@@ -17228,6 +17417,7 @@
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
         ["#/tests", "tests"],
+        ["#/reproducibility", "reproducibility"],
         ["#/license", "license"],
         ["#/cve", "cve"],
         ["#/malware", "malware"],

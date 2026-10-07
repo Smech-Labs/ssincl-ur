@@ -690,6 +690,12 @@ now core, not future work:
   detail, and `#/image-tests` redirects to `#/images`. Reads the
   dispatcher's `/api/v1/image-tests`; see
   [`image-testing.md`](../design/image-testing.md).
+- **Reproducibility.** `#/reproducibility`, under supply-chain: how many
+  package builds test hosts have rebuilt from their provenance records and
+  how many of each verdict, every build some (host, environment) pair's
+  newest result did not reproduce with links to its evidence, and the
+  recent runs. Reads the dispatcher's `/api/v1/repro-tests`; see
+  [`repro-testing.md`](../design/repro-testing.md).
 
 ## Out of scope
 
