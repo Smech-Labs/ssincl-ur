@@ -8,10 +8,14 @@ fn main() -> ExitCode {
         Err(e) => return argument_error(e),
     };
     let json = cli.json;
-    if matches!(cli.command, cli::Command::Compose(_)) {
+    if matches!(
+        cli.command,
+        cli::Command::Compose(_) | cli::Command::Build(_) | cli::Command::Provenance(_)
+    ) {
         // Undeclared directories (extraction parents, var/lib/pkg, whatever a
-        // trigger tool creates) take the umask; pin it so a compose's bytes do
-        // not depend on who ran it. 022 is what the dispatcher units run with.
+        // trigger tool creates, a build's staging tree) take the umask; pin it
+        // so the bytes do not depend on who ran it. 022 is what the dispatcher
+        // units run with, so a rebuild under 077 would diverge on modes alone.
         rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     }
     match cmd::dispatch(cli) {
