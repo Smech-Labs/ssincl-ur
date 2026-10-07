@@ -766,3 +766,140 @@ pub struct ImageTestBuildView {
     pub runs: Vec<ImageTestRunSummary>,
     pub checks: Vec<ImageTestCheckRow>,
 }
+
+// -- Reproducibility test results. docs/design/repro-testing.md. --
+
+pub const REPRO_TEST_REPORT_SCHEMA: u32 = 1;
+
+/// `Diverged` and `Incomplete` are findings about what was published;
+/// `Error` is the harness failing to reach a verdict.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReproTestVerdict {
+    Reproduced,
+    Diverged,
+    Incomplete,
+    Error,
+}
+
+/// Output counts as `pkg provenance rebuild --json` reports them; all zero
+/// when no rebuild ran.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestOutputs {
+    pub total: u32,
+    pub matched: u32,
+    pub diverged: u32,
+    pub missing: u32,
+    pub extra: u32,
+    pub unverified: u32,
+}
+
+/// One package build rebuilt from its provenance record.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestResult {
+    /// sha256 of the signed provenance record.
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    #[serde(default)]
+    pub buildroot_repo: String,
+    pub verdict: ReproTestVerdict,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub outputs: ReproTestOutputs,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+}
+
+/// What a test host publishes for one run: a sample of builds rebuilt one
+/// after another.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestReport {
+    pub schema: u32,
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub tool: ImageTestTool,
+    pub environment: ImageTestEnvironment,
+    /// How the builds were chosen. Shown, never interpreted.
+    #[serde(default)]
+    pub sample: BTreeMap<String, String>,
+    pub results: Vec<ReproTestResult>,
+    #[serde(default)]
+    pub artifacts: Vec<ImageTestArtifact>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestCounts {
+    pub reproduced: u32,
+    pub diverged: u32,
+    pub incomplete: u32,
+    pub error: u32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestRunSummary {
+    pub run_id: String,
+    pub host: String,
+    pub environment: String,
+    pub environment_kind: ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub counts: ReproTestCounts,
+    /// Every declared artifact is present.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestRun {
+    pub summary: ReproTestRunSummary,
+    pub report: ReproTestReport,
+    pub artifacts_present: Vec<String>,
+}
+
+/// One result as a build's history shows it: where and when it ran.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestBuildResult {
+    pub run_id: String,
+    pub host: String,
+    pub environment: String,
+    pub finished_at: String,
+    pub result: ReproTestResult,
+}
+
+/// The newest verdict of one `(host, environment)` pair for a build.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestPairVerdict {
+    pub host: String,
+    pub environment: String,
+    pub verdict: ReproTestVerdict,
+    pub run_id: String,
+    pub finished_at: String,
+}
+
+/// One build's headline: each pair's newest verdict.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestBuildSummary {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub pairs: Vec<ReproTestPairVerdict>,
+    pub latest_result_at: String,
+}
+
+/// Over every build: how many have a pair whose newest result is each
+/// verdict, so one build can count under two verdicts.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestSummary {
+    pub builds: u32,
+    pub counts: ReproTestCounts,
+    pub hosts: u32,
+    pub latest_report_at: String,
+}

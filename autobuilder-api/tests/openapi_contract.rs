@@ -571,6 +571,93 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     };
     m.insert(s("ImageTestBuildView"), Shape::Object(keys(&tview)));
 
+    m.insert(
+        s("ReproTestVerdict"),
+        Shape::Enum(variants(&[
+            ReproTestVerdict::Reproduced,
+            ReproTestVerdict::Diverged,
+            ReproTestVerdict::Incomplete,
+            ReproTestVerdict::Error,
+        ])),
+    );
+    let routputs = ReproTestOutputs { total: 1, matched: 1, ..Default::default() };
+    m.insert(s("ReproTestOutputs"), Shape::Object(keys(&routputs)));
+    let rresult = ReproTestResult {
+        record: "2".repeat(64),
+        name: "cpio".into(),
+        version: "2.15".into(),
+        release: 6,
+        arch: "x86_64".into(),
+        buildroot_repo: "Buildroot-6.4".into(),
+        verdict: ReproTestVerdict::Reproduced,
+        duration_ms: 1,
+        outputs: routputs,
+        messages: vec!["m".into()],
+        artifacts: vec!["a.log".into()],
+    };
+    m.insert(s("ReproTestResult"), Shape::Object(keys(&rresult)));
+    let rreport = ReproTestReport {
+        schema: REPRO_TEST_REPORT_SCHEMA,
+        run_id: "r".into(),
+        started_at: "2026-10-06T10:00:00Z".into(),
+        finished_at: "2026-10-06T10:01:00Z".into(),
+        tool: ImageTestTool { name: "ur-test".into(), version: "0".into(), details: Default::default() },
+        environment: ImageTestEnvironment {
+            name: "podman".into(),
+            kind: ImageTestEnvironmentKind::Container,
+            description: "d".into(),
+            profile: Default::default(),
+        },
+        sample: [("seed".to_string(), "1".to_string())].into_iter().collect(),
+        results: vec![rresult.clone()],
+        artifacts: Vec::new(),
+    };
+    m.insert(s("ReproTestReport"), Shape::Object(keys(&rreport)));
+    let rcounts = ReproTestCounts { reproduced: 1, ..Default::default() };
+    m.insert(s("ReproTestCounts"), Shape::Object(keys(&rcounts)));
+    let rsummary = ReproTestRunSummary {
+        run_id: "r".into(),
+        host: "h".into(),
+        environment: "podman".into(),
+        environment_kind: ImageTestEnvironmentKind::Container,
+        started_at: "s".into(),
+        finished_at: "f".into(),
+        received_at: "r".into(),
+        counts: rcounts,
+        complete: true,
+    };
+    m.insert(s("ReproTestRunSummary"), Shape::Object(keys(&rsummary)));
+    let rrun = ReproTestRun { summary: rsummary, report: rreport, artifacts_present: Vec::new() };
+    m.insert(s("ReproTestRun"), Shape::Object(keys(&rrun)));
+    let rbuildresult = ReproTestBuildResult {
+        run_id: "r".into(),
+        host: "h".into(),
+        environment: "podman".into(),
+        finished_at: "f".into(),
+        result: rresult,
+    };
+    m.insert(s("ReproTestBuildResult"), Shape::Object(keys(&rbuildresult)));
+    let rpair = ReproTestPairVerdict {
+        host: "h".into(),
+        environment: "podman".into(),
+        verdict: ReproTestVerdict::Diverged,
+        run_id: "r".into(),
+        finished_at: "f".into(),
+    };
+    m.insert(s("ReproTestPairVerdict"), Shape::Object(keys(&rpair)));
+    let rbuild = ReproTestBuildSummary {
+        record: "2".repeat(64),
+        name: "cpio".into(),
+        version: "2.15".into(),
+        release: 6,
+        arch: "x86_64".into(),
+        pairs: vec![rpair],
+        latest_result_at: "f".into(),
+    };
+    m.insert(s("ReproTestBuildSummary"), Shape::Object(keys(&rbuild)));
+    let rsum = ReproTestSummary { builds: 1, counts: rcounts, hosts: 1, latest_report_at: "f".into() };
+    m.insert(s("ReproTestSummary"), Shape::Object(keys(&rsum)));
+
     m
 }
 

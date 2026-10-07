@@ -42,7 +42,10 @@ pub use types::{
     ImageTestEnvironmentKind, ImageTestFile, ImageTestImage, ImageTestIngestResponse,
     ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool, Job,
     JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest, RecipeDetail, RecipeFile,
-    RecipeName, RecipeSummary, RegistryName, RegistrySummary, Run, RunId, RunSummary,
+    RecipeName, RecipeSummary, REPRO_TEST_REPORT_SCHEMA, RegistryName, RegistrySummary,
+    ReproTestBuildResult, ReproTestBuildSummary, ReproTestCounts, ReproTestOutputs,
+    ReproTestPairVerdict, ReproTestReport, ReproTestResult, ReproTestRun, ReproTestRunSummary,
+    ReproTestSummary, ReproTestVerdict, Run, RunId, RunSummary,
     SourceAttestationInput, SourceDiffEntry, SourceDiffFile, SourceDiffStat, SourceDiffStatus,
     StageRepoIndex, StageRepoName, Trigger,
 };
