@@ -460,6 +460,25 @@ fn builder_identity(h: &pkg_format::provenance::Header) -> String {
     }
 }
 
+/// The record's builder version against this binary's, as the line a rebuild
+/// opens with. `None` when they match; otherwise the framed warning, because a
+/// divergence under a different replayer may not be the package's fault.
+fn builder_mismatch_warning(h: &pkg_format::provenance::Header, ours: &str) -> Option<String> {
+    if !h.builder_version.is_empty() && h.builder_version == ours {
+        return None;
+    }
+    let bar = "!".repeat(72);
+    Some(format!(
+        "{bar}\n\
+         WARNING: builder version mismatch\n  \
+         record built by  {}\n  \
+         replaying with   pkg {ours}\n\
+         A divergence below may come from the replayer, not the package.\n\
+         {bar}",
+        builder_identity(h)
+    ))
+}
+
 /// The flag contract a build ran under. Schema 7 always pins it, so an empty
 /// `probe_policy_sha256` is legacy and never a complete answer. On a schema-6
 /// record it meant the build used the compiled-in default at the recorded
@@ -1097,6 +1116,17 @@ mod tests {
             super::builder_identity(&hdr(6, "ur", "", "")),
             "ur (version unrecorded)"
         );
+    }
+
+    #[test]
+    fn builder_mismatch_warning_is_silent_only_on_an_exact_match() {
+        assert!(super::builder_mismatch_warning(&hdr(7, "ur", "0.0.67", ""), "0.0.67").is_none());
+        let w = super::builder_mismatch_warning(&hdr(7, "ur", "0.0.56-29-g199f89cc", ""), "0.0.67").unwrap();
+        assert!(w.contains("WARNING: builder version mismatch"));
+        assert!(w.contains("record built by  ur 0.0.56-29-g199f89cc"));
+        assert!(w.contains("replaying with   pkg 0.0.67"));
+        let w = super::builder_mismatch_warning(&hdr(5, "", "", ""), "").unwrap();
+        assert!(w.contains("unknown (record predates schema 6)"));
     }
 
     /// The distinction the field exists for. Schema 7 always pins, so an empty

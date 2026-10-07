@@ -202,6 +202,14 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         signed_by,
     } = load_verified_record(root, meta_path, &target.anchor(&trusted_signers(ctx, &args.trust_key)?))?;
 
+    match builder_mismatch_warning(&record.buildroot, version_stamp::VERSION) {
+        None => eprintln!(
+            "rebuild: builder {} matches this pkg",
+            builder_identity(&record.buildroot)
+        ),
+        Some(warning) => eprintln!("{warning}"),
+    }
+
     // Restore the flag contract before anything reads a build plan: every probe
     // renders through ProbePolicy::active(), so activating late would leave the
     // earlier reads on the default.
