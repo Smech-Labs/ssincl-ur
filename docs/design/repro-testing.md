@@ -103,7 +103,7 @@ Both are idempotent. On any network failure, repeat both from step 1.
     "description": "rootless podman, container-base",
     "profile": { "cpu_model": "AMD Ryzen 9 7950X", "host_kernel": "7.2.6" }
   },
-  "sample": { "method": "random", "seed": "12345", "requested": 10 },
+  "sample": { "method": "dispatcher", "requested": 10 },
   "results": [
     {
       "record": "<64 hex>",
@@ -141,7 +141,7 @@ Both are idempotent. On any network failure, repeat both from step 1.
 | `run_id` | ULID, equal to the path. |
 | `started_at`, `finished_at` | RFC3339; `finished_at` not before `started_at`. |
 | `tool`, `environment` | As in [`image-testing.md`](image-testing.md). `environment.kind` is `vm`, `container` or `hardware`. |
-| `sample` | Free string-valued map saying how the builds were chosen, so a run can be repeated. Shown, never interpreted. |
+| `sample` | Free string-valued map saying how the builds were chosen (`dispatcher`, or an operator's list), so a run can be understood. Shown, never interpreted. |
 | `results` | At least one. |
 | `results[].record` | 64 lowercase hex: the provenance record's sha256. Must be a record a repo on this host publishes, and `name`, `version`, `release` must equal its `[recipe]`. At most once per run. |
 | `results[].arch`, `buildroot_repo` | Display only. |
@@ -208,28 +208,88 @@ dispatch-web shows them on a page of its own, "Reproducibility": the
 summary, the builds whose newest result is not `reproduced` with their
 evidence, and the recent runs.
 
+## Choosing what to rebuild
+
+The dispatcher, not the harness, decides what is worth rebuilding next: it
+is the only party that sees every host's results and every published build.
+
+### `GET /api/v1/repro-tests/next?count=N`
+
+Requires `tester`, and is the one read that role grants. It answers with
+up to `count` (at most 100) builds, each a build some stage repo publishes
+now, by the same record identity results use:
+
+```json
+{
+  "builds": [
+    { "record": "<64 hex>", "name": "jq", "version": "1.8.1", "release": 3,
+      "arch": "x86_64", "reason": "retest" },
+    { "record": "<64 hex>", "name": "cpio", "version": "2.15", "release": 6,
+      "arch": "x86_64", "reason": "untested" }
+  ]
+}
+```
+
+It changes nothing: no lease, no claim. Two hosts handed the same build
+both rebuild it, which is a cross-host confirmation rather than waste, and
+a host that never reports leaves nothing to expire.
+
+### How builds are picked
+
+Each currently published build falls in one class, judged across every
+host's newest result for its record:
+
+| Reason | Build | Due when |
+|---|---|---|
+| `retest` | Some pair's newest result is not `reproduced`. | The newest result for it, from any host, is older than the retest delay. The delay starts at `retest_after_secs` and doubles with each consecutive non-`reproduced` result, up to `retest_max_secs`, so a build that keeps failing is retried less often rather than every run. |
+| `untested` | No result at all. | Always. |
+| `recheck` | Every pair's newest result is `reproduced`. | The newest result is older than `recheck_after_secs`. |
+
+A request is filled in that order: due `retest` builds first, at most
+`retest_share` of `count`, oldest result first; then `untested`, picked at
+random so hosts asking at once mostly spread out; then due `recheck`
+builds, oldest first. A build this host has not rebuilt yet sorts ahead of
+one it has within `retest`, since a second machine is what tells a
+nondeterministic build from a broken host. Fewer than `count` builds come
+back when fewer are due, and none when nothing is: a host then has nothing
+to do and should not fall back to sampling.
+
+The policy is the dispatcher's, in `dispatch.toml`:
+
+```toml
+[repro_tests]
+retest_after_secs  = 21600     # 6 h
+retest_max_secs    = 604800    # 7 d
+recheck_after_secs = 2592000   # 30 d
+retest_share       = 0.5
+exclude            = []        # names never handed out, e.g. the browser
+```
+
 ## What a harness must do
 
 1. Hold a `tester` token whose `sub` is this host's name.
-2. Rebuild with `pkg provenance rebuild --json`, which needs no installed
+2. Ask `next` what to rebuild, unless an operator named the builds. A
+   build that has moved on by the time it is rebuilt is reported under the
+   record actually rebuilt.
+3. Rebuild with `pkg provenance rebuild --json`, which needs no installed
    package and fetches what it reads; name the location of input repos no
    configured repo carries with `--input-base`.
-3. Keep fetched inputs across runs. They are content-addressed and
+4. Keep fetched inputs across runs. They are content-addressed and
    re-checked against every record that names them, so a cache never
    decides a verdict; it only spares the network the 250 MB a buildroot
    floor costs on every rebuild.
-4. Tell `incomplete` from `diverged` from `error`: run `pkg provenance
+5. Tell `incomplete` from `diverged` from `error`: run `pkg provenance
    verify` first, and treat a rebuild that ends without its JSON report as
    `error`.
-5. Keep the rebuild log and JSON report as artifacts for every result that
+6. Keep the rebuild log and JSON report as artifacts for every result that
    is not `reproduced`.
-6. Name each configuration with a stable `environment.name`.
-7. Generate a fresh ULID per run; publish as described above.
+7. Name each configuration with a stable `environment.name`.
+8. Generate a fresh ULID per run; publish as described above.
 
 ## What is deliberately not here
 
-- **Choosing what to rebuild.** The harness samples. Preferring builds no
-  host has tried would need a read the `tester` role does not grant.
+- **Leases.** `next` advises; it never assigns, so there is nothing to
+  time out or reclaim.
 - **A gate.** A divergence is a finding to look at, not a stop.
 - **Rebuilding the image's own packages.** The harness container is a
   clean `pkg` with a network, not a subject.
