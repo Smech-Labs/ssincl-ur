@@ -520,6 +520,18 @@ fn removed_paths_are_not_derived_from() {
     assert!(matches!(r[0].status, ExecStatus::Skipped(_)), "{:?}", r[0].status);
     assert!(r[0].stdout.is_empty(), "bare depmod ran");
 
+    // Uninstalling the server must not restart sshd into a missing binary.
+    let sshd = echo_rule("sshd-try-restart", &["/usr/bin/no-such-sshd-xyz"], &["try-restart"]);
+    let gone = vec![PathBuf::from("/usr/bin/no-such-sshd-xyz")];
+    let r = runner.run_with_changes(&[&sshd], &gone);
+    assert_eq!(r.len(), 1);
+    assert!(matches!(r[0].status, ExecStatus::Skipped(_)), "{:?}", r[0].status);
+    assert!(r[0].stdout.is_empty(), "sshd restarted on removal");
+    let present = vec![PathBuf::from("/usr/bin/true")];
+    let sshd = echo_rule("sshd-try-restart", &["/usr/bin/true"], &["try-restart"]);
+    let r = runner.run_with_changes(&[&sshd], &present);
+    assert_eq!(trimmed_stdout(&r[0]), "try-restart");
+
     // A mixed batch keeps what survived.
     let semodule = echo_rule("semodule", &["/usr/bin/*"], &["-i"]);
     let mixed = vec![PathBuf::from("/usr/bin/true"), PathBuf::from("/usr/bin/no-such-xyz")];

@@ -35,6 +35,7 @@ const ONLINE_ONLY: &[&str] = &[
     "systemctl-daemon-reexec",
     "systemd-tmpfiles",
     "boot-manager-update",
+    "sshd-try-restart",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -39,6 +39,8 @@ pub(crate) fn derive(
         )),
         "systemctl-preset" => Some(names_in(matched, UNIT_DIR, UNIT_SUFFIXES)),
         "dconf-update" => Some(dconf_dbdir(matched)),
+        // Removal-only fires nothing: a restart with the binary gone kills the listener.
+        "sshd-try-restart" => Some(once_if_any(matched)),
         _ => None,
     }
 }
@@ -185,6 +187,13 @@ fn dconf_dbdir(matched: &[&Path]) -> Vec<ParamInvocation> {
     vec![ParamInvocation {
         extra_args: vec![ExtraArg::Path(dir.to_path_buf())],
     }]
+}
+
+fn once_if_any(matched: &[&Path]) -> Vec<ParamInvocation> {
+    if matched.is_empty() {
+        return Vec::new();
+    }
+    vec![ParamInvocation { extra_args: vec![] }]
 }
 
 fn one_per_file(matched: &[&Path], trailing: &[ExtraArg]) -> Vec<ParamInvocation> {
@@ -506,6 +515,17 @@ mod tests {
     // Manifests list every parent directory, so the bare db directory
     // rides along with any package that ships a fragment. On its own it
     // means an empty directory: nothing to compile.
+    #[test]
+    fn sshd_restart_fires_once_without_operands_and_not_on_nothing() {
+        let a = p("/usr/lib/ssh/sshd-session");
+        let b = p("/usr/bin/sshd");
+        assert_eq!(
+            derive("sshd-try-restart", &[&a, &b], no_root()).unwrap(),
+            vec![ParamInvocation { extra_args: vec![] }]
+        );
+        assert!(derive("sshd-try-restart", &[], no_root()).unwrap().is_empty());
+    }
+
     #[test]
     fn dconf_ignores_the_bare_directory_and_unrelated_paths() {
         let bare = p("/usr/lib/dconf/db");
