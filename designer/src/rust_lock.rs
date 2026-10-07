@@ -32,6 +32,10 @@ pub struct CratePkgPlan {
     pub crate_type_lib: bool,
     /// cargo's unified set, emitted with `default_features = false`.
     pub features: Vec<String>,
+    /// This version's own `[features]` table (feature -> what it activates),
+    /// as cargo reports it. Not rendered: it is what lets a version bump tell
+    /// a feature upstream REMOVED from one it merely did not select.
+    pub declared_features: BTreeMap<String, Vec<String>>,
     /// Normal + build deps, dev excluded; [`apply_registry_names`] renames them to the registry's lines.
     pub host_only: Vec<String>,
     /// The `(crate, version)` behind each `host_only` entry: two semver lines are distinct packages.
@@ -224,6 +228,58 @@ fn line_suffix(version: &str) -> String {
     format!("{maj}_{min}")
 }
 
+/// The crate a recipe name packages: `rust-getrandom-0_2` is the getrandom
+/// crate, not a crate called "getrandom-0_2". The inverse of [`line_suffix`].
+fn crate_of_recipe(recipe_name: &str) -> &str {
+    let stem = recipe_name.trim_start_matches("rust-");
+    match stem.rsplit_once('-') {
+        Some((head, tail)) if is_line_suffix(tail) => head,
+        _ => stem,
+    }
+}
+
+/// The crates `features` turn on, walked through a version's own `[features]`
+/// table. `dep:foo` and `foo/bar` activate foo; `foo?/bar` does not, since it
+/// only adds `bar` when something else already turned foo on; anything else is
+/// another feature of this same crate.
+fn activated_crates<'a>(
+    declared: &'a BTreeMap<String, Vec<String>>,
+    features: &'a [String],
+) -> BTreeSet<&'a str> {
+    let mut crates = BTreeSet::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = features.iter().map(String::as_str).collect();
+    while let Some(feature) = stack.pop() {
+        if !seen.insert(feature) {
+            continue;
+        }
+        let Some(activates) = declared.get(feature) else {
+            continue;
+        };
+        for entry in activates {
+            if let Some(dep) = entry.strip_prefix("dep:") {
+                crates.insert(dep);
+            } else if let Some((dep, _)) = entry.split_once('/') {
+                if !dep.ends_with('?') {
+                    crates.insert(dep);
+                }
+            } else {
+                stack.push(entry.as_str());
+            }
+        }
+    }
+    crates
+}
+
+fn is_line_suffix(tail: &str) -> bool {
+    tail.split_once('_').is_some_and(|(a, b)| {
+        !a.is_empty()
+            && !b.is_empty()
+            && a.chars().all(|c| c.is_ascii_digit())
+            && b.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
 fn version_gt(a: &str, b: &str) -> bool {
     pkg_resolve::cmp_nvr(a, 0, b, 0) == std::cmp::Ordering::Greater
 }
@@ -355,22 +411,7 @@ impl CrateNames {
             if !name.starts_with("rust-") {
                 continue;
             }
-            // `rust-getrandom-0_2` is the getrandom crate, not a crate called
-            // "getrandom-0_2"; strip the line suffix to recover the crate.
-            let stem = name.trim_start_matches("rust-");
-            let crate_name = match stem.rsplit_once('-') {
-                Some((head, tail))
-                    if tail.split_once('_').is_some_and(|(a, b)| {
-                        !a.is_empty()
-                            && !b.is_empty()
-                            && a.chars().all(|c| c.is_ascii_digit())
-                            && b.chars().all(|c| c.is_ascii_digit())
-                    }) =>
-                {
-                    head.to_string()
-                }
-                _ => stem.to_string(),
-            };
+            let crate_name = crate_of_recipe(&name).to_string();
             let key = compat_key(version);
             if name == format!("rust-{crate_name}") {
                 out.bare_key.insert(crate_name.clone(), key.clone());
@@ -422,7 +463,10 @@ impl CrateNames {
         self.build.get(recipe_name)
     }
 
-    /// Only for the SAME version: across a bump a carried feature may no longer exist and break the build.
+    /// The canonical set as-is, and only for the SAME version -- this feeds
+    /// [`Self::feature_gap`], which classifies a re-cut and so must compare
+    /// like with like. Carrying features onto a bump is
+    /// [`Self::carry_features`].
     fn features_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
         match self.current.get(recipe_name) {
             Some((v, _)) if v == version => self.features.get(recipe_name).map(Vec::as_slice),
@@ -430,15 +474,58 @@ impl CrateNames {
         }
     }
 
-    /// The matched half of [`Self::features_for`], gated the same way: within
-    /// one version the crate's dependency table is fixed upstream, so a
-    /// canonical `host_only` entry this lock does not reach is a dep some
-    /// carried feature enables, not a dep that went away.
-    fn host_only_for(&self, recipe_name: &str, version: &str) -> Option<&[String]> {
-        match self.current.get(recipe_name) {
-            Some((v, _)) if v == version => Some(self.deps_of(recipe_name).0),
-            _ => None,
+    /// The canonical features to carry onto a re-cut of `version`.
+    ///
+    /// Within one version that is the whole canonical set. Across a version
+    /// bump it is the subset the new version still DECLARES. Both halves
+    /// matter: naming a feature upstream removed fails the build outright,
+    /// but dropping one upstream kept silently narrows a shared crate's API
+    /// and breaks every other consumer that uses it -- re-cutting
+    /// `rust-zvariant` 5.4 -> 5.13 from a lock that wanted neither `gvariant`
+    /// nor `url` took out `rust-gvdb` and `rust-ashpd`, which were not in
+    /// that lock at all.
+    fn carry_features(
+        &self,
+        recipe_name: &str,
+        version: &str,
+        declared: &BTreeMap<String, Vec<String>>,
+    ) -> Option<Vec<String>> {
+        let have = self.features.get(recipe_name)?;
+        let (canonical, _) = self.current.get(recipe_name)?;
+        if canonical == version {
+            return Some(have.clone());
         }
+        let kept: Vec<String> =
+            have.iter().filter(|f| declared.contains_key(f.as_str())).cloned().collect();
+        (!kept.is_empty()).then_some(kept)
+    }
+
+    /// The matched half of [`Self::carry_features`]: a carried feature can be
+    /// the implicit feature of an optional dependency, and enabling it without
+    /// declaring that dependency asks the probe to link a crate the sysroot
+    /// was never told to stage.
+    ///
+    /// Within one version that is the whole canonical `host_only`, since the
+    /// crate's dependency table is fixed upstream. Across a bump it is only
+    /// the entries a carried feature actually activates in the NEW version's
+    /// table -- carrying every entry would stage a rustlib the new version
+    /// dropped.
+    fn carry_host_only(
+        &self,
+        recipe_name: &str,
+        version: &str,
+        declared: &BTreeMap<String, Vec<String>>,
+        carried_features: &[String],
+    ) -> Option<Vec<String>> {
+        let (canonical_version, _) = self.current.get(recipe_name)?;
+        let canonical = self.deps_of(recipe_name).0;
+        if canonical_version == version {
+            return Some(canonical.to_vec());
+        }
+        let wanted = activated_crates(declared, carried_features);
+        let kept: Vec<String> =
+            canonical.iter().filter(|e| wanted.contains(crate_of_recipe(e))).cloned().collect();
+        (!kept.is_empty()).then_some(kept)
     }
 
     /// A plain set difference, since canonical recipes carry cargo's fully expanded set; empty when the
@@ -456,13 +543,15 @@ impl CrateNames {
         self.deps.get(recipe_name).map_or((&[], &[]), |(h, n)| (h.as_slice(), n.as_slice()))
     }
 
-    /// Only the feature and host_only unions are version-gated; sections and
-    /// description survive a bump.
-    pub fn carried(&self, recipe_name: &str, version: &str) -> Carried<'_> {
+    /// Sections, `[build]` and the description survive a bump untouched. The
+    /// feature and host_only halves are version-sensitive and borrowed from
+    /// owned vectors, so the caller fills them from [`Self::carry_features`]
+    /// and [`Self::carry_host_only`].
+    pub fn carried(&self, recipe_name: &str) -> Carried<'_> {
         Carried {
             build: self.build_table(recipe_name),
-            features: self.features_for(recipe_name, version),
-            host_only: self.host_only_for(recipe_name, version),
+            features: None,
+            host_only: None,
             description: self.description.get(recipe_name).map(String::as_str),
             sections: self.sections.get(recipe_name),
         }
@@ -1142,6 +1231,7 @@ pub fn plan_from_metadata(
             is_proc_macro,
             crate_type_lib,
             features,
+            declared_features: pkg.features.clone(),
             host_only,
             host_only_ids,
             dep_externs,
@@ -1447,12 +1537,20 @@ pub fn write_plan_recipes(
         }
         // Every workspace member shares the app's one release tarball.
         let source_override = if entry.needs_app_source() { app_source } else { None };
-        let doc = render_recipe(
-            entry,
-            source_override,
-            planned.release,
-            names.carried(&entry.package_name, &entry.version),
+        let carry_features =
+            names.carry_features(&entry.package_name, &entry.version, &entry.declared_features);
+        let carry_host_only = names.carry_host_only(
+            &entry.package_name,
+            &entry.version,
+            &entry.declared_features,
+            carry_features.as_deref().unwrap_or_default(),
         );
+        let carried = Carried {
+            features: carry_features.as_deref(),
+            host_only: carry_host_only.as_deref(),
+            ..names.carried(&entry.package_name)
+        };
+        let doc = render_recipe(entry, source_override, planned.release, carried);
         // `needed` is always unioned (hand-maintained); `host_only` only for a feature-up, since across a
         // version bump it could stage a rustlib the new version dropped.
         let doc = with_canonical_deps(
@@ -2426,10 +2524,10 @@ bin = ["polkit/bin"]
     }
 
     #[test]
-    fn features_carry_forward_only_within_the_same_version() {
-        // A version bump may drop a feature upstream, and naming a feature that
-        // no longer exists fails the build outright -- so the carry is gated on
-        // the registry holding this exact version.
+    fn features_for_reports_the_canonical_set_only_for_the_same_version() {
+        // The feature-gap classifier compares like with like, so it reads the
+        // canonical set only when the registry holds this exact version. The
+        // CARRY onto a bump is carry_features, which intersects instead.
         let td = tempfile::tempdir().unwrap();
         let dir = td.path().join("recipes").join("rust-rustix");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2447,6 +2545,116 @@ bin = ["polkit/bin"]
         );
         assert_eq!(names.features_for("rust-rustix", "1.2.0"), None);
         assert_eq!(names.features_for("rust-nonesuch", "1.1.4"), None);
+    }
+
+    /// A registry whose zvariant is the pre-bump one: `gvariant` and `url` on,
+    /// and `rust-url` staged for the latter.
+    fn zvariant_registry() -> tempfile::TempDir {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("recipes").join("rust-zvariant");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("recipe.toml"),
+            "[recipe]\nname = \"rust-zvariant\"\nversion = \"5.4.0\"\nrelease = 7\n\n\
+             [build_deps]\nhost_only = [\"rust-enumflags2\", \"rust-serde\", \"rust-url\"]\n\n\
+             [rust]\nfeatures = [\"enumflags2\", \"gvariant\", \"url\"]\n",
+        )
+        .unwrap();
+        td
+    }
+
+    /// zvariant 5.13 as cargo reports it: `url` is still an optional dep,
+    /// `gvariant` is still a plain feature, and `ostree` never existed.
+    fn zvariant_5_13_features() -> BTreeMap<String, Vec<String>> {
+        [
+            ("default".to_string(), vec!["gvariant".to_string()]),
+            ("enumflags2".to_string(), vec!["dep:enumflags2".to_string()]),
+            ("gvariant".to_string(), Vec::new()),
+            ("url".to_string(), vec!["dep:url".to_string()]),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn a_version_up_keeps_the_canonical_features_the_new_version_still_declares() {
+        // The zvariant wedge. Re-cutting 5.4.0 -> 5.13.1 from a lock that
+        // wants neither `gvariant` nor `url` used to write only the lock's
+        // set, silently narrowing a crate the rest of the registry links:
+        // `rust-gvdb` lost `Context::new_gvariant` and `rust-ashpd` lost
+        // `impl Type for url::Url`, and neither is in that lock.
+        let td = zvariant_registry();
+        let names = CrateNames::load(td.path()).unwrap();
+        let declared = zvariant_5_13_features();
+
+        let carried = names.carry_features("rust-zvariant", "5.13.1", &declared).unwrap();
+        assert_eq!(carried, vec!["enumflags2", "gvariant", "url"]);
+    }
+
+    #[test]
+    fn a_version_up_drops_a_canonical_feature_the_new_version_removed() {
+        // The other half, and the reason the carry was version-gated to begin
+        // with: naming a feature that no longer exists fails the build.
+        let td = zvariant_registry();
+        let names = CrateNames::load(td.path()).unwrap();
+        let mut declared = zvariant_5_13_features();
+        declared.remove("gvariant");
+
+        let carried = names.carry_features("rust-zvariant", "5.13.1", &declared).unwrap();
+        assert_eq!(carried, vec!["enumflags2", "url"]);
+
+        // Nothing survives the bump -> no carry at all, as before.
+        assert_eq!(names.carry_features("rust-zvariant", "5.13.1", &BTreeMap::new()), None);
+    }
+
+    #[test]
+    fn a_version_up_stages_only_the_deps_its_carried_features_activate() {
+        // Features and deps are one carried pair (see the futures-channel
+        // wedge above): a carried `url` is useless without `rust-url` staged.
+        // But an entry no carried feature activates would stage a rustlib the
+        // new version may have dropped, so it stays out.
+        let td = zvariant_registry();
+        let names = CrateNames::load(td.path()).unwrap();
+        let declared = zvariant_5_13_features();
+
+        let features = names.carry_features("rust-zvariant", "5.13.1", &declared).unwrap();
+        let host_only =
+            names.carry_host_only("rust-zvariant", "5.13.1", &declared, &features).unwrap();
+        assert_eq!(host_only, vec!["rust-enumflags2", "rust-url"]);
+        assert!(!host_only.iter().any(|e| e == "rust-serde"), "unactivated dep stays out: {host_only:?}");
+
+        // Same version: the whole canonical set, dependency table fixed upstream.
+        assert_eq!(
+            names.carry_host_only("rust-zvariant", "5.4.0", &declared, &features).unwrap(),
+            vec!["rust-enumflags2", "rust-serde", "rust-url"],
+        );
+        assert_eq!(
+            names.carry_features("rust-zvariant", "5.4.0", &declared).unwrap(),
+            vec!["enumflags2", "gvariant", "url"],
+        );
+    }
+
+    #[test]
+    fn a_weak_dep_activation_does_not_stage_the_dep() {
+        // `foo?/bar` adds bar only when something ELSE already turned foo on.
+        let declared: BTreeMap<String, Vec<String>> = [
+            ("weak".to_string(), vec!["url?/serde".to_string()]),
+            ("strong".to_string(), vec!["enumflags2/std".to_string()]),
+        ]
+        .into_iter()
+        .collect();
+        let on = ["weak".to_string(), "strong".to_string()];
+        let got = activated_crates(&declared, &on);
+        assert!(got.contains("enumflags2"), "{got:?}");
+        assert!(!got.contains("url"), "{got:?}");
+    }
+
+    #[test]
+    fn crate_of_recipe_strips_only_a_line_suffix() {
+        assert_eq!(crate_of_recipe("rust-getrandom-0_2"), "getrandom");
+        assert_eq!(crate_of_recipe("rust-zvariant_utils"), "zvariant_utils");
+        assert_eq!(crate_of_recipe("rust-proc-macro2"), "proc-macro2");
+        assert_eq!(crate_of_recipe("rust-url"), "url");
     }
 
     #[test]
