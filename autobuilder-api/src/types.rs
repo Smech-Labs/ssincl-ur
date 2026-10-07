@@ -903,3 +903,30 @@ pub struct ReproTestSummary {
     pub hosts: u32,
     pub latest_report_at: String,
 }
+
+/// Why `next` handed out a build.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReproTestNextReason {
+    Retest,
+    Untested,
+    Recheck,
+}
+
+/// One published build `next` suggests a test host rebuild.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestNextBuild {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub reason: ReproTestNextReason,
+    pub estimated_secs: u64,
+}
+
+/// `GET /api/v1/repro-tests/next`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestNext {
+    pub builds: Vec<ReproTestNextBuild>,
+}

@@ -657,6 +657,26 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     m.insert(s("ReproTestBuildSummary"), Shape::Object(keys(&rbuild)));
     let rsum = ReproTestSummary { builds: 1, counts: rcounts, hosts: 1, latest_report_at: "f".into() };
     m.insert(s("ReproTestSummary"), Shape::Object(keys(&rsum)));
+    m.insert(
+        s("ReproTestNextReason"),
+        Shape::Enum(variants(&[
+            ReproTestNextReason::Retest,
+            ReproTestNextReason::Untested,
+            ReproTestNextReason::Recheck,
+        ])),
+    );
+    let rnextbuild = ReproTestNextBuild {
+        record: "2".repeat(64),
+        name: "cpio".into(),
+        version: "2.15".into(),
+        release: 6,
+        arch: "x86_64".into(),
+        reason: ReproTestNextReason::Untested,
+        estimated_secs: 41,
+    };
+    m.insert(s("ReproTestNextBuild"), Shape::Object(keys(&rnextbuild)));
+    let rnext = ReproTestNext { builds: vec![rnextbuild] };
+    m.insert(s("ReproTestNext"), Shape::Object(keys(&rnext)));
 
     m
 }

@@ -462,6 +462,31 @@ paths:
               schema: { $ref: '#/components/schemas/ReproTestSummary' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/v1/repro-tests/next:
+    get:
+      summary: Published builds a test host should rebuild next
+      description: >
+        The one read the tester role grants. Advises; leases nothing.
+        Failed builds due for a retest come first, then untested builds
+        cheapest first, then passes gone stale. Builds estimated over the
+        dispatcher's max_build_secs are never returned.
+      parameters:
+        - in: query
+          name: count
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+        - in: query
+          name: max_build_secs
+          description: Lowers the dispatcher's ceiling for this host; cannot raise it.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReproTestNext' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /api/v1/repro-tests/builds:
     get:
       summary: Per-build verdicts, newest result first
@@ -1496,6 +1521,30 @@ components:
         counts:           { $ref: '#/components/schemas/ReproTestCounts' }
         hosts:            { type: integer, format: int32 }
         latest_report_at: { type: string }
+
+    ReproTestNextReason:
+      type: string
+      enum: [retest, untested, recheck]
+
+    ReproTestNextBuild:
+      type: object
+      required: [record, name, version, release, arch, reason, estimated_secs]
+      properties:
+        record:         { type: string, pattern: '^[0-9a-f]{64}$' }
+        name:           { type: string }
+        version:        { type: string }
+        release:        { type: integer, format: int32 }
+        arch:           { type: string }
+        reason:         { $ref: '#/components/schemas/ReproTestNextReason' }
+        estimated_secs: { type: integer, format: int64 }
+
+    ReproTestNext:
+      type: object
+      required: [builds]
+      properties:
+        builds:
+          type: array
+          items: { $ref: '#/components/schemas/ReproTestNextBuild' }
 
     ImageTestBuildView:
       type: object
