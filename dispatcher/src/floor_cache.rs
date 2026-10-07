@@ -377,7 +377,16 @@ fn from_floorpkg(p: &FloorPkg) -> pkg_sysroot::InstalledPackage {
     }
 }
 
+/// Says so in the job log before blocking: the holder may be downloading
+/// a cold on-demand floor for many minutes, and a silent wait reads as a hang.
 fn flock_exclusive(f: &File) -> Result<(), Error> {
+    match rustix::fs::flock(f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => return Ok(()),
+        Err(rustix::io::Errno::WOULDBLOCK) => {
+            eprintln!("worker: waiting for another job to assemble this floor");
+        }
+        Err(e) => return Err(publish(format!("floor lock: {e}"))),
+    }
     rustix::fs::flock(f, rustix::fs::FlockOperation::LockExclusive)
         .map_err(|e| publish(format!("floor lock: {e}")))
 }

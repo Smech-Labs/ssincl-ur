@@ -22,6 +22,18 @@ pub struct Fetched {
     pub repos: Vec<String>,
 }
 
+/// Where a fetch stands: reported once before a repo's first download
+/// (`done == 0`) and after every blob, so a cold floor that downloads for
+/// minutes is visibly working rather than hung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Progress<'a> {
+    pub repo: &'a str,
+    pub done: usize,
+    pub total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
 /// Make every payload `install` names, in every on-demand repo of `chain`,
 /// present in that repo's view. Mirrors and local repos are left alone.
 pub fn ensure_payloads(
@@ -29,6 +41,7 @@ pub fn ensure_payloads(
     upstream_cache: &Path,
     chain: &[&Path],
     install: &[String],
+    on_progress: &mut dyn FnMut(&Progress<'_>),
 ) -> Result<Fetched, Error> {
     let mut fetched = Fetched::default();
     for root in chain {
@@ -41,49 +54,68 @@ pub fn ensure_payloads(
         let Some(url) = repo.url.as_deref() else {
             continue;
         };
-        let mut store: Option<pkg_fetch_blob::HttpStore> = None;
-        let before = fetched.blobs;
-        for (sha, spec) in payloads_named(root, install)? {
-            let view_blob = repo_layout::data_path(root, &sha)
-                .map_err(|e| fail(repo, &spec, format!("invalid payload sha256 {sha}: {e}")))?;
+        let mut missing = Vec::new();
+        for named in payloads_named(root, install)? {
+            let view_blob = repo_layout::data_path(root, &named.sha).map_err(|e| {
+                fail(repo, &named.spec, format!("invalid payload sha256 {}: {e}", named.sha))
+            })?;
             if view_blob.exists() {
                 continue;
             }
-            let cache_blob = autobuilder_core::cache_path(upstream_cache, &sha)
-                .map_err(|e| fail(repo, &spec, format!("cache path for {sha}: {e}")))?;
-            if !cache_blob.exists() {
-                let store = match store {
-                    Some(ref s) => s,
-                    None => store.insert(
-                        pkg_fetch_blob::HttpStore::new(url)
-                            .map_err(|e| fail(repo, &spec, format!("blob store for {url}: {e}")))?
-                            .with_max_bytes(crate::base_sync::BASE_SYNC_MAX_BLOB_BYTES),
-                    ),
-                };
-                if let Some(parent) = cache_blob.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| fail(repo, &spec, format!("create {}: {e}", parent.display())))?;
-                }
-                let n = pkg_fetch_blob::fetch_to(store, &sha, &cache_blob)
-                    .map_err(|e| fail(repo, &spec, format!("fetch payload {sha} from {url}: {e}")))?;
-                fetched.blobs += 1;
-                fetched.bytes += n;
+            let cache_blob = autobuilder_core::cache_path(upstream_cache, &named.sha)
+                .map_err(|e| fail(repo, &named.spec, format!("cache path for {}: {e}", named.sha)))?;
+            if cache_blob.exists() {
+                crate::base_sync::link_into_view(&cache_blob, &view_blob, &repo.name)?;
+            } else {
+                missing.push((named, cache_blob, view_blob));
             }
-            crate::base_sync::link_into_view(&cache_blob, &view_blob, &repo.name)?;
         }
-        if fetched.blobs > before {
-            fetched.repos.push(repo.name.clone());
+        if missing.is_empty() {
+            continue;
         }
+        let mut progress = Progress {
+            repo: &repo.name,
+            done: 0,
+            total: missing.len(),
+            bytes_done: 0,
+            bytes_total: missing.iter().map(|(n, _, _)| n.size).sum(),
+        };
+        on_progress(&progress);
+        let store = pkg_fetch_blob::HttpStore::new(url)
+            .map_err(|e| fail(repo, &missing[0].0.spec, format!("blob store for {url}: {e}")))?
+            .with_max_bytes(crate::base_sync::BASE_SYNC_MAX_BLOB_BYTES);
+        for (named, cache_blob, view_blob) in &missing {
+            let (sha, spec) = (&named.sha, &named.spec);
+            if let Some(parent) = cache_blob.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| fail(repo, spec, format!("create {}: {e}", parent.display())))?;
+            }
+            let n = pkg_fetch_blob::fetch_to(&store, sha, cache_blob)
+                .map_err(|e| fail(repo, spec, format!("fetch payload {sha} from {url}: {e}")))?;
+            crate::base_sync::link_into_view(cache_blob, view_blob, &repo.name)?;
+            fetched.blobs += 1;
+            fetched.bytes += n;
+            progress.done += 1;
+            progress.bytes_done += n;
+            on_progress(&progress);
+        }
+        fetched.repos.push(repo.name.clone());
     }
     Ok(fetched)
 }
 
-/// The payload sha256 of every manifest in `root` an install spec names,
-/// with the spec that named it. A spec is `name/subpkg`, or a bare `name`
+struct Named {
+    sha: String,
+    size: u64,
+    spec: String,
+}
+
+/// The payload of every manifest in `root` an install spec names, with the
+/// spec that named it. A spec is `name/subpkg`, or a bare `name`
 /// for all its subpackages. Every version the view carries counts: a synced
 /// view carries the upstream's current one, and taking one more than
 /// pkg-sysroot picks is the safe side to be wrong on.
-fn payloads_named(root: &Path, install: &[String]) -> Result<Vec<(String, String)>, Error> {
+fn payloads_named(root: &Path, install: &[String]) -> Result<Vec<Named>, Error> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for spec in install {
@@ -104,7 +136,11 @@ fn payloads_named(root: &Path, install: &[String]) -> Result<Vec<(String, String
                 message: format!("parse {}: {e}", path.display()),
             })?;
             if seen.insert(manifest.payload.sha256.clone()) {
-                out.push((manifest.payload.sha256, spec.clone()));
+                out.push(Named {
+                    sha: manifest.payload.sha256,
+                    size: manifest.payload.size,
+                    spec: spec.clone(),
+                });
             }
         }
     }
@@ -231,7 +267,7 @@ mod tests {
         let (url, hits) = serve(b"payload bytes");
         let repos = [federated(&view, &url, PayloadSync::OnDemand)];
 
-        let got = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()]).unwrap();
+        let got = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |_| {}).unwrap();
         assert_eq!(
             got,
             Fetched { blobs: 1, bytes: 13, repos: vec!["Common".into()] }
@@ -240,9 +276,34 @@ mod tests {
         assert_eq!(std::fs::read(&view_blob).unwrap(), b"payload bytes");
         assert_eq!(std::fs::metadata(&view_blob).unwrap().nlink(), 2, "linked from the cache");
 
-        let again = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()]).unwrap();
+        let again = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |_| {}).unwrap();
         assert_eq!(again, Fetched::default());
         assert_eq!(hits.load(Ordering::SeqCst), 1, "the second build fetches nothing");
+    }
+
+    #[test]
+    fn progress_is_reported_before_the_first_blob_and_after_each() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (view, cache) = (tmp.path().join("view"), tmp.path().join("cache"));
+        let m = manifest("foo", "bin", b"payload bytes");
+        seed(&view, &m);
+        let (url, _) = serve(b"payload bytes");
+        let repos = [federated(&view, &url, PayloadSync::OnDemand)];
+
+        let mut seen = Vec::new();
+        ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |p| {
+            seen.push((p.repo.to_string(), p.done, p.total, p.bytes_done, p.bytes_total))
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            [("Common".into(), 0, 1, 0, 13), ("Common".into(), 1, 1, 13, 13)]
+        );
+
+        let mut again = 0;
+        ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |_| again += 1)
+            .unwrap();
+        assert_eq!(again, 0, "nothing to fetch reports nothing");
     }
 
     #[test]
@@ -254,7 +315,7 @@ mod tests {
         let (url, _) = serve(b"something else");
         let repos = [federated(&view, &url, PayloadSync::OnDemand)];
 
-        let err = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()]).unwrap_err();
+        let err = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("foo/bin"), "{err}");
         assert!(!blob_in(&view, &m).exists());
         assert!(!autobuilder_core::cache_path(&cache, &m.payload.sha256).unwrap().exists());
@@ -271,7 +332,7 @@ mod tests {
         std::fs::write(&cached, b"payload bytes").unwrap();
         let repos = [federated(&view, UNREACHABLE, PayloadSync::OnDemand)];
 
-        let got = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()]).unwrap();
+        let got = ensure_payloads(&repos, &cache, &[&view], &["foo/bin".into()], &mut |_| {}).unwrap();
         assert_eq!(got, Fetched::default());
         assert!(blob_in(&view, &m).exists());
     }
@@ -290,7 +351,7 @@ mod tests {
         ];
 
         let got =
-            ensure_payloads(&repos, &cache, &[&local, &mirror], &["foo/bin".into()]).unwrap();
+            ensure_payloads(&repos, &cache, &[&local, &mirror], &["foo/bin".into()], &mut |_| {}).unwrap();
         assert_eq!(got, Fetched::default());
         assert!(!blob_in(&mirror, &m).exists());
     }
@@ -312,6 +373,7 @@ mod tests {
             &cache,
             &[&view],
             &["foo/bin".into(), "bar/lib".into(), "../../etc".into()],
+            &mut |_| {},
         )
         .unwrap();
         assert_eq!(got.blobs, 1);

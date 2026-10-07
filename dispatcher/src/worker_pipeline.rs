@@ -446,24 +446,9 @@ fn run_real_pipeline(
     consumed_repos: &[PathBuf],
     upstream_cache: &Path,
 ) -> Result<Vec<ArtifactRef>, Error> {
-    // Coarse build-phase progress for the job-detail view. The worker
-    // is the only place that sees these boundaries (the daemon spawns
-    // it as a subprocess), so it appends the events to job_events via
-    // its own store handle; the events SSE replays them. Best-effort:
-    // a progress event must never fail the build, hence `let _ =`.
-    let phase_jid = JobId::from(job_id);
-    let phase_start = |phase: &str| {
-        let _ = store.append_event(
-            &phase_jid,
-            &JobEvent::PhaseStart { ts: now_rfc3339(), phase: phase.to_string() },
-        );
-    };
-    let phase_end = |phase: &str, duration_s: u64| {
-        let _ = store.append_event(
-            &phase_jid,
-            &JobEvent::PhaseEnd { ts: now_rfc3339(), phase: phase.to_string(), duration_s },
-        );
-    };
+    let progress = JobProgress { store: Some(store), job: JobId::from(job_id) };
+    let phase_start = |phase: &str| progress.phase_start(phase);
+    let phase_end = |phase: &str, duration_s: u64| progress.phase_end(phase, duration_s);
 
     let seed_hex = stage_cfg
         .signing_key_seed_hex
@@ -517,6 +502,7 @@ fn run_real_pipeline(
         pins_soft,
         consumed_repos,
         upstream_cache,
+        progress: &progress,
     })?;
     phase_end("sysroot", sysroot_started.elapsed().as_secs());
     let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();
@@ -898,7 +884,7 @@ fn run_real_pipeline(
     let published_artifacts: Vec<ArtifactRef> =
         items.iter().map(|i| i.artifact.clone()).collect();
     if !published_artifacts.is_empty() {
-        if let Err(e) = store.update_job_artifacts(&phase_jid, &published_artifacts) {
+        if let Err(e) = store.update_job_artifacts(&progress.job, &published_artifacts) {
             eprintln!("worker: could not record publish milestone before check: {e}");
         }
     }
@@ -925,7 +911,7 @@ fn run_real_pipeline(
                         "worker: check {} -- {} passed, {} failed, {} skipped",
                         counts.status, counts.passed, counts.failed, counts.skipped,
                     );
-                    if let Err(e) = store.set_job_check_result(&phase_jid, &counts) {
+                    if let Err(e) = store.set_job_check_result(&progress.job, &counts) {
                         eprintln!("worker: failed to record check result: {e}");
                     }
                 }
@@ -1130,15 +1116,82 @@ fn assemble_overlay_repos<'a>(
     overlay_repos
 }
 
+/// Coarse build-phase progress for the job-detail view and the job log.
+/// The worker is the only place that sees these boundaries (the daemon
+/// spawns it as a subprocess), so it appends the events to job_events via
+/// its own store handle; the events SSE replays them. Best-effort: a
+/// progress event must never fail the build, hence `let _ =`.
+struct JobProgress<'a> {
+    store: Option<&'a dyn StateStore>,
+    job: JobId,
+}
+
+impl JobProgress<'_> {
+    fn append(&self, event: JobEvent) {
+        if let Some(store) = self.store {
+            let _ = store.append_event(&self.job, &event);
+        }
+    }
+
+    fn phase_start(&self, phase: &str) {
+        self.append(JobEvent::PhaseStart { ts: now_rfc3339(), phase: phase.to_string() });
+    }
+
+    fn phase_end(&self, phase: &str, duration_s: u64) {
+        self.append(JobEvent::PhaseEnd { ts: now_rfc3339(), phase: phase.to_string(), duration_s });
+    }
+
+    /// Into the job log and, as a Diagnostic, the job's event stream.
+    fn say(&self, message: String) {
+        eprintln!("worker: {message}");
+        self.append(JobEvent::Diagnostic { ts: now_rfc3339(), message });
+    }
+}
+
+/// Between progress lines of a long on-demand fetch.
+const FETCH_PROGRESS_EVERY: Duration = Duration::from_secs(15);
+
 /// Bring the payloads an install set needs from any `on-demand` federated
 /// repo in `chain` into that repo's view, so pkg-sysroot finds them local.
+/// A cold cache can take many minutes here with no build output, so the
+/// download runs as its own `repo-fetch` phase and reports as it goes.
 fn fetch_on_demand(
     stage_repos: &[StageRepoConfig],
     upstream_cache: &Path,
     chain: &[&Path],
     install: &[String],
+    progress: &JobProgress<'_>,
 ) -> Result<(), Error> {
-    let got = crate::floor_fetch::ensure_payloads(stage_repos, upstream_cache, chain, install)?;
+    let started = Instant::now();
+    let mut last_said: Option<Instant> = None;
+    let got = crate::floor_fetch::ensure_payloads(stage_repos, upstream_cache, chain, install, &mut |p| {
+        if p.done == 0 {
+            if last_said.is_none() {
+                progress.phase_start(FETCH_PHASE);
+            }
+            progress.say(format!(
+                "repo cache: fetching {} payload(s), {}, on demand from {}",
+                p.total,
+                crate::gc::fmt_bytes(p.bytes_total),
+                p.repo
+            ));
+            last_said = Some(Instant::now());
+        } else if p.done == p.total || last_said.is_some_and(|t| t.elapsed() >= FETCH_PROGRESS_EVERY) {
+            progress.say(format!(
+                "repo cache: {} {}/{} payload(s), {} of {}",
+                p.repo,
+                p.done,
+                p.total,
+                crate::gc::fmt_bytes(p.bytes_done),
+                crate::gc::fmt_bytes(p.bytes_total)
+            ));
+            last_said = Some(Instant::now());
+        }
+    });
+    if last_said.is_some() {
+        progress.phase_end(FETCH_PHASE, started.elapsed().as_secs());
+    }
+    let got = got?;
     if got.blobs > 0 {
         eprintln!(
             "worker: fetched {} payload(s), {} bytes, on demand from {}",
@@ -1149,6 +1202,9 @@ fn fetch_on_demand(
     }
     Ok(())
 }
+
+/// The job phase an on-demand payload download runs as, nested in `sysroot`.
+const FETCH_PHASE: &str = "repo-fetch";
 
 /// Everything [`assemble_sysroot`] needs to build one job's sysroot.
 struct SysrootRequest<'a> {
@@ -1166,6 +1222,7 @@ struct SysrootRequest<'a> {
     pins_soft: bool,
     consumed_repos: &'a [PathBuf],
     upstream_cache: &'a Path,
+    progress: &'a JobProgress<'a>,
 }
 
 /// What every sysroot install pass adds to: the deferred dir chmods, the
@@ -1175,6 +1232,7 @@ struct SysrootPasses<'a> {
     sysroot: &'a Path,
     stage_repos: &'a [StageRepoConfig],
     upstream_cache: &'a Path,
+    progress: &'a JobProgress<'a>,
     pins_soft: bool,
     repo_labels: Vec<(&'a Path, &'a str)>,
     all_pending: Vec<(PathBuf, u32)>,
@@ -1201,7 +1259,7 @@ impl SysrootPasses<'_> {
         if install.is_empty() {
             return Ok((Vec::new(), start..start));
         }
-        fetch_on_demand(self.stage_repos, self.upstream_cache, chain, install)?;
+        fetch_on_demand(self.stage_repos, self.upstream_cache, chain, install, self.progress)?;
         let (summary, pending) = pkg_sysroot::assemble_deferred_dir_chmod(&pkg_sysroot::AssembleRequest {
             stage_repos: chain,
             install,
@@ -1272,6 +1330,7 @@ fn assemble_sysroot(
         pins_soft,
         consumed_repos,
         upstream_cache,
+        progress,
     } = *req;
     // The buildroot is installed wholesale: every build's sysroot
     // starts as the full prior-stage set (all of stage0's
@@ -1419,7 +1478,7 @@ fn assemble_sysroot(
     let effective_base: &[String] = if wholesale_floor { &[] } else { floor_base };
     let stage0_install = resolve_floor_install(&floor_chain, effective_base)?;
     let floor = crate::floor_cache::ensure_floor(cache_root, &floor_chain, &stage0_install, &|| {
-        fetch_on_demand(stage_repos, upstream_cache, &floor_chain, &stage0_install)
+        fetch_on_demand(stage_repos, upstream_cache, &floor_chain, &stage0_install, progress)
     })?;
     crate::floor_cache::clone_tree(&floor.tree, &sysroot_dir)?;
     // A lib-only native floor clones `/usr/lib64` as a symlink into `lib`;
@@ -1460,6 +1519,7 @@ fn assemble_sysroot(
         sysroot: &sysroot_dir,
         stage_repos,
         upstream_cache,
+        progress,
         pins_soft,
         all_pending,
         installed_pkgs,
@@ -3397,6 +3457,7 @@ mod tests {
             sysroot: &sysroot,
             stage_repos: &[],
             upstream_cache: tmp.path(),
+            progress: &JobProgress { store: None, job: JobId::from("job") },
             pins_soft: false,
             repo_labels: Vec::new(),
             all_pending: Vec::new(),
