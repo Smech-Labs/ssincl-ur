@@ -101,6 +101,40 @@ struct SyncProgress {
     total: usize,
 }
 
+/// Where a view's first sync stands, for a build about to read it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FirstSync {
+    Done,
+    Running { done: usize, total: usize },
+    NotStarted,
+}
+
+/// A view without `.federation-meta` is partial at best: a build resolving
+/// its floor against it silently skips whatever names are not there yet.
+pub(crate) fn first_sync(root: &Path) -> FirstSync {
+    if root.join(FEDERATION_META).is_file() {
+        return FirstSync::Done;
+    }
+    let marker = root.join(FEDERATION_SYNC);
+    let fresh = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().unwrap_or_default() < SYNC_MARKER_STALE);
+    if !fresh {
+        return FirstSync::NotStarted;
+    }
+    match std::fs::read(&marker) {
+        Ok(bytes) => match serde_json::from_slice::<SyncProgress>(&bytes) {
+            Ok(p) => FirstSync::Running { done: p.done, total: p.total },
+            Err(_) => FirstSync::Running { done: 0, total: 0 },
+        },
+        Err(_) => FirstSync::NotStarted,
+    }
+}
+
+/// A marker this old outlived the sync that wrote it (a killed daemon
+/// leaves it behind); it is rewritten every few seconds while one runs.
+const SYNC_MARKER_STALE: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Between `.federation-sync` rewrites and between progress log lines.
 const SYNC_PROGRESS_WRITE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYNC_PROGRESS_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -961,6 +995,19 @@ mod tests {
         assert_eq!(report.repos[0].manifests, 1);
         assert_eq!(report.repos[0].blobs_deferred, 1);
         assert!(cfg.stage_repos[0].root.join("pkgs/m4/bin/1.0/1/x86_64/pkg-meta").is_file());
+    }
+
+    #[test]
+    fn first_sync_reads_the_markers_a_sync_leaves() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(first_sync(tmp.path()), FirstSync::NotStarted);
+        let marker = SyncMarker::start(tmp.path(), "Up", 7, 3);
+        assert_eq!(first_sync(tmp.path()), FirstSync::Running { done: 0, total: 3 });
+        std::fs::write(tmp.path().join(FEDERATION_SYNC), b"torn").unwrap();
+        assert_eq!(first_sync(tmp.path()), FirstSync::Running { done: 0, total: 0 });
+        std::fs::write(tmp.path().join(FEDERATION_META), b"{}").unwrap();
+        assert_eq!(first_sync(tmp.path()), FirstSync::Done);
+        drop(marker);
     }
 
     #[test]

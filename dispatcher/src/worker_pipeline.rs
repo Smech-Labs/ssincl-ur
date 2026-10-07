@@ -1206,6 +1206,82 @@ fn fetch_on_demand(
 /// The job phase an on-demand payload download runs as, nested in `sysroot`.
 const FETCH_PHASE: &str = "repo-fetch";
 
+/// The job phase a build spends waiting on a federated base's first sync.
+const SYNC_PHASE: &str = "repo-sync";
+
+/// How long a build waits for a federated base's first sync to show
+/// progress: the daemon starts one at boot, so a base with neither a
+/// completed nor a running sync for this long is stuck, not slow.
+const FIRST_SYNC_GRACE: Duration = Duration::from_secs(300);
+const FIRST_SYNC_POLL: Duration = Duration::from_secs(5);
+
+/// Hold the build until every federated repo among `roots` has completed
+/// its first sync. A fresh install's first build otherwise resolves its
+/// floor against a half-written view and silently skips what is missing.
+fn await_first_sync(
+    stage_repos: &[StageRepoConfig],
+    roots: &[&Path],
+    progress: &JobProgress<'_>,
+    grace: Duration,
+    poll: Duration,
+) -> Result<(), Error> {
+    let started = Instant::now();
+    let mut waited = false;
+    for repo in stage_repos.iter().filter(|s| s.url.is_some() && roots.contains(&s.root.as_path())) {
+        let mut idle_since = Instant::now();
+        let mut last_said: Option<Instant> = None;
+        loop {
+            match crate::base_sync::first_sync(&repo.root) {
+                crate::base_sync::FirstSync::Done => break,
+                crate::base_sync::FirstSync::Running { done, total } => {
+                    idle_since = Instant::now();
+                    if last_said.is_none_or(|t| t.elapsed() >= FETCH_PROGRESS_EVERY) {
+                        if !waited {
+                            progress.phase_start(SYNC_PHASE);
+                            waited = true;
+                        }
+                        progress.say(format!(
+                            "repo sync: waiting for the first sync of {} ({done}/{total} manifest(s))",
+                            repo.name
+                        ));
+                        last_said = Some(Instant::now());
+                    }
+                }
+                crate::base_sync::FirstSync::NotStarted => {
+                    if idle_since.elapsed() >= grace {
+                        if waited {
+                            progress.phase_end(SYNC_PHASE, started.elapsed().as_secs());
+                        }
+                        return Err(Error::Publish {
+                            message: format!(
+                                "federated repo {} has never completed a sync and none is \
+                                 running; see the federation view or run `dispatch base-sync`",
+                                repo.name
+                            ),
+                        });
+                    }
+                    if last_said.is_none() {
+                        if !waited {
+                            progress.phase_start(SYNC_PHASE);
+                            waited = true;
+                        }
+                        progress.say(format!(
+                            "repo sync: waiting for the first sync of {} to start",
+                            repo.name
+                        ));
+                        last_said = Some(Instant::now());
+                    }
+                }
+            }
+            std::thread::sleep(poll);
+        }
+    }
+    if waited {
+        progress.phase_end(SYNC_PHASE, started.elapsed().as_secs());
+    }
+    Ok(())
+}
+
 /// Everything [`assemble_sysroot`] needs to build one job's sysroot.
 struct SysrootRequest<'a> {
     job_work: &'a Path,
@@ -1395,6 +1471,10 @@ fn assemble_sysroot(
             floor_chain.push(root.as_path());
         }
     }
+
+    let mut federated: Vec<&Path> = floor_chain.clone();
+    federated.extend(consumed_repos.iter().map(PathBuf::as_path));
+    await_first_sync(stage_repos, &federated, progress, FIRST_SYNC_GRACE, FIRST_SYNC_POLL)?;
 
     let started = Instant::now();
     eprintln!(
@@ -3446,6 +3526,47 @@ mod tests {
                 if message.starts_with("probe build tool(s) pinned ahead of any built artifact: openssl=3.5.6-2.")),
             "{err:?}"
         );
+    }
+
+    fn federated_at(root: &Path) -> StageRepoConfig {
+        StageRepoConfig {
+            name: "Common".into(),
+            root: root.to_path_buf(),
+            url: Some("http://peer/Common/".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_build_waits_out_a_running_first_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(root.join(".federation-sync"), br#"{"started_at":"t","timestamp_version":1,"done":1,"total":2}"#).unwrap();
+        let finisher = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::write(root.join(".federation-meta"), b"{}").unwrap();
+            })
+        };
+        let progress = JobProgress { store: None, job: JobId::from("job") };
+        await_first_sync(&[federated_at(&root)], &[&root], &progress, Duration::ZERO, Duration::from_millis(5))
+            .unwrap();
+        finisher.join().unwrap();
+    }
+
+    #[test]
+    fn a_build_fails_on_a_federated_base_no_sync_ever_reached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let progress = JobProgress { store: None, job: JobId::from("job") };
+        let err = await_first_sync(&[federated_at(root)], &[root], &progress, Duration::ZERO, Duration::ZERO)
+            .unwrap_err();
+        assert!(err.to_string().contains("Common has never completed a sync"), "{err}");
+
+        let local = StageRepoConfig { url: None, ..federated_at(root) };
+        await_first_sync(&[local], &[root], &progress, Duration::ZERO, Duration::ZERO).unwrap();
+        await_first_sync(&[federated_at(root)], &[], &progress, Duration::ZERO, Duration::ZERO).unwrap();
     }
 
     #[test]
