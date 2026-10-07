@@ -3898,6 +3898,7 @@ mod tests {
             interrupt_retry_cap: 3,
             trust: Default::default(),
             alerts: Default::default(),
+            repro_tests: Default::default(),
             converge: Default::default(),
             federation: Default::default(),
             compose: Default::default(),

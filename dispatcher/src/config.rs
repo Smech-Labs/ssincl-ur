@@ -178,6 +178,10 @@ pub struct Config {
     /// Where alerts go. The section may be omitted. See [`AlertsConfig`].
     #[serde(default)]
     pub alerts: AlertsConfig,
+    /// What test hosts are told to rebuild. The section may be omitted.
+    /// See [`ReproTestsConfig`].
+    #[serde(default)]
+    pub repro_tests: ReproTestsConfig,
     /// Gated directory holding one `<repo-name>.seed` file per publishing
     /// stage repo -- the hex Ed25519 seed that repo signs with.
     ///
@@ -219,6 +223,7 @@ impl std::fmt::Debug for Config {
             compose,
             trust,
             alerts,
+            repro_tests,
             trust_key_dir,
         } = self;
         f.debug_struct("Config")
@@ -243,6 +248,7 @@ impl std::fmt::Debug for Config {
             .field("compose", compose)
             .field("trust", trust)
             .field("alerts", alerts)
+            .field("repro_tests", repro_tests)
             .field("trust_key_dir", trust_key_dir)
             .finish()
     }
@@ -728,6 +734,85 @@ pub struct AlertsConfig {
     /// A file holding a bearer token, kept out of this TOML like every secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ntfy_token_file: Option<PathBuf>,
+}
+
+/// What `GET /api/v1/repro-tests/next` hands test hosts, and when.
+/// docs/design/repro-testing.md, "Choosing what to rebuild". Every field
+/// defaults, so the section may be omitted.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestsConfig {
+    /// First retest delay after a non-reproduced result; doubles per
+    /// consecutive one.
+    #[serde(default = "default_repro_retest_after_secs")]
+    pub retest_after_secs: u64,
+    #[serde(default = "default_repro_retest_max_secs")]
+    pub retest_max_secs: u64,
+    #[serde(default = "default_repro_recheck_after_secs")]
+    pub recheck_after_secs: u64,
+    /// Most of one answer that may be retests, 0.0 to 1.0.
+    #[serde(default)]
+    pub retest_share: Share,
+    /// Builds estimated to take longer are never handed out.
+    #[serde(default = "default_repro_max_build_secs")]
+    pub max_build_secs: u64,
+    /// Package names never handed out.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl Default for ReproTestsConfig {
+    fn default() -> Self {
+        ReproTestsConfig {
+            retest_after_secs: default_repro_retest_after_secs(),
+            retest_max_secs: default_repro_retest_max_secs(),
+            recheck_after_secs: default_repro_recheck_after_secs(),
+            retest_share: Share::default(),
+            max_build_secs: default_repro_max_build_secs(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+/// A fraction in a config that must stay `Eq`: compared by its bits, and
+/// clamped to 0.0..=1.0 where it is read.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Share(pub f64);
+
+impl Share {
+    pub fn get(self) -> f64 {
+        if self.0.is_nan() { 0.0 } else { self.0.clamp(0.0, 1.0) }
+    }
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Share(0.5)
+    }
+}
+
+impl PartialEq for Share {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for Share {}
+
+fn default_repro_retest_after_secs() -> u64 {
+    6 * 3600
+}
+
+fn default_repro_retest_max_secs() -> u64 {
+    7 * 86400
+}
+
+fn default_repro_recheck_after_secs() -> u64 {
+    30 * 86400
+}
+
+fn default_repro_max_build_secs() -> u64 {
+    3600
 }
 
 /// Reclamation policy for per-job builder work directories and logs.
@@ -1732,6 +1817,7 @@ mod tests {
             interrupt_retry_cap: default_interrupt_retry_cap(),
             trust: Default::default(),
             alerts: Default::default(),
+            repro_tests: Default::default(),
             converge: ConvergeConfig::default(),
             compose: crate::config::ComposeConfig::default(),
             federation: FederationConfig::default(),
@@ -2411,6 +2497,25 @@ mod tests {
         let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.trust, c.trust);
         assert_eq!(back.alerts, c.alerts);
+    }
+
+    #[test]
+    fn repro_tests_defaults_parse_and_clamp_its_share() {
+        let base = "socket_path = \"/x/api.sock\"\nstate_dir = \"/x/state\"\nauth_verify_key_hex = \"00\"\n";
+        let c: Config = toml::from_str(base).expect("parse");
+        assert_eq!(c.repro_tests, ReproTestsConfig::default());
+        assert_eq!(c.repro_tests.retest_after_secs, 21_600);
+        assert_eq!(c.repro_tests.max_build_secs, 3600);
+        assert_eq!(c.repro_tests.retest_share.get(), 0.5);
+        let src = format!(
+            "{base}[repro_tests]\nretest_share = 1.5\nmax_build_secs = 600\nexclude = [\"browser\"]\n"
+        );
+        let c: Config = toml::from_str(&src).expect("parse");
+        assert_eq!(c.repro_tests.retest_share.get(), 1.0);
+        assert_eq!(c.repro_tests.max_build_secs, 600);
+        assert_eq!(c.repro_tests.exclude, ["browser"]);
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.repro_tests, c.repro_tests);
     }
 
     #[test]

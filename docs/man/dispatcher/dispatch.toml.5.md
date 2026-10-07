@@ -285,6 +285,34 @@ Where alerts go. With neither key set, alerts are only logged.
 `ntfy_token_file` = *"PATH"*
 :   A file holding a bearer token, for a topic that needs one.
 
+# THE \[repro_tests] TABLE
+
+What `GET /api/v1/repro-tests/next` tells test hosts to rebuild. Failed
+builds come back for a retest first, then builds no host has tried, cheapest
+first, then passes gone stale. See *repro-testing.md* in the design docs.
+
+`retest_after_secs` = *N*
+:   How long after a build's newest non-reproduced result it is handed out
+    again. Doubles with each such result in a row. Default 21600 (6 h).
+
+`retest_max_secs` = *N*
+:   The most that delay grows to. Default 604800 (7 days).
+
+`recheck_after_secs` = *N*
+:   How old a pass gets before the build is rebuilt again. Default 2592000
+    (30 days).
+
+`retest_share` = *F*
+:   The most of one answer that may be retests, 0.0 to 1.0. Default 0.5.
+
+`max_build_secs` = *N*
+:   Builds whose farm build took longer are never handed out; a host can name
+    one by hand. A host may ask for a lower ceiling, never a higher one.
+    Default 3600.
+
+`exclude` = \[ *name*, ... ]
+:   Package names never handed out. Default empty.
+
 # THE \[web] TABLE
 
 Read by dispatch-web(1). The daemon ignores it.
