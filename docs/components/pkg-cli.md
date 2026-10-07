@@ -285,6 +285,7 @@ Artifact builds (`compose`, `bundle create`) read the repo's current set through
 - All operations have a `--dry-run` mode (operates on Plan, not Apply).
 - All operations exit non-zero on failure with a clear stderr message.
 - `--json` output is stable and documented.
+- `compose`, `build` and `provenance` run under umask 022, whatever the caller's. Undeclared directories and a build's staging tree take the umask, so under the 077 of a careful shell a rebuild came out 700/600 where the dispatcher, which runs at 022, made 755/644, and diverged on modes alone.
 - Presentation flags reshape output and nothing else. `--collapse` and `-v`/`-vv`/`-vvv` change no behaviour, no exit code and no counted quantity, and neither touches `--json`.
 
 ## Test requirements
