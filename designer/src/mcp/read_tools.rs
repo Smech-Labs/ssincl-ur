@@ -153,7 +153,8 @@ pub(crate) fn tool_block_inspect(journal: &Journal, args: &Value) -> Result<Valu
     }))
 }
 
-pub(crate) fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_closure_status(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let journal = ctx.journal;
     let name = arg_string(args, "name")?;
     let closure = journal
         .closure_by_name(&name)
@@ -191,6 +192,7 @@ pub(crate) fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Val
         .map_err(|e| format!("sqlite: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("sqlite: {e}"))?;
+    let in_flight = in_flight_attempts(ctx, &closure.id)?;
     let targets = journal
         .all_targets_in_closure(&closure.id)
         .map_err(|e| e.to_string())?;
@@ -205,7 +207,90 @@ pub(crate) fn tool_closure_status(journal: &Journal, args: &Value) -> Result<Val
         "target_counts": counts,
         "plans": plan_progress(&targets),
         "open_blocks": open_blocks,
+        "in_flight": in_flight,
     }))
+}
+
+/// Past this many in-flight attempts, the rest are listed without asking
+/// the dispatcher about each one.
+const IN_FLIGHT_JOB_LOOKUPS: usize = 32;
+const JOB_LOG_TAIL_BYTES: u64 = 16 * 1024;
+
+/// Every dispatched, unfinished attempt in the closure with its job's state
+/// and what the job is doing when that is not the build itself: a fresh
+/// install's first build sits for many minutes waiting on a repo sync or
+/// downloading the repo cache, and a bare `building` reads as a hang.
+fn in_flight_attempts(ctx: &Context<'_>, closure: &ClosureId) -> Result<Vec<Value>, String> {
+    let conn = ctx.journal.conn();
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.id, a.target_id, t.name, a.job_id, a.started_at \
+             FROM attempts a JOIN targets t ON t.id = a.target_id \
+             WHERE t.closure_id = ?1 AND a.started_at IS NOT NULL AND a.finished_at IS NULL \
+             ORDER BY a.started_at ASC",
+        )
+        .map_err(|e| format!("sqlite: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![closure], |row| {
+            Ok((
+                row.get::<_, AttemptId>(0)?,
+                row.get::<_, TargetId>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .map_err(|e| format!("sqlite: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("sqlite: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (attempt_id, target_id, target_name, job_id, started_at))| {
+            let job = match (&ctx.dispatcher, &job_id) {
+                (Some(d), Some(id)) if i < IN_FLIGHT_JOB_LOOKUPS => {
+                    d.client.get_job(&autobuilder_api::JobId::from(id.as_str())).ok()
+                }
+                _ => None,
+            };
+            let activity = job
+                .as_ref()
+                .and_then(|j| j.log_path.as_deref())
+                .and_then(|p| read_tail(std::path::Path::new(p), JOB_LOG_TAIL_BYTES))
+                .and_then(|tail| job_activity(&tail));
+            json!({
+                "attempt_id": attempt_id,
+                "target_id": target_id,
+                "target_name": target_name,
+                "job_id": job_id,
+                "started_at": started_at,
+                "job_state": job.as_ref().map(|j| j.state),
+                "activity": activity,
+            })
+        })
+        .collect())
+}
+
+fn read_tail(path: &std::path::Path, bytes: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(bytes))).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// The worker's latest line about waiting on or fetching federated repo
+/// content, while that is still the last thing it has done: any later
+/// `worker:` line means the build moved on past the sysroot.
+fn job_activity(log_tail: &str) -> Option<String> {
+    let last = log_tail.lines().rev().find(|l| l.starts_with("worker: "))?;
+    let msg = last.strip_prefix("worker: ")?;
+    let waiting = msg.starts_with("repo sync: ")
+        || msg.starts_with("repo cache: ")
+        || msg.starts_with("waiting for another job to assemble this floor");
+    waiting.then(|| msg.to_string())
 }
 
 /// Per-plan progress: a plan lands all-or-none, which a closure-wide state count cannot show.
@@ -938,6 +1023,48 @@ mod tests {
                   "complete": true, "waiting_on": [] },
             ])
         );
+    }
+
+    #[test]
+    fn closure_status_lists_dispatched_unfinished_attempts() {
+        let j = fresh();
+        let c = seed_closure(&j, "c");
+        let t = seed_target(&j, &c, "m4");
+        let new = NewAttempt {
+            target_id: t,
+            parent_id: None,
+            recipe_path: "/abs".into(),
+            mutation: "{}".into(),
+            budget_class: None,
+        };
+        let running = j.insert_attempt(&new).unwrap();
+        j.attempt_set_dispatch(&running, "R1", Some("J1")).unwrap();
+        let _undispatched = j.insert_attempt(&new).unwrap();
+
+        let body = payload(&call(&j, "closure_status", json!({ "name": "c" })));
+        let in_flight = body["in_flight"].as_array().unwrap();
+        assert_eq!(in_flight.len(), 1);
+        assert_eq!(in_flight[0]["target_name"], "m4");
+        assert_eq!(in_flight[0]["job_id"], "J1");
+        assert_eq!(in_flight[0]["job_state"], Value::Null, "no dispatcher to ask");
+    }
+
+    #[test]
+    fn job_activity_names_a_repo_wait_only_while_it_is_the_latest_step() {
+        let fetching = "worker: assembling sysroot from Common\n\
+                        worker: repo cache: fetching 812 payload(s), 3.1 GiB, on demand from Base\n\
+                        some tool output\n";
+        assert_eq!(
+            job_activity(fetching).as_deref(),
+            Some("repo cache: fetching 812 payload(s), 3.1 GiB, on demand from Base")
+        );
+        assert_eq!(
+            job_activity("worker: waiting for another job to assemble this floor\n").as_deref(),
+            Some("waiting for another job to assemble this floor")
+        );
+        let moved_on = format!("{fetching}worker: fetched 812 payload(s), 1 bytes, on demand from Base\n");
+        assert_eq!(job_activity(&moved_on), None);
+        assert_eq!(job_activity(""), None);
     }
 
     #[test]

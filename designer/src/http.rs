@@ -376,9 +376,7 @@ pub fn handle_request(
                 return viewer(json!({}), |ctx, _a| crate::mcp::tool_closure_list(ctx));
             }
             ["designer", "v1", "closures", name] => {
-                return viewer(json!({ "name": name }), |ctx, a| {
-                    crate::mcp::tool_closure_status(ctx.journal, a)
-                });
+                return viewer(json!({ "name": name }), crate::mcp::tool_closure_status);
             }
             ["designer", "v1", "proposals"] => {
                 return viewer(json!({ "state": q("state") }), |ctx, a| {

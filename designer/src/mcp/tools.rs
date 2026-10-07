@@ -39,7 +39,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "closure_status",
-        call: |ctx, a| tool_closure_status(ctx.journal, a),
+        call: tool_closure_status,
         route: Some(|a| get(format!("{V1}/closures/{}", enc(&req(a, "name")?)))),
     },
     Tool {

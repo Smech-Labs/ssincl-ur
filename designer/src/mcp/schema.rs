@@ -40,7 +40,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_status",
                 "description":
-                    "Inspect one closure by name; returns the row, per-state target counts, and a digest of every open block.",
+                    "Inspect one closure by name; returns the row, per-state target counts, a digest of every open block, and every in-flight attempt with its dispatcher job state and, while the job waits on a federated repo sync or downloads the repo cache, its latest progress line (`activity`).",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "name": { "type": "string" } },
