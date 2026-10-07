@@ -213,7 +213,7 @@ evidence, and the recent runs.
 The dispatcher, not the harness, decides what is worth rebuilding next: it
 is the only party that sees every host's results and every published build.
 
-### `GET /api/v1/repro-tests/next?count=N`
+### `GET /api/v1/repro-tests/next?count=N&max_build_secs=S`
 
 Requires `tester`, and is the one read that role grants. It answers with
 up to `count` (at most 100) builds, each a build some stage repo publishes
@@ -223,9 +223,9 @@ now, by the same record identity results use:
 {
   "builds": [
     { "record": "<64 hex>", "name": "jq", "version": "1.8.1", "release": 3,
-      "arch": "x86_64", "reason": "retest" },
+      "arch": "x86_64", "reason": "retest", "estimated_secs": 95 },
     { "record": "<64 hex>", "name": "cpio", "version": "2.15", "release": 6,
-      "arch": "x86_64", "reason": "untested" }
+      "arch": "x86_64", "reason": "untested", "estimated_secs": 41 }
   ]
 }
 ```
@@ -246,13 +246,29 @@ host's newest result for its record:
 | `recheck` | Every pair's newest result is `reproduced`. | The newest result is older than `recheck_after_secs`. |
 
 A request is filled in that order: due `retest` builds first, at most
-`retest_share` of `count`, oldest result first; then `untested`, picked at
-random so hosts asking at once mostly spread out; then due `recheck`
-builds, oldest first. A build this host has not rebuilt yet sorts ahead of
+`retest_share` of `count`, oldest result first; then `untested`, cheapest
+first, picked at random within each cost band so hosts asking at once
+mostly spread out; then due `recheck` builds, oldest first. A build this host has not rebuilt yet sorts ahead of
 one it has within `retest`, since a second machine is what tells a
 nondeterministic build from a broken host. Fewer than `count` builds come
 back when fewer are due, and none when nothing is: a host then has nothing
 to do and should not fall back to sampling.
+
+### What a rebuild costs
+
+A record's `build_id` is the farm job that built it, and that job's
+`duration_s` is the estimate for rebuilding it: the farm builds twice for
+the reproducibility gate, so it errs high, which is the safe side. A build
+whose job row is gone is costed at the median of the ones that are known.
+
+- A build estimated over `max_build_secs` is never handed out, in any
+  class. Rebuilding the browser or LLVM ties a test host up for hours to
+  check one package; an operator can still name it with `--package`.
+- A host may lower that ceiling for itself with `?max_build_secs=`; it
+  cannot raise it.
+- Cost bands are powers of two in seconds. Cheapest first means the
+  archive's coverage grows fastest per hour of testing, and the expensive
+  builds still come up once the cheap ones are done.
 
 The policy is the dispatcher's, in `dispatch.toml`:
 
@@ -262,6 +278,7 @@ retest_after_secs  = 21600     # 6 h
 retest_max_secs    = 604800    # 7 d
 recheck_after_secs = 2592000   # 30 d
 retest_share       = 0.5
+max_build_secs     = 3600
 exclude            = []        # names never handed out, e.g. the browser
 ```
 
