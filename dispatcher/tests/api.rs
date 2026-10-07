@@ -220,6 +220,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         trust_key_dir: None,
         sysconf_dir: Some(tmp.path().join("etc")),
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir: state_dir.clone(),
     };
     let topology = app_state.topology.clone();
@@ -801,6 +802,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -900,6 +902,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1034,6 +1037,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1218,6 +1222,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1315,6 +1320,7 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1390,6 +1396,7 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
         trust_key_dir: Some(key_dir.clone()),
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1510,6 +1517,7 @@ async fn create_registry_standalone_then_realize_it() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1651,6 +1659,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1752,6 +1761,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -1948,6 +1958,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2026,6 +2037,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -2105,6 +2117,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
 
@@ -2183,6 +2196,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2283,6 +2297,7 @@ async fn converge_realizes_two_repos_independently() {
         trust_key_dir: None,
         sysconf_dir: None,
         freshness: Default::default(),
+        repro_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -5157,6 +5172,47 @@ async fn repro_test_publishing_takes_a_tester_and_an_immutable_run_id() {
     let lab2 = mint_token_for(Role::Tester, "lab-2");
     let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab2, json_bytes(&report)).await;
     assert_eq!(status, StatusCode::CONFLICT, "one host cannot claim another's run");
+}
+
+/// Pin `name 1.0-release` in the fixture's first stage repo with a stub
+/// naming `record`, as a publish leaves it.
+fn pin_build(fx: &Fixture, name: &str, release: u32, record: &str) {
+    let root = fx.topology.read().unwrap().stage_repos[0].root.clone();
+    fs::create_dir_all(root.join("metadata")).unwrap();
+    let pins = serde_json::json!({ "pins": { name: { "version": "1.0", "release": release } } });
+    fs::write(root.join("metadata/provisional_pins.json"), pins.to_string()).unwrap();
+    let dir = root.join(format!("pkgs/{name}/bin/1.0/{release}/x86_64"));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("provenance.toml"),
+        format!("[provenance]\nschema = 7\nbuild_id = \"b\"\nrecord = \"sha256:{record}\"\n"),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn repro_test_next_hands_a_tester_published_builds_and_no_one_else() {
+    let fx = build_fixture();
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    pin_build(&fx, "cpio", 6, &cpio);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+
+    let (status, body) = itest_get(&fx, "/api/v1/repro-tests/next?count=5", &lab1).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let next: autobuilder_api::ReproTestNext = serde_json::from_slice(&body).unwrap();
+    assert_eq!(next.builds.len(), 1);
+    let b = &next.builds[0];
+    assert_eq!((b.name.as_str(), b.release, b.record.as_str()), ("cpio", 6, cpio.as_str()));
+    assert_eq!(b.reason, autobuilder_api::ReproTestNextReason::Untested);
+
+    for role in [Role::Viewer, Role::Operator, Role::Admin] {
+        let (status, _) = itest_get(&fx, "/api/v1/repro-tests/next", &mint_token(role)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?} is not a test host");
+    }
+    for bad in ["count=0", "count=101", "max_build_secs=0"] {
+        let (status, _) = itest_get(&fx, &format!("/api/v1/repro-tests/next?{bad}"), &lab1).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }
 
 #[tokio::test]

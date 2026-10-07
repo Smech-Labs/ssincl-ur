@@ -92,6 +92,8 @@ pub struct AppState {
     pub sysconf_dir: Option<std::path::PathBuf>,
     /// `[trust]` TTLs, for the rolls an API call signs (install-root).
     pub freshness: repo_server::Freshness,
+    /// What `GET /api/v1/repro-tests/next` hands test hosts.
+    pub repro_tests: crate::config::ReproTestsConfig,
 }
 
 impl AppState {

@@ -66,7 +66,7 @@ distinct role rather than overloading `Operator`.
 | curator  | designer    | submitter + recipe-level approvals                        |
 | admin    | both        | curator + operator + token/user mgmt                      |
 | signer   | machine     | sign manifests (unchanged, machine-only)                  |
-| tester   | machine     | publish image and reproducibility test results; nothing else |
+| tester   | machine     | publish image and reproducibility test results; ask what to rebuild next; nothing else |
 
 A **curator** decides every designer outcome that moves a package
 toward a signed repo or undoes such a move: promotion, abandon, test
@@ -82,7 +82,9 @@ approve its own work. What it may touch is bounded by
 
 `tester` is the credential of one test host. Like `signer` it is
 orthogonal: it implies no other role and no other role implies it, and
-its `sub` is the host name results are attributed to. See
+its `sub` is the host name results are attributed to. Its one read is
+`GET /api/v1/repro-tests/next`, which names published builds and nothing
+a viewer could not already see in the repos. See
 [`image-testing.md`](image-testing.md) and
 [`repro-testing.md`](repro-testing.md).
 

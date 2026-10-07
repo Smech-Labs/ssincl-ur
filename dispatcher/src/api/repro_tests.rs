@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use autobuilder_api::{
     ERR_BAD_REQUEST, ERR_CONFLICT, ImageTestIngestResponse, ReproTestBuildResult,
-    ReproTestBuildSummary, ReproTestReport, ReproTestRun, ReproTestRunSummary, ReproTestSummary,
-    ReproTestVerdict, Role,
+    ReproTestBuildSummary, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
+    ReproTestSummary, ReproTestVerdict, Role,
 };
 use axum::{
     Json, Router,
@@ -44,6 +44,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/repro-tests/summary", get(get_summary))
         .route("/api/v1/repro-tests/builds", get(list_builds))
         .route("/api/v1/repro-tests/builds/{record}", get(get_build))
+        .route("/api/v1/repro-tests/next", get(get_next))
 }
 
 fn blob_store(app: &AppState) -> BlobStore {
@@ -283,4 +284,42 @@ async fn get_build(
         return Err(ApiErr::bad_request(format!("'{record}' is not 64 lowercase hex")));
     }
     Ok(Json(app.store.repro_test_results(Some(&record), 1000)?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NextQuery {
+    count: Option<usize>,
+    max_build_secs: Option<u64>,
+}
+
+/// GET /api/v1/repro-tests/next -- the one read a tester may make.
+async fn get_next(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Result<Json<ReproTestNext>, ApiErr> {
+    let claims = require_tester(&app, &headers)?;
+    let count = q.count.unwrap_or(10);
+    if !(1..=100).contains(&count) {
+        return Err(ApiErr::bad_request(format!("count {count} is not between 1 and 100")));
+    }
+    if q.max_build_secs == Some(0) {
+        return Err(ApiErr::bad_request("max_build_secs must be at least 1"));
+    }
+    let roots = repo_roots(&app);
+    let results = app.store.repro_test_results(None, AGGREGATE_RESULT_CAP)?;
+    let policy = repro_tests::NextPolicy::from_config(&app.repro_tests);
+    let store = app.store.clone();
+    let universe = tokio::task::spawn_blocking(move || repro_tests::cached_universe(store.as_ref(), &roots))
+        .await
+        .map_err(|e| internal(format!("enumerate published builds: {e}")))?;
+    let ask = repro_tests::NextAsk {
+        host: &claims.sub,
+        now: time::OffsetDateTime::now_utc().unix_timestamp(),
+        count,
+        max_build_secs: q.max_build_secs.unwrap_or(u64::MAX),
+        seed: ulid::Ulid::new().random() as u64,
+    };
+    let builds = repro_tests::pick_next(&universe, &results, &ask, &policy);
+    Ok(Json(ReproTestNext { builds }))
 }

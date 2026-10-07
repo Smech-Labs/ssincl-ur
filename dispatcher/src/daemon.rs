@@ -215,6 +215,7 @@ impl Daemon {
             trust_key_dir: config.trust_key_dir.clone(),
             sysconf_dir: None,
             freshness: config.trust.freshness(),
+            repro_tests: config.repro_tests.clone(),
         };
 
         Ok(Daemon { config, app_state })

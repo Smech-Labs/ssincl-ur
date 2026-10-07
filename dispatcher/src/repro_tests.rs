@@ -1,5 +1,5 @@
 //! Reproducibility test results: report validation, the record check against
-//! the published repos, aggregation and retention.
+//! the published repos, aggregation, retention, and what to rebuild next.
 //! docs/design/repro-testing.md.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -374,6 +374,310 @@ pub fn overall(builds: &[ReproTestBuildSummary], latest_report_at: String) -> Re
     }
 }
 
+/// A build a stage repo pins now, named by its provenance record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Published {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    /// The farm job that built it, from the record stub.
+    pub build_id: String,
+    /// That job's wall time, while its row survives.
+    pub cost_secs: Option<u64>,
+}
+
+/// Every build the roots pin, once per record. A name pinned in two repos
+/// at one build is one build; at two builds, two.
+pub fn published_builds(repo_roots: &[PathBuf]) -> Vec<Published> {
+    let mut out: BTreeMap<String, Published> = BTreeMap::new();
+    for root in repo_roots {
+        for (name, (version, release)) in crate::pin_reconcile::observed_pins(root) {
+            if let Some(b) = pinned_build(root, &name, &version, release) {
+                out.entry(b.record.clone()).or_insert(b);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// The record stub of one pinned build: any subpkg's will do, since every
+/// output of a build shares one record. `bin` and an arch-specific one
+/// first, so the arch shown is the build's own rather than `noarch`.
+fn pinned_build(root: &Path, name: &str, version: &str, release: u32) -> Option<Published> {
+    let pkg_dir = root.join("pkgs").join(name);
+    let mut subpkgs = dir_names(&pkg_dir);
+    subpkgs.sort_by_key(|s| (s != "bin", s.clone()));
+    for sub in subpkgs {
+        let rel_dir = pkg_dir.join(&sub).join(version).join(release.to_string());
+        let mut arches = dir_names(&rel_dir);
+        arches.sort_by_key(|a| (a == "noarch", a.clone()));
+        for arch in arches {
+            let Ok(text) = std::fs::read_to_string(rel_dir.join(&arch).join("provenance.toml")) else {
+                continue;
+            };
+            let Ok(stub) = pkg_format::provenance::parse_stub(&text) else {
+                continue;
+            };
+            let Some(record) = stub.provenance.record_sha().filter(|r| is_sha256_hex(r)) else {
+                continue;
+            };
+            return Some(Published {
+                record: record.to_string(),
+                name: name.to_string(),
+                version: version.to_string(),
+                release,
+                arch,
+                build_id: stub.provenance.build_id.clone(),
+                cost_secs: None,
+            });
+        }
+    }
+    None
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// Cost each build by the farm job that built it.
+pub fn cost(store: &dyn crate::state::StateStore, builds: &mut [Published]) {
+    for b in builds {
+        b.cost_secs = store
+            .get_job(&autobuilder_api::JobId(b.build_id.clone()))
+            .ok()
+            .flatten()
+            .and_then(|j| j.duration_s);
+    }
+}
+
+/// Walking every pinned name's stub is a few thousand small reads; a test
+/// host asks once per run, so the answer is reused for this long.
+const UNIVERSE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+type Universe = (std::time::Instant, Vec<PathBuf>, Vec<Published>);
+
+static UNIVERSE: std::sync::Mutex<Option<Universe>> = std::sync::Mutex::new(None);
+
+/// [`published_builds`], costed, reused for [`UNIVERSE_TTL`] per set of roots.
+pub fn cached_universe(store: &dyn crate::state::StateStore, repo_roots: &[PathBuf]) -> Vec<Published> {
+    let mut slot = UNIVERSE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, roots, builds)) = slot.as_ref()
+        && roots == repo_roots
+        && at.elapsed() < UNIVERSE_TTL
+    {
+        return builds.clone();
+    }
+    let mut builds = published_builds(repo_roots);
+    cost(store, &mut builds);
+    *slot = Some((std::time::Instant::now(), repo_roots.to_vec(), builds.clone()));
+    builds
+}
+
+/// The `[repro_tests]` policy as the picker reads it.
+#[derive(Debug, Clone)]
+pub struct NextPolicy {
+    pub retest_after_secs: u64,
+    pub retest_max_secs: u64,
+    pub recheck_after_secs: u64,
+    pub retest_share: f64,
+    pub max_build_secs: u64,
+    pub exclude: Vec<String>,
+}
+
+impl NextPolicy {
+    pub fn from_config(c: &crate::config::ReproTestsConfig) -> NextPolicy {
+        NextPolicy {
+            retest_after_secs: c.retest_after_secs,
+            retest_max_secs: c.retest_max_secs,
+            recheck_after_secs: c.recheck_after_secs,
+            retest_share: c.retest_share.get(),
+            max_build_secs: c.max_build_secs,
+            exclude: c.exclude.clone(),
+        }
+    }
+}
+
+/// What the results say about one record.
+struct History {
+    newest_at: i64,
+    /// Non-reproduced results in a row, newest backwards, across hosts.
+    failing_streak: u32,
+    /// Some pair's newest result is not `reproduced`.
+    any_pair_failing: bool,
+    tried_here: bool,
+}
+
+fn histories<'a>(results: &'a [ReproTestBuildResult], host: &str) -> BTreeMap<&'a str, History> {
+    let mut by_record: BTreeMap<&str, Vec<&ReproTestBuildResult>> = BTreeMap::new();
+    for r in results {
+        by_record.entry(r.result.record.as_str()).or_default().push(r);
+    }
+    by_record
+        .into_iter()
+        .map(|(record, mut rs)| {
+            rs.sort_by(|a, b| order_key(b).cmp(&order_key(a)));
+            let failing_streak = rs
+                .iter()
+                .take_while(|r| r.result.verdict != ReproTestVerdict::Reproduced)
+                .count() as u32;
+            let mut seen: HashSet<(&str, &str)> = HashSet::new();
+            let any_pair_failing = rs.iter().any(|r| {
+                seen.insert((r.host.as_str(), r.environment.as_str()))
+                    && r.result.verdict != ReproTestVerdict::Reproduced
+            });
+            let h = History {
+                newest_at: crate::compose_converge::parse_rfc3339_epoch(&rs[0].finished_at)
+                    .unwrap_or(0),
+                failing_streak,
+                any_pair_failing,
+                tried_here: rs.iter().any(|r| r.host == host),
+            };
+            (record, h)
+        })
+        .collect()
+}
+
+/// The doubling retest delay after `streak` non-reproduced results.
+fn retest_delay(p: &NextPolicy, streak: u32) -> u64 {
+    let doublings = streak.saturating_sub(1).min(63);
+    p.retest_after_secs
+        .saturating_mul(1u64 << doublings)
+        .min(p.retest_max_secs)
+}
+
+/// Power-of-two cost band, so "cheapest first" is coarse enough to leave
+/// hosts asking at once something to spread over.
+fn cost_band(secs: u64) -> u32 {
+    64 - secs.leading_zeros()
+}
+
+fn median(mut known: Vec<u64>) -> u64 {
+    if known.is_empty() {
+        return 0;
+    }
+    known.sort_unstable();
+    let mid = known.len() / 2;
+    if known.len() % 2 == 1 {
+        known[mid]
+    } else {
+        (known[mid - 1] + known[mid]) / 2
+    }
+}
+
+/// splitmix64: enough to spread hosts over equal-cost builds, and seedable
+/// so the order is testable.
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for i in (1..items.len()).rev() {
+        let j = (next() % (i as u64 + 1)) as usize;
+        items.swap(i, j);
+    }
+}
+
+/// One `next` request: who asks, when, for how many, under what ceiling.
+#[derive(Debug, Clone, Copy)]
+pub struct NextAsk<'a> {
+    pub host: &'a str,
+    pub now: i64,
+    pub count: usize,
+    pub max_build_secs: u64,
+    /// Orders builds of one cost band.
+    pub seed: u64,
+}
+
+/// What `next` answers. docs/design/repro-testing.md, "How builds are
+/// picked" and "What a rebuild costs".
+pub fn pick_next(
+    universe: &[Published],
+    results: &[ReproTestBuildResult],
+    ask: &NextAsk,
+    policy: &NextPolicy,
+) -> Vec<autobuilder_api::ReproTestNextBuild> {
+    use autobuilder_api::ReproTestNextReason as Reason;
+    let NextAsk { host, now, count, max_build_secs, seed } = *ask;
+
+    let fallback = median(universe.iter().filter_map(|b| b.cost_secs).collect());
+    let ceiling = max_build_secs.min(policy.max_build_secs);
+    let history = histories(results, host);
+
+    let mut retest: Vec<(bool, i64, &Published, u64)> = Vec::new();
+    let mut untested: Vec<(&Published, u64)> = Vec::new();
+    let mut recheck: Vec<(i64, &Published, u64)> = Vec::new();
+    for b in universe {
+        if policy.exclude.iter().any(|n| n == &b.name) {
+            continue;
+        }
+        let est = b.cost_secs.unwrap_or(fallback);
+        if est > ceiling {
+            continue;
+        }
+        let age = |h: &History| now.saturating_sub(h.newest_at).max(0) as u64;
+        match history.get(b.record.as_str()) {
+            None => untested.push((b, est)),
+            Some(h) if h.any_pair_failing => {
+                if age(h) >= retest_delay(policy, h.failing_streak.max(1)) {
+                    retest.push((h.tried_here, h.newest_at, b, est));
+                }
+            }
+            Some(h) => {
+                if age(h) >= policy.recheck_after_secs {
+                    recheck.push((h.newest_at, b, est));
+                }
+            }
+        }
+    }
+
+    retest.sort_by(|a, b| (a.0, a.1, &a.2.name).cmp(&(b.0, b.1, &b.2.name)));
+    shuffle(&mut untested, seed);
+    untested.sort_by_key(|(_, est)| cost_band(*est));
+    recheck.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
+
+    let retest_cap = (count as f64 * policy.retest_share).floor() as usize;
+    let as_next = |b: &Published, reason: Reason, est: u64| autobuilder_api::ReproTestNextBuild {
+        record: b.record.clone(),
+        name: b.name.clone(),
+        version: b.version.clone(),
+        release: b.release,
+        arch: b.arch.clone(),
+        reason,
+        estimated_secs: est,
+    };
+    let mut out: Vec<autobuilder_api::ReproTestNextBuild> = retest
+        .iter()
+        .take(retest_cap.min(count))
+        .map(|(_, _, b, est)| as_next(b, Reason::Retest, *est))
+        .collect();
+    out.extend(
+        untested
+            .iter()
+            .take(count - out.len())
+            .map(|(b, est)| as_next(b, Reason::Untested, *est)),
+    );
+    let left = count - out.len();
+    out.extend(
+        recheck
+            .iter()
+            .take(left)
+            .map(|(_, b, est)| as_next(b, Reason::Recheck, *est)),
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +918,184 @@ mod tests {
             s.counts,
             ReproTestCounts { reproduced: 1, diverged: 1, incomplete: 0, error: 1 }
         );
+    }
+
+    fn published(record: char, cost: Option<u64>) -> Published {
+        Published {
+            record: sha(record),
+            name: format!("pkg{record}"),
+            version: "1.0".into(),
+            release: 2,
+            arch: "x86_64".into(),
+            build_id: format!("job-{record}"),
+            cost_secs: cost,
+        }
+    }
+
+    fn policy() -> NextPolicy {
+        NextPolicy::from_config(&crate::config::ReproTestsConfig::default())
+    }
+
+    const DAY0: &str = "2026-10-01T00:00:00Z";
+    const H: i64 = 3600;
+
+    fn day0() -> i64 {
+        crate::compose_converge::parse_rfc3339_epoch(DAY0).unwrap()
+    }
+
+    fn ask(host: &str, now: i64, count: usize) -> NextAsk<'_> {
+        NextAsk { host, now, count, max_build_secs: u64::MAX, seed: 1 }
+    }
+
+    fn names(next: &[autobuilder_api::ReproTestNextBuild]) -> Vec<&str> {
+        next.iter().map(|b| b.name.as_str()).collect()
+    }
+
+    #[test]
+    fn untested_goes_cheapest_first_and_never_over_the_ceiling() {
+        let universe = [
+            published('a', Some(30)),
+            published('b', Some(5000)),
+            published('c', Some(200)),
+            published('d', None),
+        ];
+        let next = pick_next(&universe, &[], &NextAsk { seed: 7, ..ask("h1", day0(), 10) }, &policy());
+        assert_eq!(next[0].name, "pkga");
+        assert!(!names(&next).contains(&"pkgb"), "over max_build_secs in any class");
+        let d = next.iter().find(|b| b.name == "pkgd").unwrap();
+        assert_eq!(d.estimated_secs, 200, "an uncosted build takes the median of the known");
+        assert_eq!(next.len(), 3);
+        assert!(next.iter().all(|b| b.reason == autobuilder_api::ReproTestNextReason::Untested));
+    }
+
+    #[test]
+    fn a_host_may_lower_the_ceiling_but_not_raise_it() {
+        let universe = [published('a', Some(30)), published('b', Some(5000))];
+        let low = pick_next(&universe, &[], &NextAsk { max_build_secs: 100, ..ask("h1", day0(), 10) }, &policy());
+        assert_eq!(names(&low), ["pkga"]);
+        let high = pick_next(&universe, &[], &NextAsk { max_build_secs: 1_000_000, ..ask("h1", day0(), 10) }, &policy());
+        assert_eq!(names(&high), ["pkga"]);
+    }
+
+    #[test]
+    fn the_median_of_an_even_count_is_the_mean_of_its_middle() {
+        assert_eq!(median(vec![30, 10]), 20);
+        assert_eq!(median(vec![5, 1, 9]), 5);
+        assert_eq!(median(Vec::new()), 0);
+    }
+
+    #[test]
+    fn untested_builds_shuffle_within_a_cost_band_only() {
+        let universe: Vec<Published> = ('a'..='h')
+            .map(|c| published(c, Some(if c < 'e' { 100 } else { 1000 })))
+            .collect();
+        let orders: BTreeSet<Vec<String>> = (0..16)
+            .map(|seed| {
+                let next = pick_next(&universe, &[], &NextAsk { seed, ..ask("h1", day0(), 8) }, &policy());
+                assert!(next[..4].iter().all(|b| b.estimated_secs == 100), "cheap band first");
+                next.iter().map(|b| b.name.clone()).collect()
+            })
+            .collect();
+        assert!(orders.len() > 1, "hosts asking at once are spread over the band");
+    }
+
+    #[test]
+    fn a_failing_build_is_retested_after_a_doubling_delay_up_to_the_cap() {
+        let universe = [published('a', Some(30))];
+        let p = policy();
+        let one = [at('a', "h1", DAY0, "R1", ReproTestVerdict::Diverged)];
+        let due = |results: &[ReproTestBuildResult], after: i64| {
+            !pick_next(&universe, results, &ask("h2", day0() + after, 2), &p).is_empty()
+        };
+        assert!(!due(&one, 6 * H - 1));
+        assert!(due(&one, 6 * H));
+
+        let two = [
+            at('a', "h1", "2026-09-30T00:00:00Z", "R0", ReproTestVerdict::Error),
+            at('a', "h1", DAY0, "R1", ReproTestVerdict::Diverged),
+        ];
+        assert!(!due(&two, 12 * H - 1), "the second failure in a row doubles it");
+        assert!(due(&two, 12 * H));
+
+        let many: Vec<ReproTestBuildResult> = (1..=9)
+            .map(|d| at('a', "h1", &format!("2026-09-{:02}T00:00:00Z", 20 + d), &format!("R{d}"), ReproTestVerdict::Diverged))
+            .chain([at('a', "h1", DAY0, "RZ", ReproTestVerdict::Diverged)])
+            .collect();
+        assert!(!due(&many, 7 * 24 * H - 1));
+        assert!(due(&many, 7 * 24 * H), "capped at retest_max_secs");
+    }
+
+    #[test]
+    fn a_pass_since_the_failure_ends_the_retest() {
+        let universe = [published('a', Some(30))];
+        let results = [
+            at('a', "h1", "2026-09-01T00:00:00Z", "R1", ReproTestVerdict::Diverged),
+            at('a', "h1", DAY0, "R2", ReproTestVerdict::Reproduced),
+        ];
+        let next = pick_next(&universe, &results, &ask("h1", day0() + 40 * 24 * H, 2), &policy());
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].reason, autobuilder_api::ReproTestNextReason::Recheck);
+    }
+
+    #[test]
+    fn retests_take_at_most_their_share_and_untried_hosts_come_first() {
+        let universe = [
+            published('a', Some(30)),
+            published('b', Some(30)),
+            published('c', Some(30)),
+            published('u', Some(30)),
+            published('v', Some(30)),
+        ];
+        let results = [
+            at('a', "h1", "2026-09-01T00:00:00Z", "R1", ReproTestVerdict::Diverged),
+            at('b', "h2", "2026-09-03T00:00:00Z", "R2", ReproTestVerdict::Diverged),
+            at('c', "h2", "2026-09-02T00:00:00Z", "R3", ReproTestVerdict::Error),
+        ];
+        let next = pick_next(&universe, &results, &ask("h1", day0(), 4), &policy());
+        use autobuilder_api::ReproTestNextReason as R;
+        let reasons: Vec<R> = next.iter().map(|b| b.reason).collect();
+        assert_eq!(reasons, [R::Retest, R::Retest, R::Untested, R::Untested]);
+        assert_eq!(names(&next[..2]), ["pkgc", "pkgb"], "builds h1 never tried, oldest first");
+    }
+
+    #[test]
+    fn excluded_and_fresh_builds_are_not_handed_out() {
+        let universe = [published('a', Some(30)), published('b', Some(30))];
+        let mut p = policy();
+        p.exclude = vec!["pkga".into()];
+        let results = [at('b', "h1", DAY0, "R1", ReproTestVerdict::Reproduced)];
+        assert!(pick_next(&universe, &results, &ask("h1", day0() + H, 10), &p).is_empty());
+        let later = pick_next(&universe, &results, &ask("h1", day0() + 30 * 24 * H, 10), &p);
+        assert_eq!(names(&later), ["pkgb"]);
+    }
+
+    fn pin_and_stub(root: &Path, name: &str, record: &str, builds: &[(&str, &str)]) {
+        std::fs::create_dir_all(root.join("metadata")).unwrap();
+        let pins = serde_json::json!({"pins": {name: {"version": "1.0", "release": 2}}});
+        std::fs::write(root.join(repo_server::PROVISIONAL_PINS_FILE), pins.to_string()).unwrap();
+        for (sub, arch) in builds {
+            let dir = root.join("pkgs").join(name).join(sub).join("1.0/2").join(arch);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("provenance.toml"),
+                format!("[provenance]\nschema = 7\nbuild_id = \"job-{name}\"\nrecord = \"sha256:{record}\"\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn published_builds_are_read_from_pins_and_stubs_once_per_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, common) = (tmp.path().join("Base"), tmp.path().join("Common"));
+        pin_and_stub(&base, "cpio", &sha('c'), &[("data", "noarch"), ("bin", "x86_64")]);
+        pin_and_stub(&common, "cpio", &sha('c'), &[("bin", "x86_64")]);
+        let builds = published_builds(&[base, common]);
+        assert_eq!(builds.len(), 1);
+        let b = &builds[0];
+        assert_eq!((b.name.as_str(), b.version.as_str(), b.release), ("cpio", "1.0", 2));
+        assert_eq!(b.arch, "x86_64", "the build's own arch, not noarch");
+        assert_eq!(b.record, sha('c'));
+        assert_eq!(b.build_id, "job-cpio");
     }
 }

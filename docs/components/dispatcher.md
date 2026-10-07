@@ -27,7 +27,7 @@ What's shipped (in-tree, end-to-end-tested):
   - Compositions: `GET /compositions`, `GET /compositions/{name}`, `POST /compositions/{name}/compose` [Operator; ignores the hold-off and is audited].
   - Source diffs: `GET /source-diff/stat`, `GET /source-diff/file`.
   - Image tests: `GET /image-tests/runs`, `GET`/`PUT /image-tests/runs/{run_id}`, `GET /image-tests/runs/{run_id}/artifacts/{name}`, `PUT /image-tests/blobs/{sha256}` [tester], `GET /image-tests/builds`, `GET /image-tests/builds/{composition}/{build_id}`. See "Image test results".
-  - Reproducibility tests: `GET /repro-tests/runs`, `GET`/`PUT /repro-tests/runs/{run_id}`, `GET /repro-tests/runs/{run_id}/artifacts/{name}`, `PUT /repro-tests/blobs/{sha256}` [tester], `GET /repro-tests/summary`, `GET /repro-tests/builds`, `GET /repro-tests/builds/{record}`. See "Reproducibility test results".
+  - Reproducibility tests: `GET /repro-tests/runs`, `GET`/`PUT /repro-tests/runs/{run_id}`, `GET /repro-tests/runs/{run_id}/artifacts/{name}`, `PUT /repro-tests/blobs/{sha256}` [tester], `GET /repro-tests/summary`, `GET /repro-tests/builds`, `GET /repro-tests/builds/{record}`, `GET /repro-tests/next` [tester]. See "Reproducibility test results".
   - `GET /audit` [Viewer in v0].
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch, cancel, converge, round, registry refresh, layout change, trust-root pin, root install, compose, image-test publish) with stable per-token fingerprint; the federation poll appends `upstream-fetch` rows as the synthetic `daemon` subject.
 - **Worker pipeline** -- `dispatch worker --job <id>` runs `autobuilder_core::run` (fetch, unpack, patches, probes, build, classify, license, manifest) twice behind the reproducibility gate, signs, and publishes via `FilesystemPublisher`. `worker_run_pipeline = false` makes every build job fail with "worker pipeline disabled (worker_run_pipeline = false)" without building or publishing; compose jobs are unaffected.
@@ -872,6 +872,14 @@ recipe name, version and release. Artifact bytes live under
 forgets the results of every record no stage repo holds any more, and the
 blobs only they cited; with no stage repo root on disk it forgets nothing.
 Contract: [`repro-testing.md`](../design/repro-testing.md).
+
+`GET /repro-tests/next` is the one read a tester token makes: published
+builds to rebuild next, picked by `repro_tests::pick_next` under
+`[repro_tests]` in `dispatch.toml`. The universe is every build a stage
+repo's `provisional_pins.json` names, read from one `provenance.toml` stub
+per pinned name and costed by the `duration_s` of the job its `build_id`
+names; the walk is cached for five minutes per set of repo roots. Nothing
+is leased.
 
 ## Test requirements
 
