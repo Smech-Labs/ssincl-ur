@@ -12,8 +12,8 @@ fn by_name<'a>(r: &'a [TriggerRule], n: &str) -> &'a TriggerRule {
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 21 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 21);
+    // 22 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 22);
 }
 
 // Args are the static prefix only; triggers-runner appends per-match operands.
@@ -37,6 +37,7 @@ const TABLE: &[(&str, &[&str], &str, &[&str])] = &[
     ("semodule", &["/usr/share/selinux/packages/*.pp"], "/usr/sbin/semodule", &["-i"]),
     ("systemctl-daemon-reload", &["/usr/lib/systemd/system/**"], "/usr/bin/systemctl", &["daemon-reload"]),
     ("systemctl-preset", &["/usr/lib/systemd/system/**"], "/usr/bin/systemctl", &["preset", "--preset-mode=enable-only"]),
+    ("sshd-try-restart", &["/usr/lib/ssh/sshd-session", "/usr/lib/ssh/sshd-auth", "/usr/bin/sshd"], "/usr/bin/systemctl", &["try-restart", "sshd.service"]),
     ("install-info", &["/usr/share/info/**"], "/usr/bin/install-info", &[]),
     ("texhash", &["/var/lib/texmf/**"], "/usr/bin/texhash", &[]),
 ];
@@ -115,6 +116,24 @@ fn a_systemd_upgrade_re_execs_pid_one() {
         reload.watch.iter().all(|p| p.as_str() != "/usr/lib/systemd/systemd"),
         "daemon-reload must not claim the binary"
     );
+}
+
+/// sshd 9.8+ execs its per-connection helpers from disk and hands them host
+/// keys in a version-locked format, so a listener left running across an
+/// upgrade drops every new connection. All three binaries are watched, and the
+/// restart orders after daemon-reload so a changed sshd.service is in effect.
+#[test]
+fn an_openssh_upgrade_restarts_the_sshd_listener() {
+    let r = default_ruleset();
+    let restart = by_name(&r, "sshd-try-restart");
+    for bin in ["/usr/lib/ssh/sshd-session", "/usr/lib/ssh/sshd-auth", "/usr/bin/sshd"] {
+        assert!(restart.matches_path(Path::new(bin)), "{bin}");
+    }
+    assert!(!restart.matches_path(Path::new("/usr/bin/ssh")));
+    assert!(!restart.matches_path(Path::new("/usr/lib/ssh/sftp-server")));
+    let pos = |n: &str| r.iter().position(|x| x.name == n).unwrap();
+    assert!(pos("systemctl-daemon-reload") < pos("sshd-try-restart"));
+    assert_eq!(restart.priority, Priority::Normal);
 }
 
 /// The re-exec is a dedicated class, not the head of a list: `First` is what

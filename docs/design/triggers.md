@@ -32,6 +32,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/share/selinux/packages/*.pp          -> semodule -i
 /usr/lib/systemd/system/**                -> systemctl daemon-reload
 /usr/lib/systemd/system/**                -> systemctl preset --preset-mode=enable-only <units>
+/usr/lib/ssh/sshd-session                 -> systemctl try-restart sshd.service
 /usr/share/info/**                        -> install-info / dir
 /var/lib/texmf/**                         -> texhash
 ```
@@ -58,6 +59,19 @@ Two consequences of the narrower scope, both accepted:
 - The trigger presets only what the transaction installed, so a unit that was already on disk keeps whatever enablement state it has. That is the intent: re-presetting an untouched unit would fight an operator who disabled it.
 
 Which names count as units is a **whitelist**, not a blacklist: systemd's eleven unit types minus `.device` and `.scope`, which the kernel and the manager own and which are never installable. The direction matters because `systemctl preset` aborts the whole batch on the first name it cannot process -- and it appends `.service` to an extensionless name, so a stray `README` in the unit directory becomes `README.service` and takes every other unit in the transaction down with it. A whitelist that misses a type leaves one unit unpreset; a blacklist that misses a non-unit file leaves the entire transaction unpreset. Only files directly in the unit directory are named: a `*.wants/` entry is an enablement symlink for a unit the package may not own, and a `*.service.d/` entry is a drop-in, not a unit. Alias symlinks are safe to pass through -- systemd resolves them to their target.
+
+### sshd's per-connection helpers
+
+The same failure class as the re-exec, in a different daemon. Since OpenSSH 9.8 `sshd` is only a listener: for every connection it execs `/usr/lib/ssh/sshd-session` (and, since 10.0, `sshd-auth`) from disk and hands it the host keys and configuration over a pipe, in a serialization that is not stable across releases. An openssh upgrade replaces the helpers while the old listener keeps running, and from that moment **every new connection is dropped** with `parse_hostkeys: parse pubkey: unexpected internal error` (the new `sshd-session` cannot read what the old listener sent). Established sessions are unaffected, so the box looks fine until someone tries to log in. Upstream's release notes say to restart sshd after upgrading; Fedora's `%post` and Debian's `postinst` both run `try-restart`. Observed 2026-10-06 on ur-thinkpad after the 10.6p1 upgrade: no way back in short of the console.
+
+The rule watches all three binaries -- `sshd-session` is listed first, as the one the table shows -- and runs `systemctl try-restart sshd.service`:
+
+- `try-restart` restarts only a running unit, so a host that has sshd disabled, or that serves it through `sshd.socket` (a fresh `sshd@.service` per connection, already the new binary), sees a no-op.
+- The shipped `sshd.service` carries `KillMode=process`, so the restart replaces the listener and leaves every session -- including the one running `pkg upgrade` -- alive.
+- It fires only when one of the binaries is **present** after the transaction. A removal-only transaction is skipped: restarting a unit whose binary is gone kills the listener for nothing.
+- It runs after `daemon-reload` (table order), so an upgrade that also changed `sshd.service` restarts into the new unit.
+
+**Online-only**: a bus call to a running manager, and a staged tree has no running sshd to be stale.
 
 ### Kernel images go to boot-manager
 
@@ -254,7 +268,7 @@ The ruleset is fixed and system-wide, but any given install carries only some of
 
 ## What's deliberately not in the ruleset
 
-- Anything package-specific. If only one package needs an action, it doesn't belong here.
+- Anything package-specific. If only one package needs an action, it doesn't belong here. The exception is a long-running daemon that execs version-locked helpers from disk, where an upgrade without a restart breaks the daemon outright (`daemon-reexec`, `sshd`): packages author no scriptlets, so the ruleset is the only place the restart can live.
 - Anything stateful that crosses transactions (DB schema migrations, config file format upgrades). Those belong in service first-run logic, not the trigger ruleset.
 - Anything that requires user interaction. Triggers are headless.
 

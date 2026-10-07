@@ -75,7 +75,7 @@ sets only), loading or parsing an external ruleset, and ruleset signing.
 
 ## Default ruleset
 
-20 rules. See [`design/triggers.md`](../design/triggers.md) for the full table and rationale.
+22 rules. See [`design/triggers.md`](../design/triggers.md) for the full table and rationale.
 
 - `/usr/lib/systemd/systemd` -> `systemctl daemon-reexec` (priority `First`)
 - `/usr/lib*/lib*.so*` -> `ldconfig`
@@ -96,6 +96,7 @@ sets only), loading or parsing an external ruleset, and ruleset signing.
 - `/usr/share/selinux/packages/*.pp` -> `semodule -i`
 - `/usr/lib/systemd/system/**` -> `systemctl daemon-reload`
 - `/usr/lib/systemd/system/**` -> `systemctl preset --preset-mode=enable-only` (runner appends unit names)
+- `/usr/lib/ssh/sshd-session`, `/usr/lib/ssh/sshd-auth`, `/usr/bin/sshd` -> `systemctl try-restart sshd.service`
 - `/usr/share/info/**` -> `install-info`
 - `/var/lib/texmf/**` -> `texhash`
 

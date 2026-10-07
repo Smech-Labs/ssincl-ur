@@ -172,6 +172,15 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/systemd"],
             &["/etc/systemd/system"],
         ),
+        // Online-only, after daemon-reload: triggers.md, "sshd's per-connection helpers".
+        rule(
+            "sshd-try-restart",
+            &["/usr/lib/ssh/sshd-session", "/usr/lib/ssh/sshd-auth", "/usr/bin/sshd"],
+            "/usr/bin/systemctl",
+            &["try-restart", "sshd.service"],
+            &["/usr/lib/ssh"],
+            &[],
+        ),
         rule(
             "install-info",
             &["/usr/share/info/**"],
