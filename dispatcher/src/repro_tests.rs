@@ -647,7 +647,7 @@ pub fn pick_next(
     untested.sort_by_key(|(_, est)| cost_band(*est));
     recheck.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
 
-    let retest_cap = (count as f64 * policy.retest_share).floor() as usize;
+    let retest_cap = (count as f64 * policy.retest_share).ceil() as usize;
     let as_next = |b: &Published, reason: Reason, est: u64| autobuilder_api::ReproTestNextBuild {
         record: b.record.clone(),
         name: b.name.clone(),
@@ -1056,6 +1056,16 @@ mod tests {
         let reasons: Vec<R> = next.iter().map(|b| b.reason).collect();
         assert_eq!(reasons, [R::Retest, R::Retest, R::Untested, R::Untested]);
         assert_eq!(names(&next[..2]), ["pkgc", "pkgb"], "builds h1 never tried, oldest first");
+    }
+
+    // Rounded down, a host that asks for one build at a time would never be
+    // handed a retest at all.
+    #[test]
+    fn a_single_build_request_can_be_a_retest() {
+        let universe = [published('a', Some(30)), published('u', Some(30))];
+        let results = [at('a', "h2", "2026-09-01T00:00:00Z", "R1", ReproTestVerdict::Diverged)];
+        let next = pick_next(&universe, &results, &ask("h1", day0(), 1), &policy());
+        assert_eq!(names(&next), ["pkga"]);
     }
 
     #[test]

@@ -246,7 +246,7 @@ host's newest result for its record:
 | `recheck` | Every pair's newest result is `reproduced`. | The newest result is older than `recheck_after_secs`. |
 
 A request is filled in that order: due `retest` builds first, at most
-`retest_share` of `count`, oldest result first; then `untested`, cheapest
+`retest_share` of `count` rounded up, oldest result first; then `untested`, cheapest
 first, picked at random within each cost band so hosts asking at once
 mostly spread out; then due `recheck` builds, oldest first. A build this host has not rebuilt yet sorts ahead of
 one it has within `retest`, since a second machine is what tells a
