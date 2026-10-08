@@ -1252,13 +1252,15 @@ impl StateStore for SqliteStateStore {
     fn list_backoff_rows(&self) -> Result<Vec<BackoffRow>, Error> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT run_id, recipe, version, release, state, finished_at, dep_fingerprint
-             FROM jobs",
+            "SELECT j.run_id, COALESCE(r.registry, '') AS registry, j.recipe, j.version, j.release,
+                    j.state, j.finished_at, j.dep_fingerprint
+             FROM jobs j LEFT JOIN runs r ON r.id = j.run_id",
         )?;
         let rows = stmt.query_map([], |row| {
             let state_str: String = row.get("state")?;
             Ok((
                 row.get::<_, String>("run_id")?,
+                row.get::<_, String>("registry")?,
                 row.get::<_, String>("recipe")?,
                 row.get::<_, String>("version")?,
                 row.get::<_, i64>("release")? as u64,
@@ -1269,9 +1271,10 @@ impl StateStore for SqliteStateStore {
         })?;
         let mut out = Vec::new();
         for r in rows {
-            let (run_id, recipe, version, release, state_str, finished_at, dep_fingerprint) = r?;
+            let (run_id, registry, recipe, version, release, state_str, finished_at, dep_fingerprint) = r?;
             out.push(BackoffRow {
                 run_id,
+                registry,
                 recipe,
                 version,
                 release,
@@ -2618,6 +2621,7 @@ mod tests {
         assert_eq!(rows[0].dep_fingerprint, "");
         assert_eq!(rows[0].recipe, "gcc");
         assert_eq!(rows[0].run_id, "run1");
+        assert_eq!(rows[0].registry, "dev");
         assert_eq!(rows[0].version, "1.0");
         assert_eq!(rows[0].release, 1);
 

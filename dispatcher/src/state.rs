@@ -56,6 +56,8 @@ pub struct LayoutAuditEntry {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BackoffRow {
     pub run_id: String,
+    /// The owning run's registry; `_scratch` and `_composition` are not convergence.
+    pub registry: String,
     pub recipe: String,
     pub version: String,
     pub release: u64,

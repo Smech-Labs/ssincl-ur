@@ -1223,6 +1223,15 @@ fn git_head_sha(repo: &std::path::Path) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+/// Convergence's own in-flight jobs: counting designer scratch or
+/// composition runs here let them hold the budget at zero indefinitely.
+fn converge_in_flight(rows: &[crate::state::BackoffRow], registries: &[RegistryConfig]) -> usize {
+    rows.iter()
+        .filter(|r| matches!(r.state, JobState::Pending | JobState::Running))
+        .filter(|r| registries.iter().any(|reg| reg.name == r.registry))
+        .count()
+}
+
 /// Build the convergence guard for one registry from only the backoff
 /// rows whose run belongs to it (`reg_run_ids`). Scoping here -- rather
 /// than partitioning every job store-wide -- is what keeps a _scratch
@@ -1397,12 +1406,7 @@ fn compute_pass_plan(
         retry_base_secs: cfg.retry_base_secs,
         max_auto_retries: cfg.max_auto_retries,
     };
-    // The budget is global (one worker pool); the per-recipe guards below are per registry.
-    let mut budget = cfg.max_in_flight.saturating_sub(
-        rows.iter()
-            .filter(|r| matches!(r.state, JobState::Pending | JobState::Running))
-            .count(),
-    );
+    let mut budget = cfg.max_in_flight.saturating_sub(converge_in_flight(&rows, registries));
     for reg in registries {
         if only.is_some_and(|name| name != reg.name) {
             continue;
@@ -2032,10 +2036,30 @@ mod tests {
     }
 
     #[test]
+    fn converge_in_flight_ignores_scratch_and_composition_runs() {
+        let row = |registry: &str, state: JobState| crate::state::BackoffRow {
+            run_id: "r".into(),
+            registry: registry.into(),
+            recipe: "zlib".into(),
+            version: "1".into(),
+            release: 1,
+            state,
+            finished_at: None,
+            dep_fingerprint: String::new(),
+        };
+        let mut rows: Vec<_> = (0..6).map(|_| row("_scratch", JobState::Running)).collect();
+        rows.push(row("_composition", JobState::Pending));
+        rows.push(row("bootstrap", JobState::Running));
+        rows.push(row("bootstrap", JobState::Succeeded));
+        assert_eq!(converge_in_flight(&rows, &[reg_cfg(BuildMode::Release)]), 1);
+    }
+
+    #[test]
     fn registry_guards_scope_to_their_registrys_runs() {
         let row = |run: &str, recipe: &str, state: JobState, fin: Option<&str>| {
             crate::state::BackoffRow {
                 run_id: run.to_string(),
+                registry: run.to_string(),
                 recipe: recipe.to_string(),
                 version: "2.9.0".into(),
                 release: 3,

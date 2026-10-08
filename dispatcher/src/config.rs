@@ -365,7 +365,7 @@ pub struct ConvergeConfig {
     #[serde(default = "default_converge_interval_secs")]
     pub interval_secs: u64,
     /// Cap on convergence-driven builds in flight at once. A pass
-    /// dispatches at most `max_in_flight - (current in-flight jobs)`
+    /// dispatches at most `max_in_flight - (convergence jobs in flight)`
     /// recipes, so the loop fills toward the cap rather than firing
     /// the whole buildable frontier at once.
     #[serde(default = "default_converge_max_in_flight")]
