@@ -30,7 +30,7 @@ pub enum PatchStage { PreProbe, Build, PostBuild }
 
 pub enum Error {
     Read { path, source },                // patch path cannot be made absolute
-    Spawn(io::Error),                     // could not run `patch`
+    Spawn { file, source },               // could not run `patch` from PATH for this patch
     PatchFailed { file, code, stderr },   // patch(1) exited non-zero; stderr+stdout
     RollbackIncomplete { original, rollback_failures },
 }
