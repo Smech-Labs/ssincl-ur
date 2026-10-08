@@ -1649,6 +1649,30 @@ pub struct SubmitPlanArgs<'a> {
 
 /// Creates the closure PAUSED and pinned to `registry` if absent; the caller resumes it. `plan` must
 /// already have been through [`apply_registry_names`] with the same `names`.
+/// A [`Carry::Held`] member blocks the apply only when its build already
+/// stands. A `Pending` or `Blocked` target rebuilds from the carried recipe on
+/// its own, and `Abandoned` is a decision the submit reopens -- in none of
+/// those cases does the dedup hide anything.
+fn a_held_carry_is_stale(state: crate::model::TargetState) -> bool {
+    use crate::model::TargetState as S;
+    matches!(state, S::Building | S::Proposed | S::Accepted | S::Promoted)
+}
+
+/// Name what the apply cannot reach, and both ways out. `release` is the
+/// plan's floor, so raising it past the built release re-cuts every member
+/// the plan files; a fresh closure has an empty store and nothing to carry.
+fn held_refusal(closure_name: &str, held: &[String]) -> String {
+    let shown = held.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+    let more =
+        if held.len() > 8 { format!(", and {} more", held.len() - 8) } else { String::new() };
+    format!(
+        "rust_plan: {} member(s) of closure {closure_name:?} already built the release this plan \
+         computes, so this apply would file nothing for them: {shown}{more}. Raise `release` \
+         above the built one to re-cut every member the plan files, or plan into a fresh closure.",
+        held.len()
+    )
+}
+
 pub fn submit_plan(
     dirs: &DataDirs,
     journal: &Journal,
@@ -1692,14 +1716,35 @@ pub fn submit_plan(
         .id;
     let mut outcomes = Vec::new();
     let mut carried = Vec::new();
+    // Carry first, submit second: a refusal has to come before anything is
+    // filed, or the apply lands half of itself.
+    let mut held = Vec::new();
     for c in &candidates {
-        let existing =
-            journal.target_by_name_in_closure(&closure_id, &c.name)?.and_then(|t| t.recipe_path);
-        if let Some(existing) = existing {
-            if carry_closure_candidate(&c.dir, Path::new(&existing))? {
+        let Some(target) = journal.target_by_name_in_closure(&closure_id, &c.name)? else {
+            continue;
+        };
+        let Some(path) = target.recipe_path.as_deref() else { continue };
+        match carry_closure_candidate(&c.dir, Path::new(path))? {
+            Carry::Planned => {}
+            Carry::Advanced => carried.push(c.name.clone()),
+            Carry::Held => {
                 carried.push(c.name.clone());
+                // `release_for` floors on CANONICAL, so a plan re-applied into
+                // a closure that already built it recomputes the same release
+                // and dedups. Pending and blocked targets rebuild from the
+                // carried recipe either way; one that already produced a build
+                // keeps it, and the apply returns `submitted: N` having
+                // changed nothing.
+                if a_held_carry_is_stale(target.state) {
+                    held.push(c.name.clone());
+                }
             }
         }
+    }
+    if !held.is_empty() {
+        return Err(Error::RustLock(held_refusal(closure_name, &held)));
+    }
+    for c in &candidates {
         let outcome = submit_candidate_into_closure(
             dirs,
             journal,
@@ -1720,12 +1765,30 @@ pub fn submit_plan(
 
 /// The closure's own same-version, same-source candidate is where operator fixes live (netavark's patch),
 /// so union the plan into it; unchanged means keep its release and let the submit dedup.
-fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error> {
+/// What a plan entry met in the closure. The distinction that matters is
+/// whether the apply can still change what gets built: `candidate_submit`
+/// dedups on `(name, version, release)`, so a carry that leaves the release
+/// where it was is a no-op the caller has to notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carry {
+    /// Nothing to carry -- the freshly rendered recipe stands.
+    Planned,
+    /// The closure's candidate was taken and it is the one that will build:
+    /// either its release advanced to cover what the plan added, or it already
+    /// holds a NEWER version, which is the closure's own answer and not this
+    /// apply's to override.
+    Advanced,
+    /// The closure's candidate was taken as-is, at the same N-V-R the plan
+    /// computed. Nothing this apply asked for can reach a build.
+    Held,
+}
+
+fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<Carry, Error> {
     let read = |dir: &Path| -> Result<String, Error> { Ok(std::fs::read_to_string(dir.join("recipe.toml"))?) };
-    let Ok(plan) = read(staged)?.parse::<toml::Value>() else { return Ok(false) };
-    let Ok(old_text) = read(existing) else { return Ok(false) };
-    let Ok(mut doc) = old_text.parse::<toml_edit::DocumentMut>() else { return Ok(false) };
-    let Ok(old) = old_text.parse::<toml::Value>() else { return Ok(false) };
+    let Ok(plan) = read(staged)?.parse::<toml::Value>() else { return Ok(Carry::Planned) };
+    let Ok(old_text) = read(existing) else { return Ok(Carry::Planned) };
+    let Ok(mut doc) = old_text.parse::<toml_edit::DocumentMut>() else { return Ok(Carry::Planned) };
+    let Ok(old) = old_text.parse::<toml::Value>() else { return Ok(Carry::Planned) };
 
     let version = |v: &toml::Value| v.get("recipe")?.get("version")?.as_str().map(str::to_string);
     let release = |v: &toml::Value| v.get("recipe")?.get("release")?.as_integer();
@@ -1738,20 +1801,20 @@ fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error
             .collect()
     };
     let (Some(old_release), Some(plan_release)) = (release(&old), release(&plan)) else {
-        return Ok(false);
+        return Ok(Carry::Planned);
     };
     let (Some(old_version), Some(plan_version)) = (version(&old), version(&plan)) else {
-        return Ok(false);
+        return Ok(Carry::Planned);
     };
     // A NEWER version in the closure wins verbatim, or the roots of a multi-root wave keep dragging each
     // other back a release (ur-project 0.0.56). Version only: a higher release is the union case below.
     if version_gt(&old_version, &plan_version) {
         std::fs::remove_dir_all(staged)?;
         crate::recipe_gen::clone_dir_contents(existing, staged)?;
-        return Ok(true);
+        return Ok(Carry::Advanced);
     }
     if old_version != plan_version || !shas(&plan).is_subset(&shas(&old)) || old_release < plan_release {
-        return Ok(false);
+        return Ok(Carry::Planned);
     }
 
     let mut changed = false;
@@ -1789,7 +1852,7 @@ fn carry_closure_candidate(staged: &Path, existing: &Path) -> Result<bool, Error
     crate::recipe_gen::clone_dir_contents(existing, staged)?;
     let text = if changed { crate::recipe_fmt::format_recipe(&doc.to_string())? } else { old_text };
     std::fs::write(staged.join("recipe.toml"), text)?;
-    Ok(true)
+    Ok(if changed { Carry::Advanced } else { Carry::Held })
 }
 
 /// The re-plan is what changed under a failed build, so retry it; a block waiting on a person stays.
@@ -2504,6 +2567,34 @@ bin = ["polkit/bin"]
 
 
     #[test]
+    fn a_re_apply_a_built_closure_cannot_reach_is_refused() {
+        use crate::model::TargetState as S;
+        // The glycin 2.2.2 re-cut, 2026-10-06: the designer feature fix was in,
+        // the plan re-rendered zvariant and zbus correctly, and re-applying it
+        // into the closure that had already built 223 of its members filed
+        // nothing for them -- `release_for` floors on canonical, so it
+        // recomputed the release the closure already held and candidate_submit
+        // deduped. The wave reported `submitted: 324` and would have promoted
+        // 223 packages still linked against the narrow features.
+        for state in [S::Building, S::Proposed, S::Accepted, S::Promoted] {
+            assert!(a_held_carry_is_stale(state), "{state:?} has a build the dedup would keep");
+        }
+        for state in [S::Pending, S::Blocked, S::Abandoned] {
+            assert!(!a_held_carry_is_stale(state), "{state:?} rebuilds from the carried recipe");
+        }
+        // Both ways out are named, and a long list is truncated with a count.
+        let few = ["rust-zbus".to_string(), "rust-zvariant".to_string()];
+        let msg = held_refusal("glycin-2.2.2-recut", &few);
+        assert!(msg.contains("rust-zbus, rust-zvariant"), "{msg}");
+        assert!(msg.contains("2 member(s)") && msg.contains("glycin-2.2.2-recut"), "{msg}");
+        assert!(msg.contains("Raise `release`") && msg.contains("fresh closure"), "{msg}");
+        let many: Vec<String> = (0..11).map(|i| format!("rust-c{i}")).collect();
+        let msg = held_refusal("c", &many);
+        assert!(msg.contains("11 member(s)") && msg.contains("and 3 more"), "{msg}");
+        assert!(!msg.contains("rust-c8"), "only the first eight are named: {msg}");
+    }
+
+    #[test]
     fn a_re_plan_retries_a_deduped_build_failure_but_not_a_human_block() {
         use crate::model::{BlockKind, TargetState};
         use crate::rows::{NewBlock, NewTarget};
@@ -2571,7 +2662,9 @@ bin = ["polkit/bin"]
         // netavark: refiled at release 2, 3 and 4 by hand because every
         // re-plan rendered a release-1 root without its patch and [env].
         let (_td, staged, old) = carry_dirs(PLANNED_ROOT, FIXED_ROOT);
-        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        // Held, not Advanced: the plan asks for nothing the candidate lacks,
+        // so the release stays and the submit will dedup.
+        assert_eq!(carry_closure_candidate(&staged, &old).unwrap(), Carry::Held);
         assert_eq!(std::fs::read_to_string(staged.join("recipe.toml")).unwrap(), FIXED_ROOT);
         assert!(staged.join("patches/0001-fix.patch").is_file());
     }
@@ -2580,7 +2673,7 @@ bin = ["polkit/bin"]
     fn a_re_plan_adds_a_new_dep_to_the_kept_candidate_at_the_next_release() {
         let planned = PLANNED_ROOT.replace("\"rust-b\"]", "\"rust-b\", \"rust-c\"]");
         let (_td, staged, old) = carry_dirs(&planned, FIXED_ROOT);
-        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        assert_eq!(carry_closure_candidate(&staged, &old).unwrap(), Carry::Advanced);
         let got: toml::Value = std::fs::read_to_string(staged.join("recipe.toml")).unwrap().parse().unwrap();
         assert_eq!(got["recipe"]["release"].as_integer(), Some(5));
         let host: Vec<&str> =
@@ -2600,7 +2693,7 @@ bin = ["polkit/bin"]
         // against the new hashes, which is all the abi-up was for.
         let existing = FIXED_ROOT.replace("version = \"1.0\"", "version = \"1.1\"");
         let (_td, staged, old) = carry_dirs(PLANNED_ROOT, &existing);
-        assert!(carry_closure_candidate(&staged, &old).unwrap());
+        assert_eq!(carry_closure_candidate(&staged, &old).unwrap(), Carry::Advanced);
         let got: toml::Value =
             std::fs::read_to_string(staged.join("recipe.toml")).unwrap().parse().unwrap();
         assert_eq!(got["recipe"]["version"].as_str(), Some("1.1"));
@@ -2617,13 +2710,13 @@ bin = ["polkit/bin"]
             FIXED_ROOT.replace("sha256 = \"aa\"", "sha256 = \"bb\""),
         ] {
             let (_td, staged, old) = carry_dirs(PLANNED_ROOT, &existing);
-            assert!(!carry_closure_candidate(&staged, &old).unwrap());
+            assert_eq!(carry_closure_candidate(&staged, &old).unwrap(), Carry::Planned);
             assert_eq!(std::fs::read_to_string(staged.join("recipe.toml")).unwrap(), PLANNED_ROOT);
         }
         // A feature-up files past the candidate the closure holds.
         let planned = PLANNED_ROOT.replace("release = 1", "release = 5");
         let (_td, staged, old) = carry_dirs(&planned, FIXED_ROOT);
-        assert!(!carry_closure_candidate(&staged, &old).unwrap());
+        assert_eq!(carry_closure_candidate(&staged, &old).unwrap(), Carry::Planned);
     }
 
     #[test]
