@@ -288,9 +288,11 @@ Where alerts go. With neither key set, alerts are only logged.
 
 # THE \[repro_tests] TABLE
 
-What `GET /api/v1/repro-tests/next` tells test hosts to rebuild. Failed
-builds come back for a retest first, then builds no host has tried, cheapest
-first, then passes gone stale. See *repro-testing.md* in the design docs.
+What `GET /api/v1/repro-tests/next` tells test hosts to rebuild: the builds
+the realizing stage repos pin now, never a superseded one and never one from a
+repo that realizes nothing. Failed builds come back for a retest first; the
+rest is a round robin, builds no host has tried first, then the pass that is
+oldest. See *repro-testing.md* in the design docs.
 
 `retest_after_secs` = *N*
 :   How long after a build's newest non-reproduced result it is handed out
@@ -298,10 +300,6 @@ first, then passes gone stale. See *repro-testing.md* in the design docs.
 
 `retest_max_secs` = *N*
 :   The most that delay grows to. Default 604800 (7 days).
-
-`recheck_after_secs` = *N*
-:   How old a pass gets before the build is rebuilt again. Default 2592000
-    (30 days).
 
 `retest_share` = *F*
 :   The most of one answer that may be retests, 0.0 to 1.0. Default 0.5.

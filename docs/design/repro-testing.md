@@ -216,8 +216,8 @@ is the only party that sees every host's results and every published build.
 ### `GET /api/v1/repro-tests/next?count=N&max_build_secs=S`
 
 Requires `tester`, and is the one read that role grants. It answers with
-up to `count` (at most 100) builds, each a build some stage repo publishes
-now, by the same record identity results use:
+up to `count` (at most 100) eligible builds, by the same record identity
+results use:
 
 ```json
 {
@@ -234,26 +234,44 @@ It changes nothing: no lease, no claim. Two hosts handed the same build
 both rebuild it, which is a cross-host confirmation rather than waste, and
 a host that never reports leaves nothing to expire.
 
+### Which builds are eligible
+
+A build is eligible when a **realizing** stage repo -- one whose
+`realizes` names a registry -- pins it now. A repo's pins name one build
+per package, so a build a newer pin has superseded is never handed out.
+
+Repos that realize nothing are never read: a retired buildroot
+generation, the seed. They keep old builds of packages the realizing
+repos have since moved past, and each holds its own record of them, so
+they would hand out dozens of builds no harness can address: a harness
+rebuilding by name gets the current build, and the old record never gets
+a result.
+
 ### How builds are picked
 
-Each currently published build falls in one class, judged across every
-host's newest result for its record:
+Each eligible build falls in one class, judged across every host's newest
+result for its record:
 
 | Reason | Build | Due when |
 |---|---|---|
 | `retest` | Some pair's newest result is not `reproduced`. | The newest result for it, from any host, is older than the retest delay. The delay starts at `retest_after_secs` and doubles with each consecutive non-`reproduced` result, up to `retest_max_secs`, so a build that keeps failing is retried less often rather than every run. |
 | `untested` | No result at all. | Always. |
-| `recheck` | Every pair's newest result is `reproduced`. | The newest result is older than `recheck_after_secs`. |
+| `recheck` | Every pair's newest result is `reproduced`. | Always. |
 
-A request is filled in that order: due `retest` builds first, at most
-`retest_share` of `count` rounded up, oldest result first; then
-`untested`, cheapest first, picked at random within each cost band so
-hosts asking at once mostly spread out; then due `recheck` builds, oldest
-first. A build this host has not rebuilt yet sorts ahead of one it has
-within `retest`, since a second machine is what tells a nondeterministic
-build from a broken host. Fewer than `count` builds come back when fewer
-are due, and none when nothing is: a host then has nothing to do and
-should not fall back to sampling.
+A request is filled with due `retest` builds first, at most
+`retest_share` of `count` rounded up, oldest result first. A build this
+host has not rebuilt yet sorts ahead of one it has within `retest`, since
+a second machine is what tells a nondeterministic build from a broken
+host.
+
+The rest is a **round robin** through every eligible build: `untested`
+builds first, in random order so hosts asking at once mostly spread out,
+then `recheck` builds, the one whose newest result is oldest first. A
+build goes to the back of the rotation when it gets a result, so the
+whole pinned archive comes round before any build repeats, and a host
+never idles while anything is eligible. Fewer than `count` builds come
+back only when fewer are eligible, and none when nothing is: a host then
+has nothing to do and should not fall back to sampling.
 
 ### What a rebuild costs
 
@@ -267,9 +285,8 @@ whose job row is gone is costed at the median of the ones that are known.
   check one package; an operator can still name it with `--package`.
 - A host may lower that ceiling for itself with `?max_build_secs=`; it
   cannot raise it.
-- Cost bands are powers of two in seconds. Cheapest first means the
-  archive's coverage grows fastest per hour of testing, and the expensive
-  builds still come up once the cheap ones are done.
+- The estimate does not order the rotation: cheapest first would hold
+  the expensive builds back until every cheap one had been tried again.
 
 The policy is the dispatcher's, in `dispatch.toml`:
 
@@ -277,7 +294,6 @@ The policy is the dispatcher's, in `dispatch.toml`:
 [repro_tests]
 retest_after_secs  = 21600     # 6 h
 retest_max_secs    = 604800    # 7 d
-recheck_after_secs = 2592000   # 30 d
 retest_share       = 0.5
 max_build_secs     = 3600
 exclude            = []        # names never handed out, e.g. the browser

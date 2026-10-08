@@ -295,9 +295,11 @@ A file holding a bearer token, for a topic that needs one\.
 
 .SH "THE [repro_tests] TABLE"
 .PP
-What \f[CR]GET /api/v1/repro\-tests/next\f[R] tells test hosts to rebuild\. Failed
-builds come back for a retest first, then builds no host has tried, cheapest
-first, then passes gone stale\. See \f[I]repro\-testing\.md\f[R] in the design docs\.
+What \f[CR]GET /api/v1/repro\-tests/next\f[R] tells test hosts to rebuild: the builds
+the realizing stage repos pin now, never a superseded one and never one from a
+repo that realizes nothing\. Failed builds come back for a retest first; the
+rest is a round robin, builds no host has tried first, then the pass that is
+oldest\. See \f[I]repro\-testing\.md\f[R] in the design docs\.
 .TP
 \f[B]\f[CB]retest_after_secs\f[B] = \f[BI]N\f[B]\f[R]
 How long after a build's newest non\-reproduced result it is handed out
@@ -305,10 +307,6 @@ again\. Doubles with each such result in a row\. Default 21600 (6 h)\.
 .TP
 \f[B]\f[CB]retest_max_secs\f[B] = \f[BI]N\f[B]\f[R]
 The most that delay grows to\. Default 604800 (7 days)\.
-.TP
-\f[B]\f[CB]recheck_after_secs\f[B] = \f[BI]N\f[B]\f[R]
-How old a pass gets before the build is rebuilt again\. Default 2592000
-(30 days)\.
 .TP
 \f[B]\f[CB]retest_share\f[B] = \f[BI]F\f[B]\f[R]
 The most of one answer that may be retests, 0\.0 to 1\.0\. Default 0\.5\.
