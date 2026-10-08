@@ -522,6 +522,60 @@ pub(super) fn manifest_content_delta(
     autobuilder_core::repro_delta(std::slice::from_ref(&a), std::slice::from_ref(&b))
 }
 
+pub(super) fn human_report(
+    record: &pkg_format::provenance::Record,
+    record_sha: &str,
+    signed_by: &str,
+    report: &Outcome,
+    reproduced: bool,
+) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "rebuild {} {}-{} rel {}  (full-manifest)",
+        if reproduced { "REPRODUCED" } else { "DIVERGED" },
+        record.recipe.name,
+        record.recipe.version,
+        record.recipe.release
+    );
+    let _ = writeln!(s, "  record         {record_sha}");
+    let _ = writeln!(s, "  signed_by      {signed_by}");
+    let _ = writeln!(s, "  buildroot      {}", record.buildroot.buildroot_repo);
+    let _ = writeln!(
+        s,
+        "  outputs        {} matched, {} diverged, {} missing, {} extra, {} unverified (of {})",
+        report.matched.len(),
+        report.diverged.len(),
+        report.missing.len(),
+        report.extra.len(),
+        report.unverified.len(),
+        record.output.len()
+    );
+    for c in &report.matched {
+        let _ = writeln!(s, "    ok         {c}");
+    }
+    for c in &report.missing {
+        let _ = writeln!(s, "    MISSING    {c}: recipe did not re-emit this subpackage");
+    }
+    for c in &report.extra {
+        let _ = writeln!(s, "    EXTRA      {c}: rebuilt but not in the attested [[output]]");
+    }
+    for c in &report.unverified {
+        let _ = writeln!(s, "    UNVERIFIED {c}: payload matched but published pkg-meta absent");
+    }
+    for (c, delta) in &report.diverged {
+        // repro_delta labels its two sides "first"/"second" (and -/+),
+        // written for the worker's two-pass gate; here first/- is the
+        // attested artifact and second/+ is this rebuild.
+        let _ = writeln!(s, "    DIVERGED   {c}  [ - = attested,  + = rebuilt ]");
+        for line in delta.lines() {
+            let _ = writeln!(s, "      {line}");
+        }
+    }
+    s
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_rebuild_report(
     ctx: &Ctx,
@@ -553,47 +607,10 @@ pub(super) fn emit_rebuild_report(
             "unverified": report.unverified,
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        // stderr is the build log; ending it with the report keeps a captured log whole.
+        eprint!("{}", human_report(record, record_sha, signed_by, &report, reproduced));
     } else {
-        println!(
-            "rebuild {} {}-{} rel {}  (full-manifest)",
-            if reproduced { "REPRODUCED" } else { "DIVERGED" },
-            record.recipe.name,
-            record.recipe.version,
-            record.recipe.release
-        );
-        println!("  record         {record_sha}");
-        println!("  signed_by      {signed_by}");
-        println!("  buildroot      {}", record.buildroot.buildroot_repo);
-        println!(
-            "  outputs        {} matched, {} diverged, {} missing, {} extra, {} unverified (of {})",
-            report.matched.len(),
-            report.diverged.len(),
-            report.missing.len(),
-            report.extra.len(),
-            report.unverified.len(),
-            record.output.len()
-        );
-        for c in &report.matched {
-            println!("    ok         {c}");
-        }
-        for c in &report.missing {
-            println!("    MISSING    {c}: recipe did not re-emit this subpackage");
-        }
-        for c in &report.extra {
-            println!("    EXTRA      {c}: rebuilt but not in the attested [[output]]");
-        }
-        for c in &report.unverified {
-            println!("    UNVERIFIED {c}: payload matched but published pkg-meta absent");
-        }
-        for (c, delta) in &report.diverged {
-            // repro_delta labels its two sides "first"/"second" (and -/+),
-            // written for the worker's two-pass gate; here first/- is the
-            // attested artifact and second/+ is this rebuild.
-            println!("    DIVERGED   {c}  [ - = attested,  + = rebuilt ]");
-            for line in delta.lines() {
-                println!("      {line}");
-            }
-        }
+        print!("{}", human_report(record, record_sha, signed_by, &report, reproduced));
     }
 
     if reproduced {

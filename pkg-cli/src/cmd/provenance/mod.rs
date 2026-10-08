@@ -2140,6 +2140,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_human_report_carries_every_unclean_output_and_its_delta() {
+        let record = record_with_outputs(Vec::new());
+        let report = Outcome {
+            matched: vec!["acl/bin 2.3.2-7.x86_64".into()],
+            diverged: vec![("acl/lib 2.3.2-7.x86_64".into(), "files: 1/2 content changed\n  ~ /usr/lib/libacl.so.1".into())],
+            unverified: vec!["acl/lang/sr@latin 2.3.2-7.noarch".into()],
+            ..Outcome::default()
+        };
+        let text = human_report(&record, "rec", "key", &report, false);
+        assert!(text.starts_with("rebuild DIVERGED acl-2.3.2 rel 7"), "{text}");
+        assert!(text.contains("    ok         acl/bin 2.3.2-7.x86_64\n"));
+        assert!(text.contains("    UNVERIFIED acl/lang/sr@latin 2.3.2-7.noarch: payload matched"));
+        assert!(text.contains("    DIVERGED   acl/lib 2.3.2-7.x86_64  [ - = attested,  + = rebuilt ]\n"));
+        assert!(text.contains("      files: 1/2 content changed\n        ~ /usr/lib/libacl.so.1\n"), "{text}");
+    }
+
     fn record_with_outputs(outputs: Vec<OutputRef>) -> Record {
         Record {
             buildroot: Header {
