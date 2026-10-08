@@ -687,20 +687,19 @@ impl Runner {
         }
     }
 
-    /// Find a pending target in any `active` closure, lowest
-    /// topo_rank first. Tie-breaks by closure name then target name
-    /// for determinism.
+    /// Find a pending target in the `active` closure whose oldest
+    /// pending target has waited longest, so a newer closure cannot
+    /// starve an older one; within it, lowest topo_rank first.
     fn pick_next_target(&self) -> Result<Option<(ClosureId, Target)>, Error> {
         let mut stmt = self.journal.conn().prepare(
-            "SELECT c.id, c.name FROM closures c \
-             WHERE c.state = 'active' ORDER BY c.name ASC",
+            "SELECT c.id FROM closures c JOIN targets t ON t.closure_id = c.id \
+             WHERE c.state = 'active' AND t.state = 'pending' \
+             GROUP BY c.id ORDER BY MIN(t.updated_at) ASC, c.name ASC",
         )?;
         let closures = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, ClosureId>(0)?, row.get::<_, String>(1)?))
-            })?
+            .query_map([], |row| row.get::<_, ClosureId>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        for (cid, _name) in closures {
+        for cid in closures {
             if let Some(t) = self.journal.next_pending_target(&cid)? {
                 return Ok(Some((cid, t)));
             }
@@ -6114,6 +6113,52 @@ recipe_path = "{}"
         assert_eq!(summary, RunSummary::default());
         let (_cid, target) = runner.pick_next_target().unwrap().unwrap();
         assert_eq!(target.state, TargetState::Pending);
+    }
+
+    #[test]
+    fn pick_next_target_serves_the_longest_waiting_closure_first() {
+        let tmp = tempdir().unwrap();
+        let spec_path = write_spec(tmp.path(), "stage1-core", SPEC_WITH_PATH);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        runner
+            .journal
+            .conn()
+            .execute("UPDATE targets SET updated_at = '2026-01-01T00:00:00.000Z'", [])
+            .unwrap();
+        let newer = runner
+            .journal
+            .insert_closure(&crate::rows::NewClosure {
+                name: "aaa-newer".into(),
+                spec_path: "".into(),
+            })
+            .unwrap();
+        let t = runner
+            .journal
+            .insert_target(&crate::rows::NewTarget {
+                closure_id: newer.clone(),
+                name: "zlib".into(),
+                upstream: "u".into(),
+                topo_rank: 0,
+                recipe_path: Some("/abs".into()),
+            })
+            .unwrap();
+
+        let (cid, _) = runner.pick_next_target().unwrap().unwrap();
+        assert_ne!(cid, newer, "a lower-sorting newer closure must not jump the queue");
+
+        runner
+            .journal
+            .conn()
+            .execute(
+                "UPDATE targets SET updated_at = '2025-01-01T00:00:00.000Z' WHERE id = ?1",
+                rusqlite::params![&t],
+            )
+            .unwrap();
+        let (cid, target) = runner.pick_next_target().unwrap().unwrap();
+        assert_eq!(cid, newer);
+        assert_eq!(target.id, t);
     }
 
     // ---- concurrency harness ----
