@@ -6813,6 +6813,26 @@
     return out.length ? out : ["--"];
   }
 
+  // The one "host / environment" every row shares, or null once two differ:
+  // a column only earns its place when a second test host reports.
+  function reproOnePair(rows) {
+    const labels = new Set(rows.map((p) => `${p.host} / ${p.environment}`));
+    return labels.size === 1 ? [...labels][0] : null;
+  }
+
+  function reproResultLink(r) {
+    const title = [`${r.name} ${r.version}-${r.release}: ${r.verdict}`, ...(r.messages || [])].join("\n");
+    return h(
+      "a",
+      {
+        href: `#/packages/${encodeURIComponent(r.name)}/${encodeURIComponent(r.version)}/${r.release}`,
+        class: REPRO_VERDICT_CLASS[r.verdict] || "",
+        title,
+      },
+      `${r.name} ${r.version}-${r.release}`,
+    );
+  }
+
   async function viewReproducibility() {
     const root = h("section");
     root.appendChild(h("h1", null, "reproducibility"));
@@ -6835,22 +6855,27 @@
       root.appendChild(h("p", { class: "empty" }, "no reproducibility results yet"));
       return root;
     }
+    const open = builds.filter((b) => b.pairs.some((p) => p.verdict !== "reproduced"));
+    const shown = open.slice(0, 100);
+    const openPair = reproOnePair(shown.flatMap((b) => b.pairs));
+    const runPair = reproOnePair(runs);
+    const everyPair = reproOnePair([...shown.flatMap((b) => b.pairs), ...runs]);
     root.appendChild(
       h(
         "p",
         null,
-        `${summary.builds} build(s) tested on ${summary.hosts} host(s): `,
+        summary.hosts === 1 && everyPair
+          ? `${summary.builds} build(s) tested on ${everyPair}: `
+          : `${summary.builds} build(s) tested on ${summary.hosts} host(s): `,
         ...reproCounts(summary.counts),
         h("span", { class: "muted" }, ` -- last report ${fmtAgo(summary.latest_report_at)}`),
       ),
     );
 
-    const open = builds.filter((b) => b.pairs.some((p) => p.verdict !== "reproduced"));
     root.appendChild(h("h2", null, `not reproduced (${open.length})`));
     if (!open.length) {
       root.appendChild(h("p", { class: "empty" }, "every tested build reproduced on every host"));
     } else {
-      const shown = open.slice(0, 100);
       const histories = await Promise.all(
         shown.map((b) =>
           api(`/api/v1/repro-tests/builds/${encodeURIComponent(b.record)}`).catch(() => []),
@@ -6868,7 +6893,7 @@
               null,
               h("th", null, "build"),
               h("th", null, "record"),
-              h("th", null, "host / environment"),
+              openPair ? null : h("th", null, "host / environment"),
               h("th", null, "verdict"),
               h("th", null, "evidence"),
               h("th", null, "when"),
@@ -6906,7 +6931,7 @@
                       : "",
                   ),
                   h("td", { class: "muted", title: b.record }, j === 0 ? short12(b.record) : ""),
-                  h("td", null, `${p.host} / ${p.environment}`),
+                  openPair ? null : h("td", null, `${p.host} / ${p.environment}`),
                   h(
                     "td",
                     { title: r && r.messages && r.messages.length ? r.messages.join("\n") : "" },
@@ -6925,6 +6950,9 @@
       }
     }
 
+    const details = await Promise.all(
+      runs.map((r) => api(`/api/v1/repro-tests/runs/${encodeURIComponent(r.run_id)}`).catch(() => null)),
+    );
     root.appendChild(h("h2", null, "recent runs"));
     root.appendChild(
       h(
@@ -6937,28 +6965,33 @@
             "tr",
             null,
             h("th", null, "run"),
-            h("th", null, "host"),
-            h("th", null, "environment"),
-            h("th", null, "results"),
-            h("th", null, "evidence"),
+            runPair ? null : h("th", null, "host / environment"),
+            h("th", null, "builds"),
             h("th", null, "finished"),
           ),
         ),
         h(
           "tbody",
           null,
-          ...runs.map((r) =>
-            h(
+          ...runs.map((r, i) => {
+            const results = details[i] && details[i].report ? details[i].report.results : null;
+            const built = results
+              ? results.flatMap((res, k) => [k ? ", " : "", reproResultLink(res)])
+              : reproCounts(r.counts);
+            return h(
               "tr",
               null,
               h("td", { class: "muted", title: r.run_id }, r.run_id),
-              h("td", null, r.host),
-              h("td", null, r.environment),
-              h("td", null, ...reproCounts(r.counts)),
-              h("td", { class: r.complete ? "muted" : "cstate-drift" }, r.complete ? "complete" : "incomplete upload"),
+              runPair ? null : h("td", null, `${r.host} / ${r.environment}`),
+              h(
+                "td",
+                null,
+                ...built,
+                r.complete ? null : h("span", { class: "cstate-drift" }, " -- evidence upload incomplete"),
+              ),
               h("td", { class: "muted", title: r.finished_at }, fmtAgo(r.finished_at)),
-            ),
-          ),
+            );
+          }),
         ),
       ),
     );
