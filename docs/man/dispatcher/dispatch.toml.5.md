@@ -148,7 +148,8 @@ works as a one-shot.
 :   Default 120.
 
 `max_in_flight` = *N*
-:   Convergence builds in flight at once. Default 4.
+:   Convergence builds in flight at once. Designer scratch builds and
+    composition builds do not count against it. Default 4.
 
 `arch` = *"ARCH"*
 :   The architecture the built-state check matches. Default `x86_64`.
