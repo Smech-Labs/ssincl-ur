@@ -242,7 +242,9 @@ for the CRC reason in "Where it runs" above. For each ELF:
 
 1. Enumerate the source files its DWARF references.
 2. Copy those files out of the build tree into
-   `/usr/src/debug/<name>-<version>/...` in staging.
+   `/usr/src/debug/<name>-<version>/...` in staging. With a
+   `[build] subdir` the source tree is `/build/<subdir>`, so the paths
+   are read from the host's `<work_root>/<subdir>`, not its root.
 3. Rewrite `DW_AT_comp_dir`/`DW_AT_name` in the binary so the recorded
    paths resolve to the shipped `/usr/src/debug` location. `eu-strip`
    then carries the rewritten DWARF into the `.debug` file, and the
