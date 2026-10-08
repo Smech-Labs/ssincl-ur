@@ -550,9 +550,9 @@ fn subids(args: &[String]) -> Result<(), Error> {
             None => PathBuf::from("/etc").join(name),
             Some(root) => root.join("etc").join(name),
         };
-        let existing = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let (existing, absent) = match std::fs::read_to_string(&path) {
+            Ok(text) => (text, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
             Err(e) => {
                 return Err(Error::ConfigInvalid {
                     message: format!("read {}: {e}", path.display()),
@@ -576,6 +576,15 @@ fn subids(args: &[String]) -> Result<(), Error> {
             .map_err(|e| Error::ConfigInvalid {
                 message: format!("open {}: {e}", path.display()),
             })?;
+        // open's mode is masked by the umask; rootless tools read these as the user.
+        if absent {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o644)).map_err(|e| {
+                Error::ConfigInvalid {
+                    message: format!("chmod 644 on {}: {e}", path.display()),
+                }
+            })?;
+        }
         let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
         writeln!(f, "{sep}{entry}").map_err(|e| Error::ConfigInvalid {
             message: format!("append to {}: {e}", path.display()),
