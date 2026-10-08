@@ -459,6 +459,17 @@ pub(crate) fn translate_to_in_sandbox(host_path: &Path, work_dir: Option<&Path>)
     host_path.to_path_buf()
 }
 
+/// The inverse of [`translate_to_in_sandbox`]: the host path a `/build/...`
+/// path names when `work_dir` is pivoted to `/build`.
+pub(crate) fn translate_to_host(in_sandbox: &Path, work_dir: Option<&Path>) -> std::path::PathBuf {
+    if let Some(wd) = work_dir {
+        if let Ok(rel) = in_sandbox.strip_prefix("/build") {
+            return wd.join(rel);
+        }
+    }
+    in_sandbox.to_path_buf()
+}
+
 /// Per-phase user-namespace identity policy.
 ///
 /// `Install` runs as namespace-root because DESTDIR-style installs
@@ -546,6 +557,17 @@ mod tests {
 
     fn c() -> Command {
         Command::new("/usr/bin/true")
+    }
+
+    #[test]
+    fn a_build_subdir_maps_back_to_the_host_subdir() {
+        let wd = Path::new("/var/cache/work/J");
+        assert_eq!(translate_to_host(Path::new("/build/source"), Some(wd)), wd.join("source"));
+        assert_eq!(translate_to_host(Path::new("/build"), Some(wd)), wd);
+        assert_eq!(translate_to_host(Path::new("/srv/tree"), Some(wd)), Path::new("/srv/tree"));
+        assert_eq!(translate_to_host(Path::new("/build/source"), None), Path::new("/build/source"));
+        let host = wd.join("source/tools");
+        assert_eq!(translate_to_host(&translate_to_in_sandbox(&host, Some(wd)), Some(wd)), host);
     }
 
     #[test]

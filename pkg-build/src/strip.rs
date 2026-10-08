@@ -183,7 +183,7 @@ pub(crate) fn strip_staging(
                 name: req.name.clone(),
                 version: req.version.clone(),
                 base_dir: source_tree.to_string_lossy().into_owned(),
-                source_root: work_dir.unwrap_or(source_tree).to_path_buf(),
+                source_root: crate::run::translate_to_host(source_tree, work_dir),
             };
             let dout = pkg_strip::generate_debugsrc(staging_host, &entries, &editor, &cfg)
                 .map_err(Error::Strip)?;

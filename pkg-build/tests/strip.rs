@@ -213,3 +213,44 @@ fn missing_debugedit_with_optional_debugsrc_warns_and_still_strips() {
     assert!(regular(&out, "/usr/lib/debug/usr/bin/hello.debug").is_some());
     assert!(!out.files.iter().any(|e| e.path().starts_with("/usr/src/debug")));
 }
+
+// A `[build] subdir` recipe builds in /build/<subdir>; the sources debugsrc
+// copies live in <work_dir>/<subdir> on the host, not in <work_dir> (icu).
+#[test]
+fn debugsrc_under_a_build_subdir_reads_the_host_subdir() {
+    let tools = ["/usr/bin/eu-strip", "/usr/bin/debugedit"];
+    let mut need = vec!["/usr/bin/gcc", "/usr/bin/ldd", "/usr/bin/cp"];
+    need.extend_from_slice(&tools);
+    if !prerequisites(&need) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let sysroot = dir.path().join("sysroot");
+    if !common::bare_sysroot(&sysroot, &["/usr/bin/cp", tools[0], tools[1]]) {
+        eprintln!("skipping: could not assemble a minimal sysroot");
+        return;
+    }
+    let work = dir.path().join("work");
+    let staging = work.join("staging");
+    let src = work.join("src");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::create_dir_all(src.join("usr/bin")).unwrap();
+    std::fs::write(src.join("hello.c"), "int main(void) { return 0; }\n").unwrap();
+    let st = StdCommand::new("/usr/bin/gcc")
+        .current_dir(&src)
+        .arg(format!("-fdebug-prefix-map={}=/build/src", src.display()))
+        .args(["-g", "-O0", "-Wl,--build-id", "-o", "usr/bin/hello", "hello.c"])
+        .status()
+        .unwrap();
+    assert!(st.success(), "gcc failed");
+
+    let mut plan = install_plan(PathBuf::from("/build/src"), "/build/src/usr", "/build/staging");
+    plan.sysroot = Some(sysroot);
+    plan.work_dir = Some(work);
+    let out = run_strip(plan, &staging, StripPolicy::SeparateRequired, debugsrc(true)).expect("strip pass");
+    assert!(
+        out.files.iter().any(|e| e.path() == "/usr/src/debug/hello-1/hello.c"),
+        "debugsrc did not ship hello.c from the subdir: {}",
+        String::from_utf8_lossy(&out.log)
+    );
+}
