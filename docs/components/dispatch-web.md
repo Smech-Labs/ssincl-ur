@@ -701,7 +701,9 @@ now core, not future work:
   package builds test hosts have rebuilt from their provenance records and
   how many of each verdict, every build some (host, environment) pair's
   newest result did not reproduce with links to its evidence, and the
-  recent runs. Reads the dispatcher's `/api/v1/repro-tests`; see
+  recent runs with the builds each one rebuilt, coloured by verdict. A
+  host / environment column appears only once more than one pair reports.
+  Reads the dispatcher's `/api/v1/repro-tests`; see
   [`repro-testing.md`](../design/repro-testing.md).
 
 ## Out of scope
