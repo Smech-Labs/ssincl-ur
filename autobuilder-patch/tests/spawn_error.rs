@@ -31,6 +31,7 @@ fn spawn_error_when_patch_tool_missing() {
         std::env::set_var("PATH", empty.path());
     }
     let err = apply_stage(&parsed, PatchStage::Build, &source).unwrap_err();
-    assert!(matches!(err, Error::Spawn(_)));
-    assert!(err.to_string().contains("patch tool"));
+    assert!(matches!(&err, Error::Spawn { file, .. } if file.ends_with("p.patch")));
+    let msg = err.to_string();
+    assert!(msg.contains("p.patch") && msg.contains("`patch` from PATH"), "{msg}");
 }

@@ -64,7 +64,10 @@ fn run_patch(
     if dry_run {
         cmd.arg("--dry-run");
     }
-    let output = cmd.output().map_err(Error::Spawn)?;
+    let output = cmd.output().map_err(|source| Error::Spawn {
+        file: entry.file.clone(),
+        source,
+    })?;
     if !output.status.success() {
         let mut diag = String::from_utf8_lossy(&output.stderr).into_owned();
         diag.push_str(&String::from_utf8_lossy(&output.stdout));

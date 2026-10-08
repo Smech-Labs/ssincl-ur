@@ -9,8 +9,12 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("spawn patch tool: {0}")]
-    Spawn(#[source] std::io::Error),
+    #[error("apply {}: cannot run `patch` from PATH: {source}", file.display())]
+    Spawn {
+        file: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("patch {} failed (exit {code:?}):\n{stderr}", file.display())]
     PatchFailed {
