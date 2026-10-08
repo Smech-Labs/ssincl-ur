@@ -234,7 +234,9 @@ subpackage ships those sources under `/usr/src/debug/<name>-<version>/`
 so a developer who installs `debug` + `debugsrc` gets full
 source-level stepping.
 
-**Owned by `pkg-strip`.** Generation runs at the same pipeline hook
+**Owned by `pkg-strip`.** It runs whenever strip does; there is no switch to
+turn it off, so a replay never has to guess whether a build ran it.
+Generation runs at the same pipeline hook
 as the strip pass -- after install, while the build tree is still
 present at `/build`, before `walk_staging` hashes staging -- but
 *ahead of* the debug-section split, against the unstripped binaries,
