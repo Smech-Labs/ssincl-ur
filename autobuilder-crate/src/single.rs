@@ -55,6 +55,13 @@ pub struct CargoManifest {
     /// distinct from `deps` (the crate's own). Staged + `--extern`ed for the
     /// build-script compile only, not the crate.
     pub build_deps: Vec<CargoDep>,
+    /// `[dev-dependencies]` -- crates only the TEST harness links (tempfile,
+    /// proptest). `--extern`ed onto the `rustc --test` compile the check phase
+    /// runs and nowhere else, so they never reach the shipped rlib or its ABI
+    /// token. Unlike `deps`, one that is not staged is skipped rather than a
+    /// hard error: a crate whose dev-deps are not packaged still builds, it
+    /// just cannot run its tests.
+    pub dev_deps: Vec<CargoDep>,
     /// `[package].build` -- an explicit build-script path. `None` means cargo's
     /// default (a `build.rs` at the crate root, if present). The probe combines
     /// this with a file-existence check.
@@ -106,6 +113,7 @@ pub struct TargetDeps {
     pub spec: String,
     pub deps: Vec<CargoDep>,
     pub build_deps: Vec<CargoDep>,
+    pub dev_deps: Vec<CargoDep>,
 }
 
 impl CargoManifest {
@@ -188,6 +196,7 @@ impl CargoManifest {
             if crate::target_cfg::spec_matches(&t.spec, &facts) {
                 out.deps.extend(t.deps.iter().cloned());
                 out.build_deps.extend(t.build_deps.iter().cloned());
+                out.dev_deps.extend(t.dev_deps.iter().cloned());
             }
         }
         out.target_deps.clear();
@@ -327,6 +336,40 @@ fn link_deps(
     }
     linked.sort_by(|a, b| a.artifact.ident.cmp(&b.artifact.ident));
     Ok(linked)
+}
+
+/// Dev-deps for the `rustc --test` compile. Three ways this differs from
+/// [`link_deps`]: a dependency that is not staged is SKIPPED rather than a
+/// hard error (a crate whose dev-deps are unpackaged must still build), one
+/// the build already links is skipped (its `--extern` is on the command
+/// already), and the result never feeds the ABI token -- these artifacts are
+/// invisible to the shipped rlib.
+fn link_dev_deps(
+    deps: &[CargoDep],
+    available: &StagedDeps,
+    already: &[LinkedDep],
+    enabled: &BTreeSet<String>,
+    extern_names: &BTreeMap<String, String>,
+) -> Vec<LinkedDep> {
+    let taken: BTreeSet<&str> = already.iter().map(|d| d.local_ident.as_str()).collect();
+    let mut out: Vec<LinkedDep> = Vec::new();
+    for dep in deps {
+        if dep.optional && !enabled.contains(&dep.key) {
+            continue;
+        }
+        let pkg_ident = crate_ident(&dep.crate_name);
+        let Ok(art) = available.bind(&pkg_ident) else { continue };
+        let local_ident =
+            extern_names.get(&pkg_ident).cloned().unwrap_or_else(|| crate_ident(&dep.key));
+        if taken.contains(local_ident.as_str())
+            || out.iter().any(|d: &LinkedDep| d.local_ident == local_ident)
+        {
+            continue;
+        }
+        out.push(LinkedDep { local_ident, artifact: art.clone() });
+    }
+    out.sort_by(|a, b| a.artifact.ident.cmp(&b.artifact.ident));
+    out
 }
 
 // Old-style bare-token feature edges resolve an optional dep by key from
@@ -544,6 +587,23 @@ pub fn plan_single_crate_with_externs(
         test_args.push("proc_macro".into());
     }
     push_features_and_externs(&mut test_args, features, &linked, &opts.lib_dir);
+    // Dev-deps reach the harness compile and nothing else. Without them
+    // `rustc --test` stops at E0433 on the first `use tempfile::...` inside a
+    // #[cfg(test)] module and the check phase reports `failed_to_run` with
+    // zero tests -- 44 of ur-project's 94 crates at 0.0.69, among them every
+    // zbus and zvariant consumer, so a D-Bus regression had nothing watching
+    // it. They are appended after the build's own externs, so a dependency in
+    // both tables keeps the artifact the rlib was compiled against.
+    for d in &link_dev_deps(
+        &manifest.dev_deps,
+        available,
+        &linked,
+        &resolved.enabled_deps,
+        extern_names,
+    ) {
+        test_args.push("--extern".into());
+        test_args.push(dep_extern(d, &opts.lib_dir));
+    }
 
     let build_script_args = build_script_args(&build_linked, &opts.lib_dir);
 
@@ -772,6 +832,8 @@ pub fn parse_manifest_in_workspace(
         dependencies: BTreeMap<String, RawDep>,
         #[serde(default, rename = "build-dependencies")]
         build_dependencies: BTreeMap<String, RawDep>,
+        #[serde(default, rename = "dev-dependencies")]
+        dev_dependencies: BTreeMap<String, RawDep>,
         #[serde(default)]
         lib: Option<RawLib>,
         #[serde(default)]
@@ -787,6 +849,8 @@ pub fn parse_manifest_in_workspace(
         dependencies: BTreeMap<String, RawDep>,
         #[serde(default, rename = "build-dependencies")]
         build_dependencies: BTreeMap<String, RawDep>,
+        #[serde(default, rename = "dev-dependencies")]
+        dev_dependencies: BTreeMap<String, RawDep>,
     }
     #[derive(Deserialize)]
     struct RawPackage {
@@ -864,6 +928,7 @@ pub fn parse_manifest_in_workspace(
     let raw: Raw = toml::from_str(text).map_err(|e| Error::Manifest(e.to_string()))?;
     let deps = to_deps(raw.dependencies);
     let build_deps = to_deps(raw.build_dependencies);
+    let dev_deps = to_deps(raw.dev_dependencies);
     let target_deps: Vec<TargetDeps> = raw
         .target
         .into_iter()
@@ -871,6 +936,7 @@ pub fn parse_manifest_in_workspace(
             spec,
             deps: to_deps(t.dependencies),
             build_deps: to_deps(t.build_dependencies),
+            dev_deps: to_deps(t.dev_dependencies),
         })
         .collect();
     let build_script = match raw.package.build {
@@ -898,6 +964,7 @@ pub fn parse_manifest_in_workspace(
         proc_macro: raw.lib.as_ref().map(|l| l.proc_macro).unwrap_or(false),
         deps,
         build_deps,
+        dev_deps,
         build_script,
         links: raw.package.links,
         lib_path: raw.lib.and_then(|l| l.path),
@@ -929,6 +996,58 @@ mod tests {
             "[package]\nname = \"my-crate\"\nversion = \"1.2.3\"\nedition = \"2021\"\nbuild = \"build.rs\"\n{extra}\n[features]\ndefault = [\"std\"]\nstd = [\"dep:serde\"]\nextra = []\n\n[dependencies]\nserde = {{ version = \"1\", optional = true }}\ncfg-if = \"1\"\n\n[build-dependencies]\nautocfg = \"1\"\n"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn dev_deps_reach_the_test_harness_and_nothing_else() {
+        // ur-project 0.0.69: 44 of 94 crates reported check `failed_to_run`
+        // with 0 tests. rust-autobuilder-classify is the shape --
+        // `rustc --test` stopped at "E0433: cannot find module or crate
+        // `proptest`" because the harness compile linked only the build's own
+        // deps. proptest is not packaged, so it stands here for the dep that
+        // is NOT staged and must be skipped rather than fail the build;
+        // tempfile (60 ur crates dev-depend on it) is the staged one.
+        let m = parse_manifest(
+            "[package]\nname = \"klass\"\nversion = \"1\"\nedition = \"2021\"\n\n\
+             [dependencies]\ncfg-if = \"1\"\n\n\
+             [dev-dependencies]\ntempfile = \"3\"\nproptest = \"1\"\ncfg-if = \"1\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.dev_deps.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["cfg-if", "proptest", "tempfile"]);
+        // Dev-deps are not build deps: the crate's own link set is untouched.
+        assert_eq!(m.deps.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["cfg-if"]);
+
+        let a = avail(&[("cfg_if", "bbbb"), ("tempfile", "eeee")]);
+        let plan = plan_single_crate(&m, &a, "1.99.0", Some("ff"), &[], true, &opts()).unwrap();
+        let externs = |args: &[String]| -> Vec<String> {
+            args.windows(2).filter(|w| w[0] == "--extern").map(|w| w[1].clone()).collect()
+        };
+        let lib_dir = "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib";
+        // The harness gets tempfile on top of the build's cfg-if; proptest is
+        // skipped because nothing staged it, and cfg-if is not repeated at a
+        // second artifact just because the dev table names it too.
+        assert_eq!(
+            externs(&plan.test_args),
+            vec![
+                format!("cfg_if={lib_dir}/libcfg_if-bbbb.rlib"),
+                format!("tempfile={lib_dir}/libtempfile-eeee.rlib"),
+            ]
+        );
+        // The shipped rlib's command line, token and requires never see them.
+        assert_eq!(externs(&plan.args), vec![format!("cfg_if={lib_dir}/libcfg_if-bbbb.rlib")]);
+        assert!(plan.build_script_args.iter().all(|a| !a.contains("tempfile")));
+        assert!(plan.requires.iter().all(|(c, _)| !format!("{c:?}").contains("tempfile")));
+        let no_dev = plan_single_crate(
+            &CargoManifest { dev_deps: Vec::new(), ..m.clone() },
+            &a,
+            "1.99.0",
+            Some("ff"),
+            &[],
+            true,
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(plan.token, no_dev.token, "a dev-dep must not move the ABI token");
     }
 
     #[test]
