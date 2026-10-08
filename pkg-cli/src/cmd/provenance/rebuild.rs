@@ -327,26 +327,6 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         autobuilder_core::StripPolicy::Separate
     };
 
-    // Reproduce the original build's debugsrc toggle, pinned in BOTH
-    // directions. The toggle drives debugedit's source-path rewrite
-    // (DW_AT_comp_dir/DW_AT_name: the sandbox /build prefix ->
-    // /usr/src/debug/<name>-<version>), so getting it wrong either way
-    // diverges the `debug` subpkg: left off against a debugsrc record the raw
-    // /build paths survive, and left on against a record that has no debugsrc
-    // output the paths get rewritten that the original never rewrote. Since
-    // the fleet default flipped to on, "no debugsrc output" no longer implies
-    // the default reproduces it -- a record from a build with the toggle off,
-    // or from a floor without debugedit, must replay explicitly off.
-    let want_debugsrc = record.output.iter().any(|o| o.subpkg == "debugsrc");
-    verbose::log(
-        2,
-        format!(
-            "rebuild: debugsrc {} (the record attests {} debugsrc output)",
-            if want_debugsrc { "on" } else { "off" },
-            if want_debugsrc { "a" } else { "no" },
-        ),
-    );
-
     // Ephemeral signing key: manifest signatures do not enter the payload
     // sha256 (the reproduction key), so a throwaway key keeps the rebuild
     // self-contained without touching any real trust root.
@@ -369,7 +349,6 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
         seccomp: autobuilder_core::SeccompDenyAction::SoftGap,
         license_reference_dir,
         cve_journal_path: None,
-        debugsrc: Some(want_debugsrc),
     };
 
     eprintln!("rebuild: re-running {} build in sandbox", record.recipe.name);

@@ -171,7 +171,6 @@ fn select(case: &Case, tmp: &TempDir) -> Result<Option<String>, String> {
         strip: autobuilder_core::StripPolicy::Off,
         license_reference_dir: None,
         cve_journal_path: None,
-        debugsrc: None,
     };
     let names = detect(&tree, &probes(), &config).map_err(|e| format!("detect: {e}"))?;
     Ok(names.into_iter().next())

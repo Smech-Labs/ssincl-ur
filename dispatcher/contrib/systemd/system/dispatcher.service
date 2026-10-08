@@ -13,11 +13,6 @@ Type=simple
 User=dispatch
 Group=dispatch
 ExecStart=/usr/bin/dispatch serve
-# debugsrc subpackage generation is on by default in autobuilder-core and
-# needs no Environment= line here. It is best-effort: a floor carrying
-# debugedit gets debug sources, one without warns and ships none. To turn it
-# off fleet-wide, drop in an override rather than editing this file:
-#   systemctl edit dispatcher   ->  Environment=UR_DEBUGSRC=0
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

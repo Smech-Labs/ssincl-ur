@@ -132,9 +132,6 @@ pub struct RunConfig {
     /// `NoScan` until a scan runs). The block itself is the dispatcher's
     /// job; the scan here is informational, like the license cross-check.
     pub cve_journal_path: Option<PathBuf>,
-    /// Whether to emit the `debugsrc` subpackage (still gated on strip).
-    /// `None` reads the `UR_DEBUGSRC` env toggle, on unless falsy.
-    pub debugsrc: Option<bool>,
 }
 
 /// Per-phase wall-clock for `run()`. `mark` records the span since the
@@ -409,14 +406,9 @@ pub fn run_with_progress(
     // else the dispatch.toml fleet default carried on `config.seccomp`.
     // The build phases and the (later) check run share the same value.
     let seccomp = tree.overrides.build.seccomp.unwrap_or(config.seccomp);
-    // debugsrc generation is on by default and only meaningful when strip is
-    // on (it mines the .debug files strip separates). It was opt-in while the
-    // -fmacro-prefix-map comp-dir pivot was undeployed; that ships in
-    // probes.toml now, so the precondition it was waiting on is met.
-    // UR_DEBUGSRC remains the off switch unless the caller pins it in
-    // `config.debugsrc`. See docs/design/debuginfo.md.
-    let debugsrc_on = debugsrc_enabled(config.debugsrc, std::env::var("UR_DEBUGSRC").ok().as_deref());
-    let debugsrc = debugsrc_request(&identity, config.strip, debugsrc_on);
+    // debugsrc runs whenever strip does; there is no switch, so a replay never
+    // has to guess. See docs/design/debuginfo.md.
+    let debugsrc = debugsrc_request(&identity, config.strip);
     let outputs = execute_build_plans(
         plans,
         &config.work_root,
@@ -2890,19 +2882,14 @@ fn apply_permission_overrides(
     Ok(())
 }
 
-/// Build a `debugsrc` request from the resolved identity, gated on the
-/// `UR_DEBUGSRC` env toggle and on strip being on (debugsrc mines the
-/// `.debug` files strip separates). Always best-effort (`required: false`):
-/// debugsrc is an additive, opt-in subpackage, so a missing debugedit warns
-/// and ships no debug sources rather than failing the package build -- the
-/// same soft-skip the floor assembly applies to an absent floor tool. (Unlike
-/// eu-strip, debugedit is not yet a guaranteed floor package everywhere.)
-fn debugsrc_request(
-    identity: &PackageIdentity,
-    strip: StripPolicy,
-    enabled: bool,
-) -> Option<pkg_build::DebugsrcRequest> {
-    if !strip.is_on() || !enabled {
+/// Build a `debugsrc` request from the resolved identity whenever strip is on
+/// (debugsrc mines the `.debug` files strip separates). Always best-effort
+/// (`required: false`): a missing debugedit warns and ships no debug sources
+/// rather than failing the package build -- the same soft-skip the floor
+/// assembly applies to an absent floor tool. (Unlike eu-strip, debugedit is
+/// not yet a guaranteed floor package everywhere.)
+fn debugsrc_request(identity: &PackageIdentity, strip: StripPolicy) -> Option<pkg_build::DebugsrcRequest> {
+    if !strip.is_on() {
         return None;
     }
     Some(pkg_build::DebugsrcRequest {
@@ -2910,20 +2897,6 @@ fn debugsrc_request(
         version: identity.version.clone(),
         required: false,
     })
-}
-
-/// Default-on: unset, empty, or unrecognized all mean enabled, and only an
-/// explicit falsy value turns it off. Safe to default on because the request
-/// is best-effort (`required: false` in [`debugsrc_request`]): a floor without
-/// debugedit warns and ships no debug sources rather than failing the build.
-/// Unrecognized reads as on so a typo cannot silently drop debug sources from
-/// every package the fleet builds.
-fn parse_debugsrc_toggle(value: Option<&str>) -> bool {
-    !matches!(value.map(str::trim), Some("0" | "false" | "no" | "off"))
-}
-
-fn debugsrc_enabled(pinned: Option<bool>, env: Option<&str>) -> bool {
-    pinned.unwrap_or_else(|| parse_debugsrc_toggle(env))
 }
 
 /// Staging directories live under `work_root/staging/<probe-name>`
@@ -3117,42 +3090,19 @@ mod cve_scan_tests {
     }
 
     #[test]
-    fn parse_debugsrc_toggle_is_on_unless_explicitly_falsy() {
-        // Unset is the fleet default, and it is on.
-        assert!(parse_debugsrc_toggle(None));
-        for v in ["1", "true", "yes", "on", " true ", "\ton\n", "", "nope"] {
-            assert!(parse_debugsrc_toggle(Some(v)), "{v:?} should enable");
-        }
-        for v in ["0", "false", "no", "off", " off ", "\tfalse\n"] {
-            assert!(!parse_debugsrc_toggle(Some(v)), "{v:?} should disable");
-        }
-    }
-
-    #[test]
-    fn a_pinned_debugsrc_setting_overrides_the_env_toggle() {
-        assert!(!debugsrc_enabled(Some(false), Some("1")));
-        assert!(!debugsrc_enabled(Some(false), None));
-        assert!(debugsrc_enabled(Some(true), Some("0")));
-        assert!(debugsrc_enabled(None, None));
-        assert!(!debugsrc_enabled(None, Some("0")));
-    }
-
-    #[test]
-    fn debugsrc_request_gated_off_when_disabled_or_strip_off() {
+    fn debugsrc_is_requested_exactly_when_strip_is_on() {
         let id = identity("bc", "1.08.2");
-        // Disabled toggle -> no request even with strip on.
-        assert!(debugsrc_request(&id, StripPolicy::SeparateRequired, false).is_none());
-        // Strip off -> no request even when enabled.
-        assert!(debugsrc_request(&id, StripPolicy::Off, true).is_none());
+        assert!(debugsrc_request(&id, StripPolicy::Off).is_none());
+        assert!(debugsrc_request(&id, StripPolicy::Separate).is_some());
     }
 
     #[test]
     fn debugsrc_request_is_always_best_effort() {
         let id = identity("bc", "1.08.2");
         // debugsrc never hard-fails a build on a missing debugedit, regardless
-        // of strip policy -- it is additive and opt-in.
+        // of strip policy.
         for policy in [StripPolicy::SeparateRequired, StripPolicy::Separate] {
-            let req = debugsrc_request(&id, policy, true).unwrap();
+            let req = debugsrc_request(&id, policy).unwrap();
             assert_eq!(req.name, "bc");
             assert_eq!(req.version, "1.08.2");
             assert!(!req.required, "debugsrc is best-effort for {policy:?}");
