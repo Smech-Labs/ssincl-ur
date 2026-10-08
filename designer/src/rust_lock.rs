@@ -1004,6 +1004,21 @@ fn derive_features(
         let mut cross: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let optional: BTreeSet<&str> =
             pkg.dependencies.iter().filter(|d| d.optional).map(dep_key).collect();
+        // A `dep?/feat` activation fires once the dependency is in the graph,
+        // and a dependency declared non-optional ANYWHERE is in it without any
+        // feature saying so. One crate can declare the same dependency twice:
+        // glycin 4.0.2 lists `glycin-external` optional with no target and
+        // again non-optional under `cfg(target_os = "linux")`, so on linux
+        // cargo honours `glycin-external?/async-io` while reading `optional`
+        // alone calls the dep absent and drops the whole async runtime.
+        // `--filter-platform` prunes the resolve but not this list, so ask
+        // `resolve_declared` whether the declaration survived for this target.
+        let present: BTreeSet<&str> = pkg
+            .dependencies
+            .iter()
+            .filter(|d| !d.optional && !resolve_declared(node, by_id, d).is_empty())
+            .map(dep_key)
+            .collect();
         loop {
             let mut grew = false;
             for f in set.iter().cloned().collect::<Vec<_>>() {
@@ -1013,7 +1028,9 @@ fn derive_features(
                         grew |= set.insert(format!("dep:{dep}"));
                     } else if let Some((d, feat)) = v.split_once('/') {
                         match d.strip_suffix('?') {
-                            Some(weak) if !set.contains(&format!("dep:{weak}")) => {}
+                            Some(weak)
+                                if !set.contains(&format!("dep:{weak}"))
+                                    && !present.contains(weak) => {}
                             Some(weak) => {
                                 grew |= cross
                                     .entry(weak.to_string())
@@ -1965,6 +1982,92 @@ mod tests {
         // does one only a dev-activated optional dep reaches.
         assert_eq!(f("rust-plain"), vec!["std"]);
         assert_eq!(f("rust-tokio"), vec!["default", "sync"]);
+    }
+
+    // glycin 4.0.2, in miniature. `mid` declares `side` TWICE -- optional with
+    // no target, and non-optional under a `cfg(...)` table metadata reports as
+    // another entry -- and reaches its feature weakly, `side?/rt`. cargo sees a
+    // non-optional declaration, so the dep is in the graph and the weak arm
+    // fires; a plain `optional` test reads the first line and calls it absent.
+    // `app` also dev-depends on side with `rt`, which is what turns the gap
+    // into a visible defect: `rt` then looks dev-only and gets subtracted.
+    // `ghost` is the control -- optional in `mid` and never turned on there, so
+    // `ghost?/rt` must stay unfired even though app pulls ghost normally.
+    const META4: &str = r#"{
+      "workspace_root": "/x",
+      "workspace_members": ["app 1.0.0 (path+file:///x)"],
+      "packages": [
+        {"name":"app","version":"1.0.0","id":"app 1.0.0 (path+file:///x)","source":null,
+         "targets":[{"kind":["bin"],"name":"app"}],
+         "features":{},
+         "dependencies":[
+           {"name":"mid","req":"^1","kind":null,"rename":null,"optional":false,"uses_default_features":false,"features":["async","extra"]},
+           {"name":"ghost","req":"^1","kind":null,"rename":null,"optional":false,"uses_default_features":false,"features":[]},
+           {"name":"side","req":"^1","kind":"dev","rename":null,"optional":false,"uses_default_features":false,"features":["rt"]}
+         ]},
+        {"name":"mid","version":"1.0.0","id":"mid 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"mid"}],
+         "features":{"async":["side?/rt"],"extra":["ghost?/rt"]},
+         "dependencies":[
+           {"name":"side","req":"^1","kind":null,"rename":null,"optional":true,"uses_default_features":false,"features":[]},
+           {"name":"side","req":"^1","kind":null,"rename":null,"optional":false,"uses_default_features":false,"features":[]},
+           {"name":"ghost","req":"^1","kind":null,"rename":null,"optional":true,"uses_default_features":false,"features":[]}
+         ]},
+        {"name":"side","version":"1.0.0","id":"side 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"side"}],
+         "features":{"rt":["dep:runtime"]},
+         "dependencies":[
+           {"name":"runtime","req":"^1","kind":null,"rename":null,"optional":true,"uses_default_features":false,"features":[]}
+         ]},
+        {"name":"ghost","version":"1.0.0","id":"ghost 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"ghost"}],
+         "features":{"rt":["dep:runtime"]},
+         "dependencies":[
+           {"name":"runtime","req":"^1","kind":null,"rename":null,"optional":true,"uses_default_features":false,"features":[]}
+         ]},
+        {"name":"runtime","version":"1.0.0","id":"runtime 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"runtime"}],
+         "features":{},"dependencies":[]}
+      ],
+      "resolve": {
+        "root": "app 1.0.0 (path+file:///x)",
+        "nodes": [
+          {"id":"app 1.0.0 (path+file:///x)","features":[],
+           "deps":[
+             {"name":"mid","pkg":"mid 1.0.0 (REG)","dep_kinds":[{"kind":null}]},
+             {"name":"ghost","pkg":"ghost 1.0.0 (REG)","dep_kinds":[{"kind":null}]},
+             {"name":"side","pkg":"side 1.0.0 (REG)","dep_kinds":[{"kind":"dev"}]}
+           ]},
+          {"id":"mid 1.0.0 (REG)","features":["async","extra"],
+           "deps":[{"name":"side","pkg":"side 1.0.0 (REG)","dep_kinds":[{"kind":null}]}]},
+          {"id":"side 1.0.0 (REG)","features":["rt"],
+           "deps":[{"name":"runtime","pkg":"runtime 1.0.0 (REG)","dep_kinds":[{"kind":null}]}]},
+          {"id":"ghost 1.0.0 (REG)","features":[],"deps":[]},
+          {"id":"runtime 1.0.0 (REG)","features":[],"deps":[]}
+        ]
+      }
+    }"#;
+
+    fn sums4() -> BTreeMap<String, String> {
+        [("mid 1.0.0", "4444"), ("side 1.0.0", "5555"), ("ghost 1.0.0", "6666"), ("runtime 1.0.0", "7777")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_weak_activation_fires_when_the_dep_is_also_declared_non_optional() {
+        // glycin 2.2.2 wave B: rust-glycin-core filed with neither async-io
+        // nor gdk4 and failed to compile outright -- 34 errors, every async
+        // runtime item configured out -- because the only non-dev path to both
+        // ran through `glycin-external?/async-io`.
+        let meta = META4.replace("REG", "registry+https://github.com/rust-lang/crates.io-index");
+        let plan = plan_from_metadata(&meta, &sums4()).unwrap();
+        let f = |n: &str| {
+            plan.packages.iter().find(|p| p.package_name == n).unwrap().features.clone()
+        };
+        assert_eq!(f("rust-side"), vec!["rt"], "a weak activation on a dep declared non-optional fires");
+        assert!(f("rust-ghost").is_empty(), "an optional-only dep keeps the weak arm unfired");
     }
 
     #[test]
