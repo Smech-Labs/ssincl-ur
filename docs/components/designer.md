@@ -263,6 +263,12 @@ parallel up to dispatcher's worker capacity, and pauses any
 subtree rooted at a `blocked` target (downstream of a block, the
 subtree waits; sideways of a block, work continues).
 
+Across closures, a free slot goes to the active closure whose
+longest-waiting `pending` target has waited longest, measured from the
+target's last state change; ties break by closure name. A newly filed
+or resumed closure therefore cannot starve one already queued. A
+target that goes `blocked` and returns to `pending` rejoins at the back.
+
 A closure ends in one of:
 
 - **completed** -- every target promoted into the canonical tree.
