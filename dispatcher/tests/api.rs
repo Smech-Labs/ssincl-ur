@@ -5213,6 +5213,12 @@ async fn repro_test_next_hands_a_tester_published_builds_and_no_one_else() {
         let (status, _) = itest_get(&fx, &format!("/api/v1/repro-tests/next?{bad}"), &lab1).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     }
+
+    fx.topology.write().unwrap().stage_repos[0].realizes = None;
+    let (status, body) = itest_get(&fx, "/api/v1/repro-tests/next?count=5", &lab1).await;
+    assert_eq!(status, StatusCode::OK);
+    let next: autobuilder_api::ReproTestNext = serde_json::from_slice(&body).unwrap();
+    assert!(next.builds.is_empty(), "a repo realizing nothing is never handed out: {next:?}");
 }
 
 #[tokio::test]

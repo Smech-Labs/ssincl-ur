@@ -55,6 +55,16 @@ fn repo_roots(app: &AppState) -> Vec<PathBuf> {
     app.topology().stage_repos.iter().map(|r| r.root.clone()).collect()
 }
 
+/// Only realizing repos: a retired buildroot keeps records no rebuild-by-name can answer.
+fn next_roots(app: &AppState) -> Vec<PathBuf> {
+    app.topology()
+        .stage_repos
+        .iter()
+        .filter(|r| r.realizes.is_some())
+        .map(|r| r.root.clone())
+        .collect()
+}
+
 /// PUT /api/v1/repro-tests/runs/{run_id}
 async fn put_run(
     State(app): State<AppState>,
@@ -306,7 +316,7 @@ async fn get_next(
     if q.max_build_secs == Some(0) {
         return Err(ApiErr::bad_request("max_build_secs must be at least 1"));
     }
-    let roots = repo_roots(&app);
+    let roots = next_roots(&app);
     let results = app.store.repro_test_results(None, AGGREGATE_RESULT_CAP)?;
     let policy = repro_tests::NextPolicy::from_config(&app.repro_tests);
     let store = app.store.clone();
