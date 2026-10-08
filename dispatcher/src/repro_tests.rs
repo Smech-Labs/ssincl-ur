@@ -486,7 +486,6 @@ pub fn cached_universe(store: &dyn crate::state::StateStore, repo_roots: &[PathB
 pub struct NextPolicy {
     pub retest_after_secs: u64,
     pub retest_max_secs: u64,
-    pub recheck_after_secs: u64,
     pub retest_share: f64,
     pub max_build_secs: u64,
     pub exclude: Vec<String>,
@@ -497,7 +496,6 @@ impl NextPolicy {
         NextPolicy {
             retest_after_secs: c.retest_after_secs,
             retest_max_secs: c.retest_max_secs,
-            recheck_after_secs: c.recheck_after_secs,
             retest_share: c.retest_share.get(),
             max_build_secs: c.max_build_secs,
             exclude: c.exclude.clone(),
@@ -553,12 +551,6 @@ fn retest_delay(p: &NextPolicy, streak: u32) -> u64 {
         .min(p.retest_max_secs)
 }
 
-/// Power-of-two cost band, so "cheapest first" is coarse enough to leave
-/// hosts asking at once something to spread over.
-fn cost_band(secs: u64) -> u32 {
-    64 - secs.leading_zeros()
-}
-
 fn median(mut known: Vec<u64>) -> u64 {
     if known.is_empty() {
         return 0;
@@ -572,7 +564,7 @@ fn median(mut known: Vec<u64>) -> u64 {
     }
 }
 
-/// splitmix64: enough to spread hosts over equal-cost builds, and seedable
+/// splitmix64: enough to spread hosts over the untested builds, and seedable
 /// so the order is testable.
 fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
@@ -596,7 +588,7 @@ pub struct NextAsk<'a> {
     pub now: i64,
     pub count: usize,
     pub max_build_secs: u64,
-    /// Orders builds of one cost band.
+    /// Orders the untested builds.
     pub seed: u64,
 }
 
@@ -634,17 +626,12 @@ pub fn pick_next(
                     retest.push((h.tried_here, h.newest_at, b, est));
                 }
             }
-            Some(h) => {
-                if age(h) >= policy.recheck_after_secs {
-                    recheck.push((h.newest_at, b, est));
-                }
-            }
+            Some(h) => recheck.push((h.newest_at, b, est)),
         }
     }
 
     retest.sort_by(|a, b| (a.0, a.1, &a.2.name).cmp(&(b.0, b.1, &b.2.name)));
     shuffle(&mut untested, seed);
-    untested.sort_by_key(|(_, est)| cost_band(*est));
     recheck.sort_by(|a, b| (a.0, &a.1.name).cmp(&(b.0, &b.1.name)));
 
     let retest_cap = (count as f64 * policy.retest_share).ceil() as usize;
@@ -952,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn untested_goes_cheapest_first_and_never_over_the_ceiling() {
+    fn untested_ignores_cost_but_never_goes_over_the_ceiling() {
         let universe = [
             published('a', Some(30)),
             published('b', Some(5000)),
@@ -960,7 +947,6 @@ mod tests {
             published('d', None),
         ];
         let next = pick_next(&universe, &[], &NextAsk { seed: 7, ..ask("h1", day0(), 10) }, &policy());
-        assert_eq!(next[0].name, "pkga");
         assert!(!names(&next).contains(&"pkgb"), "over max_build_secs in any class");
         let d = next.iter().find(|b| b.name == "pkgd").unwrap();
         assert_eq!(d.estimated_secs, 200, "an uncosted build takes the median of the known");
@@ -985,18 +971,21 @@ mod tests {
     }
 
     #[test]
-    fn untested_builds_shuffle_within_a_cost_band_only() {
+    fn untested_builds_shuffle_across_costs() {
         let universe: Vec<Published> = ('a'..='h')
             .map(|c| published(c, Some(if c < 'e' { 100 } else { 1000 })))
             .collect();
         let orders: BTreeSet<Vec<String>> = (0..16)
             .map(|seed| {
                 let next = pick_next(&universe, &[], &NextAsk { seed, ..ask("h1", day0(), 8) }, &policy());
-                assert!(next[..4].iter().all(|b| b.estimated_secs == 100), "cheap band first");
                 next.iter().map(|b| b.name.clone()).collect()
             })
             .collect();
-        assert!(orders.len() > 1, "hosts asking at once are spread over the band");
+        assert!(orders.len() > 1, "hosts asking at once are spread out");
+        assert!(
+            orders.iter().any(|o| o[0].as_str() >= "pkge"),
+            "a dear build can lead: cost does not order the rotation"
+        );
     }
 
     #[test]
@@ -1069,14 +1058,31 @@ mod tests {
     }
 
     #[test]
-    fn excluded_and_fresh_builds_are_not_handed_out() {
+    fn excluded_builds_are_not_handed_out_and_a_pass_comes_round_again() {
         let universe = [published('a', Some(30)), published('b', Some(30))];
         let mut p = policy();
         p.exclude = vec!["pkga".into()];
         let results = [at('b', "h1", DAY0, "R1", ReproTestVerdict::Reproduced)];
-        assert!(pick_next(&universe, &results, &ask("h1", day0() + H, 10), &p).is_empty());
-        let later = pick_next(&universe, &results, &ask("h1", day0() + 30 * 24 * H, 10), &p);
-        assert_eq!(names(&later), ["pkgb"]);
+        let next = pick_next(&universe, &results, &ask("h1", day0() + H, 10), &p);
+        assert_eq!(names(&next), ["pkgb"]);
+        assert_eq!(next[0].reason, autobuilder_api::ReproTestNextReason::Recheck);
+    }
+
+    #[test]
+    fn the_rotation_hands_out_untested_then_the_oldest_pass() {
+        let universe = [
+            published('a', Some(30)),
+            published('b', Some(30)),
+            published('c', Some(30)),
+            published('u', Some(30)),
+        ];
+        let results = [
+            at('a', "h1", DAY0, "R3", ReproTestVerdict::Reproduced),
+            at('b', "h1", "2026-09-01T00:00:00Z", "R1", ReproTestVerdict::Reproduced),
+            at('c', "h1", "2026-09-15T00:00:00Z", "R2", ReproTestVerdict::Reproduced),
+        ];
+        let next = pick_next(&universe, &results, &ask("h1", day0() + H, 3), &policy());
+        assert_eq!(names(&next), ["pkgu", "pkgb", "pkgc"]);
     }
 
     fn pin_and_stub(root: &Path, name: &str, record: &str, builds: &[(&str, &str)]) {

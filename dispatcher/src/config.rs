@@ -747,8 +747,6 @@ pub struct ReproTestsConfig {
     pub retest_after_secs: u64,
     #[serde(default = "default_repro_retest_max_secs")]
     pub retest_max_secs: u64,
-    #[serde(default = "default_repro_recheck_after_secs")]
-    pub recheck_after_secs: u64,
     /// Most of one answer that may be retests, 0.0 to 1.0.
     #[serde(default)]
     pub retest_share: Share,
@@ -765,7 +763,6 @@ impl Default for ReproTestsConfig {
         ReproTestsConfig {
             retest_after_secs: default_repro_retest_after_secs(),
             retest_max_secs: default_repro_retest_max_secs(),
-            recheck_after_secs: default_repro_recheck_after_secs(),
             retest_share: Share::default(),
             max_build_secs: default_repro_max_build_secs(),
             exclude: Vec::new(),
@@ -805,10 +802,6 @@ fn default_repro_retest_after_secs() -> u64 {
 
 fn default_repro_retest_max_secs() -> u64 {
     7 * 86400
-}
-
-fn default_repro_recheck_after_secs() -> u64 {
-    30 * 86400
 }
 
 fn default_repro_max_build_secs() -> u64 {
@@ -2516,6 +2509,9 @@ mod tests {
         assert_eq!(c.repro_tests.exclude, ["browser"]);
         let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.repro_tests, c.repro_tests);
+        // Retired by the round robin; a deployed config may still set it.
+        let stale: Config = toml::from_str(&format!("{base}[repro_tests]\nrecheck_after_secs = 2592000\n")).expect("parse");
+        assert_eq!(stale.repro_tests, ReproTestsConfig::default());
     }
 
     #[test]

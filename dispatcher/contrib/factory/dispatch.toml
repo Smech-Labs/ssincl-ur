@@ -169,13 +169,12 @@ sweep_interval_secs = 3600
 
 # What GET /api/v1/repro-tests/next hands test hosts to rebuild
 # (docs/design/repro-testing.md): failed builds retested after a delay that
-# doubles per failure in a row, then untested builds cheapest first, then
-# passes gone stale. A build whose farm build took longer than
-# max_build_secs is never handed out.
+# doubles per failure in a row, then a round robin through every build a
+# realizing repo pins: untested first, then the oldest pass. A build whose
+# farm build took longer than max_build_secs is never handed out.
 [repro_tests]
 # retest_after_secs = 21600
 # retest_max_secs = 604800
-# recheck_after_secs = 2592000
 # retest_share = 0.5
 # max_build_secs = 3600
 # exclude = []
