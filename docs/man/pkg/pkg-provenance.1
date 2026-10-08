@@ -190,6 +190,9 @@ rebuild REPRODUCED gzip\-1\.13 rel 4  (full\-manifest)
 Anything other than every output \f[CR]ok\f[R] is a non\-zero exit\. That's the point:
 this is a gate, not a report\.
 .PP
+Under \f[CR]\-\-json\f[R] the same report goes to stderr, after the build log, so a
+captured stderr reads like an interactive run\. stdout holds only the JSON\.
+.PP
 Rebuilding needs a sandbox with user namespaces\. On a kernel without
 \f[CR]CONFIG_USER_NS\f[R], the sandbox won't start\.
 

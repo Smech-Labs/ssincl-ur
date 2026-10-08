@@ -175,6 +175,9 @@ A clean run looks like this:
 Anything other than every output `ok` is a non-zero exit. That's the point:
 this is a gate, not a report.
 
+Under `--json` the same report goes to stderr, after the build log, so a
+captured stderr reads like an interactive run. stdout holds only the JSON.
+
 Rebuilding needs a sandbox with user namespaces. On a kernel without
 `CONFIG_USER_NS`, the sandbox won't start.
 
