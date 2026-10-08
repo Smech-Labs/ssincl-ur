@@ -6836,15 +6836,6 @@
   async function viewReproducibility() {
     const root = h("section");
     root.appendChild(h("h1", null, "reproducibility"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "muted" },
-        "Package builds rebuilt by test hosts from their signed provenance records. " +
-          "diverged and incomplete are findings about what was published; error is a " +
-          "host that could not reach a verdict.",
-      ),
-    );
     const [summary, builds, runs] = await Promise.all([
       api("/api/v1/repro-tests/summary"),
       api("/api/v1/repro-tests/builds?limit=1000"),
