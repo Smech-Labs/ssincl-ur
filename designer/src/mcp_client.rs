@@ -213,18 +213,15 @@ mod tests {
 
     /// Regression: `rust_plan` sat in UNROUTABLE, so every Rust-root row
     /// in upstream-watcher died on "not available over the API" each sweep.
-    /// It is routable because designer-api is only ever reached over a unix
-    /// socket, so the caller staged `app_dir` on the server's own
-    /// filesystem; the endpoint fences it to the data root.
+    /// A caller that already ran cargo passes its output straight through.
     #[test]
     fn rust_plan_routes_to_the_planner_endpoint() {
-        let app = "/var/lib/dispatcher/state/upstream-watcher/work/librsvg/src/x";
-        let args = json!({ "app_dir": app, "closure": "common-bumps", "registry": "common" });
+        let args = json!({ "metadata": "{}", "lock": "", "closure": "common-bumps", "registry": "common" });
         let c = route("rust_plan", &args).unwrap();
         assert_eq!(c.method, "POST");
         assert_eq!(c.path, "/designer/v1/rust-plan");
         let body = c.body.unwrap();
-        assert_eq!(body["app_dir"], app);
+        assert_eq!(body["metadata"], "{}");
         assert_eq!(body["closure"], "common-bumps");
     }
 

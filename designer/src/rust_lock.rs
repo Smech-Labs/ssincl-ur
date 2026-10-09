@@ -1469,32 +1469,57 @@ pub fn render_recipe(
     toml::Value::Table(doc)
 }
 
-/// `--locked` keeps cargo from editing the lock; needs cargo on PATH and registry access the first time.
-pub fn plan_app(app_dir: &Path, triple: &str) -> Result<RustLockPlan, Error> {
-    let out = std::process::Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--filter-platform", triple, "--locked"])
-        .current_dir(app_dir)
-        .output()
-        .map_err(|e| Error::RustLock(format!("run cargo metadata: {e}")))?;
-    if !out.status.success() {
-        return Err(Error::RustLock(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+/// The server half of a plan: the caller ran `cargo metadata` and sent its output with the lock text.
+/// Both are untrusted, so what they name has to be shaped like what cargo would have named.
+pub fn plan_from_parts(metadata_json: &str, lock_text: &str) -> Result<RustLockPlan, Error> {
+    let checksums = parse_lock_checksums(lock_text)?;
+    let plan = plan_from_metadata(metadata_json, &checksums)?;
+    validate_plan(&plan)?;
+    Ok(plan)
+}
+
+/// A name becomes a staging dir and a recipe name, a subdir a `[build] subdir`.
+fn validate_plan(plan: &RustLockPlan) -> Result<(), Error> {
+    let bad = |what: &str, v: &str| Err(Error::RustLock(format!("metadata names {what} {v:?}")));
+    for p in &plan.packages {
+        for (what, v) in [("package", &p.package_name), ("crate", &p.crate_name)] {
+            if !is_cargo_name(v) {
+                return bad(what, v);
+            }
+        }
+        if !is_version(&p.version) {
+            return bad("version", &p.version);
+        }
+        if !p.sha256.is_empty() && !is_sha256(&p.sha256) {
+            return bad("checksum", &p.sha256);
+        }
+        if let Some(sub) = &p.subdir {
+            let normal = Path::new(sub).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+            if !normal || sub.is_empty() {
+                return bad("member subdir", sub);
+            }
+        }
+        for ident in p.dep_externs.keys().chain(p.dep_externs.values()) {
+            if ident.is_empty() || !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return bad("extern", ident);
+            }
+        }
     }
-    let json = String::from_utf8(out.stdout)
-        .map_err(|e| Error::RustLock(format!("cargo metadata output not utf-8: {e}")))?;
-    // The lock is one per workspace, so pointing at a member (which is how you
-    // choose WHICH member to plan) must still read the root's lock.
-    let ws_root = serde_json::from_str::<serde_json::Value>(&json)
-        .ok()
-        .and_then(|v| v.get("workspace_root")?.as_str().map(PathBuf::from))
-        .unwrap_or_else(|| app_dir.to_path_buf());
-    let lock_path = ws_root.join("Cargo.lock");
-    let lock = std::fs::read_to_string(&lock_path)
-        .map_err(|e| Error::RustLock(format!("read {}: {e}", lock_path.display())))?;
-    let checksums = parse_lock_checksums(&lock)?;
-    plan_from_metadata(&json, &checksums)
+    Ok(())
+}
+
+fn is_cargo_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_version(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit())
+        && s.len() <= 64
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
 /// One recipe written out ready to submit, in topo order.

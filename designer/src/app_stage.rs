@@ -1,12 +1,7 @@
-//! Stage a Rust app's release tarball for `rust_plan`: fetch, verify against
-//! the caller's sha256, unpack, hand back the single top-level directory,
-//! and delete the lot when the caller drops the guard.
-//!
-//! This is what makes `rust_plan` reachable from outside the data root's
-//! trust boundary: the only `app_dir` the fetch path accepts is one
-//! designer-api created itself, so it passes the data-root fence by
-//! construction and the planned bytes are provably the bytes the recipes
-//! record a sha256 for.
+//! Stage a Rust app's release tarball for `rust_plan`'s caller side: fetch,
+//! verify against the caller's sha256, unpack, hand back the single
+//! top-level directory, and delete the lot when the caller drops the guard.
+//! designer-mcp runs this as the caller; designer-api never unpacks a tree.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,10 +17,54 @@ pub const MAX_APP_TARBALL_BYTES: u64 = 512 << 20;
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 
+impl Scratch {
+    /// `dir` must not exist yet; the caller makes it unique per call.
+    pub fn create(dir: &Path) -> Result<Scratch, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        Ok(Scratch(dir.to_path_buf()))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
+        // A 0555 directory from the tarball would stop remove_dir_all at its children.
+        make_dirs_writable(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn make_dirs_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if !meta.is_dir() {
+        return;
+    }
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            make_dirs_writable(&e.path());
+        }
+    }
+}
+
+/// Write `text` at `path` without following a link the tarball planted there.
+pub fn replace_file(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => return Err(format!("{} is a directory", path.display())),
+        Ok(_) => std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))?,
+        Err(_) => {}
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("create {}: {e}", path.display()))?;
+    f.write_all(text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 #[derive(Debug)]
@@ -41,8 +80,7 @@ pub struct Staged {
 /// `dir` must not exist yet; the caller makes it unique per call so
 /// concurrent plans cannot collide.
 pub fn stage(url: &str, sha256: &str, dir: &Path) -> Result<Staged, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let scratch = Scratch(dir.to_path_buf());
+    let scratch = Scratch::create(dir)?;
     let work = dir.join("download");
     let tarball =
         crate::source_scan::fetch_verified(url, sha256, &work, MAX_APP_TARBALL_BYTES)?;
@@ -220,5 +258,35 @@ mod tests {
         std::fs::write(&zip, [0x50, 0x4b, 0x03, 0x04, 0, 0]).unwrap();
         let e = unpack(&zip, &tmp.path().join("out"), tmp.path()).unwrap_err();
         assert!(e.contains("is a zip"), "{e}");
+    }
+
+    /// S2 of the 2026-10-05 designer review: a link the tarball planted at
+    /// the lock path is replaced, not written through.
+    #[test]
+    fn replace_file_does_not_write_through_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let link = tmp.path().join("Cargo.lock");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        replace_file(&link, "lock").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "lock");
+    }
+
+    /// S4 of the same review: a 0555 directory no longer outlives the guard.
+    #[test]
+    fn scratch_removes_a_tree_holding_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("stage");
+        let scratch = Scratch::create(&dir).unwrap();
+        let ro = dir.join("ro");
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::write(ro.join("f"), "").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        drop(scratch);
+        assert!(!dir.exists(), "the scratch tree outlived the guard");
     }
 }

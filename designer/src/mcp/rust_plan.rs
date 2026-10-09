@@ -6,32 +6,28 @@ use super::submit::ScratchCandidate;
 use super::{Context, arg_attribution, arg_string, wake_designer_if_configured};
 
 pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let app_dir = arg_string(args, "app_dir")?;
+    // designer-mcp ran cargo on the caller's side; this end only parses what it sent.
+    let metadata = match args.get("metadata") {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ Value::Object(_)) => v.to_string(),
+        _ => {
+            return Err("rust_plan: needs `metadata` (cargo metadata JSON) and `lock` (Cargo.lock \
+                        text); designer-mcp produces both from app_dir or app_url on the caller's \
+                        side"
+                .to_string());
+        }
+    };
+    let lock = arg_string(args, "lock")?;
     let closure = arg_string(args, "closure")?;
     if !crate::recipe_gen::is_path_segment(&closure) {
         return Err(format!("rust_plan: closure {closure:?} is not a single path segment"));
     }
     let registry = arg_string(args, "registry")?;
-    let arch = args.get("arch").and_then(Value::as_str).unwrap_or("x86_64");
-    let triple = format!("{arch}-unknown-linux-gnu");
-    let upstream = args
-        .get("upstream")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("(rust_plan of {app_dir})"));
 
     let dirs = ctx
         .data_dirs
         .as_ref()
         .ok_or_else(|| "rust_plan: designer-mcp was started without a data dir".to_string())?;
-
-    let app = std::path::Path::new(&app_dir);
-    if !app.is_absolute() {
-        return Err(format!("rust_plan: app_dir {app_dir:?} must be absolute"));
-    }
-    if !app.join("Cargo.toml").is_file() {
-        return Err(format!("rust_plan: {app_dir}/Cargo.toml not found"));
-    }
 
     // The root binary is filed only when its non-crates.io source is supplied.
     let app_url = args.get("app_url").and_then(Value::as_str);
@@ -41,6 +37,12 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         (None, None) => None,
         _ => return Err("rust_plan: app_url and app_sha256 must be given together".to_string()),
     };
+    let upstream = args
+        .get("upstream")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| app_url.map(str::to_string))
+        .unwrap_or_else(|| "(rust_plan)".to_string());
 
     // A fresh N-V-R sidesteps stale same-version packages in the shared stage repo.
     let release = match args.get("release").and_then(Value::as_u64) {
@@ -50,7 +52,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     };
 
     let attribution = arg_attribution("rust_plan", args)?;
-    let mut plan = crate::rust_lock::plan_app(app, &triple).map_err(|e| e.to_string())?;
+    let mut plan = crate::rust_lock::plan_from_parts(&metadata, &lock).map_err(|e| e.to_string())?;
 
     // A bare `rust-<crate>` would collapse coexisting semver lines onto one name.
     let names = match ctx.registry_set.root_by_name(&registry) {
@@ -181,21 +183,21 @@ mod tests {
 
     use crate::mcp::test_support::*;
 
-    fn plan_app_dir(root: &std::path::Path) -> std::path::PathBuf {
-        let app = root.join("app");
-        std::fs::create_dir_all(app.join("src")).unwrap();
-        std::fs::write(
-            app.join("Cargo.toml"),
-            "[package]\nname = \"planned\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-        )
-        .unwrap();
-        std::fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(
-            app.join("Cargo.lock"),
-            "version = 4\n\n[[package]]\nname = \"planned\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
-        app
+    const PLANNED_META: &str = r#"{
+      "workspace_root":"/w",
+      "packages":[{"name":"planned","version":"0.1.0","id":"planned 0.1.0 (path+file:///w)",
+        "source":null,"manifest_path":"/w/Cargo.toml","targets":[{"kind":["bin"],"name":"planned"}]}],
+      "resolve":{"root":"planned 0.1.0 (path+file:///w)",
+        "nodes":[{"id":"planned 0.1.0 (path+file:///w)","features":[],"deps":[]}]}
+    }"#;
+    const PLANNED_LOCK: &str = "version = 4\n\n[[package]]\nname = \"planned\"\nversion = \"0.1.0\"\n";
+
+    fn planned_args(extra: Value) -> Value {
+        let mut a = json!({ "metadata": PLANNED_META, "lock": PLANNED_LOCK, "closure": "c", "registry": "dev" });
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        a
     }
 
     fn rust_plan_text(ctx: &Context<'_>, args: Value) -> String {
@@ -207,24 +209,30 @@ mod tests {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = submit_ctx(&j, tmp.path());
-        let app = plan_app_dir(tmp.path());
-        let base = |extra: Value| {
-            let mut a = json!({ "app_dir": app.to_str().unwrap(), "closure": "c", "registry": "dev" });
-            for (k, v) in extra.as_object().unwrap() {
-                a[k] = v.clone();
-            }
-            a
-        };
-        let t = rust_plan_text(&ctx, base(json!({ "release": 4294967297u64 })));
+        let t = rust_plan_text(&ctx, planned_args(json!({ "release": 4294967297u64 })));
         assert!(t.contains("does not fit a u32"), "{t}");
-        let t = rust_plan_text(&ctx, base(json!({ "closure": "../x" })));
+        let t = rust_plan_text(&ctx, planned_args(json!({ "closure": "../x" })));
         assert!(t.contains("not a single path segment"), "{t}");
-        let t = rust_plan_text(&ctx, base(json!({ "app_dir": "app" })));
-        assert!(t.contains("must be absolute"), "{t}");
         for pair in [json!({ "app_url": "https://x/a.tar" }), json!({ "app_sha256": "ab" })] {
-            let t = rust_plan_text(&ctx, base(pair));
+            let t = rust_plan_text(&ctx, planned_args(pair));
             assert!(t.contains("must be given together"), "{t}");
         }
+        // The server never runs cargo, so a bare tree path is not an input it can use.
+        let t = rust_plan_text(&ctx, json!({ "app_dir": "/w", "closure": "c", "registry": "dev" }));
+        assert!(t.contains("needs `metadata`"), "{t}");
+        assert!(j.closure_by_name("c").unwrap().is_none());
+    }
+
+    #[test]
+    fn rust_plan_refuses_metadata_naming_a_path_as_a_crate() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        let hostile = PLANNED_META.replace(r#""kind":["bin"],"name":"planned""#, r#""kind":["bin"],"name":"../../x""#);
+        let mut args = planned_args(json!({ "apply": true }));
+        args["metadata"] = json!(hostile);
+        let t = rust_plan_text(&ctx, args);
+        assert!(t.contains("metadata names package"), "{t}");
         assert!(j.closure_by_name("c").unwrap().is_none());
     }
 
@@ -233,8 +241,7 @@ mod tests {
         let j = fresh();
         let tmp = tempfile::tempdir().unwrap();
         let ctx = submit_ctx(&j, tmp.path());
-        let app = plan_app_dir(tmp.path());
-        let args = json!({ "app_dir": app.to_str().unwrap(), "closure": "c", "registry": "dev" });
+        let args = planned_args(json!({}));
         let v = call_with_ctx(&ctx, "rust_plan", args.clone());
         let body = payload(&v);
         assert_eq!(body["apply"], false, "{v}");

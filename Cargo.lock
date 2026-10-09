@@ -1353,6 +1353,7 @@ dependencies = [
  "pkg-fetch",
  "pkg-format",
  "pkg-resolve",
+ "pkg-sandbox",
  "proptest",
  "rand 0.8.5",
  "regex",

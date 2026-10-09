@@ -163,8 +163,8 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "rust_plan",
         call: tool_rust_plan,
-        // Routable only because designer-api is reached over a unix socket, so app_dir is on its filesystem.
-        route: Some(|a| post(format!("{V1}/rust-plan"), a)),
+        // cargo runs here, on the caller's side; designer-api only parses its output.
+        route: Some(|a| post(format!("{V1}/rust-plan"), &crate::rust_plan_client::rust_plan_body(a)?)),
     },
     Tool {
         name: "seed_attach_upstream",

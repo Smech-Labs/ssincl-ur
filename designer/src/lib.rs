@@ -36,6 +36,7 @@ pub mod recipe_gen;
 pub mod recipe_lint;
 pub mod reconcile;
 pub mod rust_lock;
+pub(crate) mod rust_plan_client;
 pub mod rustlib_drift;
 pub mod rows;
 pub mod runner;

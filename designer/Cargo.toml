@@ -48,6 +48,9 @@ mcp-stdio = { path = "../mcp-stdio" }
 # Owns the workspace tiny_http pin; types reachable via its re-export.
 uds-http = { path = "../uds-http" }
 pkg-fetch = { path = "../pkg-fetch" }
+# rust_plan's caller side runs `cargo metadata` in it: the tree's
+# .cargo/config.toml can name programs cargo executes.
+pkg-sandbox = { path = "../pkg-sandbox" }
 pkg-format = { path = "../pkg-format" }
 # Canonical rpmvercmp (vercmp) for N-V-R ordering in abi_index's
 # latest-build selection. Pure metadata lib (deps: pkg-format only),

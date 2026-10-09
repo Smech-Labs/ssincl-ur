@@ -2027,172 +2027,26 @@ fn path_escapes(rel: &std::path::Path) -> bool {
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
 }
 
-/// Resolve first: a `..` inside an otherwise-conforming path climbs out of
-/// a fence, and a symlink walks straight through it. `raw` is echoed as
-/// given so the error names what the caller sent.
-fn fenced_dir(
-    base: &std::path::Path,
-    base_label: &str,
-    field: &str,
-    raw: &str,
-    path: &std::path::Path,
-) -> Result<std::path::PathBuf, HttpResponse> {
-    let real = path
-        .canonicalize()
-        .map_err(|e| HttpResponse::err(400, format!("rust-plan: {field} {raw:?}: {e}")))?;
-    if !real.starts_with(base) {
-        return Err(HttpResponse::err(
-            400,
-            format!(
-                "rust-plan: {field} {} is outside {base_label} {}",
-                real.display(),
-                base.display()
-            ),
-        ));
-    }
-    Ok(real)
-}
-
 /// POST /designer/v1/rust-plan -- plan, and with `apply` file, the crate
-/// closure of a Rust root. Two modes:
-///
-/// - `app_dir`: a source tree already on the server's filesystem. The
-///   producer is upstream-watcher, which runs as the dispatch user and
-///   unpacks the release tarball under the data root itself. designer-api
-///   reads the path, so it is fenced to the deployment data root -- a
-///   curator token must not be able to aim the planner anywhere.
-///
-/// - `app_url` + `app_sha256`: designer-api fetches and verifies the
-///   tarball itself and stages it. A client outside the data root's trust
-///   boundary (the data root is 0750 dispatch:dispatch) cannot write a tree
-///   for the first mode at all, and the plan is then provably derived from
-///   the bytes the recipes record a sha256 for. `app_lock` makes the
-///   operator's lock pin an auditable request argument instead of a silent
-///   on-disk edit before the call.
+/// closure of a Rust root from `metadata` (cargo metadata JSON) and `lock`
+/// (Cargo.lock text) the caller produced. designer-api never runs cargo and
+/// never unpacks a tree: cargo honours `.cargo/config.toml` from the tree it
+/// resolves, which can name programs to run. designer-mcp turns the tool's
+/// app_dir / app_url form into this body on the caller's side, in pkg-sandbox.
 fn rust_plan(state: &ApiState, body: &Value) -> HttpResponse {
-    let dirs = match &state.data_dirs {
-        Some(d) => d,
-        None => return HttpResponse::err(503, "no data dir configured"),
-    };
-    // dirs.root is <data>/designer; the shared root is its parent.
-    let root = match dirs.root.parent().map(std::path::Path::canonicalize) {
-        Some(Ok(p)) => p,
-        _ => return HttpResponse::err(503, "data root is not resolvable"),
-    };
-    let Some(app_dir) = opt_str(body, "app_dir") else {
-        return rust_plan_fetched(state, dirs, body);
-    };
-    for field in ["app_lock", "app_subdir"] {
+    for field in ["app_dir", "app_lock", "app_subdir"] {
         if body.get(field).is_some() {
             return HttpResponse::err(
                 400,
                 format!(
-                    "rust-plan: {field} is only accepted with app_url/app_sha256 -- with an \
-                     explicit app_dir the caller owns that tree, and designer-api neither \
-                     rewrites it nor re-resolves inside it"
+                    "rust-plan: {field} is resolved on the caller's side -- designer-api takes \
+                     `metadata` and `lock` and never runs cargo; call rust_plan through \
+                     designer-mcp, which produces them"
                 ),
             );
         }
     }
-    let app = match fenced_dir(
-        &root,
-        "the data root",
-        "app_dir",
-        &app_dir,
-        std::path::Path::new(&app_dir),
-    ) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    let Some(app) = app.to_str() else {
-        return HttpResponse::err(400, format!("rust-plan: app_dir {} is not UTF-8", app.display()));
-    };
-    let mut body = body.clone();
-    body["app_dir"] = Value::from(app);
-    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, &body))
-}
-
-/// The fetch mode. Staged per call and deleted either way: a 16-root
-/// release wave re-fetches the same tarball once per root, which costs a
-/// LAN round trip and keeps the lifetime trivially correct.
-fn rust_plan_fetched(
-    state: &ApiState,
-    dirs: &crate::layout::DataDirs,
-    body: &Value,
-) -> HttpResponse {
-    let (url, sha) = match (opt_str(body, "app_url"), opt_str(body, "app_sha256")) {
-        (Some(u), Some(s)) => (u, s),
-        _ => {
-            return HttpResponse::err(
-                400,
-                "rust-plan: without app_dir, both app_url and app_sha256 are required -- \
-                 designer-api fetches the release tarball itself and verifies it before planning",
-            );
-        }
-    };
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return HttpResponse::err(
-            400,
-            format!("rust-plan: app_url must be an http:// or https:// URL; got {url:?}"),
-        );
-    }
-    let stage_dir = dirs
-        .root
-        .join("app-stage")
-        .join(ulid::Ulid::new().to_string());
-    let staged = match crate::app_stage::stage(&url, &sha, &stage_dir) {
-        Ok(s) => s,
-        Err(e) => return HttpResponse::err(400, format!("rust-plan: {e}")),
-    };
-    // Past here every return drops `staged`, which removes the tree.
-    if let Some(lock) = opt_str(body, "app_lock") {
-        let path = staged.workspace_root.join("Cargo.lock");
-        if let Err(e) = std::fs::write(&path, lock) {
-            return HttpResponse::err(500, format!("rust-plan: write {}: {e}", path.display()));
-        }
-    }
-    let app = match opt_str(body, "app_subdir") {
-        None => staged.workspace_root.clone(),
-        Some(sub) => {
-            // The same fence as app_dir, based on the staged tree: `..`, an
-            // absolute path and a symlink out are all refused.
-            let joined = staged.workspace_root.join(&sub);
-            match fenced_dir(
-                &staged.workspace_root,
-                "the fetched source tree",
-                "app_subdir",
-                &sub,
-                &joined,
-            ) {
-                Ok(p) => p,
-                Err(r) => return r,
-            }
-        }
-    };
-    if !app.join("Cargo.toml").is_file() {
-        return HttpResponse::err(
-            400,
-            match opt_str(body, "app_subdir") {
-                Some(sub) => format!(
-                    "rust-plan: app_subdir {sub:?} holds no Cargo.toml inside the fetched tarball"
-                ),
-                None => "rust-plan: the fetched tarball's top-level directory holds no Cargo.toml"
-                    .to_string(),
-            },
-        );
-    }
-    let Some(app) = app.to_str() else {
-        return HttpResponse::err(400, format!("rust-plan: {} is not UTF-8", app.display()));
-    };
-    let mut body = body.clone();
-    body["app_dir"] = Value::from(app);
-    // Default `upstream` off the URL: the tool's own default names app_dir,
-    // and the staging path is a per-call scratch nothing should record.
-    if body.get("upstream").is_none() {
-        body["upstream"] = Value::from(url);
-    }
-    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, &body))
+    write_tool(state, |ctx| crate::mcp::tool_rust_plan(ctx, body))
 }
 
 /// POST /designer/v1/recipes/redo -- clone a canonical recipe into a
@@ -4784,22 +4638,16 @@ mod tests {
         assert_eq!(r.status, 400, "{:?}", r.body);
     }
 
-    // ---- rust-plan: the Rust-root handoff. Routable only because every
-    // designer-api client is on the far end of a unix socket and so shares
-    // this filesystem; the fence is what keeps that from meaning "any path".
-
-    fn err_of(r: &HttpResponse) -> String {
-        r.body["error"].as_str().unwrap_or_default().to_string()
-    }
-
-    fn data_root(st: &ApiState) -> std::path::PathBuf {
-        let dirs = st.data_dirs.as_ref().unwrap();
-        dirs.root.parent().unwrap().to_path_buf()
-    }
+    // ---- rust-plan: metadata and lock in, never a tree.
 
     fn post_rust_plan(st: &ApiState, role: Role, body: &Value) -> HttpResponse {
         post(st, "/designer/v1/rust-plan", role, &body.to_string())
     }
+
+    const PLANNED_META: &str = r#"{"workspace_root":"/w","packages":[{"name":"planned","version":"0.1.0",
+      "id":"planned 0.1.0 (path+file:///w)","source":null,"manifest_path":"/w/Cargo.toml",
+      "targets":[{"kind":["bin"],"name":"planned"}]}],"resolve":{"root":"planned 0.1.0 (path+file:///w)",
+      "nodes":[{"id":"planned 0.1.0 (path+file:///w)","features":[],"deps":[]}]}}"#;
 
     /// designer-api holds no `DispatcherCtx` -- its dispatcher token is
     /// re-resolved per call, so a handle captured at startup would 401
@@ -4822,405 +4670,37 @@ mod tests {
     }
 
     #[test]
-    fn rust_plan_is_curator_gated() {
+    fn rust_plan_is_submitter_gated() {
         let st = state_with_dirs(Some("dev"));
-        let body = json!({ "app_dir": "/nonexistent", "closure": "c", "registry": "dev" });
-        let r = post_rust_plan(&st, Role::Viewer, &body);
-        assert_eq!(r.status, 403);
+        let body = json!({ "metadata": PLANNED_META, "lock": "", "closure": "c", "registry": "dev" });
+        assert_eq!(post_rust_plan(&st, Role::Viewer, &body).status, 403);
     }
 
     #[test]
-    fn rust_plan_refuses_an_app_dir_outside_the_data_root() {
+    fn rust_plan_plans_from_metadata_and_lock() {
         let st = state_with_dirs(Some("dev"));
-        let outside = tempfile::tempdir().unwrap();
-        let body = json!({
-            "app_dir": outside.path().to_str().unwrap(),
-            "closure": "c",
-            "registry": "dev",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400);
-        assert!(err_of(&r).contains("outside the data root"), "{}", r.body);
-    }
-
-    #[test]
-    fn rust_plan_refuses_a_traversal_out_of_the_data_root() {
-        // A path that conforms as written and escapes once resolved. Both
-        // tempdirs are siblings, so `<root>/../<other>` lands outside.
-        let st = state_with_dirs(Some("dev"));
-        let outside = tempfile::tempdir().unwrap();
-        let escaped = data_root(&st)
-            .join("..")
-            .join(outside.path().file_name().unwrap());
-        let body = json!({
-            "app_dir": escaped.to_str().unwrap(),
-            "closure": "c",
-            "registry": "dev",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400);
-        assert!(err_of(&r).contains("outside the data root"), "{}", r.body);
-    }
-
-    #[test]
-    fn rust_plan_refuses_a_symlink_out_of_the_data_root() {
-        // Conforms as written; canonicalize is what catches it.
-        let st = state_with_dirs(Some("dev"));
-        let outside = tempfile::tempdir().unwrap();
-        let link = data_root(&st).join("escape");
-        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-        let body = json!({
-            "app_dir": link.to_str().unwrap(),
-            "closure": "c",
-            "registry": "dev",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400);
-        assert!(err_of(&r).contains("outside the data root"), "{}", r.body);
-    }
-
-    #[test]
-    fn rust_plan_lets_a_tree_inside_the_data_root_reach_the_planner() {
-        // Past the fence the real tool body answers: this dir carries no
-        // Cargo.toml, which is rust_plan's own complaint, not the fence's.
-        let st = state_with_dirs(Some("dev"));
-        let app = data_root(&st).join("state/upstream-watcher/work/x/src/x-1.0");
-        std::fs::create_dir_all(&app).unwrap();
-        let body = json!({
-            "app_dir": app.to_str().unwrap(),
-            "closure": "c",
-            "registry": "dev",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400);
-        assert!(err_of(&r).contains("Cargo.toml not found"), "{}", r.body);
-        assert!(!err_of(&r).contains("outside the data root"), "{}", r.body);
-    }
-
-    #[test]
-    fn rust_plan_hands_the_tool_the_resolved_app_dir() {
-        let st = state_with_dirs(Some("dev"));
-        let app = data_root(&st).join("state/upstream-watcher/work/x/src/x-1.0");
-        std::fs::create_dir_all(&app).unwrap();
-        let roundabout = app.join("../x-1.0");
-        let body = json!({
-            "app_dir": roundabout.to_str().unwrap(),
-            "closure": "c",
-            "registry": "dev",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        let canonical = app.canonicalize().unwrap();
-        assert!(err_of(&r).contains(&format!("{}/Cargo.toml", canonical.display())), "{}", r.body);
-        assert!(!err_of(&r).contains(".."), "{}", r.body);
-    }
-
-
-    // ---- rust-plan, fetch form: no app_dir, so designer-api fetches and
-    // verifies the tarball itself and stages the only app_dir it accepts.
-    // That is the sole form a client outside the 0750 dispatch:dispatch data
-    // root can use, and it ties the plan to the recorded app_sha256.
-
-    fn tar_gz(entries: &[(&str, &str)]) -> Vec<u8> {
-        tar_gz_with_links(entries, &[])
-    }
-
-    fn tar_gz_with_links(entries: &[(&str, &str)], links: &[(&str, &str)]) -> Vec<u8> {
-        use std::io::Write;
-        let mut builder = tar::Builder::new(Vec::new());
-        for (name, body) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(body.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder.append_data(&mut header, name, body.as_bytes()).unwrap();
-        }
-        for (name, target) in links {
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(tar::EntryType::Symlink);
-            header.set_size(0);
-            header.set_mode(0o777);
-            header.set_cksum();
-            builder.append_link(&mut header, name, target).unwrap();
-        }
-        let plain = builder.into_inner().unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(&plain).unwrap();
-        gz.finish().unwrap()
-    }
-
-    fn sha256_of(bytes: &[u8]) -> String {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(bytes);
-        format!("{:x}", h.finalize())
-    }
-
-    /// A throwaway loopback HTTP/1.1 server: `app_url` must be http(s), so a
-    /// `file://` fixture cannot exercise the real path.
-    fn serve_bytes(bytes: Vec<u8>) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let Ok(peek) = stream.try_clone() else { continue };
-                let mut reader = std::io::BufReader::new(peek);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match std::io::BufRead::read_line(&mut reader, &mut line) {
-                        Ok(0) => break,
-                        Ok(_) if line == "\r\n" || line == "\n" => break,
-                        Ok(_) => {}
-                        Err(_) => break,
-                    }
-                }
-                use std::io::Write;
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: \
-                     application/octet-stream\r\nConnection: close\r\n\r\n",
-                    bytes.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(&bytes);
-                let _ = stream.flush();
-            }
-        });
-        format!("http://127.0.0.1:{port}/app-1.0.tar.gz")
-    }
-
-    /// One top-level dir holding a single-package workspace.
-    fn single_root_tarball() -> Vec<u8> {
-        tar_gz(&[
-            (
-                "app-1.0/Cargo.toml",
-                "[package]\nname = \"planned\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
-            ),
-            ("app-1.0/src/main.rs", "fn main() {}\n"),
-            (
-                "app-1.0/Cargo.lock",
-                "version = 4\n\n[[package]]\nname = \"planned\"\nversion = \"0.1.0\"\n",
-            ),
-        ])
-    }
-
-    /// Two members, and a Cargo.lock that is STALE: it pins `helper` at
-    /// 0.1.0 while the manifest says 0.2.0, so `cargo metadata --locked`
-    /// refuses it until `app_lock` replaces it.
-    fn workspace_tarball() -> Vec<u8> {
-        tar_gz_with_links(
-            &[
-            ("app-1.0/Cargo.toml", "[workspace]\nmembers = [\"tool\", \"helper\"]\nresolver = \"2\"\n"),
-            (
-                "app-1.0/tool/Cargo.toml",
-                "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nhelper = { path = \"../helper\" }\n",
-            ),
-            ("app-1.0/tool/src/main.rs", "fn main() {}\n"),
-            ("app-1.0/helper/Cargo.toml", "[package]\nname = \"helper\"\nversion = \"0.2.0\"\nedition = \"2021\"\n"),
-            ("app-1.0/helper/src/lib.rs", ""),
-            ("app-1.0/Cargo.lock", STALE_LOCK),
-            ],
-            // A symlink the tarball itself planted, pointing clean out.
-            &[("app-1.0/out", "/etc")],
-        )
-    }
-
-    const STALE_LOCK: &str = "version = 4\n\n[[package]]\nname = \"helper\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\n \"helper\",\n]\n";
-    const FIXED_LOCK: &str = "version = 4\n\n[[package]]\nname = \"helper\"\nversion = \"0.2.0\"\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\n \"helper\",\n]\n";
-
-    fn stage_root(st: &ApiState) -> std::path::PathBuf {
-        st.data_dirs.as_ref().unwrap().root.join("app-stage")
-    }
-
-    /// Nothing may outlive the call: the guard removes the per-call dir on
-    /// every path, so `app-stage/` is left with no children.
-    fn assert_no_staged_tree(st: &ApiState) {
-        let root = stage_root(st);
-        let left: Vec<String> = std::fs::read_dir(&root)
-            .map(|d| {
-                d.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert!(left.is_empty(), "staged trees outlived the call: {left:?}");
-    }
-
-    #[test]
-    fn rust_plan_fetches_and_plans_a_verified_tarball_without_an_app_dir() {
-        let st = state_with_dirs(Some("dev"));
-        let bytes = single_root_tarball();
-        let url = serve_bytes(bytes.clone());
-        let body = json!({
-            "closure": "c",
-            "registry": "dev",
-            "app_url": url,
-            "app_sha256": sha256_of(&bytes),
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
+        let body = json!({ "metadata": PLANNED_META, "lock": "version = 4\n", "closure": "c", "registry": "dev" });
+        let r = post_rust_plan(&st, Role::Submitter, &body);
         assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(r.body["apply"], false, "{}", r.body);
-        assert_eq!(r.body["root_filed"], true, "{}", r.body);
+        assert_eq!(r.body["apply"], json!(false), "{}", r.body);
         assert!(r.body["digest"].as_str().is_some_and(|d| !d.is_empty()), "{}", r.body);
-        // Nothing persisted may name the scratch dir.
-        assert!(!r.body.to_string().contains("app-stage"), "{}", r.body);
-        assert_no_staged_tree(&st);
     }
 
+    /// The server tree forms are gone: S1 of the 2026-10-05 review was cargo
+    /// run here on a tree a Submitter supplied, by fetch or by a data-root path.
     #[test]
-    fn rust_plan_refuses_a_fetch_without_both_app_url_and_app_sha256() {
+    fn rust_plan_refuses_every_server_side_tree_argument() {
         let st = state_with_dirs(Some("dev"));
-        for partial in [json!({}), json!({ "app_url": "http://x/a.tar.gz" }), json!({ "app_sha256": "ab" })] {
-            let mut body = json!({ "closure": "c", "registry": "dev" });
-            for (k, v) in partial.as_object().unwrap() {
-                body[k] = v.clone();
-            }
-            let r = post_rust_plan(&st, Role::Curator, &body);
+        let root = st.data_dirs.as_ref().unwrap().root.clone();
+        for field in ["app_dir", "app_lock", "app_subdir"] {
+            let mut body = json!({ "metadata": PLANNED_META, "lock": "", "closure": "c", "registry": "dev" });
+            body[field] = json!(root.to_str().unwrap());
+            let r = post_rust_plan(&st, Role::Submitter, &body);
             assert_eq!(r.status, 400, "{}", r.body);
-            let e = err_of(&r);
-            assert!(e.contains("app_url") && e.contains("app_sha256"), "{e}");
+            let e = r.body["error"].as_str().unwrap_or_default().to_string();
+            assert!(e.contains(field) && e.contains("caller's side"), "{e}");
         }
-        assert!(st.journal().closure_by_name("c").unwrap().is_none());
-    }
-
-    #[test]
-    fn rust_plan_refuses_a_non_http_app_url() {
-        let st = state_with_dirs(Some("dev"));
-        let body = json!({
-            "closure": "c",
-            "registry": "dev",
-            "app_url": "file:///etc/shadow",
-            "app_sha256": "ab",
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400, "{}", r.body);
-        assert!(err_of(&r).contains("http:// or https://"), "{}", r.body);
-    }
-
-    #[test]
-    fn rust_plan_refuses_a_sha256_mismatch_and_leaves_no_staged_tree() {
-        let st = state_with_dirs(Some("dev"));
-        let bytes = single_root_tarball();
-        let url = serve_bytes(bytes);
-        let body = json!({
-            "closure": "c",
-            "registry": "dev",
-            "app_url": url,
-            "app_sha256": "ab".repeat(32),
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400, "{}", r.body);
-        let e = err_of(&r);
-        assert!(e.contains("sha256 mismatch") && e.contains(&"ab".repeat(32)), "{e}");
-        assert!(st.journal().closure_by_name("c").unwrap().is_none());
-        assert_no_staged_tree(&st);
-    }
-
-    #[test]
-    fn rust_plan_refuses_a_tarball_with_more_than_one_top_level_dir() {
-        let st = state_with_dirs(Some("dev"));
-        let bytes = tar_gz(&[("a/Cargo.toml", ""), ("b/Cargo.toml", "")]);
-        let url = serve_bytes(bytes.clone());
-        let body = json!({
-            "closure": "c",
-            "registry": "dev",
-            "app_url": url,
-            "app_sha256": sha256_of(&bytes),
-        });
-        let r = post_rust_plan(&st, Role::Curator, &body);
-        assert_eq!(r.status, 400, "{}", r.body);
-        assert!(err_of(&r).contains("exactly one top-level directory"), "{}", r.body);
-        assert_no_staged_tree(&st);
-    }
-
-    #[test]
-    fn rust_plan_app_subdir_names_the_workspace_member_to_plan() {
-        let st = state_with_dirs(Some("dev"));
-        let bytes = workspace_tarball();
-        let url = serve_bytes(bytes.clone());
-        let base = json!({
-            "closure": "c",
-            "registry": "dev",
-            "app_url": url,
-            "app_sha256": sha256_of(&bytes),
-            "app_subdir": "tool",
-        });
-
-        // The tarball's own lock is stale, so --locked refuses it and the
-        // workspace root's lock is the one cargo complains about.
-        let r = post_rust_plan(&st, Role::Curator, &base);
-        assert_eq!(r.status, 400, "{}", r.body);
-        let e = err_of(&r);
-        assert!(e.contains("cannot update the lock file"), "{e}");
-        assert!(e.contains("tree/app-1.0/Cargo.lock"), "{e}");
-        assert_no_staged_tree(&st);
-
-        // `app_lock` lands on the WORKSPACE ROOT's Cargo.lock -- cargo run
-        // from the member reads that one -- so the same call now plans, and
-        // plans the version the override pins.
-        let mut fixed = base.clone();
-        fixed["app_lock"] = json!(FIXED_LOCK);
-        let r = post_rust_plan(&st, Role::Curator, &fixed);
-        assert_eq!(r.status, 200, "{}", r.body);
-        let changes = r.body["changes"].as_array().unwrap();
-        let helper = changes.iter().find(|c| c["crate"] == "helper").unwrap();
-        assert_eq!(helper["version"], "0.2.0", "{}", r.body);
-        let root = changes.iter().find(|c| c["root"] == json!(true)).unwrap();
-        assert_eq!(root["name"], "tool", "{}", r.body);
-        assert_no_staged_tree(&st);
-    }
-
-    #[test]
-    fn rust_plan_refuses_an_app_subdir_that_escapes_the_fetched_tree() {
-        let st = state_with_dirs(Some("dev"));
-        let bytes = workspace_tarball();
-        let url = serve_bytes(bytes.clone());
-        let sha = sha256_of(&bytes);
-        let base = |sub: &str| {
-            json!({
-                "closure": "c",
-                "registry": "dev",
-                "app_url": &url,
-                "app_sha256": &sha,
-                "app_subdir": sub,
-                "app_lock": FIXED_LOCK,
-            })
-        };
-        // `..` out, an absolute path that ignores the base, and a symlink
-        // the tarball itself planted -- canonicalize catches all three.
-        for sub in ["../..", "/etc", "out"] {
-            let r = post_rust_plan(&st, Role::Curator, &base(sub));
-            assert_eq!(r.status, 400, "{}", r.body);
-            assert!(err_of(&r).contains("outside the fetched source tree"), "{}: {}", sub, r.body);
-            assert_no_staged_tree(&st);
-        }
-        // A member that is not there, and one with no manifest.
-        let r = post_rust_plan(&st, Role::Curator, &base("nope"));
-        assert_eq!(r.status, 400, "{}", r.body);
-        assert!(err_of(&r).contains("app_subdir \"nope\""), "{}", r.body);
-        let r = post_rust_plan(&st, Role::Curator, &base("tool/src"));
-        assert_eq!(r.status, 400, "{}", r.body);
-        assert!(err_of(&r).contains("holds no Cargo.toml"), "{}", r.body);
-        assert_no_staged_tree(&st);
-    }
-
-    #[test]
-    fn rust_plan_refuses_app_lock_and_app_subdir_alongside_an_explicit_app_dir() {
-        let st = state_with_dirs(Some("dev"));
-        let app = data_root(&st).join("state/upstream-watcher/work/x/src/x-1.0");
-        std::fs::create_dir_all(&app).unwrap();
-        for field in ["app_lock", "app_subdir"] {
-            let mut body = json!({
-                "app_dir": app.to_str().unwrap(),
-                "closure": "c",
-                "registry": "dev",
-            });
-            body[field] = json!("whatever");
-            let r = post_rust_plan(&st, Role::Curator, &body);
-            assert_eq!(r.status, 400, "{}", r.body);
-            let e = err_of(&r);
-            assert!(e.contains(field) && e.contains("only accepted with app_url"), "{e}");
-        }
+        assert!(!root.join("app-stage").exists());
     }
 
     // ---- seed-from-url (validation/auth; the fetch happy path needs
