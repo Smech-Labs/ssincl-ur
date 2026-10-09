@@ -58,7 +58,7 @@ Not implemented: `PerSlice` layout (refused at `open_at` with `Error::Unsupporte
 ## Key invariants
 
 - Output is an OCI image layout: every blob filename equals the sha256 of its own bytes; index -> manifest -> config resolve to real blobs; mediaTypes are the OCI v1 ones. Conformance is checked structurally and by a real runtime (crun), not by an independent validator.
-- The layer is uncompressed (`application/vnd.oci.image.layer.v1.tar`), so the layer descriptor digest and the config `diff_id` are the same value.
+- The layer is zstd-compressed (`application/vnd.oci.image.layer.v1.tar+zstd`) with pkg-payload's pinned framing (multithreaded, fixed job size and overlap), so its bytes do not depend on the worker count. The layer descriptor digest is over the compressed bytes and the config `diff_id` over the uncompressed tar; one writing pass computes both. A `RootfsTarGz` artifact stays gzip, which is what WSL reads.
 - Deterministic: the layer tar has fixed mtime, uid/gid 0, empty owner names, entries sorted by path (parents before children); permission bits are carried over. Directories no package declares take the process umask, so `pkg compose` pins it to 022 before composing (the dispatcher units' own value); a hand-run compose matches a dispatcher one. The config omits `created`. The same closure composes to the same manifest digest and a byte-identical `index.json`.
 - Device nodes, fifos and sockets are not put in the layer; the runtime supplies `/dev`. Non-UTF-8 staged paths are refused.
 - The package database (`var/lib/pkg/installed/`) is recorded before prebake and lives inside the layer, so `pkg` in the container sees its own packages.
