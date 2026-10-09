@@ -197,16 +197,27 @@ All require `viewer`.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/v1/repro-tests/summary` | Distinct builds tested, how many have a `(host, environment)` pair whose newest result is each verdict, and the newest report time. |
-| `GET /api/v1/repro-tests/builds?verdict=&name=&limit=` | Per record, newest first: name, version, release, each pair's newest verdict, and the newest result time. `verdict` keeps records with at least one pair at that verdict. |
+| `GET /api/v1/repro-tests/summary` | Distinct current builds tested, how many have a `(host, environment)` pair whose newest result is each verdict, and the newest report time. |
+| `GET /api/v1/repro-tests/builds?verdict=&name=&current=&limit=` | Per record, newest first: name, version, release, each pair's newest verdict, and the newest result time. `verdict` keeps records with at least one pair at that verdict; `current=true` keeps current builds only. |
+| `GET /api/v1/repro-tests/cleared?limit=` | Superseded builds that did not reproduce whose current build has, newest verification first: the old build with its pairs, the current build, and the result that verified it. |
 | `GET /api/v1/repro-tests/builds/{record}` | Every result for the record, newest first, with host, environment and run id. |
 | `GET /api/v1/repro-tests/runs?host=&limit=` | Run summaries, newest first, with their verdict counts. |
 | `GET /api/v1/repro-tests/runs/{run_id}` | The full run: report, host, derived counts, which artifacts are present. |
 | `GET /api/v1/repro-tests/runs/{run_id}/artifacts/{name}` | The artifact, served as image test artifacts are. |
 
+A **current** build is one a realizing stage repo pins now, the same set
+`next` hands out from. Results for an older build stay until its record
+leaves every repo (see Retention), but a newer pin has made its verdict
+history: no one acts on a superseded build. So the summary counts current
+builds only. A superseded build that failed is **cleared** once its
+package's current build has a result and every pair of that build reads
+`reproduced`; a current build no pair has tested yet clears nothing. With
+no realizing repo root on disk every build counts as current, so a
+missing mount hides nothing.
+
 dispatch-web shows them on a page of its own, "Reproducibility": the
-summary, the builds whose newest result is not `reproduced` with their
-evidence, and the recent runs.
+summary, the current builds whose newest result is not `reproduced` with
+their evidence, the recently cleared builds, and the recent runs.
 
 ## Choosing what to rebuild
 
