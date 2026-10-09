@@ -211,7 +211,7 @@ fn compose_merged_writes_a_wired_image_layout_and_dispatches_prebake() {
     );
     assert_eq!(
         manifest["layers"][0]["mediaType"],
-        "application/vnd.oci.image.layer.v1.tar"
+        "application/vnd.oci.image.layer.v1.tar+zstd"
     );
 
     let config = read_json(&blob(
@@ -220,12 +220,14 @@ fn compose_merged_writes_a_wired_image_layout_and_dispatches_prebake() {
     ));
     assert_eq!(config["architecture"], "amd64");
     assert_eq!(config["rootfs"]["type"], "layers");
-    // Uncompressed layer: the diff_id and the layer descriptor digest are
-    // the same value, and nothing else would be self-consistent.
+    // The descriptor names the compressed blob, the diff_id its tar.
+    let ldigest = manifest["layers"][0]["digest"].as_str().unwrap();
+    let tar = unzstd(&blob(&layout, ldigest));
     assert_eq!(
         config["rootfs"]["diff_ids"][0],
-        manifest["layers"][0]["digest"]
+        format!("sha256:{}", sha256_hex(&tar))
     );
+    assert_ne!(config["rootfs"]["diff_ids"][0], ldigest);
 
     // The fixture ships /usr/lib/libfoo.so.1, which matches the default
     // ldconfig rule. Assert dispatch, not exec success -- the sandbox
@@ -294,8 +296,7 @@ fn the_layer_carries_the_staged_modes_and_normalizes_ownership() {
     let (layout, _) = compose_fixture(tmp.path());
     let digest = compose_oci::read_layer_digest(&layout).unwrap();
 
-    let f = std::fs::File::open(blob(&layout, &digest)).unwrap();
-    let mut archive = tar::Archive::new(f);
+    let mut archive = tar::Archive::new(Cursor::new(unzstd(&blob(&layout, &digest))));
     let mut modes: BTreeMap<String, u32> = BTreeMap::new();
     for e in archive.entries().unwrap() {
         let e = e.unwrap();
@@ -400,8 +401,7 @@ fn the_layer_carries_the_package_database() {
     let (layout, _) = compose_fixture(tmp.path());
     let digest = compose_oci::read_layer_digest(&layout).unwrap();
 
-    let f = std::fs::File::open(blob(&layout, &digest)).unwrap();
-    let mut archive = tar::Archive::new(f);
+    let mut archive = tar::Archive::new(Cursor::new(unzstd(&blob(&layout, &digest))));
     let names: Vec<String> = archive
         .entries()
         .unwrap()
@@ -423,6 +423,10 @@ fn the_layer_carries_the_package_database() {
     );
 }
 
+fn unzstd(path: &Path) -> Vec<u8> {
+    zstd::decode_all(std::fs::File::open(path).unwrap()).unwrap()
+}
+
 fn gunzip(path: &Path) -> Vec<u8> {
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap())
@@ -432,7 +436,7 @@ fn gunzip(path: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn a_rootfs_tarball_is_the_image_layer_gzipped() {
+fn a_rootfs_tarball_is_the_image_layer_tar_gzipped() {
     let tmp = tempfile::tempdir().unwrap();
     let (layout, _) = compose_fixture(&tmp.path().join("oci"));
     let (rootfs, triggers) =
@@ -442,7 +446,7 @@ fn a_rootfs_tarball_is_the_image_layer_gzipped() {
     let digest = compose_oci::read_layer_digest(&layout).unwrap();
     assert_eq!(
         gunzip(&rootfs),
-        std::fs::read(blob(&layout, &digest)).unwrap(),
+        unzstd(&blob(&layout, &digest)),
         "the two shapes of one closure must carry the same tree"
     );
     assert!(triggers.results.iter().any(|r| r.rule_name.contains("ldconfig")));
@@ -521,7 +525,8 @@ fn unpack_refuses_a_layer_modified_after_compose() {
     let digest = compose_oci::read_layer_digest(&layout).unwrap();
     let path = blob(&layout, &digest);
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[600] ^= 1;
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
     std::fs::write(&path, bytes).unwrap();
 
     let err = compose_oci::bundle::unpack(
@@ -617,8 +622,10 @@ fn read_layer_digest_errors_without_an_index() {
     );
 }
 
-/// An image layout around a hand-built layer, blob named by its real digest.
-fn layout_with_layer(root: &Path, layer: &[u8]) -> (std::path::PathBuf, String) {
+/// An image layout around a hand-built tar, zstd-compressed as a layer and
+/// named by its real digest.
+fn layout_with_layer(root: &Path, tar: &[u8]) -> (std::path::PathBuf, String) {
+    let layer = &zstd::encode_all(tar, 0).unwrap()[..];
     let ldigest = format!("sha256:{}", sha256_hex(layer));
     let manifest = serde_json::json!({"layers": [{"digest": ldigest}]}).to_string();
     let layout = layout_with_manifest(root, manifest.as_bytes());

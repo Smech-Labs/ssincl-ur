@@ -34,7 +34,7 @@ pub enum OciArtifact {
     /// An OCI image-layout directory.
     #[default]
     ImageLayout,
-    /// The merged layer as one gzip tar: a WSL distribution; `spec` is unread.
+    /// The merged layer's tar gzipped: a WSL distribution; `spec` is unread.
     RootfsTarGz,
 }
 
@@ -175,8 +175,8 @@ impl OciComposer<'_, '_> {
 
         // Renamed into blobs/sha256/ once the writing pass has hashed it.
         let staged_layer = self.output.join(".layer.tar.tmp");
-        let blob = layer::write_layer(&self.staging_dir, &staged_layer)?;
-        image::write_layout(&self.output, &staged_layer, &blob, &self.spec)?;
+        let layer = layer::write_layer(&self.staging_dir, &staged_layer)?;
+        image::write_layout(&self.output, &staged_layer, &layer, &self.spec)?;
 
         Ok(CompositionOutput {
             artifact: self.output.clone(),

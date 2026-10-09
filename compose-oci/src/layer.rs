@@ -1,5 +1,5 @@
-//! The layer: a staged tree as one deterministic, uncompressed tar stream,
-//! hashed as it is written. Only permission bits come from the tree.
+//! The layer: a staged tree as one deterministic zstd-compressed tar
+//! stream, hashed as it is written. Only permission bits come from the tree.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -18,6 +18,18 @@ pub struct Blob {
     pub size: u64,
 }
 
+/// Pinned zstd framing, pkg-payload's, so the bytes do not depend on the
+/// worker count.
+const LAYER_JOB_SIZE: u32 = 8_388_608;
+const LAYER_OVERLAP_LOG: u32 = 6;
+
+/// A written layer: the compressed blob and the `diff_id` of its tar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Layer {
+    pub blob: Blob,
+    pub diff_id: String,
+}
+
 /// What a staged path becomes in the tar stream.
 enum Staged {
     Dir { mode: u32 },
@@ -25,15 +37,33 @@ enum Staged {
     Symlink { target: PathBuf },
 }
 
-/// Write `staging` as a deterministic tar stream at `out`, returning the
-/// blob identity of the bytes written.
-pub fn write_layer(staging: &Path, out: &Path) -> Result<Blob, Error> {
+/// Write `staging` as a deterministic zstd tar stream at `out`, returning
+/// the compressed blob's identity and the uncompressed tar's digest.
+pub(crate) fn write_layer(staging: &Path, out: &Path) -> Result<Layer, Error> {
     let file = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
-    let mut sink = HashWriter::new(io::BufWriter::new(file));
-    write_tar(staging, &mut sink, out)?;
-    sink.flush().map_err(|e| Error::io(out, e))?;
+    let compressed = HashWriter::new(io::BufWriter::new(file));
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    let encoder = zstd_encoder(compressed, workers).map_err(|e| Error::io(out, e))?;
+    let mut tar_sink = HashWriter::new(encoder);
+    write_tar(staging, &mut tar_sink, out)?;
 
-    Ok(sink.finish())
+    let (encoder, tar_blob) = tar_sink.into_parts();
+    let mut compressed = encoder.finish().map_err(|e| Error::io(out, e))?;
+    compressed.flush().map_err(|e| Error::io(out, e))?;
+    Ok(Layer {
+        blob: compressed.finish(),
+        diff_id: tar_blob.digest,
+    })
+}
+
+fn zstd_encoder<W: Write>(out: W, workers: u32) -> io::Result<zstd::stream::write::Encoder<'static, W>> {
+    use zstd::stream::raw::CParameter;
+    let mut encoder = zstd::stream::write::Encoder::new(out, 0)?;
+    // Multithreaded even at one worker, so the framing never changes.
+    encoder.multithread(workers.max(1))?;
+    encoder.set_parameter(CParameter::JobSize(LAYER_JOB_SIZE))?;
+    encoder.set_parameter(CParameter::OverlapSizeLog(LAYER_OVERLAP_LOG))?;
+    Ok(encoder)
 }
 
 /// The blob identity of an existing file's bytes.
@@ -44,7 +74,7 @@ pub(crate) fn digest_of_file(path: &Path) -> Result<Blob, Error> {
     Ok(sink.finish())
 }
 
-/// Write the [`write_layer`] stream gzip-compressed at `out`, with the gzip
+/// Write the [`write_layer`] tar stream gzip-compressed at `out`, with the gzip
 /// header pinned (mtime 0, no name, OS 255) for reproducibility.
 pub fn write_rootfs_gz(staging: &Path, out: &Path) -> Result<(), Error> {
     let file = std::fs::File::create(out).map_err(|e| Error::io(out, e))?;
@@ -180,10 +210,15 @@ impl<W: Write> HashWriter<W> {
     }
 
     fn finish(self) -> Blob {
-        Blob {
+        self.into_parts().1
+    }
+
+    fn into_parts(self) -> (W, Blob) {
+        let blob = Blob {
             digest: format!("sha256:{}", hex::encode(self.hasher.finalize())),
             size: self.written,
-        }
+        };
+        (self.inner, blob)
     }
 }
 
@@ -225,6 +260,22 @@ mod tests {
     }
 
     #[test]
+    fn the_zstd_framing_does_not_depend_on_the_worker_count() {
+        // Over two job sizes, so the stream really is split into jobs.
+        let data: Vec<u8> = (0..(2 * LAYER_JOB_SIZE as usize + 4096))
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let compress = |workers| {
+            let mut e = zstd_encoder(Vec::new(), workers).unwrap();
+            e.write_all(&data).unwrap();
+            e.finish().unwrap()
+        };
+        let one = compress(1);
+        assert_eq!(one, compress(4));
+        assert_eq!(zstd::decode_all(&one[..]).unwrap(), data);
+    }
+
+    #[test]
     fn walk_orders_parents_before_children_and_classifies_by_type() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("usr/bin")).unwrap();
@@ -251,7 +302,8 @@ mod tests {
     }
 
     fn read_back(layer: &Path) -> BTreeMap<String, (EntryType, u32, Option<String>)> {
-        let mut archive = tar::Archive::new(std::fs::File::open(layer).unwrap());
+        let file = std::fs::File::open(layer).unwrap();
+        let mut archive = tar::Archive::new(zstd::stream::read::Decoder::new(file).unwrap());
         archive
             .entries()
             .unwrap()
@@ -287,9 +339,11 @@ mod tests {
             .status()
             .is_ok_and(|s| s.success());
 
-        let out = d.path().join("layer.tar");
-        let blob = write_layer(&st, &out).unwrap();
-        assert_eq!(blob, digest_of_file(&out).unwrap());
+        let out = d.path().join("layer.tar.zst");
+        let layer = write_layer(&st, &out).unwrap();
+        assert_eq!(layer.blob, digest_of_file(&out).unwrap());
+        let tar = zstd::decode_all(std::fs::File::open(&out).unwrap()).unwrap();
+        assert_eq!(layer.diff_id, format!("sha256:{}", hex::encode(Sha256::digest(&tar))));
 
         let got = read_back(&out);
         assert_eq!(got["usr/bin/su"].0, EntryType::Regular);

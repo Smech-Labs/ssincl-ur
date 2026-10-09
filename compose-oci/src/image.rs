@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::Error;
-use crate::layer::Blob;
+use crate::layer::{Blob, Layer};
 
-pub(crate) const MEDIA_LAYER_TAR: &str = "application/vnd.oci.image.layer.v1.tar";
+pub(crate) const MEDIA_LAYER_TAR_ZSTD: &str = "application/vnd.oci.image.layer.v1.tar+zstd";
 pub(crate) const MEDIA_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 pub(crate) const MEDIA_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 pub(crate) const MEDIA_INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -128,7 +128,7 @@ struct RuntimeConfig {
 struct RootFs {
     #[serde(rename = "type")]
     kind: String,
-    /// Equal to the layer descriptor digests, the layer being uncompressed.
+    /// Digests of the uncompressed layer tars.
     diff_ids: Vec<String>,
 }
 
@@ -137,13 +137,13 @@ struct RootFs {
 pub fn write_layout(
     root: &Path,
     layer_tmp: &Path,
-    layer: &Blob,
+    layer: &Layer,
     spec: &ImageSpec,
 ) -> Result<String, Error> {
     let blobs = root.join("blobs").join("sha256");
     std::fs::create_dir_all(&blobs).map_err(|e| Error::io(&blobs, e))?;
 
-    let layer_dest = blobs.join(hex_of(&layer.digest)?);
+    let layer_dest = blobs.join(hex_of(&layer.blob.digest)?);
     std::fs::rename(layer_tmp, &layer_dest).map_err(|e| Error::io(&layer_dest, e))?;
 
     let config = ImageConfig {
@@ -156,7 +156,7 @@ pub fn write_layout(
         },
         rootfs: RootFs {
             kind: "layers".into(),
-            diff_ids: vec![layer.digest.clone()],
+            diff_ids: vec![layer.diff_id.clone()],
         },
     };
     let config_blob = put_json(&blobs, &config, "image config")?;
@@ -165,7 +165,7 @@ pub fn write_layout(
         schema_version: 2,
         media_type: MEDIA_MANIFEST.into(),
         config: Descriptor::new(MEDIA_CONFIG, &config_blob),
-        layers: vec![Descriptor::new(MEDIA_LAYER_TAR, layer)],
+        layers: vec![Descriptor::new(MEDIA_LAYER_TAR_ZSTD, &layer.blob)],
     };
     let manifest_blob = put_json(&blobs, &manifest, "image manifest")?;
 

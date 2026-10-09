@@ -66,7 +66,8 @@ pub fn unpack(
 /// `tar::Archive::unpack`, entry by entry so a failure names the entry.
 fn extract(layer: &Path, rootfs: &Path) -> Result<(), Error> {
     let file = std::fs::File::open(layer).map_err(|e| Error::io(layer, e))?;
-    let mut archive = tar::Archive::new(std::io::BufReader::new(file));
+    let decoder = zstd::stream::read::Decoder::new(file).map_err(|e| Error::io(layer, e))?;
+    let mut archive = tar::Archive::new(decoder);
     archive.set_preserve_permissions(true);
     archive.set_overwrite(true);
     let rootfs = &rootfs.canonicalize().map_err(|e| Error::io(rootfs, e))?;
