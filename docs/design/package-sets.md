@@ -384,9 +384,21 @@ a meaningful operation -- "mark manual" -- rather than a no-op, matching
 apt semantics. It is the standard and familiar way to pin a
 transitively-arrived package against future orphaning.
 
-Symmetrically, `pkg remove +dev-tools` drops the set root; its members
-that no other root reaches become removal candidates on the same
-converge.
+Symmetrically, `pkg remove +dev-tools` drops the set root and removes
+what the set pulled in, mirroring `pkg install +dev-tools`:
+
+```
+reach    = closure(installed members of the dropped set)
+keep     = closure(remaining roots + installed - reach)
+remove   = reach - keep
+```
+
+A package the set never reached is not a candidate, even when no root
+reaches it either: an unrooted package laid down by a compose, or one a
+removal orphaned earlier, is `pkg autoremove`'s to take, not a set
+drop's. Whatever an installed package outside the set still needs stays.
+The dropped set must itself resolve; if the chain no longer defines it,
+the root is dropped and nothing is removed.
 
 ## Validation
 

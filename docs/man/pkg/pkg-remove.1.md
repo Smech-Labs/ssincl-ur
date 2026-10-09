@@ -37,14 +37,21 @@ those is a separate decision, and you make it with pkg-autoremove(1).
 
 ## Dropping a set
 
-A set reference drops the set root, and that's all it does directly. Nothing
-gets removed by name. Instead, the orphan sweep runs right away, on the same
-command, against the roots as they'll be after the drop. Members that no other
-root still reaches go with it.
+A set reference drops the set root and undoes what installing the set did.
+Everything the set's members reach among the installed packages is a
+candidate. A candidate stays if another selection root still reaches it, or if
+any installed package outside the set still needs it. The rest goes, on the
+same command.
 
 That's the whole point of a set root. Its members are kept alive by the root,
 not by you having named each of them. Take the root away, and what only it
 was holding goes too.
+
+Nothing the set never reached is touched. A package that no root explains,
+left behind by an earlier removal or laid down by the image you installed
+from, stays put; pruning those is pkg-autoremove(1)'s job. If the chain no
+longer defines the set, its membership is unknown, so the root is dropped and
+nothing is removed.
 
 A set never takes a repository qualifier: `+dev-tools@Common` is a grammar
 error.
@@ -82,8 +89,8 @@ skipped. Pick `--cascade` when you want the dependents gone as well, and
 # OPTIONS
 
 `--dry-run`
-:   Compute and print the plan, including the orphan sweep a set drop would
-    trigger, and change nothing. The root drop is simulated in memory, so the
+:   Compute and print the plan, including what a set drop would
+    remove, and change nothing. The root drop is simulated in memory, so the
     preview is accurate without writing anything. A dry run never refuses:
     whatever would block the real removal is listed under `blocked` (and
     `blocked_by` in JSON). Run as a regular user, the running-process scan
@@ -142,8 +149,8 @@ or, if you know better than the scan:
     pkg remove +xfce --dry-run
     pkg remove +xfce
 
-The dry run shows both halves: the root that would be dropped, and the sweep
-that would follow.
+The dry run shows both halves: the root that would be dropped, and the packages
+that would go with it.
 
 ## Keeping one member of a set you're dropping
 
@@ -160,7 +167,8 @@ that would follow.
 
     pkg remove +monitoring htop
 
-The package is removed directly. The set root is dropped and swept.
+The package is removed directly. The set root is dropped and what it pulled
+in goes.
 
 ## Non-interactive
 

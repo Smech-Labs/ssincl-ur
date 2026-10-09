@@ -150,16 +150,17 @@ See pkg-list(1).
 ## Keeping one member after leaving the set
 
     pkg install htop        # promote htop to an explicit package root
-    pkg remove +monitoring  # drop the set root; htop survives the sweep
+    pkg remove +monitoring  # drop the set root; htop stays
 
 ## Removing a set
 
     pkg remove +xfce --dry-run
     pkg remove +xfce
 
-Dropping a set root runs the orphan sweep in the same command, so members no
-other root reaches go with it. Removing a plain package deliberately doesn't
-prune anything.
+Dropping a set root removes what the set pulled in, in the same command,
+except what another root or an installed package outside the set still needs.
+Packages the set never reached are left alone. Removing a plain package
+deliberately doesn't prune anything.
 
 ## Composing from a set
 
