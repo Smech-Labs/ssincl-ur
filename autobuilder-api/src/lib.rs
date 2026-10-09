@@ -43,7 +43,7 @@ pub use types::{
     ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool, Job,
     JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest, RecipeDetail, RecipeFile,
     RecipeName, RecipeSummary, REPRO_TEST_REPORT_SCHEMA, RegistryName, RegistrySummary,
-    ReproTestBuildResult, ReproTestBuildSummary, ReproTestCounts, ReproTestNext,
+    ReproTestBuildResult, ReproTestBuildSummary, ReproTestCleared, ReproTestCounts, ReproTestNext,
     ReproTestNextBuild, ReproTestNextReason, ReproTestOutputs,
     ReproTestPairVerdict, ReproTestReport, ReproTestResult, ReproTestRun, ReproTestRunSummary,
     ReproTestSummary, ReproTestVerdict, Run, RunId, RunSummary,

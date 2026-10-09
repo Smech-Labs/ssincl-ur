@@ -894,6 +894,16 @@ pub struct ReproTestBuildSummary {
     pub latest_result_at: String,
 }
 
+/// A superseded build that did not reproduce, cleared by its package's
+/// current build reproducing on every pair that tested it.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestCleared {
+    pub old: ReproTestBuildSummary,
+    pub current: ReproTestBuildSummary,
+    /// The newest result of `current`, the one that cleared `old`.
+    pub verified_by: ReproTestPairVerdict,
+}
+
 /// Over every build: how many have a pair whose newest result is each
 /// verdict, so one build can count under two verdicts.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
