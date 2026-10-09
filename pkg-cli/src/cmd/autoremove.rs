@@ -2,10 +2,13 @@
 //! closure(roots)`. Everything installed that no selection root still reaches
 //! is removed. See docs/design/package-sets.md "Converge algorithm".
 //!
-//! The sweep is shared with `pkg remove +name`: dropping a set root makes its
-//! now-unreachable members removal candidates on the same converge.
+//! `pkg remove +name` runs a narrower sweep, [`set_drop_at`]: only what the
+//! dropped set reaches is a candidate, so a set removal mirrors its install.
 
-use pkg_resolve::{Goal, Resolver, StateView};
+use std::collections::BTreeSet;
+
+use pkg_format::Manifest;
+use pkg_resolve::{Goal, RepoIndex, Resolver, Selected, StateView};
 use pkg_state::Roots;
 
 use crate::cli::AutoremoveArgs;
@@ -103,6 +106,109 @@ pub fn sweep_at(
         },
     )?;
     Ok(())
+}
+
+/// The removal side of `pkg remove +name`: what the dropped sets reach among
+/// the installed packages, less whatever the remaining roots or any installed
+/// package outside that reach still needs. Unlike [`sweep_at`] it never takes
+/// an orphan the sets did not pull in, and needs no remaining root at all.
+pub fn set_drop_at(
+    ctx: &Ctx,
+    dropped: &[String],
+    remaining: &Roots,
+    dry_run: bool,
+    force: bool,
+    rootfs: &std::path::Path,
+    proc_dir: &std::path::Path,
+) -> Result<(), Error> {
+    let chain = crate::common::build_chain(ctx, false, repo::Facet::Resolve)?;
+    let merged = chain.merged_sets();
+    let mut members: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    for set in dropped {
+        // Without the membership the set's reach is unknown: drop the root,
+        // remove nothing.
+        let expanded = merged.contains(set).then(|| merged.expand(set));
+        let Some(Ok(expanded)) = expanded else {
+            report_nothing(
+                ctx,
+                &format!("+{set} is not resolvable in the current chain; its members are left installed"),
+            );
+            return Ok(());
+        };
+        members.extend(expanded.iter().map(|m| {
+            let (name, sub) = pkg_set::split_package_member(m);
+            (name.to_string(), sub.map(str::to_string))
+        }));
+    }
+    let keep = keep_names(remaining, &chain)?;
+
+    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let installed: Vec<Manifest> = state.list().map(|(_, m)| m.clone()).collect();
+    drop(state);
+    let p = verbose::phase(format!("set drop sweep over {} member(s)", members.len()));
+    let doomed = set_drop_orphans(&installed, &members, &keep)?;
+    p.done_with(format!("{} orphan(s)", doomed.len()));
+
+    if doomed.is_empty() {
+        report_nothing(ctx, "0 orphans -- nothing to remove.");
+        return Ok(());
+    }
+    let goals: Vec<Goal> = doomed.into_iter().map(|s| Goal::Remove(s.id)).collect();
+    super::remove::apply_removal(
+        ctx,
+        &goals,
+        &super::remove::Removal {
+            force,
+            dry_run,
+            op: crate::common::confirm::Op::Autoremove,
+            noun: "orphan removal",
+            rootfs,
+            proc_dir,
+            kind: "autoremove",
+            roots: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// `reach(members) - reach(keep roots + installed outside reach(members))`. A
+/// bare member anchors every installed subpkg of its name, a coordinate only
+/// that subpkg; `keep` is name-level, as the full sweep's is.
+fn set_drop_orphans(
+    installed: &[Manifest],
+    members: &BTreeSet<(String, Option<String>)>,
+    keep: &BTreeSet<String>,
+) -> Result<Vec<Selected>, Error> {
+    let is_member = |m: &Manifest| {
+        members.iter().any(|(name, sub)| {
+            *name == m.package.name && sub.as_ref().is_none_or(|s| *s == m.package.subpkg)
+        })
+    };
+    let candidates = reach(installed, installed.iter().filter(|m| is_member(m)))?;
+    let kept = reach(
+        installed,
+        installed.iter().filter(|m| {
+            keep.contains(&m.package.name) || !candidates.contains(&Selected::from_manifest(m))
+        }),
+    )?;
+    Ok(candidates.difference(&kept).cloned().collect())
+}
+
+/// Every installed instance the anchors reach. Forced so one already-broken
+/// package cannot fail the walk: an edge it relaxes had no installed provider.
+fn reach<'a>(
+    installed: &[Manifest],
+    anchors: impl Iterator<Item = &'a Manifest>,
+) -> Result<BTreeSet<Selected>, Error> {
+    let goals: Vec<Goal> = anchors.map(|m| Goal::Converge(Selected::from_manifest(m))).collect();
+    if goals.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let repo = RepoIndex::from_manifests(installed.iter().cloned());
+    let (closure, _) = Resolver::from_repo(&repo)
+        .resolve_forced(&goals)
+        .map_err(|e| Error::Resolve(e.to_string()))?;
+    Ok(closure.install.into_iter().collect())
 }
 
 /// The sweep removed nothing; `human` says why.

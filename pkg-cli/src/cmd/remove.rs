@@ -97,11 +97,19 @@ pub fn run_at(
         eprintln!("{verb} selection root(s): {}", edit.remove_packages.join(", "));
     }
 
-    // Dropping a set root can orphan its members; converge them away on the
-    // same command. A plain package removal deliberately does not prune (that
-    // is a separate follow-on), so the sweep runs only when a set root moved.
+    // Dropping a set root takes what the set pulled in and nothing else
+    // needs. A plain package removal deliberately does not prune (that is a
+    // separate follow-on), so the sweep runs only when a set root moved.
     if !set_names.is_empty() {
-        super::autoremove::sweep_at(ctx, &effective_roots, args.dry_run, args.force, rootfs, proc_dir)?;
+        super::autoremove::set_drop_at(
+            ctx,
+            &set_names,
+            &effective_roots,
+            args.dry_run,
+            args.force,
+            rootfs,
+            proc_dir,
+        )?;
     }
     Ok(())
 }

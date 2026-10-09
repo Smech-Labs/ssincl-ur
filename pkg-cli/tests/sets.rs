@@ -169,6 +169,58 @@ fn remove_of_a_set_root_plans_its_orphaned_members_only() {
     assert!(st.roots().sets().any(|s| s == "demo"));
 }
 
+/// `remove +set` mirrors `install +set`: it takes what the set pulled in and
+/// nothing outside the set needs, and leaves unrooted packages the set never
+/// reached alone -- even with no other root to converge against.
+#[test]
+fn remove_of_a_set_takes_only_what_the_set_pulled_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    let dep = |name: &str, provides: &[&str], requires: &[&str]| {
+        let mut m = fixture_manifest(name, "1.0.0");
+        for p in provides {
+            m.deps.provides.insert(pkg_format::Capability::soname(*p), Default::default());
+        }
+        for r in requires {
+            m.deps.requires.insert(pkg_format::Capability::soname(*r), "*".to_string());
+        }
+        m
+    };
+    let installed = [
+        dep("app", &[], &["libdep.so.1", "libshared.so.1"]),
+        dep("libdep", &["libdep.so.1"], &[]),
+        dep("libshared", &["libshared.so.1"], &[]),
+        dep("tool", &[], &["libshared.so.1"]),
+        dep("stray", &[], &[]),
+    ];
+    for m in &installed {
+        write_manifest_canonical(&repo, m);
+    }
+    write_sets(&repo, &[("demo", &["app"])]);
+    seed_installed(&state, &installed);
+    record_roots(&state, &[], &["demo"]);
+
+    let out = run(&[
+        "--json", "--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(),
+        "remove", "+demo", "--dry-run",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut removed: Vec<&str> =
+        v["remove"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    removed.sort();
+    assert_eq!(removed, ["app", "libdep"], "{v}");
+
+    // A set the chain no longer defines has no known reach: nothing goes.
+    write_sets(&repo, &[("other", &["stray"])]);
+    let out = run(&[
+        "--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap(),
+        "remove", "+demo", "--dry-run",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("+demo is not resolvable"));
+}
+
 #[test]
 fn set_show_json_reports_how_each_member_resolves() {
     let tmp = tempfile::tempdir().unwrap();
