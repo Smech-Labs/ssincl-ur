@@ -435,6 +435,26 @@ pub fn encode_subpkg_path(name: &str) -> String {
     out
 }
 
+/// Percent-encode a target key, or any `/`-separated repo path, for an HTTP
+/// URL: every byte outside RFC 3986 unreserved and `/`. The literal backslash
+/// of an [`encode_subpkg_path`] escape (`lang/be\x40latin`) becomes `%5C`; a
+/// WHATWG URL parser, the one behind `ureq`, would otherwise read it as `/`.
+pub fn url_path(key: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(key.len());
+    for &b in key.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(b as char),
+            _ => {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
 /// Reverse of [`encode_subpkg_path`]. Rejects malformed escapes,
 /// escapes the encoder never emits (a safe byte, `/`, or NUL), unescaped
 /// unsafe bytes, decoded output that isn't valid UTF-8, and any empty,
@@ -670,6 +690,14 @@ mod tests {
     const SHA: &str = "0011223344556677889900112233445566778899001122334455667788990011";
     const LETTER_SHA: &str =
         "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+
+    #[test]
+    fn url_path_encodes_a_subpkg_escape_and_keeps_the_slashes() {
+        assert_eq!(url_path("pkgs/bash/bin/5.2/1/x86_64/pkg-meta"), "pkgs/bash/bin/5.2/1/x86_64/pkg-meta");
+        let key = pkgs_target_key("acl", "lang/en@boldquot", "2.4.0", 3, "noarch").unwrap();
+        assert_eq!(url_path(&key), "pkgs/acl/lang/en%5Cx40boldquot/2.4.0/3/noarch/pkg-meta");
+        assert_eq!(url_path("a b+c"), "a%20b%2Bc");
+    }
 
     #[test]
     fn layout_error_displays_the_bad_input() {

@@ -1574,6 +1574,24 @@ mod tests {
         );
     }
 
+    /// The `\x40` of an @-locale subpkg dir is a literal backslash, which
+    /// ureq's URL parser rewrites to `/`; every such pkg-meta 404'd and its
+    /// output read as UNVERIFIED (gdk-pixbuf lang/be@latin and the rest).
+    #[test]
+    fn an_at_locale_subpkg_is_percent_encoded_in_the_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let mut urls = BTreeMap::new();
+        urls.insert("Sandcastle-Common".to_string(), "http://h/Sandcastle/Common".to_string());
+        let f = Fetcher { tree_root: root.clone(), base_url: "http://h/Sandcastle".into(), repo_urls: urls };
+        let p = repo_layout::pkgs_path(&root.join("Sandcastle-Common"), "gdk-pixbuf", "lang/be@latin", "2.44.8", 3, "noarch")
+            .unwrap();
+        assert_eq!(
+            f.url_for(&p).ok(),
+            Some("http://h/Sandcastle/Common/pkgs/gdk-pixbuf/lang/be%5Cx40latin/2.44.8/3/noarch/pkg-meta".into())
+        );
+    }
+
     #[test]
     fn split_repo_url_derives_base_and_name() {
         assert_eq!(

@@ -65,10 +65,10 @@ impl Fetcher {
         // the same base and wrong for one that is not -- see `repo_urls`.
         if let Some((repo, rest)) = parts.split_first() {
             if let Some(base) = self.repo_urls.get(repo) {
-                return Ok(format!("{}/{}", base.trim_end_matches('/'), rest.join("/")));
+                return Ok(format!("{}/{}", base.trim_end_matches('/'), repo_layout::url_path(&rest.join("/"))));
             }
         }
-        Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), parts.join("/")))
+        Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), repo_layout::url_path(&parts.join("/"))))
     }
 
     pub(super) fn fetch(&self, path: &Path) -> Result<(), FetchError> {

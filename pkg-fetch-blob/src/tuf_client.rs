@@ -900,7 +900,7 @@ impl TufClient {
                 key: key.to_string(),
             })?
             .clone();
-        let legacy = format!("{}/{}", self.base_url, encode_target_key_for_url(key));
+        let legacy = format!("{}/{}", self.base_url, repo_layout::url_path(key));
         // Known from signed metadata, so refused before any request.
         if target.length > self.target_max_bytes {
             return Err(Error::BodyTooLarge {
@@ -917,7 +917,7 @@ impl TufClient {
             .filter(|base| self.trusted_root().consistent_snapshot && !base.contains('/'))
             .map(|base| {
                 let name = format!("{expected_sha}.{base}");
-                format!("{}/metadata/{}", self.base_url, encode_target_key_for_url(&name))
+                format!("{}/metadata/{}", self.base_url, repo_layout::url_path(&name))
             });
         let (url, reader) = match hashed {
             // A 404 is a repo that predates consistent snapshots; the legacy
@@ -1088,35 +1088,6 @@ impl TufClient {
         let reader = self.get(&url)?;
         read_capped(reader, url, self.metadata_max_bytes)
     }
-}
-
-/// Percent-encode a TUF target key for use as an HTTP URL path.
-///
-/// Target keys carry the subpkg path as produced by
-/// `repo_layout::encode_subpkg_path`, whose `\xNN` escapes embed a
-/// LITERAL backslash (`en@boldquot` -> `en\x40boldquot`). Backslash is
-/// not an RFC 3986 path character, and a WHATWG URL parser (the one
-/// behind `ureq`) rewrites `\` to `/`, corrupting the request path and
-/// 404ing packages that carry such a subpkg (locales like `en@boldquot`,
-/// `sr@latin`). We percent-encode every byte outside the unreserved set,
-/// preserving the `/` separators, so the request path matches what the
-/// repo server stores (`.../en%5Cx40boldquot/...`).
-fn encode_target_key_for_url(key: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(key.len());
-    for &b in key.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                out.push(b as char);
-            }
-            _ => {
-                out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0x0f) as usize] as char);
-            }
-        }
-    }
-    out
 }
 
 /// Fetch a repo's `metadata/1.root.json` verbatim, for an operator who is
@@ -1318,22 +1289,6 @@ mod tests {
         let exp = "2099-01-01T00:00:00Z".to_string();
         let client = TufClient::new("https://example.com/repo/", Root::new(1, exp)).unwrap();
         assert_eq!(client.base_url(), "https://example.com/repo");
-    }
-
-    #[test]
-    fn encode_target_key_percent_encodes_backslash_preserving_slashes() {
-        // Plain keys are unchanged (all-unreserved + slashes).
-        assert_eq!(
-            encode_target_key_for_url("pkgs/bash/bin/5.2/1/x86_64/pkg-meta"),
-            "pkgs/bash/bin/5.2/1/x86_64/pkg-meta"
-        );
-        // A locale subpkg's `\x40` escape (literal backslash) becomes
-        // `%5Cx40`, matching what the repo server serves; `/` separators
-        // survive so the path structure is intact.
-        assert_eq!(
-            encode_target_key_for_url("pkgs/acl/lang/en\\x40boldquot/2.4.0/3/noarch/pkg-meta"),
-            "pkgs/acl/lang/en%5Cx40boldquot/2.4.0/3/noarch/pkg-meta"
-        );
     }
 
     #[test]
