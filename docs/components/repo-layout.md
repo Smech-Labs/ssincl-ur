@@ -70,10 +70,16 @@ pub fn provenance_stub_path(root: &Path, name: &str, subpkg: &str,
                             arch: &str) -> Result<PathBuf, LayoutError>;
 
 /// Compute the URL-path form of the same `pkgs_path` (forward
-/// slashes; no leading slash; suitable for `targets.json` keys
-/// and for HTTP fetch URLs).
+/// slashes; no leading slash; a `targets.json` key). An HTTP fetch
+/// URL takes it through `url_path`.
 pub fn pkgs_target_key(name: &str, subpkg: &str, version: &str,
                        release: u64, arch: &str) -> Result<String, LayoutError>;
+
+/// Percent-encode a target key, or any `/`-separated repo path, for an
+/// HTTP URL: every byte outside RFC 3986 unreserved and `/`. A subpkg
+/// escape's literal backslash (`lang/be\x40latin`) becomes `%5C`, which a
+/// WHATWG URL parser would otherwise read as `/`.
+pub fn url_path(key: &str) -> String;
 
 /// Content-addressed stores beside `data/`, same `<sha[:2]>/<sha[2:4]>/<sha>`
 /// sharding; each `*_path` / `*_target_key` validates the sha, each `*_for`
