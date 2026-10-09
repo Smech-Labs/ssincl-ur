@@ -1143,6 +1143,9 @@ impl StateStore for ClaimRaceStore {
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
         self.inner.set_run_finished_at(id, finished_at)
     }
+    fn reopen_run(&self, id: &RunId) -> Result<(), Error> {
+        self.inner.reopen_run(id)
+    }
     fn list_events(
         &self,
         job_id: &JobId,

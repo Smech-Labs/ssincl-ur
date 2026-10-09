@@ -1621,14 +1621,26 @@ fn reconcile_interrupted_jobs(
         }
     }
 
-    // A run left all-terminal is resumed too, so it still gets finished_at and its run record.
-    let mut candidates = store.list_jobs(&JobFilter {
+    let pending = store.list_jobs(&JobFilter {
         state: Some(JobState::Pending),
         ..Default::default()
     })?;
-    candidates.extend(interrupted);
     let mut runs: Vec<RunId> = Vec::new();
-    for job in candidates {
+    for job in pending {
+        if runs.contains(&job.run_id) {
+            continue;
+        }
+        if let Some(run) = store.get_run(&job.run_id)? {
+            // An older daemon could finish a run whose job its shutdown had
+            // just flagged Interrupted; reopen it so the job runs and cancels.
+            if run.finished_at.is_some() {
+                store.reopen_run(&job.run_id)?;
+            }
+            runs.push(job.run_id);
+        }
+    }
+    // A run left all-terminal is resumed too, so it still gets finished_at and its run record.
+    for job in interrupted {
         if runs.contains(&job.run_id) {
             continue;
         }
@@ -2221,6 +2233,58 @@ mod tests {
             store.get_job(&JobId::from("J1")).unwrap().unwrap().state,
             JobState::Succeeded
         );
+    }
+
+    /// The worker dies in a graceful shutdown that already flagged its job
+    /// Interrupted, so the executor's Running -> Cancelled is refused.
+    struct ShutdownMidBuild(Arc<dyn StateStore>);
+
+    impl crate::worker::WorkerHarness for ShutdownMidBuild {
+        fn spawn(&self, job_id: &JobId) -> Result<crate::worker::WorkerHandle, Error> {
+            Ok(crate::worker::WorkerHandle { job_id: job_id.clone(), pid: 0 })
+        }
+        fn cancel(&self, _: &JobId) -> Result<bool, Error> {
+            Ok(false)
+        }
+        fn wait(&self, h: crate::worker::WorkerHandle) -> Result<crate::worker::WorkerExit, Error> {
+            self.0.update_job_state(&h.job_id, JobState::Interrupted)?;
+            Ok(crate::worker::WorkerExit::Killed { signal: 15 })
+        }
+    }
+
+    fn executor(store: &Arc<dyn StateStore>, harness: Arc<dyn crate::worker::WorkerHarness>) -> crate::executor::RunExecutor {
+        crate::executor::RunExecutor::new(store.clone(), harness, Arc::new(crate::event_bus::EventBus::new(16)), 1)
+    }
+
+    #[test]
+    fn a_job_interrupted_by_shutdown_keeps_its_run_open_and_resumes() {
+        let store = store();
+        make_run(&store, "R1", false);
+        make_job(&store, "J1", "R1", JobState::Pending);
+
+        executor(&store, Arc::new(ShutdownMidBuild(store.clone())))
+            .execute_run(&RunId::from("R1"))
+            .expect("execute");
+        assert!(store.get_run(&RunId::from("R1")).unwrap().unwrap().finished_at.is_none());
+
+        let resume = reconcile_interrupted_jobs(&store, 3).expect("reconcile");
+        assert_eq!(resume, vec![RunId::from("R1")]);
+        executor(&store, Arc::new(crate::worker::NoopWorkerHarness))
+            .execute_run(&RunId::from("R1"))
+            .expect("resume");
+        assert_eq!(store.get_job(&JobId::from("J1")).unwrap().unwrap().state, JobState::Succeeded);
+        assert!(store.get_run(&RunId::from("R1")).unwrap().unwrap().finished_at.is_some());
+    }
+
+    #[test]
+    fn reconcile_reopens_a_finished_run_stranding_a_pending_job() {
+        let store = store();
+        make_run(&store, "R1", true);
+        make_job(&store, "J1", "R1", JobState::Pending);
+
+        let resume = reconcile_interrupted_jobs(&store, 3).expect("reconcile");
+        assert_eq!(resume, vec![RunId::from("R1")]);
+        assert!(store.get_run(&RunId::from("R1")).unwrap().unwrap().finished_at.is_none());
     }
 
     #[test]

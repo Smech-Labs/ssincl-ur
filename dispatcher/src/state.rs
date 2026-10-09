@@ -366,6 +366,9 @@ pub trait StateStore: Send + Sync {
         )
     }
     fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error>;
+    /// Clear `finished_at` so a run the startup reconcile resumes is live
+    /// (cancellable) again.
+    fn reopen_run(&self, id: &RunId) -> Result<(), Error>;
     /// Replay a job's persisted event log starting after `after_id`
     /// (inclusive of all id > after_id; `None` means from the
     /// beginning). Up to `limit` entries are returned, oldest first.
@@ -614,6 +617,9 @@ mod tests {
         }
         fn set_run_finished_at(&self, id: &RunId, finished_at: &str) -> Result<(), Error> {
             self.0.set_run_finished_at(id, finished_at)
+        }
+        fn reopen_run(&self, id: &RunId) -> Result<(), Error> {
+            self.0.reopen_run(id)
         }
         fn list_events(&self, job_id: &JobId, after_id: Option<i64>, limit: usize) -> Result<Vec<(i64, JobEvent)>, Error> {
             self.0.list_events(job_id, after_id, limit)

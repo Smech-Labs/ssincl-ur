@@ -295,6 +295,9 @@ impl StateStore for StubState {
     fn set_run_finished_at(&self, _: &RunId, _: &str) -> Result<(), Error> {
         Err(Error::NotImplemented)
     }
+    fn reopen_run(&self, _: &RunId) -> Result<(), Error> {
+        Err(Error::NotImplemented)
+    }
     fn list_events(
         &self,
         _: &JobId,

@@ -1385,6 +1385,18 @@ impl StateStore for SqliteStateStore {
         Ok(())
     }
 
+    fn reopen_run(&self, id: &RunId) -> Result<(), Error> {
+        let conn = self.lock_conn()?;
+        let n = conn.execute(
+            "UPDATE runs SET finished_at = NULL WHERE id = ?1",
+            params![id.as_str()],
+        )?;
+        if n == 0 {
+            return Err(Error::RunNotFound(id.as_str().to_string()));
+        }
+        Ok(())
+    }
+
     fn list_events(
         &self,
         job_id: &JobId,

@@ -351,6 +351,28 @@ impl RunExecutor {
         }
         self.state.add_run_summary(run_id, &delta)?;
 
+        // A graceful shutdown flips a Running job to Interrupted under us;
+        // the run stays open so the startup reconcile resumes it.
+        let live = self
+            .state
+            .list_jobs(&JobFilter {
+                run_id: Some(run_id.clone()),
+                ..Default::default()
+            })?
+            .iter()
+            .any(|j| {
+                !matches!(
+                    j.state,
+                    JobState::Succeeded | JobState::Failed | JobState::Cancelled | JobState::Skipped
+                )
+            });
+        if live {
+            eprintln!(
+                "converge: run {} left a job unfinished; leaving it open",
+                run_id.as_str()
+            );
+            return Ok(());
+        }
         self.state
             .set_run_finished_at(run_id, &now_rfc3339())?;
         self.write_run_record(run_id);
