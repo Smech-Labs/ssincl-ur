@@ -58,26 +58,24 @@ ripgrep, a CLI we ship.
 
    ```
    rust_plan
-     app_url     = <url>                          # designer-api fetches and
+     app_url     = <url>                          # designer-mcp fetches and
      app_sha256  = <sha>                          # verifies this itself
      closure     = <tool>-<version>-common
      registry    = common
    ```
 
    There are two ways to give it the source. **Prefer the fetch form above:**
-   designer-api downloads `app_url`, refuses it unless the bytes hash to
-   `app_sha256`, unpacks it into its own staging area, plans, and deletes the
-   tree when the call returns. Nothing needs root, and the plan is derived
-   from the same bytes the generated `[[source]]` records a hash for.
-   `app_url` must be `http://` or `https://`.
+   designer-mcp downloads `app_url` on your side, refuses it unless the bytes
+   hash to `app_sha256`, unpacks it under `$XDG_CACHE_HOME/designer-mcp/`
+   (else `~/.cache/designer-mcp/`), and deletes the tree when the call
+   returns. The other way is `app_dir`, a tree you already unpacked, at any
+   absolute path you can read.
 
-   The other way is `app_dir`, a tree already unpacked on the server. It is
-   resolved inside designer-api's own hardened unit and fenced to the
-   deployment data root: a path outside it is refused, and `/home` and `/tmp`
-   do not exist for the service. The data root is `0750 dispatch:dispatch`,
-   so that form belongs to a producer running as `dispatch` --
-   upstream-watcher, which stages the tree itself. An operator or an agent
-   cannot write such a path and should use the fetch form.
+   Either way designer-mcp runs `cargo metadata` as you, under pkg-sandbox
+   (the tree readable but not executable, a fresh `CARGO_HOME`, network on),
+   and sends designer-api only the resulting metadata and `Cargo.lock`.
+   designer-api never runs cargo: a tree's `.cargo/config.toml` can name
+   programs cargo executes. `cargo` must be on your PATH.
 
 3. **Read the `changes` list.** This is the whole point -- see
    [Reading the plan diff](#reading-the-plan-diff). Do not skip to apply
@@ -115,9 +113,10 @@ Same as above with four differences:
 
 - **`app_subdir` names the MEMBER**, not the workspace root. That is how you
   choose which member to plan: it is relative to the single top-level
-  directory the tarball unpacks to, and fenced against it. (On the `app_dir`
-  form, point the path at the member instead.) `plan_app` reads `Cargo.lock`
-  from the workspace root itself, which is also where `app_lock` is written.
+  directory the tarball unpacks to, and must stay inside it. (On the `app_dir`
+  form, point the path at the member instead.) The lock is read from the
+  workspace root, the nearest directory at or above the member holding a
+  `Cargo.lock`, which is also where `app_lock` is written.
 - **`app_url` / `app_sha256` are the Ur Project release tarball**, and every
   internal crate shares it. Each recipe selects its crate with
   `[build] subdir`.

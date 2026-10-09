@@ -359,8 +359,8 @@ differ between distributions (`libfoo`, `foo`, `foo-devel`).
 A package named `rust-*`, or a recipe with a `[rust]` section, is part
 of a lock closure: every crate links its dependencies by exact hash, so
 changing one strands its consumers. Planning or bumping Rust packages
-goes through `rust_plan`, whose source tree must sit inside the
-deployment's data root -- you cannot put it there. Do not bump a
+goes through `rust_plan`, which re-files whole lock closures and is
+the maintainer's call. Do not bump a
 `rust-*` crate and do not file Rust plans; report what needs to change
 and stop. A single-recipe fix to a Rust application's own recipe (a
 `[build]` knob) is ordinary candidate work.

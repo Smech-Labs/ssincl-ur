@@ -223,28 +223,42 @@ directory on the *caller's* side, so the agent-facing spelling stays
 `candidate_submit(closure, name, recipe_path)` and works from a home
 directory.
 
-`rust_plan`'s `app_dir` keeps the same namespace constraint, and there is
-no content form of it -- it is a whole Cargo workspace, not a handful of
-text files. It has a second mode instead: with `app_url` + `app_sha256` and
-no `app_dir`, designer-api fetches the tarball itself, refuses it unless the
-bytes hash to `app_sha256`, unpacks it into
-`data/designer/app-stage/<ulid>/` and plans from there, removing the tree on
-every path out. The only `app_dir` that form accepts is one designer-api
-just wrote, so it satisfies the fence by construction -- the same argument
-that exempts the candidates directory. `app_url` must be `http://` or
-`https://`; a `file://` URL would turn the planner into a reader for any
-path on the server, which is what the fence exists to deny.
+`rust_plan` never runs cargo and never unpacks a tree on the server.
+cargo honours `.cargo/config.toml` from the tree and every ancestor, and
+that config can name programs cargo runs, so resolving an untrusted tree
+is executing it. designer-api takes the resolved graph as data instead:
+`metadata`, the JSON `cargo metadata --format-version 1 --filter-platform
+<triple> --locked` prints for the member being planned, and `lock`, the
+workspace's `Cargo.lock` text, which supplies the crate checksums.
+`app_url` + `app_sha256` name the release tarball the root and workspace
+member recipes source; designer-api records them and does not fetch
+them, since the build verifies the hash when it fetches. The metadata is
+validated before planning: crate and target names are cargo identifiers,
+versions are semver-shaped, checksums are 64 hex digits, and a member's
+manifest path stays inside `workspace_root`. designer-api refuses
+`app_dir`, `app_lock` and `app_subdir`. A caller can still lie in the
+metadata and gains nothing it lacks already: `candidate_submit` files
+arbitrary recipes under the same Submitter role, and both paths file
+through the same submit, build in the same sandbox and promote only
+through a human.
 
-That mode is what makes the tool reachable from outside the data root at
-all: the root is `0750 dispatch:dispatch`, so a client that is not the
-`dispatch` user cannot stage a tree for the `app_dir` form, and before the
-fetch form every release wave needed a root command first. `app_subdir`
-names the workspace member to plan, relative to the single top-level
-directory the tarball unpacks to and fenced against it the same way.
-`app_lock` replaces the staged workspace's `Cargo.lock` before planning, so
-pinning a lock that drifted ahead of the registry is a request argument on
-the record rather than an unrecorded edit to a tree -- and the plan is then
-derived from the same bytes the generated `[[source]]` records a hash for.
+designer-mcp produces `metadata` and `lock` on the caller's side, so the
+tool's arguments are unchanged. `app_dir` names a tree on the caller's
+disk. With `app_url` + `app_sha256` and no `app_dir`, designer-mcp
+fetches the tarball, refuses it unless the bytes hash to `app_sha256`,
+and unpacks it into a scratch directory under the caller's cache
+directory (`$XDG_CACHE_HOME/designer-mcp/`, else `~/.cache/designer-mcp/`),
+removed on every path out. `app_subdir` names the workspace member to
+plan, relative to the single top-level directory the tarball unpacks to;
+`app_lock` replaces that workspace's `Cargo.lock` first, so pinning a
+lock that drifted ahead of the registry is a request argument on the
+record rather than an edit to a tree. Either way designer-mcp runs
+`cargo metadata` under pkg-sandbox: the tree readable but not
+executable, a fresh empty `CARGO_HOME` as the only writable path, the
+toolchain, the TLS roots and DNS config wherever they resolve, and host
+network, since cargo downloads each dependency's manifest.
+upstream-watcher hands its unpacked release over as `app_dir` through
+designer-mcp, so a watched upstream's tarball gets the same containment.
 
 `rust_plan` reads the registry's `recipes/` to learn each crate's
 canonical N-V-R. A recipe it cannot use there -- an unreadable
@@ -298,7 +312,8 @@ have designer guess at it.
 in `docs/design/rust-packaging.md`).
 
 - **Resolver.** `cargo metadata --filter-platform <triple>` runs at plan
-  time, outside the hermetic build, so each crate gets cargo's feature
+  time on the caller's side under pkg-sandbox (see above), outside the
+  hermetic build, so each crate gets cargo's feature
   set unified across consumers with deps already cfg-filtered;
   checksums come from `Cargo.lock`. cargo folds dev-dependency feature
   requests in without attribution, so the graph is derived with and

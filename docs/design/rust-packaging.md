@@ -235,9 +235,10 @@ Interior crates are therefore **root-derived**. The
 recipe *rust-managed* -- it is never polled or reputation-bumped. Versions
 flow from the roots: when a root application (a `crate-type=bin` tool with
 its own `Cargo.lock`) ships a new release, the watcher regenerates that
-root's entire crate closure through the designer `rust_plan` engine, which
-runs `cargo metadata` over the new lock and re-emits each `rust-<crate>`
-recipe at the lock-pinned version and feature set. A consumer adopts a newer
+root's entire crate closure through the designer `rust_plan` engine:
+designer-mcp runs `cargo metadata` over the new lock under pkg-sandbox, and
+the engine re-emits each `rust-<crate>` recipe at the lock-pinned version
+and feature set. A consumer adopts a newer
 crate only by advancing its own lock; the hash ripple then keeps the
 transitive graph consistent.
 
