@@ -1,5 +1,4 @@
-//! The `serve` front end every `*-mcp` binary shares. There is
-//! deliberately no flag naming a data root: the client never opens a journal.
+//! The `serve` and `call` front ends every `*-mcp` binary shares; no flag names a data root.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -185,9 +184,8 @@ fn parse_call<I: Iterator<Item = String>>(
     Ok(CallArgs { flags, tool, args: map })
 }
 
-/// One tool call from a shell, as the person running it: a path argument
-/// such as `candidate_submit`'s `recipe_path` is read here, with their
-/// permissions, and the result is printed as JSON.
+/// One tool call from a shell, in the caller's process, so a path argument
+/// (designer's `recipe_path`) is read with their permissions.
 pub fn call<I: Iterator<Item = String>>(
     args: I,
     surface: &Surface,
