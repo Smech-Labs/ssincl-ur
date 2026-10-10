@@ -1763,10 +1763,26 @@
     );
   }
 
+  // Event ids are rising cursors. A reconnect against a server that
+  // ignores Last-Event-ID replays from the top; drop what was seen.
+  function freshEvents() {
+    let seen = -1;
+    return (ev) => {
+      if (ev.lastEventId === "") return true;
+      const id = Number(ev.lastEventId);
+      if (!Number.isFinite(id)) return true;
+      if (id <= seen) return false;
+      seen = id;
+      return true;
+    };
+  }
+
   // Open an SSE stream. Returns the EventSource so the caller can close it.
   function sse(path, onJson, onError) {
     const es = new EventSource(path);
+    const fresh = freshEvents();
     es.onmessage = (ev) => {
+      if (!fresh(ev)) return;
       try {
         onJson(JSON.parse(ev.data));
       } catch (e) {
@@ -3984,7 +4000,9 @@
         // ignore malformed meta
       }
     });
+    const freshLine = freshEvents();
     logES.onmessage = (ev) => {
+      if (!freshLine(ev)) return;
       pending.push(ev.data);
       scheduleFlush();
     };

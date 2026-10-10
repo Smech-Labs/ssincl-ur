@@ -3106,6 +3106,30 @@ async fn job_events_stream_after_cursor_skips_earlier() {
 }
 
 #[tokio::test]
+async fn job_events_stream_resumes_from_last_event_id() {
+    let fx = build_fixture();
+    let events: Vec<JobEvent> = ["first", "second"]
+        .iter()
+        .map(|m| JobEvent::Diagnostic { ts: "t".into(), message: (*m).into() })
+        .collect();
+    let job_id = make_job_with_events(&fx.state, "m4", &events);
+    let first_cursor = fx.state.list_events(&job_id, None, 100).unwrap()[0].0;
+
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/events")
+        .header(name, value)
+        .header("last-event-id", first_cursor.to_string())
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("\"message\":\"second\""), "{text}");
+    assert!(!text.contains("\"message\":\"first\""), "{text}");
+}
+
+#[tokio::test]
 async fn job_events_stream_pages_past_the_limit_without_a_gap() {
     for (n, query) in [(10, "?limit=2"), (1500, "")] {
         let fx = build_fixture();
@@ -3362,6 +3386,25 @@ async fn job_log_filters_by_after_cursor() {
     let text = std::str::from_utf8(&body).unwrap();
     let data_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("data:")).collect();
     assert_eq!(data_lines, vec!["data: beta", "data: gamma"]);
+}
+
+#[tokio::test]
+async fn job_log_resumes_from_last_event_id() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    write_log(&fx.state_dir, "J-SSE", b"alpha\nbeta\ngamma\n");
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder()
+        .uri("/api/v1/jobs/J-SSE/log")
+        .header(name, value)
+        .header("last-event-id", "6")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = std::str::from_utf8(&body).unwrap();
+    let data_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("data:")).collect();
+    assert_eq!(data_lines, vec!["data: gamma"]);
 }
 
 #[tokio::test]

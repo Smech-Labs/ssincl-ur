@@ -946,7 +946,7 @@ struct EventsQuery {
 }
 
 /// SSE stream of a job's events: replay of the persisted events past
-/// `?after`, then live-tail any events that arrive after.
+/// `?after` (or a reconnect's `Last-Event-ID`), then live-tail any events that arrive after.
 ///
 /// `limit` is the replay page size, not a cap: a full page is followed
 /// by the next one until a short page, so a replay never stops short
@@ -981,15 +981,16 @@ async fn job_events_stream(
 
     let mut receiver = app.events.subscribe();
 
+    let after = q.after.or_else(|| last_event_id(&headers));
     let limit = q.limit.unwrap_or(1000).clamp(1, 10_000);
     let first = app
         .store
-        .list_events(&job_id, q.after, limit)
+        .list_events(&job_id, after, limit)
         .map_err(ApiErr::from)?;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let store = app.store.clone();
-    let mut replay_max = q.after.unwrap_or(0);
+    let mut replay_max = after.unwrap_or(0);
     tokio::spawn(async move {
         let mut page = first;
         loop {
@@ -1032,6 +1033,12 @@ async fn job_events_stream(
     Ok(Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
 }
 
+/// The cursor a reconnecting `EventSource` sends back. An explicit
+/// `?after` wins; without either the stream starts from the top.
+fn last_event_id<T: std::str::FromStr>(headers: &HeaderMap) -> Option<T> {
+    headers.get("last-event-id")?.to_str().ok()?.trim().parse().ok()
+}
+
 fn make_sse_event(cursor: i64, event: &autobuilder_api::JobEvent) -> Event {
     let json = serde_json::to_string(event).unwrap_or_else(|_| String::from("{}"));
     Event::default().id(cursor.to_string()).data(json)
@@ -1059,7 +1066,8 @@ struct LogQuery {
 ///
 /// Each emitted SSE event has `id` = byte offset of the line start
 /// (resume with `?after=<id>`) and `data` = the line, UTF-8-lossy,
-/// trailing `\n` stripped.
+/// trailing `\n` stripped. A reconnect's `Last-Event-ID` stands in
+/// for a missing `?after`, so the browser's retry resumes forward.
 ///
 /// Replay reads at most `REPLAY_MAX_BYTES` of the file. Without
 /// `?after` it is the last `limit` lines, led by a `meta` event
@@ -1089,7 +1097,7 @@ async fn job_log_stream(
 
     let path = crate::worker_subprocess::log_path_for_job(&app.state_dir, &job_id);
     let limit = q.limit.unwrap_or(10_000).clamp(1, 100_000);
-    let (after, live) = (q.after, q.live);
+    let (after, live) = (q.after.or_else(|| last_event_id(&headers)), q.live);
     let read_path = path.clone();
     let replay = tokio::task::spawn_blocking(move || {
         let mut f = match std::fs::File::open(&read_path) {
