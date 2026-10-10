@@ -1076,7 +1076,9 @@ struct LogQuery {
 /// live tail starts at the byte just past the last line replayed, so a
 /// truncated forward replay continues without a gap. A trailing partial
 /// line is replayed only by a non-live stream; a live stream holds it
-/// back and emits it once, complete.
+/// back and emits it once, complete. A line longer than
+/// `REPLAY_MAX_BYTES` is cut into pieces of that size, each its own
+/// event, so a cursor always moves forward.
 async fn job_log_stream(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -1142,7 +1144,7 @@ async fn job_log_stream(
     if live {
         let resume = replay.resume;
         tokio::spawn(async move {
-            live_tail_task(path, resume, after, tx).await;
+            live_tail_task(path, resume, after, tx, log_replay::REPLAY_MAX_BYTES).await;
         });
     }
     // When not live, tx is dropped here and the stream ends after the
@@ -1157,7 +1159,7 @@ const LIVE_TAIL_READ_MAX: u64 = 1 << 20;
 /// Background task: poll a log file for new bytes and send a
 /// complete-line SSE event per `\n`-terminated line at or after
 /// `offset`, dropping lines that start at or before `after`. Partial
-/// bytes stay buffered until their newline arrives. Reads at most
+/// bytes stay buffered until their newline arrives or they reach `cap`. Reads at most
 /// `LIVE_TAIL_READ_MAX` per step and catches up without waiting for the
 /// next tick. Exits as soon as the receiver is dropped.
 async fn live_tail_task(
@@ -1165,6 +1167,7 @@ async fn live_tail_task(
     mut offset: u64,
     after: Option<u64>,
     tx: tokio::sync::mpsc::Sender<Result<Event, Infallible>>,
+    cap: usize,
 ) {
     let mut buf: Vec<u8> = Vec::new();
     let mut interval = tokio::time::interval(LIVE_TAIL_POLL_INTERVAL);
@@ -1190,7 +1193,7 @@ async fn live_tail_task(
         }
         buf.extend_from_slice(&new);
 
-        let (emitted, consumed) = next_complete_lines(&buf, offset);
+        let (emitted, consumed) = next_complete_lines(&buf, offset, cap);
         for (cursor, text) in emitted {
             if after.is_some_and(|a| cursor <= a) {
                 continue;
@@ -1220,24 +1223,24 @@ async fn read_log_from(path: &std::path::Path, from: u64, max: u64) -> std::io::
 }
 
 /// Walk `buf` (bytes starting at `start_offset` in the log file),
-/// yielding `(cursor, text)` for each newline-terminated line.
-/// Returns the emitted pairs and the number of buffer bytes
-/// consumed (always newline-aligned). Bytes after the final `\n`
-/// stay in the buffer for the next call. Extracted for testability.
-fn next_complete_lines(buf: &[u8], start_offset: u64) -> (Vec<(u64, String)>, usize) {
+/// yielding `(cursor, text)` for each newline-terminated line, and
+/// cutting a line that reaches `cap` bytes without a newline into a
+/// `cap`-sized piece (the cut `log_replay` makes), so the carried
+/// partial never grows past `cap`. Returns the emitted pairs and the
+/// number of buffer bytes consumed; the rest stays for the next call.
+fn next_complete_lines(buf: &[u8], start_offset: u64, cap: usize) -> (Vec<(u64, String)>, usize) {
     let mut out = Vec::new();
-    let mut consumed = 0;
     let mut line_start = 0;
     for i in 0..buf.len() {
-        if buf[i] == b'\n' {
-            let line_bytes = &buf[line_start..i]; // exclude \n
-            let line_offset = start_offset + line_start as u64;
+        let newline = buf[i] == b'\n';
+        if newline || i + 1 - line_start >= cap {
+            let line_bytes = &buf[line_start..if newline { i } else { i + 1 }];
             let text = String::from_utf8_lossy(line_bytes).into_owned();
-            out.push((line_offset, text));
+            out.push((start_offset + line_start as u64, text));
             line_start = i + 1;
-            consumed = i + 1;
         }
     }
+    let consumed = line_start;
     (out, consumed)
 }
 
@@ -1330,7 +1333,7 @@ mod tests {
         let path = d.path().join("j.log");
         std::fs::write(&path, b"old\n").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let task = tokio::spawn(live_tail_task(path.clone(), 4, None, tx));
+        let task = tokio::spawn(live_tail_task(path.clone(), 4, None, tx, log_replay::REPLAY_MAX_BYTES));
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         f.write_all(b"new").unwrap();
         tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL * 2).await;
@@ -1344,12 +1347,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_tail_cuts_an_unterminated_write_at_the_cap() {
+        use std::io::Write as _;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("j.log");
+        std::fs::write(&path, b"").unwrap();
+        let cap = LIVE_TAIL_READ_MAX as usize;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let task = tokio::spawn(live_tail_task(path.clone(), 0, None, tx, cap));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(&vec![b'z'; 3 * cap]).unwrap();
+        f.write_all(b"\nshort\n").unwrap();
+        let wait = std::time::Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.last().is_none_or(|t: &String| !t.contains("short")) {
+            let ev = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap().unwrap();
+            got.push(format!("{ev:?}"));
+        }
+        assert_eq!(got.len(), 5, "three pieces, the empty rest, then short");
+        for (i, ev) in got[..4].iter().enumerate() {
+            assert!(ev.contains(&format!("id: {}\\n", i * cap)), "{}", &ev[..60]);
+            assert!(ev.len() < cap + 200);
+        }
+        drop(rx);
+        tokio::time::timeout(wait, task).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn next_complete_lines_never_carries_more_than_the_cap() {
+        let mut buf = b"ok\n".to_vec();
+        buf.extend(std::iter::repeat_n(b'q', 25));
+        let (events, consumed) = next_complete_lines(&buf, 7, 10);
+        assert_eq!(events.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [7, 10, 20]);
+        assert_eq!(events[1].1, "q".repeat(10));
+        assert_eq!(buf.len() - consumed, 5);
+        let (events, consumed) = next_complete_lines(b"0123456789\n", 0, 10);
+        assert_eq!(events, [(0, "0123456789".into()), (10, String::new())]);
+        assert_eq!(consumed, 11);
+    }
+
+    #[tokio::test]
     async fn live_tail_exits_when_the_client_leaves_an_idle_log() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("j.log");
         std::fs::write(&path, b"done\n").unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(8);
-        let task = tokio::spawn(live_tail_task(path, 5, None, tx));
+        let task = tokio::spawn(live_tail_task(path, 5, None, tx, log_replay::REPLAY_MAX_BYTES));
         tokio::time::sleep(LIVE_TAIL_POLL_INTERVAL).await;
         drop(rx);
         tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
@@ -1369,7 +1412,7 @@ mod tests {
 
     #[test]
     fn next_complete_lines_empty_buf() {
-        let (events, consumed) = next_complete_lines(&[], 0);
+        let (events, consumed) = next_complete_lines(&[], 0, usize::MAX);
         assert!(events.is_empty());
         assert_eq!(consumed, 0);
     }
@@ -1445,21 +1488,21 @@ mod tests {
 
     #[test]
     fn next_complete_lines_no_newline() {
-        let (events, consumed) = next_complete_lines(b"partial-no-newline", 0);
+        let (events, consumed) = next_complete_lines(b"partial-no-newline", 0, usize::MAX);
         assert!(events.is_empty(), "partial line must not emit");
         assert_eq!(consumed, 0);
     }
 
     #[test]
     fn next_complete_lines_one_complete_line() {
-        let (events, consumed) = next_complete_lines(b"hello\n", 100);
+        let (events, consumed) = next_complete_lines(b"hello\n", 100, usize::MAX);
         assert_eq!(events, vec![(100u64, "hello".to_string())]);
         assert_eq!(consumed, 6);
     }
 
     #[test]
     fn next_complete_lines_multiple_with_trailing_partial() {
-        let (events, consumed) = next_complete_lines(b"a\nbb\nccc", 50);
+        let (events, consumed) = next_complete_lines(b"a\nbb\nccc", 50, usize::MAX);
         assert_eq!(
             events,
             vec![(50u64, "a".to_string()), (52u64, "bb".to_string())]
@@ -1470,7 +1513,7 @@ mod tests {
 
     #[test]
     fn next_complete_lines_starts_at_arbitrary_offset() {
-        let (events, _) = next_complete_lines(b"x\ny\n", 1000);
+        let (events, _) = next_complete_lines(b"x\ny\n", 1000, usize::MAX);
         assert_eq!(events[0].0, 1000);
         assert_eq!(events[1].0, 1002);
     }
@@ -1568,7 +1611,7 @@ mod tests {
     fn next_complete_lines_handles_invalid_utf8_via_lossy() {
         // 0xFF is not valid UTF-8; lossy conversion replaces it.
         let buf = [b'a', 0xFFu8, b'\n'];
-        let (events, consumed) = next_complete_lines(&buf, 0);
+        let (events, consumed) = next_complete_lines(&buf, 0, usize::MAX);
         assert_eq!(consumed, 3);
         assert_eq!(events.len(), 1);
         // The replacement char (U+FFFD) is non-empty after the 'a'.

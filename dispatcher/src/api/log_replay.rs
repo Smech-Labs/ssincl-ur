@@ -82,6 +82,15 @@ fn tail<R: Read + Seek>(
         buf = chunk;
     }
     let lines = tail_lines(&buf, pos, include_partial);
+    if pos > 0 && !buf[..buf.len().saturating_sub(1)].contains(&b'\n') {
+        // The last line is longer than the window: emit the window as
+        // one piece so the tail is not blank and live resumes past it.
+        return Ok(Replay {
+            skipped_bytes: pos,
+            lines: vec![(pos, text(&buf))],
+            resume: len,
+        });
+    }
     let keep = &lines[lines.len().saturating_sub(limit)..];
     let resume = if include_partial || buf.ends_with(b"\n") {
         len
@@ -99,6 +108,31 @@ fn tail<R: Read + Seek>(
     })
 }
 
+/// At most `max_bytes` of the log from `start`, stopping early once
+/// more than `limit` lines are in hand; `true` when it reached EOF.
+fn window<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    start: u64,
+    limit: usize,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut newlines = 0usize;
+    let avail = len.saturating_sub(start);
+    while (buf.len() as u64) < avail && buf.len() < max_bytes && newlines <= limit {
+        let left = (avail - buf.len() as u64).min((max_bytes - buf.len()) as u64);
+        let step = (buf.len().max(FIRST_CHUNK) as u64).min(left) as usize;
+        let chunk = read_at(r, start + buf.len() as u64, step)?;
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        buf.extend_from_slice(&chunk);
+    }
+    let at_eof = buf.len() as u64 == avail;
+    Ok((buf, at_eof))
+}
+
+/// A line longer than `max_bytes` is cut into `max_bytes` pieces, each
+/// its own line at its own offset, the same cut the live tail makes.
 fn forward<R: Read + Seek>(
     r: &mut R,
     len: u64,
@@ -107,38 +141,45 @@ fn forward<R: Read + Seek>(
     include_partial: bool,
     max_bytes: usize,
 ) -> std::io::Result<Replay> {
-    let mut buf: Vec<u8> = Vec::new();
-    let mut newlines = 0usize;
-    let avail = len.saturating_sub(after);
-    while (buf.len() as u64) < avail && buf.len() < max_bytes && newlines <= limit {
-        let left = (avail - buf.len() as u64).min((max_bytes - buf.len()) as u64);
-        let step = (buf.len().max(FIRST_CHUNK) as u64).min(left) as usize;
-        let chunk = read_at(r, after + buf.len() as u64, step)?;
-        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
-        buf.extend_from_slice(&chunk);
-    }
-    let at_eof = buf.len() as u64 == avail;
-    let mut segs = buf.split_inclusive(|&b| b == b'\n');
     let mut out = Replay { resume: after, ..Replay::default() };
+    let (buf, at_eof) = window(r, len, after, limit, max_bytes)?;
+    let mut segs = buf.split_inclusive(|&b| b == b'\n');
     let Some(first) = segs.next() else {
         return Ok(out);
     };
-    if !first.ends_with(b"\n") {
+    if !first.ends_with(b"\n") && first.len() < max_bytes {
         return Ok(out);
     }
     out.resume += first.len() as u64;
+    push_lines(&mut out, segs, limit, include_partial && at_eof, max_bytes);
+    if out.lines.is_empty() && !at_eof {
+        // The window ended inside the next line; read one more from its
+        // start so a client paging by event id always moves forward.
+        let (buf, at_eof) = window(r, len, out.resume, limit, max_bytes)?;
+        let segs = buf.split_inclusive(|&b| b == b'\n');
+        push_lines(&mut out, segs, limit, include_partial && at_eof, max_bytes);
+    }
+    Ok(out)
+}
+
+fn push_lines<'a>(
+    out: &mut Replay,
+    segs: impl Iterator<Item = &'a [u8]>,
+    limit: usize,
+    partial: bool,
+    max_bytes: usize,
+) {
     for seg in segs {
         if out.lines.len() >= limit {
             break;
         }
-        if seg.ends_with(b"\n") {
+        if seg.ends_with(b"\n") || seg.len() >= max_bytes {
             out.lines.push((out.resume, text(seg)));
             out.resume += seg.len() as u64;
-        } else if include_partial && at_eof {
+        } else if partial {
             out.lines.push((out.resume, text(seg)));
         }
     }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -269,5 +310,63 @@ mod tests {
         assert_eq!(r.resume, 2);
         let (r, read) = run(b"a\n", Some(9), 10, false, REPLAY_MAX_BYTES);
         assert_eq!((r.lines.len(), r.resume, read), (0, 9, 0));
+    }
+
+    fn long_line_log() -> Vec<u8> {
+        let mut body = b"start\n".to_vec();
+        body.extend(std::iter::repeat_n(b'x', 250));
+        body.extend_from_slice(b"\nafter\n");
+        body
+    }
+
+    #[test]
+    fn forward_walks_past_a_line_longer_than_the_window() {
+        let body = long_line_log();
+        let (r, _) = run(&body, Some(0), 10, false, 100);
+        assert_eq!(r.lines[0], (6, "x".repeat(100)));
+        let mut cursor = 0;
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            let (r, _) = run(&body, Some(cursor), 1, false, 100);
+            let Some((o, t)) = r.lines.into_iter().next() else { break };
+            assert!(o > cursor, "cursor {cursor} did not advance");
+            cursor = o;
+            seen.push(t);
+        }
+        assert_eq!(seen.last().map(String::as_str), Some("after"));
+        assert_eq!(seen.concat(), format!("{}after", "x".repeat(250)));
+        for inside in [6, 50, 106, 200] {
+            let (r, _) = run(&body, Some(inside), 10, false, 100);
+            assert!(r.lines.first().is_some_and(|(o, _)| *o > inside), "stuck at {inside}");
+        }
+        let (r, _) = run(&body, Some(body.len() as u64), 10, true, 100);
+        assert!(r.lines.is_empty());
+    }
+
+    #[test]
+    fn tail_of_a_log_ending_in_an_over_cap_line_is_one_piece() {
+        let mut body = b"start\n".to_vec();
+        body.extend(std::iter::repeat_n(b'x', 250));
+        for (partial, end) in [(true, &b"\n"[..]), (false, &b""[..]), (true, &b""[..])] {
+            let mut b = body.clone();
+            b.extend_from_slice(end);
+            let (r, read) = run(&b, None, 10, partial, 100);
+            assert!(read <= 100);
+            assert_eq!(r.lines.len(), 1);
+            assert_eq!(r.lines[0].0, b.len() as u64 - 100);
+            assert!(r.lines[0].1.bytes().all(|c| c == b'x'));
+            assert_eq!(r.resume, b.len() as u64);
+        }
+    }
+
+    #[test]
+    fn tail_live_keeps_a_short_trailing_partial_after_a_full_window() {
+        let mut body = b"aaaa\n".to_vec();
+        body.extend(std::iter::repeat_n(b'y', 95));
+        let mut b = b"zz".to_vec();
+        b.extend(body);
+        let (r, _) = run(&b, None, 10, false, 100);
+        assert!(r.lines.is_empty());
+        assert_eq!(r.resume, 7);
     }
 }
