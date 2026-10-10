@@ -774,8 +774,9 @@ mod tests {
         let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();
         assert_eq!(e.published["rhash"], Ok("1.4.6".to_string()));
         assert_eq!(e.published["nosuch"], Err("no recipe of that name in any registry".to_string()));
-        let err = e.on_track("1.9").unwrap_err();
-        assert_eq!(err, "pkgversion(\"nosuch\"): no recipe of that name in any registry");
+        let err = e.on_track("1.9").unwrap_err().to_string();
+        assert!(err.starts_with("track predicate: "), "{err}");
+        assert!(err.ends_with(" on 1.9: pkgversion(\"nosuch\"): no recipe of that name in any registry"), "{err}");
 
         db.set_backend("gnupg", "anitya", Some("gnupg"), Some("Fedora"), Some("return v.major == pkgversion('rhash').major")).unwrap();
         let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();

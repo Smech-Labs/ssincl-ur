@@ -15,7 +15,7 @@ use crate::reconcile::{RootSet, ServiceDefaults, WatchRoots, reconcile, watch_en
 use crate::state::{FileStore, LastSeenStore};
 use crate::status;
 use crate::version::NewVersion;
-use crate::entry::{Published, WatchEntry};
+use crate::entry::{Published, WatchEntry, track_matches};
 
 /// What one submit iteration did for one upstream.
 #[derive(Debug)]
@@ -229,25 +229,17 @@ fn submit_observed_store(
         "observed: {} ({})",
         observed.raw, observed.artifact_url
     ));
-    if let Some(track) = &entry.track {
-        match entry.on_track(&observed.raw) {
-            Ok(true) => {}
-            Ok(false) => {
-                progress(&format!(
-                    "off track: {} does not match {track}; skipped",
-                    observed.raw
-                ));
-                return Ok(Outcome::OffTrack {
-                    observed: observed.raw,
-                    track: track.to_string(),
-                });
-            }
-            Err(message) => {
-                return Err(Error::Track {
-                    message: format!("{track:?} on {}: {message}", observed.raw),
-                });
-            }
-        }
+    if let Some(track) = &entry.track
+        && !entry.on_track(&observed.raw)?
+    {
+        progress(&format!(
+            "off track: {} does not match {track}; skipped",
+            observed.raw
+        ));
+        return Ok(Outcome::OffTrack {
+            observed: observed.raw,
+            track: track.to_string(),
+        });
     }
     // A version below the recipe's own is never a bump (loose regex, yanked
     // release, rolled-back tag); a track does not excuse going backwards.
@@ -1255,7 +1247,7 @@ fn poll_once_unpacked(
                 .map(|v| unpacked(unpack, v))
                 .transpose()?;
             match latest {
-                Some(v) if !on_track(track, published, &v.raw)? => {
+                Some(v) if !track_matches(track, published, &v.raw)? => {
                     let history = poll_history(&config.source_kind, &config.upstream_url, fetcher)?
                         .into_iter()
                         .map(|raw| unpacked(unpack, NewVersion { raw, artifact_url: String::new() }))
@@ -1303,17 +1295,11 @@ fn newest_kept(
 ) -> Result<Option<NewVersion>, Error> {
     let mut kept = Vec::new();
     for v in all {
-        if on_track(track, published, &v.raw)? {
+        if track_matches(track, published, &v.raw)? {
             kept.push(v.raw.as_str());
         }
     }
     Ok(latest_of(kept).and_then(|p| all.iter().find(|v| v.raw == p).cloned()))
-}
-
-fn on_track(track: &version_line::Track, published: &Published, raw: &str) -> Result<bool, Error> {
-    crate::entry::track_matches(track, published, raw).map_err(|message| Error::Track {
-        message: format!("{track:?} on {raw}: {message}"),
-    })
 }
 
 /// A packed version is one undivided numeric run (`2602`); a dotted one

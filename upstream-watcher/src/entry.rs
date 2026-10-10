@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::WatchConfig;
+use crate::error::Error;
 use version_line::Track;
 
 /// Recipe name -> its published version, or why it has none: what a
@@ -63,7 +64,7 @@ pub struct WatchEntry {
 
 impl WatchEntry {
     /// Does `raw` pass this entry's track? True when there is none.
-    pub fn on_track(&self, raw: &str) -> Result<bool, String> {
+    pub fn on_track(&self, raw: &str) -> Result<bool, Error> {
         match &self.track {
             Some(track) => track_matches(track, &self.published, raw),
             None => Ok(true),
@@ -72,11 +73,16 @@ impl WatchEntry {
 }
 
 /// `track` against `raw`, its `pkgversion` reads answered from `published`.
-pub fn track_matches(track: &Track, published: &Published, raw: &str) -> Result<bool, String> {
-    track.matches_with(raw, &|name| {
-        published
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| Err("not resolved for this entry".to_string()))
-    })
+/// A predicate that fails to evaluate is a track error, never a `false`.
+pub fn track_matches(track: &Track, published: &Published, raw: &str) -> Result<bool, Error> {
+    track
+        .matches_with(raw, &|name| {
+            published
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| Err("not resolved for this entry".to_string()))
+        })
+        .map_err(|message| Error::Track {
+            message: format!("{track:?} on {raw}: {message}"),
+        })
 }
