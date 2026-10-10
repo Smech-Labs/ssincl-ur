@@ -58,3 +58,16 @@ fn a_seed_file_cosign_runs_from_a_script() {
     let (ok, _, _) = run(&["verify", "--root", root_s], "");
     assert!(ok);
 }
+
+/// S3 of the 2026-10-08 root-ceremony review: a driver reading stdout
+/// would have collected both sheets, which is the seed.
+#[test]
+fn init_refuses_without_a_terminal_and_prints_no_sheet() {
+    let dir = tempfile::tempdir().unwrap();
+    let pass = "correct horse battery\n";
+    let (ok, out, err) = run(&["init", "--usb", dir.path().to_str().unwrap()], &pass.repeat(2));
+    assert!(!ok);
+    assert!(err.contains("runs only at a terminal"), "{err}");
+    assert!(!out.contains("SHEET"), "{out}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

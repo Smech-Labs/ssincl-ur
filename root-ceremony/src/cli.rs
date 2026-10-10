@@ -286,13 +286,14 @@ fn unlock(a: &Args, term: &mut dyn Term, seed_file_ok: bool) -> Result<PrivateKe
         return file.open(passphrase.as_bytes());
     }
     if let Some(path) = &a.seed_file {
-        let text = Zeroizing::new(String::from_utf8_lossy(&read(path)?).trim().to_string());
+        let raw = Zeroizing::new(read(path)?);
+        let text = Zeroizing::new(String::from_utf8_lossy(&raw).trim().to_string());
         return Ok(PrivateKey::from_seed_hex(&text)?);
     }
     let a_share = read_sheet(term, Sheet::A)?;
     let b_share = read_sheet(term, Sheet::B)?;
     let seed = paper::join(&a_share, &b_share);
-    Ok(PrivateKey::from_bytes(*seed))
+    Ok(PrivateKey::from_seed_slice(seed.as_slice())?)
 }
 
 fn read_sheet(term: &mut dyn Term, sheet: Sheet) -> Result<Zeroizing<[u8; 32]>, Error> {

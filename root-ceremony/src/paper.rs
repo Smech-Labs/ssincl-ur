@@ -79,22 +79,22 @@ pub fn line_bytes(share: &[u8; 32], line: usize) -> [u8; LINE_BYTES] {
     share[start..start + LINE_BYTES].try_into().expect("8 lines of 4 bytes")
 }
 
-pub fn render_line(sheet: Sheet, line: usize, bytes: &[u8; LINE_BYTES]) -> String {
-    let h = hex::encode(bytes);
-    format!(
+pub fn render_line(sheet: Sheet, line: usize, bytes: &[u8; LINE_BYTES]) -> Zeroizing<String> {
+    let h = Zeroizing::new(hex::encode(bytes));
+    Zeroizing::new(format!(
         "{line}: {} {} {:02x}",
         &h[..4],
         &h[4..],
         checksum(sheet, line, bytes)
-    )
+    ))
 }
 
-pub fn render(sheet: Sheet, share: &[u8; 32], keyid: &str) -> String {
-    let mut out = format!(
+pub fn render(sheet: Sheet, share: &[u8; 32], keyid: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(format!(
         "ROOT KEY -- SHEET {} OF 2 -- keyid {}\n",
         sheet.letter(),
         &keyid[..16.min(keyid.len())]
-    );
+    ));
     for line in 1..=LINES {
         out.push_str(&render_line(sheet, line, &line_bytes(share, line)));
         out.push('\n');
@@ -148,7 +148,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn lines_of(sheet: Sheet, share: &[u8; 32]) -> Vec<String> {
-        (1..=LINES).map(|l| render_line(sheet, l, &line_bytes(share, l))).collect()
+        (1..=LINES).map(|l| render_line(sheet, l, &line_bytes(share, l)).to_string()).collect()
     }
 
     fn reassemble(sheet: Sheet, lines: &[String]) -> Result<[u8; 32], Error> {
