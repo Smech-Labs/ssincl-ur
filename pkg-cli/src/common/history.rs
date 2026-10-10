@@ -15,7 +15,7 @@ pub fn context(kind: &str) -> TxnContext {
         None
     };
     TxnContext {
-        command: Some(command_line(std::env::args())),
+        command: Some(command_line(std::env::args_os())),
         user: Some(user_name(uid.as_raw(), "/etc/passwd")),
         sudo_user,
         ..TxnContext::new(kind)
@@ -54,9 +54,12 @@ pub fn prune(ctx: &Ctx) {
 }
 
 /// argv joined with spaces, each argument quoted only when a shell would
-/// need it, so the log line reads back as the command that was typed.
-pub fn command_line(args: impl IntoIterator<Item = String>) -> String {
+/// need it, so the log line reads back as the command that was typed. OsStr,
+/// because `std::env::args` panics on a non-UTF-8 argument, and this runs
+/// after the downloads, before the commit.
+pub fn command_line<A: Into<std::ffi::OsString>>(args: impl IntoIterator<Item = A>) -> String {
     args.into_iter()
+        .map(|a| a.into().to_string_lossy().into_owned())
         .enumerate()
         .map(|(i, a)| {
             let a = if i == 0 {
@@ -109,6 +112,17 @@ mod tests {
             command_line(args.iter().map(|s| s.to_string())),
             "pkg install vim/man +console 'a b' 'it'\\''s' ''"
         );
+    }
+
+    #[test]
+    fn command_line_takes_a_non_utf8_argument_without_panicking() {
+        use std::os::unix::ffi::OsStringExt;
+        let args = [
+            std::ffi::OsString::from("pkg"),
+            "--state-root".into(),
+            std::ffi::OsString::from_vec(b"/tmp/\xffstate".to_vec()),
+        ];
+        assert_eq!(command_line(args), "pkg --state-root '/tmp/\u{fffd}state'");
     }
 
     #[test]
