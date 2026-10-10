@@ -816,6 +816,142 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) as usize
+        }
+
+        fn pick<'a>(&mut self, v: &[&'a str]) -> &'a str {
+            v[self.next() % v.len()]
+        }
+
+        fn rel(&mut self, names: &[&str], max: usize) -> String {
+            let n = 1 + self.next() % max;
+            (0..n).map(|_| self.pick(names)).collect::<Vec<_>>().join("/")
+        }
+    }
+
+    /// The kernel's own walk of `rel` inside `stage`, `..` clamped at the
+    /// stage root and absolute links re-anchored there: (dev, ino) and the
+    /// path below the stage, or None when it cannot be opened.
+    #[allow(unsafe_code)]
+    fn kernel_resolve(stage: &Path, rel: &str) -> Option<((u64, u64), PathBuf)> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &[u8]| std::ffi::CString::new(p).unwrap();
+        let dir = unsafe {
+            libc::open(
+                c(stage.as_os_str().as_bytes()).as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        assert!(dir >= 0);
+        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+        how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+        how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_MAGICLINKS;
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_openat2,
+                dir,
+                c(rel.as_bytes()).as_ptr(),
+                &how as *const libc::open_how,
+                std::mem::size_of::<libc::open_how>(),
+            )
+        } as libc::c_int;
+        unsafe { libc::close(dir) };
+        if fd < 0 {
+            return None;
+        }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::fstat(fd, &mut st) }, 0);
+        let real = std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
+        unsafe { libc::close(fd) };
+        let below = Path::new("/").join(real.strip_prefix(stage).unwrap());
+        Some(((st.st_dev, st.st_ino), below))
+    }
+
+    // resolve() re-implements the kernel's walk; check it against openat2
+    // over random trees of dirs, files, links with `..` and missing names.
+    #[test]
+    fn resolve_agrees_with_the_kernel_on_random_trees() {
+        use std::os::unix::fs::MetadataExt;
+        const TOPS: [&str; 4] = ["usr", "etc", "var", "run"];
+        const NAMES: [&str; 4] = ["a", "b", "c", "zz"];
+        const STEPS: [&str; 5] = ["a", "b", "c", "zz", ".."];
+        let stage = stage_dir("differential");
+        let r = open(RunMode::Prebake, &stage);
+        for case in 0..300u64 {
+            let mut rng = Lcg(case);
+            let _ = std::fs::remove_dir_all(&stage);
+            for top in TOPS {
+                std::fs::create_dir_all(stage.join(top)).unwrap();
+            }
+            for _ in 0..12 {
+                let rel = format!("{}/{}", rng.pick(&TOPS), rng.rel(&NAMES, 3));
+                let path = Path::new(&rel);
+                // Build without following links: a parent that is not a
+                // real directory drops the entry.
+                let mut at = stage.clone();
+                let mut ok = true;
+                for comp in path.parent().unwrap().components() {
+                    at.push(comp);
+                    match std::fs::symlink_metadata(&at) {
+                        Ok(m) if m.is_dir() => {}
+                        Ok(_) => ok = false,
+                        Err(_) => std::fs::create_dir(&at).unwrap(),
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
+                let leaf = stage.join(path);
+                if !ok || std::fs::symlink_metadata(&leaf).is_ok() {
+                    continue;
+                }
+                match rng.next() % 5 {
+                    0 => std::fs::create_dir(&leaf).unwrap(),
+                    1 => std::fs::write(&leaf, "f").unwrap(),
+                    2 => {
+                        let t = format!("/{}/{}", rng.pick(&TOPS), rng.rel(&STEPS, 3));
+                        std::os::unix::fs::symlink(t, &leaf).unwrap()
+                    }
+                    3 => std::os::unix::fs::symlink(format!("/home/{}", rng.rel(&STEPS, 2)), &leaf)
+                        .unwrap(),
+                    _ => std::os::unix::fs::symlink(rng.rel(&STEPS, 4), &leaf).unwrap(),
+                }
+            }
+            for _ in 0..20 {
+                let rel = format!("{}/{}", rng.pick(&TOPS), rng.rel(&NAMES, 4));
+                let canonical = Path::new("/").join(&rel);
+                let ours = r.resolve(&canonical);
+                match (kernel_resolve(&stage, &rel), &ours) {
+                    (Some((id, _)), Ok((p, true))) => {
+                        let m = std::fs::metadata(r.staged(p)).unwrap();
+                        assert_eq!((m.dev(), m.ino()), id, "case {case}: {rel} -> {p:?}");
+                    }
+                    (Some((_, below)), Err(ExecError::PathEscape(_))) => {
+                        assert!(!is_under_bind(&below), "case {case}: {rel} reaches {below:?}");
+                    }
+                    (Some((_, below)), other) => {
+                        panic!("case {case}: {rel}: kernel {below:?}, resolve {other:?}")
+                    }
+                    (None, _) => {}
+                }
+                // What a grant relies on: no link anywhere in the result.
+                if let Ok((p, _)) = &ours {
+                    for prefix in p.ancestors() {
+                        let link = std::fs::symlink_metadata(r.staged(prefix))
+                            .is_ok_and(|m| m.file_type().is_symlink());
+                        assert!(!link, "case {case}: {rel} -> {p:?} keeps link {prefix:?}");
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
     // Real layouts carry intermediate links that stay inside the bound
     // view; refusing every link would break /usr/lib64 and /var/run.
     #[test]
