@@ -57,8 +57,10 @@ console; otherwise:
 
 Every write verb prints its plan and stops; `--yes` runs it. `--force`
 sets the daemon's `?override=true` to push a routing change past the
-converge gate. A verb that fails or whose check does not hold exits
-non-zero (`compare` unless the triple-double holds).
+converge gate. A verb refuses any flag it does not take rather than
+dropping it, and a valued flag reads `--tip 5` or `--tip=5`. A verb that
+fails or whose check does not hold exits non-zero (`compare` unless the
+triple-double holds).
 
 The console has seven tabs, `1`-`7` or Tab to switch: Services, Maint,
 Signing, Verify, Compare, Bless, Tokens. Long work (verify, compare,

@@ -204,7 +204,12 @@ fn version_help_and_unknown_verbs() {
     let r = run(&[], &api, &l);
     assert!(!r.ok() && r.err.starts_with("usage:"), "{}", r.err);
     for v in ["provision", "detach", "delete-repo", "cancel", "quiesce", "resume"] {
-        let r = run(&[v, "--yes"], &api, &l);
+        let flag = if v == "provision" { "--force" } else { "--yes" };
+        let r = run(&[v, flag], &api, &l);
+        if v == "provision" {
+            assert!(r.err.contains("provision does not take --force"), "{}", r.err);
+            continue;
+        }
         assert!(!r.ok());
         assert!(r.err.contains(&format!("{v} needs a repo name")), "{v}: {}", r.err);
     }

@@ -65,6 +65,19 @@ fn a_missing_argument_fails_before_anything_is_read() {
         (&["gc", "R", "--min-age"], "--min-age needs a value"),
         (&["gc", "R", "--min-age", "30m"], "is not a min-age"),
         (&["gc", "R", "--min-age", "0h"], "would reap a payload"),
+        (&["gc", "R", "--tip=5.4"], "gc does not take --tip"),
+        (&["bless", "5", "--force"], "bless does not take --force"),
+        (&["verify", "--yes"], "verify does not take --yes"),
+        (&["verify", "pins", "full"], "verify takes one preset"),
+        (&["compare", "--yes"], "compare does not take --yes"),
+        (&["retract", "R", "n", "--force"], "retract does not take --force"),
+        (&["retract-missing", "--force"], "retract-missing does not take --force"),
+        (&["retract-missing", "R"], "retract-missing takes no repo"),
+        (&["detach", "R", "--tip", "5"], "detach does not take --tip"),
+        (&["detach", "R", "S"], "detach needs a repo name"),
+        (&["provision", "R", "--yes"], "provision does not take --yes"),
+        (&["status", "--yes"], "status takes no arguments"),
+        (&["services", "x"], "services takes no arguments"),
     ] {
         let o = run(d.path(), args);
         assert!(!o.status.success(), "{args:?}");

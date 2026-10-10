@@ -84,7 +84,8 @@ usage: dispatch-tui [--root PATH] [<command>]
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
 --force to set the daemon's `?override=true`, which pushes a routing change
-past the converge gate while the repo is still building.
+past the converge gate while the repo is still building. A flag a verb does
+not take is refused, never dropped.
 
 Key material is written to the daemon's gated trust key directory, which
 the layout API deliberately cannot touch. That directory belongs to the
@@ -115,6 +116,12 @@ pub fn run(
         return ExitCode::FAILURE;
     };
     let rest = &args[1..];
+    if let ("status" | "reload" | "maint" | "services" | "version", Some(a)) =
+        (cmd.as_str(), rest.first())
+    {
+        errln!(io, "dispatch-tui: {cmd} takes no arguments, not '{a}'");
+        return ExitCode::FAILURE;
+    }
     match cmd.as_str() {
         "status" => status(api.as_layout(), io),
         "reload" => reload(api.as_layout(), io),
@@ -134,18 +141,30 @@ pub fn run(
                 "quiesce" => Action::Quiesce,
                 _ => Action::Resume,
             };
-            match rest.iter().find(|a| !a.starts_with("--")) {
-                Some(repo) => maint_run(api, repo, action, rest, io),
-                None => {
-                    errln!(io, "dispatch-tui: {v} needs a repo name");
+            match parse_flags(v, rest, &["--yes", "--force"], &[]) {
+                Ok(f) => match f.positional.as_slice() {
+                    [repo] => maint_run(api, repo, action, &f, io),
+                    _ => {
+                        errln!(io, "dispatch-tui: {v} needs a repo name");
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(e) => {
+                    errln!(io, "dispatch-tui: {e}");
                     ExitCode::FAILURE
                 }
             }
         }
-        "provision" => match rest.iter().find(|a| !a.starts_with("--")) {
-            Some(repo) => provision(api.as_layout(), repo, io),
-            None => {
-                errln!(io, "dispatch-tui: provision needs a repo name");
+        "provision" => match parse_flags("provision", rest, &[], &[]) {
+            Ok(f) => match f.positional.as_slice() {
+                [repo] => provision(api.as_layout(), repo, io),
+                _ => {
+                    errln!(io, "dispatch-tui: provision needs a repo name");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                errln!(io, "dispatch-tui: {e}");
                 ExitCode::FAILURE
             }
         },
@@ -320,42 +339,93 @@ fn bless_generation(api: &dyn MaintApi, layout: &deploy_env::Layout, rest: &[Str
     }
 }
 
-/// `(generation, --tip round, --yes)`. Flags are taken out first so a
-/// `--tip` value is never read as the generation.
-fn parse_bless_args(rest: &[String]) -> Result<(u32, Option<u32>, bool), String> {
-    let mut yes = false;
-    let mut tip: Option<&str> = None;
-    let mut generation: Option<u32> = None;
+/// One verb's arguments: the switches and valued flags it was given, and the
+/// rest in order.
+struct Flags {
+    switches: Vec<&'static str>,
+    values: Vec<(&'static str, String)>,
+    positional: Vec<String>,
+}
+
+impl Flags {
+    fn has(&self, flag: &str) -> bool {
+        self.switches.contains(&flag)
+    }
+
+    fn value(&self, flag: &str) -> Option<&str> {
+        self.values.iter().find(|(k, _)| *k == flag).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Every verb's argument parser. `valued` pairs a flag with what its value
+/// is, for the error when it is missing; `--flag=value` works too. A flag
+/// the verb does not name is refused: dropping it would run something other
+/// than what the operator asked for.
+fn parse_flags(
+    verb: &str,
+    rest: &[String],
+    switches: &[&'static str],
+    valued: &[(&'static str, &str)],
+) -> Result<Flags, String> {
+    let mut f = Flags {
+        switches: Vec::new(),
+        values: Vec::new(),
+        positional: Vec::new(),
+    };
     let mut it = rest.iter();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--yes" => yes = true,
-            "--tip" => {
-                let v = it.next().filter(|v| !v.starts_with("--")).ok_or_else(|| {
-                    "--tip needs a round, e.g. `--tip 5` or `--tip Buildroot-9.5`".to_string()
-                })?;
-                if tip.replace(v).is_some() {
-                    return Err("--tip given twice".to_string());
-                }
+        if !a.starts_with("--") {
+            f.positional.push(a.clone());
+            continue;
+        }
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (a.as_str(), None),
+        };
+        if let Some(&s) = switches.iter().find(|s| **s == name) {
+            if inline.is_some() {
+                return Err(format!("{s} takes no value"));
             }
-            f if f.starts_with("--") => {}
-            g => {
-                let n = g
-                    .parse::<u32>()
-                    .map_err(|_| format!("bless takes a generation number, not '{g}'"))?;
-                if generation.replace(n).is_some() {
-                    return Err("bless takes exactly one generation".to_string());
-                }
+            if !f.has(s) {
+                f.switches.push(s);
             }
+        } else if let Some(&(k, what)) = valued.iter().find(|(k, _)| *k == name) {
+            let v = match inline {
+                Some(v) => Some(v),
+                None => it.next().map(String::as_str).filter(|v| !v.starts_with("--")),
+            };
+            let v = v.filter(|v| !v.is_empty()).ok_or_else(|| format!("{k} needs {what}"))?;
+            if f.value(k).is_some() {
+                return Err(format!("{k} given twice"));
+            }
+            f.values.push((k, v.to_string()));
+        } else {
+            return Err(format!("{verb} does not take {name}"));
         }
     }
-    let generation =
-        generation.ok_or_else(|| "bless needs a generation number, e.g. `bless 5`".to_string())?;
-    let tip = match tip {
+    Ok(f)
+}
+
+/// `(generation, --tip round, --yes)`.
+fn parse_bless_args(rest: &[String]) -> Result<(u32, Option<u32>, bool), String> {
+    let f = parse_flags(
+        "bless",
+        rest,
+        &["--yes"],
+        &[("--tip", "a round, e.g. `--tip 5` or `--tip Buildroot-9.5`")],
+    )?;
+    let generation = match f.positional.as_slice() {
+        [] => return Err("bless needs a generation number, e.g. `bless 5`".to_string()),
+        [g] => g
+            .parse::<u32>()
+            .map_err(|_| format!("bless takes a generation number, not '{g}'"))?,
+        _ => return Err("bless takes exactly one generation".to_string()),
+    };
+    let tip = match f.value("--tip") {
         None => None,
         Some(v) => Some(tip_round(v, generation)?),
     };
-    Ok((generation, tip, yes))
+    Ok((generation, tip, f.has("--yes")))
 }
 
 fn tip_round(v: &str, generation: u32) -> Result<u32, String> {
@@ -380,7 +450,13 @@ fn tip_round(v: &str, generation: u32) -> Result<u32, String> {
 
 /// Exit is the verdict, so a timer or a wave script can gate on it.
 fn compare_rounds(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let picks: Vec<String> = rest.iter().filter(|a| !a.starts_with("--")).cloned().collect();
+    let picks = match parse_flags("compare", rest, &[], &[]) {
+        Ok(f) => f.positional,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let topo = match topology::read(layout) {
         Ok(t) => t,
         Err(e) => {
@@ -510,9 +586,22 @@ fn short(name: &str) -> &str {
 }
 
 fn verify(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let contents = rest.iter().any(|a| a == "--contents");
-    let preset = rest.iter().find(|a| !a.starts_with("--"));
-    let mut opts = match preset.map(String::as_str) {
+    let f = match parse_flags("verify", rest, &["--contents"], &[]) {
+        Ok(f) => f,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let preset = match f.positional.as_slice() {
+        [] => None,
+        [p] => Some(p.as_str()),
+        _ => {
+            errln!(io, "dispatch-tui: verify takes one preset (quick|pins|full)");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut opts = match preset {
         None | Some("quick") => verify::Options::quick(),
         Some("pins") => verify::Options::pins(),
         Some("full") => verify::Options::full(),
@@ -521,7 +610,7 @@ fn verify(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
             return ExitCode::FAILURE;
         }
     };
-    opts.contents = contents;
+    opts.contents = f.has("--contents");
 
     let started = std::time::Instant::now();
     let mut current = String::new();
@@ -702,9 +791,9 @@ fn maint_list(api: &dyn MaintApi, io: &mut Io) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, rest: &[String], io: &mut Io) -> ExitCode {
-    let yes = rest.iter().any(|a| a == "--yes");
-    let force = rest.iter().any(|a| a == "--force");
+fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, f: &Flags, io: &mut Io) -> ExitCode {
+    let yes = f.has("--yes");
+    let force = f.has("--force");
 
     let rows = match maint_states(api) {
         Ok(r) => r,
@@ -760,12 +849,15 @@ fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, rest: &[String], io
 }
 
 fn retract_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let yes = rest.iter().any(|a| a == "--yes");
-    let pos: Vec<&str> = rest
-        .iter()
-        .filter(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .collect();
+    let f = match parse_flags("retract", rest, &["--yes"], &[]) {
+        Ok(f) => f,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let yes = f.has("--yes");
+    let pos: Vec<&str> = f.positional.iter().map(String::as_str).collect();
     let topo = match topology::read(layout) {
         Ok(t) => t,
         Err(e) => {
@@ -866,7 +958,17 @@ fn retract_list(topo: &topology::Topology, repo: &str, name: &str, io: &mut Io) 
 }
 
 fn retract_missing(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let yes = rest.iter().any(|a| a == "--yes");
+    let yes = match parse_flags("retract-missing", rest, &["--yes"], &[]) {
+        Ok(f) if f.positional.is_empty() => f.has("--yes"),
+        Ok(f) => {
+            errln!(io, "dispatch-tui: retract-missing takes no repo or name, not '{}'", f.positional[0]);
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let report = match verify::run(layout, &verify::Options::quick(), &mut |_| {}) {
         Ok(r) => r,
         Err(e) => {
@@ -924,28 +1026,23 @@ fn retract_missing(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[Str
 }
 
 fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let yes = rest.iter().any(|a| a == "--yes");
-    let mut min_age = gc::DEFAULT_MIN_AGE;
-    let mut pos = Vec::new();
-    let mut it = rest.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--yes" => {}
-            "--min-age" => match it.next().map(|v| gc::parse_min_age(v)) {
-                Some(Ok(d)) => min_age = d,
-                Some(Err(e)) => {
-                    errln!(io, "dispatch-tui: {e}");
-                    return ExitCode::FAILURE;
-                }
-                None => {
-                    errln!(io, "dispatch-tui: --min-age needs a value");
-                    return ExitCode::FAILURE;
-                }
-            },
-            _ => pos.push(a.as_str()),
+    let f = match parse_flags("gc", rest, &["--yes"], &[("--min-age", "a value")]) {
+        Ok(f) => f,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
         }
-    }
-    let [repo] = pos.as_slice() else {
+    };
+    let yes = f.has("--yes");
+    let min_age = match f.value("--min-age").map(gc::parse_min_age) {
+        None => gc::DEFAULT_MIN_AGE,
+        Some(Ok(d)) => d,
+        Some(Err(e)) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let [repo] = f.positional.as_slice() else {
         errln!(io, "dispatch-tui: gc needs <repo> [--min-age <N>h|<N>d]");
         return ExitCode::FAILURE;
     };
@@ -1091,8 +1188,19 @@ mod tests {
             &["5", "6"],
             &["five"],
             &["--yes"],
+            &["5", "--force"],
+            &["5", "--tip="],
+            &["5", "--yes=1"],
+            &["5", "--tip=4", "--tip", "4"],
         ] {
             assert!(args(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_unknown_flag_is_refused_not_dropped() {
+        let e = args(&["5", "--tpi", "4", "--yes"]).unwrap_err();
+        assert_eq!(e, "bless does not take --tpi");
+        assert_eq!(args(&["5", "--tip=5.4", "--yes"]), Ok((5, Some(4), true)));
     }
 }
