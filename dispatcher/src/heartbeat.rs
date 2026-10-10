@@ -392,7 +392,9 @@ mod tests {
         let a = root_alert("P", &at(7 * 86_400), &trust, now, &mut w).expect("escalation is not held a day");
         assert_eq!(a.priority, Priority::High);
         assert!(root_alert("P", &at(7 * 86_400), &trust, now + Duration::from_secs(3600), &mut w).is_none());
-        let a = root_alert("P", &at(-86_400), &trust, now, &mut w).unwrap();
+        let day = now + Duration::from_secs(86_400);
+        assert!(root_alert("P", &at(7 * 86_400), &trust, day, &mut w).is_some(), "repeats at exactly a day");
+        let a = root_alert("P", &at(-86_400), &trust, day, &mut w).unwrap();
         assert_eq!(a.priority, Priority::Urgent);
         assert!(a.title.contains("EXPIRED") && a.body.contains("already refuses"), "{a:?}");
         let a = root_alert("P", &at(400 * 86_400), &trust, now, &mut w).unwrap();
@@ -549,6 +551,10 @@ mod tests {
             assert!(a.body.len() < 400 && !a.body.contains(&"x".repeat(300)), "{a:?}");
             assert!(!a.body.contains('\r') && a.title.len() < 200, "{a:?}");
         }
+        let err = probe(Err("refused\r\nby\u{e9} x".into()), &[], now, ttl);
+        assert_eq!(err, Probe::Unreachable { error: "refused??by? x".into() });
+        let Probe::Unreachable { error } = probe(Err("y".repeat(500)), &[], now, ttl) else { panic!() };
+        assert_eq!(error, "y".repeat(200));
     }
 
     const FAR: &str = "2099-01-01T00:00:00Z";
