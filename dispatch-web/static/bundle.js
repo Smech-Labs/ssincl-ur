@@ -2249,13 +2249,28 @@
     };
   }
 
-  // Parse "<registry>//<path>/recipes/<name>" -> recipe name.
-  // Returns null when the audit target doesn't look like a
-  // recipe dispatch (e.g. cancel actions, future shapes).
-  function recipeFromAuditTarget(t) {
+  // What an audit target names. Live shapes: "<registry>//<path>/recipes/
+  // <name>" (a recipe dispatch), "scratch//<data>/designer/candidates/<name>/
+  // <ulid>" (a scratch build of a candidate), "image-test/<ulid>",
+  // "repro-test/<ulid>", and a dispatcher job path.
+  function auditTarget(t) {
     if (typeof t !== "string") return null;
-    const m = t.match(/\/recipes\/([^/]+)\/?$/);
-    return m ? m[1] : null;
+    const reg = t.includes("//") ? t.slice(0, t.indexOf("//")) : null;
+    let m = t.match(/\/recipes\/([^/]+)\/?$/);
+    if (m) return { kind: "recipe", recipe: m[1], registry: reg && reg !== "scratch" ? reg : null };
+    m = t.match(/\/candidates\/([^/]+)\/[0-9A-Z]{26}\/?$/);
+    if (m) return { kind: "candidate", recipe: m[1] };
+    m = t.match(/^(image-test|repro-test)\/([0-9A-Z]{26})$/);
+    if (m) return { kind: m[1], id: m[2] };
+    m = t.match(/\/api\/v1\/jobs\/([^/?#]+)/);
+    if (m) return { kind: "job", id: m[1] };
+    return null;
+  }
+
+  // The recipe an audit target dispatched, or null.
+  function recipeFromAuditTarget(t) {
+    const a = auditTarget(t);
+    return a && a.recipe ? a.recipe : null;
   }
 
   // Map a job/state value (or designer verdict) to one of the five
@@ -10963,28 +10978,28 @@
   // counts as parseable.
   function renderAuditTarget(target) {
     if (!target) return "--";
-    const recipe = recipeFromAuditTarget(target);
-    if (recipe) {
-      // Audit rows don't carry the registry directly. Default to
-      // the first registry the SPA knows about ('dev' is the
-      // current convention) so the link resolves; the title
-      // attribute keeps the full audit string for verification.
-      return h(
-        "a",
-        {
-          class: "id-recipe",
-          href: `#/registries/dev/recipes/${encodeURIComponent(recipe)}`,
-        },
-        recipe,
-      );
-    }
-    const jobMatch = target.match(/\/api\/v1\/jobs\/([^/?#]+)/);
-    if (jobMatch) {
-      return h(
-        "a",
-        { class: "id-job", href: `#/jobs/${encodeURIComponent(jobMatch[1])}` },
-        target,
-      );
+    const a = auditTarget(target);
+    const link = (cls, href, label) => h("a", { class: cls, href, title: target }, label);
+    if (!a) return target;
+    switch (a.kind) {
+      case "recipe":
+        // The registry comes from the target's own prefix; without one
+        // the name is searched rather than guessed into a registry.
+        return a.registry
+          ? link(
+              "id-recipe",
+              `#/registries/${encodeURIComponent(a.registry)}/recipes/${encodeURIComponent(a.recipe)}`,
+              a.recipe,
+            )
+          : link("id-recipe", searchHash({ q: a.recipe }), a.recipe);
+      case "candidate":
+        return link("id-recipe", searchHash({ q: a.recipe }), `${a.recipe} (candidate)`);
+      case "image-test":
+        return link("id-job", "#/tests", `image test ${a.id}`);
+      case "repro-test":
+        return link("id-job", "#/reproducibility", `repro test ${a.id}`);
+      case "job":
+        return link("id-job", `#/jobs/${encodeURIComponent(a.id)}`, target);
     }
     return target;
   }
