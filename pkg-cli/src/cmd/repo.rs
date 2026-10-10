@@ -63,11 +63,12 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     let root = pkg_tuf::verify_root(&root_bytes, None).map_err(|e| {
         Error::Repo(format!("trust anchor does not verify against itself: {e}"))
     })?;
-    let fingerprint = hex::encode(Sha256::digest(&root_bytes));
-    let walked: Vec<(u64, String)> = (1u64..)
-        .zip(&chain)
-        .map(|(v, b)| (v, hex::encode(Sha256::digest(b))))
-        .collect();
+    let walked: Vec<(u64, String)> = chain
+        .iter()
+        .map(|b| version_and_sha(b))
+        .collect::<Result<_, _>>()
+        .map_err(|e| Error::Repo(format!("a root in the chain of {url} does not verify: {e}")))?;
+    let fingerprint = walked.last().expect("one sha per root").1.clone();
 
     // Check the anchor against the live repo before asking the operator
     // anything: a confirmation spent on a repo that could not have worked is a

@@ -1000,6 +1000,39 @@ fn a_fingerprint_of_no_root_in_the_chain_refuses() {
     assert!(!fx.repos_dir.parent().unwrap().join("common.root.json").exists());
 }
 
+/// The matched version is the version the root declares, not its position in
+/// the walk: a 1.root.json declaring version 3 is version 3.
+#[test]
+fn the_matched_version_is_the_roots_declared_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    let repo_root = serve_root.join("Common");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let online = support::RepoKey::fresh();
+    let content = b"#!/bin/sh\necho hi\n";
+    let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet { current: support::current_of(&items), ..Default::default() };
+    support::publish_pinned(&repo_root, &items, pins, &online);
+    let first = repo_root.join("metadata/1.root.json");
+    let mut r = pkg_tuf::verify_root(&std::fs::read(&first).unwrap(), None).unwrap();
+    r.version = 3;
+    let v3 = online.tuf.sign_role(r).unwrap().to_json_bytes().unwrap();
+    std::fs::write(&first, &v3).unwrap();
+    let fx = serve(tmp, serve_root);
+    let sha = sha256_hex(&v3);
+
+    let out = fx.pkg(&["--json", "repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--dry-run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v = json(&out);
+    assert_eq!(v["root_version"], 3);
+    assert_eq!(v["matched_version"], 3);
+
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--dry-run"]);
+    assert!(stdout(&out).contains("matches the fingerprint you supplied"), "{}", stdout(&out));
+}
+
 #[test]
 fn list_trust_shows_the_anchor_and_the_current_root() {
     let fx = Fixture::with_repos(&["Common"]);
