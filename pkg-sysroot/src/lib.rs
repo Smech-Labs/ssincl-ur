@@ -30,9 +30,11 @@
 //! that need the specs before assembly.
 //!
 //! Two packages may share a path only as directories or with identical
-//! content. Any other overlap is refused up front (`Error::PathConflict`)
-//! before anything is extracted: the parallel extraction would otherwise
-//! let whichever worker commits last decide the sysroot's bytes.
+//! content, and none may ship entries beneath a path another ships as a file
+//! or symlink (a usrmerge compat link such as `/usr/lib64 -> lib`). Any other
+//! overlap is refused up front (`Error::PathConflict`) before anything is
+//! extracted: the parallel extraction would otherwise let whichever worker
+//! commits first or last decide the sysroot's bytes.
 //!
 //! The returned summary and deferred-chmod list are in canonical package order.
 //!

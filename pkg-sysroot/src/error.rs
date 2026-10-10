@@ -65,7 +65,9 @@ pub enum Error {
         source: pkg_payload::Error,
     },
 
-    /// Two packages in one install set ship `path` with different content.
+    /// Two packages in one install set ship `path` with different content,
+    /// or `second` ships entries beneath a `path` that `first` ships as a
+    /// file or symlink.
     /// Extraction order would decide the winner, so the sysroot would vary
     /// run to run while the recorded manifests stay identical.
     #[error("{path} is shipped by both {first} and {second} with different content")]

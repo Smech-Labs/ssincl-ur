@@ -251,7 +251,9 @@ enum Claim<'m> {
 
 /// Two packages may share a path only with identical content (then order
 /// cannot matter) or as directories (their mode is settled by the
-/// canonical-order chmod pass).
+/// canonical-order chmod pass). A path one package ships as a file or
+/// symlink cannot hold another package's entries either: extraction either
+/// refuses to write through it or keeps a directory in its place, by order.
 fn refuse_path_conflicts(resolved: &[Resolved<'_>]) -> Result<(), Error> {
     use pkg_format::FileEntry;
     let mut seen: std::collections::HashMap<&str, (Claim<'_>, usize)> = std::collections::HashMap::new();
@@ -274,6 +276,27 @@ fn refuse_path_conflicts(resolved: &[Resolved<'_>]) -> Result<(), Error> {
                         second: r.id(),
                     });
                 }
+            }
+        }
+    }
+    for (i, r) in resolved.iter().enumerate() {
+        for f in &r.manifest.files {
+            let mut p = f.path();
+            while let Some((parent, _)) = p.rsplit_once('/') {
+                if parent.is_empty() {
+                    break;
+                }
+                if let Some((claim, j)) = seen.get(parent)
+                    && *j != i
+                    && *claim != Claim::Dir
+                {
+                    return Err(Error::PathConflict {
+                        path: parent.to_string(),
+                        first: resolved[*j].id(),
+                        second: format!("{} (as the parent of {})", r.id(), f.path()),
+                    });
+                }
+                p = parent;
             }
         }
     }
@@ -635,6 +658,34 @@ mod tests {
         assert!(refuse_path_conflicts(&set).is_ok());
     }
 
+
+    #[test]
+    fn an_entry_beneath_another_packages_link_or_file_is_refused() {
+        let link = |p: &str, t: &str| pkg_format::FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: p.into(),
+            target: t.into(),
+            uid: 0,
+            gid: 0,
+        });
+        let set = [
+            resolved_with("fs", vec![dir("/usr", 0o755), link("/usr/lib64", "lib")]),
+            resolved_with("glibc", vec![file("/usr/lib64/libc.so.6", "aa")]),
+        ];
+        match refuse_path_conflicts(&set) {
+            Err(Error::PathConflict { path, first, second }) => {
+                assert_eq!(path, "/usr/lib64");
+                assert!(first.starts_with("fs/bin"), "{first}");
+                assert!(second.starts_with("glibc/bin") && second.contains("/usr/lib64/libc.so.6"), "{second}");
+            }
+            other => panic!("expected PathConflict, got {other:?}"),
+        }
+        let set = [resolved_with("a", vec![dir("/opt/x/y", 0o755)]), resolved_with("b", vec![file("/opt/x", "aa")])];
+        assert!(matches!(refuse_path_conflicts(&set), Err(Error::PathConflict { ref path, .. }) if path == "/opt/x"));
+        let set = [resolved_with("a", vec![link("/x", "y"), file("/x/z", "aa")])];
+        assert!(refuse_path_conflicts(&set).is_ok(), "one package against itself is pkg-payload's business");
+        let set = [resolved_with("a", vec![dir("/x", 0o755)]), resolved_with("b", vec![file("/x/z", "aa")])];
+        assert!(refuse_path_conflicts(&set).is_ok());
+    }
     #[test]
     fn find_manifest_returns_pkgnotfound_when_dir_missing() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1188,6 +1239,99 @@ mod tests {
         let pin = ("1.0".to_string(), 1u32);
         assert_eq!(find_manifest(&pkgs, "foo", "bin", Some(&pin)).unwrap(), d.join("pkg-meta"));
         assert_eq!(crate::subpackages_of(tmp.path(), "foo", Some(&pin)).unwrap(), ["bin"]);
+    }
+
+    /// A `<name>/bin 1.0.0-1` package shipping `files` (path, bytes) and
+    /// `links` (path, target), with its payload in `root`'s data store.
+    fn seed_pkg(root: &Path, name: &str, files: &[(&str, &[u8])], links: &[(&str, &str)]) {
+        let staging = root.join(format!("staging-{name}"));
+        let mut entries = Vec::new();
+        for (path, content) in files {
+            let p = staging.join(path.trim_start_matches('/'));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, content).unwrap();
+            entries.push(FileEntry::Regular(RegularFile {
+                path: (*path).into(),
+                mode: 0o644,
+                sha256: sha_hex(content),
+                size: content.len() as u64,
+                ..Default::default()
+            }));
+        }
+        for (path, target) in links {
+            entries.push(FileEntry::Symlink(pkg_format::SymlinkEntry {
+                path: (*path).into(),
+                target: (*target).into(),
+                uid: 0,
+                gid: 0,
+            }));
+        }
+        let mut manifest = resolved_with(name, entries).manifest;
+        manifest.package.version = "1.0.0".into();
+        let mut payload = Vec::new();
+        fs::create_dir_all(&staging).unwrap();
+        pkg_payload::write_payload(&staging, &manifest, &mut payload).unwrap();
+        manifest.payload.size = payload.len() as u64;
+        manifest.payload.sha256 = sha_hex(&payload);
+        let blob = repo_layout::data_path(root, &manifest.payload.sha256).unwrap();
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, &payload).unwrap();
+        let meta = repo_layout::pkgs_path(root, name, "bin", "1.0.0", 1, "x86_64").unwrap();
+        fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        fs::write(meta, pkg_format::write(&manifest)).unwrap();
+    }
+
+    fn assemble_names(repo: &Path, sysroot: &Path, names: &[&str]) -> Result<AssembleSummary, Error> {
+        let install: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let pins = std::collections::BTreeMap::new();
+        assemble(&AssembleRequest {
+            context: crate::Context::Build,
+            stage_repos: &[repo],
+            install: &install,
+            sysroot,
+            pins: &pins,
+            soft_pins: false,
+        })
+    }
+
+    #[test]
+    fn assemble_refuses_a_path_conflict_before_extracting_anything() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sysroot = tmp.path().join("sysroot");
+        seed_pkg(&repo, "tar", &[("/usr/libexec/rmt", b"tar"), ("/usr/bin/tar", b"tar")], &[]);
+        seed_pkg(&repo, "cpio", &[("/usr/libexec/rmt", b"cpio"), ("/usr/bin/cpio", b"cpio")], &[]);
+        seed_pkg(&repo, "alpha", &[("/usr/bin/alpha", b"alpha")], &[]);
+        let err = assemble_names(&repo, &sysroot, &["alpha", "cpio", "tar"]).unwrap_err();
+        match &err {
+            Error::PathConflict { path, first, second } => {
+                assert_eq!(path, "/usr/libexec/rmt");
+                assert!(first.starts_with("cpio/bin") && second.starts_with("tar/bin"), "{first} {second}");
+            }
+            other => panic!("expected PathConflict, got {other:?}"),
+        }
+        for f in ["usr/libexec/rmt", "usr/bin/tar", "usr/bin/cpio", "usr/bin/alpha"] {
+            assert!(!sysroot.join(f).exists(), "{f} extracted before the refusal");
+        }
+    }
+
+    #[test]
+    fn assemble_refuses_a_file_beneath_another_packages_compat_link() {
+        // Ur's filesystem ships /usr/lib64 -> lib. With a package installing
+        // beneath it, worker order decided between an extract error and a
+        // real /usr/lib64 directory with the link dropped.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sysroot = tmp.path().join("sysroot");
+        seed_pkg(&repo, "filesystem", &[], &[("/usr/lib64", "lib")]);
+        seed_pkg(&repo, "glibc", &[("/usr/lib64/libc.so.6", b"libc")], &[]);
+        let err = assemble_names(&repo, &sysroot, &["glibc", "filesystem"]).unwrap_err();
+        assert!(
+            matches!(&err, Error::PathConflict { path, first, second }
+                if path == "/usr/lib64" && first.starts_with("filesystem/bin") && second.starts_with("glibc/bin")),
+            "got {err:?}"
+        );
+        assert!(fs::symlink_metadata(sysroot.join("usr/lib64")).is_err());
     }
     #[test]
     fn assemble_extracts_a_real_payload_into_the_sysroot() {
