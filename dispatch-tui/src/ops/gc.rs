@@ -5,9 +5,10 @@ use crate::ops::topology::Topology;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-/// The window a superseded metadata chain stays readable after a roll. A
-/// client that read the old chain just before a retraction can still be
-/// fetching the payload it named, so gc never reaps inside it.
+/// The window a superseded metadata chain stays readable after a roll. Age is
+/// the blob's mtime, i.e. when it was written, not when it lost its last
+/// reference: a payload published long ago and retracted just now reaps on
+/// the next pass, floor or not.
 pub const MIN_AGE_FLOOR: Duration = repo_server::METADATA_RETENTION;
 
 pub const DEFAULT_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -58,8 +59,8 @@ pub fn parse_min_age(s: &str) -> Result<Duration, Error> {
     let age = Duration::from_secs(n.saturating_mul(unit));
     if age < MIN_AGE_FLOOR {
         return Err(Error::refused(format!(
-            "a min-age under {}h would reap a payload a client reading the \
-             previous metadata chain can still be fetching",
+            "a min-age under {}h is shorter than a superseded metadata chain \
+             stays served, so it could reap a payload just published",
             MIN_AGE_FLOOR.as_secs() / 3600
         )));
     }

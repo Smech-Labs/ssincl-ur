@@ -359,7 +359,7 @@ The repo-server `Repo::promote_from` API takes a stage-shaped source directory a
 Removing a `pkg-meta` (retraction or supersedence by a newer release) keeps the `data/<sha>` blob in place if any other `pkg-meta` still references it. The release repo enforces:
 
 - **No persistent refcount file.** Reference counts are derived by walking `pkgs/**/pkg-meta` on demand and aggregating `payload.sha256`. Drift is impossible because the source of truth is the manifest tree itself.
-- **GC is a separate pass.** A `Repo::gc(min_age)` operation walks `data/` and removes blobs older than `min_age` that have no references in the current `pkgs/` walk. The min-age window protects clients mid-download.
+- **GC is a separate pass.** A `Repo::gc(min_age)` operation walks `data/` and removes blobs older than `min_age` that have no references in the current `pkgs/` walk. Age is the blob's mtime (when it was written), not when it lost its last reference: the window protects a publish mid-write and a client fetching a payload published inside it, but a long-published payload retracted just now reaps on the next pass, while the superseded chain that names it is still served.
 - **GC never runs concurrently with publish.** It takes the same advisory lock as publish; an in-progress publish blocks GC and vice-versa.
 - **GC is idempotent.** Running it twice in a row is a no-op on the second pass.
 

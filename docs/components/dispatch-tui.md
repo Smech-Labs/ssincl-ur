@@ -52,7 +52,7 @@ console; otherwise:
 | `verify [quick\|pins\|full] [--contents]` | verify the deployment cryptographically |
 | `retract <repo> <name> [<v>-<r> <arch>]` | list a package's builds, or retract one |
 | `retract-missing` | retract every build whose pkg-meta are all gone from disk |
-| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h) |
+| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; age counts from the write, not the retraction) |
 | `version` | |
 
 Every write verb prints its plan and stops; `--yes` runs it. `--force`

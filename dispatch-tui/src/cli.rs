@@ -77,8 +77,9 @@ usage: dispatch-tui [--root PATH] [<command>]
                         delete the payload, source and record blobs nothing
                         in <repo> references any more, such as what a
                         retraction left behind, once older than the min-age
-                        (default 24h, floor 1h). Prints the plan and stops
-                        unless --yes.
+                        (default 24h, floor 1h). Age counts from when a blob
+                        was written, not from the retraction. Prints the plan
+                        and stops unless --yes.
   version
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
