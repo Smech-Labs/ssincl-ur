@@ -1,10 +1,12 @@
 //! Sandbox launcher.
 //!
-//! Inside the child via `pre_exec` (`child_setup`): `unshare(CLONE_NEWUSER)`
-//! and the uid/gid maps; UTS, network (None and Loopback, the latter with lo
-//! UP), IPC and PID namespaces, the payload becoming PID 1; a mount namespace
-//! with the sysroot binds or the pivot; landlock; the capability drop; the
-//! seccomp filter. The child then `exec`s the target. The parent polls
+//! Inside the child via `pre_exec` (`child_setup`): a new session;
+//! `unshare(CLONE_NEWUSER)` and the uid/gid maps; UTS, network (None and
+//! Loopback, the latter with lo UP), IPC and PID namespaces, the payload
+//! becoming PID 1; a mount namespace with the sysroot binds or the pivot;
+//! landlock; the capability drop; the uname listener (when `kernel` is
+//! set); every fd above 2 marked CLOEXEC; the seccomp filter. The child
+//! then `exec`s the target. The parent polls
 //! `try_wait` against the spec's timeout and kills PID 1 if it overruns.
 //!
 //! Seccomp is applied *after* landlock because landlock setup needs the

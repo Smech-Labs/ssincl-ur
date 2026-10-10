@@ -184,8 +184,7 @@ pub fn apply(plan: &LandlockPlan, failed_rule: &mut u32) -> std::io::Result<()> 
     }
 
     *failed_rule = u32::MAX;
-    // restrict_self requires NO_NEW_PRIVS; the landlock crate set it for us
-    // before, the raw path must set it explicitly.
+    // landlock_restrict_self requires NO_NEW_PRIVS.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         let e = std::io::Error::last_os_error();
         unsafe { libc::close(ruleset_fd) };
