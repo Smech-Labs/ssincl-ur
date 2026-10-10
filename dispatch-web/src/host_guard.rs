@@ -21,10 +21,13 @@ impl HostAllowlist {
     /// `extra`. IP literals are always allowed: a rebinding page's
     /// origin is a DNS name, never the address it rebinds to.
     pub(crate) fn new(extra: &[String]) -> Self {
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        Self::from_hostname(hostname.trim(), extra)
+    }
+
+    fn from_hostname(hostname: &str, extra: &[String]) -> Self {
         let mut names = vec!["localhost".to_string()];
-        if let Ok(h) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
-            names.extend(own_names(h.trim()));
-        }
+        names.extend(own_names(hostname));
         names.extend(extra.iter().map(|n| normalize(n)));
         names.retain(|n| !n.is_empty());
         names.sort();
@@ -83,10 +86,8 @@ mod tests {
     use super::*;
 
     fn list(extra: &[&str]) -> HostAllowlist {
-        let mut names = vec!["localhost".to_string()];
-        names.extend(own_names("ur-build.lan"));
-        names.extend(extra.iter().map(|n| normalize(n)));
-        HostAllowlist { names }
+        let extra: Vec<String> = extra.iter().map(|n| n.to_string()).collect();
+        HostAllowlist::from_hostname("ur-build.lan", &extra)
     }
 
     #[test]
@@ -106,6 +107,12 @@ mod tests {
         for h in ["attacker.example", "attacker.example:8081", "ur-build.lan.attacker.example", "ur-build.evil", ""] {
             assert!(!a.allows(h), "{h}");
         }
+    }
+
+    #[test]
+    fn an_empty_hostname_or_extra_adds_no_name() {
+        let a = HostAllowlist::from_hostname("", &["".into(), " . ".into()]);
+        assert_eq!(a.names, ["localhost"]);
     }
 
     #[test]
