@@ -4,7 +4,7 @@
 //
 // Input: the seed document, lossily decoded. Parsing may refuse it; nothing
 // may panic. Whatever maps must stay inside what the seed names: every
-// tmpfiles line is one line of literal fields with an absolute path, every
+// tmpfiles line is one line (no NUL or CR inside) of literal fields with an absolute path, every
 // write_files content decodes back to itself through tmpfiles' argument
 // rules, offline files land at plain absolute paths, credential names are
 // flat, userdb records are JSON naming their own account, and the only
@@ -67,6 +67,9 @@ fn check(cfg: &CloudConfig, target: Target) {
             Output::Tmpfiles(line) => {
                 assert!(line.ends_with('\n'), "{line:?}");
                 assert_eq!(line.matches('\n').count(), 1, "{line:?}");
+                // systemd also ends a line at NUL, and a raw CR is no part of
+                // one line either.
+                assert!(!line.contains(['\0', '\r']), "{line:?}");
                 let f: Vec<&str> = line.trim_end_matches('\n').splitn(7, ' ').collect();
                 assert_eq!(f[0], "f+", "{line:?}");
                 assert_eq!(f.len(), 7, "{line:?}");

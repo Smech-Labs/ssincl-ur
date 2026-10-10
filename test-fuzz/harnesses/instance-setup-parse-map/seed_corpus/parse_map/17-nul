@@ -1,0 +1,7 @@
+#cloud-config
+write_files:
+  - path: /etc/a.conf
+    content: "x\0f+ /etc/evil 0644 - - - pwned\x01"
+users:
+  - name: op
+    sudo: "ALL=(ALL) ALL\0f+ /etc/evil2 0644 - - - x"
