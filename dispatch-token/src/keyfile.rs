@@ -1,12 +1,4 @@
-//! PASETO verification-key resolution shared by the `*-api` review
-//! binaries (cve-api, license-api, designer-api, malware-api,
-//! upstream-resolver-api).
-//!
-//! Factored out of the binaries so every review surface resolves its key
-//! identically. The key is a file in the deployment's keys dir; there is
-//! no flag to point elsewhere. Installing or revoking trust material is a
-//! filesystem act under whatever review the deployment imposes, never an
-//! argument on a command line.
+//! Seed and verify-key resolution from the keys dir; only NotFound falls through to a legacy name.
 
 use std::path::{Path, PathBuf};
 
@@ -15,11 +7,7 @@ use std::path::{Path, PathBuf};
 /// name, accepted so a tree provisioned that way still mints.
 const SEED_CANDIDATES: [&str; 2] = ["auth.seed", "auth-dev.seed.hex"];
 
-/// Resolve the PASETO *signing* seed from `keys_dir`.
-///
-/// The counterpart to [`resolve_verify_key`], for the one host that holds
-/// the secret. It exists so minting never needs the seed on a command
-/// line, where it would land in shell history and in `ps`.
+/// The PASETO signing seed from `keys_dir`, so the seed never sits on a command line.
 pub fn resolve_signing_seed(keys_dir: &Path) -> Result<String, String> {
     let (seed, legacy) = resolve_signing_seed_quiet(keys_dir)?;
     Ok(warn_legacy(keys_dir, &SEED_CANDIDATES, seed, legacy))
