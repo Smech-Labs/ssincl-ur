@@ -17019,6 +17019,28 @@
     await apiPost(`/local/upstreams/${encodeURIComponent(name)}/assign`, body);
   }
 
+  // The version track alone, through /track: unlike assign, whatever the
+  // row's backend.
+  async function editTrackRun(u) {
+    const v = await modalForm({
+      title: `version track for ${u.name}`,
+      fields: [
+        {
+          key: "track",
+          label: "Version track (Lua predicate; empty follows every newer version)",
+          value: u.track || "",
+          mono: true,
+          kind: "textarea",
+          rows: 4,
+          live: (values) => trackCheckNode(u.name, values.track),
+        },
+      ],
+    });
+    if (v === null) return false;
+    const track = (v.track || "").trim();
+    await apiPost(`/local/upstreams/${encodeURIComponent(u.name)}/track`, { track: track || null });
+  }
+
   // The editor's live verdict on a draft track: each pkgversion it reads
   // and what it decides for the row's known versions. Read-only endpoint.
   async function trackCheckNode(name, src) {
@@ -17120,7 +17142,12 @@
       h(
         "div",
         { class: "modal-foot" },
-        h("button", { class: "act", onclick: act(() => assignUpstreamRun(u)) }, "assign"),
+        // assign can only express anitya, github and index; a cratesio or
+        // metacpan row would be refused. Its track is edited on its own.
+        ["anitya", "github", "index", "none", undefined, null, ""].includes(u.backend_kind)
+          ? h("button", { class: "act", onclick: act(() => assignUpstreamRun(u)) }, "assign")
+          : null,
+        h("button", { class: "act", onclick: act(() => editTrackRun(u)) }, "edit track"),
         // Regenerate is meaningful only with a candidate in flight (a
         // designer target on the row); the watcher gates the actual
         // re-emit on that target still being in review.

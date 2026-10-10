@@ -51,7 +51,7 @@ pub struct DisableBody {
 /// Body of `POST /local/upstreams/{name}/assign`. Exactly one of
 /// github/anitya/index selects the backend. An omitted `track` resets the
 /// row to follow-latest, as the watcher's own set_backend does.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct AssignBody {
     pub github: Option<String>,
     pub anitya: Option<String>,
@@ -94,11 +94,15 @@ pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<
     let conn = open_rw(db_path)?;
     let (backend, param, extra) = match (&body.github, &body.anitya, &body.index) {
         (Some(repo), None, None) => ("github", repo.clone(), None),
-        (None, Some(pkg), None) => (
-            "anitya",
-            pkg.clone(),
-            Some(body.distro.clone().unwrap_or_else(|| "Fedora".into())),
-        ),
+        // The form does not send a distro, so a re-assign keeps the one
+        // the row has; only a row new to anitya starts at Fedora.
+        (None, Some(pkg), None) => {
+            let distro = match &body.distro {
+                Some(d) => d.clone(),
+                None => existing_anitya_distro(&conn, name)?.unwrap_or_else(|| "Fedora".into()),
+            };
+            ("anitya", pkg.clone(), Some(distro))
+        }
         // A pattern-less index row is the norm, not an error: the CLI
         // leaves version_regex empty and reconcile derives it from the
         // recipe's primary-source filename. Rejecting that here made every
@@ -124,6 +128,19 @@ pub fn assign_upstream(db_path: &Path, name: &str, body: &AssignBody) -> Result<
         )
         .map_err(|e| e.to_string())?;
     Ok(n > 0)
+}
+
+/// The distro of a row already watched through anitya, or `None`; a
+/// non-anitya row's `backend_extra` is something else (an index regex).
+fn existing_anitya_distro(conn: &Connection, name: &str) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT backend_extra FROM upstreams WHERE name = ?1 AND backend = 'anitya'",
+        params![name],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(|e| e.to_string())
 }
 
 /// The row's current `backend_extra`, so an assign that does not supply
@@ -1205,6 +1222,15 @@ mod tests {
         let v = load_upstreams(root, 1000).unwrap().unwrap();
         let row = v.upstreams.iter().find(|u| u.name == "filesystem").unwrap();
         assert_eq!(row.backend, "anitya filesystem (Fedora)");
+
+        // A re-assign without a distro (the web form sends none) keeps the
+        // row's; it used to stamp Fedora over it.
+        let debian = AssignBody { distro: Some("Debian".into()), ..assign.clone() };
+        assert!(assign_upstream(&db_path, "filesystem", &debian).unwrap());
+        assert!(assign_upstream(&db_path, "filesystem", &assign).unwrap());
+        let v = load_upstreams(root, 1000).unwrap().unwrap();
+        let row = v.upstreams.iter().find(|u| u.name == "filesystem").unwrap();
+        assert_eq!(row.backend, "anitya filesystem (Debian)");
 
         // An index without a pattern is accepted: the CLI leaves the
         // version_regex empty and reconcile derives it from the recipe, so
