@@ -253,7 +253,9 @@ When it's disabled, `dispatch base-sync` still works as a one-shot.
 
 How fresh the repos this daemon signs have to stay. A repo counts as public
 once its root key is offline. Internal repos ignore these and keep a
-far-future expiry.
+far-future expiry. The daemon refuses to start on a TTL of 0 or over ten
+years, a warning window over 3650 days, or a heartbeat that is not under half
+of `timestamp_ttl_secs`.
 
 `timestamp_ttl_secs` = *N*
 :   Default 345600 (4 days).

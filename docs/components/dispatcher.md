@@ -610,6 +610,11 @@ the heartbeat -- uses the same TTLs, from an optional `[trust]` section:
 | `probe_urls`              | `[]`      | Public repo base URLs whose `metadata/timestamp.json` the daemon probes. |
 | `probe_interval_secs`     | 3600      | Probe cadence. |
 
+The daemon refuses to start on a TTL of 0 or over ten years, a warning
+window over 3650 days, or a non-zero `heartbeat_interval_secs` that is not
+under half of `timestamp_ttl_secs` (the probe would read every cycle as
+stale).
+
 The probe alerts when a published timestamp is unreachable or has under
 half of `timestamp_ttl_secs` left, repeats every 6 hours while that lasts,
 and says when it clears.

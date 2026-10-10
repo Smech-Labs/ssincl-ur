@@ -697,7 +697,36 @@ impl Default for TrustConfig {
     }
 }
 
+/// Ten years: past this a TTL or warning window is a typo, and the
+/// `SystemTime` arithmetic on it can overflow.
+const TRUST_SPAN_CAP_SECS: u64 = 10 * 365 * 86_400;
+
 impl TrustConfig {
+    /// A zero TTL signs already-expired metadata, and a heartbeat at half
+    /// the timestamp TTL or slower trips the probe every cycle.
+    pub fn validate(&self) -> Result<(), Error> {
+        let bad = |message: String| Err(Error::ConfigInvalid { message: format!("[trust] {message}") });
+        for (key, v) in [("timestamp_ttl_secs", self.timestamp_ttl_secs), ("metadata_ttl_secs", self.metadata_ttl_secs)] {
+            if v == 0 || v > TRUST_SPAN_CAP_SECS {
+                return bad(format!("{key} = {v} must be 1..={TRUST_SPAN_CAP_SECS}"));
+            }
+        }
+        if self.root_expiry_warn_days > TRUST_SPAN_CAP_SECS / 86_400 {
+            return bad(format!(
+                "root_expiry_warn_days = {} must be at most {}",
+                self.root_expiry_warn_days,
+                TRUST_SPAN_CAP_SECS / 86_400
+            ));
+        }
+        if self.heartbeat_interval_secs != 0 && self.heartbeat_interval_secs >= self.timestamp_ttl_secs / 2 {
+            return bad(format!(
+                "heartbeat_interval_secs = {} must be under half of timestamp_ttl_secs ({}), or 0",
+                self.heartbeat_interval_secs, self.timestamp_ttl_secs
+            ));
+        }
+        Ok(())
+    }
+
     pub fn freshness(&self) -> repo_server::Freshness {
         repo_server::Freshness {
             timestamp_ttl: std::time::Duration::from_secs(self.timestamp_ttl_secs),
@@ -1006,6 +1035,7 @@ impl Config {
     /// A repo whose `realizes` names an unknown registry is also flagged
     /// -- it would silently never converge.
     pub fn validate(&self) -> Result<(), Error> {
+        self.trust.validate()?;
         validate_topology(&self.registries, &self.stage_repos)
     }
 
@@ -2490,6 +2520,33 @@ mod tests {
         let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.trust, c.trust);
         assert_eq!(back.alerts, c.alerts);
+    }
+
+    #[test]
+    fn trust_values_that_stall_or_overflow_the_heartbeat_are_refused() {
+        assert!(TrustConfig::default().validate().is_ok());
+        let with = |f: fn(&mut TrustConfig)| {
+            let mut t = TrustConfig::default();
+            f(&mut t);
+            t.validate()
+        };
+        assert!(with(|t| t.heartbeat_interval_secs = 0).is_ok());
+        assert!(with(|t| t.heartbeat_interval_secs = t.timestamp_ttl_secs / 2 - 1).is_ok());
+        assert!(with(|t| t.root_expiry_warn_days = 3650).is_ok());
+        for refused in [
+            with(|t| t.timestamp_ttl_secs = 0),
+            with(|t| t.metadata_ttl_secs = 0),
+            with(|t| t.timestamp_ttl_secs = TRUST_SPAN_CAP_SECS + 1),
+            with(|t| t.metadata_ttl_secs = u64::MAX),
+            with(|t| t.root_expiry_warn_days = 3651),
+            with(|t| t.heartbeat_interval_secs = t.timestamp_ttl_secs / 2),
+        ] {
+            let e = refused.expect_err("refused").to_string();
+            assert!(e.contains("[trust]"), "{e}");
+        }
+        let base = "socket_path = \"/x/api.sock\"\nstate_dir = \"/x/state\"\nauth_verify_key_hex = \"00\"\n";
+        let c: Config = toml::from_str(&format!("{base}[trust]\ntimestamp_ttl_secs = 0\n")).unwrap();
+        assert!(c.validate().is_err());
     }
 
     #[test]

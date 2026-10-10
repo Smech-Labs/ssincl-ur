@@ -54,6 +54,7 @@ impl Daemon {
     /// (the worker subcommand re-reads the config); `None` is fine
     /// for `Noop` mode (tests, dev mode).
     pub fn from_config(mut config: Config, config_path: Option<PathBuf>) -> Result<Daemon, Error> {
+        config.trust.validate()?;
         if !config.state_dir.is_dir() {
             return Err(Error::ConfigInvalid {
                 message: format!(

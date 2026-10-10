@@ -260,7 +260,9 @@ it\.
 .PP
 How fresh the repos this daemon signs have to stay\. A repo counts as public
 once its root key is offline\. Internal repos ignore these and keep a
-far\-future expiry\.
+far\-future expiry\. The daemon refuses to start on a TTL of 0 or over ten
+years, a warning window over 3650 days, or a heartbeat that is not under half
+of \f[CR]timestamp_ttl_secs\f[R]\.
 .TP
 \f[B]\f[CB]timestamp_ttl_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 345600 (4 days)\.

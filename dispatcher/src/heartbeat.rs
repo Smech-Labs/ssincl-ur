@@ -61,8 +61,9 @@ pub fn tick(
         if r.kind == RefreshKind::Internal {
             continue;
         }
-        let warn_at = now + Duration::from_secs(trust.root_expiry_warn_days * 86_400);
-        let root_ok = pkg_tuf::parse_expires(&r.root_expires).is_ok_and(|t| t > warn_at);
+        // Overflow is a window past the end of time: everything is inside it.
+        let warn_at = now.checked_add(Duration::from_secs(trust.root_expiry_warn_days.saturating_mul(86_400)));
+        let root_ok = warn_at.is_some_and(|w| pkg_tuf::parse_expires(&r.root_expires).is_ok_and(|t| t > w));
         let due = warned.get(name).is_none_or(|last| now >= *last + WARN_REPEAT);
         if !root_ok && due {
             out.alerts.push(Alert {
@@ -101,7 +102,7 @@ pub fn probe(fetched: Result<Vec<u8>, String>, now: SystemTime, timestamp_ttl: D
         Err(e) => return Probe::Unreachable { error: format!("not a timestamp.json: {e}") },
     };
     match pkg_tuf::parse_expires(&t.expires) {
-        Ok(at) if at >= now + timestamp_ttl / 2 => Probe::Fresh,
+        Ok(at) if now.checked_add(timestamp_ttl / 2).is_some_and(|half| at >= half) => Probe::Fresh,
         _ => Probe::Stale { expires: t.expires },
     }
 }
@@ -239,6 +240,18 @@ mod tests {
         assert!(t.alerts.is_empty(), "repeated within a day: {:?}", t.alerts);
         let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(25 * 3600), &mut warned);
         assert_eq!(t.alerts.len(), 1);
+    }
+
+    #[test]
+    fn an_absurd_window_or_ttl_degrades_instead_of_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = repo(dir.path(), "Public", &signer([1; 32]), "2099-01-01T00:00:00Z");
+        let trust = TrustConfig { root_expiry_warn_days: u64::MAX / 1000, ..TrustConfig::default() };
+        let t = tick(&[public], &trust, SystemTime::now(), &mut BTreeMap::new());
+        assert_eq!(t.refreshed.len(), 1);
+        assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
+        let p = probe(Ok(ts_bytes(FAR)), SystemTime::now(), Duration::from_secs(u64::MAX));
+        assert_eq!(p, Probe::Stale { expires: FAR.into() });
     }
 
     fn ts_bytes(expires: &str) -> Vec<u8> {
