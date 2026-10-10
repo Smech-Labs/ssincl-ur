@@ -79,9 +79,8 @@ impl Roots {
     }
 
     pub(crate) fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
-        let text = std::str::from_utf8(bytes).map_err(|e| {
-            Error::io(path, std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-        })?;
+        let text =
+            std::str::from_utf8(bytes).map_err(|e| Error::invalid_data(path, e.to_string()))?;
         toml::from_str(text).map_err(|source| Error::RootsParse {
             path: path.to_path_buf(),
             source,

@@ -72,6 +72,13 @@ impl Error {
         }
     }
 
+    pub(crate) fn invalid_data(path: &Path, msg: impl Into<String>) -> Self {
+        Self::io(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, msg.into()),
+        )
+    }
+
     pub(crate) fn parse(path: &Path, source: pkg_format::Error) -> Self {
         Error::Parse {
             path: path.to_path_buf(),

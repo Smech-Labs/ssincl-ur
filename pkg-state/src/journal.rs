@@ -56,7 +56,7 @@ impl PlanEntry {
     // recovery path -- which runs unattended at open() -- must fail
     // closed.
     fn validate(&self, path: &Path) -> Result<(), Error> {
-        check_id(&self.id()).map_err(|why| invalid_data(path, why.to_string()))
+        check_id(&self.id()).map_err(|why| Error::invalid_data(path, why))
     }
 }
 
@@ -141,21 +141,14 @@ impl Plan {
 
     pub(crate) fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
         let s = std::str::from_utf8(bytes)
-            .map_err(|e| invalid_data(path, format!("plan is not utf-8: {e}")))?;
+            .map_err(|e| Error::invalid_data(path, format!("plan is not utf-8: {e}")))?;
         let plan: Plan = toml::from_str(s)
-            .map_err(|e| invalid_data(path, format!("plan is not valid toml: {e}")))?;
+            .map_err(|e| Error::invalid_data(path, format!("plan is not valid toml: {e}")))?;
         for entry in plan.adds.iter().chain(plan.removes.iter()) {
             entry.validate(path)?;
         }
         Ok(plan)
     }
-}
-
-fn invalid_data(path: &Path, msg: String) -> Error {
-    Error::io(
-        path,
-        std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-    )
 }
 
 pub(crate) fn write_applied_marker(txn_dir: &Path) -> Result<(), Error> {

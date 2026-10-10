@@ -451,7 +451,7 @@ pub(crate) fn snapshot_file(seq: u64) -> String {
 pub(crate) fn write_staged(dir: &Path, record: &Record, snap: &Snapshot) -> Result<(), Error> {
     let write = |name: String, text: Result<String, toml::ser::Error>| {
         let path = dir.join(name);
-        let text = text.map_err(|e| invalid(&path, e.to_string()))?;
+        let text = text.map_err(|e| Error::invalid_data(&path, e.to_string()))?;
         repo_layout::atomic_write(&path, text.as_bytes()).map_err(|e| Error::io(&path, e))
     };
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
@@ -559,15 +559,8 @@ pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(
     path: &Path,
     bytes: &[u8],
 ) -> Result<T, Error> {
-    let text = std::str::from_utf8(bytes).map_err(|e| invalid(path, e.to_string()))?;
-    toml::from_str(text).map_err(|e| invalid(path, e.to_string()))
-}
-
-fn invalid(path: &Path, msg: String) -> Error {
-    Error::io(
-        path,
-        std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-    )
+    let text = std::str::from_utf8(bytes).map_err(|e| Error::invalid_data(path, e.to_string()))?;
+    toml::from_str(text).map_err(|e| Error::invalid_data(path, e.to_string()))
 }
 
 /// The committed transactions this store remembers.
@@ -583,7 +576,7 @@ impl History {
         for (seq, path) in l.records {
             let r: Record = read_toml(&path)?;
             if r.seq != seq {
-                return Err(invalid(&path, format!("record says seq {}", r.seq)));
+                return Err(Error::invalid_data(&path, format!("record says seq {}", r.seq)));
             }
             records.insert(seq, r);
         }
@@ -616,7 +609,7 @@ impl History {
         };
         let s: Snapshot = read_toml(path)?;
         if s.seq != seq || s.state != digest_sorted(&sorted(s.installed.clone())) {
-            return Err(invalid(path, "snapshot does not match its own digest".into()));
+            return Err(Error::invalid_data(path, "snapshot does not match its own digest"));
         }
         Ok(Some(s))
     }
