@@ -564,6 +564,56 @@ fn remove_drops_the_repo_trust_floor() {
     assert_eq!(floors(), 0);
 }
 
+fn floor_count(state: &Path) -> usize {
+    std::fs::read_dir(state.join("trust")).map_or(0, |d| {
+        d.filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".json")).count()
+    })
+}
+
+/// The floor is keyed on (url, anchor content), so the rename the add error
+/// suggests -- add the URL under a new name, remove the old -- leaves two
+/// drop-ins on one floor, and removing the first must not drop it.
+#[test]
+fn remove_keeps_a_floor_another_repo_still_uses() {
+    let fx = Fixture::with_repos(&["Common"]);
+    let state = fx.state_root();
+    assert!(fx.add("Common").status.success());
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--name", "Common2"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(floor_count(&state), 1, "one floor shared by both");
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(floor_count(&state), 1, "Common2 lost its floor");
+    let s = stdout(&fx.pkg(&["repo", "list", "--trust"]));
+    assert!(s.contains("seen     root v1"), "{s}");
+
+    let out = fx.pkg(&["repo", "remove", "Common2", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(floor_count(&state), 0);
+}
+
+/// A kept anchor keeps its floor: a re-add of it is the same trust
+/// relationship and resumes the rollback defence instead of first contact.
+#[test]
+fn remove_keep_anchor_keeps_the_floor() {
+    let fx = Fixture::with_repos(&["Common"]);
+    let state = fx.state_root();
+    assert!(fx.add("Common").status.success());
+    assert!(fx.pkg(&["list", "--all"]).status.success());
+    assert_eq!(floor_count(&state), 1);
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--keep-anchor", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(floor_count(&state), 1);
+    assert!(fx.add("Common").status.success());
+    let s = stdout(&fx.pkg(&["repo", "list", "--trust"]));
+    assert!(s.contains("seen     root v1"), "{s}");
+}
+
 #[test]
 fn remove_keep_anchor_leaves_the_anchor() {
     let fx = Fixture::with_repos(&["Common"]);

@@ -126,7 +126,12 @@ expiry, keys and role thresholds, and the two paths it will write.
 Removes the drop-in, and the anchor it names, unless you pass
 `--keep-anchor` or another configured repository points at that same anchor.
 It also forgets the root and metadata versions this machine had recorded for
-the repository, so a later re-add starts fresh.
+the repository, so a later re-add of a new root starts fresh. Those versions
+are kept with `--keep-anchor`, since re-adding the kept anchor is the same
+trust relationship, and kept while another configured repository has the same
+URL and an anchor with the same content, as after you add a URL under a new
+name and remove the old one. That record is what stops a mirror replaying
+older signed metadata, so it isn't dropped while anything still uses it.
 
 A repository that another enabled repository consumes is refused, and the
 error names the dependents. Removing it would leave dangling edges, and those
@@ -245,7 +250,7 @@ on, verifies back to bytes that server handed you.
 ## remove
 
 `--keep-anchor`
-:   Leave the trust anchor file on disk.
+:   Leave the trust anchor file on disk, and the versions recorded against it.
 
 `--force`
 :   Remove it even though other repositories consume it. Their edges become

@@ -265,10 +265,13 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
         )?;
     }
 
-    // Read before the anchor goes: the floor is keyed on its content.
+    // Read before the anchor goes: the floor is keyed on (url, anchor
+    // content), so another drop-in with both still verifies against it, and a
+    // kept anchor re-added later is the same trust relationship.
     let floor = match (&target.config.url, &target.config.tuf_root) {
-        (Some(url), Some(root)) => std::fs::read(root)
+        (Some(url), Some(root)) if !args.keep_anchor => std::fs::read(root)
             .ok()
+            .filter(|bytes| !shares_floor(&all, target, url, bytes))
             .map(|bytes| (url, crate::common::trust_state::Anchor::new(root, &bytes))),
         _ => None,
     };
@@ -295,6 +298,16 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
         println!("\nRemoved repo {}.", args.name);
     }
     Ok(())
+}
+
+/// Whether a drop-in other than `target` has `url` and an anchor holding
+/// `bytes`, and so keeps using the floor `target` recorded.
+fn shares_floor(all: &[repos::DropIn], target: &repos::DropIn, url: &str, bytes: &[u8]) -> bool {
+    all.iter().any(|d| {
+        d.path != target.path
+            && d.config.url.as_deref() == Some(url)
+            && d.config.tuf_root.as_ref().and_then(|a| std::fs::read(a).ok()).as_deref() == Some(bytes)
+    })
 }
 
 pub fn enable(ctx: &Ctx, args: crate::cli::RepoToggleArgs) -> Result<(), Error> {
