@@ -21,7 +21,16 @@ pub fn split_url_filename(url: &str) -> Option<(&str, &str)> {
 
 /// Whether GpgSig would go on to verify a `.sig` holding `bytes`.
 pub fn detached_signature(bytes: &[u8]) -> Result<(), Error> {
-    crate::parse_detached_signature(bytes).map(|_| ())
+    let mut refused = None;
+    for sig in crate::parse_detached_signatures(bytes)? {
+        match crate::check_signature_rules(&sig) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
+        }
+    }
+    refused.map_or(Ok(()), Err)
 }
 
 /// The keys GpgSig would load from a keyring file holding `bytes`.

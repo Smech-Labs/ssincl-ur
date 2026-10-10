@@ -338,18 +338,38 @@ fn verify_auto(
     })
 }
 
-/// `source` is `gpg:<primary fingerprint>`, even when a subkey signed.
-fn parse_detached_signature(bytes: &[u8]) -> Result<pgp::composed::StandaloneSignature, Error> {
+/// gnupg and gnutls ship two; each one may hash the payload once per key
+/// whose id it names.
+const MAX_SIGNATURES: usize = 8;
+
+/// Every signature packet in a `.sig`, armored or binary.
+fn parse_detached_signatures(bytes: &[u8]) -> Result<Vec<pgp::packet::Signature>, Error> {
     use pgp::composed::{Deserializable, StandaloneSignature};
-    let sig = match StandaloneSignature::from_armor_single(bytes) {
-        Ok((s, _)) => s,
-        Err(_) => StandaloneSignature::from_bytes(bytes).map_err(|e| Error::GpgSignatureInvalid {
-            reason: format!("could not parse signature ({e})"),
-        })?,
+    let parsed: Vec<_> = match StandaloneSignature::from_armor_many(bytes) {
+        Ok((sigs, _)) => sigs.take(MAX_SIGNATURES + 1).collect(),
+        Err(_) => StandaloneSignature::from_bytes_many(bytes)
+            .take(MAX_SIGNATURES + 1)
+            .collect(),
     };
+    let invalid = |reason: String| Error::GpgSignatureInvalid { reason };
+    let sigs = parsed
+        .into_iter()
+        .map(|r| r.map(|s| s.signature))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| invalid(format!("could not parse signature ({e})")))?;
+    if sigs.is_empty() {
+        return Err(invalid("could not parse signature (no signature packet)".into()));
+    }
+    if sigs.len() > MAX_SIGNATURES {
+        return Err(invalid(format!("more than {MAX_SIGNATURES} signatures")));
+    }
+    Ok(sigs)
+}
+
+fn check_signature_rules(sig: &pgp::packet::Signature) -> Result<(), Error> {
     // rpgp's verify honours the packet's own type: Text also matches
     // line-ending variants, and Standalone/Timestamp hash one data byte.
-    let typ = sig.signature.typ();
+    let typ = sig.typ();
     if typ != pgp::packet::SignatureType::Binary {
         return Err(Error::GpgSignatureInvalid {
             reason: format!("unexpected signature type {typ:?}; a detached release signature is Binary"),
@@ -358,7 +378,7 @@ fn parse_detached_signature(bytes: &[u8]) -> Result<pgp::composed::StandaloneSig
     // MD5 and RIPEMD-160 are collision-broken or obsolete. SHA-1 stays
     // until upstreams move off it: 12 of 83 live release .sigs use it.
     use pgp::crypto::hash::HashAlgorithm as H;
-    let hash = sig.signature.hash_alg();
+    let hash = sig.hash_alg();
     if !matches!(
         hash,
         H::SHA1 | H::SHA2_224 | H::SHA2_256 | H::SHA2_384 | H::SHA2_512 | H::SHA3_256 | H::SHA3_512
@@ -367,17 +387,17 @@ fn parse_detached_signature(bytes: &[u8]) -> Result<pgp::composed::StandaloneSig
             reason: format!("weak hash algorithm {hash:?}; a release signature needs SHA-2 or better"),
         });
     }
-    Ok(sig)
+    Ok(())
 }
 
+/// The first signature in the `.sig` that a usable key made wins.
+/// `source` is `gpg:<primary fingerprint>`, even when a subkey signed.
 fn verify_gpg_sig(
     sig_url: &str,
     keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
     allowed_hosts: Option<&[String]>,
 ) -> Result<VerificationOutcome, Error> {
-    use pgp::types::PublicKeyTrait;
-
     let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts)? {
         Some(b) => b,
         None => {
@@ -387,40 +407,75 @@ fn verify_gpg_sig(
         }
     };
 
-    let sig = parse_detached_signature(&sig_bytes)?;
-
-    // A subkey whose math matches but which is unusable is remembered,
-    // so the operator sees "revoked" or "expired" rather than "missing".
+    // A refusal is remembered, so the operator sees "revoked" or
+    // "expired" rather than "missing" when nothing else verifies.
     let mut rejected: Option<Error> = None;
-    for key in keys {
-        let by_primary = sig.verify(&key.primary_key, data).is_ok();
-        let by_subkey = !by_primary
-            && key
-                .public_subkeys
-                .iter()
-                .filter(|sk| sig.verify(&sk.key, data).is_ok())
-                .any(|sk| match check_subkey_validity(key, sk) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        rejected.get_or_insert(e);
-                        false
-                    }
-                });
-        if !by_primary && !by_subkey {
-            continue;
+    for sig in parse_detached_signatures(&sig_bytes)? {
+        match verify_one(&sig, keys, data) {
+            Ok(Some(outcome)) => return Ok(outcome),
+            Ok(None) => {}
+            Err(e) => {
+                rejected.get_or_insert(e);
+            }
         }
-        let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
-        check_key_validity(key, &fpr)?;
-        // `to_rfc3339` yields the `+00:00` offset form (valid RFC3339);
-        // recorded as the attestation's `sig_created`.
-        let sig_created = sig.signature.created().map(|dt| dt.to_rfc3339());
-        return Ok(VerificationOutcome::Verified {
-            method: "gpg_sig",
-            source: format!("gpg:{fpr}"),
-            sig_created,
-        });
     }
     Err(rejected.unwrap_or(Error::GpgKeyMissing))
+}
+
+/// `Ok(None)`: no key in the ring made `sig`.
+fn verify_one(
+    sig: &pgp::packet::Signature,
+    keys: &[pgp::composed::SignedPublicKey],
+    data: &[u8],
+) -> Result<Option<VerificationOutcome>, Error> {
+    use pgp::types::PublicKeyTrait;
+    check_signature_rules(sig)?;
+    let mut rejected: Option<Error> = None;
+    for key in keys {
+        let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
+        let usable = match signed_by(key, sig, data) {
+            Ok(false) => continue,
+            Ok(true) => check_key_validity(key, &fpr),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = usable {
+            rejected.get_or_insert(e);
+            continue;
+        }
+        // `to_rfc3339` yields the `+00:00` offset form (valid RFC3339);
+        // recorded as the attestation's `sig_created`.
+        return Ok(Some(VerificationOutcome::Verified {
+            method: "gpg_sig",
+            source: format!("gpg:{fpr}"),
+            sig_created: sig.created().map(|dt| dt.to_rfc3339()),
+        }));
+    }
+    rejected.map_or(Ok(None), Err)
+}
+
+/// Whether `key` made `sig`: its primary, or a subkey the primary bound
+/// for signing. A matching but unusable subkey is the error.
+fn signed_by(
+    key: &pgp::composed::SignedPublicKey,
+    sig: &pgp::packet::Signature,
+    data: &[u8],
+) -> Result<bool, Error> {
+    if sig.verify(&key.primary_key, data).is_ok() {
+        return Ok(true);
+    }
+    let mut rejected: Option<Error> = None;
+    for sk in &key.public_subkeys {
+        if sig.verify(&sk.key, data).is_err() {
+            continue;
+        }
+        match check_subkey_validity(key, sk) {
+            Ok(()) => return Ok(true),
+            Err(e) => {
+                rejected.get_or_insert(e);
+            }
+        }
+    }
+    rejected.map_or(Ok(false), Err)
 }
 
 /// rpgp checks no self-signature at parse time, and anyone can append a
@@ -2420,6 +2475,84 @@ mod tests {
                 }
                 other => panic!("{typ:?}: expected GpgSignatureInvalid, got {other:?}"),
             }
+        }
+    }
+
+    struct SigFile(Vec<Vec<u8>>);
+
+    impl pgp::ser::Serialize for SigFile {
+        fn to_writer<W: std::io::Write>(&self, w: &mut W) -> pgp::errors::Result<()> {
+            self.0.iter().try_for_each(|p| Ok(w.write_all(p)?))
+        }
+    }
+
+    fn sig_file(sigs: Vec<Vec<u8>>, armored: bool) -> Vec<u8> {
+        let file = SigFile(sigs);
+        if !armored {
+            return file.0.concat();
+        }
+        let mut out = Vec::new();
+        pgp::armor::write(&file, pgp::armor::BlockType::Signature, &mut out, None, true).unwrap();
+        out
+    }
+
+    /// gnupg-2.4.7's .sig holds two signers; either one in the ring is enough.
+    #[test]
+    fn any_signature_in_a_multi_signature_file_can_verify() {
+        use pgp::composed::ArmorOptions;
+        let (secret, public) = make_test_key_with_subkey(true);
+        let (outsider, _) = make_test_key_with_subkey(true);
+        let (outsider2, _) = make_test_key_with_subkey(true);
+        let keyring = public.to_armored_string(ArmorOptions::default()).unwrap();
+        let body = b"two-signer release\n";
+        let ours = binary_detached_sig(&secret.secret_subkeys[0].key, body);
+        let theirs = binary_detached_sig(&outsider.secret_subkeys[0].key, body);
+        let theirs2 = binary_detached_sig(&outsider2.secret_subkeys[0].key, body);
+        for armored in [false, true] {
+            for order in [
+                vec![theirs.clone(), ours.clone()],
+                vec![ours.clone(), theirs.clone()],
+            ] {
+                let sig = sig_file(order, armored);
+                gpg_fetch_files(keyring.as_bytes(), false, body, &sig).unwrap();
+            }
+            let sig = sig_file(vec![theirs.clone(), theirs2.clone()], armored);
+            let err = gpg_fetch_files(keyring.as_bytes(), false, body, &sig).unwrap_err();
+            assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
+        }
+    }
+
+    /// The type and hash rules apply per signature, not to the file.
+    #[test]
+    fn a_refused_signature_does_not_veto_a_good_one() {
+        use pgp::composed::{ArmorOptions, Deserializable, StandaloneSignature};
+        use pgp::packet::SignatureType;
+        use pgp::ser::Serialize;
+        let (secret, public) = make_test_key_with_subkey(true);
+        let keyring = public.to_armored_string(ArmorOptions::default()).unwrap();
+        let body = b"release\n";
+        let text = sign_detached_as(SignatureType::Text, &secret.secret_subkeys[0].key, body);
+        let (text, _) = StandaloneSignature::from_armor_single(text.as_bytes()).unwrap();
+        let good = binary_detached_sig(&secret.secret_subkeys[0].key, body);
+        let sig = sig_file(vec![text.to_bytes().unwrap(), good], false);
+        gpg_fetch_files(keyring.as_bytes(), false, body, &sig).unwrap();
+    }
+
+    #[test]
+    fn a_sig_file_with_too_many_signatures_is_refused() {
+        use pgp::composed::ArmorOptions;
+        let (secret, public) = make_test_key_with_subkey(true);
+        let keyring = public.to_armored_string(ArmorOptions::default()).unwrap();
+        let body = b"release\n";
+        let one = binary_detached_sig(&secret.secret_subkeys[0].key, body);
+        let at_cap = sig_file(vec![one.clone(); MAX_SIGNATURES], false);
+        gpg_fetch_files(keyring.as_bytes(), false, body, &at_cap).unwrap();
+        let over = sig_file(vec![one; MAX_SIGNATURES + 1], false);
+        match gpg_fetch_files(keyring.as_bytes(), false, body, &over) {
+            Err(Error::GpgSignatureInvalid { reason }) => {
+                assert!(reason.contains("more than"), "{reason}")
+            }
+            other => panic!("expected GpgSignatureInvalid, got {other:?}"),
         }
     }
 
