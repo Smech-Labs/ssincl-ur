@@ -91,7 +91,13 @@ enum Build {
 /// package is signed with, plus `--trust-key`.
 fn trusted_signers(ctx: &Ctx, extra: &[String]) -> Result<BTreeSet<String>, Error> {
     let extra = crate::common::signers::canonical_keys(extra, Error::Provenance)?;
-    let mut keys = crate::common::signers::installed_signers(ctx);
+    // Never a refusal here: an installed target is anchored on the state, not
+    // on this set, and an untrusted PATH target is refused by name later.
+    let mut keys = crate::common::signers::learned(
+        crate::common::signers::installed_signers(ctx),
+        true,
+        Error::Provenance,
+    )?;
     keys.extend(extra);
     Ok(keys)
 }

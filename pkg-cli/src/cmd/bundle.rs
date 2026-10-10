@@ -146,7 +146,12 @@ pub(crate) fn write_bundle_file(
 pub fn install(ctx: &Ctx, args: BundleInstallArgs) -> Result<(), Error> {
     // The keys that signed what this system already runs -- read before the
     // bundle, since a bundle must not get a say in what vouches for it.
-    let known = crate::common::signers::installed_owners(ctx);
+    let t = &args.trust;
+    let known = crate::common::signers::learned(
+        crate::common::signers::installed_owners(ctx),
+        t.no_verify || !t.trust_key.is_empty() || !t.trust_key_file.is_empty(),
+        Error::Bundle,
+    )?;
     let trusted = super::offline::bundle_trust_keys(&args.trust, known)?;
 
     let (index, data_blobs) = super::offline::open_verified_bundle(&args.bundle, &trusted)?;

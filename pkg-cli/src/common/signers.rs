@@ -6,26 +6,43 @@ use pkg_sign::PublicKey;
 
 use crate::cmd::{Ctx, Error};
 use crate::common::offline_pins::PinsFile;
-use crate::common::verbose;
 
-/// Every key that signed an installed package. Empty, not an error, on a
-/// system with no readable state: the caller decides whether that is enough.
-pub fn installed_signers(ctx: &Ctx) -> BTreeSet<String> {
+/// Every key that signed an installed package. No state directory is an empty
+/// set; a state that cannot be read is an error, never "nothing installed".
+pub fn installed_signers(ctx: &Ctx) -> Result<BTreeSet<String>, pkg_state::Error> {
     with_installed(ctx, |state| PinsFile::keys_of(state.list().map(|(_, m)| m)))
 }
 
 /// Each installed package name, keyed to the keys that signed it.
-pub fn installed_owners(ctx: &Ctx) -> BTreeMap<String, BTreeSet<String>> {
+pub fn installed_owners(ctx: &Ctx) -> Result<BTreeMap<String, BTreeSet<String>>, pkg_state::Error> {
     with_installed(ctx, |state| PinsFile::owners_of(state.list().map(|(_, m)| m)))
 }
 
-fn with_installed<T: Default>(ctx: &Ctx, f: impl FnOnce(&pkg_state::State) -> T) -> T {
-    match pkg_state::open_readonly(&ctx.state_root) {
-        Ok(state) => f(&state),
-        Err(e) => {
-            verbose::log(1, format!("trust: no installed state at {}: {e}", ctx.state_root.display()));
-            T::default()
+fn with_installed<T>(ctx: &Ctx, f: impl FnOnce(&pkg_state::State) -> T) -> Result<T, pkg_state::Error> {
+    pkg_state::open_readonly(&ctx.state_root).map(|state| f(&state))
+}
+
+/// What the installed state vouches for, or why it cannot say. With no other
+/// key to fall back on, the cause is the refusal, so it is not misread as an
+/// empty system; with one, it is a warning and only the given keys count.
+pub fn learned<T: Default>(
+    r: Result<T, pkg_state::Error>,
+    other_keys: bool,
+    err: fn(String) -> Error,
+) -> Result<T, Error> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(e) if other_keys => {
+            eprintln!(
+                "warning: cannot learn signing keys from the installed state ({e}); \
+                 trusting only the keys given"
+            );
+            Ok(T::default())
         }
+        Err(e) => Err(err(format!(
+            "cannot learn a signing key from the installed state: {e}. Repair it, \
+             or pass --trust-key <hex>"
+        ))),
     }
 }
 
@@ -90,14 +107,31 @@ mod tests {
 
         let e = read_key_file(&tmp.path().join("absent")).unwrap_err().to_string();
         assert!(e.contains("absent"), "{e}");
+
+    }
+
+    /// A state that cannot be read is not an empty system: with no key given
+    /// the cause is the refusal, and with one it only warns.
+    #[test]
+    fn an_unreadable_state_is_reported_not_read_as_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bad = tmp.path().join("installed/glibc/lib");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("manifest.toml"), "not a manifest").unwrap();
+        let ctx = Ctx::for_test(tmp.path());
+
+        let e = learned(installed_signers(&ctx), false, Error::Build).unwrap_err().to_string();
+        assert!(e.contains("cannot learn a signing key") && e.contains("manifest.toml"), "{e}");
+        assert!(!e.contains("no installed packages"), "{e}");
+        assert!(learned(installed_owners(&ctx), true, Error::Offline).unwrap().is_empty());
     }
 
     #[test]
     fn no_state_trusts_nobody_and_a_bad_key_is_named() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = Ctx::for_test(&tmp.path().join("absent"));
-        assert!(installed_signers(&ctx).is_empty());
-        assert!(installed_owners(&ctx).is_empty());
+        assert!(installed_signers(&ctx).unwrap().is_empty());
+        assert!(installed_owners(&ctx).unwrap().is_empty());
         let e = decode_keys(&["zz".to_string()], Error::Build).unwrap_err().to_string();
         assert!(e.contains("trust key zz"), "{e}");
     }

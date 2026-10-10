@@ -404,7 +404,11 @@ fn expand(idx: &RepoIndex, spec: &str, kind: Kind) -> Result<Vec<PackageId>, Str
 /// The keys that signed this system's installed packages, plus any given --
 /// the trust rule of `pkg offline upgrade`.
 fn trusted_keys(ctx: &Ctx, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
-    let from_state = crate::common::signers::installed_signers(ctx);
+    let from_state = crate::common::signers::learned(
+        crate::common::signers::installed_signers(ctx),
+        !extra.is_empty(),
+        Error::Build,
+    )?;
     let learned = from_state.len();
     let mut hex: BTreeSet<String> = from_state;
     hex.extend(extra.iter().cloned());
