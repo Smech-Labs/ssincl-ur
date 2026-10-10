@@ -231,7 +231,9 @@ impl Transaction<'_> {
   is left for the next open to recover. A settled transaction directory is
   retired `plan.toml` first, so a crash part way through the delete leaves
   nothing recovery could mistake for an interrupted commit. Recovery treats
-  only `ENOENT` as absent; any other stat error stops it.
+  only `ENOENT` as absent; any other stat error stops it. A `plan.toml` with
+  a field this pkg does not know stops it too: a plan from a later layout is
+  never half-replayed as the subset an older pkg understands.
 - **Transactional commit is `rename(2)` of a manifest file** -- atomic on a
   single filesystem. Deliberately not a rename of the staged *directory*:
   `installed/<name>/<subpkg>/` is not the exclusive property of the id that

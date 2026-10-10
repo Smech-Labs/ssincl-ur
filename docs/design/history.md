@@ -351,6 +351,15 @@ images are for ([`install.md`](install.md), "Atomicity";
 [`atomic-update.md`](atomic-update.md)). The rollback command says this in
 its output, once, after the plan.
 
+Rolling back past the transaction that installed `pkg` itself runs an older
+`pkg` from then on, and that `pkg` reads the store a newer one wrote. If a
+commit was interrupted, the older one recovers it: a `pkg` from before
+history reads a plan with `[roots]` as manifests only and deletes the parked
+`roots.toml`, leaving every package unrooted. Since plans refuse unknown
+fields, a later layout stops an older `pkg`'s recovery with an error instead.
+Finish or recover any interrupted transaction with the newer `pkg` before
+the downgrade lands.
+
 ## Local pins: `/etc/pkg/pins.d`
 
 ### Shape

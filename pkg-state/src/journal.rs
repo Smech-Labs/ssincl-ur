@@ -9,7 +9,10 @@ use crate::{Error, MANIFEST_FILE, PackageId};
 pub(crate) const PLAN_FILE: &str = "plan.toml";
 pub(crate) const APPLIED_MARKER: &str = "applied";
 
+// deny_unknown_fields: a plan from a later layout must stop recovery, not
+// be half-replayed as the subset this pkg understands.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     #[serde(default, rename = "add")]
     pub adds: Vec<PlanEntry>,
@@ -21,6 +24,7 @@ pub(crate) struct Plan {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RootsPlan {
     /// Whether a `roots.toml` existed to back up. Without one, rolling
     /// back means removing whatever the commit put there.
@@ -28,6 +32,7 @@ pub(crate) struct RootsPlan {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PlanEntry {
     pub name: String,
     pub subpkg: String,
@@ -276,6 +281,34 @@ mod tests {
         std::fs::write(&plan_path, "[[add]]\nname = \"a\"\nsubpkg = \n").unwrap();
         let err = Plan::read(&plan_path).err().expect("malformed plan");
         assert!(format!("{err}").contains("line 3"), "{err}");
+    }
+
+    #[test]
+    fn read_refuses_a_field_this_pkg_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_path = dir.path().join(PLAN_FILE);
+        for (text, field) in [
+            ("[[add]]\nname = \"a\"\nsubpkg = \"bin\"\n[future]\nx = 1\n", "future"),
+            ("[roots]\nexisted = true\nparked = \"x\"\n", "parked"),
+            ("[[remove]]\nname = \"a\"\nsubpkg = \"bin\"\nepoch = 1\n", "epoch"),
+        ] {
+            std::fs::write(&plan_path, text).unwrap();
+            let err = Plan::read(&plan_path).err().expect("unknown field");
+            assert!(format!("{err}").contains(field), "{err}");
+        }
+    }
+
+    #[test]
+    fn read_accepts_a_plan_with_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan_path = dir.path().join(PLAN_FILE);
+        std::fs::write(
+            &plan_path,
+            "[[add]]\nname = \"a\"\nsubpkg = \"bin\"\n[roots]\nexisted = false\n",
+        )
+        .unwrap();
+        let plan = Plan::read(&plan_path).expect("today's plan layout loads");
+        assert!(plan.roots.is_some_and(|r| !r.existed));
     }
 
     #[test]
