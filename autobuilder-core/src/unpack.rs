@@ -285,7 +285,8 @@ fn unpack_tar(
         let Some(rel) = strip_path(&entry_path, strip) else {
             continue;
         };
-        if rel.as_os_str().is_empty() {
+        // `./` names dest itself, whose parent lies outside dest.
+        if !rel.components().any(|c| matches!(c, Component::Normal(_))) {
             continue;
         }
         let target = dest.join(&rel);
@@ -1258,6 +1259,28 @@ mod tests {
         h.set_mode(0o644);
         h.set_cksum();
         ar.append_data(&mut h, name, body).unwrap();
+    }
+
+    #[test]
+    fn unpack_tar_takes_a_dot_entry_for_dest_itself() {
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        for dir in ["./", "./man1/", "./man5/"] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_size(0);
+            h.set_mode(0o755);
+            h.set_cksum();
+            ar.append_data(&mut h, dir, &[][..]).unwrap();
+        }
+        append_file(&mut ar, "./man1/git.1", b"one");
+        append_file(&mut ar, "./man5/gitignore.5", b"five");
+        let archive = tmp.path().join("manpages.tar.gz");
+        write(&archive, &gzip(&ar.into_inner().unwrap()));
+        let dest = tmp.path().join("out");
+        assert_eq!(unpack(&archive, &dest).unwrap(), None);
+        assert_eq!(read(&dest.join("man1/git.1")), b"one");
+        assert_eq!(read(&dest.join("man5/gitignore.5")), b"five");
     }
 
     #[test]
