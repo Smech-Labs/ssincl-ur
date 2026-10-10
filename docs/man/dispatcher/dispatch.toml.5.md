@@ -273,7 +273,9 @@ of `timestamp_ttl_secs`.
 
 `probe_urls` = \[ *url*, ... ]
 :   Public repo base URLs whose published `metadata/timestamp.json` is probed,
-    to catch a dead mirror or a push that got stuck. Default empty.
+    to catch a dead mirror or a push that got stuck. The served file must be
+    signed by the timestamp key of a public repo this daemon holds, so probe
+    only repos published from this host. Default empty.
 
 `probe_interval_secs` = *N*
 :   Default 3600.

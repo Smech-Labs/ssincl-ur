@@ -623,9 +623,15 @@ window over 3650 days, or a non-zero `heartbeat_interval_secs` that is not
 under half of `timestamp_ttl_secs` (the probe would read every cycle as
 stale).
 
-The probe alerts when a published timestamp is unreachable or has under
-half of `timestamp_ttl_secs` left, repeats every 6 hours while that lasts,
-and says when it clears.
+The probe first checks that the served timestamp is signed by the
+timestamp key of a local public repo's newest root (a mirror is
+untrusted, and a fresh date under a foreign signature is refused by every
+client), then reads its clock. It alerts High when the file cannot be
+read, does not verify, or has under half of `timestamp_ttl_secs` left,
+and Urgent once it has expired. It repeats every 6 hours while that
+lasts, at once if it gets worse, and says when it clears. Text the mirror
+chose reaches an alert only when one of our clerks signed it; errors are
+cut to 200 visible ASCII characters.
 
 Alerts go to ntfy when an optional `[alerts]` section names a topic:
 

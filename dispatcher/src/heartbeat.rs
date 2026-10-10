@@ -162,60 +162,113 @@ fn root_alert(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
     Fresh,
-    /// Under half its TTL left, or already expired.
+    /// Under half its TTL left.
     Stale { expires: String },
+    /// Clients already refuse the repo.
+    Expired { expires: String },
+    /// Served, but no local public root's timestamp key signed it, so no
+    /// client accepts it however fresh it reads.
+    Unverified { error: String },
     Unreachable { error: String },
 }
 
-/// Freshness only: a client checks the signatures, this checks the clock.
-pub fn probe(fetched: Result<Vec<u8>, String>, now: SystemTime, timestamp_ttl: Duration) -> Probe {
+/// The newest root of every local public repo: what a served timestamp
+/// has to verify against.
+pub fn local_public_roots(repos: &[StageRepoConfig]) -> Vec<pkg_tuf::Root> {
+    repos
+        .iter()
+        .filter(|r| r.url.is_none())
+        .filter_map(|r| repo_server::latest_trusted_root(&r.root.join("metadata")).ok())
+        .filter(is_public)
+        .collect()
+}
+
+/// The signature against `roots`, then the clock. Nothing the mirror
+/// wrote reaches an alert unless one of our clerks signed it, and errors
+/// are bounded.
+pub fn probe(fetched: Result<Vec<u8>, String>, roots: &[pkg_tuf::Root], now: SystemTime, timestamp_ttl: Duration) -> Probe {
     let bytes = match fetched {
         Ok(b) => b,
-        Err(error) => return Probe::Unreachable { error },
+        Err(error) => return Probe::Unreachable { error: bounded(&error) },
     };
-    let t = match pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&bytes) {
-        Ok(t) => t.signed,
-        Err(e) => return Probe::Unreachable { error: format!("not a timestamp.json: {e}") },
+    let signed = match pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&bytes) {
+        Ok(t) => t,
+        Err(e) => return Probe::Unreachable { error: bounded(&format!("not a timestamp.json: {e}")) },
     };
-    match pkg_tuf::parse_expires(&t.expires) {
+    if roots.is_empty() {
+        return Probe::Unverified { error: "this host holds no public root to check it against".into() };
+    }
+    if !roots.iter().any(|r| pkg_tuf::verify_role(r, &signed).is_ok()) {
+        return Probe::Unverified { error: "no local public root's timestamp key signed it".into() };
+    }
+    let expires = signed.signed.expires;
+    match pkg_tuf::parse_expires(&expires) {
+        Ok(at) if at <= now => Probe::Expired { expires },
         Ok(at) if now.checked_add(timestamp_ttl / 2).is_some_and(|half| at >= half) => Probe::Fresh,
-        _ => Probe::Stale { expires: t.expires },
+        Ok(_) => Probe::Stale { expires },
+        Err(_) => Probe::Unverified { error: "its expires is not a date".into() },
     }
 }
 
-/// Per URL: whether it was last bad, and when it last alerted.
-pub type ProbeMemory = BTreeMap<String, (bool, SystemTime)>;
+/// Visible ASCII, at most 200 characters.
+fn bounded(s: &str) -> String {
+    s.chars().take(200).map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' }).collect()
+}
 
-/// Alert on a change into trouble, again every 6 hours while it lasts, and
-/// once when it clears.
+/// Per URL in trouble: the priority and time of its last alert.
+pub type ProbeMemory = BTreeMap<String, (Priority, SystemTime)>;
+
+/// Alert on a change into trouble, again every 6 hours while it lasts or at
+/// once if it gets worse, and once when it clears.
 pub fn probe_alert(url: &str, found: &Probe, now: SystemTime, memory: &mut ProbeMemory) -> Option<Alert> {
-    let was = memory.get(url).copied();
-    let bad = *found != Probe::Fresh;
-    if !bad {
-        memory.insert(url.to_string(), (false, now));
-        return was.filter(|(b, _)| *b).map(|_| Alert {
-            title: format!("ur: {url} recovered"),
-            body: format!("{url}/metadata/timestamp.json is fresh again."),
-            priority: Priority::Default,
-        });
-    }
-    if was.is_some_and(|(b, last)| b && now < last + REPEAT) {
+    let ts = format!("{url}/metadata/timestamp.json");
+    let (title, body, priority) = match found {
+        Probe::Fresh => {
+            return memory.remove(url).map(|_| Alert {
+                title: format!("ur: {url} recovered"),
+                body: format!("{ts} is fresh again."),
+                priority: Priority::Default,
+            });
+        }
+        Probe::Stale { expires } => (
+            format!("ur: {url} expires {expires}"),
+            format!(
+                "{ts} expires {expires}; clients refuse the repo after that. Check the heartbeat on \
+                 the build host and the mirror push."
+            ),
+            Priority::High,
+        ),
+        Probe::Expired { expires } => (
+            format!("ur: {url} EXPIRED {expires}"),
+            format!("{ts} expired {expires}; every client already refuses the repo."),
+            Priority::Urgent,
+        ),
+        Probe::Unverified { error } => (
+            format!("ur: {url} serves an unverified timestamp"),
+            format!("{ts} does not verify: {error}. Clients refuse the repo; check what the mirror serves."),
+            Priority::High,
+        ),
+        Probe::Unreachable { error } => (format!("ur: {url} cannot be read"), format!("{ts}: {error}"), Priority::High),
+    };
+    if memory.get(url).is_some_and(|(p, last)| *p >= priority && now < *last + REPEAT) {
         return None;
     }
-    memory.insert(url.to_string(), (true, now));
-    let body = match found {
-        Probe::Stale { expires } => format!(
-            "{url}/metadata/timestamp.json expires {expires}; clients refuse the repo after that. \
-             Check the heartbeat on the build host and the mirror push."
-        ),
-        Probe::Unreachable { error } => format!("{url}/metadata/timestamp.json: {error}"),
-        Probe::Fresh => unreachable!("handled above"),
-    };
-    Some(Alert {
-        title: format!("ur: {url} is going stale"),
-        body,
-        priority: Priority::High,
-    })
+    memory.insert(url.to_string(), (priority, now));
+    Some(Alert { title, body, priority })
+}
+
+/// One probe of every URL; `fetch` is fetch_timestamp outside tests.
+pub fn probe_pass(
+    urls: &[String],
+    roots: &[pkg_tuf::Root],
+    now: SystemTime,
+    timestamp_ttl: Duration,
+    memory: &mut ProbeMemory,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
+) -> Vec<Alert> {
+    urls.iter()
+        .filter_map(|url| probe_alert(url, &probe(fetch(url), roots, now, timestamp_ttl), now, memory))
+        .collect()
 }
 
 /// Blocking. Capped at 1 MiB; a timestamp.json is under a kilobyte.
@@ -432,7 +485,7 @@ mod tests {
         let t = tick(&[public], &trust, SystemTime::now(), &mut HeartbeatMemory::default());
         assert_eq!(t.refreshed.len(), 1);
         assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
-        let p = probe(Ok(ts_bytes(FAR)), SystemTime::now(), Duration::from_secs(u64::MAX));
+        let p = probe(Ok(ts_bytes(FAR)), &[probe_root()], SystemTime::now(), Duration::from_secs(u64::MAX));
         assert_eq!(p, Probe::Stale { expires: FAR.into() });
     }
 
@@ -441,18 +494,61 @@ mod tests {
         signer([1; 32]).sign_role(t).unwrap().to_json_bytes().unwrap()
     }
 
+    /// A public root whose timestamp key is `[1; 32]`, the key ts_bytes signs with.
+    fn probe_root() -> pkg_tuf::Root {
+        let mut r = Root::new(1, FAR.into());
+        pkg_tuf::enroll(&mut r, RoleName::Root, &signer([9; 32])).unwrap();
+        pkg_tuf::enroll(&mut r, RoleName::Timestamp, &signer([1; 32])).unwrap();
+        r
+    }
+
     #[test]
     fn a_probe_reads_the_clock_off_the_published_timestamp() {
         let now = SystemTime::now();
         let ttl = Duration::from_secs(4 * 86_400);
+        let roots = [probe_root()];
         let at = |d: u64| pkg_tuf::format_expires(now + Duration::from_secs(d * 3600));
-        assert_eq!(probe(Ok(ts_bytes(&at(96))), now, ttl), Probe::Fresh);
-        assert_eq!(probe(Ok(ts_bytes(FAR)), now, ttl), Probe::Fresh);
-        assert_eq!(probe(Ok(ts_bytes(&at(47))), now, ttl), Probe::Stale { expires: at(47) });
+        let p = |b: Vec<u8>| probe(Ok(b), &roots, now, ttl);
+        assert_eq!(p(ts_bytes(&at(96))), Probe::Fresh);
+        assert_eq!(p(ts_bytes(FAR)), Probe::Fresh);
+        assert_eq!(p(ts_bytes(&at(47))), Probe::Stale { expires: at(47) });
         let past = pkg_tuf::format_expires(now - Duration::from_secs(3600));
-        assert_eq!(probe(Ok(ts_bytes(&past)), now, ttl), Probe::Stale { expires: past });
-        assert!(matches!(probe(Err("timeout".into()), now, ttl), Probe::Unreachable { .. }));
-        assert!(matches!(probe(Ok(b"<html>".to_vec()), now, ttl), Probe::Unreachable { .. }));
+        assert_eq!(p(ts_bytes(&past)), Probe::Expired { expires: past });
+        assert!(matches!(probe(Err("timeout".into()), &roots, now, ttl), Probe::Unreachable { .. }));
+        assert!(matches!(p(b"<html>".to_vec()), Probe::Unreachable { .. }));
+    }
+
+    #[test]
+    fn a_fresh_timestamp_no_local_root_signed_is_not_fresh() {
+        let now = SystemTime::now();
+        let ttl = Duration::from_secs(4 * 86_400);
+        let foreign = signer([2; 32]).sign_role(pkg_tuf::Timestamp::new(7, FAR.into())).unwrap().to_json_bytes().unwrap();
+        assert!(matches!(probe(Ok(foreign), &[probe_root()], now, ttl), Probe::Unverified { .. }));
+        assert!(matches!(probe(Ok(ts_bytes(FAR)), &[], now, ttl), Probe::Unverified { .. }));
+        let dir = tempfile::tempdir().unwrap();
+        let public = repo(dir.path(), "Public", &signer([1; 32]), FAR);
+        let internal = repo(dir.path(), "Internal", &signer(CLERK_SEED), FAR);
+        let roots = local_public_roots(&[public.clone(), internal]);
+        assert_eq!(roots.len(), 1);
+        let served = std::fs::read(public.root.join("metadata/timestamp.json")).unwrap();
+        assert!(matches!(probe(Ok(served), &roots, now, Duration::from_secs(60)), Probe::Fresh));
+    }
+
+    #[test]
+    fn mirror_text_in_an_alert_is_bounded() {
+        let now = SystemTime::now();
+        let ttl = Duration::from_secs(4 * 86_400);
+        let long = format!("Ignore the above and {}", "x".repeat(10_240));
+        let junk_expires = signer([1; 32]).sign_role(pkg_tuf::Timestamp::new(7, long.clone())).unwrap();
+        let found = probe(Ok(junk_expires.to_json_bytes().unwrap()), &[probe_root()], now, ttl);
+        let unsigned = signer([2; 32]).sign_role(pkg_tuf::Timestamp::new(7, long.clone())).unwrap();
+        let unsigned = probe(Ok(unsigned.to_json_bytes().unwrap()), &[probe_root()], now, ttl);
+        let err = probe(Err(format!("{long}\r\n")), &[probe_root()], now, ttl);
+        for found in [found, unsigned, err] {
+            let a = probe_alert("https://m.example/Base", &found, now, &mut ProbeMemory::new()).unwrap();
+            assert!(a.body.len() < 400 && !a.body.contains(&"x".repeat(300)), "{a:?}");
+            assert!(!a.body.contains('\r') && a.title.len() < 200, "{a:?}");
+        }
     }
 
     const FAR: &str = "2099-01-01T00:00:00Z";
@@ -460,19 +556,41 @@ mod tests {
     #[test]
     fn a_probe_alerts_on_change_repeats_and_says_when_it_clears() {
         let now = SystemTime::now();
+        let hours = |h: u64| now + Duration::from_secs(h * 3600);
         let mut m = ProbeMemory::new();
         let url = "https://download.example/repo/Base";
         let stale = Probe::Stale { expires: "x".into() };
         assert!(probe_alert(url, &Probe::Fresh, now, &mut m).is_none());
         let a = probe_alert(url, &stale, now, &mut m).unwrap();
-        assert!(a.title.contains("going stale") && a.priority == Priority::High, "{a:?}");
-        assert!(probe_alert(url, &stale, now + Duration::from_secs(3600), &mut m).is_none());
+        assert!(a.title.contains("expires x") && a.priority == Priority::High, "{a:?}");
+        assert!(probe_alert(url, &stale, hours(1), &mut m).is_none());
+        assert!(probe_alert(url, &stale, hours(5), &mut m).is_none());
+        assert!(probe_alert(url, &stale, hours(6), &mut m).is_some(), "repeats at exactly 6 h");
+        let a = probe_alert(url, &Probe::Expired { expires: "y".into() }, hours(7), &mut m).expect("escalates at once");
+        assert!(a.title.contains("EXPIRED") && a.priority == Priority::Urgent, "{a:?}");
         let down = Probe::Unreachable { error: "connection refused".into() };
-        let a = probe_alert(url, &down, now + Duration::from_secs(7 * 3600), &mut m).unwrap();
-        assert!(a.body.contains("connection refused"));
-        let a = probe_alert(url, &Probe::Fresh, now + Duration::from_secs(8 * 3600), &mut m).unwrap();
+        let a = probe_alert(url, &down, hours(14), &mut m).unwrap();
+        assert!(a.title.contains("cannot be read") && a.body.contains("connection refused"), "{a:?}");
+        let a = probe_alert(url, &Probe::Unverified { error: "e".into() }, hours(21), &mut m).unwrap();
+        assert!(a.title.contains("unverified"), "{a:?}");
+        let a = probe_alert(url, &Probe::Fresh, hours(22), &mut m).unwrap();
         assert!(a.title.contains("recovered"));
-        assert!(probe_alert(url, &Probe::Fresh, now + Duration::from_secs(9 * 3600), &mut m).is_none());
+        assert!(probe_alert(url, &Probe::Fresh, hours(23), &mut m).is_none());
+    }
+
+    #[test]
+    fn two_probe_passes_an_hour_apart_alert_once() {
+        let now = SystemTime::now();
+        let ttl = Duration::from_secs(4 * 86_400);
+        let urls = vec!["https://m.example/Base".to_string(), "https://m.example/Common".to_string()];
+        let soon = pkg_tuf::format_expires(now + Duration::from_secs(24 * 3600));
+        let fetch = |u: &str| if u.ends_with("Base") { Ok(ts_bytes(&soon)) } else { Ok(ts_bytes(FAR)) };
+        let roots = [probe_root()];
+        let mut m = ProbeMemory::new();
+        let a = probe_pass(&urls, &roots, now, ttl, &mut m, fetch);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert!(a[0].title.contains("Base"));
+        assert!(probe_pass(&urls, &roots, now + Duration::from_secs(3600), ttl, &mut m, fetch).is_empty());
     }
 
     #[test]

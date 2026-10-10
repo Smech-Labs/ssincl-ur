@@ -280,7 +280,9 @@ Alert when the newest root expires sooner than this\. Default 90\.
 .TP
 \f[B]\f[CB]probe_urls\f[B] = [ \f[BI]url\f[B], \.\.\. ]\f[R]
 Public repo base URLs whose published \f[CR]metadata/timestamp\.json\f[R] is probed,
-to catch a dead mirror or a push that got stuck\. Default empty\.
+to catch a dead mirror or a push that got stuck\. The served file must be
+signed by the timestamp key of a public repo this daemon holds, so probe
+only repos published from this host\. Default empty\.
 .TP
 \f[B]\f[CB]probe_interval_secs\f[B] = \f[BI]N\f[B]\f[R]
 Default 3600\.

@@ -355,7 +355,11 @@ impl Daemon {
         }
 
         if !self.config.trust.probe_urls.is_empty() {
-            tokio::spawn(trust_probe_loop(self.config.clone(), self.alerter.clone()));
+            tokio::spawn(trust_probe_loop(
+                self.config.clone(),
+                self.app_state.topology.clone(),
+                self.alerter.clone(),
+            ));
         }
 
         if self.config.trust.heartbeat_interval_secs > 0 {
@@ -707,7 +711,11 @@ async fn trust_heartbeat_loop(
 
 /// Probes each `[trust].probe_urls` public timestamp, so a dead mirror host or
 /// a stuck push is noticed from the build host.
-async fn trust_probe_loop(config: crate::config::Config, alerter: Arc<crate::alerts::Alerter>) {
+async fn trust_probe_loop(
+    config: crate::config::Config,
+    topology: crate::config::SharedTopology,
+    alerter: Arc<crate::alerts::Alerter>,
+) {
     let period = std::time::Duration::from_secs(config.trust.probe_interval_secs.max(60));
     let ttl = std::time::Duration::from_secs(config.trust.timestamp_ttl_secs);
     let mut interval = tokio::time::interval(period);
@@ -715,16 +723,15 @@ async fn trust_probe_loop(config: crate::config::Config, alerter: Arc<crate::ale
     let mut memory = crate::heartbeat::ProbeMemory::new();
     loop {
         interval.tick().await;
-        let urls = config.trust.probe_urls.clone();
+        let cfg = config_with_topology(&config, &topology);
         let alerter = alerter.clone();
         let mut held = std::mem::take(&mut memory);
         let outcome = tokio::task::spawn_blocking(move || {
-            for url in &urls {
-                let now = std::time::SystemTime::now();
-                let found = crate::heartbeat::probe(crate::heartbeat::fetch_timestamp(url), now, ttl);
-                if let Some(alert) = crate::heartbeat::probe_alert(url, &found, now, &mut held) {
-                    alerter.send(&alert);
-                }
+            let roots = crate::heartbeat::local_public_roots(&cfg.stage_repos);
+            let now = std::time::SystemTime::now();
+            let urls = &cfg.trust.probe_urls;
+            for alert in crate::heartbeat::probe_pass(urls, &roots, now, ttl, &mut held, crate::heartbeat::fetch_timestamp) {
+                alerter.send(&alert);
             }
             held
         })
