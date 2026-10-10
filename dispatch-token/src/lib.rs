@@ -214,5 +214,13 @@ mod tests {
             );
         }
         assert_eq!(default_claims(Role::Viewer, "x", 1, 1_000_000).unwrap().exp, 1_000_001);
+        assert!(matches!(
+            mint_token(TEST_SEED_HEX, Role::Viewer, "x", 0),
+            Err(Error::Lifetime { exp_secs: 0 })
+        ));
+        assert!(matches!(
+            mint_identified(TEST_SEED_HEX, Role::Viewer, "x", None, None, i64::MAX),
+            Err(Error::Lifetime { exp_secs: i64::MAX })
+        ));
     }
 }
