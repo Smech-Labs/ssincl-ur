@@ -1,0 +1,31 @@
+[package]
+arch = "x86_64"
+name = "hello"
+release = 1
+subpkg = "bin"
+version = "1.0.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+size = 1000000
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "MIT"
+files = []
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"

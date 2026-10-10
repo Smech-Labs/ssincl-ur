@@ -1,0 +1,36 @@
+[package]
+arch = "x86_64"
+name = "hello"
+release = 1
+subpkg = "bin"
+version = "1.0.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+size = 0
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "GPL-3.0-or-later"
+files = []
+
+[meta]
+description = "GNU hello, the world's most overengineered greeter"
+homepage = "https://www.gnu.org/software/hello/"
+summary = "The GNU Hello program produces a familiar, friendly greeting. It\nallows non-programmers to use a classic computer science tool which\nwould otherwise be unavailable to them.\n"
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"

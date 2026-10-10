@@ -1,0 +1,47 @@
+[package]
+arch = "x86_64"
+name = "tree-pkg"
+release = 1
+subpkg = "bin"
+version = "0.1.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "11d4032d99d1cb12d28f63b91eaa28f8fa66e28c20faff0735c306e83f2f5b78"
+size = 4096
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "Apache-2.0"
+files = []
+
+[[files]]
+gid = 0
+mode = "0755"
+path = "/usr/share/tree-pkg"
+type = "directory"
+uid = 0
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/share/tree-pkg/data.bin"
+sha256 = "9b4fb24edd6d1d8830e272398263cdbf026b97392cc35387b991dc0248a628f9"
+size = 4096
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004"

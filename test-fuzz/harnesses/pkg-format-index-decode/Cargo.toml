@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [dependencies]
 bolero = "0.13"
 pkg-format = { path = "../../../pkg-format" }
+sha2 = "0.10"
 
 [profile.fuzz]
 inherits = "dev"

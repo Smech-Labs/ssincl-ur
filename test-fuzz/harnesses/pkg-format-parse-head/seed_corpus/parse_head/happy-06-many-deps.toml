@@ -1,0 +1,50 @@
+[package]
+arch = "x86_64"
+name = "gcc"
+release = 1
+subpkg = "bin"
+version = "13.2.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+size = 52428800
+
+[deps.requires.package]
+"binutils/bin" = ">=2.41"
+"glibc/lib" = ">=2.38"
+"gmp/lib" = ">=6.3"
+"libzstd/lib" = ">=1.5"
+"mpc/lib" = ">=1.3"
+"mpfr/lib" = ">=4.2"
+
+[deps.provides.package]
+cc = {}
+gcc = {}
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "GPL-3.0-or-later WITH GCC-exception-3.1"
+files = []
+
+[[files]]
+gid = 0
+mode = "0755"
+path = "/usr/bin/gcc"
+sha256 = "0bb4d57ffe3ce5421fcb4eed3c424e25b08e92c0c7cb09c9c84089e48e3da8a3"
+size = 1234567
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006"

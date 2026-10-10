@@ -15,3 +15,17 @@ fn decode_index() {
         let _ = pkg_format::index::decode(input);
     });
 }
+
+/// `decode` rejects any input whose last 32 bytes are not the sha256 of the
+/// rest, so mutated bytes fed raw almost never get past the digest. This
+/// target appends the right digest so they reach the frame, the inflate cap
+/// and the reader.
+#[test]
+fn decode_index_framed() {
+    use sha2::{Digest, Sha256};
+    bolero::check!().for_each(|input: &[u8]| {
+        let mut bytes = input.to_vec();
+        bytes.extend_from_slice(&Sha256::digest(input));
+        let _ = pkg_format::index::decode(&bytes);
+    });
+}

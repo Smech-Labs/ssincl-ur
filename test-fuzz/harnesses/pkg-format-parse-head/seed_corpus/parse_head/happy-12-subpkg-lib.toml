@@ -1,0 +1,54 @@
+[package]
+arch = "x86_64"
+name = "openssl"
+release = 1
+subpkg = "lib"
+version = "3.2.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+size = 5242880
+
+[deps.requires.package]
+"glibc/lib" = ">=2.38"
+
+[deps.provides.soname]
+"libcrypto.so.3" = {}
+"libssl.so.3" = {}
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "Apache-2.0"
+files = []
+
+[[files]]
+gid = 0
+mode = "0755"
+path = "/usr/lib64/libcrypto.so.3"
+sha256 = "6666666666666666666666666666666666666666666666666666666666666666"
+size = 4194304
+type = "regular"
+uid = 0
+
+[[files]]
+gid = 0
+mode = "0755"
+path = "/usr/lib64/libssl.so.3"
+sha256 = "5555555555555555555555555555555555555555555555555555555555555555"
+size = 524288
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c"

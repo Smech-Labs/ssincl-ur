@@ -1,0 +1,40 @@
+[package]
+arch = "noarch"
+name = "fonts-dejavu"
+release = 1
+subpkg = "bin"
+version = "2.37"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "ddccbbaaee9988776655443322110099aabbccddeeff00112233445566778899"
+size = 4194304
+
+[deps.requires]
+[deps.provides]
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "Bitstream-Vera"
+files = []
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/share/fonts/dejavu/DejaVuSans.ttf"
+sha256 = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+size = 757076
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b"

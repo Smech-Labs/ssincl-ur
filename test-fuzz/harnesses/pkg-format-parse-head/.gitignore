@@ -1,0 +1,6 @@
+/target
+/Cargo.lock
+/tests/__fuzz__
+/corpus
+/artifacts
+/coverage

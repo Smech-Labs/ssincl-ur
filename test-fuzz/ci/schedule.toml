@@ -124,6 +124,26 @@ max_run_seconds     = 3600           # 1h per CI invocation
 description     = "pkg_format::index::decode on repo index bytes (sha256 tail, zstd or stored frame, binary manifest list)."
 
 [[harness]]
+id              = "pkg-format-index-decode-framed"
+crate           = "harnesses/pkg-format-index-decode"
+target          = "decode_index_framed"
+seed_corpus     = "harnesses/pkg-format-index-decode/seed_corpus/decode_index_framed"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::index::decode with the sha256 tail appended, so mutations reach the frame, the inflate cap and the reader."
+
+[[harness]]
+id              = "pkg-format-parse-head"
+crate           = "harnesses/pkg-format-parse-head"
+target          = "parse_head"
+seed_corpus     = "harnesses/pkg-format-parse-head/seed_corpus/parse_head"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "pkg_format::parse_head and index::facet against the full parse (differential: no invented, dropped or extra-accepted entries)."
+
+[[harness]]
 id              = "pkg-format-parse-provenance-record"
 crate           = "harnesses/pkg-format-parse-provenance"
 target          = "parse_record"

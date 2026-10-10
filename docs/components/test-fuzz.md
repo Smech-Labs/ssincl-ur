@@ -47,7 +47,8 @@ Eight harness crates, ten bolero targets:
 | Harness crate | Target(s) | Entry point | Seeds | In `schedule.toml` |
 |---|---|---|---|---|
 | `pkg-format-parse` | `parse_manifest` | `pkg_format::parse(&[u8])` | 38 (test-corpus) | yes |
-| `pkg-format-index-decode` | `decode_index` | `pkg_format::index::decode(&[u8])` | none | no |
+| `pkg-format-index-decode` | `decode_index`, `decode_index_framed` | `pkg_format::index::decode(&[u8])`, raw / with the sha256 tail appended | 6 + 6 (encoded indexes) | yes |
+| `pkg-format-parse-head` | `parse_head` | `pkg_format::parse_head` and `index::facet`, differential against `parse` | 25 (canonical test-corpus + FIX-1 smuggles) | yes |
 | `pkg-format-parse-provenance` | `parse_record`, `parse_stub` | `pkg_format::provenance::parse_record` / `parse_stub` (UTF-8 filtered) | none | no |
 | `pkg-sign-decode-pubkey` | `decode_pubkey` | `pkg_sign::decode_pubkey(&str)` (UTF-8 filtered) | 13 (test-corpus) | yes |
 | `pkg-sign-signature-from-hex` | `signature_from_hex` | `pkg_sign::Signature::from_hex(&str)` (UTF-8 filtered) | 13 (test-corpus) | yes |

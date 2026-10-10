@@ -1,0 +1,77 @@
+[package]
+arch = "x86_64"
+name = "systemd"
+release = 2
+subpkg = "bin"
+version = "255"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "ab7c4e2f5a6b8c7d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d"
+size = 16777216
+
+[deps.requires.package]
+"glibc/lib" = ">=2.38"
+
+[deps.provides.package]
+init = {}
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = false
+
+[drops.sysusers]
+"systemd.conf" = "u systemd-network - 'systemd Network Management' /run/systemd"
+
+[drops.tmpfiles]
+"systemd.conf" = "d /run/systemd 0755 root root -"
+
+[drops.preset]
+"99-default.preset" = "enable getty@.service"
+
+
+[license]
+spdx = "LGPL-2.1-or-later"
+files = []
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/lib/systemd/system-preset/99-default.preset"
+sha256 = "3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d"
+size = 64
+type = "regular"
+uid = 0
+
+[[files]]
+gid = 0
+mode = "0755"
+path = "/usr/lib/systemd/systemd"
+sha256 = "57b5a03f31e1c34d6e7c1a8c0b8d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d"
+size = 8000000
+type = "regular"
+uid = 0
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/lib/sysusers.d/systemd.conf"
+sha256 = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
+size = 256
+type = "regular"
+uid = 0
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/lib/tmpfiles.d/systemd.conf"
+sha256 = "2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c"
+size = 128
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008"

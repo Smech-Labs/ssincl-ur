@@ -1,0 +1,42 @@
+[package]
+arch = "x86_64"
+name = "linux"
+release = 1
+subpkg = "bin"
+version = "6.7.0"
+
+[payload]
+algorithm = "tar.zst"
+sha256 = "57c7c69b14c7b50a0e91593a51b5d6a7d5b1b3e5e05a3c2cf7fbc4f7b8c39c2c"
+size = 134217728
+
+[deps.requires]
+[deps.provides.package]
+kernel = {}
+
+[deps.conflicts]
+
+[multi-installable]
+enabled = true
+
+[drops.sysusers]
+[drops.tmpfiles]
+[drops.preset]
+
+[license]
+spdx = "GPL-2.0-only"
+files = []
+
+[[files]]
+gid = 0
+mode = "0644"
+path = "/usr/lib/modules/6.7.0/vmlinuz"
+sha256 = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
+size = 12000000
+type = "regular"
+uid = 0
+
+[signature]
+algorithm = "ed25519"
+public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+value = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"
