@@ -386,8 +386,12 @@ impl Runner {
         if !is_under_bind(&grant) {
             return Err(ExecError::PathEscape(path.to_string()));
         }
-        // `resolve` left no symlink in the part that exists and the rest
-        // does not exist yet, so this creates inside the stage only.
+        // A grant that resolves to itself has no link anywhere in it, so
+        // this creates inside the stage only and landlock opens the same
+        // directory the child sees.
+        if self.resolve(&grant)?.0 != grant {
+            return Err(ExecError::PathEscape(path.to_string()));
+        }
         let staged_dir = self.staged(&grant);
         let _ = std::fs::create_dir_all(&staged_dir);
         if staged_dir.is_dir() {
@@ -464,10 +468,9 @@ impl Runner {
                 continue;
             };
             let next = resolved.join(name);
-            let md = exists
-                .then(|| std::fs::symlink_metadata(self.staged(&next)).ok())
-                .flatten();
-            let Some(md) = md else {
+            // Checked even past a missing component: a later `..` can climb
+            // back into the part that exists and reach a link there.
+            let Some(md) = std::fs::symlink_metadata(self.staged(&next)).ok() else {
                 exists = false;
                 resolved = next;
                 continue;
@@ -780,6 +783,35 @@ mod tests {
             r.build_spec(&stage_rule(vec!["/var/cache/man".into()], vec![])),
             Err(ExecError::PathEscape(_))
         ));
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    // A missing component followed by `..` used to end the link checks, so
+    // `man -> zz/../evil/x` granted the stage's evil link, onto the host.
+    #[test]
+    fn a_link_reached_after_a_missing_component_and_dotdot_escapes() {
+        let stage = stage_dir("dotdotlink");
+        let outside = stage_dir("dotdotlink-host");
+        std::fs::create_dir_all(stage.join("var/cache")).unwrap();
+        std::os::unix::fs::symlink(&outside, stage.join("var/cache/evil")).unwrap();
+        std::os::unix::fs::symlink("zz/../evil/x", stage.join("var/cache/man")).unwrap();
+        let r = open(RunMode::Prebake, &stage);
+        assert!(matches!(
+            r.build_spec(&stage_rule(vec![], vec!["/var/cache/man".into()])),
+            Err(ExecError::PathEscape(_))
+        ));
+        assert!(matches!(
+            r.build_spec(&stage_rule(vec![], vec!["/var/cache/man/y/z".into()])),
+            Err(ExecError::PathEscape(_))
+        ));
+        assert!(matches!(
+            r.build_spec(&stage_rule(vec!["/var/cache/man".into()], vec![])),
+            Err(ExecError::PathEscape(_))
+        ));
+        let prog = cmd_rule("prog", "/var/cache/man", &[]);
+        assert!(!matches!(r.dispatch(&prog, &no_extras()).status, ExecStatus::Success));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "only the usr fixture");
         let _ = std::fs::remove_dir_all(&stage);
         let _ = std::fs::remove_dir_all(&outside);
     }
