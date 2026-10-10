@@ -396,7 +396,7 @@ where
     // leave the group (setsid) and clear its parent-death signal, so it is
     // killed through its pidfd; the group kill covers the supervisor.
     let pgid = child.id() as libc::pid_t;
-    let kill_all = || unsafe {
+    let kill_pid1 = || unsafe {
         if let Some(fd) = &pid1 {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
@@ -406,7 +406,6 @@ where
                 0,
             );
         }
-        libc::kill(-pgid, libc::SIGKILL);
     };
     let start = Instant::now();
     let (status, timed_out) = loop {
@@ -414,7 +413,10 @@ where
             break (status, false);
         }
         if start.elapsed() >= spec.timeout {
-            kill_all();
+            kill_pid1();
+            // The supervisor is unreaped here, so the group number is
+            // still ours.
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
             let status = child.wait().map_err(Error::Wait)?;
             break (status, true);
         }
@@ -422,8 +424,9 @@ where
     };
 
     // Normally redundant: the supervisor only exits once PID 1 is gone. A
-    // supervisor killed from outside can leave PID 1 behind, though.
-    kill_all();
+    // supervisor killed from outside can leave PID 1 behind, though. No
+    // group kill: the reaped supervisor's pgid may already be reused.
+    kill_pid1();
 
     // Bounded drain: with the namespace torn down the pipe write-ends close
     // and the drainers see EOF promptly. The PID namespace guarantees no
