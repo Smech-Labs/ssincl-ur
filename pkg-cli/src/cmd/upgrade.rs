@@ -357,9 +357,13 @@ pub(crate) fn apply_goals_with(
         .apply_with(plan, options)
         .map_err(|e| Error::Install(e.to_string()))?;
     drop(engine);
-    let after = match run.after_apply {
-        Some(f) => f()?,
-        None => serde_json::Map::new(),
+    // The transaction is committed whatever the caller's check says, so its
+    // result, triggers, history and reclaim all still happen; the check's
+    // error is returned last.
+    let (after, refused) = match run.after_apply.map(|f| f()) {
+        Some(Ok(fields)) => (fields, None),
+        Some(Err(e)) => (serde_json::Map::new(), Some(e)),
+        None => (serde_json::Map::new(), None),
     };
     println!("{}", super::install::render_result_with(&result, ctx.json, &after));
     crate::common::triggers::report(&result.triggers_run);
@@ -368,7 +372,7 @@ pub(crate) fn apply_goals_with(
     // failed apply short-circuited on `?`, leaving the staged bytes for the
     // retry that is about to want them.
     reclaim_staged(ctx, run.keep_staged);
-    Ok(())
+    refused.map_or(Ok(()), Err)
 }
 
 /// Staged blobs whose bytes are now installed, dropped. Split out from
