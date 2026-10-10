@@ -1007,16 +1007,16 @@ fn scan_dlopen(files: &[FileEntry], merged_root: &Path) -> BTreeSet<Vec<String>>
 }
 
 /// Whether the build closure carries `soname`: a closure manifest provides
-/// it, or the sysroot has it under a library dir.
+/// it, or the sysroot has it as a file (or a link to one) under a library dir.
 fn soname_in_closure(soname: &str, closure_manifests: &[Manifest], sysroot: Option<&Path>) -> bool {
     let cap = Capability::soname(soname);
     if closure_manifests.iter().any(|m| m.deps.provides.contains_key(&cap)) {
         return true;
     }
     sysroot.is_some_and(|root| {
-        ["usr/lib64", "usr/lib"]
-            .iter()
-            .any(|dir| resolve_in_root(root, &format!("/{dir}/{soname}")).is_some())
+        ["usr/lib64", "usr/lib"].iter().any(|dir| {
+            resolve_in_root(root, &format!("/{dir}/{soname}")).is_some_and(|p| p.is_file())
+        })
     })
 }
 
@@ -4624,6 +4624,22 @@ mod dlopen_autodep_tests {
         assert!(soname_in_closure("libz.so.1", &[], Some(sysroot)));
         assert!(!soname_in_closure("libz.so.1", &[], None));
         assert!(!soname_in_closure("libcrypto.so.4", &closure, Some(sysroot)));
+        std::fs::create_dir_all(sysroot.join("usr/lib64/systemd")).unwrap();
+        for name in ["", ".", "..", "systemd"] {
+            assert!(!soname_in_closure(name, &[], Some(sysroot)), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_two_binaries_share_is_scanned_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let note = r#"[{"soname":["libz.so.1"]}]"#;
+        place(root, "usr/bin/a", &build_elf64_dlopen(&[note]));
+        place(root, "usr/bin/b", &build_elf64_dlopen(&[note]));
+        let groups: Vec<Vec<String>> =
+            scan_dlopen(&[reg("/usr/bin/a"), reg("/usr/bin/b")], root).into_iter().collect();
+        assert_eq!(groups, vec![vec!["libz.so.1".to_string()]]);
     }
 
     #[test]

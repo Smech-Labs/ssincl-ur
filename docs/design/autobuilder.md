@@ -366,10 +366,11 @@ Interim policy (2026-10-02, maintainer decision), in force until the
 `soname_group` schema and its resolver rule land: `required` and
 `recommended` entries are emitted as flat hard `soname:` requires and
 `suggested` entries are not emitted. An entry without a `priority` is
-`recommended`, per the spec. Because the flat table cannot express any-of,
-each entry requires the first of its candidates the build closure provides
-(a closure manifest provide, or the soname under `/usr/lib{,64}` in the
-sysroot), with the same interface floor as a DT_NEEDED require; an entry
+`recommended`, per the spec. A candidate that is not a plain file name
+(empty, `.`, `..`, or containing `/`) is ignored. Because the flat table
+cannot express any-of, each entry requires the first of its candidates the
+build closure provides (a closure manifest provide, or the soname as a file
+or a link to one under `/usr/lib{,64}` in the sysroot), with the same interface floor as a DT_NEEDED require; an entry
 one of whose candidates this subpackage provides itself emits nothing, and
 an entry with no candidate in the closure is logged and not emitted.
 Detached debug files under `/usr/lib/debug` keep their note sections and

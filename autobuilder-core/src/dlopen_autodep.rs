@@ -17,17 +17,20 @@ struct Entry {
 
 /// The soname candidate lists of one note payload's `required` and
 /// `recommended` entries. An entry without a priority is `recommended`, per
-/// the spec.
+/// the spec. A candidate that is not a plain file name is dropped, and an
+/// entry left with none is skipped.
 pub(crate) fn hard_groups(json: &str) -> Result<Vec<Vec<String>>, serde_json::Error> {
     let entries: Vec<Entry> = serde_json::from_str(json)?;
     Ok(entries
         .into_iter()
-        .filter(|e| {
-            !e.soname.is_empty()
-                && matches!(e.priority.as_deref(), None | Some("required" | "recommended"))
-        })
-        .map(|e| e.soname)
+        .filter(|e| matches!(e.priority.as_deref(), None | Some("required" | "recommended")))
+        .map(|e| e.soname.into_iter().filter(|s| is_file_name(s)).collect::<Vec<_>>())
+        .filter(|g| !g.is_empty())
         .collect())
+}
+
+fn is_file_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\0')
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,5 +106,27 @@ mod tests {
             choose(&group, &set(&[]), |_| true),
             Choice::Require("libcrypto.so.4")
         );
+        assert_eq!(
+            choose(&group, &set(&["libcrypto.so.3"]), |_| true),
+            Choice::SelfProvided
+        );
+    }
+
+    #[test]
+    fn candidates_that_are_not_file_names_are_dropped() {
+        assert_eq!(
+            hard_groups(r#"[{"soname":["","libz.so.1"]}]"#).unwrap(),
+            vec![vec!["libz.so.1".to_string()]]
+        );
+        assert_eq!(
+            hard_groups(r#"[{"soname":["", ".", "..", "a/libz.so.1", "/usr/lib64/libz.so.1"]}]"#)
+                .unwrap(),
+            Vec::<Vec<String>>::new()
+        );
+    }
+
+    #[test]
+    fn a_wrong_typed_priority_rejects_the_whole_note() {
+        assert!(hard_groups(r#"[{"priority":1,"soname":["libz.so.1"]},{"soname":["libm.so.6"]}]"#).is_err());
     }
 }
