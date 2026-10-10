@@ -51,7 +51,7 @@ pub fn validate(src: &str) -> Result<(), String> {
     for probe in [wrap(src), format!("do return end\n{src}\n")] {
         match sb.run(&probe) {
             Ok(()) => {}
-            Err(pkg_lua::Error::Syntax) => return Err(format!("not valid Lua: {src:?}")),
+            Err(pkg_lua::Error::Syntax(m)) => return Err(format!("not valid Lua: {src:?}: {m}")),
             Err(e) => return Err(format!("lua snippet failed to compile: {e:?}")),
         }
     }
@@ -196,7 +196,7 @@ fn eval<T: 'static>(
         Ok(0)
     })
     .map_err(|e| format!("lua sandbox: {e:?}"))?;
-    // The sandbox reports a raised error without its message; keep the lookup's own reason.
+    // Report the lookup's own reason, not lua's position-prefixed copy of it.
     let refused: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     if let Some(pkgs) = pkgs {
         let refused = refused.clone();
@@ -261,8 +261,9 @@ fn sandbox() -> Result<LuaSandbox, String> {
 
 fn run(sb: &mut LuaSandbox, program: &str) -> Result<(), String> {
     sb.run(program).map_err(|e| match e {
-        pkg_lua::Error::Syntax => "snippet is not valid Lua".to_string(),
-        pkg_lua::Error::Runtime => "snippet raised an error".to_string(),
+        pkg_lua::Error::Syntax(m) => format!("snippet is not valid Lua: {m}"),
+        pkg_lua::Error::Runtime(m) if m.is_empty() => "snippet raised an error".to_string(),
+        pkg_lua::Error::Runtime(m) => format!("snippet raised an error: {m}"),
         pkg_lua::Error::InstructionLimit => "snippet exceeded the instruction cap".to_string(),
         pkg_lua::Error::MemoryDuringRun => "snippet exceeded the memory cap".to_string(),
         other => format!("snippet evaluation failed: {other:?}"),
@@ -474,7 +475,8 @@ mod tests {
             "return load('return 1')()",
             "return require('os')",
         ] {
-            assert_eq!(eval_predicate(src, "1").unwrap_err(), "snippet raised an error", "{src}");
+            let e = eval_predicate(src, "1").unwrap_err();
+            assert!(e.starts_with("snippet raised an error: "), "{src}: {e}");
         }
     }
 
@@ -505,7 +507,7 @@ mod tests {
         let e = eval_predicate("return pkgversion('llvm').major == 21", "21").unwrap_err();
         assert!(e.contains("is not available here"), "{e}");
         let e = eval_transform("return pkgversion('llvm').raw", "1").unwrap_err();
-        assert_eq!(e, "snippet raised an error");
+        assert!(e.starts_with("snippet raised an error: ") && e.contains("pkgversion"), "{e}");
         let e = eval_predicate_with("local f = pkgversion return f('llvm').major == 21", "1", &published).unwrap_err();
         assert!(e.contains("literal recipe name"), "{e}");
     }

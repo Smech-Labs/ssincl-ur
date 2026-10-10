@@ -275,7 +275,7 @@ fn emit_warning_rejects_non_string_with_a_runtime_error() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
     let err = sb.run("emit_warning({})").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().warnings.is_empty());
 }
 
@@ -284,7 +284,7 @@ fn emit_license_rejects_non_table_files_with_a_runtime_error() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
     let err = sb.run("emit_license('MIT', '/just/a/string')").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().licenses.is_empty());
 }
 
@@ -293,7 +293,8 @@ fn emit_package_rejects_non_string_element_in_files() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
     let err = sb.run("emit_package('foo', {'/a', 42, '/b'}, nil)").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    let pkg_lua::Error::Runtime(msg) = &err else { panic!("got {err:?}") };
+    assert!(msg.contains("argument 2 element"), "{msg}");
     assert!(host.borrow().packages.is_empty());
 }
 
@@ -302,7 +303,7 @@ fn emit_package_rejects_non_table_non_nil_deps() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
     let err = sb.run("emit_package('foo', {}, 42)").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
 }
 
@@ -313,7 +314,7 @@ fn emit_package_rejects_non_table_requires_subtable() {
     let err = sb
         .run("emit_package('foo', {}, { requires = 'not-a-table' })")
         .unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
 }
 
@@ -324,7 +325,7 @@ fn emit_package_rejects_non_table_conflicts_subtable() {
     let err = sb
         .run("emit_package('foo', {}, { conflicts = 42 })")
         .unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
 }
 
@@ -335,7 +336,7 @@ fn emit_package_rejects_non_table_provides_subtable() {
     let err = sb
         .run("emit_package('foo', {}, { provides = 'no good' })")
         .unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
 }
 
@@ -348,7 +349,7 @@ fn emit_license_rejects_non_utf8_bytes_in_files() {
     let host = Rc::new(RefCell::new(RecordingHost::default()));
     let mut sb = fresh_sandbox(host.clone());
     let err = sb.run("emit_license('MIT', { '\\255bad' })").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().licenses.is_empty());
 }
 
@@ -407,7 +408,7 @@ fn a_validation_failure_unwinds_rust_frames_instead_of_jumping_past_them() {
     .expect("register");
 
     let err = sb.run("validates()").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert_eq!(
         DROPPED.load(Ordering::SeqCst),
         1,
@@ -418,7 +419,7 @@ fn a_validation_failure_unwinds_rust_frames_instead_of_jumping_past_them() {
     // The same failure repeated -- the sandbox is still usable and the
     // drop happens every time, not just on the first trip.
     let err = sb.run("validates(1, 2)").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert_eq!(DROPPED.load(Ordering::SeqCst), 2);
 
     sb.run("validates('ok')").expect("valid call still succeeds");
@@ -436,7 +437,8 @@ fn mid_iteration_validation_failure_leaves_the_sandbox_usable() {
     let mut sb = fresh_sandbox(host.clone());
 
     let err = sb.run("emit_package('foo', {'/a', 42, '/b'}, nil)").unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    let pkg_lua::Error::Runtime(msg) = &err else { panic!("got {err:?}") };
+    assert!(msg.contains("argument 2 element"), "{msg}");
     assert!(host.borrow().packages.is_empty());
 
     // Same shape one level down: a non-string value partway through a
@@ -444,7 +446,7 @@ fn mid_iteration_validation_failure_leaves_the_sandbox_usable() {
     let err = sb
         .run("emit_package('foo', {}, {requires = {a = '1', b = 2}})")
         .unwrap_err();
-    assert!(matches!(err, pkg_lua::Error::Runtime), "got {err:?}");
+    assert!(matches!(err, pkg_lua::Error::Runtime(_)), "got {err:?}");
     assert!(host.borrow().packages.is_empty());
 
     sb.run("emit_package('foo', {'/a'}, nil)").expect("still usable");
@@ -509,7 +511,7 @@ fn array_shaped_deps_tables_are_rejected() {
         "emit_package('foo', {}, {requires = {bar = 1}})",
     ] {
         let err = sb.run(script).unwrap_err();
-        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+        assert!(matches!(err, pkg_lua::Error::Runtime(_)), "{script}: got {err:?}");
     }
     assert!(host.borrow().packages.is_empty());
     sb.run("emit_package('foo', {}, {requires = {bar = '1'}})")
@@ -523,7 +525,7 @@ fn non_string_name_and_spdx_are_rejected() {
     let mut sb = fresh_sandbox(host.clone());
     for script in ["emit_package(42, {})", "emit_license({}, {})"] {
         let err = sb.run(script).unwrap_err();
-        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+        assert!(matches!(err, pkg_lua::Error::Runtime(_)), "{script}: got {err:?}");
     }
     let h = host.borrow();
     assert!(h.packages.is_empty() && h.licenses.is_empty());
@@ -536,7 +538,7 @@ fn empty_capability_names_are_rejected() {
     for field in ["requires", "conflicts", "provides"] {
         let script = format!("emit_package('foo', {{}}, {{{field} = {{[''] = '1'}}}})");
         let err = sb.run(&script).unwrap_err();
-        assert!(matches!(err, pkg_lua::Error::Runtime), "{field}: got {err:?}");
+        assert!(matches!(err, pkg_lua::Error::Runtime(_)), "{field}: got {err:?}");
     }
     assert!(host.borrow().packages.is_empty());
 }
@@ -552,7 +554,7 @@ fn file_lists_must_be_sequences() {
         "emit_license('MIT', {[2] = '/b'})",
     ] {
         let err = sb.run(script).unwrap_err();
-        assert!(matches!(err, pkg_lua::Error::Runtime), "{script}: got {err:?}");
+        assert!(matches!(err, pkg_lua::Error::Runtime(_)), "{script}: got {err:?}");
     }
     let h = host.borrow();
     assert!(h.packages.is_empty() && h.licenses.is_empty());

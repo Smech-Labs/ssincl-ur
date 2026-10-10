@@ -18,7 +18,15 @@ Hand-bound lua-5.4 sandbox for autobuilder escape hatches. Direct C API binding 
 ```rust
 pub struct LuaSandbox { /* opaque; wraps lua_State* */ }
 pub struct LuaContext<'a> { /* the call frame a host function sees */ }
-pub enum Error { /* see sandbox.rs; non-exhaustive in practice */ }
+#[non_exhaustive]
+pub enum Error {
+    // Syntax / Runtime carry lua's message when the error object is a
+    // string (never __tostring), cut to MAX_ERROR_MESSAGE bytes.
+    Syntax(String), Runtime(String),
+    Memory, MemoryDuringRun, InstructionLimit,
+    SourceContainsNul, NameContainsNul, Internal(i32),
+}
+pub const MAX_ERROR_MESSAGE: usize = 1024;
 
 impl LuaSandbox {
     pub fn create(memory_cap: usize, instruction_cap: u64) -> Result<Self, Error>;

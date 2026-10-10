@@ -304,10 +304,14 @@ fn lua_phase_runtime_error_surfaces() {
         work_dir: None,
     };
     match run(plan, staging.path()) {
-        Err(pkg_build::Error::LuaFailed {
-            script,
-            source: pkg_lua::Error::Runtime,
-        }) => assert_eq!(script, "boom"),
+        Err(e @ pkg_build::Error::LuaFailed {
+            source: pkg_lua::Error::Runtime(_),
+            ..
+        }) => {
+            let shown = e.to_string();
+            assert!(shown.starts_with("Phase::Lua \"boom\" failed: lua runtime error: "), "{shown}");
+            assert!(shown.contains("explicit failure"), "{shown}");
+        }
         other => panic!("expected LuaFailed(Runtime) for 'boom', got {other:?}"),
     }
 }
@@ -334,7 +338,7 @@ fn lua_phase_cannot_call_pcall_or_loadfile() {
         };
         match run(plan, staging.path()) {
             Err(pkg_build::Error::LuaFailed {
-                source: pkg_lua::Error::Runtime,
+                source: pkg_lua::Error::Runtime(_),
                 ..
             }) => {}
             other => panic!("expected LuaFailed(Runtime) for {nilled}, got {other:?}"),

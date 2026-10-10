@@ -314,7 +314,7 @@ fn emit() {
         match (result, expect(call)) {
             (Err(Error::MemoryDuringRun), _) => assert!(recorded.is_empty(), "{script}"),
             (Ok(()), Some(want)) => assert_eq!(recorded, vec![want], "{script}"),
-            (Err(Error::Runtime), None) => assert!(recorded.is_empty(), "{script}"),
+            (Err(Error::Runtime(_)), None) => assert!(recorded.is_empty(), "{script}"),
             (got, want) => panic!("{script}\ngot {got:?}, oracle expected {want:?}"),
         }
     });

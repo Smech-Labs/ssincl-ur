@@ -896,7 +896,7 @@ mod tests {
         match run(plan, staging.path()) {
             Err(Error::LuaFailed {
                 script,
-                source: pkg_lua::Error::Syntax,
+                source: pkg_lua::Error::Syntax(_),
             }) => assert_eq!(script, "bad"),
             other => panic!("expected LuaFailed(Syntax) for 'bad', got {other:?}"),
         }

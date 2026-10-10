@@ -101,7 +101,7 @@ fn string_metatable_is_not_installed() {
     let mut sb = fresh_sandbox();
     let err = sb.run("return (\"abc\"):upper()").unwrap_err();
     assert!(
-        matches!(err, Error::Runtime),
+        matches!(err, Error::Runtime(_)),
         "expected Error::Runtime for string method dispatch with no metatable, got {err:?}"
     );
 }

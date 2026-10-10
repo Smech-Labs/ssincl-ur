@@ -245,13 +245,13 @@ fn run_with_watchdog(instruction_cap: u64, script: &'static str) -> Result<(), E
 #[test]
 fn setmetatable_refuses_a_gc_function() {
     let err = run_with_watchdog(100_000, "setmetatable({}, {__gc = function() end})").unwrap_err();
-    assert!(matches!(err, Error::Runtime), "got {err:?}");
+    assert!(matches!(err, Error::Runtime(_)), "got {err:?}");
 }
 
 #[test]
 fn setmetatable_refuses_any_non_nil_gc_field() {
     let err = run_with_watchdog(100_000, "setmetatable({}, {__gc = true})").unwrap_err();
-    assert!(matches!(err, Error::Runtime), "got {err:?}");
+    assert!(matches!(err, Error::Runtime(_)), "got {err:?}");
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_global_held_across_teardown_cannot_hang_drop() {
         100_000,
         "G = setmetatable({}, {__gc = function() while true do end end})",
     );
-    assert!(matches!(result, Err(Error::Runtime)), "got {result:?}");
+    assert!(matches!(result, Err(Error::Runtime(_))), "got {result:?}");
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn setmetatable_keeps_the_base_protection_check() {
          setmetatable(t, {})",
     )
     .unwrap_err();
-    assert!(matches!(err, Error::Runtime), "got {err:?}");
+    assert!(matches!(err, Error::Runtime(_)), "got {err:?}");
 }
 
 #[test]
@@ -339,14 +339,14 @@ fn backtracking_pattern_fails_instead_of_hanging() {
             format!("{f}(string.rep('a', 300), '.-.-.-.-b', 1)").into_boxed_str(),
         );
         let err = run_with_watchdog(100_000, script).unwrap_err();
-        assert!(matches!(err, Error::Runtime), "{f}: got {err:?}");
+        assert!(matches!(err, Error::Runtime(_)), "{f}: got {err:?}");
     }
     let err = run_with_watchdog(
         100_000,
         "for _ in string.gmatch(string.rep('a', 300), '.-.-.-.-b') do end",
     )
     .unwrap_err();
-    assert!(matches!(err, Error::Runtime), "gmatch: got {err:?}");
+    assert!(matches!(err, Error::Runtime(_)), "gmatch: got {err:?}");
 }
 
 #[test]

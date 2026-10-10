@@ -38,4 +38,4 @@ mod sandbox;
 mod sys;
 
 pub use host_api::HostApi;
-pub use sandbox::{Error, LuaContext, LuaSandbox};
+pub use sandbox::{Error, LuaContext, LuaSandbox, MAX_ERROR_MESSAGE};

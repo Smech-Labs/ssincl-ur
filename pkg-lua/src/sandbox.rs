@@ -330,6 +330,7 @@ struct SandboxState {
 const HOOK_INSTRUCTIONS_PER_FIRE: c_int = 1000;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("memory cap reached during sandbox setup")]
     Memory,
@@ -337,12 +338,18 @@ pub enum Error {
     MemoryDuringRun,
     #[error("instruction cap reached")]
     InstructionLimit,
-    #[error("lua syntax error")]
-    Syntax,
-    #[error("lua runtime error")]
-    Runtime,
+    /// The message is lua's own (chunk:line included), at most
+    /// [`MAX_ERROR_MESSAGE`] bytes.
+    #[error("lua syntax error: {0}")]
+    Syntax(String),
+    /// The message is the raised string, at most [`MAX_ERROR_MESSAGE`]
+    /// bytes; empty when the error object was not a string.
+    #[error("lua runtime error: {0}")]
+    Runtime(String),
     #[error("source contained an embedded NUL byte")]
     SourceContainsNul,
+    #[error("host function name contains an embedded NUL byte")]
+    NameContainsNul,
     #[error("internal lua error (status {0})")]
     Internal(c_int),
 }
@@ -451,8 +458,8 @@ impl LuaSandbox {
             sys::lua_pcall(l, 0, 0, 0)
         };
         if status != sys::LUA_OK {
-            unsafe { sys::lua_pop(l, 1) };
-            return Err(translate_setup_status(status));
+            let msg = unsafe { pop_error_message(l) };
+            return Err(translate_setup_status(status, msg));
         }
         Ok(())
     }
@@ -478,7 +485,7 @@ impl LuaSandbox {
     where
         F: Fn(&mut LuaContext<'_>) -> Result<i32, String> + 'static,
     {
-        let cname = CString::new(name).map_err(|_| Error::SourceContainsNul)?;
+        let cname = CString::new(name).map_err(|_| Error::NameContainsNul)?;
         let registered = Box::into_raw(Box::new(Registered {
             closure: Box::new(f),
         }));
@@ -503,11 +510,9 @@ impl LuaSandbox {
         };
 
         if status != sys::LUA_OK {
-            unsafe {
-                sys::lua_pop(l, 1); // error object
-                drop(Box::from_raw(registered));
-            }
-            return Err(translate_setup_status(status));
+            let msg = unsafe { pop_error_message(l) };
+            unsafe { drop(Box::from_raw(registered)) };
+            return Err(translate_setup_status(status, msg));
         }
 
         self.registered.push(registered);
@@ -524,9 +529,9 @@ impl LuaSandbox {
 
         let load_status = unsafe { sys::luaL_loadstring(l, cstr.as_ptr()) };
         if load_status != sys::LUA_OK {
-            unsafe { sys::lua_pop(l, 1) };
+            let msg = unsafe { pop_error_message(l) };
             return Err(match load_status {
-                sys::LUA_ERRSYNTAX => Error::Syntax,
+                sys::LUA_ERRSYNTAX => Error::Syntax(msg),
                 sys::LUA_ERRMEM => Error::MemoryDuringRun,
                 other => Error::Internal(other),
             });
@@ -538,7 +543,7 @@ impl LuaSandbox {
             return Err(Error::InstructionLimit);
         }
         if call_status != sys::LUA_OK {
-            unsafe { sys::lua_pop(l, 1) };
+            let msg = unsafe { pop_error_message(l) };
             if state.instruction_limit_exceeded.get() {
                 return Err(Error::InstructionLimit);
             }
@@ -546,7 +551,7 @@ impl LuaSandbox {
                 return Err(Error::MemoryDuringRun);
             }
             return Err(match call_status {
-                sys::LUA_ERRRUN => Error::Runtime,
+                sys::LUA_ERRRUN => Error::Runtime(msg),
                 sys::LUA_ERRMEM => Error::MemoryDuringRun,
                 other => Error::Internal(other),
             });
@@ -579,12 +584,32 @@ impl Drop for LuaSandbox {
 /// Translate a `lua_pcall` status from a setup call into a typed
 /// [`Error`]. The error object on lua's stack is the caller's
 /// responsibility to pop before calling this.
-fn translate_setup_status(status: c_int) -> Error {
+fn translate_setup_status(status: c_int, msg: String) -> Error {
     match status {
         sys::LUA_ERRMEM => Error::Memory,
-        sys::LUA_ERRRUN => Error::Runtime,
+        sys::LUA_ERRRUN => Error::Runtime(msg),
         other => Error::Internal(other),
     }
+}
+
+/// Longest error message [`Error::Syntax`] / [`Error::Runtime`] carry.
+pub const MAX_ERROR_MESSAGE: usize = 1024;
+
+/// Pop the error object off the top of the stack, returning its text
+/// when it is a string. Never calls `__tostring` or converts another
+/// type: that would run script code or allocate outside a pcall.
+unsafe fn pop_error_message(l: *mut sys::lua_State) -> String {
+    let mut msg = String::new();
+    unsafe {
+        if sys::lua_type(l, -1) == sys::LUA_TSTRING {
+            let mut len: usize = 0;
+            let p = sys::lua_tolstring(l, -1, &mut len);
+            let bytes = std::slice::from_raw_parts(p as *const u8, len.min(MAX_ERROR_MESSAGE));
+            msg = String::from_utf8_lossy(bytes).into_owned();
+        }
+        sys::lua_pop(l, 1);
+    }
+    msg
 }
 
 /// Bootstrap for [`LuaSandbox::register`], called via `lua_pcall` from
@@ -852,7 +877,43 @@ mod tests {
     fn syntax_error_surfaces_as_syntax() {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         let err = sb.run("local x = ").unwrap_err();
-        assert!(matches!(err, Error::Syntax), "got {err:?}");
+        assert!(matches!(err, Error::Syntax(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn syntax_error_carries_the_chunk_line() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        let err = sb.run("local a = 1\nlocal x = ").unwrap_err();
+        let Error::Syntax(msg) = &err else { panic!("got {err:?}") };
+        assert!(msg.contains("]:2:"), "{msg}");
+    }
+
+    #[test]
+    fn runtime_error_carries_the_raised_string() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().unwrap();
+        let err = sb.run("error('no license file found')").unwrap_err();
+        let Error::Runtime(msg) = &err else { panic!("got {err:?}") };
+        assert!(msg.contains("no license file found"), "{msg}");
+        assert!(err.to_string().starts_with("lua runtime error: "), "{err}");
+    }
+
+    #[test]
+    fn runtime_error_message_is_truncated() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().unwrap();
+        let err = sb.run("error(string.rep('x', 10240), 0)").unwrap_err();
+        let Error::Runtime(msg) = &err else { panic!("got {err:?}") };
+        assert_eq!(msg.len(), MAX_ERROR_MESSAGE);
+    }
+
+    #[test]
+    fn non_string_error_object_gives_an_empty_message() {
+        let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
+        sb.open_safe_stdlib().unwrap();
+        let err = sb.run("error(setmetatable({}, {__tostring = function() return 'x' end}))").unwrap_err();
+        let Error::Runtime(msg) = &err else { panic!("got {err:?}") };
+        assert!(msg.is_empty(), "{msg}");
     }
 
     #[test]
@@ -890,7 +951,7 @@ mod tests {
         assert!(std::alloc::Layout::from_size_align(MAX_MEMORY_CAP, 16).is_ok());
         sb.open_safe_stdlib().unwrap();
         let err = sb.run("local s = string.rep('x', 1 << 62)").unwrap_err();
-        assert!(matches!(err, Error::MemoryDuringRun | Error::Runtime), "got {err:?}");
+        assert!(matches!(err, Error::MemoryDuringRun | Error::Runtime(_)), "got {err:?}");
     }
 
     #[test]
@@ -1035,7 +1096,7 @@ mod tests {
         .unwrap();
         let err = sb.run("explode()").unwrap_err();
         assert!(
-            matches!(err, Error::Runtime),
+            matches!(err, Error::Runtime(_)),
             "panic should surface as Error::Runtime, got {err:?}"
         );
     }
@@ -1191,7 +1252,7 @@ mod tests {
     fn register_rejects_a_name_containing_a_nul_byte() {
         let mut sb = LuaSandbox::create(ONE_MIB, ONE_BILLION).expect("create");
         let err = sb.register("bad\0name", |_ctx| Ok(0)).unwrap_err();
-        assert!(matches!(err, Error::SourceContainsNul), "got {err:?}");
+        assert!(matches!(err, Error::NameContainsNul), "got {err:?}");
         // The rejection is local: nothing was handed to lua, so the
         // sandbox is untouched and still usable.
         sb.register("good", |ctx| {
@@ -1292,7 +1353,7 @@ mod tests {
         .unwrap();
         for script in ["seti(1)", "setf(1)", "seti()", "pseudo({})"] {
             let err = sb.run(script).unwrap_err();
-            assert!(matches!(err, Error::Runtime), "{script}: got {err:?}");
+            assert!(matches!(err, Error::Runtime(_)), "{script}: got {err:?}");
         }
         sb.run("local t = {}\nseti(t)\nsetf(t)")
             .expect("both still work on a table argument");
@@ -1324,7 +1385,7 @@ mod tests {
         sb.register("echo_arg", |_ctx| Ok(1)).unwrap();
         for script in ["too_many()", "too_many(1, 2)", "negative()"] {
             let err = sb.run(script).unwrap_err();
-            assert!(matches!(err, Error::Runtime), "{script}: got {err:?}");
+            assert!(matches!(err, Error::Runtime(_)), "{script}: got {err:?}");
         }
         sb.run("if echo_arg(5) ~= 5 then (nil)() end")
             .expect("returning an argument slot is a valid count");
@@ -1392,7 +1453,7 @@ mod tests {
                  f({depth})"
             );
             if let Err(e) = sb.run(&script) {
-                assert!(matches!(e, Error::Runtime), "depth {depth}: got {e:?}");
+                assert!(matches!(e, Error::Runtime(_)), "depth {depth}: got {e:?}");
             }
         }
     }
