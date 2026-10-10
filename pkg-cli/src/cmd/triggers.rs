@@ -169,23 +169,7 @@ mod tests {
     }
 
     fn ctx_for(root: &std::path::Path) -> Ctx {
-        Ctx {
-            state_root: root.to_path_buf(),
-            repo_dir: root.to_path_buf(),
-            payload_dir: root.to_path_buf(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: PathBuf::new(),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: crate::common::confirm::Level::default(),
-            license: crate::common::config::LicenseConfig::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
-        }
+        Ctx::for_test(root)
     }
 
     #[test]

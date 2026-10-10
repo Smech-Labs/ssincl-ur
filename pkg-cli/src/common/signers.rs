@@ -86,23 +86,7 @@ mod tests {
     #[test]
     fn no_state_trusts_nobody_and_a_bad_key_is_named() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            state_root: tmp.path().join("absent"),
-            repo_dir: tmp.path().to_path_buf(),
-            payload_dir: tmp.path().to_path_buf(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: std::path::PathBuf::new(),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
-        };
+        let ctx = Ctx::for_test(&tmp.path().join("absent"));
         assert!(installed_signers(&ctx).is_empty());
         assert!(installed_owners(&ctx).is_empty());
         let e = decode_keys(&["zz".to_string()], Error::Build).unwrap_err().to_string();

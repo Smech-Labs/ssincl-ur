@@ -1141,21 +1141,8 @@ mod tests {
 
     fn test_ctx() -> Ctx {
         Ctx {
-            state_root: PathBuf::from("/tmp"),
-            repo_dir: PathBuf::from("/tmp"),
-            payload_dir: PathBuf::from("/tmp"),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
             repos_dir: PathBuf::from("/etc/pkg/repos.d"),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
+            ..Ctx::for_test(Path::new("/tmp"))
         }
     }
 }

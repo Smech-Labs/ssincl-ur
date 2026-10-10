@@ -2044,23 +2044,7 @@ mod tests {
     use pkg_resolve::PackageId;
 
     fn local_ctx(dir: &std::path::Path) -> Ctx {
-        Ctx {
-            state_root: dir.to_path_buf(),
-            repo_dir: dir.to_path_buf(),
-            payload_dir: dir.to_path_buf(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: std::path::PathBuf::new(),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: crate::common::confirm::Level::default(),
-            license: crate::common::config::LicenseConfig::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
-        }
+        Ctx::for_test(dir)
     }
 
     fn cached(signers: &str, version: u64, bytes: &[u8]) -> pkg_fetch_blob::CachedTarget {

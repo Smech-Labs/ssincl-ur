@@ -727,23 +727,7 @@ mod tests {
     #[test]
     fn trusted_keys_needs_a_key_from_somewhere_and_names_a_bad_one() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            state_root: tmp.path().join("state"),
-            repo_dir: tmp.path().to_path_buf(),
-            payload_dir: tmp.path().to_path_buf(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: PathBuf::new(),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
-        };
+        let ctx = Ctx::for_test(&tmp.path().join("state"));
         let e = trusted_keys(&ctx, &[]).unwrap_err().to_string();
         assert!(e.contains("pass --trust-key"), "{e}");
         let e = trusted_keys(&ctx, &["zz".into()]).unwrap_err().to_string();

@@ -143,6 +143,31 @@ pub struct Ctx {
     pub json: bool,
 }
 
+#[cfg(test)]
+impl Ctx {
+    /// State, repo and payload all at `root`, nothing configured; tests
+    /// override the fields they care about.
+    pub(crate) fn for_test(root: &std::path::Path) -> Self {
+        Ctx {
+            state_root: root.to_path_buf(),
+            repo_dir: root.to_path_buf(),
+            payload_dir: root.to_path_buf(),
+            repo_url: Vec::new(),
+            tuf_root: Vec::new(),
+            repos_dir: PathBuf::new(),
+            pins_dir: PathBuf::new(),
+            configured: Vec::new(),
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            license: Default::default(),
+            history: Default::default(),
+            assume_yes: false,
+            collapse: None,
+            json: false,
+        }
+    }
+}
+
 pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     crate::common::verbose::set_level(cli.verbose);
     // Only `pkg list` answers `sets` and `roots`; refuse them before any

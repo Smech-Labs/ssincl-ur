@@ -946,23 +946,7 @@ mod tests {
         }
         tx.commit().unwrap();
         drop(state);
-        let ctx = Ctx {
-            state_root: tmp.path().to_path_buf(),
-            repo_dir: tmp.path().to_path_buf(),
-            payload_dir: tmp.path().to_path_buf(),
-            repo_url: Vec::new(),
-            tuf_root: Vec::new(),
-            repos_dir: std::path::PathBuf::new(),
-            pins_dir: std::path::PathBuf::new(),
-            configured: Vec::new(),
-            include_subpkgs: Vec::new(),
-            confirm: Default::default(),
-            license: Default::default(),
-            history: Default::default(),
-            assume_yes: false,
-            collapse: None,
-            json: false,
-        };
+        let ctx = Ctx::for_test(tmp.path());
         let variants: Vec<Option<String>> =
             installed_entries(&ctx, None).unwrap().into_iter().map(|e| e.variant).collect();
         assert_eq!(variants.len(), 2);
