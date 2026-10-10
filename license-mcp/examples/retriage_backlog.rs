@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn dry_run_apply_and_undo_against_a_temp_journal() {
         let (_tmp, path) = journal_with_backlog();
-        assert_eq!(run(&[path.clone()]).unwrap(), 0);
+        assert_eq!(run(std::slice::from_ref(&path)).unwrap(), 0);
         assert_eq!(open(&path), 2, "dry run wrote");
         assert_eq!(run(&[path.clone(), "--apply".into()]).unwrap(), 0);
         assert_eq!(open(&path), 1);

@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn a_dry_run_writes_nothing_and_apply_rewrites() {
         let (_tmp, path) = stale_journal();
-        assert_eq!(run(&[path.clone()]).unwrap(), 0);
+        assert_eq!(run(std::slice::from_ref(&path)).unwrap(), 0);
         assert_eq!(keys(&path), [""]);
         assert_eq!(run(&[path.clone(), "--apply".into()]).unwrap(), 0);
         assert!(keys(&path)[0].contains("apache"), "{:?}", keys(&path));
