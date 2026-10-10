@@ -96,11 +96,18 @@ type Posted = (Vec<(String, String)>, String);
 
 /// Serves one ntfy POST and hands back its headers and body.
 fn ntfy_stub() -> (String, std::sync::mpsc::Receiver<Posted>) {
+    ntfy_stub_answering(&[200])
+}
+
+/// Serves one ntfy POST per status in `codes`, answering each with it.
+fn ntfy_stub_answering(codes: &[u16]) -> (String, std::sync::mpsc::Receiver<Posted>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let addr = server.server_addr().to_ip().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
+    let codes = codes.to_vec();
     std::thread::spawn(move || {
-        if let Ok(mut req) = server.recv() {
+        for code in codes {
+            let Ok(mut req) = server.recv() else { return };
             let headers: Vec<(String, String)> = req
                 .headers()
                 .iter()
@@ -108,8 +115,8 @@ fn ntfy_stub() -> (String, std::sync::mpsc::Receiver<Posted>) {
                 .collect();
             let mut body = String::new();
             req.as_reader().read_to_string(&mut body).unwrap();
-            let _ = req.respond(tiny_http::Response::empty(200));
-            tx.send((headers, body)).unwrap();
+            let _ = req.respond(tiny_http::Response::empty(code));
+            let _ = tx.send((headers, body));
         }
     });
     (format!("http://{addr}/ur"), rx)
@@ -185,4 +192,35 @@ fn a_knob_that_is_not_whole_seconds_is_a_config_error() {
         assert!(out.contains(&format!("{k} must be whole seconds")), "{out}");
         assert!(!out.contains("ALERT"), "{out}");
     }
+}
+
+#[test]
+fn a_failed_ntfy_send_is_retried_on_the_next_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let (url, rx) = ntfy_stub_answering(&[500, 200]);
+    let (code, out) = run(&state, &[&stale], &[("NTFY_URL", &url)]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ntfy send to") && out.contains("failed"), "{out}");
+    run(&state, &[&stale], &[("NTFY_URL", &url)]);
+    for _ in 0..2 {
+        let (headers, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(header(&headers, "priority").as_deref(), Some("urgent"));
+    }
+
+    repo_with(dir.path(), "Base", Some(&in_hours(96)));
+    let (url, rx) = ntfy_stub_answering(&[500, 200]);
+    let (code, out) = run(&state, &[&stale], &[("NTFY_URL", &url)]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("failed"), "{out}");
+    run(&state, &[&stale], &[("NTFY_URL", &url)]);
+    for _ in 0..2 {
+        let (headers, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(header(&headers, "priority").as_deref(), Some("default"));
+        assert!(header(&headers, "title").unwrap().ends_with("Base recovered"));
+        assert!(body.contains("fresh again"), "{body}");
+    }
+    let (_, out) = run(&state, &[&stale], &[("NTFY_URL", &url)]);
+    assert!(!out.contains("ALERT"), "{out}");
 }

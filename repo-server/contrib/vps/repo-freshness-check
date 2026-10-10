@@ -19,7 +19,8 @@
 #                  (default /var/lib/repo-freshness-check)
 #
 # Alerts on a change into trouble, again every REPEAT_SECS while it lasts,
-# and once when it clears. Exit status: 0 all fresh, 1 not, 2 bad config.
+# and once when it clears; a send ntfy refuses is retried on the next run.
+# Exit status: 0 all fresh, 1 not, 2 bad config.
 
 set -u
 : "${MIN_LEFT_SECS:=172800}"
@@ -61,8 +62,9 @@ notify() {
     fi |
         curl -fsS --max-time 30 -K - \
             -H "Title: $title" -H "Priority: $prio" -H "Tags: warning" \
-            --data-binary "$body" "$NTFY_URL" >/dev/null ||
-        echo "repo-freshness-check: ntfy send to $NTFY_URL failed" >&2
+            --data-binary "$body" "$NTFY_URL" >/dev/null && return 0
+    echo "repo-freshness-check: ntfy send to $NTFY_URL failed" >&2
+    return 1
 }
 
 fetch() {
@@ -99,7 +101,9 @@ for repo in $REPOS; do
     fi
     if [ -z "$problem" ]; then
         if [ "$last_state" = bad ]; then
-            notify default "ur: $repo recovered" "$repo/metadata/timestamp.json is fresh again."
+            # Left at bad when the send fails, so the next run retries it.
+            notify default "ur: $repo recovered" "$repo/metadata/timestamp.json is fresh again." ||
+                continue
         fi
         echo "ok 0" > "$state_file"
         continue
@@ -107,8 +111,8 @@ for repo in $REPOS; do
     status=1
     if [ "$last_state" != bad ] || [ $((now - ${last_alert:-0})) -ge "$REPEAT_SECS" ]; then
         notify "$prio" "ur: $repo is going stale" \
-            "$repo: $problem. Check the heartbeat on the build host and the mirror push."
-        echo "bad $now" > "$state_file"
+            "$repo: $problem. Check the heartbeat on the build host and the mirror push." &&
+            echo "bad $now" > "$state_file"
     fi
 done
 exit "$status"
