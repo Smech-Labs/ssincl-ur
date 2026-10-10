@@ -3787,6 +3787,35 @@ checksum = 7
         );
     }
 
+    /// designer-api plans from caller-supplied metadata and lock; a lying
+    /// caller gets a refusal, never a recipe built from the lie.
+    #[test]
+    fn plan_from_parts_refuses_metadata_and_locks_that_do_not_hold_together() {
+        let lock = |version: &str, sum: &str| {
+            format!(
+                "version = 4\n\n[[package]]\nname = \"cfg-if\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n\
+                 checksum = \"{sum}\"\n"
+            )
+        };
+        let good = "c".repeat(64);
+        plan_from_parts(WS_META, &lock("1.0.4", &good)).unwrap();
+        let refused = |meta: &str, lock: &str, want: &str| {
+            let err = plan_from_parts(meta, lock).unwrap_err();
+            assert!(matches!(&err, Error::RustLock(m) if m.contains(want)), "{want}: got {err:?}");
+        };
+        refused(WS_META, "version = 4\n", "no checksum for cfg-if 1.0.4");
+        refused(WS_META, &lock("1.0.4", "zz"), "metadata names checksum");
+        refused(
+            &WS_META.replace(r#""root":"tool 0.3.0 (path+file:///w/tool)","#, r#""root":null,"#),
+            &lock("1.0.4", &good),
+            "no root package",
+        );
+        let odd = "1.0.4;x";
+        refused(&WS_META.replace("1.0.4", odd), &lock(odd, &good), "metadata names version");
+        refused("{\"packages\":", &lock("1.0.4", &good), "parse cargo metadata");
+    }
+
     #[test]
     fn writing_a_workspace_plan_without_the_app_tarball_is_a_loud_error() {
         let names = CrateNames::empty();
