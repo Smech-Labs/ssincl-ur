@@ -210,12 +210,7 @@ fn install_specs(req: &AssembleRequest<'_>) -> Result<Vec<String>, Error> {
             req.soft_pins,
         )?;
         if specs.is_empty() {
-            let searched: Vec<String> = req.stage_repos.iter().map(|r| r.display().to_string()).collect();
-            return Err(Error::PackageNotFound {
-                name: entry.clone(),
-                subpkg: format!("any {:?} subpackage", req.context),
-                root: PathBuf::from(searched.join(", ")),
-            });
+            return Err(empty_expansion(req, entry)?);
         }
         for s in specs {
             if seen.insert(s.clone()) {
@@ -224,6 +219,27 @@ fn install_specs(req: &AssembleRequest<'_>) -> Result<Vec<String>, Error> {
         }
     }
     Ok(out)
+}
+
+/// Why a bare name expanded to nothing: carried, but `req.context` keeps
+/// none of its subpackages; pinned at a build no repo carries; or carried
+/// by no repo at all.
+fn empty_expansion(req: &AssembleRequest<'_>, name: &str) -> Result<Error, Error> {
+    let pin = req.pins.get(name);
+    if let Some(owner) = crate::layout::owner(req.stage_repos, name, pin, req.soft_pins)? {
+        let has = crate::subpackages_of(owner.repo, name, Some(&owner.build))?;
+        return Ok(Error::PackageNotFound {
+            name: name.into(),
+            subpkg: format!("any {:?} subpackage; its build there has only: {}", req.context, has.join(", ")),
+            root: owner.repo.to_path_buf(),
+        });
+    }
+    let searched: Vec<String> = req.stage_repos.iter().map(|r| r.display().to_string()).collect();
+    let subpkg = match pin {
+        Some((v, r)) => format!("any {:?} subpackage at its pin {v}-{r}", req.context),
+        None => format!("any {:?} subpackage", req.context),
+    };
+    Ok(Error::PackageNotFound { name: name.into(), subpkg, root: PathBuf::from(searched.join(", ")) })
 }
 
 /// One install spec resolved to its manifest, before anything is written.
@@ -618,6 +634,44 @@ mod tests {
         assert!(matches!(err, Error::PackageNotFound { ref name, .. } if name == "nope"), "{err:?}");
     }
 
+
+    #[test]
+    fn an_empty_expansion_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let meta = repo_layout::pkgs_path(&repo, "hdrs", "dev", "1.0", 1, "x86_64").unwrap();
+        fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        fs::write(&meta, b"x").unwrap();
+        let repos: Vec<&Path> = vec![repo.as_path()];
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert("hdrs".to_string(), ("1.2".to_string(), 3));
+        let msg = |name: &str, pins: &std::collections::BTreeMap<String, (String, u32)>| {
+            let install = vec![name.to_string()];
+            install_specs(&AssembleRequest {
+                stage_repos: &repos,
+                install: &install,
+                context: crate::Context::Host,
+                pins,
+                soft_pins: false,
+                sysroot: tmp.path(),
+            })
+            .unwrap_err()
+            .to_string()
+        };
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            msg("hdrs", &none),
+            format!("package hdrs (subpkg any Host subpackage; its build there has only: dev) not found in stage repo {}", repo.display())
+        );
+        assert_eq!(
+            msg("hdrs", &pins),
+            format!("package hdrs (subpkg any Host subpackage at its pin 1.2-3) not found in stage repo {}", repo.display())
+        );
+        assert_eq!(
+            msg("ghost", &none),
+            format!("package ghost (subpkg any Host subpackage) not found in stage repo {}", repo.display())
+        );
+    }
     #[test]
     fn a_path_shipped_twice_with_different_bytes_is_refused() {
         let set = [
