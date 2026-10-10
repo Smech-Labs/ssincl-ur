@@ -305,3 +305,20 @@ fn an_unparseable_expires_or_a_404_alerts() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("ALERT [high]") && out.contains("cannot read timestamp.json"), "{out}");
 }
+
+#[test]
+fn the_first_expires_is_read_however_the_json_is_laid_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, decoy) = (in_hours(30), in_hours(96));
+    let pretty = dir.path().join("Pretty");
+    std::fs::create_dir_all(pretty.join("metadata")).unwrap();
+    let json = format!("{{\n  \"signed\": {{\n    \"_type\": \"timestamp\",\n    \"expires\": \"{real}\",\n    \"meta\": {{\n      \"x\": {{\"expires\": \"{decoy}\"}}\n    }}\n  }}\n}}\n");
+    std::fs::write(pretty.join("metadata/timestamp.json"), json).unwrap();
+    let one_line = dir.path().join("OneLine");
+    std::fs::create_dir_all(one_line.join("metadata")).unwrap();
+    let json = format!(r#"{{"signed":{{"expires":"{real}","meta":{{"x":{{"expires":"{decoy}"}}}}}}}}"#);
+    std::fs::write(one_line.join("metadata/timestamp.json"), json).unwrap();
+    let (code, out) = run(&dir.path().join("state"), &[&pretty, &one_line], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(out.matches(&format!("expires {real};")).count(), 2, "{out}");
+}

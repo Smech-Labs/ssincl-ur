@@ -5,7 +5,7 @@
 # an ntfy alert when one has under half its TTL left, expires further out
 # than the TTL, or cannot be read. A dead build host, a dead daemon and a
 # stuck push all end that way.
-# Needs sh, curl, sed and GNU date; no Ur binaries, no keys.
+# Needs sh, curl, grep, sed and GNU date; no Ur binaries, no keys.
 #
 # Configuration comes from the environment (the service reads
 # /etc/repo-freshness-check.conf):
@@ -97,8 +97,10 @@ for repo in $REPOS; do
     state_file="$STATE_DIR/$(printf '%s' "$repo" | tr -c 'A-Za-z0-9' '_')-$(printf '%s' "$repo" | cksum | cut -d ' ' -f 1)"
     prio="" problem=""
     if json=$(fetch "$repo" 2>&1); then
+        # The first match is signed.expires: canonical JSON sorts it before meta.
         expires=$(printf '%s' "$json" |
-            sed -n 's/.*"expires"[[:space:]]*:[[:space:]]*"\([0-9TZ:-]*\)".*/\1/p' | head -n 1)
+            grep -o '"expires"[[:space:]]*:[[:space:]]*"[0-9TZ:-]*"' | head -n 1 |
+            sed 's/.*"\([0-9TZ:-]*\)"$/\1/')
         if [ -z "$expires" ]; then
             prio=high problem="no expires field in timestamp.json"
         elif ! at=$(date -u -d "$expires" +%s 2>/dev/null); then
