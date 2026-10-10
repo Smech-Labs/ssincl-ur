@@ -1273,6 +1273,12 @@ fn validate_source_sha(label: &str, sha: &str) -> Result<(), ApiErr> {
     }
 }
 
+/// Every stage repo root; a tarball the cache lost is read from its
+/// `sources/` store.
+fn source_store_roots(app: &AppState) -> Vec<std::path::PathBuf> {
+    app.topology().stage_repos.iter().map(|r| r.root.clone()).collect()
+}
+
 /// Cheap diffstat between two cached source tarballs. Always-rendered
 /// review surface; never the full per-file diffs.
 async fn source_diff_stat(
@@ -1285,7 +1291,8 @@ async fn source_diff_stat(
     validate_source_sha("new", &q.new)?;
 
     let cache = app.source_diff.clone();
-    let stat = tokio::task::spawn_blocking(move || cache.stat(&q.old, &q.new))
+    let roots = source_store_roots(&app);
+    let stat = tokio::task::spawn_blocking(move || cache.stat(&q.old, &q.new, &roots))
         .await
         .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
         .map_err(ApiErr::from)?;
@@ -1304,7 +1311,8 @@ async fn source_diff_file(
     validate_source_sha("new", &q.new)?;
 
     let cache = app.source_diff.clone();
-    let file = tokio::task::spawn_blocking(move || cache.file(&q.old, &q.new, &q.path))
+    let roots = source_store_roots(&app);
+    let file = tokio::task::spawn_blocking(move || cache.file(&q.old, &q.new, &q.path, &roots))
         .await
         .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
         .map_err(ApiErr::from)?;

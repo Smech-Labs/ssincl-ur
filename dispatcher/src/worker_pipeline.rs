@@ -467,6 +467,14 @@ fn run_real_pipeline(
     std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
         message: format!("mkdir {}: {e}", cache_root.display()),
     })?;
+    // A pinned tarball a stage repo already publishes comes from its
+    // sources/ store, not upstream: an expired certificate or a vanished
+    // host must not stop a rebuild of bytes we hold. autobuilder-core
+    // re-verifies whatever the cache holds.
+    let repo_roots: Vec<PathBuf> = stage_repos.iter().map(|r| r.root.clone()).collect();
+    for s in recipe.tree.sources.sources.iter().filter(|s| s.remote_url().is_some()) {
+        crate::source_store::seed_cache(&cache_root, &s.sha256, &repo_roots);
+    }
 
     // Post-build CVE scan target (None until cve-watcher has created the
     // journal). Only the first build scans; the reproducibility re-run does

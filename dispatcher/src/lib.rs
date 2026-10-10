@@ -64,6 +64,7 @@ mod sets_reconcile;
 mod signing;
 mod signing_hot;
 mod source_diff;
+mod source_store;
 mod state;
 mod state_sqlite;
 mod worker;

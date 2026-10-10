@@ -80,21 +80,21 @@ impl SourceDiffCache {
 
     /// Diffstat for the `(old, new)` pair. An identical pair succeeds
     /// with empty entries and zero totals.
-    pub fn stat(&self, old: &str, new: &str) -> Result<SourceDiffStat, Error> {
+    pub fn stat(&self, old: &str, new: &str, repo_roots: &[PathBuf]) -> Result<SourceDiffStat, Error> {
         let mut lru = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pair = self.materialize(&mut lru, old, new)?;
+        let pair = self.materialize(&mut lru, old, new, repo_roots)?;
         compute_stat(&pair.old, &pair.new, old, new)
     }
 
     /// Unified diff for one `path` in the `(old, new)` pair.
-    pub fn file(&self, old: &str, new: &str, path: &str) -> Result<SourceDiffFile, Error> {
+    pub fn file(&self, old: &str, new: &str, path: &str, repo_roots: &[PathBuf]) -> Result<SourceDiffFile, Error> {
         let rel = sanitize_rel(path)?;
         let mut lru = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pair = self.materialize(&mut lru, old, new)?;
+        let pair = self.materialize(&mut lru, old, new, repo_roots)?;
         compute_file(&pair.old, &pair.new, path, &rel)
     }
 
-    fn materialize(&self, lru: &mut Lru, old: &str, new: &str) -> Result<Pair, Error> {
+    fn materialize(&self, lru: &mut Lru, old: &str, new: &str, repo_roots: &[PathBuf]) -> Result<Pair, Error> {
         let key = format!("{old}.{new}");
         let dir = self.root.join(&key);
         let pair = Pair {
@@ -108,8 +108,8 @@ impl SourceDiffCache {
             return Ok(pair);
         }
 
-        let old_tar = self.cached_tarball(old)?;
-        let new_tar = self.cached_tarball(new)?;
+        let old_tar = self.cached_tarball(old, repo_roots)?;
+        let new_tar = self.cached_tarball(new, repo_roots)?;
         // Defensive: post-new() the dir should not exist, but a prior
         // failed materialize could have left a half-unpacked tree.
         let _ = std::fs::remove_dir_all(&dir);
@@ -124,9 +124,11 @@ impl SourceDiffCache {
         Ok(pair)
     }
 
-    fn cached_tarball(&self, sha: &str) -> Result<PathBuf, Error> {
+    /// The cached tarball, seeded from a stage repo's `sources/` store when
+    /// the cache has lost it.
+    fn cached_tarball(&self, sha: &str, repo_roots: &[PathBuf]) -> Result<PathBuf, Error> {
         let path = autobuilder_core::cache_path(&self.cache_root, sha)?;
-        if !path.exists() {
+        if !crate::source_store::seed_cache(&self.cache_root, sha, repo_roots) {
             return Err(Error::SourceNotCached {
                 sha: sha.to_string(),
             });
@@ -626,7 +628,7 @@ mod tests {
             &cr,
             &[("pkg-1.1/a.txt", b"one\ntwo\nthree\n"), ("pkg-1.1/b.txt", b"x\n")],
         );
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         assert_eq!(s.files_changed, 1);
         let e = entry(&s, "a.txt");
         assert!(matches!(e.status, SourceDiffStatus::Modified));
@@ -649,7 +651,7 @@ mod tests {
             &cr,
             &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/added.txt", b"a1\na2\na3\n")],
         );
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         assert_eq!(s.files_changed, 2);
         let gone = entry(&s, "gone.txt");
         assert!(matches!(gone.status, SourceDiffStatus::Removed));
@@ -672,7 +674,7 @@ mod tests {
             &cr,
             &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/new.txt", b"l1\nl2\nl3\nl4\nl5\n")],
         );
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         assert_eq!(s.files_changed, 1, "rename must not read as delete+add");
         let e = entry(&s, "new.txt");
         assert!(matches!(e.status, SourceDiffStatus::Renamed));
@@ -686,7 +688,7 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/a.txt", b"same\n")]);
         let new = seed(&cr, &[("pkg-1.1/a.txt", b"same\n")]);
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         assert_eq!(s.files_changed, 0);
         assert!(s.entries.is_empty());
         assert_eq!(s.added_lines, 0);
@@ -705,7 +707,7 @@ mod tests {
             &cr,
             &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/bin.dat", b"\x00\x01\x03")],
         );
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         let e = entry(&s, "bin.dat");
         assert!(matches!(e.status, SourceDiffStatus::Modified));
         assert!(e.binary);
@@ -718,7 +720,7 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
         let absent = "f".repeat(64);
-        let err = cache.stat(&old, &absent).unwrap_err();
+        let err = cache.stat(&old, &absent, &[]).unwrap_err();
         match err {
             Error::SourceNotCached { sha } => assert_eq!(sha, absent),
             other => panic!("expected SourceNotCached, got {other:?}"),
@@ -726,11 +728,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tarball_the_cache_lost_is_read_from_a_repo_sources_store() {
+        let (t, cache, cr) = setup();
+        let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
+        let bytes = tarball(&[("pkg-1.1/a.txt", b"y\n")]);
+        let new = hex::encode(Sha256::digest(&bytes));
+        let repo = t.path().join("repo");
+        let stored = repo_layout::sources_path(&repo, &new).unwrap();
+        std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        std::fs::write(&stored, &bytes).unwrap();
+        let s = cache.stat(&old, &new, &[repo]).unwrap();
+        assert_eq!(entry(&s, "a.txt").added_lines, 1);
+        assert!(autobuilder_core::cache_path(&cr, &new).unwrap().is_file());
+    }
+
+    #[test]
     fn file_endpoint_returns_unified_diff() {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/a.txt", b"one\ntwo\n")]);
         let new = seed(&cr, &[("pkg-1.1/a.txt", b"one\ntwo\nthree\n")]);
-        let f = cache.file(&old, &new, "a.txt").unwrap();
+        let f = cache.file(&old, &new, "a.txt", &[]).unwrap();
         assert!(matches!(f.status, SourceDiffStatus::Modified));
         let diff = f.diff.expect("text diff");
         assert!(diff.contains("+three"), "diff was: {diff}");
@@ -747,7 +764,7 @@ mod tests {
         let big_new: String = (0..lines).map(|i| format!("new{i}\n")).collect();
         let old = seed(&cr, &[("pkg-1.0/big.txt", big_old.as_bytes())]);
         let new = seed(&cr, &[("pkg-1.1/big.txt", big_new.as_bytes())]);
-        let f = cache.file(&old, &new, "big.txt").unwrap();
+        let f = cache.file(&old, &new, "big.txt", &[]).unwrap();
         assert!(f.diff.is_none());
         assert!(f.note.unwrap().contains("cap"));
     }
@@ -763,7 +780,7 @@ mod tests {
         let old = seed(&cr, &[("pkg-1.0/big.txt", big_old.as_bytes())]);
         let new = seed(&cr, &[("pkg-1.1/big.txt", big_new.as_bytes())]);
         assert!(big_old.len() as u64 > FILE_DIFF_MAX_BYTES);
-        let f = cache.file(&old, &new, "big.txt").unwrap();
+        let f = cache.file(&old, &new, "big.txt", &[]).unwrap();
         assert!(f.note.is_none(), "note was: {:?}", f.note);
         let diff = f.diff.expect("text diff");
         assert!(diff.contains("-line0"), "diff was: {diff}");
@@ -776,7 +793,7 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/b.dat", b"\x00a")]);
         let new = seed(&cr, &[("pkg-1.1/b.dat", b"\x00b")]);
-        let f = cache.file(&old, &new, "b.dat").unwrap();
+        let f = cache.file(&old, &new, "b.dat", &[]).unwrap();
         assert!(f.diff.is_none());
         assert!(f.note.unwrap().contains("binary"));
     }
@@ -786,7 +803,7 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
         let new = seed(&cr, &[("pkg-1.1/a.txt", b"x\n")]);
-        let err = cache.file(&old, &new, "nope.txt").unwrap_err();
+        let err = cache.file(&old, &new, "nope.txt", &[]).unwrap_err();
         assert!(matches!(err, Error::SourceDiffPathMissing { .. }));
     }
 
@@ -795,10 +812,10 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/keep.txt", b"k\n"), ("pkg-1.0/gone.txt", b"g\n")]);
         let new = seed(&cr, &[("pkg-1.1/keep.txt", b"k\n"), ("pkg-1.1/born.txt", b"b\n")]);
-        let added = cache.file(&old, &new, "born.txt").unwrap();
+        let added = cache.file(&old, &new, "born.txt", &[]).unwrap();
         assert!(matches!(added.status, SourceDiffStatus::Added));
         assert_eq!(added.old_bytes, 0);
-        let removed = cache.file(&old, &new, "gone.txt").unwrap();
+        let removed = cache.file(&old, &new, "gone.txt", &[]).unwrap();
         assert!(matches!(removed.status, SourceDiffStatus::Removed));
         assert_eq!(removed.new_bytes, 0);
     }
@@ -822,7 +839,7 @@ mod tests {
         for i in 0..(MAX_PAIRS + 1) {
             let o = seed(&cr, &[("pkg-1.0/a.txt", format!("old{i}\n").as_bytes())]);
             let n = seed(&cr, &[("pkg-1.1/a.txt", format!("new{i}\n").as_bytes())]);
-            cache.stat(&o, &n).unwrap();
+            cache.stat(&o, &n, &[]).unwrap();
             pairs.push((o, n));
         }
         let live = std::fs::read_dir(&cache.root).unwrap().count();
@@ -833,7 +850,7 @@ mod tests {
             "the least-recently-used pair must be reaped"
         );
         // Re-requesting the evicted pair re-materializes cleanly.
-        assert!(cache.stat(o0, n0).is_ok());
+        assert!(cache.stat(o0, n0, &[]).is_ok());
     }
 
     #[test]
@@ -857,7 +874,7 @@ mod tests {
             new_entries.iter().map(|(p, c)| (p.as_str(), c.as_slice())).collect();
         let old = seed(&cr, &old_slice);
         let new = seed(&cr, &new_slice);
-        let s = cache.stat(&old, &new).unwrap();
+        let s = cache.stat(&old, &new, &[]).unwrap();
         assert!(s.renames_truncated);
         assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Removed)));
         assert!(s.entries.iter().any(|e| matches!(e.status, SourceDiffStatus::Added)));
@@ -889,7 +906,7 @@ mod tests {
         let p = autobuilder_core::cache_path(&cr, &bad).unwrap();
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"not a tarball").unwrap();
-        assert!(cache.stat(&old, &bad).is_err());
+        assert!(cache.stat(&old, &bad, &[]).is_err());
         assert!(!cache.root.join(format!("{old}.{bad}")).exists());
     }
 
@@ -947,10 +964,10 @@ mod tests {
         let (_t, cache, cr) = setup();
         let old = seed(&cr, &[("pkg-1.0/a.txt", b"x\n")]);
         let new = seed(&cr, &[("pkg-1.1/a.txt", b"y\n")]);
-        cache.stat(&old, &new).unwrap();
+        cache.stat(&old, &new, &[]).unwrap();
         let new_root = cache.root.join(format!("{old}.{new}")).join("new");
         std::os::unix::fs::symlink(outside.path(), new_root.join("d")).unwrap();
-        let err = cache.file(&old, &new, "d/secret.txt").unwrap_err();
+        let err = cache.file(&old, &new, "d/secret.txt", &[]).unwrap_err();
         assert!(matches!(err, Error::SourceDiffPathMissing { .. }), "{err:?}");
     }
 
