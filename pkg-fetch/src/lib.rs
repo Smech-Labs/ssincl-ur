@@ -2504,6 +2504,84 @@ mod tests {
         check_key_validity(&zero, "fpr").unwrap();
     }
 
+    fn user_id_sig(
+        typ: pgp::packet::SignatureType,
+        signer: &pgp::composed::SignedSecretKey,
+        key: &pgp::composed::SignedPublicKey,
+        created: chrono::DateTime<chrono::Utc>,
+        expiry: Option<chrono::Duration>,
+    ) -> pgp::packet::Signature {
+        use pgp::types::Tag;
+        let extra = expiry.map(pgp::packet::SubpacketData::KeyExpirationTime).into_iter().collect();
+        sig_config(typ, signer, created, extra)
+            .sign_certification(signer, String::new, Tag::UserId, &key.details.users[0].id)
+            .unwrap()
+    }
+
+    fn direct_key_sig(
+        signer: &pgp::composed::SignedSecretKey,
+        key: &pgp::composed::SignedPublicKey,
+        created: chrono::DateTime<chrono::Utc>,
+        expiry: Option<chrono::Duration>,
+    ) -> pgp::packet::Signature {
+        let extra = expiry.map(pgp::packet::SubpacketData::KeyExpirationTime).into_iter().collect();
+        sig_config(pgp::packet::SignatureType::Key, signer, created, extra)
+            .sign_key(signer, String::new, &key.primary_key)
+            .unwrap()
+    }
+
+    /// rpgp counts a CertRevocation as a certification; it carries no
+    /// expiry, so letting it be "newest" would revive an expired key.
+    #[test]
+    fn a_newer_user_id_revocation_does_not_clear_primary_expiry() {
+        use pgp::packet::SignatureType;
+        let now = chrono::Utc::now();
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let expired = user_id_sig(
+            SignatureType::CertPositive,
+            &secret,
+            &public,
+            now,
+            Some(chrono::Duration::hours(1)),
+        );
+        let revoked = user_id_sig(
+            SignatureType::CertRevocation,
+            &secret,
+            &public,
+            now + chrono::Duration::seconds(5),
+            None,
+        );
+        public.details.users[0].signatures.extend([expired, revoked]);
+        let err = check_key_validity(&public, "fpr").unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn a_direct_key_signature_sets_and_clears_primary_expiry() {
+        use pgp::packet::SignatureType;
+        let now = chrono::Utc::now();
+        let hour = Some(chrono::Duration::hours(1));
+        let (secret, public) = make_test_key_with_subkey(true);
+        let (other, _) = make_test_key_with_subkey(true);
+
+        let mut set = public.clone();
+        set.details.direct_signatures.push(direct_key_sig(&secret, &public, now, hour));
+        let err = check_key_validity(&set, "fpr").unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+
+        let mut cleared = public.clone();
+        let old = now - chrono::Duration::seconds(5);
+        cleared.details.users[0]
+            .signatures
+            .push(user_id_sig(SignatureType::CertPositive, &secret, &public, old, hour));
+        cleared.details.direct_signatures.push(direct_key_sig(&secret, &public, now, None));
+        check_key_validity(&cleared, "fpr").unwrap();
+
+        let mut forged = public.clone();
+        forged.details.direct_signatures.push(direct_key_sig(&other, &public, now, hour));
+        check_key_validity(&forged, "fpr").unwrap();
+    }
+
     #[test]
     fn unsupported_scheme_rejected() {
         let tmp = tempdir().unwrap();
