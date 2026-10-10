@@ -1714,5 +1714,114 @@ mod tests {
                 }
             }
         }
+
+        const SUBS: [&str; 5] = ["bin", "dev", "lib", "doc", "lang/fr"];
+        const VERS: [&str; 4] = ["1.0", "1.0~rc1", "1.10", "2.0"];
+        const ARCHES: [&str; 2] = ["x86_64", "noarch"];
+
+        /// (subpkg, version, release, arch) indexes into the tables above.
+        type Gen = (usize, usize, u32, usize);
+
+        fn repo_builds() -> impl Strategy<Value = Vec<Gen>> {
+            proptest::collection::vec((0..SUBS.len(), 0..VERS.len(), 1u32..4, 0..ARCHES.len()), 0..8)
+        }
+
+        fn seed_repo(root: &Path, builds: &[Gen], empty_dir: bool, stray: bool) {
+            fs::create_dir_all(root.join("pkgs")).unwrap();
+            for &(s, v, r, a) in builds {
+                let meta = repo_layout::pkgs_path(root, "p", SUBS[s], VERS[v], u64::from(r), ARCHES[a]).unwrap();
+                fs::create_dir_all(meta.parent().unwrap()).unwrap();
+                fs::write(&meta, b"x").unwrap();
+            }
+            if empty_dir {
+                fs::create_dir_all(root.join("pkgs/p/bin")).unwrap();
+            }
+            if stray {
+                let d = root.join("pkgs/p/bin/9.0/abc/x86_64");
+                fs::create_dir_all(&d).unwrap();
+                fs::write(d.join("pkg-meta"), b"x").unwrap();
+            }
+        }
+
+        fn nvr_cmp(a: &(&str, u32), b: &(&str, u32)) -> std::cmp::Ordering {
+            pkg_resolve::cmp_nvr(a.0, u64::from(a.1), b.0, u64::from(b.1))
+        }
+
+        /// The owner and build the documented rules give, computed from the
+        /// generated builds rather than from the tree on disk.
+        fn oracle(repos: &[Vec<Gen>], pin: Option<(&str, u32)>, soft: bool) -> Option<(usize, (&'static str, u32))> {
+            let carries = |b: &[Gen], want: (&str, u32)| b.iter().any(|&(_, v, r, _)| (VERS[v], r) == want);
+            let newest = |b: &[Gen]| b.iter().map(|&(_, v, r, _)| (VERS[v], r)).max_by(nvr_cmp);
+            if let Some(p) = pin {
+                if let Some(i) = repos.iter().position(|b| carries(b, p)) {
+                    let v = VERS.iter().find(|v| **v == p.0).unwrap();
+                    return Some((i, (v, p.1)));
+                }
+                if !soft {
+                    return None;
+                }
+            }
+            repos.iter().enumerate().find_map(|(i, b)| newest(b).map(|n| (i, n)))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(128))]
+
+            #[test]
+            fn expand_returns_what_assembly_resolves(
+                hi in repo_builds(),
+                lo in repo_builds(),
+                hi_empty_dir in any::<bool>(),
+                hi_stray in any::<bool>(),
+                lo_stray in any::<bool>(),
+                pin in proptest::option::of((0..VERS.len(), 1u32..4)),
+                soft in any::<bool>(),
+                host in any::<bool>(),
+            ) {
+                let tmp = tempfile::tempdir().unwrap();
+                let (hi_root, lo_root) = (tmp.path().join("hi"), tmp.path().join("lo"));
+                seed_repo(&hi_root, &hi, hi_empty_dir, hi_stray);
+                seed_repo(&lo_root, &lo, false, lo_stray);
+                let chain: Vec<&Path> = vec![&hi_root, &lo_root];
+                let pin = pin.map(|(v, r)| (VERS[v], r));
+                let mut pins = std::collections::BTreeMap::new();
+                if let Some((v, r)) = pin {
+                    pins.insert("p".to_string(), (v.to_string(), r));
+                }
+                let ctx = if host { crate::Context::Host } else { crate::Context::Build };
+
+                let specs = crate::expand(&["p".to_string()], ctx, &chain, &pins, soft).unwrap();
+                let gens = [hi.clone(), lo.clone()];
+                let want: std::collections::BTreeSet<String> = match oracle(&gens, pin, soft) {
+                    None => Default::default(),
+                    Some((i, (v, r))) => gens[i]
+                        .iter()
+                        .filter(|&&(s, gv, gr, _)| VERS[gv] == v && gr == r && ctx.keeps(SUBS[s]))
+                        .map(|&(s, ..)| format!("p/{}", SUBS[s]))
+                        .collect(),
+                };
+                let got: std::collections::BTreeSet<String> = specs.iter().cloned().collect();
+                prop_assert_eq!(&got, &want);
+                prop_assert_eq!(got.len(), specs.len());
+
+                let owner = oracle(&gens, pin, soft);
+                for spec in &specs {
+                    let sub = spec.strip_prefix("p/").unwrap();
+                    let (repo, meta) = resolve_manifest(&chain, "p", sub, pins.get("p"), soft).unwrap();
+                    let (i, (v, r)) = owner.unwrap();
+                    prop_assert_eq!(repo, chain[i]);
+                    let pkg_dir = chain[i].join("pkgs/p").join(repo_layout::encode_subpkg_path(sub));
+                    let (gv, gr, _) = fields(&meta, &pkg_dir);
+                    prop_assert_eq!((gv.as_str(), gr), (v, u64::from(r)));
+                }
+                if pin.is_none() {
+                    for (i, g) in gens.iter().enumerate() {
+                        let newest = g.iter().map(|&(_, v, r, _)| (VERS[v], r)).max_by(nvr_cmp);
+                        let got = crate::max_available_nvr(chain[i], "p").unwrap();
+                        prop_assert_eq!(got, newest.map(|(v, r)| (v.to_string(), r)));
+                    }
+                }
+            }
+        }
     }
 }
