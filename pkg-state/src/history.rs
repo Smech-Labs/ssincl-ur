@@ -554,8 +554,13 @@ pub(crate) fn records_since(
 /// The number the next committed transaction records under.
 pub(crate) fn next_seq(root: &Path) -> Result<u64, Error> {
     let l = list_dirs([root.join(HISTORY_DIR).as_path()])?;
-    let newest = l.records.keys().chain(l.snapshots.keys()).max();
-    Ok(newest.map_or(1, |n| n + 1))
+    let newest = l.records.iter().chain(l.snapshots.iter()).max_by_key(|(n, _)| **n);
+    match newest {
+        None => Ok(1),
+        Some((n, path)) => n
+            .checked_add(1)
+            .ok_or_else(|| Error::invalid_data(path, "no sequence number follows this one")),
+    }
 }
 
 // A reader takes no lock, so a listed file can be gone by the time it is
@@ -828,6 +833,18 @@ mod tests {
         for stray in ["x.toml", ".toml", "48.tmp", "-1.toml", "4 8.toml", ".snap.toml"] {
             assert!(classify_name(stray).is_none(), "{stray}");
         }
+    }
+
+    #[test]
+    fn next_seq_refuses_to_wrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(HISTORY_DIR);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("00000007.snap.toml"), "").unwrap();
+        assert_eq!(next_seq(tmp.path()).unwrap(), 8, "a snapshot counts too");
+        fs::write(dir.join(format!("{}.toml", u64::MAX)), "").unwrap();
+        let err = next_seq(tmp.path()).expect_err("u64::MAX has no successor");
+        assert!(format!("{err}").contains(&u64::MAX.to_string()), "{err}");
     }
 
     #[test]
