@@ -843,3 +843,67 @@ fn open_tree_under_build_is_killed_by_seccomp() {
     // a build reaches for.
     probe_dangerous_syscall_must_die("open_tree");
 }
+
+fn fixed_kernel() -> pkg_sandbox::KernelIdentity {
+    pkg_sandbox::KernelIdentity {
+        release: "7.0.0".into(),
+        version: "#1 SMP PREEMPT_DYNAMIC Thu Jan  1 00:00:00 UTC 1970".into(),
+    }
+}
+
+/// The shape pkg-build runs every phase in: a `work_dir` pivot plus a
+/// fixed kernel. The embedder holds a file open without CLOEXEC; the
+/// payload must start with fds 0-2 only and must not reach that file.
+fn pivoted_payload_gets_no_inherited_fd(uid_map: pkg_sandbox::UidMap) {
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let path = std::ffi::CString::new(outside.path().to_str().unwrap()).unwrap();
+    let leaked = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_APPEND) };
+    assert!(leaked >= 3);
+
+    let host_work = tempfile::tempdir().unwrap();
+    let mut spec = SandboxSpec::deny_all("/build");
+    spec.uid_map = uid_map;
+    spec.timeout = Duration::from_secs(10);
+    spec.syscall_allow = SyscallProfile::Build;
+    spec.kernel = Some(fixed_kernel());
+    spec.fs_allow = vec![
+        FsRule::new("/usr", FsAccess::RX),
+        FsRule::new("/etc/ld.so.cache", FsAccess::RO),
+        FsRule::new("/build", FsAccess::RW),
+        FsRule::new("/proc", FsAccess::RO),
+        FsRule::new("/dev", FsAccess::RW),
+    ];
+    spec.work_dir = Some(host_work.path().to_path_buf());
+    // ls holds the directory it lists open as fd 3.
+    let script = format!(
+        "uname -r; ls /proc/self/fd | tr '\\n' ' '; echo; \
+         echo written-from-sandbox >&{leaked} 2>/dev/null && echo wrote"
+    );
+    let o = spawn_command(spec, Command::new("/bin/sh").arg("-c").arg(script));
+    unsafe { libc::close(leaked) };
+    let o = o.unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        out,
+        "7.0.0\n0 1 2 3 \n",
+        "stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(outside.path()).unwrap(), "");
+}
+
+#[test]
+fn a_pivoted_payload_gets_no_inherited_fd() {
+    skip_unless_userns!();
+    pivoted_payload_gets_no_inherited_fd(root_uidmap());
+}
+
+#[test]
+fn a_pivoted_multi_range_payload_gets_no_inherited_fd() {
+    skip_unless_userns!();
+    let Some(uid_map) = common::multi_range_uidmap() else {
+        eprintln!("skipping: no newuidmap or subuid range for this user");
+        return;
+    };
+    pivoted_payload_gets_no_inherited_fd(uid_map);
+}

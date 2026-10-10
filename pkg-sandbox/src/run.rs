@@ -1314,10 +1314,11 @@ enum Step {
     Landlock,
     Capabilities,
     Uname,
+    InheritedFds,
     Seccomp,
 }
 
-const STEPS: [Step; 14] = [
+const STEPS: [Step; 15] = [
     Step::ProcessGroup,
     Step::UserNamespace,
     Step::IdMap,
@@ -1331,6 +1332,7 @@ const STEPS: [Step; 14] = [
     Step::Landlock,
     Step::Capabilities,
     Step::Uname,
+    Step::InheritedFds,
     Step::Seccomp,
 ];
 
@@ -1350,6 +1352,7 @@ impl Step {
             Step::Landlock => "landlock",
             Step::Capabilities => "capabilities",
             Step::Uname => "uname listener",
+            Step::InheritedFds => "inherited fds",
             Step::Seccomp => "seccomp",
         }
     }
@@ -1527,6 +1530,13 @@ unsafe fn child_setup_steps(
         *step = Step::Uname;
         if let Some(uts) = &c.uts {
             uts.install()?;
+        }
+        // Landlock does not check an fd that is already open, so one the
+        // embedder forgot to mark CLOEXEC would reach the payload. The fds
+        // setup still needs are CLOEXEC already and last until execve.
+        *step = Step::InheritedFds;
+        if libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) != 0 {
+            return Err(std::io::Error::last_os_error());
         }
         *step = Step::Seccomp;
         seccomp_apply::apply(&c.seccomp)?;
