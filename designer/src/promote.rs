@@ -1191,6 +1191,18 @@ fn cascade_consumers(
         .collect())
 }
 
+/// The consumer's ABI-cascade dependency while it still heads for this closure's flush. The flush
+/// holds the consumer until that dependency lands, so the dependency's build may satisfy it.
+fn cascade_dep_in_closure(journal: &Journal, target: &Target) -> Result<Option<String>, Error> {
+    let Some(dep) = cascade_dep_of(&target.upstream) else {
+        return Ok(None);
+    };
+    Ok(journal
+        .target_by_name_in_closure(&target.closure_id, &dep)?
+        .filter(|t| !matches!(t.state, TargetState::Abandoned))
+        .map(|t| t.name))
+}
+
 /// Parse the dependency name out of an ABI-rebuild linkage string
 /// (`"abi-rebuild-of: <dep>@<version>"`). `None` for any other upstream.
 fn cascade_dep_of(upstream: &str) -> Option<String> {
@@ -1690,6 +1702,11 @@ fn refuse_on_unsatisfied_soname_abi(
             &owned_staged
         }
     };
+    // Accepted-only would deadlock against abi-cascade, which wants this consumer accepted first.
+    let dep = match cascade_dep_in_closure(journal, target)? {
+        Some(dep) => crate::abi_index::latest_soname_provides(store, &dep),
+        None => Default::default(),
+    };
     let mut unmet: Vec<String> = Vec::new();
     for (soname, floor) in &floors {
         // A bare provider (realname == soname) satisfies any floor: the soname is its whole ABI contract.
@@ -1699,8 +1716,12 @@ fn refuse_on_unsatisfied_soname_abi(
             None => false,
         };
         // Satisfied by the candidate's own build, by a sibling already
-        // accepted into this closure's batch, or by what dev provides.
-        if sat(own.get(soname)) || sat(staged.get(soname)) || sat(dev.get(soname)) {
+        // accepted into this closure's batch, by its cascade dependency, or by what dev provides.
+        if sat(own.get(soname))
+            || sat(staged.get(soname))
+            || sat(dep.get(soname))
+            || sat(dev.get(soname))
+        {
             continue;
         }
         let have = match dev.get(soname) {
@@ -1719,7 +1740,8 @@ fn refuse_on_unsatisfied_soname_abi(
              repo provides: {}. The soname major is unchanged, so this gap is invisible to the \
              dependency graph -- promote the provider package(s) into {repo_label} first so it \
              offers the required interface, then re-accept '{}'. (A provider accepted into this \
-             same closure also satisfies the floor, since the flush lands them together.)",
+             same closure also satisfies the floor, since the flush lands them together, as \
+             does the dependency an abi-rebuild-of consumer was seeded for.)",
             target.name,
             unmet.join("; "),
             target.name,
@@ -1782,12 +1804,17 @@ fn refuse_on_unsatisfiable_requires(
             &owned_siblings
         }
     };
+    let mut dep = crate::abi_index::ResolutionIndex::default();
+    if let Some(dep_name) = cascade_dep_in_closure(journal, target)? {
+        dep.absorb_recipe(store, &dep_name);
+    }
     let repo_label = stage_repo_label(gate.stage_roots);
     let mut unmet: Vec<String> = Vec::new();
     for (ns, name) in &wanted {
         use crate::abi_index::Satisfaction::Yes;
         if local.satisfies(ns, name) == Yes
             || siblings.satisfies(ns, name) == Yes
+            || dep.satisfies(ns, name) == Yes
             || overlay.satisfies(ns, name) == Yes
         {
             continue;
@@ -4779,6 +4806,106 @@ mod tests {
 
         let empty = std::collections::BTreeMap::new();
         let gate = AbiGate { accepted_sibling_sonames: Some(&empty), ..plain };
+        let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
+        match err {
+            Error::Refused { gate: field, .. } => assert_eq!(field, "soname-abi"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// A soname-bumping provider and its `abi-rebuild-of:` consumer, both
+    /// built into the closure store, against a stage repo that has neither.
+    fn seed_cascade_consumer_case(
+        tmp: &Path,
+        j: &Journal,
+        staged: bool,
+    ) -> (PathBuf, PathBuf, DataDirs, ClosureId, (ProposalId, TargetId), (ProposalId, TargetId)) {
+        let canon = setup_canonical_root(tmp);
+        let cid = j
+            .insert_closure(&NewClosure { name: "edsbatch".into(), spec_path: "/s".into() })
+            .unwrap();
+        if staged {
+            enable_stage_mode(j, "edsbatch");
+        }
+        let dirs = DataDirs::at(tmp.join("data"));
+        let store = dirs.closure_store("edsbatch");
+        let prov = write_candidate(tmp, "evolution-data-server");
+        let cons = write_candidate(tmp, "gnome-shell");
+        let prov_ids = seed_member(j, &cid, "evolution-data-server", &prov, "u");
+        let cons_ids = seed_member(
+            j,
+            &cid,
+            "gnome-shell",
+            &cons,
+            "abi-rebuild-of: evolution-data-server@3.62.1",
+        );
+        write_repo_meta(
+            &store,
+            "evolution-data-server",
+            "3.62.1",
+            &[],
+            &[("libedataserver-1.2.so.28", Some("28.0"))],
+        );
+        write_repo_meta(&store, "gnome-shell", "48.8", &[("libedataserver-1.2.so.28", ">=28.0")], &[]);
+        // Populated with something else: an empty overlay turns the requires gate off.
+        let stage = tmp.join("stage");
+        write_repo_meta(&stage, "zlib", "1.3.1", &[], &[("libz.so.1", Some("1.3"))]);
+        (canon, stage, dirs, cid, prov_ids, cons_ids)
+    }
+
+    #[test]
+    fn a_cascade_consumer_is_accepted_before_its_dependency_and_lands_with_it() {
+        // eds 3.62.1 (2026-10-10): abi-cascade refused eds until gnome-shell was
+        // accepted, and soname-abi refused gnome-shell until eds was -- no order
+        // could accept either. The flush already holds the consumer for its
+        // dependency, so the dependency's build may satisfy it.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, cid, (prov_pid, _), (cons_pid, cons_tid)) =
+            seed_cascade_consumer_case(tmp.path(), &j, true);
+        let roots = [stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, ..Default::default() };
+
+        assert!(accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap().staged);
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
+        assert!(out.flushed.is_empty(), "the consumer must not land alone: {out:?}");
+        assert_eq!(out.held.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["gnome-shell"]);
+
+        assert!(accept_or_flush(&j, &canon, &prov_pid, "tui", None, None, gate).unwrap().staged);
+        let out = flush_closure(&j, &canon, &cid, None).unwrap();
+        assert_eq!(out.flushed, vec!["evolution-data-server", "gnome-shell"]);
+        assert_eq!(j.get_target(&cons_tid).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn outside_stage_mode_the_cascade_consumer_waits_for_its_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, _cid, (prov_pid, _), (cons_pid, cons_tid)) =
+            seed_cascade_consumer_case(tmp.path(), &j, false);
+        let roots = [stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, ..Default::default() };
+
+        let c = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap();
+        assert!(c.staged && !c.target_promoted, "{c:?}");
+        assert!(!canon.join("recipes/gnome-shell").exists());
+
+        let p = accept_or_flush(&j, &canon, &prov_pid, "tui", None, None, gate).unwrap();
+        assert!(p.target_promoted, "{p:?}");
+        assert_eq!(p.also_flushed, vec!["gnome-shell"]);
+        assert_eq!(j.get_target(&cons_tid).unwrap().unwrap().state, TargetState::Promoted);
+    }
+
+    #[test]
+    fn an_abandoned_cascade_dependency_satisfies_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = Journal::open_in_memory().unwrap();
+        let (canon, stage, dirs, _cid, (_, prov_tid), (cons_pid, _)) =
+            seed_cascade_consumer_case(tmp.path(), &j, true);
+        j.abandon_target(&prov_tid, "tui", "not shipping 3.62").unwrap();
+        let roots = [stage];
+        let gate = AbiGate { data_dirs: Some(&dirs), stage_roots: &roots, ..Default::default() };
+
         let err = accept_or_flush(&j, &canon, &cons_pid, "tui", None, None, gate).unwrap_err();
         match err {
             Error::Refused { gate: field, .. } => assert_eq!(field, "soname-abi"),

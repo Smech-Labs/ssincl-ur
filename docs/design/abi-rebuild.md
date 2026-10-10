@@ -451,6 +451,11 @@ authoritative.
      of its in-closure dependents is `Accepted` (the operator sees the
      blocking list). Accepting the dependency last **flushes the whole set
      to canonical atomically**.
+   - So a consumer's own accept gates (`soname-abi`,
+     `unsatisfiable-requires`) count its `abi-rebuild-of:` dependency's
+     closure build as a provider while that dependency is not abandoned.
+     Requiring it accepted would deadlock against the rule above, and the
+     flush holds the consumer until the dependency lands.
    - A candidate that drops a soname some *published* package still links
      is **refused outright** (`promote::refuse_on_stranded_soname_consumers`)
      unless another package still provides that soname or the consumer lands
