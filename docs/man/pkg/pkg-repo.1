@@ -137,6 +137,9 @@ A repository that another enabled repository consumes is refused, and the
 error names the dependents\. Removing it would leave dangling edges, and those
 break every later command, not just this one\.
 .PP
+When several drop\-ins carry the name you gave, \f[CR]remove\f[R] won't guess which
+one you meant either; it names the files, and you delete the one you mean\.
+.PP
 \f[CR]remove\f[R] asks before it deletes anything\. \f[CR]\-\-yes\f[R] answers for you\.
 
 .SS "enable and disable"

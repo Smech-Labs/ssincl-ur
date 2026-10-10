@@ -791,6 +791,25 @@ fn enable_refuses_to_create_a_duplicate_enabled_name() {
 }
 
 #[test]
+fn remove_refuses_a_name_two_drop_ins_carry() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    let parked = std::fs::read_to_string(fx.repos_dir.join("10-common.toml"))
+        .unwrap()
+        .replace("enabled = true", "enabled = false")
+        .replace("priority = 10", "priority = 30");
+    std::fs::write(fx.repos_dir.join("30-common.toml"), parked).unwrap();
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let e = stderr(&out);
+    assert!(e.contains("10-common.toml") && e.contains("30-common.toml"), "{e}");
+    assert!(fx.repos_dir.join("10-common.toml").exists());
+    assert!(fx.repos_dir.join("30-common.toml").exists());
+    assert!(fx.repos_dir.parent().unwrap().join("common.root.json").exists());
+}
+
+#[test]
 fn toggling_an_unknown_repo_names_what_is_configured() {
     let fx = Fixture::with_repos(&["Common"]);
     assert!(fx.add("Common").status.success());

@@ -153,7 +153,7 @@ Adds, per repo with a `tuf_root`, what the machine actually trusts, to compare a
 
 ### `remove`
 
-Removes the drop-in and, unless `--keep-anchor`, the anchor file it named -- but only when no other configured repo points at that same anchor. A repo that other configured repos `consumes` is refused by name, listing the dependents, since removing it would leave dangling edges that break every later command; `--force` overrides. Prompts unless `--yes`.
+Removes the drop-in and, unless `--keep-anchor`, the anchor file it named -- but only when no other configured repo points at that same anchor. A repo that other configured repos `consumes` is refused by name, listing the dependents, since removing it would leave dangling edges that break every later command; `--force` overrides. Prompts unless `--yes`. A name carried by more than one drop-in is refused, listing the files, as for `enable`/`disable`.
 
 ### `enable` / `disable`
 

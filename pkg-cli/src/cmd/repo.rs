@@ -212,10 +212,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
 pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
     let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
-    let target = all
-        .iter()
-        .find(|d| d.config.name == args.name)
-        .ok_or_else(|| no_repo_named(ctx, &all, &args.name))?;
+    let target = find_one(ctx, &all, &args.name, "remove the file you mean by hand")?;
 
     // A consumer left pointing at an absent repo is a dangling edge, and
     // dangling edges refuse *every* later pkg command, not just this one.
@@ -316,22 +313,9 @@ pub fn disable(ctx: &Ctx, args: crate::cli::RepoToggleArgs) -> Result<(), Error>
 /// surfaces on the *next* command, far from the change that caused it.
 fn set_enabled(ctx: &Ctx, name: &str, want: bool, force: bool) -> Result<(), Error> {
     let all = repos::scan_dir(&ctx.repos_dir).map_err(|e| Error::Repo(e.to_string()))?;
-    let matches: Vec<&repos::DropIn> = all.iter().filter(|d| d.config.name == name).collect();
-    let target = match matches.as_slice() {
-        [] => return Err(no_repo_named(ctx, &all, name)),
-        [one] => *one,
-        many => {
-            // Flipping one of these could enable two repos of the same name,
-            // which load_dir refuses outright. Make the operator disambiguate.
-            let paths: Vec<String> = many.iter().map(|d| d.path.display().to_string()).collect();
-            return Err(Error::Repo(format!(
-                "{} drop-ins carry the name {name} ({}); edit the one you mean \
-                 rather than guessing",
-                many.len(),
-                paths.join(", ")
-            )));
-        }
-    };
+    // Flipping one of several could enable two repos of the same name, which
+    // load_dir refuses outright. Make the operator disambiguate.
+    let target = find_one(ctx, &all, name, "edit the one you mean")?;
 
     let verb = if want { "enabled" } else { "disabled" };
     if target.config.enabled == want {
@@ -373,6 +357,29 @@ fn emit_toggle(ctx: &Ctx, name: &str, want: bool, path: &std::path::Path, change
         println!("Repo {name} {verb}.");
     } else {
         println!("Repo {name} is already {verb}.");
+    }
+}
+
+/// The one drop-in carrying `name`. Several may carry it while only one is
+/// enabled; acting on whichever `scan_dir` lists first would be a guess.
+fn find_one<'a>(
+    ctx: &Ctx,
+    all: &'a [repos::DropIn],
+    name: &str,
+    remedy: &str,
+) -> Result<&'a repos::DropIn, Error> {
+    let matches: Vec<&repos::DropIn> = all.iter().filter(|d| d.config.name == name).collect();
+    match matches.as_slice() {
+        [] => Err(no_repo_named(ctx, all, name)),
+        [one] => Ok(one),
+        many => {
+            let paths: Vec<String> = many.iter().map(|d| d.path.display().to_string()).collect();
+            Err(Error::Repo(format!(
+                "{} drop-ins carry the name {name} ({}); {remedy} rather than guessing",
+                many.len(),
+                paths.join(", ")
+            )))
+        }
     }
 }
 

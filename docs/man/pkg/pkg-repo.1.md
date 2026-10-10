@@ -132,6 +132,9 @@ A repository that another enabled repository consumes is refused, and the
 error names the dependents. Removing it would leave dangling edges, and those
 break every later command, not just this one.
 
+When several drop-ins carry the name you gave, `remove` won't guess which
+one you meant either; it names the files, and you delete the one you mean.
+
 `remove` asks before it deletes anything. `--yes` answers for you.
 
 ## enable and disable
