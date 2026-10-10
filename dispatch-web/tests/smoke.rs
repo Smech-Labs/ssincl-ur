@@ -174,6 +174,29 @@ fn serve_returns_bundle_js() {
     }
 }
 
+/// S2 of the 2026-10-07 dispatch-web review: no response carried a CSP or
+/// frame protection, so one slip in the SPA was a token theft.
+#[test]
+fn every_response_carries_the_security_headers() {
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--listen", "127.0.0.1:0", "--socket", "/tmp/unused.sock"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+    let mut results = Vec::new();
+    for path in ["/", "/bundle.js", "/local/designer"] {
+        results.push((path, wait_for_get_full(&listen, path, Duration::from_secs(5))));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    for (path, r) in results {
+        let (head, _) = r.unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("script-src 'self'"), "{path}: {head}");
+        assert!(head.contains("frame-ancestors 'none'"), "{path}: {head}");
+        assert!(head.contains("x-frame-options: deny"), "{path}: {head}");
+        assert!(head.contains("x-content-type-options: nosniff"), "{path}: {head}");
+    }
+}
+
 #[test]
 fn serve_returns_style_css() {
     let mut cmd = Command::new(bin());

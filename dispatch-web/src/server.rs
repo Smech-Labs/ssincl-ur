@@ -645,6 +645,34 @@ fn router(
     }
     app.fallback(get(not_found))
         .layer(axum::middleware::from_fn(time_request))
+        .layer(axum::middleware::from_fn(security_headers))
+}
+
+/// The SPA holds an Admin-capable bearer in localStorage and renders a lot
+/// of upstream-chosen text; everything going through `h()` as text is the
+/// only defence in the page itself. These make a slip a refused load
+/// rather than a token theft. Only added when absent, so a proxied
+/// artifact keeps the dispatcher's own `sandbox` policy.
+const SECURITY_HEADERS: [(&str, &str); 4] = [
+    (
+        "content-security-policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+         frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ),
+    ("x-frame-options", "DENY"),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+];
+
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    for (name, value) in SECURITY_HEADERS {
+        if !headers.contains_key(name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
+    resp
 }
 
 /// Stderr per-request timing: method, path+query, status, wall-clock ms.

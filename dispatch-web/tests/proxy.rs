@@ -115,6 +115,9 @@ enum StubMode {
     /// Respond with the value of the incoming Authorization header
     /// (or "<none>" if absent). Confirms outbound auth injection.
     EchoAuthHeader,
+    /// Respond as the dispatcher serves a test artifact: its own
+    /// `Content-Security-Policy: sandbox`.
+    SandboxedArtifact,
 }
 
 /// Spawn a stub dispatcher on its own OS thread + its own tokio
@@ -245,6 +248,19 @@ async fn handle_stub_conn(mut stream: UnixStream, mode: StubMode) -> std::io::Re
             let resp = format!(
                 "HTTP/1.1 200 OK\r\n\
                  Content-Type: text/plain\r\n\
+                 Content-Length: {}\r\n\
+                 Connection: close\r\n\
+                 \r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await?;
+        }
+        StubMode::SandboxedArtifact => {
+            let body = "<html>report</html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: text/html\r\n\
+                 Content-Security-Policy: sandbox\r\n\
                  Content-Length: {}\r\n\
                  Connection: close\r\n\
                  \r\n{body}",
@@ -678,4 +694,30 @@ fn designer_proxy_bounds_and_reframes_the_request_body() {
     );
     let (status, _head, _body) = http_request(&listen, &over).unwrap();
     assert_eq!(status, 413);
+}
+
+/// T4 of the 2026-10-07 dispatch-web review: the SPA's security headers
+/// are added only where absent, so an artifact the dispatcher serves under
+/// its own `sandbox` policy keeps it.
+#[test]
+fn a_proxied_artifact_keeps_the_dispatchers_sandbox_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("api.sock");
+    let (sd, h) = spawn_stub_dispatcher(sock.clone(), StubMode::SandboxedArtifact);
+    let _stub = StubGuard {
+        shutdown: sd,
+        handle: Some(h),
+    };
+    let (child, listen) = spawn_dispatch_web(&sock);
+    let _web = WebGuard { child: Some(child) };
+    let (status, head, _) = http_request(
+        &listen,
+        "GET /api/v1/image-tests/x/artifact/report.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("content-security-policy: sandbox"), "{head}");
+    assert!(!head.contains("script-src"), "the SPA's policy replaced the artifact's: {head}");
+    assert!(head.contains("x-frame-options: deny"), "{head}");
 }
