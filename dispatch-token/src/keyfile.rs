@@ -8,7 +8,7 @@
 //! filesystem act under whatever review the deployment imposes, never an
 //! argument on a command line.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Seed filenames tried inside the keys dir, in order. `auth.seed` is what
 /// `dispatch init` writes; `auth-dev.seed.hex` is the older `make init`
@@ -21,6 +21,13 @@ const SEED_CANDIDATES: [&str; 2] = ["auth.seed", "auth-dev.seed.hex"];
 /// the secret. It exists so minting never needs the seed on a command
 /// line, where it would land in shell history and in `ps`.
 pub fn resolve_signing_seed(keys_dir: &Path) -> Result<String, String> {
+    let (seed, legacy) = resolve_signing_seed_quiet(keys_dir)?;
+    Ok(warn_legacy(keys_dir, &SEED_CANDIDATES, seed, legacy))
+}
+
+/// [`resolve_signing_seed`] without the stderr warning: `Some(path)` names
+/// the legacy file used, for a caller that owns the screen (dispatch-tui).
+pub fn resolve_signing_seed_quiet(keys_dir: &Path) -> Result<(String, Option<PathBuf>), String> {
     first_existing(keys_dir, &SEED_CANDIDATES)?.ok_or_else(|| {
         format!(
             "no auth seed at {}/auth.seed -- run `dispatch init`",
@@ -38,16 +45,29 @@ const CANDIDATES: [&str; 3] = ["auth.pub.hex", "auth-dev.pub.hex", "auth-verify.
 /// an operator-facing message naming where it looked; callers prefix it
 /// with their binary name.
 pub fn resolve_verify_key(keys_dir: &Path) -> Result<String, String> {
-    first_existing(keys_dir, &CANDIDATES)?.ok_or_else(|| {
+    let (key, legacy) = first_existing(keys_dir, &CANDIDATES)?.ok_or_else(|| {
         format!(
             "no verification key at {}/auth.pub.hex -- run `dispatch init`",
             keys_dir.display()
         )
-    })
+    })?;
+    Ok(warn_legacy(keys_dir, &CANDIDATES, key, legacy))
+}
+
+// Loud, so an accidentally deleted primary never quietly trusts a dev key.
+fn warn_legacy(dir: &Path, names: &[&str], key: String, legacy: Option<PathBuf>) -> String {
+    if let Some(path) = legacy {
+        eprintln!(
+            "warning: {} not found; using legacy key {}",
+            dir.join(names[0]).display(),
+            path.display()
+        );
+    }
+    key
 }
 
 /// Only NotFound moves on, so a fault on a primary file never falls through to a legacy key.
-fn first_existing(dir: &Path, names: &[&str]) -> Result<Option<String>, String> {
+fn first_existing(dir: &Path, names: &[&str]) -> Result<Option<(String, Option<PathBuf>)>, String> {
     for name in names {
         let path = dir.join(name);
         match std::fs::read_to_string(&path) {
@@ -56,15 +76,8 @@ fn first_existing(dir: &Path, names: &[&str]) -> Result<Option<String>, String> 
                 if t.is_empty() {
                     return Err(format!("{} is empty", path.display()));
                 }
-                // Loud, so an accidentally deleted primary never quietly trusts a dev key.
-                if *name != names[0] {
-                    eprintln!(
-                        "warning: {} not found; using legacy key {}",
-                        dir.join(names[0]).display(),
-                        path.display()
-                    );
-                }
-                return Ok(Some(t.to_string()));
+                let legacy = (*name != names[0]).then_some(path);
+                return Ok(Some((t.to_string(), legacy)));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -183,6 +196,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
         assert_eq!(resolve_signing_seed(tmp.path()).unwrap(), "dev");
+    }
+
+    #[test]
+    fn the_quiet_seed_resolver_names_a_legacy_file_it_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("auth-dev.seed.hex"), "dev\n").unwrap();
+        let (seed, legacy) = resolve_signing_seed_quiet(tmp.path()).unwrap();
+        assert_eq!(seed, "dev");
+        assert!(legacy.unwrap().ends_with("auth-dev.seed.hex"));
+        std::fs::write(tmp.path().join("auth.seed"), "prod\n").unwrap();
+        assert_eq!(resolve_signing_seed_quiet(tmp.path()).unwrap(), ("prod".to_string(), None));
     }
 
     #[test]

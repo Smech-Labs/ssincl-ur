@@ -50,6 +50,8 @@ pub fn authorize(claims: &TokenClaims, required_role: Role,
 
 // Key files (keyfile.rs)
 pub fn resolve_signing_seed(keys_dir: &Path) -> Result<String, String>;
+pub fn resolve_signing_seed_quiet(keys_dir: &Path)
+    -> Result<(String, Option<PathBuf>), String>;   // Some = legacy file used
 pub fn resolve_verify_key(keys_dir: &Path) -> Result<String, String>;
 
 pub enum Error { SeedHex, SeedLength, Clock, Lifetime, Encode, Sign,
@@ -80,8 +82,10 @@ pub enum Error { SeedHex, SeedLength, Clock, Lifetime, Encode, Sign,
 - **Key files come from the keys dir only.** The seed is `auth.seed`,
   else the legacy `auth-dev.seed.hex`; the verify key is `auth.pub.hex`,
   else `auth-dev.pub.hex`, else `auth-verify.pub.hex`. Only `NotFound`
-  falls through to a legacy name, and using one warns on stderr; an
-  empty or unreadable file is an error. There is no flag or hex argument
+  falls through to a legacy name, and using one warns on stderr
+  (`resolve_signing_seed_quiet` returns the legacy path instead, for a
+  caller that owns the terminal, such as dispatch-tui); an empty or
+  unreadable file is an error. There is no flag or hex argument
   to point elsewhere.
 - **No secret in `Debug`.** `PasetoVerifier` prints a 16-hex-digit key
   fingerprint.

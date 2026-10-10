@@ -98,7 +98,8 @@ pub fn mint(keys_dir: &Path, req: &Request) -> Result<Minted, Error> {
     let name = Some(req.name.trim()).filter(|s| !s.is_empty());
     let email = Some(req.email.trim()).filter(|s| !s.is_empty());
 
-    let seed = dispatch_token::keyfile::resolve_signing_seed(keys_dir).map_err(|e| {
+    // Quiet: an eprintln would land on the raw-mode screen; the Minted view says it.
+    let (seed, legacy) = dispatch_token::keyfile::resolve_signing_seed_quiet(keys_dir).map_err(|e| {
         Error::refused(format!(
             "{e} -- the auth seed is readable by the dispatch user and root only; \
              run dispatch-tui as one of them"
@@ -121,6 +122,16 @@ pub fn mint(keys_dir: &Path, req: &Request) -> Result<Minted, Error> {
              registry (the commit would have no author)"
             .to_string()
     });
+    let warning = match (legacy, warning) {
+        (None, w) => w,
+        (Some(p), w) => Some(
+            [format!("signed with the legacy seed {}; auth.seed is missing", p.display())]
+                .into_iter()
+                .chain(w)
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    };
     Ok(Minted {
         token,
         role: role_name,
@@ -212,6 +223,15 @@ mod tests {
             let e = mint(dir.path(), &r).unwrap_err().to_string();
             assert!(e.contains("days must be"), "{days}: {e}");
         }
+    }
+
+    #[test]
+    fn a_legacy_seed_is_named_in_the_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("auth-dev.seed.hex"), "11".repeat(32)).unwrap();
+        let w = mint(dir.path(), &req(2, "alice")).unwrap().warning.unwrap();
+        assert!(w.contains("legacy seed") && w.contains("auth-dev.seed.hex"), "{w}");
+        assert!(w.contains("no name/email"), "{w}");
     }
 
     #[test]
