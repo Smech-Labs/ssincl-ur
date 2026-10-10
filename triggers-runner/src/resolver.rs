@@ -367,6 +367,7 @@ mod tests {
         let dirs: Vec<&ExtraArg> = inv.iter().flat_map(|i| i.extra_args.iter()).collect();
         assert!(dirs.contains(&&ExtraArg::Path(p("/usr/share/icons/hicolor"))));
         assert!(dirs.contains(&&ExtraArg::Path(p("/usr/share/icons/Adwaita"))));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // vim ships /usr/share/icons/locolor/{16x16,32x32}/apps/gvim.png and no
@@ -387,6 +388,7 @@ mod tests {
             }],
             "only the directory carrying an index.theme is a theme"
         );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // The check has to run against the tree being composed, not the build
@@ -402,6 +404,7 @@ mod tests {
                 .is_empty(),
             "hicolor exists on the host but not in this root"
         );
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]
@@ -421,6 +424,7 @@ mod tests {
             inv[1].extra_args,
             vec![ExtraArg::Path(p("/usr/share/icons/hicolor"))]
         );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1371,14 +1371,20 @@ mod tests {
     // now pins them as fds up front, so the declared order is what ships.
     #[test]
     fn the_declared_bind_set_survives_a_stage_under_a_bound_subdir() {
-        let stage = std::env::temp_dir().join("triggers-runner-bindorder/var/tmp/stage");
+        let stage = std::env::temp_dir()
+            .join(format!(
+                "triggers-runner-bindorder-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ))
+            .join("var/tmp/stage");
         for sub in SYSROOT_BINDS {
             std::fs::create_dir_all(stage.join(sub)).unwrap();
         }
         let runner = open(RunMode::Prebake, &stage);
         let spec = runner.build_spec(&stage_rule(vec![], vec![])).unwrap();
         assert_eq!(spec.sysroot_binds.unwrap(), SYSROOT_BINDS.to_vec());
-        let _ = std::fs::remove_dir_all(stage.parent().unwrap().parent().unwrap());
+        let _ = std::fs::remove_dir_all(stage.ancestors().nth(3).unwrap());
     }
 
     // daemon-reload addresses a running manager. Offline it can only
