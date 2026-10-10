@@ -1313,6 +1313,10 @@
               await explainActionError((e && e.message) || e),
             );
             btn.disabled = false;
+            // A multi-step action can fail after its first step landed
+            // (abandoned but not reaped, paused but not resumed): show
+            // what the server holds now, not the page from before.
+            await route({ keepScroll: true, soft: true });
           }
         },
       },
@@ -2106,16 +2110,21 @@
       clear(slot);
       slot.appendChild(renderError(e));
     }
+    // Re-arms only while the page is on screen; a hidden tab skips the
+    // reads, which are the heaviest in the app, until it is shown again.
     const tick = () => {
       const handle = setTimeout(async () => {
-        try {
-          await refresh();
-        } catch (e) {
-          status.textContent = `poll failed: ${e.message || e}`;
+        if (!root.isConnected) return;
+        if (!document.hidden) {
+          try {
+            await refresh();
+          } catch (e) {
+            status.textContent = `poll failed: ${e.message || e}`;
+          }
         }
         tick();
       }, ACTIVITY_POLL_MS);
-      pollTimers.push(handle);
+      trackTimer(handle, root);
     };
     tick();
     return root;
@@ -3074,7 +3083,7 @@
       },
       null,
     );
-    openStreams.push(es);
+    trackStream(es, slot);
     return slot;
   }
 
@@ -3641,12 +3650,37 @@
       }
     }
     openStreams = [];
-    for (const t of pollTimers) clearTimeout(t);
+    for (const t of pollTimers) clearTimeout(t.handle);
     pollTimers = [];
+  }
+  // Each stream and poll is registered with the element it paints into.
+  // A view that resolves after a newer one is never attached, so what it
+  // opened is found by its owner being detached (see route()).
+  function trackStream(es, owner) {
+    es._owner = owner;
+    openStreams.push(es);
+  }
+  function trackTimer(handle, owner) {
+    pollTimers.push({ handle, owner });
+  }
+  function sweepDetached() {
+    openStreams = openStreams.filter((es) => {
+      if (!es._owner || es._owner.isConnected) return true;
+      try {
+        es.close();
+      } catch (_) {
+        // ignore
+      }
+      return false;
+    });
+    pollTimers = pollTimers.filter((t) => {
+      if (!t.owner || t.owner.isConnected) return true;
+      clearTimeout(t.handle);
+      return false;
+    });
   }
 
   async function viewJobDetail(jobId) {
-    closeStreams();
     const root = h("section");
     // Breadcrumb is rebuilt below once we have the Job's run_id,
     // so the trail reads "builds / <buildId> / job <jobId>"
@@ -3833,7 +3867,7 @@
         );
       },
     );
-    openStreams.push(evES);
+    trackStream(evES, root);
 
     // Log subscription. Two defences against huge build logs hanging
     // the page: (1) incoming lines are coalesced and flushed once per
@@ -3941,7 +3975,7 @@
       pending.push("[log stream closed]");
       scheduleFlush();
     };
-    openStreams.push(logES);
+    trackStream(logES, root);
 
     return root;
   }
@@ -5129,6 +5163,7 @@
         onclick: async (ev) => {
           const btn = ev.currentTarget;
           btn.disabled = true;
+          let created = false;
           try {
             persist();
             if (!session.closure) {
@@ -5139,6 +5174,7 @@
               });
               session.closure = r.closure;
               session.targetId = r.target_id;
+              created = true;
             }
             await apiPost(
               `/designer/v1/candidates/${encodeURIComponent(session.closure)}/${encodeURIComponent(recipeName)}/save`,
@@ -5154,7 +5190,21 @@
             );
             buildBtn.disabled = false;
           } catch (e) {
-            await modalInfo("save failed", String((e && e.message) || e));
+            // The redo already filed a clone of the unedited recipe into
+            // the closure, which may build and propose it; say so.
+            const why = String((e && e.message) || e);
+            if (created) {
+              clear(status);
+              status.appendChild(
+                document.createTextNode(`candidate created in ${session.closure}, edits not saved`),
+              );
+              await modalInfo(
+                "save failed",
+                `A candidate was created in ${session.closure} from the unedited recipe, but the edits were not saved to it: ${why}`,
+              );
+            } else {
+              await modalInfo("save failed", why);
+            }
           }
           btn.disabled = false;
         },
@@ -5980,12 +6030,13 @@
       // Follow a running sync until it finishes; the next navigation
       // clears the timer.
       if ((data.bases || []).some((b) => b.syncing)) {
-        pollTimers.push(
+        trackTimer(
           setTimeout(async () => {
             if (!root.isConnected) return;
             const next = await viewFederation();
             if (root.isConnected) root.replaceWith(next);
           }, FEDERATION_POLL_MS),
+          root,
         );
       }
     } catch (e) {
@@ -7850,7 +7901,7 @@
         }
         if (tableEl.isConnected) poll();
       }, CLOSURE_POLL_MS);
-      pollTimers.push(handle);
+      trackTimer(handle, tableEl);
     };
     poll();
     const opts = {
@@ -13017,7 +13068,7 @@
       }
       route({ keepScroll: true, soft: true });
     }, ms);
-    pollTimers.push(handle);
+    trackTimer(handle, null);
   }
 
   // opts.keepScroll: in-place refreshes (decision buttons, token
@@ -16167,7 +16218,13 @@
     return root;
   }
 
+  // Bumped by every route(): one that resolves after a newer one started
+  // must not paint over it. paintedGen is the newest that did paint.
+  let routeGen = 0;
+  let paintedGen = 0;
+
   async function route(opts) {
+    const gen = ++routeGen;
     // The card is positioned from a rect and anchored to a button this
     // repaint is about to drop, and a removed button fires no mouseleave.
     hideGateTip();
@@ -16380,8 +16437,17 @@
     } catch (e) {
       view = renderError(e);
     }
+    if (gen !== routeGen) {
+      // A newer route started while this view loaded: its view stays
+      // detached, and once something newer is on screen, whatever this one
+      // opened is closed with it.
+      if (paintedGen > gen) sweepDetached();
+      return;
+    }
     clear(main);
     main.appendChild(view);
+    paintedGen = gen;
+    sweepDetached();
     if (keepScroll || soft) window.scrollTo(0, y);
     const af = main.querySelector("[autofocus]");
     if (af) af.focus();
