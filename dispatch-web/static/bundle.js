@@ -4406,11 +4406,13 @@
               recipes: ((l && l.recipes) || []).map((r) => ({ ...r, _registry: n })),
               problems: ((l && l.problems) || []).map((p) => ({ ...p, _registry: n })),
             }))
-            .catch(() => ({ recipes: [], problems: [] })),
+            // A registry that failed to answer is not an empty one.
+            .catch((e) => ({ recipes: [], problems: [], failed: { name: n, why: String((e && e.message) || e) } })),
         ),
       );
       const recipes = lists.flatMap((l) => l.recipes);
       const problems = lists.flatMap((l) => l.problems);
+      const failed = lists.map((l) => l.failed).filter(Boolean);
       clear(slot);
       if (!regs || regs.length === 0) {
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
@@ -4419,6 +4421,16 @@
       slot.appendChild(renderRegistrySelect(regs, active));
       const meta = active && regs.find((r) => r.name === active);
       if (meta) slot.appendChild(renderRegistryMeta(meta));
+      if (failed.length) {
+        slot.appendChild(
+          h(
+            "div",
+            { class: "err" },
+            h("p", null, `${failed.length} registr${failed.length === 1 ? "y" : "ies"} could not be read:`),
+            h("ul", null, ...failed.map((f) => h("li", null, `${f.name}: ${f.why}`))),
+          ),
+        );
+      }
       if (problems.length) slot.appendChild(renderRecipeProblems(problems, !active));
       slot.appendChild(
         renderRecipesTable(active, recipes, { showRegistry: !active }),
@@ -18497,7 +18509,6 @@
           ),
         ),
       );
-      pending.appendChild(status);
     };
 
     const inspector = h("aside", { class: "topo-inspector" });
@@ -18819,7 +18830,10 @@
         "div",
         { class: "topo-body" },
         h("div", { class: "topo-scroll" }, canvas),
-        h("div", { class: "topo-side" }, inspector, pending),
+        // status sits outside the pending panel: create, delete, make
+        // scratch and pin anchor write at once, with nothing pending, and
+        // their errors went into a detached element.
+        h("div", { class: "topo-side" }, status, inspector, pending),
       ),
       legend,
     );
