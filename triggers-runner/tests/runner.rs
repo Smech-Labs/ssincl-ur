@@ -354,12 +354,11 @@ fn gtk_update_icon_cache_fires_once_per_theme() {
     // reports a single "nothing to do" outcome. That was the runner behaving
     // correctly and the fixture lying about the host.
     //
-    // A non-"/" root confines the run, and fs_allow grants only /usr and
-    // /etc/ld.so.cache -- so a dynamically-linked tool cannot exec here, its
-    // interpreter being at /lib64. What this test pins is the fan-out: one
-    // invocation per unique theme carrying an index.theme, each named for the
-    // directory it resolved to. That the derived path reaches the program's
-    // argv is covered unconfined by
+    // A non-"/" root confines the run, and a dynamically-linked tool execs
+    // only where the host's /lib64 is a link into usr/. What this test pins
+    // is the fan-out, not the run: one invocation per unique theme carrying
+    // an index.theme, each named for the directory it resolved to. That the
+    // derived path reaches the program's argv is covered unconfined by
     // semodule_fires_once_per_matched_module_with_prefix_args.
     skip_unless_userns!();
     let stage = tempdir_unique();

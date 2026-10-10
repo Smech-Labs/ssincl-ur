@@ -247,13 +247,13 @@ Sandboxing is a composition-time property, not a universal one. The two modes ha
 
 ### The staged tree is presented as `/`
 
-A prebake trigger runs with the staged tree bind-mounted over `/usr`, `/etc` and `/var` in its own mount namespace, so a canonical FHS path means the staged one. Rule paths are therefore *not* rewritten.
+A prebake trigger runs with the staged tree bind-mounted over `/usr`, `/etc`, `/var` and `/run` in its own mount namespace, so a canonical FHS path means the staged one. Rule paths are therefore *not* rewritten.
 
 This is forced by what the tools are. `ldconfig` writes `/etc/ld.so.cache`, `depmod` writes under `/usr/lib/modules`, `mandb` writes `/var/cache/man`, `fc-cache` writes the fontconfig caches -- none of them takes the target as an argument, and several (`mandb`, `update-ca-trust`, `dconf`, `texhash`) have no `--root` option at all. Rewriting the paths a *rule* declares cannot redirect a path the *tool* computes internally, so re-rooting the rule leaves the tool writing host-absolute paths, which landlock then denies. That is why composed images shipped with no `ld.so.cache`.
 
 Two properties follow, and the runner enforces both:
 
-- **Only the bound subtrees come from the stage.** The rest of the child's `/` is still the host's, so a rule naming `/tmp` or `/root` would reach outside the tree being composed. Declared paths must live under `/usr`, `/etc` or `/var`; anything else is refused. This is the confinement boundary, and it replaces the string re-rooting that preceded it.
+- **Only the bound subtrees come from the stage.** The rest of the child's `/` is still the host's, so a rule naming `/tmp` or `/root` would reach outside the tree being composed. Declared paths must live under `/usr`, `/etc`, `/var` or `/run`; anything else is refused. This is the confinement boundary, and it replaces the string re-rooting that preceded it.
 - **A tree that cannot be presented as `/` is refused, loudly.** A bind whose source is missing is skipped rather than failed, so a stage with no `usr/` would leave the trigger looking straight at the host and regenerating *its* caches. The runner checks for a bindable `usr/` before dispatching and fails the rule otherwise.
 
 **Online (live FHS system): not sandboxed.** `pkg` is already root and has just written the transaction's payload -- including the trigger binary itself -- into `/usr`. Confining `ldconfig` after that decides nothing that signature verification at install time did not already decide, and `ldconfig`'s legitimate output, `/etc/ld.so.cache`, is itself a whole-system primitive. The sandbox also breaks the mode outright rather than merely constraining it: inside a user + PID namespace with no `/run`, `systemctl daemon-reload` and `systemctl preset-all` cannot reach the running service manager at all, and no widening of the filesystem or syscall policy changes that. The trust boundary online is package verification, not a sandbox around trusted, system-owned commands.

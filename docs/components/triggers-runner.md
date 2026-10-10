@@ -88,9 +88,10 @@ Several rules in the default ruleset carry only the invariant prefix in their st
 - `semodule`: one fire per matched `.pp` module file; the matched file is appended to the static `-i` prefix.
 - `install-info`: one fire per matched `.info` file; the matched file plus the canonical `/usr/share/info/dir` are appended.
 - `systemctl-preset`: one fire naming every unit file the transaction installed. `systemctl preset` takes a list, so this is one call, not one per unit.
+- `sshd-try-restart`: no argument, but derived all the same: one fire when any watched sshd binary is present after the transaction, none (`Skipped`) on a removal-only one.
 - `dconf-update`: one fire naming `/usr/lib/dconf/db`, the directory the rule watches. `dconf update` takes that directory as its one optional argument and defaults to `/etc/dconf/db`, so without it the rule recompiled a directory it does not watch -- and failed outright on an image that has no `/etc/dconf/db`. One pass recompiles every `<name>.d` under the directory, so a second fire would redo the first one's work.
 
-`run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches do not execute; they yield one `Skipped("no matching paths to act on")` result. Non-parameterized rules fire exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
+`run_with_changes(affected, changed)` is the entry point that performs this substitution: for each affected rule it filters `changed` against the rule's watches and consults the resolver. Parameterized rules with no matches do not execute; they yield one `Skipped("no matching paths to act on")` result. Every other rule fires exactly once. Each fire produces its own `TriggerResult`; the `rule_name` is suffixed with the canonical disambiguating path (e.g. `gtk-update-icon-cache(/usr/share/icons/hicolor)`) so a caller seeing multiple results for the same logical rule can tell which fire corresponds to which match.
 
 `run(affected)` is shorthand for `run_with_changes(affected, &[])`: parameterized rules receive no matched paths and are therefore skipped. Callers driving the default ruleset end-to-end should use `run_with_changes`.
 
@@ -103,6 +104,6 @@ Several rules in the default ruleset carry only the invariant prefix in their st
 ## Acceptance criteria for MVP
 
 - [ ] All default triggers run correctly in online mode. (Dispatch path verified with a real `ldconfig -p`; the full ruleset end to end waits on ur-test VM runs.)
-- [ ] All default triggers run correctly in prebake mode against a staged tree. (Real `ldconfig` verified writing the staged `/etc/ld.so.cache` and leaving the host's untouched; per the integration tests, a dynamically-linked tool cannot exec in a confined run today, since its loader at `/lib64` lies outside the bound `usr`/`etc`/`var`/`run` view.)
+- [ ] All default triggers run correctly in prebake mode against a staged tree. (Real `ldconfig` verified writing the staged `/etc/ld.so.cache` and leaving the host's untouched; a dynamically-linked tool runs confined where the build host's `/lib64` is a link into `usr/`, as on every urlinux host, since the link then resolves into the staged `/usr`; where `/lib64` is a real directory its loader lies outside the bound `usr`/`etc`/`var`/`run` view and the exec fails with `EACCES`.)
 - [x] Failures surface clearly with rule name, argv and stderr.
 - [x] Coverage >=90% (97.9% lines, 97.7% regions, measured 2026-09-24); unit and real-kernel integration tests in `triggers-runner/tests/`.
