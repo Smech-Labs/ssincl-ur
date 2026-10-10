@@ -60,7 +60,7 @@ pub fn parse_min_age(s: &str) -> Result<Duration, Error> {
     if age < MIN_AGE_FLOOR {
         return Err(Error::refused(format!(
             "a min-age under {}h is shorter than a superseded metadata chain \
-             stays served, so it could reap a payload just published",
+             stays served, so it would reap a payload just published",
             MIN_AGE_FLOOR.as_secs() / 3600
         )));
     }
