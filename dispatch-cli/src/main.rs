@@ -146,7 +146,7 @@ Inspection:
   runs
   jobs [--run RUN_ID] [--state STATE]
   job JOB_ID
-  log JOB_ID [--follow]
+  log JOB_ID [--follow] [--raw]
   events JOB_ID [--follow] [--after CURSOR]
   registries
   layout [show|audit]
@@ -489,7 +489,31 @@ fn log(args: &[String]) -> Result<(), Error> {
     if follow {
         path.push_str("?live=true");
     }
-    stream_sse(&path, follow, |line| println!("{line}"))
+    let raw = has_flag(args, "--raw");
+    stream_sse(&path, follow, |line| {
+        if raw {
+            println!("{line}");
+        } else {
+            println!("{}", escape_controls(line));
+        }
+    })
+}
+
+/// A log line is whatever the build printed; escape every control
+/// character but tab so it cannot drive the operator's terminal.
+fn escape_controls(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.chars().any(|c| c.is_control() && c != '\t') {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for c in line.chars() {
+        if c.is_control() && c != '\t' {
+            out.push_str(&format!("\\x{{{:02x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
 }
 
 fn events(args: &[String]) -> Result<(), Error> {
@@ -839,7 +863,7 @@ fn resolve_token() -> Result<String, Error> {
     Err(Error::NoToken)
 }
 
-const BOOLEAN_FLAGS: &[&str] = &["--follow", "--help"];
+const BOOLEAN_FLAGS: &[&str] = &["--follow", "--help", "--raw"];
 
 #[derive(Debug, PartialEq)]
 enum Arg<'a> {
@@ -1756,6 +1780,15 @@ mod tests {
         with_daemon(jobs_body(r#"[{"id":"j","recipe":"r","state":"s"}]"#), || {
             jobs(&argv(&[])).unwrap();
         });
+    }
+
+    #[test]
+    fn escape_controls_defangs_terminal_sequences() {
+        let line = "ok\x1b]52;c;aGk=\x07\x1b[2Kclean\tcol\u{9b}\x7f";
+        let out = escape_controls(line);
+        assert!(!out.chars().any(|c| c.is_control() && c != '\t'), "{out:?}");
+        assert_eq!(out, "ok\\x{1b}]52;c;aGk=\\x{07}\\x{1b}[2Kclean\tcol\\x{9b}\\x{7f}");
+        assert!(matches!(escape_controls("plain \u{e9}"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

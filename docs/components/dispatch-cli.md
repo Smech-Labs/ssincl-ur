@@ -46,6 +46,10 @@ the layout verbs in
   ends the stream (the events endpoint always live-tails); with it the
   timeout is a year. A non-2xx stream open is re-fetched buffered to
   recover the daemon's `ApiError`.
+- `log` prints each line with every control character but tab
+  (C0, DEL, C1) escaped as `\x{NN}`, so build output cannot move the
+  cursor, retitle the window or write the clipboard; `--raw` prints the
+  bytes as the build wrote them.
 
 ## Connection and auth
 
