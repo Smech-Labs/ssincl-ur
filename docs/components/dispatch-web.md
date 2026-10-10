@@ -240,8 +240,9 @@ Tier 5 (consumer of dispatcher's wire API; depends on no other Ur Project
 crates for runtime behavior).
 
 - **Depends on:**
-  - Runtime: `tokio` (multi-thread runtime, so a slow local read cannot
-    stall the proxy), `axum`
+  - Runtime: `tokio` (multi-thread runtime, and every `/local` handler
+    that touches disk or SQLite runs on the blocking pool, so a slow
+    local read cannot stall the proxy), `axum`
     (HTTP server + UDS client via `hyper` underneath), `hyper-util`
     for the UDS connector. Same dependency choices as `dispatcher`'s
     server side; matches the established pattern.

@@ -704,66 +704,83 @@ async fn time_request(req: axum::extract::Request, next: axum::middleware::Next)
     resp
 }
 
+/// Runs a handler's disk and SQLite reads on the blocking pool, so a slow
+/// one holds a blocking thread rather than an async worker.
+async fn blocking(kind: &'static str, f: impl FnOnce() -> Response + Send + 'static) -> Response {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, kind, &e.to_string()))
+}
+
 async fn serve_local_tests(State(lt): State<LocalTests>) -> Response {
-    let Some(db) = lt.db_path.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "tests not configured",
-            "dispatch-web was launched without a data-dir",
-        );
-    };
-    if !db.is_file() {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "tests not recorded yet",
-            &format!("no {} yet: the dispatcher creates it when it first starts", db.display()),
-        );
-    }
-    match load_tests_view(db, lt.journal_path.as_deref().map(|p| p.as_path())) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "tests", &reason),
-    }
+    blocking("tests", move || {
+        let Some(db) = lt.db_path.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "tests not configured",
+                "dispatch-web was launched without a data-dir",
+            );
+        };
+        if !db.is_file() {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "tests not recorded yet",
+                &format!("no {} yet: the dispatcher creates it when it first starts", db.display()),
+            );
+        }
+        match load_tests_view(db, lt.journal_path.as_deref().map(|p| p.as_path())) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "tests", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_local_upstreams(State(up): State<LocalUpstreams>) -> Response {
-    let Some(dir) = up.data_dir.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "upstreams not configured",
-            "dispatch-web was launched without a data-dir, so it has no upstream-watch config to report",
-        );
-    };
-    match load_upstreams(dir, upstreams_now()) {
-        Ok(Some(v)) => json_ok(&v),
-        Ok(None) => json_error(
-            StatusCode::NOT_FOUND,
-            "no watch DB",
-            "no state/upstream-watcher/upstreams.db under the data tree -- run `upstream-watcher reconcile`",
-        ),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstreams", &reason),
-    }
+    blocking("upstreams", move || {
+        let Some(dir) = up.data_dir.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "upstreams not configured",
+                "dispatch-web was launched without a data-dir, so it has no upstream-watch config to report",
+            );
+        };
+        match load_upstreams(dir, upstreams_now()) {
+            Ok(Some(v)) => json_ok(&v),
+            Ok(None) => json_error(
+                StatusCode::NOT_FOUND,
+                "no watch DB",
+                "no state/upstream-watcher/upstreams.db under the data tree -- run `upstream-watcher reconcile`",
+            ),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstreams", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_upstream_events(
     State(up): State<LocalUpstreams>,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    let Some(dir) = up.data_dir.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "upstreams not configured",
-            "dispatch-web was launched without a data-dir",
-        );
-    };
-    match load_upstream_events(dir, &name) {
-        Ok(Some(v)) => json_ok(&v),
-        Ok(None) => json_error(
-            StatusCode::NOT_FOUND,
-            "no watch DB",
-            "no state/upstream-watcher/upstreams.db under the data tree",
-        ),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstream-events", &reason),
-    }
+    blocking("upstream-events", move || {
+        let Some(dir) = up.data_dir.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "upstreams not configured",
+                "dispatch-web was launched without a data-dir",
+            );
+        };
+        match load_upstream_events(dir, &name) {
+            Ok(Some(v)) => json_ok(&v),
+            Ok(None) => json_error(
+                StatusCode::NOT_FOUND,
+                "no watch DB",
+                "no state/upstream-watcher/upstreams.db under the data tree",
+            ),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "upstream-events", &reason),
+        }
+    })
+    .await
 }
 
 /// Authenticate + authorize a Curator for an upstream curation write,
@@ -822,15 +839,18 @@ async fn serve_upstream_disable(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<DisableBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers, &name) {
-        Ok(p) => p,
-        Err(r) => return *r,
-    };
-    match disable_upstream(&db_path, &name, body.reason.as_deref().unwrap_or("")) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
-        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "disable", &e),
-    }
+    blocking("upstream-disable", move || {
+        let db_path = match curate_guard(&up, &headers, &name) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
+        match disable_upstream(&db_path, &name, body.reason.as_deref().unwrap_or("")) {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+            Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "disable", &e),
+        }
+    })
+    .await
 }
 
 async fn serve_upstream_assign(
@@ -839,15 +859,18 @@ async fn serve_upstream_assign(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<AssignBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers, &name) {
-        Ok(p) => p,
-        Err(r) => return *r,
-    };
-    match assign_upstream(&db_path, &name, &body) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
-        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
-    }
+    blocking("upstream-assign", move || {
+        let db_path = match curate_guard(&up, &headers, &name) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
+        match assign_upstream(&db_path, &name, &body) {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+            Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "assign", &e),
+        }
+    })
+    .await
 }
 
 /// Read-only: what a draft track would decide for this row. No token --
@@ -857,14 +880,17 @@ async fn serve_upstream_track_check(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<TrackCheckBody>,
 ) -> Response {
-    let Some(db_path) = up.db_path() else {
-        return json_error(StatusCode::NOT_FOUND, "no data-dir", "dispatch-web was launched without a data-dir");
-    };
-    match check_track(&db_path, &name, &body.track) {
-        Ok(Some(v)) => json_ok(&v),
-        Ok(None) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
-        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
-    }
+    blocking("upstream-track-check", move || {
+        let Some(db_path) = up.db_path() else {
+            return json_error(StatusCode::NOT_FOUND, "no data-dir", "dispatch-web was launched without a data-dir");
+        };
+        match check_track(&db_path, &name, &body.track) {
+            Ok(Some(v)) => json_ok(&v),
+            Ok(None) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
+            Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
+        }
+    })
+    .await
 }
 
 async fn serve_upstream_track(
@@ -873,19 +899,22 @@ async fn serve_upstream_track(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::Json(body): axum::Json<TrackBody>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers, &name) {
-        Ok(p) => p,
-        Err(r) => return *r,
-    };
-    match set_track(&db_path, &name, body.track.as_deref()) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(
-            StatusCode::NOT_FOUND,
-            "not found",
-            &format!("no upstream named {name:?}"),
-        ),
-        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
-    }
+    blocking("upstream-track", move || {
+        let db_path = match curate_guard(&up, &headers, &name) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
+        match set_track(&db_path, &name, body.track.as_deref()) {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => json_error(
+                StatusCode::NOT_FOUND,
+                "not found",
+                &format!("no upstream named {name:?}"),
+            ),
+            Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
+        }
+    })
+    .await
 }
 
 async fn serve_upstream_regenerate(
@@ -893,64 +922,73 @@ async fn serve_upstream_regenerate(
     headers: HeaderMap,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    let db_path = match curate_guard(&up, &headers, &name) {
-        Ok(p) => p,
-        Err(r) => return *r,
-    };
-    match request_regenerate(&db_path, &name) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(
-            StatusCode::NOT_FOUND,
-            "not found",
-            &format!("no upstream named {name:?}"),
-        ),
-        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "regenerate", &e),
-    }
+    blocking("upstream-regenerate", move || {
+        let db_path = match curate_guard(&up, &headers, &name) {
+            Ok(p) => p,
+            Err(r) => return *r,
+        };
+        match request_regenerate(&db_path, &name) {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            Ok(false) => json_error(
+                StatusCode::NOT_FOUND,
+                "not found",
+                &format!("no upstream named {name:?}"),
+            ),
+            Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "regenerate", &e),
+        }
+    })
+    .await
 }
 
 async fn serve_local_diskfree(State(df): State<LocalDiskFree>) -> Response {
-    let Some(dir) = df.data_dir.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "disk free not configured",
-            "dispatch-web was launched without a data-dir, so it has no data tree to report free space for",
-        );
-    };
-    let extra: Vec<&std::path::Path> = df.cache_dir.as_deref().map(PathBuf::as_path).into_iter().collect();
-    match load_volumes(dir, &extra) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "diskfree", &reason),
-    }
+    blocking("diskfree", move || {
+        let Some(dir) = df.data_dir.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "disk free not configured",
+                "dispatch-web was launched without a data-dir, so it has no data tree to report free space for",
+            );
+        };
+        let extra: Vec<&std::path::Path> = df.cache_dir.as_deref().map(PathBuf::as_path).into_iter().collect();
+        match load_volumes(dir, &extra) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "diskfree", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_local_catalog(State(lc): State<LocalCatalog>) -> Response {
-    let (Some(root), Some(key)) = (lc.catalog_root.as_deref(), lc.owner_key_path.as_deref()) else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local catalog not configured",
-            "dispatch-web was launched without a data-dir",
-        );
-    };
-    // A catalog is optional: most nodes have none, and the SPA renders this
-    // 404 as an empty state rather than an error.
-    if !root.join("catalog.toml").is_file() {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "no catalog",
-            &format!("this node has no catalog ({} is absent)", root.join("catalog.toml").display()),
-        );
-    }
-    if !key.is_file() {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "no catalog owner key",
-            &format!("a catalog is present but its owner key {} is not", key.display()),
-        );
-    }
-    match load_catalog_view(root, key) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "catalog", &reason),
-    }
+    blocking("catalog", move || {
+        let (Some(root), Some(key)) = (lc.catalog_root.as_deref(), lc.owner_key_path.as_deref()) else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local catalog not configured",
+                "dispatch-web was launched without a data-dir",
+            );
+        };
+        // A catalog is optional: most nodes have none, and the SPA renders this
+        // 404 as an empty state rather than an error.
+        if !root.join("catalog.toml").is_file() {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "no catalog",
+                &format!("this node has no catalog ({} is absent)", root.join("catalog.toml").display()),
+            );
+        }
+        if !key.is_file() {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "no catalog owner key",
+                &format!("a catalog is present but its owner key {} is not", key.display()),
+            );
+        }
+        match load_catalog_view(root, key) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "catalog", &reason),
+        }
+    })
+    .await
 }
 
 /// The journal, if it exists now. It is created by `designer init`, which
@@ -977,38 +1015,44 @@ fn designer_journal(ld: &LocalDesigner) -> Result<&Path, Box<Response>> {
 }
 
 async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
-    let journal = match designer_journal(&ld) {
-        Ok(j) => j,
-        Err(resp) => return *resp,
-    };
-    match load_designer_view(journal) {
-        Ok(mut v) => {
-            if let Some(root) = ld.closures_root.as_deref() {
-                let names: Vec<String> =
-                    v.closures.iter().map(|c| c.name.clone()).collect();
-                let footprints = crate::scratch::closure_footprints(root, &names);
-                for c in v.closures.iter_mut() {
-                    if let Some(&(pkgs, bytes)) = footprints.get(&c.name) {
-                        c.pkgs = pkgs;
-                        c.disk_bytes = bytes;
+    blocking("designer", move || {
+        let journal = match designer_journal(&ld) {
+            Ok(j) => j,
+            Err(resp) => return *resp,
+        };
+        match load_designer_view(journal) {
+            Ok(mut v) => {
+                if let Some(root) = ld.closures_root.as_deref() {
+                    let names: Vec<String> =
+                        v.closures.iter().map(|c| c.name.clone()).collect();
+                    let footprints = crate::scratch::closure_footprints(root, &names);
+                    for c in v.closures.iter_mut() {
+                        if let Some(&(pkgs, bytes)) = footprints.get(&c.name) {
+                            c.pkgs = pkgs;
+                            c.disk_bytes = bytes;
+                        }
                     }
                 }
+                json_ok(&v)
             }
-            json_ok(&v)
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
         }
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer", &reason),
-    }
+    })
+    .await
 }
 
 async fn serve_local_candidates(State(ld): State<LocalDesigner>) -> Response {
-    let journal = match designer_journal(&ld) {
-        Ok(j) => j,
-        Err(resp) => return *resp,
-    };
-    match load_designer_candidates(journal) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "candidates", &reason),
-    }
+    blocking("candidates", move || {
+        let journal = match designer_journal(&ld) {
+            Ok(j) => j,
+            Err(resp) => return *resp,
+        };
+        match load_designer_candidates(journal) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "candidates", &reason),
+        }
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1031,61 +1075,70 @@ async fn serve_local_soname_providers(
     State(ld): State<LocalDesigner>,
     Query(q): Query<SonameProvidersQuery>,
 ) -> Response {
-    // The parameter is checked before the configuration, unlike the
-    // routes above: a malformed request is malformed whatever this server
-    // was launched with, and answering `?closure=../../etc` with a 404
-    // would tell whoever sent it that the closure merely does not exist.
-    let Some(closure) = q.closure.as_deref() else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "closure required",
-            "pass ?closure=<name>: the provider map is per closure store",
-        );
-    };
-    if !repo_layout::is_safe_path_component(closure) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "bad closure name",
-            "the closure name is joined onto the closures root, so it must be a single safe path component",
-        );
-    }
-    let Some(root) = ld.closures_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local designer not configured",
-            "dispatch-web was launched without a data-dir, so there is no <data-dir>/designer/closures/ to read candidate manifests from",
-        );
-    };
-    let providers = crate::sonames::cached_closure_soname_providers(root, closure);
-    json_ok(&serde_json::json!({ "closure": closure, "providers": providers }))
+    blocking("soname-providers", move || {
+        // The parameter is checked before the configuration, unlike the
+        // routes above: a malformed request is malformed whatever this server
+        // was launched with, and answering `?closure=../../etc` with a 404
+        // would tell whoever sent it that the closure merely does not exist.
+        let Some(closure) = q.closure.as_deref() else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "closure required",
+                "pass ?closure=<name>: the provider map is per closure store",
+            );
+        };
+        if !repo_layout::is_safe_path_component(closure) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "bad closure name",
+                "the closure name is joined onto the closures root, so it must be a single safe path component",
+            );
+        }
+        let Some(root) = ld.closures_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local designer not configured",
+                "dispatch-web was launched without a data-dir, so there is no <data-dir>/designer/closures/ to read candidate manifests from",
+            );
+        };
+        let providers = crate::sonames::cached_closure_soname_providers(root, closure);
+        json_ok(&serde_json::json!({ "closure": closure, "providers": providers }))
+    })
+    .await
 }
 
 async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Response {
-    let journal = match designer_journal(&ld) {
-        Ok(j) => j,
-        Err(resp) => return *resp,
-    };
-    match load_designer_run_index(journal) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-run-index", &reason),
-    }
+    blocking("designer-run-index", move || {
+        let journal = match designer_journal(&ld) {
+            Ok(j) => j,
+            Err(resp) => return *resp,
+        };
+        match load_designer_run_index(journal) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-run-index", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_local_designer_target(
     State(ld): State<LocalDesigner>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let journal = match designer_journal(&ld) {
-        Ok(j) => j,
-        Err(resp) => return *resp,
-    };
-    match load_designer_target_detail(journal, ld.topology_path.as_deref().map(|p| p.as_path()), &id) {
-        Ok(v) => json_ok(&v),
-        Err(reason) if reason.starts_with("target not found:") => {
-            json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
+    blocking("designer-target", move || {
+        let journal = match designer_journal(&ld) {
+            Ok(j) => j,
+            Err(resp) => return *resp,
+        };
+        match load_designer_target_detail(journal, ld.topology_path.as_deref().map(|p| p.as_path()), &id) {
+            Ok(v) => json_ok(&v),
+            Err(reason) if reason.starts_with("target not found:") => {
+                json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
+            }
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-target", &reason),
         }
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-target", &reason),
-    }
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1110,83 +1163,89 @@ async fn serve_local_search(
     State(ls): State<LocalSearch>,
     Query(q): Query<SearchQuery>,
 ) -> Response {
-    let Some(db) = ls.db_path.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local search not configured",
-            "dispatch-web was launched without a data-dir",
-        );
-    };
-    if !db.is_file() {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "search index not built yet",
-            &format!("no index at {} yet: the dispatcher builds it once it is running", db.display()),
-        );
-    }
-    let text = q.q.unwrap_or_default();
-    let text = text.trim();
-    if text.is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "empty query",
-            "provide a non-empty ?q= search term",
-        );
-    }
-    let started = std::time::Instant::now();
-    let result =
-        load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit, q.offset);
-    match result {
-        Ok(v) => {
-            // Record the served-search timing to <state>/search-timings.log
-            // (best-effort, never affects the response).
-            crate::search::append_timing(
-                db,
-                text,
-                q.kind.as_deref(),
-                q.repo.as_deref(),
-                v.total,
-                v.index_sources,
-                started.elapsed(),
+    blocking("search", move || {
+        let Some(db) = ls.db_path.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local search not configured",
+                "dispatch-web was launched without a data-dir",
             );
-            json_ok(&v)
+        };
+        if !db.is_file() {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "search index not built yet",
+                &format!("no index at {} yet: the dispatcher builds it once it is running", db.display()),
+            );
         }
-        Err(SearchError::EmptyQuery) => json_error(
-            StatusCode::BAD_REQUEST,
-            "empty query",
-            "the query tokenized to nothing; try a different term",
-        ),
-        Err(SearchError::BadKind(k)) => {
-            json_error(StatusCode::BAD_REQUEST, "search", &format!("unknown kind {k:?}"))
+        let text = q.q.unwrap_or_default();
+        let text = text.trim();
+        if text.is_empty() {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "empty query",
+                "provide a non-empty ?q= search term",
+            );
         }
-        Err(SearchError::Backend(reason)) => {
-            json_error(StatusCode::UNPROCESSABLE_ENTITY, "search", &reason)
+        let started = std::time::Instant::now();
+        let result =
+            load_search_view(db, text, q.kind.as_deref(), q.repo.as_deref(), q.limit, q.offset);
+        match result {
+            Ok(v) => {
+                // Record the served-search timing to <state>/search-timings.log
+                // (best-effort, never affects the response).
+                crate::search::append_timing(
+                    db,
+                    text,
+                    q.kind.as_deref(),
+                    q.repo.as_deref(),
+                    v.total,
+                    v.index_sources,
+                    started.elapsed(),
+                );
+                json_ok(&v)
+            }
+            Err(SearchError::EmptyQuery) => json_error(
+                StatusCode::BAD_REQUEST,
+                "empty query",
+                "the query tokenized to nothing; try a different term",
+            ),
+            Err(SearchError::BadKind(k)) => {
+                json_error(StatusCode::BAD_REQUEST, "search", &format!("unknown kind {k:?}"))
+            }
+            Err(SearchError::Backend(reason)) => {
+                json_error(StatusCode::UNPROCESSABLE_ENTITY, "search", &reason)
+            }
         }
-    }
+    })
+    .await
 }
 
 /// GET /local/images -- the published image store.
 async fn serve_local_images(State(li): State<LocalImages>) -> Response {
-    let Some(root) = li.images_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local images not configured",
-            "dispatch-web was launched without a data-dir, so there is no \
-             <data-dir>/images to read",
-        );
-    };
-    match crate::images::load_view(root) {
-        Ok(v) => json_ok(&v),
-        // An absent store is 404 with the path in the reason, not an empty
-        // list: on a host that has never composed anything, "no images yet"
-        // and "the store is somewhere else" look identical from a page, and
-        // only one of them is worth acting on.
-        Err(reason) => json_error(
-            StatusCode::NOT_FOUND,
-            "images",
-            &format!("{reason} (has anything been composed on this host?)"),
-        ),
-    }
+    blocking("images", move || {
+        let Some(root) = li.images_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local images not configured",
+                "dispatch-web was launched without a data-dir, so there is no \
+                 <data-dir>/images to read",
+            );
+        };
+        match crate::images::load_view(root) {
+            Ok(v) => json_ok(&v),
+            // An absent store is 404 with the path in the reason, not an empty
+            // list: on a host that has never composed anything, "no images yet"
+            // and "the store is somewhere else" look identical from a page, and
+            // only one of them is worth acting on.
+            Err(reason) => json_error(
+                StatusCode::NOT_FOUND,
+                "images",
+                &format!("{reason} (has anything been composed on this host?)"),
+            ),
+        }
+    })
+    .await
 }
 
 /// GET /local/images/{composition}/{build} -- one build's manifest.
@@ -1194,28 +1253,31 @@ async fn serve_local_image_build(
     State(li): State<LocalImages>,
     axum::extract::Path((composition, build)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    let Some(root) = li.images_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local images not configured",
-            "dispatch-web was launched without a data-dir, so there is no \
-             <data-dir>/images to read",
-        );
-    };
-    // Validated before any join. Both components come straight off the URL
-    // and both become path segments; `..` in either would walk out of the
-    // store and hand back an arbitrary file.
-    if ![&composition, &build].iter().all(|c| repo_layout::is_safe_path_component(c)) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "images",
-            "composition and build must be single safe path components",
-        );
-    }
-    match crate::images::load_build(root, &composition, &build) {
-        Ok(d) => json_ok(&d),
-        Err(reason) => json_error(StatusCode::NOT_FOUND, "images", &reason),
-    }
+    blocking("image-build", move || {
+        let Some(root) = li.images_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local images not configured",
+                "dispatch-web was launched without a data-dir, so there is no \
+                 <data-dir>/images to read",
+            );
+        };
+        // Validated before any join. Both components come straight off the URL
+        // and both become path segments; `..` in either would walk out of the
+        // store and hand back an arbitrary file.
+        if ![&composition, &build].iter().all(|c| repo_layout::is_safe_path_component(c)) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "images",
+                "composition and build must be single safe path components",
+            );
+        }
+        match crate::images::load_build(root, &composition, &build) {
+            Ok(d) => json_ok(&d),
+            Err(reason) => json_error(StatusCode::NOT_FOUND, "images", &reason),
+        }
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1235,56 +1297,59 @@ async fn serve_local_packages(
     State(lp): State<LocalPackages>,
     Query(q): Query<PackagesQuery>,
 ) -> Response {
-    // Decision order:
-    //   1. multi-repo enumeration when repo_root is set
-    //      (with optional ?repo= filter),
-    //   2. legacy single-repo override (--stage-repo),
-    //   3. 404 if neither is wired.
-    if let Some(repo_root) = lp.repo_root.as_deref() {
-        let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
-            Ok(dirs) if dirs.is_empty() => {
-                return json_ok(&crate::packages::PackagesView {
-                    repos_included: vec![],
-                    packages: vec![],
-                    totals: Default::default(),
-                    skipped_targets: 0,
-                });
-            }
-            Ok(dirs) => dirs,
-            Err(reason) if reason.starts_with("not found:") => {
-                return json_error(StatusCode::NOT_FOUND, "packages", &reason);
-            }
-            Err(reason) => {
-                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason);
-            }
+    blocking("packages", move || {
+        // Decision order:
+        //   1. multi-repo enumeration when repo_root is set
+        //      (with optional ?repo= filter),
+        //   2. legacy single-repo override (--stage-repo),
+        //   3. 404 if neither is wired.
+        if let Some(repo_root) = lp.repo_root.as_deref() {
+            let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
+                Ok(dirs) if dirs.is_empty() => {
+                    return json_ok(&crate::packages::PackagesView {
+                        repos_included: vec![],
+                        packages: vec![],
+                        totals: Default::default(),
+                        skipped_targets: 0,
+                    });
+                }
+                Ok(dirs) => dirs,
+                Err(reason) if reason.starts_with("not found:") => {
+                    return json_error(StatusCode::NOT_FOUND, "packages", &reason);
+                }
+                Err(reason) => {
+                    return json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason);
+                }
+            };
+            let specs: Vec<RepoSpec> = metadata_dirs
+                .iter()
+                .map(|(name, dir)| RepoSpec {
+                    name: name.as_str(),
+                    metadata_dir: dir.as_path(),
+                })
+                .collect();
+            return match load_packages_view(&specs) {
+                Ok(v) => json_ok(&narrow_packages(v, q.name.as_deref())),
+                Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
+            };
+        }
+        let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local packages not configured",
+                "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repos/<name>/metadata/ (has any stage repo been populated?)",
+            );
         };
-        let specs: Vec<RepoSpec> = metadata_dirs
-            .iter()
-            .map(|(name, dir)| RepoSpec {
-                name: name.as_str(),
-                metadata_dir: dir.as_path(),
-            })
-            .collect();
-        return match load_packages_view(&specs) {
+        let repo_name = name_from_metadata_dir(metadata_dir);
+        match load_packages_view(&[RepoSpec {
+            name: &repo_name,
+            metadata_dir,
+        }]) {
             Ok(v) => json_ok(&narrow_packages(v, q.name.as_deref())),
             Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
-        };
-    }
-    let Some(metadata_dir) = lp.metadata_dir.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local packages not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or no targets.json at <data-dir>/repos/<name>/metadata/ (has any stage repo been populated?)",
-        );
-    };
-    let repo_name = name_from_metadata_dir(metadata_dir);
-    match load_packages_view(&[RepoSpec {
-        name: &repo_name,
-        metadata_dir,
-    }]) {
-        Ok(v) => json_ok(&narrow_packages(v, q.name.as_deref())),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "packages", &reason),
-    }
+        }
+    })
+    .await
 }
 
 fn narrow_packages(mut v: crate::packages::PackagesView, name: Option<&str>) -> crate::packages::PackagesView {
@@ -1492,120 +1557,123 @@ async fn serve_local_package_contents(
     axum::extract::Path((name, version, release)): axum::extract::Path<(String, String, String)>,
     Query(q): Query<ContentsQuery>,
 ) -> Response {
-    // Resolve the stage_root that holds `<stage>/pkgs/<name>/...`.
-    // Priority: explicit ?scratch=<job_id> > ?repo=<name> (multi-repo
-    // aware) > legacy single-repo metadata_dir.parent(). The scratch
-    // path is used by the designer target view to see a proposal's
-    // outputs before promotion copies them into a stage repo.
-    if ![&name, &version].iter().all(|c| repo_layout::is_safe_path_component(c)) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "package-contents",
-            &format!("invalid package coordinate '{name}'/'{version}'"),
-        );
-    }
-    let Ok(release_n) = release.parse::<u32>() else {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "package-contents",
-            &format!("release '{release}' is not a u32"),
-        );
-    };
-    let stage_root_owned: PathBuf;
-    let stage_root: &Path = if let Some(job_id) = q.scratch.as_deref() {
-        if !is_safe_job_id(job_id) {
+    blocking("package-contents", move || {
+        // Resolve the stage_root that holds `<stage>/pkgs/<name>/...`.
+        // Priority: explicit ?scratch=<job_id> > ?repo=<name> (multi-repo
+        // aware) > legacy single-repo metadata_dir.parent(). The scratch
+        // path is used by the designer target view to see a proposal's
+        // outputs before promotion copies them into a stage repo.
+        if ![&name, &version].iter().all(|c| repo_layout::is_safe_path_component(c)) {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 "package-contents",
-                &format!("invalid job_id '{job_id}'"),
+                &format!("invalid package coordinate '{name}'/'{version}'"),
             );
         }
-        if lp.scratch_root.is_none() && lp.closures_root.is_none() {
+        let Ok(release_n) = release.parse::<u32>() else {
             return json_error(
-                StatusCode::NOT_FOUND,
-                "local scratch not configured",
-                "dispatch-web was launched without a data-dir, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
-            );
-        }
-        // A closure member's output is keyed by N-V-R in its per-closure
-        // store, not under the per-job scratch dir, so resolve against
-        // both (validated coordinate already in hand above).
-        let Some(root) = lp.scratch_contents_root(job_id, &name, &version, release_n) else {
-            return json_error(
-                StatusCode::NOT_FOUND,
-                "local scratch not configured",
-                "no scratch root and no closure store hold this job's outputs",
-            );
-        };
-        stage_root_owned = root;
-        stage_root_owned.as_path()
-    } else if let Some(repo_root) = lp.repo_root.as_deref() {
-        // Multi-repo tree. Resolve `?repo=` against the real on-disk repo
-        // names (exact then case-insensitive -- the dispatcher records
-        // some stage names in a different case than the repo dir after
-        // the Seed/Buildroot/Base rename, e.g. `base` vs `Base`). With no
-        // usable `?repo=` (the job-detail view carries none), fall back to
-        // whichever repo holds this N-V-R. The legacy stage-dev pin was
-        // retired, so metadata_dir no longer resolves here.
-        let Some(dir) =
-            resolve_contents_stage_root(repo_root, q.repo.as_deref(), &name, &version, release_n)
-        else {
-            return json_error(
-                StatusCode::NOT_FOUND,
+                StatusCode::BAD_REQUEST,
                 "package-contents",
-                &format!(
-                    "not found: no stage repo under {} holds {name}-{version}-{release_n}",
-                    repo_root.display()
-                ),
+                &format!("release '{release}' is not a u32"),
             );
         };
-        stage_root_owned = dir;
-        stage_root_owned.as_path()
-    } else if let Some(metadata_dir) = lp.metadata_dir.as_deref() {
-        // Legacy single-repo pin.
-        let Some(p) = metadata_dir.parent() else {
-            return json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "package-contents",
-                &format!("metadata dir {} has no parent", metadata_dir.display()),
-            );
-        };
-        p
-    } else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local packages not configured",
-            "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
-        );
-    };
-    let body = match q.subpkg.as_deref() {
-        Some(sub) => {
-            if !is_safe_subpkg(sub) {
+        let stage_root_owned: PathBuf;
+        let stage_root: &Path = if let Some(job_id) = q.scratch.as_deref() {
+            if !is_safe_job_id(job_id) {
                 return json_error(
                     StatusCode::BAD_REQUEST,
                     "package-contents",
-                    &format!("invalid subpkg '{sub}'"),
+                    &format!("invalid job_id '{job_id}'"),
                 );
             }
-            pkg_format::contents::build_subpkg_contents_view(
-                stage_root, &name, sub, &version, release_n,
-            )
-        }
-        None => {
-            let (_title, body) = pkg_format::contents::build_contents_view_filtered(
-                stage_root,
-                &name,
-                Some((&version, release_n)),
+            if lp.scratch_root.is_none() && lp.closures_root.is_none() {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "local scratch not configured",
+                    "dispatch-web was launched without a data-dir, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
+                );
+            }
+            // A closure member's output is keyed by N-V-R in its per-closure
+            // store, not under the per-job scratch dir, so resolve against
+            // both (validated coordinate already in hand above).
+            let Some(root) = lp.scratch_contents_root(job_id, &name, &version, release_n) else {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "local scratch not configured",
+                    "no scratch root and no closure store hold this job's outputs",
+                );
+            };
+            stage_root_owned = root;
+            stage_root_owned.as_path()
+        } else if let Some(repo_root) = lp.repo_root.as_deref() {
+            // Multi-repo tree. Resolve `?repo=` against the real on-disk repo
+            // names (exact then case-insensitive -- the dispatcher records
+            // some stage names in a different case than the repo dir after
+            // the Seed/Buildroot/Base rename, e.g. `base` vs `Base`). With no
+            // usable `?repo=` (the job-detail view carries none), fall back to
+            // whichever repo holds this N-V-R. The legacy stage-dev pin was
+            // retired, so metadata_dir no longer resolves here.
+            let Some(dir) =
+                resolve_contents_stage_root(repo_root, q.repo.as_deref(), &name, &version, release_n)
+            else {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "package-contents",
+                    &format!(
+                        "not found: no stage repo under {} holds {name}-{version}-{release_n}",
+                        repo_root.display()
+                    ),
+                );
+            };
+            stage_root_owned = dir;
+            stage_root_owned.as_path()
+        } else if let Some(metadata_dir) = lp.metadata_dir.as_deref() {
+            // Legacy single-repo pin.
+            let Some(p) = metadata_dir.parent() else {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "package-contents",
+                    &format!("metadata dir {} has no parent", metadata_dir.display()),
+                );
+            };
+            p
+        } else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local packages not configured",
+                "dispatch-web was launched without a data-dir and no --stage-repo override, or the requested repo was not found",
             );
-            body
-        }
-    };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
-        body,
-    )
-        .into_response()
+        };
+        let body = match q.subpkg.as_deref() {
+            Some(sub) => {
+                if !is_safe_subpkg(sub) {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "package-contents",
+                        &format!("invalid subpkg '{sub}'"),
+                    );
+                }
+                pkg_format::contents::build_subpkg_contents_view(
+                    stage_root, &name, sub, &version, release_n,
+                )
+            }
+            None => {
+                let (_title, body) = pkg_format::contents::build_contents_view_filtered(
+                    stage_root,
+                    &name,
+                    Some((&version, release_n)),
+                );
+                body
+            }
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
+            body,
+        )
+            .into_response()
+    })
+    .await
 }
 
 /// Validate the *logical* subpkg name (e.g. `lang/en@boldquot`).
@@ -1662,125 +1730,137 @@ async fn serve_local_scratch(
     State(ls): State<LocalScratch>,
     Query(q): Query<ScratchQuery>,
 ) -> Response {
-    let Some(job_id) = q.job.as_deref() else {
-        // Whole-tree listing: requires the scratch root (the listing is
-        // job-id-keyed, and the closure store carries no job-id, so a
-        // closure-only tree has nothing to enumerate here).
-        let Some(root) = ls.root.as_deref() else {
+    blocking("scratch", move || {
+        let Some(job_id) = q.job.as_deref() else {
+            // Whole-tree listing: requires the scratch root (the listing is
+            // job-id-keyed, and the closure store carries no job-id, so a
+            // closure-only tree has nothing to enumerate here).
+            let Some(root) = ls.root.as_deref() else {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    "local scratch not configured",
+                    "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
+                );
+            };
+            return match load_scratch_view(root) {
+                Ok(v) => json_ok(&v),
+                Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+            };
+        };
+
+        if !is_safe_job_id(job_id) {
             return json_error(
+                StatusCode::BAD_REQUEST,
+                "scratch",
+                &format!("invalid job_id '{job_id}'"),
+            );
+        }
+
+        // Per-job scratch dir first (a bare scratch dispatch publishes
+        // there). Hold the view so an empty one can still render after the
+        // closure fallback declines.
+        let per_job = match ls.root.as_deref() {
+            Some(root) => match load_scratch_view_for_job(root, job_id) {
+                Ok(v) => Some(v),
+                Err(reason) => {
+                    return json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason);
+                }
+            },
+            None => None,
+        };
+        if let Some(v) = per_job.as_ref().filter(|v| v.totals.pkg_metas > 0) {
+            return json_ok(v);
+        }
+
+        // Closure-member fallback: a closure build's output is N-V-R-keyed
+        // in a per-closure store, so fill the view from there when the
+        // caller supplies the coordinate.
+        if let (Some(closures), Some(name), Some(version), Some(release)) = (
+            ls.closures_root.as_deref(),
+            q.name.as_deref(),
+            q.version.as_deref(),
+            q.release.as_deref(),
+        ) {
+            if !repo_layout::is_safe_path_component(name) || !repo_layout::is_safe_path_component(version) {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "scratch",
+                    &format!("invalid package coordinate '{name}'/'{version}'"),
+                );
+            }
+            let Ok(release_n) = release.parse::<u32>() else {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "scratch",
+                    &format!("release '{release}' is not a u32"),
+                );
+            };
+            return match load_scratch_view_for_closure_nvr(closures, job_id, name, version, release_n) {
+                Ok(v) => json_ok(&v),
+                Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
+            };
+        }
+
+        match per_job {
+            Some(v) => json_ok(&v),
+            None => json_error(
                 StatusCode::NOT_FOUND,
                 "local scratch not configured",
                 "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
-            );
-        };
-        return match load_scratch_view(root) {
-            Ok(v) => json_ok(&v),
-            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
-        };
-    };
-
-    if !is_safe_job_id(job_id) {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "scratch",
-            &format!("invalid job_id '{job_id}'"),
-        );
-    }
-
-    // Per-job scratch dir first (a bare scratch dispatch publishes
-    // there). Hold the view so an empty one can still render after the
-    // closure fallback declines.
-    let per_job = match ls.root.as_deref() {
-        Some(root) => match load_scratch_view_for_job(root, job_id) {
-            Ok(v) => Some(v),
-            Err(reason) => {
-                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason);
-            }
-        },
-        None => None,
-    };
-    if let Some(v) = per_job.as_ref().filter(|v| v.totals.pkg_metas > 0) {
-        return json_ok(v);
-    }
-
-    // Closure-member fallback: a closure build's output is N-V-R-keyed
-    // in a per-closure store, so fill the view from there when the
-    // caller supplies the coordinate.
-    if let (Some(closures), Some(name), Some(version), Some(release)) = (
-        ls.closures_root.as_deref(),
-        q.name.as_deref(),
-        q.version.as_deref(),
-        q.release.as_deref(),
-    ) {
-        if !repo_layout::is_safe_path_component(name) || !repo_layout::is_safe_path_component(version) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "scratch",
-                &format!("invalid package coordinate '{name}'/'{version}'"),
-            );
+            ),
         }
-        let Ok(release_n) = release.parse::<u32>() else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "scratch",
-                &format!("release '{release}' is not a u32"),
-            );
-        };
-        return match load_scratch_view_for_closure_nvr(closures, job_id, name, version, release_n) {
-            Ok(v) => json_ok(&v),
-            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "scratch", &reason),
-        };
-    }
-
-    match per_job {
-        Some(v) => json_ok(&v),
-        None => json_error(
-            StatusCode::NOT_FOUND,
-            "local scratch not configured",
-            "dispatch-web was launched without a data-dir and no --scratch-root override, or no scratch directory at /var/cache/dispatcher/scratch-repos/ (have any designer/scratch builds published yet?)",
-        ),
-    }
+    })
+    .await
 }
 
 async fn serve_local_blessed(State(lb): State<LocalBlessed>) -> Response {
-    // Always 200: a tree with nothing blessed yet is an empty list, not a
-    // missing endpoint -- the SPA badges nothing and says so.
-    json_ok(&load_blessed_view(lb.path.as_deref().map(|p| p.as_path())))
+    blocking("blessed", move || {
+        // Always 200: a tree with nothing blessed yet is an empty list, not a
+        // missing endpoint -- the SPA badges nothing and says so.
+        json_ok(&load_blessed_view(lb.path.as_deref().map(|p| p.as_path())))
+    })
+    .await
 }
 
 async fn serve_local_stages(State(ls): State<LocalStages>) -> Response {
-    // Need at least one root to derive anything. The catalog gives
-    // declared stages; the repo root gives built ones plus the
-    // attestation. With neither, there is nothing to project.
-    if ls.catalog_root.is_none() && ls.repo_root.is_none() {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local stages not configured",
-            "dispatch-web was launched without a data-dir, so it has neither a catalog nor a repo tree to derive the bootstrap stage chain from",
+    blocking("stages", move || {
+        // Need at least one root to derive anything. The catalog gives
+        // declared stages; the repo root gives built ones plus the
+        // attestation. With neither, there is nothing to project.
+        if ls.catalog_root.is_none() && ls.repo_root.is_none() {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local stages not configured",
+                "dispatch-web was launched without a data-dir, so it has neither a catalog nor a repo tree to derive the bootstrap stage chain from",
+            );
+        }
+        let blessed = load_blessed_view(ls.blessed_path.as_deref().map(|p| p.as_path()));
+        let declared = crate::topology::Declared::read(ls.topology_path.as_deref().map(|p| p.as_path()));
+        let view = load_stages_view(
+            ls.catalog_root.as_deref().map(|p| p.as_path()),
+            ls.owner_key_path.as_deref().map(|p| p.as_path()),
+            ls.repo_root.as_deref().map(|p| p.as_path()),
+            &blessed.blessed,
+            declared.as_ref(),
         );
-    }
-    let blessed = load_blessed_view(ls.blessed_path.as_deref().map(|p| p.as_path()));
-    let declared = crate::topology::Declared::read(ls.topology_path.as_deref().map(|p| p.as_path()));
-    let view = load_stages_view(
-        ls.catalog_root.as_deref().map(|p| p.as_path()),
-        ls.owner_key_path.as_deref().map(|p| p.as_path()),
-        ls.repo_root.as_deref().map(|p| p.as_path()),
-        &blessed.blessed,
-        declared.as_ref(),
-    );
-    json_ok(&view)
+        json_ok(&view)
+    })
+    .await
 }
 
 async fn serve_local_sets(State(ls): State<LocalSets>) -> Response {
-    let Some(root) = ls.recipes_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local sets not configured",
-            "dispatch-web was launched without a data-dir, so it has no recipes tree to read package sets from",
-        );
-    };
-    let view = load_sets_view(root.as_path());
-    json_ok(&view)
+    blocking("sets", move || {
+        let Some(root) = ls.recipes_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local sets not configured",
+                "dispatch-web was launched without a data-dir, so it has no recipes tree to read package sets from",
+            );
+        };
+        let view = load_sets_view(root.as_path());
+        json_ok(&view)
+    })
+    .await
 }
 
 /// GET /local/paths -- where a repo, a trust anchor and a registry belong on
@@ -1798,15 +1878,18 @@ async fn serve_local_paths(State(lp): State<LocalPaths>) -> Response {
 }
 
 async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
-    // Pure local read; an instance that consumes no federated base just
-    // reports an empty base list (not a 404) so the subtab can render a
-    // clean empty state.
-    let view = load_federation_view(
-        lf.upstream_root.as_deref().map(|p| p.as_path()),
-        lf.upstream_cache_root.as_deref().map(|p| p.as_path()),
-        lf.topology.as_deref().map(|p| p.as_path()),
-    );
-    json_ok(&view)
+    blocking("federation", move || {
+        // Pure local read; an instance that consumes no federated base just
+        // reports an empty base list (not a 404) so the subtab can render a
+        // clean empty state.
+        let view = load_federation_view(
+            lf.upstream_root.as_deref().map(|p| p.as_path()),
+            lf.upstream_cache_root.as_deref().map(|p| p.as_path()),
+            lf.topology.as_deref().map(|p| p.as_path()),
+        );
+        json_ok(&view)
+    })
+    .await
 }
 
 /// GET /local/federated-repos -- the names of every federated (url-bearing)
@@ -1814,10 +1897,13 @@ async fn serve_local_federation(State(lf): State<LocalFederation>) -> Response {
 /// (cyan) rather than a local repo (green) wherever it appears. One shared
 /// source of truth read from `dispatch.toml`; empty when none are consumed.
 async fn serve_local_federated_repos(State(lf): State<LocalFederation>) -> Response {
-    let names = crate::federation::federated_repo_names(
-        lf.topology.as_deref().map(|p| p.as_path()),
-    );
-    json_ok(&serde_json::json!({ "names": names }))
+    blocking("federated-repos", move || {
+        let names = crate::federation::federated_repo_names(
+            lf.topology.as_deref().map(|p| p.as_path()),
+        );
+        json_ok(&serde_json::json!({ "names": names }))
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1835,14 +1921,17 @@ async fn serve_local_recipe_nvr(
     State(roots): State<RecipeRoots>,
     Query(q): Query<RecipeNvrQuery>,
 ) -> Response {
-    let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
-        Ok(p) => p,
-        Err(r) => return refusal_response("recipe-nvr", r),
-    };
-    match load_recipe_nvr(&p) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
-    }
+    blocking("recipe-nvr", move || {
+        let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
+            Ok(p) => p,
+            Err(r) => return refusal_response("recipe-nvr", r),
+        };
+        match load_recipe_nvr(&p) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-nvr", &reason),
+        }
+    })
+    .await
 }
 
 /// GET /local/recipe-toml?path=<absolute dir> -- read recipe.toml
@@ -1855,19 +1944,22 @@ async fn serve_local_recipe_toml(
     State(roots): State<RecipeRoots>,
     Query(q): Query<RecipeNvrQuery>,
 ) -> Response {
-    let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
-        Ok(p) => p,
-        Err(r) => return refusal_response("recipe-toml", r),
-    };
-    match load_recipe_toml(&p) {
-        Ok(text) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
-            text,
-        )
-            .into_response(),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-toml", &reason),
-    }
+    blocking("recipe-toml", move || {
+        let p = match roots.confine_recipe_toml(Path::new(&q.path)) {
+            Ok(p) => p,
+            Err(r) => return refusal_response("recipe-toml", r),
+        };
+        match load_recipe_toml(&p) {
+            Ok(text) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"))],
+                text,
+            )
+                .into_response(),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "recipe-toml", &reason),
+        }
+    })
+    .await
 }
 
 /// GET /local/recipe-files?path=<absolute dir> -- read every file
@@ -1901,74 +1993,86 @@ fn refusal_response(kind: &str, r: Refusal) -> Response {
 }
 
 async fn serve_local_repos(State(lr): State<LocalRepos>) -> Response {
-    let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
-        );
-    };
-    let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
-    match load_repos_view(repo_root, declared.as_ref()) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repos", &reason),
-    }
+    blocking("repos", move || {
+        let Some(repo_root) = lr.repo_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local repos not configured",
+                "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
+            );
+        };
+        let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
+        match load_repos_view(repo_root, declared.as_ref()) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repos", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_local_repo_detail(
     State(lr): State<LocalRepos>,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> Response {
-    let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
-        );
-    };
-    let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
-    match load_repo_detail(repo_root, &name, declared.as_ref()) {
-        Ok(v) => json_ok(&v),
-        Err(reason) if reason.starts_with("not found:") => {
-            json_error(StatusCode::NOT_FOUND, "repo-detail", &reason)
+    blocking("repo-detail", move || {
+        let Some(repo_root) = lr.repo_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local repos not configured",
+                "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
+            );
+        };
+        let declared = crate::topology::Declared::read(lr.topology_path.as_deref().map(|p| p.as_path()));
+        match load_repo_detail(repo_root, &name, declared.as_ref()) {
+            Ok(v) => json_ok(&v),
+            Err(reason) if reason.starts_with("not found:") => {
+                json_error(StatusCode::NOT_FOUND, "repo-detail", &reason)
+            }
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repo-detail", &reason),
         }
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "repo-detail", &reason),
-    }
+    })
+    .await
 }
 
 async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
-    let Some(repo_root) = lr.repo_root.as_deref() else {
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local repos not configured",
-            "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
-        );
-    };
-    match load_runs_view(repo_root) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "runs", &reason),
-    }
+    blocking("runs", move || {
+        let Some(repo_root) = lr.repo_root.as_deref() else {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local repos not configured",
+                "dispatch-web was launched without a data-dir, or <data-dir>/repos/ does not exist (has the dispatcher published any stage repos yet?)",
+            );
+        };
+        match load_runs_view(repo_root) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "runs", &reason),
+        }
+    })
+    .await
 }
 
 async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
-    let Some(metadata_dir) = lt.resolve() else {
-        let root = lt
-            .repo_root
-            .as_deref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "(no repo root)".into());
-        return json_error(
-            StatusCode::NOT_FOUND,
-            "local trust not configured",
-            &format!(
-                "no stage repo under {root} has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)"
-            ),
-        );
-    };
-    match load_trust_view(&metadata_dir) {
-        Ok(v) => json_ok(&v),
-        Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
-    }
+    blocking("trust", move || {
+        let Some(metadata_dir) = lt.resolve() else {
+            let root = lt
+                .repo_root
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(no repo root)".into());
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "local trust not configured",
+                &format!(
+                    "no stage repo under {root} has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)"
+                ),
+            );
+        };
+        match load_trust_view(&metadata_dir) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
+        }
+    })
+    .await
 }
 
 fn json_ok<T: serde::Serialize>(v: &T) -> Response {
@@ -2914,6 +3018,19 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_slow_blocking_read_does_not_hold_the_only_worker() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let slow = tokio::spawn(blocking("slow", move || {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+            StatusCode::NO_CONTENT.into_response()
+        }));
+        let quick = tokio::spawn(async { StatusCode::OK });
+        assert_eq!(quick.await.unwrap(), StatusCode::OK);
+        tx.send(()).unwrap();
+        assert_eq!(slow.await.unwrap().status(), StatusCode::NO_CONTENT);
     }
 
     struct Running {
