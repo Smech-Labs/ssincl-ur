@@ -126,17 +126,37 @@ fn fetch_with_sleep(
     req: &FetchRequest<'_>,
     sleep: impl Fn(std::time::Duration),
 ) -> Result<FetchResult, Error> {
+    // Sidecars and the signature retry where they are fetched; a failure
+    // after the payload streamed must not download it again.
+    let retry_payload = |f: &Failed| matches!(f, Failed::Payload(e) if is_retryable(e));
+    with_retries(&sleep, retry_payload, || fetch_once(req, &sleep)).map_err(|f| match f {
+        Failed::Payload(e) | Failed::Later(e) => e,
+    })
+}
+
+enum Failed {
+    Payload(Error),
+    Later(Error),
+}
+
+type Sleep<'a> = &'a dyn Fn(std::time::Duration);
+
+fn with_retries<T, E>(
+    sleep: Sleep<'_>,
+    retryable: impl Fn(&E) -> bool,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
     // A bounded `for`, so no mutated guard can make the retry infinite.
-    let mut last: Option<Error> = None;
-    for attempt in 1..=DEFAULT_FETCH_ATTEMPTS {
-        match fetch_once(req) {
+    let mut last: Option<E> = None;
+    for n in 1..=DEFAULT_FETCH_ATTEMPTS {
+        match attempt() {
             Ok(v) => return Ok(v),
             Err(e) => {
-                if !is_retryable(&e) {
+                if !retryable(&e) {
                     return Err(e);
                 }
-                if attempt < DEFAULT_FETCH_ATTEMPTS {
-                    sleep(retry_delay(attempt));
+                if n < DEFAULT_FETCH_ATTEMPTS {
+                    sleep(retry_delay(n));
                 }
                 last = Some(e);
             }
@@ -160,13 +180,14 @@ fn retry_delay(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_secs(1u64 << attempt.clamp(1, 6))
 }
 
-fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
+fn fetch_once(req: &FetchRequest<'_>, sleep: Sleep<'_>) -> Result<FetchResult, Failed> {
     let max_bytes = req.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
 
     let keys = match &req.verification {
-        Verification::GpgSig { keyring, .. } => load_signing_keys(keyring)?,
+        Verification::GpgSig { keyring, .. } => load_signing_keys(keyring).map_err(Failed::Later)?,
         _ => Vec::new(),
     };
+    let mut streamed = false;
     // Verify inside the closure: its Err removes the tmp before the rename.
     let mut staged: Option<(String, u64, VerificationOutcome)> = None;
     let write_result = repo_layout::atomic_write_streamed(req.destination, |file| {
@@ -176,12 +197,13 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
         let inner = (|| -> Result<(String, u64, VerificationOutcome), Error> {
             let (sha256, size) =
                 stream_into(file, req.url, max_bytes, tee.as_mut(), req.allowed_hosts)?;
+            streamed = true;
             let outcome = match &req.verification {
                 Verification::KnownSha256 { sha256: expected } => {
                     verify_known(expected, &sha256, "operator")?
                 }
                 Verification::Auto => {
-                    verify_auto(req.url, &sha256, req.allowed_hosts)?
+                    verify_auto(req.url, &sha256, req.allowed_hosts, sleep)?
                 }
                 Verification::GpgSig {
                     sig_url, validity, ..
@@ -191,6 +213,7 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
                     tee.as_deref().unwrap_or(&[]),
                     req.allowed_hosts,
                     *validity,
+                    sleep,
                 )?,
                 Verification::None => VerificationOutcome::NotVerified,
             };
@@ -205,10 +228,11 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
         }
     });
     if let Err(e) = write_result {
-        return Err(match e.downcast::<Error>() {
+        let e = match e.downcast::<Error>() {
             Ok(inner) => inner,
             Err(e) => Error::Io(e),
-        });
+        };
+        return Err(if streamed { Failed::Later(e) } else { Failed::Payload(e) });
     }
     let (sha256, size, verification) = staged.expect("closure ran to completion");
     Ok(FetchResult {
@@ -335,6 +359,7 @@ fn verify_auto(
     url: &str,
     actual: &str,
     allowed_hosts: Option<&[String]>,
+    sleep: Sleep<'_>,
 ) -> Result<VerificationOutcome, Error> {
     let (parent_url, filename) =
         split_url_filename(url).ok_or_else(|| Error::VerificationFailed {
@@ -343,7 +368,7 @@ fn verify_auto(
     // A body that is not a checksum for this file (a soft-404 page, a
     // listing for other files) is absent, not an error: keep probing.
     let sha256_url = format!("{parent_url}/{filename}.sha256");
-    if let Some(body) = try_fetch_text(&sha256_url, allowed_hosts)? {
+    if let Some(body) = try_fetch_text(&sha256_url, allowed_hosts, sleep)? {
         if let Some(hex) = sidecar_sha256(&body, filename) {
             return verify_known(&hex, actual, "sibling_sha256");
         }
@@ -351,7 +376,7 @@ fn verify_auto(
 
     for sums_name in &["SHA256SUMS", "sha256sums"] {
         let sums_url = format!("{parent_url}/{sums_name}");
-        if let Some(body) = try_fetch_text(&sums_url, allowed_hosts)? {
+        if let Some(body) = try_fetch_text(&sums_url, allowed_hosts, sleep)? {
             if let Some(hex) = lookup_in_sha256sums(&body, filename) {
                 return verify_known(&hex, actual, "sha256sums");
             }
@@ -426,8 +451,9 @@ fn verify_gpg_sig(
     data: &[u8],
     allowed_hosts: Option<&[String]>,
     validity: KeyValidity,
+    sleep: Sleep<'_>,
 ) -> Result<VerificationOutcome, Error> {
-    let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts)? {
+    let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts, sleep)? {
         Some(b) => b,
         None => {
             return Err(Error::GpgSignatureInvalid {
@@ -805,14 +831,24 @@ fn try_fetch_sidecar(
     }
 }
 
-fn try_fetch_bytes(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<Vec<u8>>, Error> {
-    try_fetch_sidecar(url, allowed_hosts, |s| s == 404)
+fn try_fetch_bytes(
+    url: &str,
+    allowed_hosts: Option<&[String]>,
+    sleep: Sleep<'_>,
+) -> Result<Option<Vec<u8>>, Error> {
+    with_retries(sleep, is_retryable, || try_fetch_sidecar(url, allowed_hosts, |s| s == 404))
 }
 
 /// Any 4xx is absent: object stores that deny listing answer a missing key
 /// with 403 (crates.io's S3 bucket). Non-UTF-8 is not a listing either.
-fn try_fetch_text(url: &str, allowed_hosts: Option<&[String]>) -> Result<Option<String>, Error> {
-    let body = try_fetch_sidecar(url, allowed_hosts, |s| (400..500).contains(&s))?;
+fn try_fetch_text(
+    url: &str,
+    allowed_hosts: Option<&[String]>,
+    sleep: Sleep<'_>,
+) -> Result<Option<String>, Error> {
+    let body = with_retries(sleep, is_retryable, || {
+        try_fetch_sidecar(url, allowed_hosts, |s| (400..500).contains(&s))
+    })?;
     Ok(body.and_then(|b| String::from_utf8(b).ok()))
 }
 
@@ -1292,13 +1328,13 @@ mod tests {
         let tmp = tempdir().unwrap();
         let at_cap = write_payload(tmp.path(), "ok.sha256", &vec![b' '; SIDECAR_MAX_BYTES as usize]);
         let over = write_payload(tmp.path(), "big.sha256", &vec![b' '; SIDECAR_MAX_BYTES as usize + 1]);
-        assert!(try_fetch_text(&file_url(&at_cap), None).unwrap().is_some());
+        assert!(try_fetch_text(&file_url(&at_cap), None, &|_| {}).unwrap().is_some());
         assert!(matches!(
-            try_fetch_text(&file_url(&over), None),
+            try_fetch_text(&file_url(&over), None, &|_| {}),
             Err(Error::SidecarTooLarge { .. })
         ));
         assert!(matches!(
-            try_fetch_bytes(&file_url(&over), None),
+            try_fetch_bytes(&file_url(&over), None, &|_| {}),
             Err(Error::SidecarTooLarge { .. })
         ));
     }
@@ -1694,14 +1730,14 @@ mod tests {
             format!("file://{}", sums.display()),
         ] {
             assert!(matches!(
-                try_fetch_bytes(&u, Some(&allowed)),
+                try_fetch_bytes(&u, Some(&allowed), &|_| {}),
                 Err(Error::FileUrlNotAllowed { .. })
             ));
             assert!(matches!(
-                try_fetch_text(&u, Some(&allowed)),
+                try_fetch_text(&u, Some(&allowed), &|_| {}),
                 Err(Error::FileUrlNotAllowed { .. })
             ));
-            assert!(try_fetch_bytes(&u, None).unwrap().is_some());
+            assert!(try_fetch_bytes(&u, None, &|_| {}).unwrap().is_some());
         }
     }
 
@@ -1798,6 +1834,80 @@ mod tests {
             }
             other => panic!("expected GpgSignatureInvalid, got {other:?}"),
         }
+    }
+
+    /// Serves the payload at /p.tar.gz and answers `side` with 503 for the
+    /// first `fails` requests, then `body`. Counts requests per path.
+    fn stub_flaky_sidecar(
+        side: &'static str,
+        fails: usize,
+        body: &'static [u8],
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&log);
+        let base = stub("127.0.0.1", move |_, path| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(path.to_string());
+            let n = seen.iter().filter(|p| *p == path).count();
+            match path {
+                "/p.tar.gz" => resp(200, "", P_BODY),
+                p if p == side && n <= fails => resp(503, "", b""),
+                p if p == side => resp(200, "", body),
+                _ => resp(404, "", b""),
+            }
+        });
+        (base, log)
+    }
+
+    fn hits(log: &std::sync::Mutex<Vec<String>>, path: &str) -> usize {
+        log.lock().unwrap().iter().filter(|p| *p == path).count()
+    }
+
+    /// A 650 MB payload must not be streamed again because its 1 KB
+    /// sidecar blipped.
+    #[test]
+    fn a_failing_sidecar_is_retried_without_the_payload() {
+        let (base, log) = stub_flaky_sidecar("/p.tar.gz.sha256", usize::MAX, b"");
+        let tmp = tempdir().unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let slept = std::cell::RefCell::new(Vec::new());
+        let out = fetch_with_sleep(
+            &FetchRequest {
+                url: &format!("{base}/p.tar.gz"),
+                verification: Verification::Auto,
+                destination: &dest,
+                max_bytes: None,
+                allowed_hosts: None,
+            },
+            |d| slept.borrow_mut().push(d.as_secs()),
+        );
+        assert!(matches!(out, Err(Error::HttpStatus { status: 503, .. })), "got {out:?}");
+        assert_eq!(hits(&log, "/p.tar.gz"), 1);
+        assert_eq!(hits(&log, "/p.tar.gz.sha256"), DEFAULT_FETCH_ATTEMPTS as usize);
+        assert_eq!(*slept.borrow(), [2, 4, 8]);
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn a_signature_that_recovers_verifies_after_one_payload_fetch() {
+        let tmp = tempdir().unwrap();
+        let (secret, armored) = make_test_key();
+        let keyring = write_payload(tmp.path(), "k.asc", armored.as_bytes());
+        let sig = leak(sign_detached(&secret, P_BODY));
+        let (base, log) = stub_flaky_sidecar("/p.tar.gz.sig", 2, sig);
+        let sig_url = format!("{base}/p.tar.gz.sig");
+        let out = fetch_under_policy(
+            &format!("{base}/p.tar.gz"),
+            Verification::GpgSig {
+                sig_url: &sig_url,
+                keyring: &keyring,
+                validity: KeyValidity::Now,
+            },
+        )
+        .unwrap();
+        assert!(matches!(out.verification, VerificationOutcome::Verified { method: "gpg_sig", .. }));
+        assert_eq!(hits(&log, "/p.tar.gz"), 1);
+        assert_eq!(hits(&log, "/p.tar.gz.sig"), 3);
     }
 
     /// A 5xx on a sidecar is a server fault, not an absent checksum.
