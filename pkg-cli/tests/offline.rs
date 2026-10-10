@@ -301,6 +301,30 @@ fn an_unchanged_sibling_subpkg_rides_along_instead_of_being_removed() {
     );
 }
 
+/// A release bump that reproduced byte-identically is still a move. Online,
+/// `pkg upgrade` rewrites the label; a bundle that skipped it left the
+/// air-gapped side on the old label with check-update offering the new one
+/// forever. It ships, bytes and all, and the plan is the relabel.
+#[test]
+fn a_reproduced_release_bump_ships_and_relabels() {
+    let env = Env::new();
+    let old = env.pkg("ncurses", "lib", "6.6", 19, b"same bytes");
+    let new = env.pkg("ncurses", "lib", "6.6", 20, b"same bytes");
+    assert_eq!(old.manifest.payload.sha256, new.manifest.payload.sha256);
+    env.publish(&old);
+    env.publish(&new);
+    env.install(&old);
+    env.pin(&[("ncurses", "6.6", 20)]);
+
+    ok(&env.export_pins(&[]));
+    let built = ok(&env.bundle_create(&[]));
+    assert!(built.contains("1 package(s)"), "{built}");
+    assert!(env.bundle_path().is_file(), "bundle not written");
+
+    let plan = ok(&env.offline_upgrade(&[]));
+    assert!(plan.contains("ncurses/lib 6.6-19 -> 6.6-20"), "the plan relabels: {plan}");
+}
+
 /// The other half of that rule: when the pinned build genuinely no longer
 /// carries a subpkg, it is removed.
 #[test]

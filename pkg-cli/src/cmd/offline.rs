@@ -234,16 +234,17 @@ fn converge_goals(chain: &chain::RepoChain, pins: &PinsFile) -> (Vec<Goal>, Vec<
     (goals, held.into_iter().collect())
 }
 
-/// Names whose payload digest (not N-V-R) moved. Every resolved subpkg of such
-/// a name ships: the receiver pins from the bundle's contents and would remove
-/// an unchanged sibling left out.
+/// Names whose payload digest or label moved: a same-bytes release bump is a
+/// relabel the receiver must make. Every resolved subpkg of such a name ships:
+/// the receiver pins from the bundle's contents and would remove an unchanged
+/// sibling left out.
 fn delta_names<'a>(selected: &'a [Selected], pins: &PinsFile) -> BTreeSet<&'a str> {
     let have = pins.by_id();
     let mut ship = BTreeSet::new();
     for s in selected {
         let moved = match have.get(&(s.id.name.as_str(), s.id.subpkg.as_str())) {
             None => true,
-            Some(e) => e.sha256 != s.digest,
+            Some(e) => e.sha256 != s.digest || e.version != s.version || e.release != s.release,
         };
         if moved {
             ship.insert(s.id.name.as_str());
@@ -810,15 +811,23 @@ mod tests {
         assert_eq!(delta_names(&selected, &pins), ["coreutils"].into_iter().collect());
     }
 
-    /// The symmetric case, and the one the dogfood VM caught: a release bump
-    /// that reproduced byte-identically is not work. Shipping it means the
-    /// receiving side declines to install what it was just handed, because its
-    /// resolver skips a converge goal whose digest already matches.
+    /// A release bump that reproduced byte-identically is still a move: the
+    /// receiving side's resolver relabels a same-digest goal, and a label
+    /// left behind strands a sibling's `=<version>` require. ncurses 6.6-19
+    /// -> 6.6-20 was skipped here and left an air-gapped machine offered an
+    /// update no bundle would carry.
     #[test]
-    fn a_release_bump_that_reproduced_identical_bytes_does_not_ship() {
-        let pins = pins_of(&[("systemd", "bin", "261.2", 5, &d(A))]);
-        let selected = [sel("systemd", "bin", "261.2", 6, &d(A))];
-        assert!(delta_names(&selected, &pins).is_empty());
+    fn a_release_bump_that_reproduced_identical_bytes_ships() {
+        let pins = pins_of(&[("ncurses", "lib", "6.6", 19, &d(A))]);
+        let selected = [sel("ncurses", "lib", "6.6", 20, &d(A))];
+        assert_eq!(delta_names(&selected, &pins), ["ncurses"].into_iter().collect());
+    }
+
+    #[test]
+    fn a_version_bump_that_reproduced_identical_bytes_ships() {
+        let pins = pins_of(&[("tzdata", "data", "2026c", 1, &d(A))]);
+        let selected = [sel("tzdata", "data", "2026d", 1, &d(A))];
+        assert_eq!(delta_names(&selected, &pins), ["tzdata"].into_iter().collect());
     }
 
     /// ... but a byte-identical sibling still rides along when something else
