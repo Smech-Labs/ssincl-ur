@@ -345,9 +345,14 @@ mod tests {
             "v4.public.AAAA".to_string(),
             "v4.public.AAAA.".to_string(),
             format!("v4.public.{short_body}"),
-            format!("v4.public.{long_body}"),
-            format!("v4.public.{long_body}."),
         ] {
+            // Refused by the shape guard, not by catch_unwind after a panic.
+            assert!(
+                matches!(v.verify(&t), Err(Error::Verify { ref reason }) if reason == "malformed token"),
+                "{t}"
+            );
+        }
+        for t in [format!("v4.public.{long_body}"), format!("v4.public.{long_body}.")] {
             assert!(matches!(v.verify(&t), Err(Error::Verify { .. })), "{t}");
         }
     }
@@ -417,6 +422,9 @@ mod tests {
         assert!(!well_formed_v4_public(&token.replacen("v4.", "v3.", 1)));
         assert!(!well_formed_v4_public(&token.replacen(".public.", ".local.", 1)));
         assert!(!well_formed_v4_public(&format!("{token}.a.b")));
+        let body = |n| format!("v4.public.{}", "A".repeat(n));
+        assert!(!well_formed_v4_public(&body(MIN_V4_PUBLIC_BODY_CHARS - 1)));
+        assert!(well_formed_v4_public(&body(MIN_V4_PUBLIC_BODY_CHARS)));
     }
 
     #[test]
