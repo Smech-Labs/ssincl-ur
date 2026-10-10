@@ -23,6 +23,9 @@ pub enum Error {
     #[error("response exceeded max_bytes={max_bytes}")]
     TooLarge { max_bytes: u64 },
 
+    #[error("sidecar {url} exceeded {max_bytes} bytes")]
+    SidecarTooLarge { url: String, max_bytes: u64 },
+
     #[error("unsupported URL scheme {0:?}; expected http, https, or file")]
     UnsupportedScheme(String),
 

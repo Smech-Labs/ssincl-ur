@@ -226,20 +226,13 @@ fn stream_into(
     mut tee: Option<&mut Vec<u8>>,
     allowed_hosts: Option<&[String]>,
 ) -> Result<(String, u64), Error> {
-    let network = matches!(scheme_of(url)?, "http" | "https");
-    let mut reader: Box<dyn Read> = open_url_for_read(url, allowed_hosts)?;
+    let (mut reader, read_error) = open_url_for_read(url, allowed_hosts)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
 
     loop {
-        let n = reader.read(&mut buf).map_err(|e| {
-            if network {
-                Error::Http(format!("reading body: {e}"))
-            } else {
-                Error::Io(e)
-            }
-        })?;
+        let n = reader.read(&mut buf).map_err(&read_error)?;
         if n == 0 {
             break;
         }
@@ -257,19 +250,36 @@ fn stream_into(
     Ok((sha256, total))
 }
 
-fn open_url_for_read(url: &str, allowed_hosts: Option<&[String]>) -> Result<Box<dyn Read>, Error> {
+/// Maps a read error to the retry taxonomy: a network read is a transport
+/// fault (retried), a local one is not.
+type ReadError = Box<dyn Fn(std::io::Error) -> Error>;
+
+fn open_url_for_read(
+    url: &str,
+    allowed_hosts: Option<&[String]>,
+) -> Result<(Box<dyn Read>, ReadError), Error> {
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
             let resp = http_get(url).call().map_err(|e| http_error(url, e))?;
             check_final_host(url, resp.get_url(), allowed_hosts)?;
-            Ok(Box::new(resp.into_reader()))
+            Ok((
+                Box::new(resp.into_reader()),
+                Box::new(|e| Error::Http(format!("reading body: {e}"))),
+            ))
         }
         "file" => {
             refuse_file_under_policy(url, allowed_hosts)?;
             let path = file_url_to_path(url)?;
             let f = File::open(&path).map_err(path_io("source file", &path))?;
-            Ok(Box::new(f))
+            Ok((
+                Box::new(f),
+                Box::new(move |source| Error::PathIo {
+                    what: "source file",
+                    path: path.clone(),
+                    source,
+                }),
+            ))
         }
         other => Err(Error::UnsupportedScheme(other.to_string())),
     }
@@ -736,6 +746,7 @@ fn http_error(url: &str, e: ureq::Error) -> Error {
 const SIDECAR_MAX_BYTES: u64 = 1 << 20;
 
 fn read_capped(
+    url: &str,
     reader: impl Read,
     on_err: impl FnOnce(std::io::Error) -> Error,
 ) -> Result<Vec<u8>, Error> {
@@ -745,15 +756,16 @@ fn read_capped(
         .read_to_end(&mut buf)
         .map_err(on_err)?;
     if buf.len() as u64 > SIDECAR_MAX_BYTES {
-        return Err(Error::TooLarge {
+        return Err(Error::SidecarTooLarge {
+            url: url.to_string(),
             max_bytes: SIDECAR_MAX_BYTES,
         });
     }
     Ok(buf)
 }
 
-fn read_body(resp: ureq::Response) -> Result<Vec<u8>, Error> {
-    read_capped(resp.into_reader(), |e| {
+fn read_body(url: &str, resp: ureq::Response) -> Result<Vec<u8>, Error> {
+    read_capped(url, resp.into_reader(), |e| {
         Error::Http(format!("reading body: {e}"))
     })
 }
@@ -761,7 +773,7 @@ fn read_body(resp: ureq::Response) -> Result<Vec<u8>, Error> {
 fn read_sidecar_file(url: &str) -> Result<Option<Vec<u8>>, Error> {
     let path = file_url_to_path(url)?;
     match File::open(&path) {
-        Ok(f) => read_capped(f, path_io("sidecar file", &path)).map(Some),
+        Ok(f) => read_capped(url, f, path_io("sidecar file", &path)).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(path_io("sidecar file", &path)(e)),
     }
@@ -779,7 +791,7 @@ fn try_fetch_sidecar(
             match http_get(url).call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
-                    read_body(resp).map(Some)
+                    read_body(url, resp).map(Some)
                 }
                 Err(ureq::Error::Status(s, _)) if absent(s) => Ok(None),
                 Err(e) => Err(http_error(url, e)),
@@ -1266,10 +1278,12 @@ mod tests {
     fn an_oversized_http_sidecar_is_refused_once() {
         let big: &'static [u8] = vec![b'a'; SIDECAR_MAX_BYTES as usize + 1].leak();
         let (out, hits, slept) = counted_fetch(200, big, None, Verification::Auto);
-        match out {
-            Err(Error::TooLarge { max_bytes }) => assert_eq!(max_bytes, SIDECAR_MAX_BYTES),
-            other => panic!("expected TooLarge, got {other:?}"),
+        let err = out.unwrap_err();
+        match &err {
+            Error::SidecarTooLarge { max_bytes, .. } => assert_eq!(*max_bytes, SIDECAR_MAX_BYTES),
+            other => panic!("expected SidecarTooLarge, got {other:?}"),
         }
+        assert!(err.to_string().contains("/f.tar.xz.sha256"), "{err}");
         assert_eq!((hits, slept.len()), (2, 0));
     }
 
@@ -1281,11 +1295,11 @@ mod tests {
         assert!(try_fetch_text(&file_url(&at_cap), None).unwrap().is_some());
         assert!(matches!(
             try_fetch_text(&file_url(&over), None),
-            Err(Error::TooLarge { .. })
+            Err(Error::SidecarTooLarge { .. })
         ));
         assert!(matches!(
             try_fetch_bytes(&file_url(&over), None),
-            Err(Error::TooLarge { .. })
+            Err(Error::SidecarTooLarge { .. })
         ));
     }
 
@@ -1327,6 +1341,7 @@ mod tests {
         // Local: a missing keyring or a full disk will not heal by itself.
         assert!(!is_retryable(&Error::Io(std::io::Error::other("ENOSPC"))));
         assert!(!is_retryable(&Error::TooLarge { max_bytes: 1 }));
+        assert!(!is_retryable(&Error::SidecarTooLarge { url: "u".into(), max_bytes: 1 }));
         // Deterministic: the same server returns the same wrong bytes,
         // and retrying would mask a persistent substitution.
         assert!(!is_retryable(&Error::Sha256Mismatch {
@@ -3295,6 +3310,27 @@ mod tests {
         ));
         let missing = file_url(&tmp.path().join("missing.sha256"));
         assert!(read_sidecar_file(&missing).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_payload_read_error_names_the_source_file() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path().join("src.tar.gz");
+        std::fs::create_dir(&dir).unwrap();
+        let dest = tmp.path().join("dest.bin");
+        let err = fetch(&FetchRequest {
+            url: &file_url(&dir),
+            verification: Verification::None,
+            destination: &dest,
+            max_bytes: None,
+            allowed_hosts: None,
+        })
+        .unwrap_err();
+        match err {
+            Error::PathIo { what: "source file", path, .. } => assert_eq!(path, dir),
+            other => panic!("expected PathIo source file, got {other:?}"),
+        }
+        assert!(!dest.exists());
     }
 
     #[test]
