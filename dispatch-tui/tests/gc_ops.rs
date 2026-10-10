@@ -17,6 +17,7 @@ struct Fx {
     _dir: tempfile::TempDir,
     root: PathBuf,
     topo: Topology,
+    signer: pkg_tuf::Signer,
 }
 
 fn item(dir: &Path, subpkg: &str, version: &str) -> PublishItem {
@@ -42,6 +43,20 @@ fn item(dir: &Path, subpkg: &str, version: &str) -> PublishItem {
 /// ca-trust 1.2.4-1 current and 1.1.0-1 retracted, so 1.1.0's two payloads
 /// are orphans.
 fn fixture() -> Fx {
+    let fx = fixture_unretracted();
+    retract_1_1_0(&fx);
+    fx
+}
+
+fn retract_1_1_0(fx: &Fx) {
+    Repo::open(&fx.root)
+        .unwrap()
+        .retract_package_nvra(&fx.signer, "ca-trust", "1.1.0", 1, "x86_64")
+        .unwrap();
+}
+
+/// Both builds published, 1.2.4-1 current, nothing retracted yet.
+fn fixture_unretracted() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repos").join(REPO);
     let (_, private) = pkg_sign::generate();
@@ -66,13 +81,12 @@ fn fixture() -> Fx {
         ..Default::default()
     };
     repo.publish_layer(&[], Some(&pins), Some(&signer)).unwrap();
-    repo.retract_package_nvra(&signer, "ca-trust", "1.1.0", 1, "x86_64")
-        .unwrap();
     let topo = topology(&root, None);
     Fx {
         _dir: dir,
         root,
         topo,
+        signer,
     }
 }
 
@@ -172,7 +186,8 @@ fn a_fresh_orphan_is_kept_by_the_window() {
             store: "data".into(),
             reap: 0,
             reap_bytes: 0,
-            young: 2
+            young: 2,
+            held: 0,
         }
     );
     assert!(plan.is_empty());
@@ -199,6 +214,18 @@ fn an_old_orphan_is_planned_then_reaped_and_current_payloads_stay() {
 
     let again = gc::plan(&fx.topo, REPO, DEFAULT_MIN_AGE).unwrap();
     assert!(again.is_empty());
+}
+
+#[test]
+fn a_payload_retracted_after_a_long_life_waits_out_the_floor() {
+    let fx = fixture_unretracted();
+    let old = [blob(&fx.root, "bin-1.1.0"), blob(&fx.root, "debug-1.1.0")];
+    for p in &old {
+        age(p, DEFAULT_MIN_AGE * 30);
+    }
+    retract_1_1_0(&fx);
+    let plan = gc::plan(&fx.topo, REPO, gc::MIN_AGE_FLOOR).unwrap();
+    assert_eq!((data(&plan).reap, data(&plan).young), (0, 2));
 }
 
 #[test]
@@ -261,10 +288,10 @@ fn every_store_is_tallied_and_apply_reaps_what_the_plan_counts() {
     assert_eq!(sources.reap_bytes, b"stray.tar.xz".len() as u64);
     let lic = store(&plan, "license-refs");
     assert_eq!((lic.reap, lic.young), (0, 1));
-    assert_eq!(plan.orphan_records, 1);
+    assert_eq!(store(&plan, "provenance").reap, 1);
 
     let stats = gc::apply(&plan).unwrap();
-    assert_eq!(stats.deleted, plan.reap() + plan.orphan_records);
+    assert_eq!(stats.deleted, plan.reap());
     assert!(!record.exists() && !stray_src.exists());
     assert!(young_lic.exists());
 }
@@ -278,8 +305,9 @@ fn a_record_inside_its_license_window_is_held_not_reaped() {
         .as_secs();
     let record = retracted_record(&fx.root, now, DEFAULT_MIN_AGE * 2);
     let plan = gc::plan(&fx.topo, REPO, DEFAULT_MIN_AGE).unwrap();
-    assert_eq!(plan.orphan_records, 1);
+    let records = store(&plan, "provenance");
+    assert_eq!((records.reap, records.held), (0, 1));
     let stats = gc::apply(&plan).unwrap();
-    assert_eq!(stats.deleted, plan.reap(), "the plan counts the record, gc holds it");
+    assert_eq!(stats.deleted, plan.reap());
     assert!(record.exists());
 }

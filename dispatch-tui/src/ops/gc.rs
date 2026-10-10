@@ -3,24 +3,17 @@
 use crate::error::Error;
 use crate::ops::topology::Topology;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-/// The window a superseded metadata chain stays readable after a roll. Age is
-/// the blob's mtime, i.e. when it was written, not when it lost its last
-/// reference: a payload published long ago and retracted just now reaps on
-/// the next pass, floor or not.
+/// The window a superseded metadata chain stays readable after a roll. A
+/// retraction restarts its payload's age, so a client that read the old chain
+/// just before it can still fetch the payload; gc never reaps inside this.
 pub const MIN_AGE_FLOOR: Duration = repo_server::METADATA_RETENTION;
 
 pub const DEFAULT_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Store {
-    pub store: String,
-    pub reap: usize,
-    pub reap_bytes: u64,
-    /// Orphans younger than the window: left for a later pass.
-    pub young: usize,
-}
+/// repo-server's own per-store judgement, so the plan and gc cannot disagree.
+pub use repo_server::GcStore as Store;
 
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -28,9 +21,6 @@ pub struct Plan {
     pub root: PathBuf,
     pub min_age: Duration,
     pub stores: Vec<Store>,
-    /// Stub-less provenance records. gc holds each while a source it roots is
-    /// inside that source's license window, so how many reap is decided there.
-    pub orphan_records: usize,
 }
 
 impl Plan {
@@ -43,7 +33,7 @@ impl Plan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.reap() == 0 && self.orphan_records == 0
+        self.reap() == 0
     }
 }
 
@@ -59,8 +49,8 @@ pub fn parse_min_age(s: &str) -> Result<Duration, Error> {
     let age = Duration::from_secs(n.saturating_mul(unit));
     if age < MIN_AGE_FLOOR {
         return Err(Error::refused(format!(
-            "a min-age under {}h is shorter than a superseded metadata chain \
-             stays served, so it would reap a payload just published",
+            "a min-age under {}h would reap a payload a client reading the \
+             previous metadata chain can still be fetching",
             MIN_AGE_FLOOR.as_secs() / 3600
         )));
     }
@@ -81,51 +71,25 @@ pub fn plan(topo: &Topology, repo: &str, min_age: Duration) -> Result<Plan, Erro
              runs at the source and the next mirror push drops what it reaped."
         )));
     }
-    let report = repo_server::Repo::open(&t.root)?.validate()?;
-    let malformed: Vec<String> = report
-        .malformed_records
-        .iter()
-        .chain(&report.malformed_stubs)
-        .map(|p| p.display().to_string())
-        .collect();
-    if !malformed.is_empty() {
-        return Err(Error::refused(format!(
-            "{repo} has {} provenance record(s) or stub(s) that do not parse ({}). \
-             What they pin would look unreferenced, so gc refuses until they are \
-             fixed or removed.",
-            malformed.len(),
-            malformed.join(", ")
-        )));
-    }
-
-    let now = SystemTime::now();
-    let tally = |store: &str, orphans: &[repo_server::OrphanBlob]| {
-        let mut s = Store {
-            store: store.to_string(),
-            ..Default::default()
-        };
-        for o in orphans {
-            if now.duration_since(o.mtime).unwrap_or_default() < min_age {
-                s.young += 1;
-            } else {
-                s.reap += 1;
-                s.reap_bytes = s.reap_bytes.saturating_add(o.size);
-            }
+    let stores = match repo_server::Repo::open(&t.root)?.gc_plan(min_age) {
+        Ok(stores) => stores,
+        Err(repo_server::Error::GcRefused { malformed }) => {
+            let malformed: Vec<String> = malformed.iter().map(|p| p.display().to_string()).collect();
+            return Err(Error::refused(format!(
+                "{repo} has {} provenance record(s) or stub(s) that do not parse ({}). \
+                 What they pin would look unreferenced, so gc refuses until they are \
+                 fixed or removed.",
+                malformed.len(),
+                malformed.join(", ")
+            )));
         }
-        s
+        Err(e) => return Err(e.into()),
     };
-    let mut stores = vec![
-        tally("data", &report.orphan_blobs),
-        tally("sources", &report.orphan_sources),
-    ];
-    stores.extend(report.aux_stores.iter().map(|a| tally(a.store, &a.orphans)));
-
     Ok(Plan {
         repo: repo.to_string(),
         root: t.root.clone(),
         min_age,
         stores,
-        orphan_records: report.orphan_records.len(),
     })
 }
 

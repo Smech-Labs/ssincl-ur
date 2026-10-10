@@ -77,9 +77,8 @@ usage: dispatch-tui [--root PATH] [<command>]
                         delete the payload, source and record blobs nothing
                         in <repo> references any more, such as what a
                         retraction left behind, once older than the min-age
-                        (default 24h, floor 1h). Age counts from when a blob
-                        was written, not from the retraction. Prints the plan
-                        and stops unless --yes.
+                        (default 24h, floor 1h). A retraction restarts its
+                        payload's age. Prints the plan and stops unless --yes.
   version
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
@@ -1058,26 +1057,25 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
     let hours = plan.min_age.as_secs() / 3600;
     outln!(io, "gc {} (min-age {hours}h)", plan.repo);
     for s in &plan.stores {
-        if s.reap + s.young == 0 {
+        if s.reap + s.young + s.held == 0 {
             continue;
         }
+        let mut kept = String::new();
+        if s.young > 0 {
+            kept += &format!("; {} younger than {hours}h kept", s.young);
+        }
+        if s.held > 0 {
+            kept += &format!(
+                "; {} held while a source they root is inside its license window \
+                 (2y copyleft, 6mo other)",
+                s.held
+            );
+        }
         outln!(io, 
-            "  - {:<13} {} orphan(s) to delete, {}{}",
+            "  - {:<13} {} orphan(s) to delete, {}{kept}",
             format!("{}/", s.store),
             s.reap,
             human(s.reap_bytes),
-            if s.young > 0 {
-                format!("; {} younger than {hours}h kept", s.young)
-            } else {
-                String::new()
-            }
-        );
-    }
-    if plan.orphan_records > 0 {
-        outln!(io, 
-            "  - provenance/   {} stub-less record(s): each kept while a source it \
-             roots is inside its license window (2y copyleft, 6mo other), else deleted",
-            plan.orphan_records
         );
     }
     if plan.is_empty() {
