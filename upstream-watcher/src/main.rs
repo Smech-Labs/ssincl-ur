@@ -1237,17 +1237,9 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
             Err(e) => println!("pkgversion({name:?}): {e}"),
         }
     }
-    let on_track: Vec<&str> = seen
-        .iter()
-        .map(String::as_str)
-        .filter(|v| entry.on_track(v).unwrap_or(false))
-        .collect();
-    if entry.track.is_some() {
-        println!("\ntrack kept {} of {}", on_track.len(), seen.len());
-        if on_track.is_empty() {
-            println!("  the predicate rejects every observed version -- it is pinning a");
-            println!("  series upstream no longer publishes, or reading the wrong field");
-        }
+    let (on_track, report) = track_report(&entry, &seen);
+    for line in report {
+        println!("{line}");
     }
     let Some(newest) = latest_of(on_track.iter().copied()) else {
         println!("\nno on-track version to bump to");
@@ -1369,9 +1361,84 @@ fn assign_cmd(args: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The observed versions `entry`'s track keeps, and what `check` says
+/// about them. A track that fails to evaluate is reported as the error,
+/// never as a predicate that rejects everything.
+fn track_report<'a>(entry: &WatchEntry, seen: &'a [String]) -> (Vec<&'a str>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut first_err = None;
+    let mut errors = 0;
+    for v in seen {
+        match entry.on_track(v) {
+            Ok(true) => kept.push(v.as_str()),
+            Ok(false) => {}
+            Err(e) => {
+                errors += 1;
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    if entry.track.is_some() {
+        lines.push(format!("\ntrack kept {} of {}", kept.len(), seen.len()));
+        if let Some(e) = first_err {
+            lines.push(format!("  track error on {errors} of {}: {e}", seen.len()));
+        } else if kept.is_empty() {
+            lines.push("  the predicate rejects every observed version -- it is pinning a".into());
+            lines.push("  series upstream no longer publishes, or reading the wrong field".into());
+        }
+    }
+    (kept, lines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry_with_track(track: &str) -> WatchEntry {
+        WatchEntry {
+            name: "t".into(),
+            closure: "check".into(),
+            upstream_note: String::new(),
+            track: Some(Track::parse(track).unwrap()),
+            published: Default::default(),
+            pack: None,
+            unpack: None,
+            config: WatchConfig {
+                source_kind: SourceKind::CratesIo { crate_name: "t".into() },
+                upstream_url: String::new(),
+                recipe_dir: PathBuf::from("/nonexistent/t"),
+                state_root: PathBuf::from("/nonexistent"),
+                poll_interval: Duration::from_secs(0),
+            },
+            origin: "test".into(),
+            cause: None,
+            rust_root: false,
+            rust_member: None,
+        }
+    }
+
+    #[test]
+    fn check_names_a_track_runtime_error_instead_of_the_rejection_hint() {
+        let seen = args(&["1.0.0", "1.1.0"]);
+        let (kept, lines) = track_report(&entry_with_track("return v.nosuch.x == 1"), &seen);
+        assert!(kept.is_empty());
+        let text = lines.join("\n");
+        assert!(text.contains("track error on 2 of 2: track predicate: "), "{text}");
+        assert!(!text.contains("rejects every observed version"), "{text}");
+    }
+
+    #[test]
+    fn check_keeps_the_rejection_hint_for_a_predicate_that_says_no() {
+        let seen = args(&["1.0.0", "2.0.0"]);
+        let (kept, lines) = track_report(&entry_with_track("return v.major == 2"), &seen);
+        assert_eq!(kept, ["2.0.0"]);
+        assert!(!lines.join("\n").contains("rejects every"));
+        let (kept, lines) = track_report(&entry_with_track("return v.major == 9"), &seen);
+        assert!(kept.is_empty());
+        let text = lines.join("\n");
+        assert!(text.contains("rejects every observed version") && !text.contains("track error"), "{text}");
+    }
 
     #[test]
     fn success_age_reads_in_weeks_past_the_first_one() {
