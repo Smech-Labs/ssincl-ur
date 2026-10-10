@@ -74,6 +74,19 @@ impl World {
         w
     }
 
+    /// A multi-installable build of `name`, published beside the others; each
+    /// version owns its own file, as kernels do.
+    fn publish_multi(&mut self, key: &'static str, name: &str, version: &str) {
+        let path = format!("/usr/lib/{name}/{version}/marker");
+        let content = format!("{name} {version}");
+        let mut m = manifest_with_one_file(name, version, &path, content.as_bytes());
+        m.multi_installable.enabled = true;
+        let (m, payload) = build_payload(m, &path, content.as_bytes());
+        write_manifest_canonical(&self.base, &m);
+        write_payload_canonical(&self.base, &m.payload.sha256, &payload);
+        self.builds.push((key, m));
+    }
+
     fn m(&self, key: &str) -> &Manifest {
         &self.builds.iter().find(|(k, _)| *k == key).unwrap().1
     }
@@ -338,4 +351,31 @@ fn a_rollback_pins_file_whose_rollback_never_committed_is_ignored_and_cleared() 
     let out = w.pkg(&["pin", "keep"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!w.pins_d.join("rollback-9.toml").exists(), "the next writer removes it");
+}
+
+/// F1/F3 of the 2026-10-06 pkg-cli review: the most common rollback, "undo
+/// the kernel I just installed", left the new one installed and committed.
+#[test]
+fn rollback_removes_a_multi_installable_variant_the_target_does_not_name() {
+    let mut w = World::new();
+    w.publish_multi("k-1", "k", "1.0");
+    w.publish_multi("k-2", "k", "2.0");
+    w.converge(&["up-2", "keep-1", "k-1"]);
+    w.converge(&["up-2", "keep-1", "k-1", "k-2"]);
+    let versions = |w: &World| -> Vec<String> {
+        let state = pkg_state::open_readonly(&w.state).unwrap();
+        let mut v: Vec<String> =
+            state.list().filter(|(id, _)| id.name == "k").map(|(_, m)| m.package.version.clone()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(versions(&w), ["1.0", "2.0"]);
+
+    w.rollback(None, false).expect("rollback");
+    assert_eq!(versions(&w), ["1.0"], "the variant installed after #3 is gone");
+    let h = w.history();
+    let live = h.newest().unwrap().state_after.clone();
+    assert_eq!(live, h.snapshot(3).unwrap().unwrap().state, "converged onto #3 exactly");
+    assert!(!w.rootfs.join("usr/lib/k/2.0/marker").exists());
+    assert!(!pins_file(&w.pins_d, "rollback-5.toml").contains("name = \"k\""), "no pin for a multi-installable name");
 }

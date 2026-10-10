@@ -83,17 +83,14 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     pins.refuse_moves(&located.selected)?;
 
     let goals = goals(&located.selected, &installed);
-    let new_pins = if args.transient {
-        Vec::new()
-    } else {
-        pins_for(&target, &pins, local_pins::below_full(&chain))
-    };
+    let wanted = pins_for(&target, &pins, local_pins::below_full(&chain));
+    let (new_pins, forward) = if args.transient { (Vec::new(), wanted.len()) } else { (wanted, 0) };
     let pinned: Vec<String> = new_pins.iter().map(|p| p.name.clone()).collect();
-    let forward = if args.transient {
-        pins_for(&target, &pins, local_pins::below_full(&chain)).len()
-    } else {
-        0
-    };
+    for name in target.installed.iter().filter(|e| e.variant.is_some()).map(|e| &e.name).collect::<BTreeSet<_>>() {
+        if !ctx.json && !args.transient {
+            println!("{name} is multi-installable; not pinned");
+        }
+    }
 
     if !ctx.json {
         println!(
@@ -145,6 +142,19 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         ..crate::common::history::context("rollback")
     };
 
+    // The record's state_after is whatever got installed, so a rollback that
+    // fell short would otherwise commit looking like a success.
+    let after = || -> Result<super::upgrade::JsonFields, Error> {
+        let state =
+            pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
+        if live != target.state {
+            return Err(Error::Install(format!(
+                "the rollback committed, but the installed set is not the state after #{to}"
+            )));
+        }
+        Ok(super::upgrade::JsonFields::new())
+    };
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &located.index)?;
     let run = super::upgrade::ApplyRun {
@@ -160,6 +170,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
             ..Default::default()
         },
         before_commit: std::cell::Cell::new(Some(before_commit)),
+        after_apply: Some(&after),
         context: Some(context),
         op: crate::common::confirm::Op::Rollback,
         ..Default::default()
@@ -191,13 +202,25 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
 }
 
 /// One converge per target subpackage; one removal per installed subpackage
-/// the target does not name.
+/// the target does not name. A multi-installable variant is named only by
+/// its own build: the kernel installed after the target shares its name and
+/// subpkg with the one the target keeps.
 fn goals(selected: &[Selected], installed: &[pkg_format::Manifest]) -> Vec<Goal> {
     let named: BTreeSet<(&str, &str)> =
         selected.iter().map(|s| (s.id.name.as_str(), s.id.subpkg.as_str())).collect();
+    let builds: BTreeSet<(&str, &str, &str, u32)> = selected
+        .iter()
+        .map(|s| (s.id.name.as_str(), s.id.subpkg.as_str(), s.version.as_str(), s.release))
+        .collect();
     let mut goals: Vec<Goal> = selected.iter().cloned().map(Goal::Converge).collect();
     for m in installed {
-        if named.contains(&(m.package.name.as_str(), m.package.subpkg.as_str())) {
+        let (name, subpkg) = (m.package.name.as_str(), m.package.subpkg.as_str());
+        let kept = if m.multi_installable.enabled {
+            builds.contains(&(name, subpkg, m.package.version.as_str(), m.package.release))
+        } else {
+            named.contains(&(name, subpkg))
+        };
+        if kept {
             continue;
         }
         goals.push(if m.multi_installable.enabled {
@@ -220,14 +243,17 @@ fn undone_pins(h: &History, to: u64, dir: &Path) -> Vec<PathBuf> {
 }
 
 /// A pin for every target name the chain would move off its target build,
-/// unless a remaining pin already holds it there.
+/// unless a remaining pin already holds it there. A multi-installable name
+/// gets none: a pin names one build, and `pkg pin` refuses them likewise.
 fn pins_for(
     target: &Snapshot,
     existing: &LocalPins,
     below: impl Fn(&str) -> Option<(String, String)>,
 ) -> Vec<Pin> {
+    let multi: BTreeSet<&str> =
+        target.installed.iter().filter(|e| e.variant.is_some()).map(|e| e.name.as_str()).collect();
     let mut by_name: BTreeMap<&str, Pin> = BTreeMap::new();
-    for e in &target.installed {
+    for e in target.installed.iter().filter(|e| !multi.contains(e.name.as_str())) {
         let p = by_name.entry(e.name.as_str()).or_insert_with(|| Pin {
             name: e.name.clone(),
             version: e.version.clone(),
