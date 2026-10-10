@@ -75,6 +75,38 @@
 
   // -- API helpers ---------------------------------------------------
 
+  // GET a /local/* read as {ok, status, reason, data}; an error also
+  // carries its parsed `body`. A 404 means the backing service is not
+  // configured unless `notFound` names what is missing instead; status
+  // 0 is a network failure.
+  async function localGet(path, notFound) {
+    try {
+      const r = await fetch(path, { headers: { Accept: "application/json" } });
+      if (r.ok) return { ok: true, status: r.status, data: await r.json() };
+      const body = await r.json().catch(() => null);
+      const fallback = r.status === 404 ? notFound || "not configured" : r.statusText;
+      return { ok: false, status: r.status, reason: (body && body.reason) || fallback, body };
+    } catch (e) {
+      return { ok: false, status: 0, reason: String((e && e.message) || e) };
+    }
+  }
+
+  // localGet for a read a view can do without: the data, or null.
+  async function localOrNull(path) {
+    const res = await localGet(path);
+    return res.ok ? res.data : null;
+  }
+
+  // localGet for a view that renders a thrown error: the data, or an
+  // Error whose notConfigured marks a 404.
+  async function localData(path) {
+    const res = await localGet(path);
+    if (res.ok) return res.data;
+    const err = new Error(res.reason);
+    err.notConfigured = res.status === 404;
+    throw err;
+  }
+
   // One request envelope: JSON in and out, the operator's token as the
   // bearer unless `tokenless`, and one error shape, `<status>: <reason>`,
   // which parseActionError reads. designer-api says `error`, the
@@ -2174,17 +2206,11 @@
     const [jobs, audit, designer, registries, packages, recipeMap, federation] = await Promise.all([
       api("/api/v1/jobs").catch(() => []),
       api("/api/v1/audit?limit=200").catch(() => []),
-      fetch("/local/designer", { headers: { Accept: "application/json" } })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+      localOrNull("/local/designer"),
       api("/api/v1/registries").catch(() => []),
-      fetch("/local/packages", { headers: { Accept: "application/json" } })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+      localOrNull("/local/packages"),
       fetchRecipeNvrMap(),
-      fetch("/local/federation", { headers: { Accept: "application/json" } })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+      localOrNull("/local/federation"),
     ]);
     const ctx = buildLinkContext(registries, packages);
     ctx.recipeMap = recipeMap;
@@ -2922,9 +2948,7 @@
         api("/api/v1/jobs"),
         fetchRecipeNvrMap(),
         api("/api/v1/runs").catch(() => []),
-        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+        localOrNull("/local/designer/run-index"),
       ]);
       const builds = groupBuilds(
         jobs,
@@ -3362,9 +3386,7 @@
         runJobs || api(`/api/v1/jobs?run_id=${encodeURIComponent(buildId)}`),
         fetchRecipeNvrMap(),
         api(`/api/v1/runs/${encodeURIComponent(buildId)}`).catch(() => null),
-        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+        localOrNull("/local/designer/run-index"),
       ]);
       // A designer-dispatched scratch build back-links to its target.
       const closure = runClosureMap(runIndex).get(buildId) || null;
@@ -3407,12 +3429,7 @@
   // -- no information lost.
   async function augmentRecipeMapFromRecipePath(recipePath, recipeMap) {
     try {
-      const r = await fetch(
-        `/local/recipe-nvr?path=${encodeURIComponent(recipePath)}`,
-        { headers: { Accept: "application/json" } },
-      );
-      if (!r.ok) return;
-      const nvr = await r.json();
+      const nvr = await localOrNull(`/local/recipe-nvr?path=${encodeURIComponent(recipePath)}`);
       if (nvr && nvr.name && nvr.version && nvr.release != null) {
         recipeMap.set(nvr.name, { version: nvr.version, release: nvr.release });
       }
@@ -3824,9 +3841,7 @@
         // Designer run-index: a scratch job's recipe link should land
         // on its designer target (the view with the recipe, attempts,
         // and contents), not the unrelated published-package page.
-        fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
+        localOrNull("/local/designer/run-index"),
       ]);
       // A job loaded in a terminal failure state marks its in-flight
       // phase red straight away (replay of a finished failed build).
@@ -4157,12 +4172,8 @@
         `&version=${encodeURIComponent(job.version)}` +
         `&release=${encodeURIComponent(job.release)}`
       : "";
-    return fetch(`/local/scratch?job=${encodeURIComponent(jobId)}${nvr}`, {
-      headers: { Accept: "application/json" },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => (d && d.attempts || []).find((a) => a.job_id === jobId) || null)
-      .catch(() => null);
+    return localOrNull(`/local/scratch?job=${encodeURIComponent(jobId)}${nvr}`)
+      .then((d) => ((d && d.attempts) || []).find((a) => a.job_id === jobId) || null);
   }
 
   // Per-job outputs table. Prefers the Job's own artifacts (they
@@ -4176,11 +4187,8 @@
   async function fetchRepoSizes(j, run) {
     if (!j || !j.recipe || !j.version) return null;
     try {
-      const r = await fetch(`/local/packages?name=${encodeURIComponent(j.recipe)}`, {
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) return null;
-      const d = await r.json();
+      const d = await localOrNull(`/local/packages?name=${encodeURIComponent(j.recipe)}`);
+      if (!d) return null;
       const pkg = (d.packages || []).find((p) => p.name === j.recipe);
       if (!pkg) return null;
       // Repo names nest ("Sandcastle/Common"); a run's stage_repo dashes them.
@@ -5688,18 +5696,13 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const r = await fetch("/local/candidates", {
-        headers: { Accept: "application/json" },
-      });
-      const d = await r.json().catch(() => ({}));
+      const res = await localGet("/local/candidates");
       clear(slot);
-      if (!r.ok) {
-        slot.appendChild(
-          h("p", { class: "empty" }, (d && d.error) || `error ${r.status}`),
-        );
+      if (!res.ok) {
+        slot.appendChild(h("p", { class: "empty" }, `no candidates: ${res.reason}`));
         return root;
       }
-      const rows = (d.candidates || []).filter(
+      const rows = (res.data.candidates || []).filter(
         (c) => c.state !== "promoted" && c.state !== "abandoned",
       );
       if (!rows.length) {
@@ -5809,34 +5812,15 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const r = await fetch("/local/catalog", {
-        headers: { Accept: "application/json" },
-      });
-      if (r.status === 404) {
+      const res = await localGet("/local/catalog");
+      if (!res.ok) {
         clear(slot);
-        const detail = await r.json().catch(() => ({ reason: "not configured" }));
-        slot.appendChild(
-          h(
-            "p",
-            { class: "empty" },
-            `no local catalog: ${detail.reason || "not configured"}`,
-          ),
-        );
+        slot.appendChild(res.status === 404
+          ? h("p", { class: "empty" }, `no local catalog: ${res.reason}`)
+          : h("div", { class: "err" }, `catalog validation failed: ${res.reason}`));
         return root;
       }
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        clear(slot);
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            `catalog validation failed: ${body && body.reason ? body.reason : r.statusText}`,
-          ),
-        );
-        return root;
-      }
-      const cat = await r.json();
+      const cat = res.data;
       const blessed = await fetchBlessed();
       clear(slot);
       slot.appendChild(renderCatalog(cat, blessed));
@@ -6090,22 +6074,13 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const r = await fetch("/local/federation", {
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
+      const res = await localGet("/local/federation");
+      if (!res.ok) {
         clear(slot);
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            `federation failed: ${body && body.reason ? body.reason : r.statusText}`,
-          ),
-        );
+        slot.appendChild(h("div", { class: "err" }, `federation failed: ${res.reason}`));
         return root;
       }
-      const data = await r.json();
+      const data = res.data;
       clear(slot);
       slot.appendChild(renderFederation(data));
       // Follow a running sync until it finishes; the next navigation
@@ -6238,14 +6213,9 @@
   // dispatcher-side record is the only truth. Never fatal: a tree with
   // nothing blessed just gets no badges.
   async function fetchBlessed() {
-    try {
-      const r = await fetch("/local/blessed", { headers: { Accept: "application/json" } });
-      if (!r.ok) return { set: new Set(), current: null };
-      const d = await r.json();
-      return { set: new Set(d.blessed || []), current: d.current || null };
-    } catch (e) {
-      return { set: new Set(), current: null };
-    }
+    const res = await localGet("/local/blessed");
+    const d = (res.ok && res.data) || {};
+    return { set: new Set(d.blessed || []), current: d.current || null };
   }
 
   // The deployment's canonical directories, from the compiled-in layout
@@ -6253,13 +6223,8 @@
   // to be on disk. Absent on an instance launched without a data-dir, which
   // costs a create form one suggestion and nothing else.
   async function fetchPaths() {
-    try {
-      const r = await fetch("/local/paths", { headers: { Accept: "application/json" } });
-      if (!r.ok) return {};
-      return await r.json();
-    } catch (e) {
-      return {};
-    }
+    const res = await localGet("/local/paths");
+    return (res.ok && res.data) || {};
   }
 
   // The badge every tab uses, so "blessed" reads identically in the
@@ -6308,19 +6273,8 @@
   // Same split as registries (daemon) against packages (local).
   // See docs/design/images.md and docs/design/image-store.md.
 
-  async function fetchImages() {
-    const r = await fetch("/local/images", { headers: { Accept: "application/json" } });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      const err = new Error(detail.reason || "not configured");
-      err.notConfigured = true;
-      throw err;
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      throw new Error(body && body.reason ? body.reason : r.statusText);
-    }
-    return r.json();
+  function fetchImages() {
+    return localData("/local/images");
   }
 
   // What the sweep would do with this composition right now. The wording
@@ -6744,23 +6698,15 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
 
-    let d;
-    try {
-      const r = await fetch(
-        `/local/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`,
-        { headers: { Accept: "application/json" } },
-      );
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        throw new Error(body && body.reason ? body.reason : r.statusText);
-      }
-      d = await r.json();
-    } catch (e) {
-      clear(slot);
-      slot.appendChild(h("p", { class: "empty" }, `${composition}/${buildId}: ${e.message}`));
+    const res = await localGet(
+      `/local/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`,
+    );
+    clear(slot);
+    if (!res.ok) {
+      slot.appendChild(h("p", { class: "empty" }, `${composition}/${buildId}: ${res.reason}`));
       return root;
     }
-    clear(slot);
+    const d = res.data;
 
     const m = d.manifest || {};
     slot.appendChild(
@@ -7318,19 +7264,8 @@
   // declares a sets/ dir, and unions them across the chain. The live
   // authoring view (what a curator has written), not the published
   // sets.json. See docs/design/package-sets.md.
-  async function fetchSets() {
-    const r = await fetch("/local/sets", { headers: { Accept: "application/json" } });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      const err = new Error(detail.reason || "not configured");
-      err.notConfigured = true;
-      throw err;
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      throw new Error(body && body.reason ? body.reason : r.statusText);
-    }
-    return r.json();
+  function fetchSets() {
+    return localData("/local/sets");
   }
 
   // A registry name rendered the app's way: id-registry colour, linking to
@@ -7564,30 +7499,15 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const r = await fetch("/local/stages", {
-        headers: { Accept: "application/json" },
-      });
-      if (r.status === 404) {
+      const res = await localGet("/local/stages");
+      if (!res.ok) {
         clear(slot);
-        const detail = await r.json().catch(() => ({ reason: "not configured" }));
-        slot.appendChild(
-          h("p", { class: "empty" }, `no local stages: ${detail.reason || "not configured"}`),
-        );
+        slot.appendChild(res.status === 404
+          ? h("p", { class: "empty" }, `no local stages: ${res.reason}`)
+          : h("div", { class: "err" }, `stages failed: ${res.reason}`));
         return root;
       }
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        clear(slot);
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            `stages failed: ${body && body.reason ? body.reason : r.statusText}`,
-          ),
-        );
-        return root;
-      }
-      const data = await r.json();
+      const data = res.data;
       const blessed = await fetchBlessed();
       clear(slot);
       slot.appendChild(renderStages(data, blessed));
@@ -7765,27 +7685,8 @@
   // Shared GET of /local/designer (the read-only journal view feeding
   // both the designer and closures pages). Fills `slot` with `render(d)`
   // or the matching empty / error state.
-  async function fetchDesigner() {
-    try {
-      const r = await fetch("/local/designer", {
-        headers: { Accept: "application/json" },
-      });
-      if (r.status === 404) {
-        const detail = await r.json().catch(() => ({ reason: "not configured" }));
-        return { ok: false, status: 404, reason: detail.reason || "not configured" };
-      }
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        return {
-          ok: false,
-          status: r.status,
-          reason: (body && body.reason) || r.statusText,
-        };
-      }
-      return { ok: true, data: await r.json() };
-    } catch (e) {
-      return { ok: false, status: 0, reason: String((e && e.message) || e) };
-    }
+  function fetchDesigner() {
+    return localGet("/local/designer");
   }
 
   async function loadDesignerInto(slot, render, pre) {
@@ -7834,9 +7735,7 @@
       // server's ceiling so an old-but-alive attempt is not flagged
       // just because its job aged past the default limit.
       api("/api/v1/jobs?limit=10000").catch(() => []),
-      fetch("/local/designer/run-index", { headers: { Accept: "application/json" } })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+      localOrNull("/local/designer/run-index"),
     ]);
     const scratch = buildScratchAgg(scratchRes, jobs, runIndex);
     clear(slot);
@@ -9583,23 +9482,14 @@
       clear(body);
       body.appendChild(h("p", { class: "note" }, "loading..."));
       try {
-        const r = await fetch(
-          `/local/recipe-files?path=${encodeURIComponent(recipePath)}`,
-          { headers: { Accept: "application/json" } },
-        );
-        const data = await r.json().catch(() => null);
+        const res = await localGet(`/local/recipe-files?path=${encodeURIComponent(recipePath)}`);
         clear(body);
-        if (!r.ok) {
+        if (!res.ok) {
           loaded = false;
-          body.appendChild(
-            h(
-              "div",
-              { class: "err" },
-              `read failed: ${data && data.reason ? data.reason : r.statusText}`,
-            ),
-          );
+          body.appendChild(h("div", { class: "err" }, `read failed: ${res.reason}`));
           return;
         }
+        const data = res.data;
         if (!data || !data.files || !data.files.length) {
           body.appendChild(h("p", { class: "empty" }, "(no files)"));
           return;
@@ -9641,37 +9531,20 @@
     const requestedScratch = (query && query.get("scratch")) || "";
     const requestedSubpkg = (query && query.get("subpkg")) || "";
     try {
-      const r = await fetch(
-        `/local/designer/targets/${encodeURIComponent(targetId)}`,
-        { headers: { Accept: "application/json" } },
-      );
-      if (r.status === 404) {
-        const detail = await r.json().catch(() => ({ reason: "not found" }));
+      const res = await localGet(`/local/designer/targets/${encodeURIComponent(targetId)}`);
+      if (!res.ok) {
         clear(slot);
-        slot.appendChild(
-          h(
-            "p",
-            { class: "empty" },
-            detail.kind === "designer-target"
+        if (res.status === 404) {
+          slot.appendChild(h("p", { class: "empty" },
+            res.body && res.body.error === "designer-target"
               ? `unknown target id: ${targetId}`
-              : `no local designer: ${detail.reason || "not configured"}`,
-          ),
-        );
+              : `no local designer: ${res.reason}`));
+        } else {
+          slot.appendChild(h("div", { class: "err" }, `designer target read failed: ${res.reason}`));
+        }
         return root;
       }
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        clear(slot);
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            `designer target read failed: ${body && body.reason ? body.reason : r.statusText}`,
-          ),
-        );
-        return root;
-      }
-      const d = await r.json();
+      const d = res.data;
       // The CVE group for this target's (name, version) -- one row in the
       // review overview. Separate fetch (cve-api is a different journal);
       // viewer-gated, so it carries the operator token and degrades to an
@@ -10781,27 +10654,21 @@
       // Pass the target N-V-R so the server can fall back to the
       // per-closure store: a closure member never has a per-job scratch
       // dir, its output is N-V-R-keyed in <closure>/store.
-      fetch(
+      localGet(
         `/local/scratch?job=${encodeURIComponent(attempt.job_id)}` +
           `&name=${encodeURIComponent(t.name)}` +
           `&version=${encodeURIComponent(t.version)}` +
           `&release=${encodeURIComponent(t.release)}`,
-        { headers: { Accept: "application/json" } },
       )
-        .then((r) => r.json().then((d) => ({ ok: r.ok, status: r.status, data: d })))
         .then((res) => {
           clear(slot);
           if (!res.ok && res.status === 404) {
-            slot.appendChild(
-              h("p", { class: "empty" }, `no scratch outputs: ${res.data && res.data.reason || "not configured"}`),
-            );
+            slot.appendChild(h("p", { class: "empty" }, `no scratch outputs: ${res.reason}`));
             return;
           }
           if (!res.ok) {
             loaded = false;
-            slot.appendChild(
-              h("div", { class: "err" }, `scratch read failed: ${res.data && res.data.reason || res.status}`),
-            );
+            slot.appendChild(h("div", { class: "err" }, `scratch read failed: ${res.reason}`));
             return;
           }
           const scratchAttempt = (res.data.attempts || []).find(
@@ -10989,24 +10856,8 @@
 
   // -- View: packages (local stage-repo read) ------------------------
 
-  async function fetchPackages(repo) {
-    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
-    const r = await fetch(`/local/packages${qs}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchPackages(repo) {
+    return localGet(`/local/packages${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`);
   }
 
   async function viewPackages(query) {
@@ -11822,26 +11673,15 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const r = await fetch("/local/trust", {
-        headers: { Accept: "application/json" },
-      });
-      if (r.status === 404) {
-        const detail = await r.json().catch(() => ({ reason: "not configured" }));
+      const res = await localGet("/local/trust");
+      if (!res.ok) {
         clear(slot);
-        slot.appendChild(
-          h("p", { class: "empty" }, `no local trust: ${detail.reason || "not configured"}`),
-        );
+        slot.appendChild(res.status === 404
+          ? h("p", { class: "empty" }, `no local trust: ${res.reason}`)
+          : h("div", { class: "err" }, `trust read failed: ${res.reason}`));
         return root;
       }
-      if (!r.ok) {
-        const body = await r.json().catch(() => null);
-        clear(slot);
-        slot.appendChild(
-          h("div", { class: "err" }, `trust read failed: ${body && body.reason ? body.reason : r.statusText}`),
-        );
-        return root;
-      }
-      const t = await r.json();
+      const t = res.data;
       clear(slot);
       slot.appendChild(renderTrust(t));
     } catch (e) {
@@ -12068,23 +11908,8 @@
 
   // -- View: scratch (local per-attempt scratch publishes) -----------
 
-  async function fetchScratch() {
-    const r = await fetch("/local/scratch", {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchScratch() {
+    return localGet("/local/scratch");
   }
 
   // Join the scratch repo (per-attempt directories) to the dispatcher
@@ -12264,58 +12089,12 @@
 
   // -- View: repos (multi-stage-repo summary) ------------------------
 
-  async function fetchRepos() {
-    const r = await fetch("/local/repos", {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchRepos() {
+    return localGet("/local/repos");
   }
 
-  async function fetchRepoDetail(name) {
-    const r = await fetch(`/local/repos/${encodeURIComponent(name)}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not found" }));
-      return { ok: false, status: 404, reason: detail.reason || "not found" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
-  }
-
-  async function fetchPackagesForRepo(repo) {
-    const r = await fetch(
-      `/local/packages?repo=${encodeURIComponent(repo)}`,
-      { headers: { Accept: "application/json" } },
-    );
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchRepoDetail(name) {
+    return localGet(`/local/repos/${encodeURIComponent(name)}`, "not found");
   }
 
   async function viewRepos() {
@@ -12440,7 +12219,7 @@
     slot.appendChild(renderLoading());
     const [detailRes, pkgRes] = await Promise.all([
       fetchRepoDetail(name),
-      fetchPackagesForRepo(name),
+      fetchPackages(name),
     ]);
     clear(slot);
     if (!detailRes.ok && detailRes.status === 404) {
@@ -12576,23 +12355,8 @@
 
   // -- View: runs (cross-repo timeline) ------------------------------
 
-  async function fetchRuns() {
-    const r = await fetch("/local/runs", {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchRuns() {
+    return localGet("/local/runs");
   }
 
   async function viewRuns() {
@@ -15686,22 +15450,8 @@
   // -- Rust supply chain (read-only) ---------------------------------
   // Three gates over the rustlib: graph, each one a check that has to be
   // run by hand today. Spec: docs/components/dispatch-web.md.
-  async function fetchSupplyChain(repo) {
-    const q = repo ? `?repo=${encodeURIComponent(repo)}` : "";
-    const r = await fetch(`/local/supply-chain${q}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      const err = new Error(detail.reason || "not configured");
-      err.notConfigured = true;
-      throw err;
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      throw new Error(body && body.reason ? body.reason : r.statusText);
-    }
-    return r.json();
+  function fetchSupplyChain(repo) {
+    return localData(`/local/supply-chain${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`);
   }
 
   function scTable(headers, rows) {
@@ -16328,19 +16078,8 @@
     };
   }
 
-  async function fetchSearch(qs) {
-    const r = await fetch(`/local/search?${qs}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchSearch(qs) {
+    return localGet(`/local/search?${qs}`);
   }
 
   const SEARCH_PAGE = 100;
@@ -16682,23 +16421,8 @@
   // per-upstream poll status + registry coverage, read from
   // <data-dir>/config/upstream-watch.toml + the watcher state dir.
   // 404 when no data-dir or no watch-config.
-  async function fetchUpstreams() {
-    const r = await fetch("/local/upstreams", {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchUpstreams() {
+    return localGet("/local/upstreams");
   }
 
   async function viewUpstreams() {
@@ -16967,10 +16691,8 @@
     shell.body.appendChild(evWrap);
     let events = [];
     try {
-      const r = await fetch(`/local/upstreams/${encodeURIComponent(u.name)}/events`, {
-        headers: { Accept: "application/json" },
-      });
-      if (r.ok) events = (await r.json()).events || [];
+      const d = await localOrNull(`/local/upstreams/${encodeURIComponent(u.name)}/events`);
+      events = (d && d.events) || [];
     } catch (_e) {
       /* leave empty */
     }
@@ -17109,23 +16831,8 @@
     return wrap;
   }
 
-  async function fetchTests() {
-    const r = await fetch("/local/tests", {
-      headers: { Accept: "application/json" },
-    });
-    if (r.status === 404) {
-      const detail = await r.json().catch(() => ({ reason: "not configured" }));
-      return { ok: false, status: 404, reason: detail.reason || "not configured" };
-    }
-    if (!r.ok) {
-      const body = await r.json().catch(() => null);
-      return {
-        ok: false,
-        status: r.status,
-        reason: (body && body.reason) || r.statusText,
-      };
-    }
-    return { ok: true, data: await r.json() };
+  function fetchTests() {
+    return localGet("/local/tests");
   }
 
   async function viewTests() {
@@ -19287,15 +18994,12 @@
     const el = document.getElementById("fpbox");
     if (!el) return;
     try {
-      const r = await fetch("/local/stages", {
-        headers: { Accept: "application/json" },
-      });
-      if (!r.ok) {
+      const data = await localOrNull("/local/stages");
+      if (!data) {
         el.hidden = true;
         return;
       }
-      const data = await r.json();
-      const fp = data && data.fixed_point;
+      const fp = data.fixed_point;
       clear(el);
       let cls, dot, text, title;
       if (!fp) {
