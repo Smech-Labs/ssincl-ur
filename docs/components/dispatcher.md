@@ -592,11 +592,19 @@ collection is the separate, still-deferred `stage-repo gc`.
 
 Keeps every public repo's `timestamp.json` fresh, and raises the alarms
 of [`design/trust.md`](../design/trust.md), "Freshness". A loop (first
-tick immediate) calls `repo_server::Repo::refresh` on every local stage
-repo that has a seed and signed metadata. An internal repo answers
-`Internal` and nothing is written; a public one is re-signed. The loop
-alerts on a refresh that fails, and on a root that expires within the
-warning window (at most once a day per repo while it lasts).
+tick immediate) reads the newest root of every local stage repo that has
+one; a repo with no root has never been published and is passed over. A
+repo whose timestamp key is also a root key is internal and nothing is
+written. A public one is re-signed with `repo_server::Repo::refresh`, and
+one that cannot be -- no seed, missing or unreadable metadata, a seed the
+root does not enroll -- is a failure, not a skip.
+
+A failure alerts High at once, again every 6 hours while it lasts, and
+the next success says it recovered. A root inside the warning window
+alerts once a day: Default, High within 14 days of expiry, Urgent once
+expired (every client already refuses the repo, though the timestamp
+still re-signs). A rise in priority alerts at once, and a new root that
+moves the expiry out of the window says so once.
 
 Every repo the dispatcher signs -- publishes, reconciles, root installs,
 the heartbeat -- uses the same TTLs, from an optional `[trust]` section:

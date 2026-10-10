@@ -10,6 +10,8 @@ use crate::config::AlertsConfig;
 pub enum Priority {
     Default,
     High,
+    /// Clients are already refusing the repo.
+    Urgent,
 }
 
 impl Priority {
@@ -17,6 +19,7 @@ impl Priority {
         match self {
             Priority::Default => "default",
             Priority::High => "high",
+            Priority::Urgent => "urgent",
         }
     }
 }

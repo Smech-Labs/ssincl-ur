@@ -4,82 +4,158 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use repo_server::RefreshKind;
+use repo_server::{RefreshKind, Refreshed};
 
 use crate::alerts::{Alert, Priority};
 use crate::config::{StageRepoConfig, TrustConfig};
 
 const WARN_REPEAT: Duration = Duration::from_secs(86_400);
+/// How often a failure that lasts is repeated, by the heartbeat and the probe.
+const REPEAT: Duration = Duration::from_secs(6 * 3600);
+/// Inside this, a root warning is High rather than a routine reminder.
+const ROOT_URGENT: Duration = Duration::from_secs(14 * 86_400);
 
 #[derive(Debug, Default)]
 pub struct Tick {
-    /// (repo, what was re-signed, timestamp expiry now signed).
-    pub refreshed: Vec<(String, RefreshKind, String)>,
+    pub refreshed: Vec<(String, Refreshed)>,
     pub alerts: Vec<Alert>,
 }
 
-/// One pass over `repos`. `warned` remembers when each repo's root-expiry
-/// warning last went out, so it repeats daily rather than every tick.
-pub fn tick(
-    repos: &[StageRepoConfig],
-    trust: &TrustConfig,
-    now: SystemTime,
-    warned: &mut BTreeMap<String, SystemTime>,
-) -> Tick {
+/// What the heartbeat carries between passes, so a lasting problem is
+/// repeated on a schedule rather than every tick, and its end is said.
+#[derive(Debug, Default)]
+pub struct HeartbeatMemory {
+    /// Per repo: the priority and time of the last root-expiry alert.
+    warned: BTreeMap<String, (Priority, SystemTime)>,
+    /// Per failing repo: when its failure last alerted.
+    failing: BTreeMap<String, SystemTime>,
+}
+
+/// One pass over `repos`. Public is read off each repo's own root (its
+/// timestamp key is not a root key), so a public repo that lost its seed or
+/// its metadata alerts rather than being skipped; only a repo with no root
+/// at all is never-published and passed over.
+pub fn tick(repos: &[StageRepoConfig], trust: &TrustConfig, now: SystemTime, memory: &mut HeartbeatMemory) -> Tick {
     let mut out = Tick::default();
     for repo in repos.iter().filter(|r| r.url.is_none()) {
-        let Some(seed) = &repo.signing_key_seed_hex else {
-            continue;
-        };
-        let timestamp = repo.root.join("metadata/timestamp.json");
-        if !timestamp.exists() {
+        let meta = repo.root.join("metadata");
+        if matches!(meta.join("1.root.json").try_exists(), Ok(false)) {
             continue;
         }
         let name = &repo.name;
-        let refreshed = crate::publisher_fs::signer_from_seed_hex(seed)
-            .map_err(|e| e.to_string())
-            .and_then(|signer| {
-                repo_server::Repo::open(&repo.root)
-                    .and_then(|r| r.with_freshness(trust.freshness()).refresh(&signer))
-                    .map_err(|e| e.to_string())
-            });
-        let r = match refreshed {
-            Ok(r) => r,
+        match heartbeat_one(repo, trust) {
+            Ok(None) => {}
+            Ok(Some(r)) => {
+                if memory.failing.remove(name).is_some() {
+                    out.alerts.push(Alert {
+                        title: format!("ur: {name} heartbeat recovered"),
+                        body: format!("{name}'s timestamp is re-signed again; it now expires {}.", r.timestamp_expires),
+                        priority: Priority::Default,
+                    });
+                }
+                out.alerts.extend(root_alert(name, &r.root_expires, trust, now, &mut memory.warned));
+                out.refreshed.push((name.clone(), r));
+            }
             Err(e) => {
+                if memory.failing.get(name).is_some_and(|last| now < *last + REPEAT) {
+                    continue;
+                }
+                memory.failing.insert(name.clone(), now);
                 out.alerts.push(Alert {
                     title: format!("ur: {name} heartbeat failed"),
                     body: format!(
                         "Re-signing {name}'s timestamp failed: {e}. Clients refuse the repo once \
                          its timestamp.json expires ({}).",
-                        current_expiry(&timestamp)
+                        current_expiry(&meta.join("timestamp.json"))
                     ),
                     priority: Priority::High,
                 });
-                continue;
             }
-        };
-        if r.kind == RefreshKind::Internal {
-            continue;
         }
-        // Overflow is a window past the end of time: everything is inside it.
-        let warn_at = now.checked_add(Duration::from_secs(trust.root_expiry_warn_days.saturating_mul(86_400)));
-        let root_ok = warn_at.is_some_and(|w| pkg_tuf::parse_expires(&r.root_expires).is_ok_and(|t| t > w));
-        let due = warned.get(name).is_none_or(|last| now >= *last + WARN_REPEAT);
-        if !root_ok && due {
-            out.alerts.push(Alert {
-                title: format!("ur: {name} root expires {}", r.root_expires),
-                body: format!(
-                    "The newest root of {name} expires {}. Hold a root ceremony and install a \
-                     re-signed root before then, or every client stops updating.",
-                    r.root_expires
-                ),
-                priority: Priority::Default,
-            });
-            warned.insert(name.clone(), now);
-        }
-        out.refreshed.push((name.clone(), r.kind, r.timestamp_expires));
     }
     out
+}
+
+/// `None` for an internal repo, which has nothing that expires.
+fn heartbeat_one(repo: &StageRepoConfig, trust: &TrustConfig) -> Result<Option<Refreshed>, String> {
+    let root = repo_server::latest_trusted_root(&repo.root.join("metadata")).map_err(|e| e.to_string())?;
+    if !is_public(&root) {
+        return Ok(None);
+    }
+    let seed = repo
+        .signing_key_seed_hex
+        .as_deref()
+        .ok_or("no signing seed: neither the topology nor the key directory names one")?;
+    let signer = crate::publisher_fs::signer_from_seed_hex(seed).map_err(|e| e.to_string())?;
+    let r = repo_server::Repo::open(&repo.root)
+        .and_then(|r| r.with_freshness(trust.freshness()).refresh(&signer))
+        .map_err(|e| e.to_string())?;
+    Ok((r.kind != RefreshKind::Internal).then_some(r))
+}
+
+/// repo_server::is_public without the signer: no timestamp key is a root
+/// key. A root missing either role is broken, and read as public so it alerts.
+fn is_public(root: &pkg_tuf::Root) -> bool {
+    match (root.role(pkg_tuf::RoleName::Root), root.role(pkg_tuf::RoleName::Timestamp)) {
+        (Ok(r), Ok(t)) => !t.keyids.iter().any(|k| r.keyids.contains(k)),
+        _ => true,
+    }
+}
+
+/// Daily inside the warning window, at once when it escalates, and once
+/// when a new root moves the expiry back out of the window.
+fn root_alert(
+    name: &str,
+    expires: &str,
+    trust: &TrustConfig,
+    now: SystemTime,
+    warned: &mut BTreeMap<String, (Priority, SystemTime)>,
+) -> Option<Alert> {
+    let at = pkg_tuf::parse_expires(expires).ok();
+    // Overflow is a window past the end of time: everything is inside it.
+    let warn_at = now.checked_add(Duration::from_secs(trust.root_expiry_warn_days.saturating_mul(86_400)));
+    let inside = match (at, warn_at) {
+        (Some(t), Some(w)) => t <= w,
+        _ => true,
+    };
+    if !inside {
+        return warned.remove(name).map(|_| Alert {
+            title: format!("ur: {name} root renewed"),
+            body: format!("The newest root of {name} now expires {expires}."),
+            priority: Priority::Default,
+        });
+    }
+    let expired = at.is_some_and(|t| t <= now);
+    let priority = if expired {
+        Priority::Urgent
+    } else if at.is_none_or(|t| t <= now + ROOT_URGENT) {
+        Priority::High
+    } else {
+        Priority::Default
+    };
+    if warned.get(name).is_some_and(|(p, last)| *p == priority && now < *last + WARN_REPEAT) {
+        return None;
+    }
+    warned.insert(name.to_string(), (priority, now));
+    Some(if expired {
+        Alert {
+            title: format!("ur: {name} root EXPIRED {expires}"),
+            body: format!(
+                "The newest root of {name} expired {expires}, so every client already refuses the \
+                 repo. Hold a root ceremony and install a re-signed root."
+            ),
+            priority,
+        }
+    } else {
+        Alert {
+            title: format!("ur: {name} root expires {expires}"),
+            body: format!(
+                "The newest root of {name} expires {expires}. Hold a root ceremony and install a \
+                 re-signed root before then, or every client stops updating."
+            ),
+            priority,
+        }
+    })
 }
 
 /// What the published `timestamp.json` under one public URL says.
@@ -123,7 +199,7 @@ pub fn probe_alert(url: &str, found: &Probe, now: SystemTime, memory: &mut Probe
             priority: Priority::Default,
         });
     }
-    if was.is_some_and(|(b, last)| b && now < last + PROBE_REPEAT) {
+    if was.is_some_and(|(b, last)| b && now < last + REPEAT) {
         return None;
     }
     memory.insert(url.to_string(), (true, now));
@@ -141,8 +217,6 @@ pub fn probe_alert(url: &str, found: &Probe, now: SystemTime, memory: &mut Probe
         priority: Priority::High,
     })
 }
-
-const PROBE_REPEAT: Duration = Duration::from_secs(6 * 3600);
 
 /// Blocking. Capped at 1 MiB; a timestamp.json is under a kilobyte.
 pub fn fetch_timestamp(base_url: &str) -> Result<Vec<u8>, String> {
@@ -217,11 +291,11 @@ mod tests {
             ..public.clone()
         };
         let (pv, iv) = (timestamp_version(&public), timestamp_version(&internal));
-        let t = tick(&[public.clone(), internal.clone(), fresh, federated], &TrustConfig::default(), SystemTime::now(), &mut BTreeMap::new());
+        let t = tick(&[public.clone(), internal.clone(), fresh, federated], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
         assert!(t.alerts.is_empty(), "{:?}", t.alerts);
         assert_eq!(t.refreshed.len(), 1, "{:?}", t.refreshed);
         assert_eq!(t.refreshed[0].0, "Public");
-        assert_eq!(t.refreshed[0].1, RefreshKind::Timestamp);
+        assert_eq!(t.refreshed[0].1.kind, RefreshKind::Timestamp);
         assert_eq!(timestamp_version(&public), pv + 1);
         assert_eq!(timestamp_version(&internal), iv);
     }
@@ -232,14 +306,122 @@ mod tests {
         let now = SystemTime::now();
         let soon = pkg_tuf::format_expires(now + Duration::from_secs(30 * 86_400));
         let public = repo(dir.path(), "Public", &signer([1; 32]), &soon);
-        let mut warned = BTreeMap::new();
-        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now, &mut warned);
+        let mut memory = HeartbeatMemory::default();
+        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now, &mut memory);
         assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
         assert!(t.alerts[0].title.contains("root expires"), "{:?}", t.alerts[0]);
-        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(6 * 3600), &mut warned);
+        assert_eq!(t.alerts[0].priority, Priority::Default);
+        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(6 * 3600), &mut memory);
         assert!(t.alerts.is_empty(), "repeated within a day: {:?}", t.alerts);
-        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(25 * 3600), &mut warned);
+        let t = tick(std::slice::from_ref(&public), &TrustConfig::default(), now + Duration::from_secs(25 * 3600), &mut memory);
         assert_eq!(t.alerts.len(), 1);
+    }
+
+    /// Whole seconds, so an expiry built from it round-trips exactly.
+    fn whole_now() -> SystemTime {
+        let s = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        SystemTime::UNIX_EPOCH + Duration::from_secs(s)
+    }
+
+    #[test]
+    fn a_root_warning_escalates_as_expiry_nears_and_says_when_renewed() {
+        let now = whole_now();
+        let trust = TrustConfig::default();
+        let at = |secs: i64| pkg_tuf::format_expires(if secs < 0 {
+            now - Duration::from_secs(secs.unsigned_abs())
+        } else {
+            now + Duration::from_secs(secs as u64)
+        });
+        let mut w = BTreeMap::new();
+        let edge = root_alert("P", &at(90 * 86_400), &trust, now, &mut w).expect("the window edge is inside");
+        assert_eq!(edge.priority, Priority::Default);
+        assert!(root_alert("Q", &at(90 * 86_400 + 1), &trust, now, &mut BTreeMap::new()).is_none());
+        let a = root_alert("P", &at(7 * 86_400), &trust, now, &mut w).expect("escalation is not held a day");
+        assert_eq!(a.priority, Priority::High);
+        assert!(root_alert("P", &at(7 * 86_400), &trust, now + Duration::from_secs(3600), &mut w).is_none());
+        let a = root_alert("P", &at(-86_400), &trust, now, &mut w).unwrap();
+        assert_eq!(a.priority, Priority::Urgent);
+        assert!(a.title.contains("EXPIRED") && a.body.contains("already refuses"), "{a:?}");
+        let a = root_alert("P", &at(400 * 86_400), &trust, now, &mut w).unwrap();
+        assert!(a.title.contains("renewed") && a.priority == Priority::Default, "{a:?}");
+        assert!(root_alert("P", &at(400 * 86_400), &trust, now, &mut w).is_none());
+        assert_eq!(root_alert("P", "junk", &trust, now, &mut w).unwrap().priority, Priority::High);
+    }
+
+    #[test]
+    fn an_expired_root_is_urgent_even_though_the_refresh_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let past = pkg_tuf::format_expires(SystemTime::now() - Duration::from_secs(86_400));
+        let public = repo(dir.path(), "Public", &signer([1; 32]), &past);
+        let t = tick(&[public], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
+        assert_eq!(t.refreshed.len(), 1);
+        assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
+        assert_eq!(t.alerts[0].priority, Priority::Urgent);
+        assert!(t.alerts[0].title.contains("EXPIRED"), "{:?}", t.alerts[0]);
+    }
+
+    #[test]
+    fn a_public_repo_missing_its_seed_or_timestamp_alerts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut no_seed = repo(dir.path(), "NoSeed", &signer([1; 32]), FAR);
+        no_seed.signing_key_seed_hex = None;
+        let no_ts = repo(dir.path(), "NoTs", &signer([1; 32]), FAR);
+        std::fs::remove_file(no_ts.root.join("metadata/timestamp.json")).unwrap();
+        let mut internal = repo(dir.path(), "Internal", &signer(CLERK_SEED), FAR);
+        internal.signing_key_seed_hex = None;
+        let never = StageRepoConfig { name: "Never".into(), root: dir.path().join("Never"), ..Default::default() };
+        let t = tick(&[no_seed, no_ts, internal, never], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
+        let titles: Vec<&str> = t.alerts.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["ur: NoSeed heartbeat failed", "ur: NoTs heartbeat failed"]);
+        assert!(t.alerts[0].body.contains("no signing seed"), "{}", t.alerts[0].body);
+        assert!(t.alerts.iter().all(|a| a.priority == Priority::High));
+        assert!(t.refreshed.is_empty());
+    }
+
+    #[test]
+    fn a_failure_alerts_once_repeats_after_six_hours_and_says_when_it_clears() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = repo(dir.path(), "Public", &signer([1; 32]), FAR);
+        let bad = StageRepoConfig { signing_key_seed_hex: Some("zz".into()), ..good.clone() };
+        let trust = TrustConfig::default();
+        let now = SystemTime::now();
+        let hours = |h: u64| now + Duration::from_secs(h * 3600);
+        let mut m = HeartbeatMemory::default();
+        assert_eq!(tick(std::slice::from_ref(&bad), &trust, now, &mut m).alerts.len(), 1);
+        assert!(tick(std::slice::from_ref(&bad), &trust, hours(5), &mut m).alerts.is_empty());
+        assert_eq!(tick(std::slice::from_ref(&bad), &trust, hours(6), &mut m).alerts.len(), 1);
+        let t = tick(std::slice::from_ref(&good), &trust, hours(7), &mut m);
+        assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
+        assert!(t.alerts[0].title.contains("recovered"), "{:?}", t.alerts[0]);
+        assert!(tick(std::slice::from_ref(&good), &trust, hours(8), &mut m).alerts.is_empty());
+    }
+
+    #[test]
+    fn one_failing_repo_does_not_stop_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bad = repo(dir.path(), "Bad", &signer([1; 32]), FAR);
+        bad.signing_key_seed_hex = Some("zz".into());
+        let good = repo(dir.path(), "Good", &signer([1; 32]), FAR);
+        let t = tick(&[bad, good], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
+        assert_eq!(t.alerts.len(), 1);
+        assert_eq!(t.refreshed.len(), 1);
+        assert_eq!(t.refreshed[0].0, "Good");
+    }
+
+    #[test]
+    fn metadata_under_half_its_ttl_rolls_all_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = repo(dir.path(), "Public", &signer([1; 32]), FAR);
+        let snapshot_version = || {
+            let b = std::fs::read(public.root.join("metadata/snapshot.json")).unwrap();
+            pkg_tuf::Signed::<pkg_tuf::Snapshot>::parse(&b).unwrap().signed.version
+        };
+        let (sv, tv) = (snapshot_version(), timestamp_version(&public));
+        let trust = TrustConfig { metadata_ttl_secs: 10 * 365 * 86_400, ..TrustConfig::default() };
+        let t = tick(std::slice::from_ref(&public), &trust, SystemTime::now(), &mut HeartbeatMemory::default());
+        assert_eq!(t.refreshed[0].1.kind, RefreshKind::Full, "{:?}", t.refreshed);
+        assert_eq!(snapshot_version(), sv + 1);
+        assert_eq!(timestamp_version(&public), tv + 1);
     }
 
     #[test]
@@ -247,7 +429,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let public = repo(dir.path(), "Public", &signer([1; 32]), "2099-01-01T00:00:00Z");
         let trust = TrustConfig { root_expiry_warn_days: u64::MAX / 1000, ..TrustConfig::default() };
-        let t = tick(&[public], &trust, SystemTime::now(), &mut BTreeMap::new());
+        let t = tick(&[public], &trust, SystemTime::now(), &mut HeartbeatMemory::default());
         assert_eq!(t.refreshed.len(), 1);
         assert_eq!(t.alerts.len(), 1, "{:?}", t.alerts);
         let p = probe(Ok(ts_bytes(FAR)), SystemTime::now(), Duration::from_secs(u64::MAX));
@@ -318,7 +500,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut public = repo(dir.path(), "Public", &signer([1; 32]), "2099-01-01T00:00:00Z");
         public.signing_key_seed_hex = Some(hex::encode([0x77u8; 32]));
-        let t = tick(&[public], &TrustConfig::default(), SystemTime::now(), &mut BTreeMap::new());
+        let t = tick(&[public], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
         assert_eq!(t.alerts.len(), 1);
         assert_eq!(t.alerts[0].priority, Priority::High);
         assert!(t.alerts[0].body.contains("not enrolled"), "{}", t.alerts[0].body);
@@ -326,7 +508,7 @@ mod tests {
 
         let mut bad_seed = repo(dir.path(), "Other", &signer([1; 32]), "2099-01-01T00:00:00Z");
         bad_seed.signing_key_seed_hex = Some("zz".into());
-        let t = tick(&[bad_seed], &TrustConfig::default(), SystemTime::now(), &mut BTreeMap::new());
+        let t = tick(&[bad_seed], &TrustConfig::default(), SystemTime::now(), &mut HeartbeatMemory::default());
         assert_eq!(t.alerts.len(), 1);
     }
 }

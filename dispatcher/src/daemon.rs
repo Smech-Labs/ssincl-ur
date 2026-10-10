@@ -681,16 +681,16 @@ async fn trust_heartbeat_loop(
     let period = std::time::Duration::from_secs(config.trust.heartbeat_interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut warned = std::collections::BTreeMap::new();
+    let mut memory = crate::heartbeat::HeartbeatMemory::default();
     loop {
         interval.tick().await;
         let cfg = config_with_topology(&config, &topology);
         let alerter = alerter.clone();
-        let mut held = std::mem::take(&mut warned);
+        let mut held = std::mem::take(&mut memory);
         let outcome = tokio::task::spawn_blocking(move || {
             let t = crate::heartbeat::tick(&cfg.stage_repos, &cfg.trust, std::time::SystemTime::now(), &mut held);
-            for (name, kind, expires) in &t.refreshed {
-                eprintln!("trust-heartbeat: {name} re-signed ({kind:?}), timestamp expires {expires}");
+            for (name, r) in &t.refreshed {
+                eprintln!("trust-heartbeat: {name} re-signed ({:?}), timestamp expires {}", r.kind, r.timestamp_expires);
             }
             for alert in &t.alerts {
                 alerter.send(alert);
@@ -699,7 +699,7 @@ async fn trust_heartbeat_loop(
         })
         .await;
         match outcome {
-            Ok(held) => warned = held,
+            Ok(held) => memory = held,
             Err(e) => eprintln!("trust-heartbeat: task join error: {e}"),
         }
     }
