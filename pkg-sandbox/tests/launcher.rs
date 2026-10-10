@@ -914,3 +914,64 @@ fn a_command_cwd_and_args_override_the_spec() {
     assert!(o.success(), "{o:?}");
     assert_eq!(String::from_utf8_lossy(&o.stdout), "/usr\na b\n");
 }
+
+const NOFILE_CHILD_ENV: &str = "PKG_SANDBOX_NOFILE_CHILD";
+
+/// Runs only in the re-executed copy of this test binary that
+/// `running_out_of_fds_in_the_launcher_is_not_a_spawn_error` starts: it
+/// fills the fd table so the launcher's own pipes fail with EMFILE.
+#[test]
+fn nofile_child_entry() {
+    let Some(shape) = std::env::var_os(NOFILE_CHILD_ENV) else {
+        return;
+    };
+    let mut spec = launchable("/tmp");
+    if shape == "kernel" {
+        spec.kernel = Some(fixed_kernel());
+    }
+    let lim = libc::rlimit {
+        rlim_cur: 256,
+        rlim_max: 256,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) }, 0);
+    let mut fillers = Vec::new();
+    loop {
+        let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            break;
+        }
+        fillers.push(fd);
+    }
+    let r = spawn_command(spec, Command::new("/bin/true"));
+    for fd in fillers {
+        unsafe { libc::close(fd) };
+    }
+    let verdict = match r {
+        Err(Error::SandboxSetup { step, path: None, source })
+            if step == "launcher pipes" && source.raw_os_error() == Some(libc::EMFILE) =>
+        {
+            "launcher-pipes".to_string()
+        }
+        other => format!("{other:?}"),
+    };
+    println!("NOFILERESULT {verdict}");
+}
+
+#[test]
+fn running_out_of_fds_in_the_launcher_is_not_a_spawn_error() {
+    // Spawn means the program itself could not be executed; an EMFILE on
+    // the launcher's pipes or socketpair read as a missing program.
+    for shape in ["plain", "kernel"] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "nofile_child_entry", "--nocapture", "--test-threads=1"])
+            .env(NOFILE_CHILD_ENV, shape)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("NOFILERESULT launcher-pipes"),
+            "{shape}: {stdout:?} {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

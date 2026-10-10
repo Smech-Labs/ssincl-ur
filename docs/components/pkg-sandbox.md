@@ -64,7 +64,7 @@ The buffered `spawn_command` is a thin wrapper over the streaming path (it hands
 
 - `LandlockUnsupported` -- the parent's landlock ABI probe found no landlock or an ABI below v3, checked before the fork.
 - `UsernsSetup` -- `unshare(CLONE_NEWUSER)` failed (userns disabled or restricted on the host).
-- `SandboxSetup { step, path, source }` -- another `pre_exec` step failed. The child reports the step over a pipe, since std forwards only the errno; `path` names the `fs_allow` entry when a landlock rule could not be added (e.g. the path is absent in the post-setup view).
+- `SandboxSetup { step, path, source }` -- another `pre_exec` step failed. The child reports the step over a pipe, since std forwards only the errno; `path` names the `fs_allow` entry when a landlock rule could not be added (e.g. the path is absent in the post-setup view). The parent's own pipe and socketpair failures (`EMFILE`, `ENFILE`) are `SandboxSetup` too, with step `launcher pipes`.
 - `Spawn` -- setup succeeded and `execve` itself failed (a missing or non-executable program).
 - `NewuidmapUnavailable` / `NewuidmapFailed` / `NewgidmapFailed` -- the multi-range helpers (below).
 

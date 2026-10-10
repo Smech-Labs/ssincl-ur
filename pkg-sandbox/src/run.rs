@@ -313,13 +313,13 @@ where
     };
     let (uts, uts_fds) = match &spec.kernel {
         Some(k) => {
-            let (uts, fds) = crate::uts_notify::UtsNotify::new(k).map_err(Error::Spawn)?;
+            let (uts, fds) = crate::uts_notify::UtsNotify::new(k).map_err(launcher_pipes)?;
             (Some(uts), Some(fds))
         }
         None => (None, None),
     };
-    let (pid1_rd, pid1_wr) = create_pipe().map_err(Error::Spawn)?;
-    let (step_rd, step_wr) = create_pipe().map_err(Error::Spawn)?;
+    let (pid1_rd, pid1_wr) = create_pipe().map_err(launcher_pipes)?;
+    let (step_rd, step_wr) = create_pipe().map_err(launcher_pipes)?;
     unsafe { libc::fcntl(step_rd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let profile = coverage::Profile::open();
     let setup = ChildSetup {
@@ -1714,6 +1714,16 @@ fn read_step(rd: &OwnedFd) -> Option<[u8; 5]> {
 
 /// Name the pre_exec step behind a spawn failure. No report means setup
 /// succeeded and exec itself failed (a missing program, say).
+/// A parent-side pipe or socketpair failure (EMFILE, ENFILE): never
+/// `Spawn`, which means the program itself could not be executed.
+fn launcher_pipes(source: std::io::Error) -> Error {
+    Error::SandboxSetup {
+        step: "launcher pipes",
+        path: None,
+        source,
+    }
+}
+
 fn setup_error(report: Option<[u8; 5]>, e: std::io::Error, fs_allow: &[crate::FsRule]) -> Error {
     let Some(step) = report.and_then(|r| STEPS.get(r[0] as usize).copied()) else {
         return Error::Spawn(e);
