@@ -80,6 +80,9 @@ impl State {
     /// The history records and snapshots. Read-only, lock-free like
     /// `open_readonly`; see docs/design/history.md.
     pub fn history(&self) -> Result<History, Error>;
+    /// The records numbered above `after`, oldest first, reading only those
+    /// files. pkg-install's log appends from it.
+    pub fn records_since(&self, after: u64) -> Result<Vec<Record>, Error>;
 
     /// Drop the oldest records and snapshots beyond the bounds, under the
     /// store lock. Never drops the newest record or its snapshot.
@@ -124,6 +127,54 @@ impl History {
     /// undone. Answers "undo my first recorded transaction" too.
     pub fn state_before(&self, seq: u64) -> Result<Snapshot, Error>;
 }
+
+/// One committed transaction, `<root>/history/<seq>.toml`.
+pub struct Record {
+    pub schema: u32,
+    pub seq: u64,
+    pub time: String,                 // RFC 3339, UTC
+    pub kind: String,
+    pub command: Option<String>,
+    pub user: Option<String>,
+    pub sudo_user: Option<String>,
+    pub rollback_to: Option<u64>,
+    pub pins_file: Option<String>,
+    pub pinned: Vec<String>,
+    pub state_before: String,         // "sha256:<hex>" of the installed set
+    pub state_after: String,
+    pub changes: Vec<Change>,         // [[change]]
+    pub roots: RootsDelta,
+}
+impl Record {
+    /// "3 installed, 12 replaced, 1 removed, 1 root added, 2 pinned", zero
+    /// counts left out: the one wording pkg.log and `pkg history` share.
+    pub fn summary(&self) -> String;
+    /// `sudo_user` when there was one, else `user`.
+    pub fn who(&self) -> Option<&str>;
+}
+pub struct Change {
+    pub action: Action,               // Install | Remove | Replace
+    pub name: String,
+    pub subpkg: String,
+    pub from: Option<Build>,
+    pub to: Option<Build>,
+}
+pub struct Build { pub version: String, pub release: u32, pub arch: String,
+                   pub sha256: String, pub variant: Option<String> }
+pub struct RootsDelta { pub added: Vec<String>, pub removed: Vec<String>,
+                        pub added_sets: Vec<String>, pub removed_sets: Vec<String> }
+
+/// The installed set and roots after a transaction, `<seq>.snap.toml`.
+pub struct Snapshot {
+    pub schema: u32,
+    pub seq: u64,
+    pub state: String,                // digest of `installed`
+    pub roots: Roots,
+    pub installed: Vec<Entry>,        // sorted by (name, subpkg, variant)
+}
+pub struct Entry { pub name: String, pub subpkg: String, pub variant: Option<String>,
+                   pub version: String, pub release: u32, pub arch: String,
+                   pub sha256: String }
 
 /// The live installed set's digest, as records carry it.
 pub fn state_digest<'a>(installed: impl IntoIterator<Item = &'a Manifest>) -> String;
@@ -175,12 +226,23 @@ impl Transaction<'_> {
     /// commits a change. Allocated at begin, under the lock.
     pub fn seq(&self) -> u64;
     pub fn set_context(&mut self, ctx: TxnContext);
+    /// For a field only known once `seq` is: a rollback names its
+    /// `rollback-<seq>.toml` pins file in its own record.
+    pub fn context_mut(&mut self) -> &mut TxnContext;
     pub fn roots_mut(&mut self) -> &mut Roots;          // re-read under the lock
     pub fn edit_roots(&mut self, edit: &RootsEdit);
     /// Renames manifests, roots, record and snapshot into place. `Ok(None)`
     /// when nothing changed: no record, no number consumed.
     pub fn commit(self) -> Result<Option<u64>, Error>;
     pub fn rollback(self) -> Result<(), Error>;    // removes the staged dir
+}
+
+/// The parsers run on on-disk bytes, for the test-fuzz harnesses. Each
+/// answers whether the bytes were accepted; a panic is the bug.
+pub mod fuzz {
+    pub fn plan_read(bytes: &[u8]) -> bool;
+    pub fn roots_load(bytes: &[u8]) -> bool;
+    pub fn history_parse(bytes: &[u8]) -> bool;
 }
 ```
 
@@ -280,8 +342,9 @@ impl Transaction<'_> {
   that rolls forward finishes those renames, recovery that rolls back drops
   them. A transaction that changes neither manifests nor roots writes no
   record and consumes no number. Sequence numbers are one more than the
-  highest record present, allocated at `begin_transaction` under the lock,
-  and pruning never removes the newest record, so they never go backwards.
+  highest record or snapshot present (so a snapshot-only remnant is never
+  reused), allocated at `begin_transaction` under the lock, and pruning
+  never removes the newest record, so they never go backwards.
   A number allocated to a transaction that then rolled back is handed to the
   next one.
 - **Records chain by digest.** Each record carries `state_before` and

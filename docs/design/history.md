@@ -63,8 +63,9 @@ of something already installed) is a transaction like any other, with kind
 ### The sequence number
 
 One integer per state root, monotonic, never reused. It is allocated under
-the store lock as one more than the highest record present. Pruning never
-deletes the newest record, so the maximum never goes backwards. It is local
+the store lock as one more than the highest record or snapshot present.
+Pruning never deletes the newest record, so the maximum never goes
+backwards. It is local
 and means nothing on another machine. A composed image starts its own count,
 and the machine booted from it continues that count.
 
