@@ -3250,7 +3250,7 @@
             h(
               "td",
               null,
-              h("a", { class: "id-build", href: `#/builds/${r.run_id}` }, r.run_id),
+              h("a", { class: "id-build", href: `#/builds/${encodeURIComponent(r.run_id)}` }, r.run_id),
             ),
             h("td", null, renderBuildStatusStrip(r.states)),
             h("td", { class: "build-packages" }, renderBuildPackages(r)),
@@ -3592,11 +3592,11 @@
           failed.map((j) =>
             h("tr", null,
               h("td", null,
-                jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
+                jobSubjectCell(j, recipeMap, `#/jobs/${encodeURIComponent(j.id)}`),
               ),
               h("td", { class: stateClass(j.state) }, j.state),
               h("td", null,
-                h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
+                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
               ),
               h("td", { class: "log-path", title: j.log_path || "" },
                 j.log_path || "--",
@@ -3634,14 +3634,14 @@
           items.map((j) =>
             h("tr", { class: stateClass(j.state) },
               h("td", null,
-                jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`),
+                jobSubjectCell(j, recipeMap, `#/jobs/${encodeURIComponent(j.id)}`),
               ),
               h("td", { class: stateClass(j.state) }, j.state),
               h("td", null,
                 j.duration_s != null ? fmtDuration(j.duration_s) : "--",
               ),
               h("td", { title: j.id },
-                h("a", { class: "id-job", href: `#/jobs/${j.id}` }, j.id),
+                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
               ),
             ),
           ),
@@ -4036,7 +4036,7 @@
     // package-detail link. Convergence builds keep the package link.
     let recipeCell;
     if (j.kind === "compose") {
-      recipeCell = jobSubjectCell(j, recipeMap, `#/jobs/${j.id}`);
+      recipeCell = jobSubjectCell(j, recipeMap, `#/jobs/${encodeURIComponent(j.id)}`);
     } else if (closure) {
       recipeCell = h(
         "a",
@@ -11733,8 +11733,10 @@
         .forEach((a) => a.classList.remove("active"));
       if (!active) return;
       slot
-        .querySelectorAll(`tr[data-subpkg="${active}"]`)
-        .forEach((r) => r.classList.add("active"));
+        .querySelectorAll("tr[data-subpkg]")
+        .forEach((r) => {
+          if (r.dataset.subpkg === active) r.classList.add("active");
+        });
       slot.querySelectorAll("a.id-subpkg").forEach((a) => {
         if (a.textContent === active) a.classList.add("active");
       });
@@ -16306,7 +16308,16 @@
 
     const raw = window.location.hash.replace(/^#\/?/, "");
     const [pathStr, queryStr] = raw.split("?", 2);
-    const parts = pathStr.split("/").filter(Boolean);
+    // Decoded once here; every view encodes what it puts in a URL. Some
+    // routes decoded and some did not, so a name needing an escape showed
+    // "%2B" and 404ed after the view encoded it again.
+    const parts = pathStr.split("/").filter(Boolean).map((seg) => {
+      try {
+        return decodeURIComponent(seg);
+      } catch (_) {
+        return seg;
+      }
+    });
     const query = new URLSearchParams(queryStr || "");
     let view;
     try {
@@ -16348,8 +16359,8 @@
           (parts.length === 4 && parts[3] === "edit")
         ) {
           view = await viewCandidateEditor(
-            decodeURIComponent(parts[1]),
-            decodeURIComponent(parts[2]),
+            parts[1],
+            parts[2],
           );
         } else {
           view = h(
@@ -16368,15 +16379,15 @@
       } else if (parts[0] === "closures") {
         view =
           parts.length >= 2
-            ? await viewClosureDetail(decodeURIComponent(parts[1]))
+            ? await viewClosureDetail(parts[1])
             : await viewClosures();
       } else if (parts[0] === "convergence") {
-        view = await viewConvergence(parts[1] ? decodeURIComponent(parts[1]) : undefined);
+        view = await viewConvergence(parts[1] ? parts[1] : undefined);
       } else if (parts[0] === "designer") {
         if (parts.length === 1) {
           view = await viewDesigner();
         } else if (parts.length === 3 && parts[1] === "targets") {
-          view = await viewDesignerTarget(decodeURIComponent(parts[2]), query);
+          view = await viewDesignerTarget(parts[2], query);
         } else {
           view = h(
             "section",
@@ -16410,9 +16421,9 @@
           view = await viewPackages(query);
         } else if (parts.length === 4) {
           view = await viewPackageDetail(
-            decodeURIComponent(parts[1]),
-            decodeURIComponent(parts[2]),
-            decodeURIComponent(parts[3]),
+            parts[1],
+            parts[2],
+            parts[3],
             query,
           );
         } else {
@@ -16427,7 +16438,7 @@
         if (parts.length === 1) {
           view = await viewRepos();
         } else if (parts.length === 2) {
-          view = await viewRepoDetail(decodeURIComponent(parts[1]));
+          view = await viewRepoDetail(parts[1]);
         } else {
           view = h(
             "section",
@@ -16448,7 +16459,7 @@
       } else if (parts[0] === "compositions") {
         view =
           parts.length >= 2
-            ? await viewCompositionDetail(decodeURIComponent(parts[1]))
+            ? await viewCompositionDetail(parts[1])
             : await viewCompositions();
       } else if (parts[0] === "image-tests") {
         // Folded into the images page, whose tests column opens a build's
@@ -16461,14 +16472,14 @@
         view =
           parts.length >= 3
             ? await viewImageDetail(
-                decodeURIComponent(parts[1]),
-                decodeURIComponent(parts[2]),
+                parts[1],
+                parts[2],
               )
             : await viewImages();
       } else if (parts[0] === "sets") {
         view =
           parts.length >= 2
-            ? await viewSetDetail(decodeURIComponent(parts[1]))
+            ? await viewSetDetail(parts[1])
             : await viewSets();
       } else if (parts[0] === "stages") {
         view = await viewStages();
@@ -16484,8 +16495,8 @@
         view = await viewReproducibility();
       } else if (parts[0] === "reference") {
         view = await viewReference(
-          parts[1] ? decodeURIComponent(parts[1]) : undefined,
-          parts[2] ? decodeURIComponent(parts[2]) : undefined,
+          parts[1] ? parts[1] : undefined,
+          parts[2] ? parts[2] : undefined,
         );
       } else {
         view = h(
