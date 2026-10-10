@@ -55,3 +55,58 @@ fn open_readonly_never_sees_a_torn_swap() {
     writer.join().unwrap();
     assert!(reads > 0);
 }
+
+// History readers take no lock, so a commit settling its record into
+// history/ or a prune deleting old ones can move a file they listed.
+#[test]
+fn history_readers_never_fail_or_lose_a_snapshot_to_a_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let a = manifest("a", "bin", vec![regular("/usr/bin/a")]);
+    let z = manifest("z", "bin", vec![regular("/usr/bin/z")]);
+    {
+        let mut state = pkg_state::open(&root).unwrap();
+        let mut txn = state.begin_transaction().unwrap();
+        txn.add(a.clone()).unwrap();
+        txn.commit().unwrap();
+    }
+
+    let done = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let root = root.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut state = pkg_state::open(&root).unwrap();
+            let (mut have, mut want) = (a, z);
+            let keep = pkg_state::Retention {
+                keep_records: 5,
+                keep_snapshots: 2,
+            };
+            for i in 0..COMMITS {
+                let mut txn = state.begin_transaction().unwrap();
+                txn.remove(&PackageId::from_manifest(&have)).unwrap();
+                txn.add(want.clone()).unwrap();
+                txn.commit().unwrap();
+                std::mem::swap(&mut have, &mut want);
+                if i % 10 == 0 {
+                    state.prune_history(keep).unwrap();
+                }
+            }
+            done.store(true, Ordering::Release);
+        })
+    };
+
+    let reader = pkg_state::open_readonly(&root).unwrap();
+    loop {
+        let finished = done.load(Ordering::Acquire);
+        let h = reader.history().expect("history() must not fail");
+        let newest = h.newest().expect("a record exists").seq;
+        assert!(h.has_snapshot(newest), "newest record #{newest} has no snapshot");
+        h.snapshot(newest).expect("its snapshot reads");
+        reader.records_since(0).expect("records_since must not fail");
+        if finished {
+            break;
+        }
+    }
+    writer.join().unwrap();
+}

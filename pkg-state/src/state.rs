@@ -125,19 +125,23 @@ impl State {
     /// The history records and snapshots, including any a crashed writer
     /// committed but did not yet move into `history/`. Takes no lock.
     pub fn history(&self) -> Result<History, Error> {
-        History::load(self.history_dirs()?.iter().map(PathBuf::as_path))
+        History::load(&self.root.join(HISTORY_DIR), &self.staged_history_dirs()?)
     }
 
     /// The records numbered above `after`, oldest first, without reading
     /// the rest of history.
     pub fn records_since(&self, after: u64) -> Result<Vec<crate::Record>, Error> {
-        crate::history::records_since(self.history_dirs()?.iter().map(PathBuf::as_path), after)
+        crate::history::records_since(
+            &self.root.join(HISTORY_DIR),
+            &self.staged_history_dirs()?,
+            after,
+        )
     }
 
-    fn history_dirs(&self) -> Result<Vec<PathBuf>, Error> {
-        let mut dirs = vec![self.root.join(HISTORY_DIR)];
+    fn staged_history_dirs(&self) -> Result<Vec<PathBuf>, Error> {
+        let mut dirs = Vec::new();
         for txn in txn_dirs(&self.staging_dir())? {
-            if matches!(classify_txn(&txn)?, TxnState::Applied) {
+            if present(&txn.join(APPLIED_MARKER))? {
                 dirs.push(txn.join(STAGED_HISTORY));
             }
         }

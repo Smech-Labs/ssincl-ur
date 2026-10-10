@@ -531,16 +531,24 @@ fn list_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Result<Listing, Er
     Ok(out)
 }
 
+// history/ is listed last: a file settle moves out of a staged dir after
+// that dir was listed is then found there.
+fn list_sources(history: &Path, staged: &[PathBuf]) -> Result<Listing, Error> {
+    list_dirs(staged.iter().map(PathBuf::as_path).chain([history]))
+}
+
 /// Records newer than `after`, oldest first, reading only those files.
-pub(crate) fn records_since<'a>(
-    dirs: impl IntoIterator<Item = &'a Path>,
+pub(crate) fn records_since(
+    history: &Path,
+    staged: &[PathBuf],
     after: u64,
 ) -> Result<Vec<Record>, Error> {
-    let l = list_dirs(dirs)?;
-    l.records
-        .range(after + 1..)
-        .map(|(_, path)| read_toml(path))
-        .collect()
+    let l = list_sources(history, staged)?;
+    let mut out = Vec::new();
+    for path in l.records.range(after + 1..).map(|(_, p)| p) {
+        out.extend(read_listed::<Record>(path, history)?);
+    }
+    Ok(out)
 }
 
 /// The number the next committed transaction records under.
@@ -550,9 +558,24 @@ pub(crate) fn next_seq(root: &Path) -> Result<u64, Error> {
     Ok(newest.map_or(1, |n| n + 1))
 }
 
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
-    let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
-    parse_toml(path, &bytes)
+// A reader takes no lock, so a listed file can be gone by the time it is
+// read: settle moved it from a staged dir into history/ under the same
+// name, or prune deleted it from history/. `None` is the pruned case.
+fn read_listed<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    history: &Path,
+) -> Result<Option<T>, Error> {
+    let read = |p: &Path| match fs::read(p) {
+        Ok(bytes) => parse_toml(p, &bytes).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(p, e)),
+    };
+    match read(path)? {
+        None if path.parent() != Some(history) => {
+            read(&history.join(path.file_name().expect("a listed file has a name")))
+        }
+        found => Ok(found),
+    }
 }
 
 pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(
@@ -565,22 +588,26 @@ pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(
 
 /// The committed transactions this store remembers.
 pub struct History {
+    history: PathBuf,
     records: BTreeMap<u64, Record>,
     snapshots: BTreeMap<u64, PathBuf>,
 }
 
 impl History {
-    pub(crate) fn load<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> Result<Self, Error> {
-        let l = list_dirs(dirs)?;
+    pub(crate) fn load(history: &Path, staged: &[PathBuf]) -> Result<Self, Error> {
+        let l = list_sources(history, staged)?;
         let mut records = BTreeMap::new();
         for (seq, path) in l.records {
-            let r: Record = read_toml(&path)?;
+            let Some(r) = read_listed::<Record>(&path, history)? else {
+                continue;
+            };
             if r.seq != seq {
                 return Err(Error::invalid_data(&path, format!("record says seq {}", r.seq)));
             }
             records.insert(seq, r);
         }
         Ok(Self {
+            history: history.to_path_buf(),
             records,
             snapshots: l.snapshots,
         })
@@ -607,7 +634,9 @@ impl History {
         let Some(path) = self.snapshots.get(&seq) else {
             return Ok(None);
         };
-        let s: Snapshot = read_toml(path)?;
+        let Some(s) = read_listed::<Snapshot>(path, &self.history)? else {
+            return Ok(None);
+        };
         if s.seq != seq || s.state != digest_sorted(&sorted(s.installed.clone())) {
             return Err(Error::invalid_data(path, "snapshot does not match its own digest"));
         }
@@ -646,7 +675,9 @@ impl History {
         let Some((&from, _)) = self.snapshots.range(seq..).next() else {
             return Err(unreachable("no snapshot at or after it is retained".into()));
         };
-        let snap = self.snapshot(from)?.expect("listed snapshot");
+        let Some(snap) = self.snapshot(from)? else {
+            return Err(unreachable(format!("snapshot #{from} was pruned while reading")));
+        };
         if self
             .records
             .get(&from)

@@ -212,6 +212,12 @@ impl Transaction<'_> {
   if the stamp moved, a bounded number of times. A manifest or directory that
   vanishes mid-walk is a commit in flight and counts as absent: the overlay
   replays that transaction back to its pre-state either way.
+- **History readers tolerate a settle or a prune under them.** `history`
+  and `records_since` list the staged `history/` of every applied
+  transaction first and `history/` last, so a file settled in between is
+  still listed. A listed staged file that is gone by the time it is read was
+  settled and is read from `history/` under the same name; a listed
+  `history/` file that is gone was pruned and is skipped.
 - **One writer at a time, enforced by the kernel.** A `Transaction` holds an
   exclusive `flock(2)` on `<root>/.lock` for its whole life, and `State::open`
   takes the same lock around its crash-recovery scan. Without it, opening the
