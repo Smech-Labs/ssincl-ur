@@ -2953,6 +2953,16 @@ mod tests {
         (status, text)
     }
 
+    async fn raw(addr: std::net::SocketAddr, req: &[u8]) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(req).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+    }
+
     async fn get_local(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
         http(addr, "GET", path, "localhost").await
     }
@@ -2998,6 +3008,18 @@ mod tests {
         }
         assert_eq!(get_local(app.addr, "/no/such/route").await.0, 404);
         assert_eq!(http(app.addr, "GET", "/", "evil.example").await.0, 421);
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_host_guard_passes_no_host_and_stops_a_bad_one_before_the_proxy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = start(unwired(tmp.path())).await;
+        assert_eq!(raw(app.addr, b"GET / HTTP/1.0\r\n\r\n").await, 200);
+        let bad = b"GET / HTTP/1.1\r\nHost: \xff\xfe\r\nConnection: close\r\n\r\n";
+        assert_eq!(raw(app.addr, bad).await, 421);
+        assert_eq!(http(app.addr, "POST", "/api/v1/jobs", "evil.example").await.0, 421);
+        assert_eq!(http(app.addr, "POST", "/api/v1/jobs", "localhost").await.0, 502);
         app.shutdown().await;
     }
 
