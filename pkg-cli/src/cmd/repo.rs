@@ -69,6 +69,9 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         .collect::<Result<_, _>>()
         .map_err(|e| Error::Repo(format!("a root in the chain of {url} does not verify: {e}")))?;
     let fingerprint = walked.last().expect("one sha per root").1.clone();
+    // A wrong fingerprint first: every later check reads what the repo
+    // attests, and under a MITM those errors are the attacker's to choose.
+    let pin = pin_decision(args.fingerprint.as_deref(), &walked)?;
 
     // Check the anchor against the live repo before asking the operator
     // anything: a confirmation spent on a repo that could not have worked is a
@@ -167,8 +170,6 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         stream: live.attested_stream.clone(),
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
-
-    let pin = pin_decision(args.fingerprint.as_deref(), &walked)?;
 
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);

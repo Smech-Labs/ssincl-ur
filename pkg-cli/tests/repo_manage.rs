@@ -1000,6 +1000,18 @@ fn a_fingerprint_of_no_root_in_the_chain_refuses() {
     assert!(!fx.repos_dir.parent().unwrap().join("common.root.json").exists());
 }
 
+/// A substituted anchor is reported as one, before any check that reads what
+/// the (possibly forged) repo attests and steers the operator toward a flag.
+#[test]
+fn a_wrong_fingerprint_is_reported_before_the_name_clash() {
+    let fx = Fixture::with_repos(&["Common"]);
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &"ab".repeat(32)]);
+    assert!(!out.status.success());
+    let e = stderr(&out);
+    assert!(e.contains("fingerprint mismatch") && !e.contains("already configured"), "{e}");
+}
+
 /// The matched version is the version the root declares, not its position in
 /// the walk: a 1.root.json declaring version 3 is version 3.
 #[test]
