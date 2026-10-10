@@ -476,3 +476,74 @@ fn a_pin_waits_for_the_pins_lock_before_dropping_stale_files() {
     assert!(child.wait().unwrap().success());
     assert!(!w.pins_d.join("rollback-3.toml").exists(), "still never committed, so removed now");
 }
+
+/// T1: the in-force rule beyond "never committed", and unpin on a
+/// rollback's own file.
+#[test]
+fn pins_d_files_are_judged_and_rewritten_by_their_rules() {
+    let w = World::new();
+    std::fs::create_dir_all(&w.pins_d).unwrap();
+    // #1 is the converge, not a rollback.
+    std::fs::write(w.pins_d.join("rollback-1.toml"), "[[pin]]\nname = \"up\"\nversion = \"1.0\"\nrelease = 1\n")
+        .unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(stderr(&out).contains("is not the rollback that wrote it"), "{}", stderr(&out));
+    std::fs::remove_file(w.pins_d.join("rollback-1.toml")).unwrap();
+
+    std::fs::write(w.pins_d.join("hand.toml"), "[[pin]]\nname = \"keep\"\nversion = \"1.0\"\nrelease = 1\n").unwrap();
+    let out = w.pkg(&["pin", "keep"]);
+    assert!(!out.status.success() && stderr(&out).contains("hand.toml"), "{}", stderr(&out));
+    std::fs::write(w.pins_d.join("other.toml"), "[[pin]]\nname = \"keep\"\nversion = \"1.0\"\nrelease = 1\n").unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    let e = stderr(&out);
+    assert!(!out.status.success() && e.contains("pinned twice") && e.contains("hand.toml") && e.contains("other.toml"), "{e}");
+    std::fs::remove_file(w.pins_d.join("other.toml")).unwrap();
+
+    w.rollback(None, false).unwrap();
+    assert!(pins_file(&w.pins_d, "rollback-3.toml").contains("name = \"up\""));
+    let out = w.pkg(&["unpin", "up"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!w.pins_d.join("rollback-3.toml").exists(), "emptied, so removed");
+    let out = w.pkg(&["unpin", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!w.pins_d.join("hand.toml").exists(), "--all empties every file");
+}
+
+/// T2: a pin outlives the repos: the pinned build gone from every repo
+/// holds the name with a warning, never removes it.
+#[test]
+fn a_pin_no_repo_serves_holds_the_name_and_says_so() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    let up1 = w.m("up-1");
+    std::fs::remove_dir_all(w.base.join("pkgs/up/bin/1.0")).unwrap();
+    std::fs::remove_file(
+        w.base.join("data").join(&up1.payload.sha256[..2]).join(&up1.payload.sha256[2..4]).join(&up1.payload.sha256),
+    )
+    .unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    let plan: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", stderr(&out)));
+    assert!(upgrades(&plan).is_empty(), "{plan:#}");
+    assert_eq!(plan["held_by_pin"][0]["name"], "up", "{plan:#}");
+    assert!(!plan["remove"].as_array().is_some_and(|r| !r.is_empty()), "{plan:#}");
+}
+
+/// T3: `pkg history` and `pkg history info` against a real store.
+#[test]
+fn history_lists_filters_and_names_the_range() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    let all = w.json(&["--json", "history"]);
+    let seqs: Vec<u64> = all["records"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [3, 2, 1], "newest first");
+    assert_eq!(all["drift_since"], serde_json::Value::Null);
+    let one = w.json(&["--json", "history", "-n", "1", "--package", "keep"]);
+    let seqs: Vec<u64> = one["records"].as_array().unwrap().iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [1], "only #1 touched keep");
+    let info = w.json(&["--json", "history", "info", "3"]);
+    assert_eq!(info["record"]["kind"], "rollback", "{info:#}");
+    let out = w.pkg(&["history", "info", "99"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("#1 to #3"), "{}", stderr(&out));
+}
