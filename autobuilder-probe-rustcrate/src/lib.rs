@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use autobuilder_core::{
-    BuildEnv, Probe, ProbePolicy, RustCrateType, cargo_package_manifest, intree_content_digest,
+    BuildEnv, Probe, ProbePolicy, RustCrateType, cargo_package_manifest, intree_content_digest, read_manifest,
 };
 use autobuilder_crate::{
     CargoManifest, PlanOptions, StagedDeps, find_workspace_package, insandbox_rustlib_lib_dir,
@@ -608,8 +608,7 @@ impl Probe for RustcrateProbe {
     }
 
     fn applies(&self, source_tree: &Path) -> bool {
-        let manifest = source_tree.join("Cargo.toml");
-        let Ok(text) = fs::read_to_string(&manifest) else {
+        let Some(text) = read_manifest(source_tree, "Cargo.toml") else {
             return false;
         };
         // Any cargo crate: a pure library (rustcrate is the sole applicant, so
@@ -622,10 +621,12 @@ impl Probe for RustcrateProbe {
     fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
         // `source_tree` is the in-sandbox path, unreadable at plan time.
         let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
-        let manifest_path = host_src.join("Cargo.toml");
-        let text = match fs::read_to_string(&manifest_path) {
-            Ok(t) => t,
-            Err(e) => return failing_plan(source_tree, env, format!("read Cargo.toml: {e}")),
+        let Some(text) = read_manifest(host_src, "Cargo.toml") else {
+            return failing_plan(
+                source_tree,
+                env,
+                "read Cargo.toml: missing, not a regular file, or over the size cap".to_string(),
+            );
         };
         let ws = find_workspace_package(host_src);
         let manifest = match parse_manifest_in_workspace(&text, ws.as_ref()) {
@@ -789,7 +790,7 @@ impl Probe for RustcrateProbe {
         // build -- then run it. There is no cargo here, so `cargo test` is not
         // an option; this is the rustc-driven equivalent.
         let host_src = env.host_source_tree.as_deref().unwrap_or(source_tree);
-        let text = fs::read_to_string(host_src.join("Cargo.toml")).ok()?;
+        let text = read_manifest(host_src, "Cargo.toml")?;
         // A bin crate has no `rustc --test` lib target here (its tests live in
         // integration files needing the built binary + fixtures); skip the
         // check rather than fail it. Library crates get the harness below.
@@ -939,6 +940,24 @@ mod tests {
             write(&td.path().join("src/lib.rs"), "pub fn f() {}\n");
             assert!(RustcrateProbe.applies(td.path()), "{toml:?}");
         }
+    }
+
+    #[test]
+    fn declines_a_manifest_linked_to_a_device_or_a_fifo_without_reading_it() {
+        let zero = TempDir::new().unwrap();
+        write(&zero.path().join("src/lib.rs"), "pub fn f() {}\n");
+        std::os::unix::fs::symlink("/dev/zero", zero.path().join("Cargo.toml")).unwrap();
+        let fifo = TempDir::new().unwrap();
+        write(&fifo.path().join("src/lib.rs"), "pub fn f() {}\n");
+        let st = std::process::Command::new("mkfifo").arg(fifo.path().join("Cargo.toml")).status().unwrap();
+        assert!(st.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let trees = [zero.path().to_path_buf(), fifo.path().to_path_buf()];
+        std::thread::spawn(move || {
+            tx.send(trees.map(|t| RustcrateProbe.applies(&t))).unwrap();
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("applies blocked");
+        assert_eq!(got, [false, false]);
     }
 
     #[test]

@@ -275,3 +275,23 @@ fn applies_to_a_manifest_behind_a_bom() {
     write_src(t.path(), "main.rs", "fn main() {}\n");
     assert!(probe().applies(t.path()));
 }
+
+#[test]
+fn declines_a_manifest_linked_to_a_device_or_a_fifo_without_reading_it() {
+    let zero = tempfile::tempdir().unwrap();
+    write(zero.path(), "Cargo.lock", "version = 4\n");
+    write_src(zero.path(), "main.rs", "fn main() {}\n");
+    std::os::unix::fs::symlink("/dev/zero", zero.path().join("Cargo.toml")).unwrap();
+    let fifo = tempfile::tempdir().unwrap();
+    write(fifo.path(), "Cargo.lock", "version = 4\n");
+    write_src(fifo.path(), "main.rs", "fn main() {}\n");
+    let st = std::process::Command::new("mkfifo").arg(fifo.path().join("Cargo.toml")).status().unwrap();
+    assert!(st.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let trees = [zero.path().to_path_buf(), fifo.path().to_path_buf()];
+    std::thread::spawn(move || {
+        tx.send(trees.map(|t| probe().applies(&t))).unwrap();
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("applies blocked");
+    assert_eq!(got, [false, false]);
+}

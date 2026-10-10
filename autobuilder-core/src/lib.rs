@@ -40,7 +40,7 @@ mod unpack;
 #[cfg(feature = "fixtures")]
 pub mod fixtures;
 
-pub use cargo_manifest::cargo_package_manifest;
+pub use cargo_manifest::{MANIFEST_MAX_BYTES, cargo_package_manifest, cargo_package_manifest_in, read_manifest};
 pub use check_parse::{CheckResult, CheckStatus};
 pub use dispatch::detect_applying;
 pub use error::Error;

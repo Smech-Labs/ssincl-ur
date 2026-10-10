@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use toml::{Table, Value};
@@ -6,9 +5,10 @@ use toml::{Table, Value};
 /// Does the tree's pyproject.toml declare a `[build-system]` table? Without
 /// one the pep517 probe declines unless a setup.py gives PEP 517 its legacy
 /// setuptools fallback. A leading BOM is skipped; a missing or unparsable
-/// pyproject.toml declares nothing.
+/// pyproject.toml declares nothing, as does one that is not a bounded
+/// regular file (see [`crate::read_manifest`]).
 pub fn pyproject_has_build_system(source_tree: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(source_tree.join("pyproject.toml")) else {
+    let Some(text) = crate::read_manifest(source_tree, "pyproject.toml") else {
         return false;
     };
     text.strip_prefix('\u{feff}')
@@ -55,5 +55,23 @@ mod tests {
         assert!(!pyproject_has_build_system(t.path()));
         std::fs::create_dir(t.path().join("pyproject.toml")).unwrap();
         assert!(!pyproject_has_build_system(t.path()));
+    }
+
+    #[test]
+    fn a_device_or_fifo_pyproject_does_not_count_and_does_not_block() {
+        let t = tempfile::tempdir().unwrap();
+        let zero = t.path().join("zero");
+        let fifo = t.path().join("fifo");
+        std::fs::create_dir_all(&zero).unwrap();
+        std::fs::create_dir_all(&fifo).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", zero.join("pyproject.toml")).unwrap();
+        let st = std::process::Command::new("mkfifo").arg(fifo.join("pyproject.toml")).status().unwrap();
+        assert!(st.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send([pyproject_has_build_system(&zero), pyproject_has_build_system(&fifo)]).unwrap();
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("pyproject read blocked");
+        assert_eq!(got, [false, false]);
     }
 }
