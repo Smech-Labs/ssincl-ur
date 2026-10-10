@@ -188,20 +188,34 @@ impl Runner {
         // stage's mtimes are `now`; pinning makes the cache reproducible. Never
         // against `/`, whose mtimes are the live system's.
         if self.root != Path::new("/") {
+            let mut starts = std::collections::BTreeSet::new();
             for rule in affected {
+                if ONLINE_ONLY.contains(&rule.name.as_str()) {
+                    continue;
+                }
                 for r in &rule.sandbox.read_paths {
                     // Best effort by design: a path this tree does not carry,
                     // or one that escapes it, is left to the dispatch below.
                     if let Ok((p, true)) = self.canonical(r).and_then(|c| self.resolve(&c)) {
-                        pin_mtimes(&self.staged(&p), STAGED_EPOCH_SECS);
+                        starts.insert(p);
                     }
                 }
+            }
+            // A descendant sorts right after its ancestor, so one walk per
+            // subtree: ldconfig's /usr already covers the font and man dirs.
+            let mut walked: Option<PathBuf> = None;
+            for p in starts {
+                if walked.as_ref().is_some_and(|w| p.starts_with(w)) {
+                    continue;
+                }
+                pin_mtimes(&self.staged(&p), STAGED_EPOCH_SECS);
+                walked = Some(p);
             }
         }
         for rule in affected {
             let start = Instant::now();
             // One outcome per rule, run or not, so a caller can reconcile the count.
-            if self.mode == RunMode::Prebake && ONLINE_ONLY.contains(&rule.name.as_str()) {
+            if self.confined() && ONLINE_ONLY.contains(&rule.name.as_str()) {
                 out.push(result(
                     rule.name.clone(),
                     static_argv(rule),
@@ -1390,6 +1404,19 @@ mod tests {
             assert_eq!(out[0].argv, vec!["/usr/bin/true".to_string()], "{name}");
         }
 
+        // An Online runner at an alternate root is confined too, against a
+        // tree with no live manager to talk to.
+        for name in ONLINE_ONLY {
+            let mut rule = stage_rule(vec![], vec![]);
+            rule.name = (*name).to_string();
+            let out = open(RunMode::Online, &stage).run(&[&rule]);
+            assert_eq!(
+                out[0].status,
+                ExecStatus::Skipped("online-only rule, not run offline".into()),
+                "{name} should not fire at an alternate root"
+            );
+        }
+
         // The same rule still runs where the live state it addresses exists.
         // Checked on daemon-reload: the parameterized members of the set fire
         // zero times through the `run` shorthand by design, whatever the mode.
@@ -1564,6 +1591,22 @@ mod tests {
         let _ = std::fs::remove_file(&above_path);
         let _ = std::fs::remove_dir_all(&stage);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn overlapping_read_paths_are_pinned_once_and_fully() {
+        let stage = stage_dir("pinoverlap");
+        std::fs::create_dir_all(stage.join("usr/share/fonts/sub")).unwrap();
+        std::fs::write(stage.join("usr/share/fonts/sub/a.ttf"), b"x").unwrap();
+        std::fs::write(stage.join("usr/lib.so"), b"x").unwrap();
+        let fonts = stage_rule(vec!["/usr/share/fonts".into()], vec![]);
+        let ldconfig = stage_rule(vec!["/usr".into()], vec![]);
+        let mut online_only = stage_rule(vec!["/usr/share/fonts".into()], vec![]);
+        online_only.name = ONLINE_ONLY[0].to_string();
+        open(RunMode::Prebake, &stage).run(&[&fonts, &ldconfig, &online_only]);
+        assert_eq!(mtime(&stage.join("usr/share/fonts/sub/a.ttf")), pinned());
+        assert_eq!(mtime(&stage.join("usr/lib.so")), pinned());
+        let _ = std::fs::remove_dir_all(&stage);
     }
 
     #[test]
