@@ -459,7 +459,7 @@ fn primary_expires_at(key: &pgp::composed::SignedPublicKey) -> Option<i64> {
     let newest = certifications
         .chain(direct)
         .max_by_key(|s| s.created().copied())?;
-    let exp = newest.key_expiration_time()?;
+    let exp = newest.key_expiration_time().filter(|d| !d.is_zero())?;
     Some((*primary.created_at() + *exp).timestamp())
 }
 
@@ -489,7 +489,8 @@ fn check_subkey_validity(
     if !binding.key_flags().sign() {
         return Err(Error::GpgKeyNotSigning { fingerprint });
     }
-    if let Some(exp) = binding.key_expiration_time() {
+    // RFC 4880 5.2.3.6: a zero key expiration time means never.
+    if let Some(exp) = binding.key_expiration_time().filter(|d| !d.is_zero()) {
         let exp = (*subkey.key.created_at() + *exp).timestamp();
         if is_expired(exp, unix_now()) {
             return Err(Error::GpgKeyExpired {
@@ -2304,6 +2305,10 @@ mod tests {
         let three_days = Some(chrono::Duration::days(3));
         extended.public_subkeys[0].signatures = vec![bind(now, three_days)];
         gpg_fetch_with(&extended, &secret.secret_subkeys[0].key).unwrap();
+
+        let mut zero = public.clone();
+        zero.public_subkeys[0].signatures = vec![bind(now, Some(chrono::Duration::zero()))];
+        gpg_fetch_with(&zero, &secret.secret_subkeys[0].key).unwrap();
     }
 
     /// Fetch `body` against `key` with `sig_armored` as the .sig.
@@ -2493,6 +2498,10 @@ mod tests {
             .signatures
             .push(certify(&secret, chrono::Duration::days(3)));
         check_key_validity(&extended, "fpr").unwrap();
+
+        let mut zero = public.clone();
+        zero.details.users[0].signatures.push(certify(&secret, chrono::Duration::zero()));
+        check_key_validity(&zero, "fpr").unwrap();
     }
 
     #[test]
