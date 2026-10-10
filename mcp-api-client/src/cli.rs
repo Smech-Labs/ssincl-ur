@@ -167,14 +167,17 @@ fn parse_call<I: Iterator<Item = String>>(
     let tool = args.next().ok_or("needs a tool name")?;
     let mut map = serde_json::Map::new();
     for a in args {
-        let (key, value) = if let Some((k, json)) = a.split_once(":=") {
-            let v = serde_json::from_str(json)
-                .map_err(|e| format!("{k}:= takes JSON, got {json:?}: {e}"))?;
-            (k, v)
-        } else if let Some((k, s)) = a.split_once('=') {
-            (k, serde_json::Value::String(s.to_string()))
-        } else {
+        // The first '=' decides, so a string value may itself hold ":=".
+        let Some((k, v)) = a.split_once('=') else {
             return Err(format!("argument {a:?} is not key=value or key:=json"));
+        };
+        let (key, value) = match k.strip_suffix(':') {
+            Some(k) => {
+                let json = serde_json::from_str(v)
+                    .map_err(|e| format!("{k}:= takes JSON, got {v:?}: {e}"))?;
+                (k, json)
+            }
+            None => (k, serde_json::Value::String(v.to_string())),
         };
         if key.is_empty() {
             return Err(format!("argument {a:?} has no key"));
@@ -392,6 +395,11 @@ mod tests {
             serde_json::json!({ "release": "1.0", "paused": true, "n": 3, "x": "" })
         );
         assert_eq!(parse_call(argv(&["t"]), "/d").unwrap().flags.socket, PathBuf::from("/d"));
+        let c = parse_call(argv(&["t", "note=x:=1", "flags=CFLAGS:=-O2", "n:=3"]), "/d").unwrap();
+        assert_eq!(
+            serde_json::Value::Object(c.args),
+            serde_json::json!({ "note": "x:=1", "flags": "CFLAGS:=-O2", "n": 3 })
+        );
     }
 
     #[test]
