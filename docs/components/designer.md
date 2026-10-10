@@ -1115,8 +1115,10 @@ Mechanics, in dispatch order:
 2. **Daemon scan, pre-build.** When the runner picks the target up
    and the journal has no `license_scans` row for
    `(recipe_name, source sha-set)`, the runner -- before creating
-   the attempt row, before any dispatch -- fetches the sources
-   itself (verifying the recipe sha256 via pkg-fetch), enumerates
+   the attempt row, before any dispatch -- obtains the sources
+   itself (a copy the dispatcher already holds in its source cache or
+   a stage repo's `sources/` store, else a pkg-fetch download; the
+   recipe sha256 is verified either way), enumerates
    the archive entries **in memory** (`source_scan`; nothing the
    archive says ever touches the filesystem), and streams the
    bytes to license-mcp's chunked scan-session API over the
