@@ -342,3 +342,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "instance-setup's cloud-config parse, then map for the live and offline targets: tmpfiles lines stay single lines of literal fields, write_files content round-trips through tmpfiles decoding, userdb records name their own account. Needs ../instance-setup checked out beside ur-project."
+
+[[harness]]
+id              = "root-ceremony-keyfile"
+crate           = "harnesses/root-ceremony-keyfile"
+target          = "keyfile"
+seed_corpus     = "harnesses/root-ceremony-keyfile/seed_corpus/keyfile"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "root-ceremony KeyFile::parse on a USB stick's root-key.enc: a parsed file's KDF cost is within the caps and it re-serializes to itself; open runs only at a cheap declared cost and never panics."
+
+[[harness]]
+id              = "root-ceremony-share-line"
+crate           = "harnesses/root-ceremony-share-line"
+target          = "share_line"
+seed_corpus     = "harnesses/root-ceremony-share-line/seed_corpus/share_line"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "root-ceremony paper::parse_line on one typed share line, sheet and line number from the first byte: whatever parses renders back to a line that parses to the same bytes."
