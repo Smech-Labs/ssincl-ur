@@ -2117,13 +2117,25 @@ fn emit_manifests(
         .flat_map(|files| shipped_module_names(files))
         .collect();
 
+    // Scanned up front so a dlopen entry can resolve against a sibling
+    // subpackage's provide, which the build closure does not yet carry.
+    let mut soname_scans: BTreeMap<&str, (BTreeSet<String>, BTreeSet<String>)> = subpackages
+        .iter()
+        .map(|(subpkg, files)| (subpkg.as_str(), scan_sonames(files, merged_root)))
+        .collect();
+    let package_sonames: BTreeSet<String> = soname_scans
+        .values()
+        .flat_map(|(provided, _)| provided.iter().cloned())
+        .collect();
+
     for (subpkg, files) in subpackages {
         // Soname autodep (see docs/design/autobuilder.md "Directory
         // co-ownership and runtime requires"). Each shipped ELF object's
         // DT_SONAME becomes a `soname` provide; each DT_NEEDED becomes a
         // `soname` require, minus the sonames this subpackage provides
         // itself. Non-ELF files contribute nothing.
-        let (provided_sonames, needed_sonames) = scan_sonames(files, merged_root);
+        let (provided_sonames, needed_sonames) =
+            soname_scans.remove(subpkg.as_str()).unwrap_or_default();
         let dlopen_groups = scan_dlopen(files, merged_root);
         // libtool interface token per provided soname (the realname suffix),
         // derived from the original file list before the skeleton prune.
@@ -2274,7 +2286,8 @@ fn emit_manifests(
                     for group in &dlopen_groups {
                         use crate::dlopen_autodep::{Choice, choose};
                         match choose(group, &provided_sonames, |s| {
-                            soname_in_closure(s, closure_manifests, sysroot)
+                            package_sonames.contains(s)
+                                || soname_in_closure(s, closure_manifests, sysroot)
                         }) {
                             Choice::SelfProvided => {}
                             Choice::Require(soname) => {
@@ -2285,7 +2298,7 @@ fn emit_manifests(
                                 });
                             }
                             Choice::Unresolved => eprintln!(
-                                "autobuilder-core: dlopen-scan: {}/{subpkg}: no build-closure provider for any of {group:?}; not required",
+                                "autobuilder-core: dlopen-scan: {}/{subpkg}: no build-closure or own-package provider for any of {group:?}; not required",
                                 identity.name
                             ),
                         }
@@ -4693,6 +4706,63 @@ mod dlopen_autodep_tests {
             .map(|(c, v)| (c.name.clone(), v.clone()))
             .collect();
         assert_eq!(sonames, vec![("libcrypto.so.3".to_string(), ">=3.5".to_string())]);
+    }
+
+    #[test]
+    fn emit_requires_a_candidate_only_a_sibling_subpackage_ships() {
+        let merged = tempfile::tempdir().unwrap();
+        let root = merged.path();
+        let note = r#"[{"priority":"required","soname":["libplug.so.2","libplug.so.1"]}]"#;
+        place(root, "usr/bin/tool", &build_elf64_dlopen(&[note]));
+        place(root, "usr/lib64/libplug.so.1", &elf_read::fixtures::build_elf64(Some("libplug.so.1"), &[]));
+        let sized = |path: &str| {
+            let size = std::fs::metadata(root.join(&path[1..])).unwrap().len();
+            FileEntry::Regular(RegularFile {
+                path: path.to_string(),
+                size,
+                ..Default::default()
+            })
+        };
+        let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
+        subpackages.insert("bin".into(), vec![sized("/usr/bin/tool")]);
+        subpackages.insert("lib".into(), vec![sized("/usr/lib64/libplug.so.1")]);
+        let identity = PackageIdentity {
+            name: "tool".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        let src = tempfile::tempdir().unwrap();
+        let snap = snapshot_source_files(src.path()).unwrap();
+        let licenses = discover_licenses(src.path(), None, &snap).unwrap();
+        let (manifests, _) = emit_manifests(
+            &identity,
+            &subpackages,
+            &licenses,
+            &std::collections::HashMap::new(),
+            root,
+            &crate::overrides::OverridesToml::default(),
+            &BTreeSet::new(),
+            "MIT",
+            &Meta::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        let soname_requires = |subpkg: &str| -> Vec<(String, String)> {
+            manifests
+                .iter()
+                .find(|m| m.package.subpkg == subpkg)
+                .unwrap()
+                .deps
+                .requires
+                .iter()
+                .filter(|(c, _)| **c == Capability::soname(c.name.clone()))
+                .map(|(c, v)| (c.name.clone(), v.clone()))
+                .collect()
+        };
+        assert_eq!(soname_requires("bin"), vec![("libplug.so.1".to_string(), String::new())]);
+        assert!(soname_requires("lib").is_empty());
     }
 }
 

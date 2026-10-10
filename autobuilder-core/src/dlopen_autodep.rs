@@ -2,7 +2,7 @@
 //! Until a weak-dependency tier exists, `required` and `recommended` entries
 //! become hard `soname:` requires and `suggested` ones are not emitted; the
 //! flat requires table cannot say "any of", so each entry requires its first
-//! candidate the build closure provides.
+//! candidate the build closure or a sibling subpackage provides.
 
 use std::collections::BTreeSet;
 

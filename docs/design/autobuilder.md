@@ -369,10 +369,15 @@ Interim policy (2026-10-02, maintainer decision), in force until the
 `recommended`, per the spec. A candidate that is not a plain file name
 (empty, `.`, `..`, or containing `/`) is ignored. Because the flat table
 cannot express any-of, each entry requires the first of its candidates the
-build closure provides (a closure manifest provide, or the soname as a file
-or a link to one under `/usr/lib{,64}` in the sysroot), with the same interface floor as a DT_NEEDED require; an entry
+build closure or this build provides (a closure manifest provide, the
+soname as a file or a link to one under `/usr/lib{,64}` in the sysroot, or
+a sibling subpackage's provide), with the same interface floor as a
+DT_NEEDED require. A sibling's soname is required like a DT_NEEDED on it
+(no cross-subpackage elision): on a first build the closure does not carry
+it yet, and the require resolves against the sibling at install. An entry
 one of whose candidates this subpackage provides itself emits nothing, and
-an entry with no candidate in the closure is logged and not emitted.
+an entry with no candidate in the closure or the build is logged and not
+emitted.
 Detached debug files under `/usr/lib/debug` keep their note sections and
 are not scanned. For systemd 262 this adds libseccomp, libacl and libidn2
 beyond what the `+sys` floor already carries; the `suggested` tier would
