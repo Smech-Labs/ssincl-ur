@@ -1,11 +1,12 @@
 //! `/api/v1/repro-tests`: test hosts publish package rebuild results, viewers
 //! read them back. docs/design/repro-testing.md.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use autobuilder_api::{
     ERR_BAD_REQUEST, ERR_CONFLICT, ImageTestIngestResponse, ReproTestBuildResult,
-    ReproTestBuildSummary, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
+    ReproTestBuildSummary, ReproTestCleared, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
     ReproTestSummary, ReproTestVerdict, Role,
 };
 use axum::{
@@ -44,6 +45,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/repro-tests/summary", get(get_summary))
         .route("/api/v1/repro-tests/builds", get(list_builds))
         .route("/api/v1/repro-tests/builds/{record}", get(get_build))
+        .route("/api/v1/repro-tests/cleared", get(list_cleared))
         .route("/api/v1/repro-tests/next", get(get_next))
 }
 
@@ -243,13 +245,32 @@ fn all_builds(app: &AppState) -> Result<Vec<ReproTestBuildSummary>, ApiErr> {
     Ok(repro_tests::build_summaries(&results))
 }
 
+/// The records realizing repos pin now, or `None` when they pin nothing
+/// readable -- see [`repro_tests::current_only`].
+async fn current_records(app: &AppState) -> Result<Option<BTreeSet<String>>, ApiErr> {
+    let roots = next_roots(app);
+    let store = app.store.clone();
+    let universe = tokio::task::spawn_blocking(move || {
+        if !roots.iter().any(|r| r.is_dir()) {
+            return None;
+        }
+        Some(repro_tests::cached_universe(store.as_ref(), &roots))
+    })
+    .await
+    .map_err(|e| internal(format!("enumerate published builds: {e}")))?;
+    Ok(universe
+        .filter(|u| !u.is_empty())
+        .map(|u| u.into_iter().map(|b| b.record).collect()))
+}
+
 /// GET /api/v1/repro-tests/summary
 async fn get_summary(
     State(app): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<ReproTestSummary>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
-    let builds = all_builds(&app)?;
+    let current = current_records(&app).await?;
+    let builds = repro_tests::current_only(all_builds(&app)?, current.as_ref());
     let latest = app
         .store
         .repro_test_runs(None, 1)?
@@ -264,6 +285,7 @@ async fn get_summary(
 struct BuildsQuery {
     verdict: Option<ReproTestVerdict>,
     name: Option<String>,
+    current: Option<bool>,
     limit: Option<usize>,
 }
 
@@ -274,12 +296,37 @@ async fn list_builds(
     Query(q): Query<BuildsQuery>,
 ) -> Result<Json<Vec<ReproTestBuildSummary>>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
-    let mut out: Vec<ReproTestBuildSummary> = all_builds(&app)?
+    let mut builds = all_builds(&app)?;
+    if q.current == Some(true) {
+        let current = current_records(&app).await?;
+        builds = repro_tests::current_only(builds, current.as_ref());
+    }
+    let mut out: Vec<ReproTestBuildSummary> = builds
         .into_iter()
         .filter(|b| q.name.as_ref().is_none_or(|n| &b.name == n))
         .filter(|b| q.verdict.is_none_or(|v| b.pairs.iter().any(|p| p.verdict == v)))
         .collect();
     out.truncate(q.limit.unwrap_or(100).clamp(1, 1000));
+    Ok(Json(out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ClearedQuery {
+    limit: Option<usize>,
+}
+
+/// GET /api/v1/repro-tests/cleared
+async fn list_cleared(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ClearedQuery>,
+) -> Result<Json<Vec<ReproTestCleared>>, ApiErr> {
+    require_role(&app, &headers, Role::Viewer)?;
+    let Some(current) = current_records(&app).await? else {
+        return Ok(Json(Vec::new()));
+    };
+    let mut out = repro_tests::cleared(&all_builds(&app)?, &current);
+    out.truncate(q.limit.unwrap_or(50).clamp(1, 1000));
     Ok(Json(out))
 }
 

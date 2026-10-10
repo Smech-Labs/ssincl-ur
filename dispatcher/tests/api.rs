@@ -5222,6 +5222,47 @@ async fn repro_test_next_hands_a_tester_published_builds_and_no_one_else() {
 }
 
 #[tokio::test]
+async fn a_superseded_failure_leaves_the_counts_and_clears_on_its_successor() {
+    let fx = build_fixture();
+    let old = publish_record(&fx, "cpio", "1.0", 6);
+    let new = publish_record(&fx, "cpio", "1.0", 7);
+    pin_build(&fx, "cpio", 7, &new);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let failed = rtest_report(ITEST_RUN_A, vec![rtest_result(&old, "cpio", 6, "diverged")], true);
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&failed)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/cleared", &viewer).await;
+    let cleared: Vec<autobuilder_api::ReproTestCleared> = serde_json::from_slice(&body).unwrap();
+    assert!(cleared.is_empty(), "an untested successor clears nothing: {cleared:?}");
+
+    let passed = rtest_report(ITEST_RUN_B, vec![rtest_result(&new, "cpio", 7, "reproduced")], false);
+    let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&passed)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/summary", &viewer).await;
+    let summary: autobuilder_api::ReproTestSummary = serde_json::from_slice(&body).unwrap();
+    assert_eq!((summary.builds, summary.counts.diverged), (1, 0));
+
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/builds?current=true", &viewer).await;
+    let builds: Vec<autobuilder_api::ReproTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.iter().map(|b| b.release).collect::<Vec<_>>(), [7]);
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/builds", &viewer).await;
+    let builds: Vec<autobuilder_api::ReproTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.len(), 2, "without current=true the history stays readable");
+
+    let (status, body) = itest_get(&fx, "/api/v1/repro-tests/cleared", &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let cleared: Vec<autobuilder_api::ReproTestCleared> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cleared.len(), 1);
+    assert_eq!((cleared[0].old.record.as_str(), cleared[0].current.record.as_str()), (old.as_str(), new.as_str()));
+    assert_eq!(cleared[0].verified_by.run_id, ITEST_RUN_B);
+    let (status, _) = itest_get(&fx, "/api/v1/repro-tests/cleared", &lab1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing");
+}
+
+#[tokio::test]
 async fn repro_test_results_must_name_a_published_record_and_its_recipe() {
     let fx = build_fixture();
     let cpio = publish_record(&fx, "cpio", "1.0", 6);
@@ -5540,6 +5581,7 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/repro-tests/summary", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/builds", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/builds/00", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/cleared", None, Role::Viewer, Role::Signer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {
