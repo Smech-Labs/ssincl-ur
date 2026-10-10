@@ -379,3 +379,48 @@ fn rollback_removes_a_multi_installable_variant_the_target_does_not_name() {
     assert!(!w.rootfs.join("usr/lib/k/2.0/marker").exists());
     assert!(!pins_file(&w.pins_d, "rollback-5.toml").contains("name = \"k\""), "no pin for a multi-installable name");
 }
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// F2: a rollback interrupted between its commit and removing the pins it
+/// undid (the trigger run, seconds to minutes) left those pins in force.
+#[test]
+fn undone_rollback_pins_stay_undone_when_their_file_survives() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    let undone = pins_file(&w.pins_d, "rollback-3.toml");
+    w.rollback(Some(2), false).unwrap();
+    std::fs::write(w.pins_d.join("rollback-3.toml"), &undone).unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(stderr(&out).contains("undone by rollback #4"), "{}", stderr(&out));
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert!(upgrades(&plan).is_empty(), "the undone pin moved up back: {plan:#}");
+    assert!(plan["held_by_pin"].as_array().unwrap().is_empty(), "{plan:#}");
+
+    // A rollback that pins the same name again: two files, no "pinned twice".
+    w.rollback(Some(3), false).unwrap();
+    assert!(w.pins_d.join("rollback-5.toml").is_file());
+    std::fs::write(w.pins_d.join("rollback-3.toml"), &undone).unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("pinned twice"), "{}", stderr(&out));
+}
+
+/// F4: a committed rollback whose pins file a crash left empty was read as
+/// "no pins", silently undoing the rollback.
+#[test]
+fn an_empty_rollback_pins_file_is_reported_and_writes_leave_no_tmp() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    let names: Vec<String> = std::fs::read_dir(&w.pins_d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.contains(".tmp")), "{names:?}");
+    std::fs::write(w.pins_d.join("rollback-3.toml"), "").unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(stderr(&out).contains("pins were lost in a crash"), "{}", stderr(&out));
+}

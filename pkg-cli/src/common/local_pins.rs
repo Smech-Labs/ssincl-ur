@@ -144,6 +144,12 @@ pub fn load(
                 out.ignored.push((file, why));
                 continue;
             }
+            // A committed rollback always wrote pins; an empty file is a
+            // write a crash cut short, not "no pins".
+            if std::fs::metadata(&file).is_ok_and(|m| m.len() == 0) {
+                out.ignored.push((file, format!("empty: rollback #{seq}'s pins were lost in a crash")));
+                continue;
+            }
         }
         for pin in read(&file)? {
             if let Some(prev) = out.by_name.get(&pin.name) {
@@ -189,12 +195,21 @@ pub fn rollback_seq(file: &Path) -> Option<u64> {
     name.strip_prefix(ROLLBACK_PREFIX)?.strip_suffix(".toml")?.parse().ok()
 }
 
-/// Why a rollback's pins are not in force: their rollback never committed.
-/// A record pruned away is not that -- pruning must not unpin anything.
+/// Why a rollback's pins are not in force: their rollback never committed,
+/// or a later committed rollback went back to before it. The second is read
+/// from history, not from the file being gone, so a rollback interrupted
+/// after its commit cannot leave the pins it undid in force. A record
+/// pruned away is neither -- pruning must not unpin anything.
 fn stale(h: &pkg_state::History, seq: u64, file: &Path) -> Option<String> {
     let newest = h.newest().map_or(0, |r| r.seq);
     if seq > newest {
         return Some(format!("transaction #{seq} never committed"));
+    }
+    if let Some(r) = h
+        .records()
+        .find(|r| r.seq > seq && r.kind == "rollback" && r.rollback_to.is_some_and(|to| to < seq))
+    {
+        return Some(format!("undone by rollback #{}", r.seq));
     }
     let name = file.file_name()?.to_str()?;
     let r = h.record(seq)?;
@@ -212,18 +227,12 @@ pub fn write(dir: &Path, name: &str, header: &str, pins: &[Pin]) -> Result<(), E
             Err(source) => Err(Error::Io { path, source }),
         };
     }
-    std::fs::create_dir_all(dir).map_err(|source| Error::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
     let body = toml::to_string_pretty(&FileToml { pins: pins.to_vec() })
         .map_err(|e| Error::InvalidArg(format!("serialize pins: {e}")))?;
-    let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, format!("# {header}\n{body}")).map_err(|source| Error::Io {
-        path: tmp.clone(),
-        source,
-    })?;
-    std::fs::rename(&tmp, &path).map_err(|source| Error::Io { path, source })
+    // fsynced, file and directory: a rollback's commit follows this write,
+    // and must not outlive its pins after a power loss.
+    repo_layout::atomic_write(&path, format!("# {header}\n{body}").as_bytes())
+        .map_err(|source| Error::Io { path, source })
 }
 
 /// The pins of one file, as written.
