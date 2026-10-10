@@ -10,7 +10,7 @@
 # editor.js; rerun `make schema` after touching the recipe.toml shape (a
 # stale asset fails the schema drift test).
 
-.PHONY: editor editor-install editor-typecheck editor-clean schema
+.PHONY: editor editor-install editor-typecheck editor-clean schema check
 
 schema:
 	cargo run -p dispatch-web --example gen_schema
@@ -26,3 +26,10 @@ editor-typecheck: editor-install
 
 editor-clean:
 	rm -rf editor/node_modules
+
+# The bundle's syntax and security invariants, as tests/bundle_lint.rs also
+# holds them in `cargo test`: a syntax error in bundle.js ships as a blank
+# page.
+check:
+	node --check static/bundle.js
+	cargo test -p dispatch-web --test bundle_lint
