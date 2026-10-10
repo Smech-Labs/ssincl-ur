@@ -58,16 +58,21 @@ impl StoreLock {
 // stall every writer. Stores created before 0600 still carry a 0644 file.
 fn restrict(file: &File) -> std::io::Result<()> {
     let meta = file.metadata()?;
-    if meta.uid() != rustix::process::geteuid().as_raw() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!("lock file is owned by uid {}, not by us", meta.uid()),
-        ));
-    }
-    if meta.mode() & 0o077 != 0 {
+    if judge(meta.uid(), meta.mode(), rustix::process::geteuid().as_raw())? {
         rustix::fs::fchmod(file, rustix::fs::Mode::from_raw_mode(0o600))?;
     }
     Ok(())
+}
+
+// Ok(true): ours but open to others, tighten it.
+fn judge(uid: u32, mode: u32, euid: u32) -> std::io::Result<bool> {
+    if uid != euid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("lock file is owned by uid {uid}, not by us"),
+        ));
+    }
+    Ok(mode & 0o077 != 0)
 }
 
 #[cfg(test)]
@@ -77,6 +82,19 @@ mod tests {
 
     fn mode(p: &Path) -> u32 {
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn judge_refuses_a_foreign_owner_and_tightens_a_loose_mode() {
+        let err = judge(1000, 0o100600, 0).expect_err("someone else's file");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("uid 1000"), "{err}");
+        assert!(judge(0, 0o100600, 1000).is_err(), "root's file, not ours");
+        assert!(!judge(0, 0o100600, 0).unwrap());
+        assert!(judge(0, 0o100644, 0).unwrap());
+        assert!(judge(42, 0o100660, 42).unwrap());
+        assert!(judge(42, 0o100601, 42).unwrap());
+        assert!(!judge(42, 0o100700, 42).unwrap());
     }
 
     #[test]
