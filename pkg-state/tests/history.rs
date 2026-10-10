@@ -337,13 +337,13 @@ fn a_record_or_snapshot_from_a_newer_schema_is_refused_by_name() {
 
     bump("00000003.snap.toml");
     let h = open(root).history().expect("snapshots are read on demand");
-    let err = h.snapshot(3).err().expect("newer snapshot");
+    let err = h.snapshot(3).expect_err("newer snapshot");
     assert!(format!("{err}").contains(newer), "{err}");
 
     bump("00000002.toml");
     let err = open(root).history().err().expect("newer record");
     assert!(format!("{err}").contains(newer), "{err}");
-    let err = open(root).records_since(1).err().expect("newer record");
+    let err = open(root).records_since(1).expect_err("newer record");
     assert!(format!("{err}").contains(newer), "{err}");
     assert_eq!(open(root).records_since(2).unwrap().len(), 1, "only #3 is read");
 }
