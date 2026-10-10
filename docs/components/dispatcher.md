@@ -624,7 +624,7 @@ Alerts go to ntfy when an optional `[alerts]` section names a topic:
 | Field             | Default | Meaning |
 | ----------------- | ------- | ------- |
 | `ntfy_url`        | none    | Topic URL, e.g. `https://cloud.foo-projects.org:444/ur`. Unset: alerts are logged only. |
-| `ntfy_token_file` | none    | File holding a bearer token, for a topic that needs one. |
+| `ntfy_token_file` | none    | File holding a bearer token, for a topic that needs one. Read once at startup, so a rotated token needs a restart; a file that is set but unreadable or empty refuses startup. |
 
 A failed send is logged and never fails the caller. The dead-man for the
 heartbeat itself is `repo-freshness-check` (`repo-server/contrib`), which

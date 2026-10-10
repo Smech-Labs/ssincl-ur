@@ -26,6 +26,7 @@ use crate::{Config, Error, Scheduler, StateStore, TokenVerifier};
 pub struct Daemon {
     config: Config,
     app_state: AppState,
+    alerter: Arc<crate::alerts::Alerter>,
 }
 
 impl std::fmt::Debug for Daemon {
@@ -55,6 +56,10 @@ impl Daemon {
     /// for `Noop` mode (tests, dev mode).
     pub fn from_config(mut config: Config, config_path: Option<PathBuf>) -> Result<Daemon, Error> {
         config.trust.validate()?;
+        let alerter = Arc::new(
+            crate::alerts::Alerter::from_config(&config.alerts)
+                .map_err(|message| Error::ConfigInvalid { message: format!("[alerts] {message}") })?,
+        );
         if !config.state_dir.is_dir() {
             return Err(Error::ConfigInvalid {
                 message: format!(
@@ -219,7 +224,7 @@ impl Daemon {
             repro_tests: config.repro_tests.clone(),
         };
 
-        Ok(Daemon { config, app_state })
+        Ok(Daemon { config, app_state, alerter })
     }
 
     /// Where `GET /api/v1/buildroot/floor` reads `buildroot.toml` from.
@@ -350,13 +355,14 @@ impl Daemon {
         }
 
         if !self.config.trust.probe_urls.is_empty() {
-            tokio::spawn(trust_probe_loop(self.config.clone()));
+            tokio::spawn(trust_probe_loop(self.config.clone(), self.alerter.clone()));
         }
 
         if self.config.trust.heartbeat_interval_secs > 0 {
             tokio::spawn(trust_heartbeat_loop(
                 self.config.clone(),
                 self.app_state.topology.clone(),
+                self.alerter.clone(),
             ));
         }
 
@@ -667,8 +673,11 @@ async fn pins_reconcile_loop(config: crate::config::Config, topology: crate::con
 
 /// Re-signs every public repo's timestamp on `[trust].heartbeat_interval_secs`
 /// (first tick immediate) and sends what goes wrong to `[alerts]`.
-async fn trust_heartbeat_loop(config: crate::config::Config, topology: crate::config::SharedTopology) {
-    let alerter = Arc::new(crate::alerts::Alerter::from_config(&config.alerts));
+async fn trust_heartbeat_loop(
+    config: crate::config::Config,
+    topology: crate::config::SharedTopology,
+    alerter: Arc<crate::alerts::Alerter>,
+) {
     let period = std::time::Duration::from_secs(config.trust.heartbeat_interval_secs.max(1));
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -698,8 +707,7 @@ async fn trust_heartbeat_loop(config: crate::config::Config, topology: crate::co
 
 /// Probes each `[trust].probe_urls` public timestamp, so a dead mirror host or
 /// a stuck push is noticed from the build host.
-async fn trust_probe_loop(config: crate::config::Config) {
-    let alerter = Arc::new(crate::alerts::Alerter::from_config(&config.alerts));
+async fn trust_probe_loop(config: crate::config::Config, alerter: Arc<crate::alerts::Alerter>) {
     let period = std::time::Duration::from_secs(config.trust.probe_interval_secs.max(60));
     let ttl = std::time::Duration::from_secs(config.trust.timestamp_ttl_secs);
     let mut interval = tokio::time::interval(period);

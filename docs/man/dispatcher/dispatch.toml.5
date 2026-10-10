@@ -293,7 +293,9 @@ Where alerts go\. With neither key set, alerts are only logged\.
 The ntfy topic\.
 .TP
 \f[B]\f[CB]ntfy_token_file\f[B] = \f[BI]"PATH"\f[B]\f[R]
-A file holding a bearer token, for a topic that needs one\.
+A file holding a bearer token, for a topic that needs one\. It is read
+once at startup, so a rotated token needs a restart\. A file that is set
+but cannot be read, or is empty, stops the daemon from starting\.
 
 .SH "THE [repro_tests] TABLE"
 .PP

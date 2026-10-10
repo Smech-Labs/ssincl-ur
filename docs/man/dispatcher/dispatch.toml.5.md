@@ -286,7 +286,9 @@ Where alerts go. With neither key set, alerts are only logged.
 :   The ntfy topic.
 
 `ntfy_token_file` = *"PATH"*
-:   A file holding a bearer token, for a topic that needs one.
+:   A file holding a bearer token, for a topic that needs one. It is read
+    once at startup, so a rotated token needs a restart. A file that is set
+    but cannot be read, or is empty, stops the daemon from starting.
 
 # THE \[repro_tests] TABLE
 

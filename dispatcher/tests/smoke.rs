@@ -31,6 +31,21 @@ fn daemon_from_config_builds_against_tempdir() {
 }
 
 #[test]
+fn daemon_refuses_an_unreadable_ntfy_token_or_bad_trust_values() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = config();
+    cfg.state_dir = dir.path().to_path_buf();
+    cfg.auth_verify_key_hex = "ab".repeat(32);
+    let mut no_token = cfg.clone();
+    no_token.alerts.ntfy_url = Some("http://127.0.0.1:1/ur".into());
+    no_token.alerts.ntfy_token_file = Some(dir.path().join("absent.token"));
+    let e = Daemon::from_config(no_token, None).expect_err("unreadable token").to_string();
+    assert!(e.contains("absent.token"), "{e}");
+    cfg.trust.timestamp_ttl_secs = 0;
+    assert!(Daemon::from_config(cfg, None).is_err());
+}
+
+#[test]
 fn a_registry_added_to_the_live_layout_dispatches_without_a_restart() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cfg = config();

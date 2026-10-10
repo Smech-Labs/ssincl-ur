@@ -34,18 +34,24 @@ pub struct Alerter {
 }
 
 impl Alerter {
-    pub fn from_config(cfg: &AlertsConfig) -> Alerter {
-        let token = cfg.ntfy_token_file.as_ref().and_then(|p| match std::fs::read_to_string(p) {
-            Ok(t) => Some(t.trim().to_string()),
-            Err(e) => {
-                eprintln!("alerts: ntfy token {}: {e}; sending without one", p.display());
-                None
+    /// Reads the token once. A token file that is set but unreadable or
+    /// empty is an error: sending without it would fail every alert at ntfy.
+    pub fn from_config(cfg: &AlertsConfig) -> Result<Alerter, String> {
+        let token = match &cfg.ntfy_token_file {
+            None => None,
+            Some(p) => {
+                let t = std::fs::read_to_string(p).map_err(|e| format!("ntfy_token_file {}: {e}", p.display()))?;
+                let t = t.trim();
+                if t.is_empty() {
+                    return Err(format!("ntfy_token_file {} is empty", p.display()));
+                }
+                Some(t.to_string())
             }
-        });
-        Alerter {
+        };
+        Ok(Alerter {
             url: cfg.ntfy_url.clone(),
             token,
-        }
+        })
     }
 
     /// Blocking: call from a blocking thread.
@@ -110,7 +116,8 @@ mod tests {
         let a = Alerter::from_config(&AlertsConfig {
             ntfy_url: Some(url),
             ntfy_token_file: Some(token.path().to_path_buf()),
-        });
+        })
+        .unwrap();
         a.send(&Alert {
             title: "ur: Sandcastle-Base heartbeat failed\n".into(),
             body: "refresh failed: io".into(),
@@ -126,13 +133,26 @@ mod tests {
 
     #[test]
     fn no_url_or_a_dead_server_only_logs() {
-        let a = Alerter::from_config(&AlertsConfig::default());
+        let a = Alerter::from_config(&AlertsConfig::default()).unwrap();
         a.send(&Alert { title: "t".into(), body: "b".into(), priority: Priority::Default });
         let dead = Alerter::from_config(&AlertsConfig {
             ntfy_url: Some("http://127.0.0.1:1/ur".into()),
-            ntfy_token_file: Some("/nonexistent/token".into()),
-        });
-        assert!(dead.token.is_none());
+            ntfy_token_file: None,
+        })
+        .unwrap();
         dead.send(&Alert { title: "t".into(), body: "b".into(), priority: Priority::High });
+    }
+
+    #[test]
+    fn a_missing_or_empty_token_file_is_refused() {
+        let cfg = |p: &std::path::Path| AlertsConfig {
+            ntfy_url: Some("http://127.0.0.1:1/ur".into()),
+            ntfy_token_file: Some(p.to_path_buf()),
+        };
+        let e = Alerter::from_config(&cfg("/nonexistent/token".as_ref())).err().unwrap();
+        assert!(e.contains("/nonexistent/token"), "{e}");
+        let empty = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(empty.path(), " \n").unwrap();
+        assert!(Alerter::from_config(&cfg(empty.path())).err().unwrap().contains("empty"));
     }
 }
