@@ -725,7 +725,13 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         // 1. tmpfs as the future new root, mounted on top of the
         //    host scratch dir. From this point on everything we do
         //    inside it stays inside the namespace.
-        mount_raw(tmpfs_fs, spec.scratch.as_ptr() as *const _, tmpfs_fs, 0, std::ptr::null())?;
+        mount_raw(
+            tmpfs_fs,
+            spec.scratch.as_ptr() as *const _,
+            tmpfs_fs,
+            0,
+            std::ptr::null(),
+        )?;
 
         // 1b. Force the new-root mode to 0755. A bare tmpfs mount
         //    derives its root mode from 0777 & ~umask, so an
@@ -835,8 +841,20 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         //    ...) is now permitted -- and gives /proc/<pid> consistent with
         //    the namespace's PIDs instead of leaking the host's. Plus a fresh
         //    tmpfs at /tmp.
-        mount_raw(proc_fs, spec.proc_target.as_ptr() as *const _, proc_fs, 0, std::ptr::null())?;
-        mount_raw(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0, std::ptr::null())?;
+        mount_raw(
+            proc_fs,
+            spec.proc_target.as_ptr() as *const _,
+            proc_fs,
+            0,
+            std::ptr::null(),
+        )?;
+        mount_raw(
+            tmpfs_fs,
+            spec.tmp_target.as_ptr() as *const _,
+            tmpfs_fs,
+            0,
+            std::ptr::null(),
+        )?;
 
         // 4b. Usrmerge-style top-level symlinks: /bin -> usr/bin
         //     etc. Symlinks (not bind-mounts) so the kernel
@@ -1525,7 +1543,12 @@ unsafe fn child_setup_steps(
         // embedder forgot to mark CLOEXEC would reach the payload. The fds
         // setup still needs are CLOEXEC already and last until execve.
         *step = Step::InheritedFds;
-        if libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) != 0 {
+        if libc::close_range(
+            3,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
+        ) != 0
+        {
             return Err(std::io::Error::last_os_error());
         }
         *step = Step::Seccomp;

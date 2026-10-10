@@ -391,7 +391,9 @@ fn host_uts() -> (String, String, String) {
     let mut u: libc::utsname = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::uname(&mut u) }, 0);
     let s = |f: &[libc::c_char]| {
-        unsafe { std::ffi::CStr::from_ptr(f.as_ptr()) }.to_string_lossy().into_owned()
+        unsafe { std::ffi::CStr::from_ptr(f.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
     };
     (s(&u.release), s(&u.version), s(&u.machine))
 }
@@ -414,7 +416,12 @@ fn kernel_identity_replaces_uname_release_and_version_only() {
         .arg("-c")
         .arg("uname -s; uname -n; uname -r; uname -v; uname -m");
     let o: Output = spawn_command(spec, cmd).unwrap();
-    assert!(o.success(), "uname failed: {:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.success(),
+        "uname failed: {:?} {}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr)
+    );
     let (_, _, machine) = host_uts();
     let want = format!(
         "Linux\nentr-5.9-1.build\n7.0.0\n#1 SMP PREEMPT_DYNAMIC Thu Jan  1 00:00:00 UTC 1970\n{machine}\n"
@@ -434,7 +441,12 @@ fn kernel_identity_answers_every_call_from_every_descendant() {
         "for i in $(seq 75); do uname -r & uname -r & uname -r & uname -r; wait; done | sort | uniq -c",
     );
     let o: Output = spawn_command(spec, cmd).unwrap();
-    assert!(o.success(), "{:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.success(),
+        "{:?} {}",
+        o.status,
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "300 7.0.0");
 }
 
@@ -447,7 +459,10 @@ fn no_kernel_identity_leaves_uname_on_the_host() {
     let o: Output = spawn_command(spec, cmd).unwrap();
     assert!(o.success(), "{:?}", o.status);
     let (release, version, _) = host_uts();
-    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("{release}\n{version}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        format!("{release}\n{version}\n")
+    );
 }
 
 #[test]
@@ -461,7 +476,11 @@ fn kernel_identity_does_not_stop_the_timeout_kill() {
     let started = std::time::Instant::now();
     let o = spawn_command(spec, cmd).unwrap();
     assert!(o.status.timed_out, "expected timed_out, got {o:?}");
-    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -947,9 +966,11 @@ fn nofile_child_entry() {
         unsafe { libc::close(fd) };
     }
     let verdict = match r {
-        Err(Error::SandboxSetup { step, path: None, source })
-            if step == "launcher pipes" && source.raw_os_error() == Some(libc::EMFILE) =>
-        {
+        Err(Error::SandboxSetup {
+            step,
+            path: None,
+            source,
+        }) if step == "launcher pipes" && source.raw_os_error() == Some(libc::EMFILE) => {
             "launcher-pipes".to_string()
         }
         other => format!("{other:?}"),
@@ -963,7 +984,12 @@ fn running_out_of_fds_in_the_launcher_is_not_a_spawn_error() {
     // the launcher's pipes or socketpair read as a missing program.
     for shape in ["plain", "kernel"] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "nofile_child_entry", "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                "nofile_child_entry",
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(NOFILE_CHILD_ENV, shape)
             .output()
             .unwrap();

@@ -237,7 +237,10 @@ impl SandboxSpec {
         if let Some(k) = &self.kernel {
             for (field, v) in [("release", &k.release), ("version", &k.version)] {
                 if v.is_empty() || v.len() > 64 || v.contains('\0') {
-                    return Err(Error::InvalidKernelIdentity { field, value: v.clone() });
+                    return Err(Error::InvalidKernelIdentity {
+                        field,
+                        value: v.clone(),
+                    });
                 }
             }
         }

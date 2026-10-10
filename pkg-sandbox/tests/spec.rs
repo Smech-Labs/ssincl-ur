@@ -413,8 +413,15 @@ fn a_hostname_the_kernel_would_refuse_is_rejected() {
 
 #[test]
 fn a_kernel_identity_that_does_not_fit_utsname_is_rejected() {
-    let ok = || KernelIdentity { release: "7.0.0".into(), version: "#1".into() };
-    for (field, bad) in [("release", ""), ("version", "a\0b"), ("release", &"r".repeat(65)[..])] {
+    let ok = || KernelIdentity {
+        release: "7.0.0".into(),
+        version: "#1".into(),
+    };
+    for (field, bad) in [
+        ("release", ""),
+        ("version", "a\0b"),
+        ("release", &"r".repeat(65)[..]),
+    ] {
         let mut k = ok();
         if field == "release" {
             k.release = bad.to_string();
@@ -429,7 +436,10 @@ fn a_kernel_identity_that_does_not_fit_utsname_is_rejected() {
         }
     }
     let mut spec = launchable();
-    spec.kernel = Some(KernelIdentity { release: "r".repeat(64), version: "v".repeat(64) });
+    spec.kernel = Some(KernelIdentity {
+        release: "r".repeat(64),
+        version: "v".repeat(64),
+    });
     spec.validate().unwrap();
 }
 

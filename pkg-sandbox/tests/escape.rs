@@ -955,9 +955,11 @@ fn a_no_pivot_sandbox_binds_nested_file_and_dir_grants_under_tmp() {
     std::fs::write(t.join("x/other"), "not-granted").unwrap();
 
     let mut spec = build_spec();
-    spec.fs_allow.retain(|r| r.path != std::path::Path::new("/tmp"));
+    spec.fs_allow
+        .retain(|r| r.path != std::path::Path::new("/tmp"));
     spec.fs_allow.push(FsRule::new("/dev", FsAccess::RW));
-    spec.fs_allow.push(FsRule::new(t.join("a/b/f.txt"), FsAccess::RW));
+    spec.fs_allow
+        .push(FsRule::new(t.join("a/b/f.txt"), FsAccess::RW));
     spec.fs_allow.push(FsRule::new(t.join("x/y"), FsAccess::RW));
     let t = t.display();
     let script = format!(

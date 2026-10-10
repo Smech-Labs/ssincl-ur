@@ -92,7 +92,11 @@ impl UtsNotify {
             if listener < 0 {
                 let e = std::io::Error::last_os_error();
                 libc::close(self.tx);
-                return if e.raw_os_error() == Some(libc::EBUSY) { Ok(()) } else { Err(e) };
+                return if e.raw_os_error() == Some(libc::EBUSY) {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
             }
             let listener = listener as libc::c_int;
             let sent = send_fd(self.tx, listener);
@@ -121,9 +125,21 @@ impl UtsNotify {
             let mut listener: libc::c_int = -1;
             loop {
                 let mut fds = [
-                    libc::pollfd { fd: pidfd, events: libc::POLLIN, revents: 0 },
-                    libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 },
-                    libc::pollfd { fd: listener, events: libc::POLLIN, revents: 0 },
+                    libc::pollfd {
+                        fd: pidfd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: sock,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: listener,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
                 ];
                 if libc::poll(fds.as_mut_ptr(), 3, -1) < 0 {
                     if *libc::__errno_location() == libc::EINTR {
@@ -172,7 +188,12 @@ fn copy_field(dst: &mut [libc::c_char; UTS_FIELD], src: &[u8; UTS_FIELD]) {
 /// `nr == uname` on the native arch -> notify; everything else -> allow, so
 /// this layer only ever has an opinion about one syscall.
 fn uname_filter() -> [libc::sock_filter; 6] {
-    let stmt = |code: u32, k: u32| libc::sock_filter { code: code as u16, jt: 0, jf: 0, k };
+    let stmt = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
     let jeq = |k: u32, jt: u8, jf: u8| libc::sock_filter {
         code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
         jt,
@@ -200,7 +221,10 @@ union CmsgBuf {
 unsafe fn send_fd(sock: libc::c_int, fd: libc::c_int) -> std::io::Result<()> {
     unsafe {
         let mut byte = [0u8; 1];
-        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr() as *mut libc::c_void, iov_len: 1 };
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr() as *mut libc::c_void,
+            iov_len: 1,
+        };
         let mut cbuf: CmsgBuf = std::mem::zeroed();
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_iov = &mut iov;
@@ -228,7 +252,10 @@ unsafe fn send_fd(sock: libc::c_int, fd: libc::c_int) -> std::io::Result<()> {
 unsafe fn recv_fd(sock: libc::c_int) -> libc::c_int {
     unsafe {
         let mut byte = [0u8; 1];
-        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr() as *mut libc::c_void, iov_len: 1 };
+        let mut iov = libc::iovec {
+            iov_base: byte.as_mut_ptr() as *mut libc::c_void,
+            iov_len: 1,
+        };
         let mut cbuf: CmsgBuf = std::mem::zeroed();
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_iov = &mut iov;
@@ -255,7 +282,12 @@ unsafe fn answer_one(listener: libc::c_int, uts: &libc::utsname) {
         if libc::ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &mut req) != 0 {
             return;
         }
-        let mut resp = libc::seccomp_notif_resp { id: req.id, val: 0, error: 0, flags: 0 };
+        let mut resp = libc::seccomp_notif_resp {
+            id: req.id,
+            val: 0,
+            error: 0,
+            flags: 0,
+        };
         if req.data.nr as libc::c_long == libc::SYS_uname {
             if let Err(errno) = write_uts(listener, &req, uts) {
                 resp.val = -1;
@@ -284,7 +316,10 @@ unsafe fn write_uts(
         path[at..at + 4].copy_from_slice(b"/mem");
         at += 4;
         path[at] = 0;
-        let fd = libc::open(path.as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CLOEXEC);
+        let fd = libc::open(
+            path.as_ptr() as *const libc::c_char,
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        );
         if fd < 0 {
             return Err(*libc::__errno_location());
         }
