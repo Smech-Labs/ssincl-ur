@@ -6,7 +6,29 @@ use crate::journal::Journal;
 
 use super::arg_string;
 
+/// On its own read-only connection when the journal is a file, so a long
+/// read holds neither the writer connection nor anything a write waits on.
 pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Value, String> {
+    match journal.path() {
+        Some(path) => query_file(path, args),
+        None => query_on(journal.conn(), args),
+    }
+}
+
+/// For a caller that must not hold the journal while the query runs.
+pub(crate) fn query_file(path: &std::path::Path, args: &Value) -> Result<Value, String> {
+    use rusqlite::OpenFlags;
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("open {}: {e}", path.display()))?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(|e| format!("query_only: {e}"))?;
+    query_on(&conn, args)
+}
+
+fn query_on(conn: &rusqlite::Connection, args: &Value) -> Result<Value, String> {
     const DEFAULT_LIMIT: usize = 100;
     const MAX_LIMIT: usize = 1000;
 
@@ -17,7 +39,6 @@ pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Valu
         .map(|n| (n as usize).clamp(1, MAX_LIMIT))
         .unwrap_or(DEFAULT_LIMIT);
 
-    let conn = journal.conn();
     // Some PRAGMAs take effect at prepare time, so the guard goes on before the first prepare.
     let guard = QueryGuard::install(conn)?;
     let mut stmt = conn.prepare(&sql).map_err(|e| {
@@ -73,7 +94,7 @@ pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Valu
 
 const JOURNAL_QUERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// journal_query's authorizer and time budget on the shared connection, removed on drop.
+/// journal_query's authorizer and time budget, removed on drop.
 struct QueryGuard<'c> {
     conn: &'c rusqlite::Connection,
     denied: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -248,6 +269,28 @@ mod tests {
         let body = payload(&v);
         assert!(body["row_count"].as_u64().unwrap() >= 6,
             "expected >=6 columns on closures, got {}", body["row_count"]);
+    }
+
+    /// A file journal is queried on its own read-only connection; the guard
+    /// holds there too, and nothing reaches the writer connection.
+    #[test]
+    fn a_file_journal_is_queried_on_a_read_only_connection_under_the_same_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let j = Journal::open_or_init(&dir.path().join("journal.sqlite")).unwrap();
+        let _ = seed_closure(&j, "stage1");
+        let v = tool_journal_query(&j, &json!({ "sql": "SELECT name FROM closures" })).unwrap();
+        assert_eq!(v["rows"], json!([["stage1"]]));
+        for sql in [
+            "ATTACH DATABASE ':memory:' AS x",
+            "BEGIN",
+            "PRAGMA foreign_keys = OFF",
+            "DELETE FROM closures",
+            "SELECT load_extension('x')",
+        ] {
+            assert!(tool_journal_query(&j, &json!({ "sql": sql })).is_err(), "{sql}");
+        }
+        assert!(j.conn().is_autocommit());
+        assert!(j.closure_by_name("stage1").unwrap().is_some());
     }
 
     #[test]

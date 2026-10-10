@@ -756,6 +756,12 @@ attempt_replay(id: &AttemptId)              -> RunId                // re-dispat
 journal_query(sql: &str) -> QueryResult                              // read-only escape hatch
 ```
 
+`journal_query` runs on its own read-only, `query_only` connection to the
+journal file, under an authorizer that admits only reads and
+schema-introspection PRAGMAs and a 2 s budget. It holds neither the writer
+connection nor the journal lock while it runs, so a Viewer's slow query
+does not stall writes.
+
 `seed_attach_upstream` reached through designer-api (and so through
 designer-mcp, which routes every tool to it) accepts only `http://` and
 `https://` for `upstream_url` and `sig_url`: a `file://` URL would let a

@@ -91,6 +91,7 @@ fn promotion_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Promotion> {
 
 pub struct Journal {
     conn: Connection,
+    path: Option<std::path::PathBuf>,
 }
 
 impl Journal {
@@ -99,7 +100,7 @@ impl Journal {
     pub fn open_or_init(path: &Path) -> Result<Self, Error> {
         let conn = Connection::open(path)?;
         apply_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, path: Some(path.to_path_buf()) })
     }
 
     /// Immediate, so a read-then-write waits out the busy timeout instead of failing BUSY_SNAPSHOT.
@@ -113,11 +114,16 @@ impl Journal {
     pub fn open_in_memory() -> Result<Self, Error> {
         let conn = Connection::open_in_memory()?;
         apply_migrations(&conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, path: None })
     }
 
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// The database file; `None` for an in-memory journal.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Read the highest applied schema version.

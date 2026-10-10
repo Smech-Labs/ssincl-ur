@@ -542,9 +542,18 @@ pub fn handle_request(
         // diagnostics / canonical form. No journal writes, no state.
         ("POST", ["journal", "query"]) => {
             guarded(state, auth_header, Role::Viewer, |_claims, st| {
-                read_tool(st, |ctx| {
-                    crate::mcp::tool_journal_query(ctx.journal, &body_json)
-                })
+                // The lock only long enough to learn the file: a Viewer's
+                // query must not hold the journal for its whole budget.
+                let path = st.journal().path().map(Path::to_path_buf);
+                match path {
+                    Some(path) => match crate::mcp::journal_query_file(&path, &body_json) {
+                        Ok(v) => HttpResponse::ok(v),
+                        Err(e) => HttpResponse::err(400, e),
+                    },
+                    None => read_tool(st, |ctx| {
+                        crate::mcp::tool_journal_query(ctx.journal, &body_json)
+                    }),
+                }
             })
         }
         ("POST", ["recipes", "lint"]) => {
@@ -5028,6 +5037,39 @@ mod tests {
             &json!({ "sql": "SELECT name FROM closures" }).to_string(),
         );
         assert_eq!(r.status, 200, "{:?}", r.body);
+    }
+
+    /// S5 of the 2026-10-05 designer review: a Viewer's query used to hold
+    /// the journal mutex, and so every write, for its whole 2 s budget.
+    #[test]
+    fn a_long_journal_query_does_not_hold_the_journal() {
+        let st = state_with(Some("dev"));
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let sql = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) \
+                   SELECT count(*) FROM c";
+        std::thread::scope(|s| {
+            let query = s.spawn(|| {
+                handle_request(
+                    &st,
+                    "POST",
+                    "/designer/v1/journal/query",
+                    Some(&format!("Bearer {tok}")),
+                    &json!({ "sql": sql }).to_string(),
+                )
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let started = std::time::Instant::now();
+            {
+                let journal = st.journal();
+                let tx = journal.write_tx().unwrap();
+                tx.execute("CREATE TABLE s5_probe(x)", []).unwrap();
+                tx.commit().unwrap();
+            }
+            let waited = started.elapsed();
+            let r = query.join().unwrap();
+            assert_eq!(r.status, 400, "the runaway query should hit its budget: {:?}", r.body);
+            assert!(waited < std::time::Duration::from_millis(500), "a write waited {waited:?}");
+        });
     }
 
     #[test]

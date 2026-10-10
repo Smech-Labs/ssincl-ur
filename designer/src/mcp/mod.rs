@@ -26,6 +26,7 @@ mod write_tools;
 mod test_support;
 
 pub(crate) use attach::{seed_attach_upstream_as, tool_seed_attach_upstream};
+pub(crate) use journal_query::query_file as journal_query_file;
 pub(crate) use journal_query::tool_journal_query;
 pub(crate) use lint::resolve_recipe_path;
 pub(crate) use read_tools::{
