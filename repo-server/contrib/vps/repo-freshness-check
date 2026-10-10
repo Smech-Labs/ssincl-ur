@@ -60,6 +60,12 @@ if [ -n "${NTFY_TOKEN_FILE:-}" ]; then
         exit 2
     fi
 fi
+case ${NTFY_TOKEN:-} in
+    *[!A-Za-z0-9_-]*)
+        echo "repo-freshness-check: the ntfy token may hold only letters, digits, _ and -" >&2
+        exit 2
+        ;;
+esac
 
 notify() {
     prio=$1 title=$2 body=$3
@@ -85,8 +91,10 @@ fetch() {
 
 now=$(date -u +%s)
 status=0
+set -f
 for repo in $REPOS; do
-    state_file="$STATE_DIR/$(printf '%s' "$repo" | tr -c 'A-Za-z0-9' '_')"
+    # The checksum keeps /srv/a/b and /srv/a_b apart once tr has flattened them.
+    state_file="$STATE_DIR/$(printf '%s' "$repo" | tr -c 'A-Za-z0-9' '_')-$(printf '%s' "$repo" | cksum | cut -d ' ' -f 1)"
     prio="" problem=""
     if json=$(fetch "$repo" 2>&1); then
         expires=$(printf '%s' "$json" |

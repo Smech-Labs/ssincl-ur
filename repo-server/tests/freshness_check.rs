@@ -259,3 +259,27 @@ fn a_damaged_state_file_does_not_stop_the_run() {
     assert_eq!(out.matches("ALERT [urgent]").count(), 2, "{out}");
     assert!(!out.contains("syntax"), "{out}");
 }
+
+#[test]
+fn odd_repo_names_and_tokens_stay_apart_or_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let ab = repo_with(dir.path(), "a/b", Some(&in_hours(30)));
+    let a_b = repo_with(dir.path(), "a_b", Some(&in_hours(30)));
+    let (_, out) = run(&state, &[&ab, &a_b], &[]);
+    assert_eq!(out.matches("ALERT").count(), 2, "{out}");
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 2);
+
+    repo_with(dir.path(), "G1", Some(&in_hours(30)));
+    repo_with(dir.path(), "G2", Some(&in_hours(30)));
+    let glob = dir.path().join("G*");
+    let (code, out) = run(&dir.path().join("s2"), &[&glob], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(out.matches("ALERT").count(), 1, "the entry is not globbed: {out}");
+    assert!(out.contains("cannot read timestamp.json"), "{out}");
+
+    let (code, out) = run(&dir.path().join("s3"), &[&ab], &[("NTFY_TOKEN", "tk_\"x")]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("only letters, digits"), "{out}");
+    assert!(!out.contains("tk_"), "{out}");
+}
