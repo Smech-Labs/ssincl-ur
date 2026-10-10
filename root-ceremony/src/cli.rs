@@ -412,7 +412,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
     let next = rootedit::next_root(&prev, &Change { clerk, root_key }, expires)?;
     term.say(&format!(
-        "--root    sha256 {} (compare with the published fingerprint)",
+        "--root    sha256 {} (compare with the one written down last time)",
         sha256_hex(&prev_bytes)
     ))?;
     term.say(&rootedit::describe_change(&prev, &next))?;

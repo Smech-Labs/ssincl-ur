@@ -116,6 +116,18 @@ kept with the sheets:
 sha256sum /mnt/transfer/Base/$((N + 1)).root.json
 ```
 
+The first time, nothing is written down yet. `sign` only prints the hash, so the
+ceremony runs the same; its own check (the `--root` file must carry the root
+key's signature) still refuses a forged root. To have one for next time, write
+down each repo's current root now, while the build host is trusted:
+
+```sh
+sudo sh -c 'cd /var/lib/dispatcher/repos/Sandcastle && for r in */; do
+    n=$(ls "$r"metadata | grep -c "^[0-9]*\.root\.json$")
+    sha256sum "$r"metadata/$n.root.json
+done'
+```
+
 `sign` also prints the laptop's clock; check it against a watch before typing
 `yes`. These checks need a `root-ceremony` from 2026-10-09 or later.
 
