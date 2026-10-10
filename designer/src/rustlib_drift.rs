@@ -1,37 +1,11 @@
-//! Does every `rustlib:` require in a closure's members resolve against what
-//! that closure will actually publish?
+//! Whether every `rustlib:` require in a closure resolves against what the
+//! closure will publish, for members in any state. The promotion gate asks
+//! only of `Proposed` targets, so it is blind once all are accepted, just
+//! before the flush.
 //!
-//! A `rustlib:` require is an exact metadata-hash match with no compatible
-//! fallback, so re-cutting a crate strands every consumer still naming the
-//! old hash. The promotion gate asks this question
-//! ([`crate::promote`]'s `refuse_on_stranded_rustlib_consumers`), but only at
-//! accept time and only for targets still `Proposed` -- so a closure whose
-//! members are all accepted reports nothing gated and is blind exactly when
-//! the flush is imminent. This is the same question asked over members in any
-//! state, as a read.
-//!
-//! Three kinds, because the repair differs:
-//!
-//! - `absent` -- nothing in the resolved view provides that crate ident at
-//!   all. The crate package is gone, not rehashed: file the crate.
-//! - `stale` -- the ident is provided, but no provider offers the exact hash
-//!   the consumer linked. The consumer built before its dependency was
-//!   re-cut; rebuild the consumer. This is a refused flush.
-//! - `wrong-line` -- the hash the consumer linked *is* currently provided,
-//!   but by a package other than the one its recipe declared in
-//!   `[build_deps]`. Two coexisting semver lines of a crate share an ident,
-//!   and a probe that bound the bare line instead of the declared
-//!   `-<maj>_<min>` one compiles cleanly, so nothing complains. It resolves;
-//!   it is still wrong, and it needs a rebuild on a builder that binds
-//!   `--extern` to the declared line.
-//!
-//! The resolved view is assembled the way the build assembles it: the
-//! closure store first, then the closure's own stage repo and its floor
-//! chain, with the first root carrying a recipe owning it outright. That
-//! masking is not cosmetic -- it is what turns a published repo's older
-//! build into a non-provider the moment the store holds a newer one, and it
-//! is why unioning the roots (what the gate's overlay scan does) reports a
-//! stranded consumer as fine. See
+//! The view is built as the build builds it (store first, then stage repo
+//! and floor chain): a newer store build masks a published repo's older one,
+//! which a union of the roots would report as fine. See
 //! `dispatcher::worker_pipeline::build_pinned_candidate_index`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,8 +56,12 @@ pub struct Report {
     pub drift: Vec<DriftRow>,
 }
 
+/// The linked hash is provided, but not by the declared package: the probe
+/// bound the bare crate line, not the declared `-<maj>_<min>` one. Rebuild.
 const WRONG_LINE: &str = "wrong-line";
+/// The ident is provided, but not at the linked hash. Rebuild the consumer.
 const STALE: &str = "stale";
+/// Nothing provides the ident at all. File the crate.
 const ABSENT: &str = "absent";
 
 /// Roots for `closure`, highest precedence first: its store, then its target
