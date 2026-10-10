@@ -649,3 +649,18 @@ fn cosign_refuses_a_root_that_does_not_succeed_previous() {
     assert!(e.contains("not the successor of --previous version 1"), "{e}");
     assert_eq!(std::fs::read(&v3).unwrap(), before);
 }
+
+/// F2: an init stopped during the paper phase left a key on the stick with
+/// no paper backup, and the rerun refused to replace it.
+#[test]
+fn an_interrupted_init_leaves_no_key_and_the_rerun_completes() {
+    let stick = tempfile::tempdir().unwrap();
+    let mut h = Human::answering(&[PASS, PASS, ""]);
+    let e = run(&args(&["init", "--usb", p(stick.path())]), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("ran out of answers at \"A1: \""), "{e}");
+    assert!(!stick.path().join(keyfile::FILE_NAME).exists());
+    let h = init(&[stick.path()]);
+    assert!(h.said.contains("an interrupted run left it"), "{}", h.said);
+    assert!(stick.path().join(keyfile::FILE_NAME).exists());
+    assert_eq!(std::fs::read_dir(stick.path()).unwrap().count(), 1);
+}

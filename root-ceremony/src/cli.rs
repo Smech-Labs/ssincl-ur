@@ -160,6 +160,10 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
         return Err(usage("init needs at least one --usb DIR"));
     }
     let targets: Vec<PathBuf> = usb.iter().map(|d| d.join(keyfile::FILE_NAME)).collect();
+    // Written here first and renamed into place only once both sheets read
+    // back, so a stick never holds a root key that has no paper backup.
+    let partials: Vec<PathBuf> =
+        usb.iter().map(|d| d.join(format!("{}.partial", keyfile::FILE_NAME))).collect();
     for (dir, file) in usb.iter().zip(&targets) {
         if !dir.is_dir() {
             return Err(Error::Refused(format!("{}: not a directory", dir.display())));
@@ -174,18 +178,25 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     if usb.len() < 2 {
         term.say("note: one --usb only; the design keeps one stick in each of two places")?;
     }
+    for partial in partials.iter().filter(|p| p.exists()) {
+        term.say(&format!(
+            "removing {}: an interrupted run left it, and its key was never backed up on paper",
+            partial.display()
+        ))?;
+        std::fs::remove_file(partial).map_err(Error::io(partial))?;
+    }
     let passphrase = loop {
         let p1 = term.ask_secret("Passphrase for the USB copies: ")?;
         let p2 = term.ask_secret("Same passphrase again: ")?;
         let problem = if p1.as_str() != p2.as_str() {
-            "the two passphrases differ"
+            "the two passphrases differ".to_string()
         } else if p1.chars().count() < MIN_PASSPHRASE {
-            "the passphrase is shorter than 12 characters"
+            format!("the passphrase is shorter than {MIN_PASSPHRASE} characters")
         } else {
             break p1;
         };
         if !term.interactive() {
-            return Err(Error::Refused(problem.into()));
+            return Err(Error::Refused(problem));
         }
         term.say(&format!("{problem}; again."))?;
     };
@@ -194,13 +205,13 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     let keyid = keyfile::keyid_of(&key)?;
     term.say("Deriving the passphrase key; this takes a few seconds.")?;
     let text = keyfile::seal(&key, passphrase.as_bytes(), opts.kdf)?.to_text();
-    for file in &targets {
+    for file in &partials {
         write_atomic(file, text.as_bytes(), false, 0o600)?;
         if read(file)? != text.as_bytes() {
             return Err(Error::Refused(format!("{}: reads back different bytes", file.display())));
         }
     }
-    let reopened = KeyFile::parse(&String::from_utf8_lossy(&read(&targets[0])?))?.open(passphrase.as_bytes())?;
+    let reopened = KeyFile::parse(&String::from_utf8_lossy(&read(&partials[0])?))?.open(passphrase.as_bytes())?;
     if reopened.as_bytes() != key.as_bytes() {
         return Err(Error::Refused("the written key file does not decrypt to the key".into()));
     }
@@ -227,6 +238,9 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
                 term.say(&format!("{problem}; check the copy and type it again."))?;
             }
         }
+    }
+    for (partial, file) in partials.iter().zip(&targets) {
+        publish(partial, file, false)?;
     }
     term.clear()?;
     term.say(&format!(
@@ -478,25 +492,74 @@ fn read(path: &Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path).map_err(Error::io(path))
 }
 
-/// tmp + fsync + rename + directory fsync; unless `may_exist`, an existing target is refused.
+/// tmp + fsync + rename + directory fsync; unless `may_exist`, an existing
+/// target is refused. The tmp goes on every error path.
 fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool, mode: u32) -> Result<(), Error> {
     use std::os::unix::fs::OpenOptionsExt;
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let tmp = path.with_extension("tmp");
-    let mut f = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)
-        .map_err(Error::io(&tmp))?;
-    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(Error::io(&tmp))?;
-    drop(f);
-    if !may_exist && path.exists() {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    let tmp = PathBuf::from(name);
+    let mut f = match File::options().write(true).create_new(true).mode(mode).open(&tmp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Error::Refused(format!(
+                "{} exists, left by an interrupted run; remove it and run again",
+                tmp.display()
+            )));
+        }
+        Err(e) => return Err(Error::io(&tmp)(e)),
+    };
+    let result = f
+        .write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(Error::io(&tmp))
+        .and_then(|_| {
+            drop(f);
+            publish(&tmp, path, may_exist)
+        });
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(Error::Refused(format!("{} already exists", path.display())));
     }
-    std::fs::rename(&tmp, path).map_err(Error::io(path))?;
+    result
+}
+
+/// Rename `from` onto `to`, refusing an existing `to` atomically unless
+/// `may_exist`, then fsync the directory.
+fn publish(from: &Path, to: &Path, may_exist: bool) -> Result<(), Error> {
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if may_exist {
+        std::fs::rename(from, to).map_err(Error::io(to))?;
+    } else {
+        rename_noreplace(from, to)?;
+    }
     File::open(dir).and_then(|d| d.sync_all()).map_err(Error::io(dir))
+}
+
+/// renameat2(RENAME_NOREPLACE), which vfat and exfat sticks support too;
+/// a filesystem without it falls back to check-then-rename.
+#[allow(unsafe_code)]
+fn rename_noreplace(from: &Path, to: &Path) -> Result<(), Error> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| usage("a path holds a NUL"));
+    let (cf, ct) = (c(from)?, c(to)?);
+    // SAFETY: two NUL-terminated paths that outlive the call.
+    let rc = unsafe {
+        libc::renameat2(libc::AT_FDCWD, cf.as_ptr(), libc::AT_FDCWD, ct.as_ptr(), libc::RENAME_NOREPLACE)
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EEXIST) => Err(Error::Refused(format!("{} already exists", to.display()))),
+        Some(libc::EINVAL) | Some(libc::ENOSYS) if !to.exists() => {
+            std::fs::rename(from, to).map_err(Error::io(to))
+        }
+        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
+            Err(Error::Refused(format!("{} already exists", to.display())))
+        }
+        _ => Err(Error::io(to)(e)),
+    }
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -505,4 +568,53 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     write_atomic(path, bytes, true, 0o644)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_refuses_an_existing_target_and_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("3.root.json");
+        std::fs::write(&target, "old").unwrap();
+        let e = write_atomic(&target, b"new", false, 0o644).unwrap_err().to_string();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert!(!dir.path().join("3.root.json.tmp").exists());
+        write_atomic(&target, b"new", true, 0o644).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+    }
+
+    #[test]
+    fn write_atomic_names_a_stale_tmp_from_an_interrupted_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("3.root.json");
+        std::fs::write(dir.path().join("3.root.json.tmp"), "half").unwrap();
+        let e = write_atomic(&target, b"new", false, 0o644).unwrap_err().to_string();
+        assert!(e.contains("3.root.json.tmp exists, left by an interrupted run"), "{e}");
+        assert!(!target.exists());
+    }
+
+    /// F4: the tmp name used to replace the extension, so `x.tmp` was its own tmp.
+    #[test]
+    fn write_atomic_writes_a_target_that_ends_in_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("x.tmp");
+        write_atomic(&target, b"seed", false, 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "seed");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn publish_never_replaces_a_target_that_appeared_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "raced").unwrap();
+        let e = publish(&from, &to, false).unwrap_err().to_string();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "raced");
+    }
 }
