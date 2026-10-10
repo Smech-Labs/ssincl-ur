@@ -153,6 +153,24 @@ pub struct ReproTestRunRecord {
     pub report_sha256: String,
 }
 
+/// One result as the aggregates read it: the columns, never the stored
+/// JSON, so a summary does not parse every message ever reported.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ReproTestLine {
+    pub record: String,
+    pub name: String,
+    pub verdict: autobuilder_api::ReproTestVerdict,
+    pub run_id: String,
+    pub host: String,
+    pub environment: String,
+    /// The test host's clock: shown, never ordered by.
+    pub finished_at: String,
+    /// The dispatcher's clock: what "newest" means.
+    pub received_at: String,
+    /// `(version, release, arch)`, on each record's newest line only.
+    pub shown: Option<(String, u32, String)>,
+}
+
 /// One package build's result within a run, in report order.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ReproTestResultRecord {
@@ -503,13 +521,17 @@ pub trait StateStore: Send + Sync {
     fn repro_test_blob_declarations(&self, _sha256: &str) -> Result<Vec<(String, u64)>, Error> {
         Ok(Vec::new())
     }
-    /// Results with where they ran, newest run first; one record's when
-    /// `record` is given.
+    /// Results with where they ran, newest received first; one record's
+    /// when `record` is given.
     fn repro_test_results(
         &self,
         _record: Option<&str>,
         _limit: usize,
     ) -> Result<Vec<autobuilder_api::ReproTestBuildResult>, Error> {
+        Ok(Vec::new())
+    }
+    /// Every result as a [`ReproTestLine`], newest received first.
+    fn repro_test_lines(&self) -> Result<Vec<ReproTestLine>, Error> {
         Ok(Vec::new())
     }
     /// Every record some result names.

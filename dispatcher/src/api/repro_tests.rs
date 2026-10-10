@@ -23,10 +23,7 @@ use super::image_tests::{artifact_response, internal, not_found, require_tester,
 use super::{ApiErr, AppState, audit_action, require_role};
 use crate::image_tests::{self, BlobStore};
 use crate::repro_tests;
-use crate::state::{ImageTestInsert, ReproTestRunRecord};
-
-/// Enough results for every build a host could have rebuilt.
-const AGGREGATE_RESULT_CAP: usize = 100_000;
+use crate::state::{ImageTestInsert, ReproTestLine, ReproTestRunRecord};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -254,9 +251,18 @@ async fn get_artifact(
     Ok(artifact_response(&artifact, file))
 }
 
-fn all_builds(app: &AppState) -> Result<Vec<ReproTestBuildSummary>, ApiErr> {
-    let results = app.store.repro_test_results(None, AGGREGATE_RESULT_CAP)?;
-    Ok(repro_tests::build_summaries(&results))
+/// Every result's columns, read off the executor: the table grows with
+/// every run and is never capped.
+async fn result_lines(app: &AppState) -> Result<Vec<ReproTestLine>, ApiErr> {
+    let store = app.store.clone();
+    tokio::task::spawn_blocking(move || store.repro_test_lines())
+        .await
+        .map_err(|e| internal(format!("read repro-test results: {e}")))?
+        .map_err(ApiErr::from)
+}
+
+async fn all_builds(app: &AppState) -> Result<Vec<ReproTestBuildSummary>, ApiErr> {
+    Ok(repro_tests::build_summaries(&result_lines(app).await?))
 }
 
 /// The records realizing repos pin now, or `None` when they pin nothing
@@ -284,7 +290,7 @@ async fn get_summary(
 ) -> Result<Json<ReproTestSummary>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
     let current = current_records(&app).await?;
-    let builds = repro_tests::current_only(all_builds(&app)?, current.as_ref());
+    let builds = repro_tests::current_only(all_builds(&app).await?, current.as_ref());
     let latest = app
         .store
         .repro_test_runs(None, 1)?
@@ -310,7 +316,7 @@ async fn list_builds(
     Query(q): Query<BuildsQuery>,
 ) -> Result<Json<Vec<ReproTestBuildSummary>>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
-    let mut builds = all_builds(&app)?;
+    let mut builds = all_builds(&app).await?;
     if q.current == Some(true) {
         let current = current_records(&app).await?;
         builds = repro_tests::current_only(builds, current.as_ref());
@@ -339,7 +345,7 @@ async fn list_cleared(
     let Some(current) = current_records(&app).await? else {
         return Ok(Json(Vec::new()));
     };
-    let mut out = repro_tests::cleared(&all_builds(&app)?, &current);
+    let mut out = repro_tests::cleared(&all_builds(&app).await?, &current);
     out.truncate(q.limit.unwrap_or(50).clamp(1, 1000));
     Ok(Json(out))
 }
@@ -378,7 +384,7 @@ async fn get_next(
         return Err(ApiErr::bad_request("max_build_secs must be at least 1"));
     }
     let roots = next_roots(&app);
-    let results = app.store.repro_test_results(None, AGGREGATE_RESULT_CAP)?;
+    let results = result_lines(&app).await?;
     let policy = repro_tests::NextPolicy::from_config(&app.repro_tests);
     let store = app.store.clone();
     let universe = tokio::task::spawn_blocking(move || repro_tests::cached_universe(store.as_ref(), &roots))

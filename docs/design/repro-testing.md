@@ -41,7 +41,11 @@ record.
   container, a VM, the machine itself).
 
 A build's result on a `(host, environment)` pair is that pair's newest
-result for the record. Older ones are history.
+result for the record. Older ones are history. "Newest" is by when the
+dispatcher received the run (its `received_at`, run id breaking a tie),
+never by the test host's `finished_at`: one host whose clock runs ahead
+would otherwise outrank every later result from every host.
+`finished_at` is what the views show.
 
 ## Verdicts
 
@@ -189,6 +193,9 @@ in the other. Records live in `orchestrator.db`:
 
 Results are kept while any repo on the host still publishes the record's
 build, and are reaped with it, the same one-clock rule as image results.
+Every kept result counts: the summaries, the build list and `next` read
+the result columns of the whole table, never a newest-N window, so an old
+build's only result is never dropped from them.
 A record that leaves every repo takes its rows and every blob no remaining
 row references. Repo GC is what retires a record, so the dispatcher checks
 on its GC sweep interval rather than at the moment the blob goes; with no
@@ -268,7 +275,7 @@ result for its record:
 
 | Reason | Build | Due when |
 |---|---|---|
-| `retest` | Some pair's newest result is not `reproduced`. | The newest result for it, from any host, is older than the retest delay. The delay starts at `retest_after_secs` and doubles with each consecutive non-`reproduced` result, up to `retest_max_secs`, so a build that keeps failing is retried less often rather than every run. |
+| `retest` | Some pair's newest result is not `reproduced`. | The newest result for it, from any host, is older than the retest delay. The delay starts at `retest_after_secs` and doubles with each result for the build, from any host, since the earliest failure in a failing pair's current run of failures, up to `retest_max_secs`. A build that keeps failing is retried less often rather than every run, and passes from other hosts do not reset that: a pair only a silent host could clear backs off to `retest_max_secs` instead of costing a retest every `retest_after_secs` for good. |
 | `untested` | No result at all. | Always. |
 | `recheck` | Every pair's newest result is `reproduced`. | Always. |
 

@@ -1993,7 +1993,7 @@ impl StateStore for SqliteStateStore {
             "SELECT r.run_id, r.host, r.environment, r.finished_at, x.result
              FROM repro_test_results x JOIN repro_test_runs r ON r.run_id = x.run_id
              WHERE (?1 IS NULL OR x.record = ?1)
-             ORDER BY r.finished_at DESC, r.run_id DESC, x.ord
+             ORDER BY r.received_at DESC, r.run_id DESC, x.ord
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![record, limit as i64], |row| {
@@ -2014,6 +2014,63 @@ impl StateStore for SqliteStateStore {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn repro_test_lines(&self) -> Result<Vec<crate::state::ReproTestLine>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT x.rowid, x.record, x.name, x.verdict, r.run_id, r.host, r.environment,
+                    r.finished_at, r.received_at
+             FROM repro_test_results x JOIN repro_test_runs r ON r.run_id = x.run_id
+             ORDER BY r.received_at DESC, r.run_id DESC, x.ord",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let verdict: String = row.get(3)?;
+            let verdict = crate::repro_tests::parse_verdict(&verdict).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    format!("verdict '{verdict}'").into(),
+                )
+            })?;
+            Ok((
+                row.get::<_, i64>(0)?,
+                crate::state::ReproTestLine {
+                    record: row.get(1)?,
+                    name: row.get(2)?,
+                    verdict,
+                    run_id: row.get(4)?,
+                    host: row.get(5)?,
+                    environment: row.get(6)?,
+                    finished_at: row.get(7)?,
+                    received_at: row.get(8)?,
+                    shown: None,
+                },
+            ))
+        })?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut shown = conn.prepare(
+            "SELECT json_extract(result, '$.version'), json_extract(result, '$.release'),
+                    json_extract(result, '$.arch')
+             FROM repro_test_results WHERE rowid = ?1",
+        )?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(rows.len());
+        for (rowid, mut line) in rows {
+            if seen.insert(line.record.clone()) {
+                line.shown = shown
+                    .query_row(params![rowid], |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                            r.get::<_, Option<i64>>(1)?.unwrap_or_default() as u32,
+                            r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        ))
+                    })
+                    .optional()?;
+            }
+            out.push(line);
+        }
+        Ok(out)
     }
 
     fn repro_test_records(&self) -> Result<Vec<String>, Error> {
@@ -3287,5 +3344,55 @@ mod v19_tests {
         assert!(store.repro_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
         assert!(store.repro_test_run("R2").unwrap().is_some(), "a run with a result left stays");
         assert_eq!(store.repro_test_records().unwrap(), ["kept"]);
+    }
+
+    #[test]
+    fn repro_test_lines_cover_every_result_without_parsing_the_old_ones() {
+        use autobuilder_api::ReproTestVerdict::*;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let (run, results, artifacts) =
+            rtest_rows("R0000", "lab-1", "2026-01-01T00:00:00Z", &[("old", Diverged)], &[]);
+        store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        for i in 1..=300 {
+            let (mut run, results, artifacts) =
+                rtest_rows(&format!("R{i:04}"), "lab-1", "2026-10-06T10:00:00Z", &[("hot", Reproduced)], &[]);
+            run.received_at = format!("2026-10-06T10:{:02}:{:02}Z", i / 60, i % 60);
+            store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        }
+        store
+            .lock_conn()
+            .unwrap()
+            .execute("UPDATE repro_test_results SET result = 'not json' WHERE run_id NOT IN ('R0000', 'R0300')", [])
+            .unwrap();
+        let lines = store.repro_test_lines().unwrap();
+        assert_eq!(lines.len(), 301);
+        assert_eq!(lines[0].run_id, "R0300", "newest received first");
+        assert_eq!(lines[0].shown, Some(("1".into(), 1, "x86_64".into())));
+        assert!(lines[1..300].iter().all(|l| l.shown.is_none()));
+        let old = lines.last().unwrap();
+        assert_eq!((old.record.as_str(), old.verdict), ("old", Diverged), "the oldest build is still there");
+        assert!(old.shown.is_some());
+        let builds = crate::repro_tests::build_summaries(&lines);
+        assert_eq!(builds.len(), 2);
+        assert_eq!(builds[1].record, "old");
+        let universe = [crate::repro_tests::Published {
+            record: "old".into(),
+            name: "pkg-old".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            build_id: "b".into(),
+            cost_secs: Some(1),
+        }];
+        let ask = crate::repro_tests::NextAsk {
+            host: "lab-1",
+            now: crate::compose_converge::parse_rfc3339_epoch("2026-10-07T00:00:00Z").unwrap(),
+            count: 1,
+            max_build_secs: u64::MAX,
+            seed: 1,
+        };
+        let policy = crate::repro_tests::NextPolicy::from_config(&Default::default());
+        let next = crate::repro_tests::pick_next(&universe, &lines, &ask, &policy);
+        assert_eq!(next[0].reason, autobuilder_api::ReproTestNextReason::Retest, "not untested again");
     }
 }

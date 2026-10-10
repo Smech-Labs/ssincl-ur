@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
-    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildResult, ReproTestBuildSummary, ReproTestCleared,
+    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildSummary, ReproTestCleared,
     ReproTestCounts,
     ReproTestPairVerdict, ReproTestReport, ReproTestRunSummary, ReproTestSummary,
     ReproTestVerdict,
@@ -17,7 +17,7 @@ use crate::image_tests::{
     MAX_MESSAGE_BYTES, MAX_MESSAGES_PER_CHECK, is_environment_name, is_sha256_hex, is_ulid,
     normalized, parse_time, validate_artifacts,
 };
-use crate::state::{ImageTestArtifactRow, ReproTestResultRecord, ReproTestRunRecord};
+use crate::state::{ImageTestArtifactRow, ReproTestLine, ReproTestResultRecord, ReproTestRunRecord};
 
 pub const MAX_RESULTS: usize = 1000;
 
@@ -298,61 +298,112 @@ pub fn reap(
     Ok(gone.len())
 }
 
-/// One headline per build, newest result first. Each `(host, environment)`
-/// pair is represented by its newest result; older ones are history.
-pub fn build_summaries(results: &[ReproTestBuildResult]) -> Vec<ReproTestBuildSummary> {
-    let mut by_record: BTreeMap<&str, Vec<&ReproTestBuildResult>> = BTreeMap::new();
-    for r in results {
-        by_record.entry(r.result.record.as_str()).or_default().push(r);
+/// One record's results, newest received first. "Newest" is by the
+/// dispatcher's receipt, never by a test host's clock: one host running
+/// ahead would otherwise outrank every later result.
+struct RecordResults<'a> {
+    lines: Vec<&'a ReproTestLine>,
+}
+
+fn order_key(l: &ReproTestLine) -> (&str, &str) {
+    (l.received_at.as_str(), l.run_id.as_str())
+}
+
+fn passed(l: &ReproTestLine) -> bool {
+    l.verdict == ReproTestVerdict::Reproduced
+}
+
+impl<'a> RecordResults<'a> {
+    fn newest(&self) -> &'a ReproTestLine {
+        self.lines[0]
     }
-    let mut out: Vec<ReproTestBuildSummary> = by_record
-        .into_values()
-        .map(|rs| {
-            let newest = rs
-                .iter()
-                .max_by(|a, b| order_key(a).cmp(&order_key(b)))
-                .copied()
-                .unwrap_or(rs[0]);
-            let mut pairs: BTreeMap<(String, String), &ReproTestBuildResult> = BTreeMap::new();
-            for r in &rs {
-                let key = (r.host.clone(), r.environment.clone());
-                let newer = pairs
-                    .get(&key)
-                    .is_none_or(|cur| order_key(r) > order_key(cur));
-                if newer {
-                    pairs.insert(key, r);
-                }
+
+    /// Each `(host, environment)` pair's newest line, the pair's verdict.
+    fn pairs(&self) -> BTreeMap<(&'a str, &'a str), &'a ReproTestLine> {
+        let mut out = BTreeMap::new();
+        for &l in &self.lines {
+            out.entry((l.host.as_str(), l.environment.as_str())).or_insert(l);
+        }
+        out
+    }
+
+    /// Every line, from any pair, since the earliest failure of a failing
+    /// pair's current run of failures; 0 when no pair is failing. Passes
+    /// elsewhere do not reset it, so a pair only one host can clear backs
+    /// off instead of being retried at the first delay for good.
+    fn failing_streak(&self) -> u32 {
+        let mut open: HashSet<(&str, &str)> = self
+            .pairs()
+            .into_iter()
+            .filter(|(_, l)| !passed(l))
+            .map(|(k, _)| k)
+            .collect();
+        let mut streak = 0;
+        for (i, l) in self.lines.iter().enumerate() {
+            let key = (l.host.as_str(), l.environment.as_str());
+            if !open.contains(&key) {
+                continue;
             }
-            ReproTestBuildSummary {
-                record: newest.result.record.clone(),
-                name: newest.result.name.clone(),
-                version: newest.result.version.clone(),
-                release: newest.result.release,
-                arch: newest.result.arch.clone(),
-                pairs: pairs
-                    .into_values()
-                    .map(|r| ReproTestPairVerdict {
-                        host: r.host.clone(),
-                        environment: r.environment.clone(),
-                        verdict: r.result.verdict,
-                        run_id: r.run_id.clone(),
-                        finished_at: r.finished_at.clone(),
-                    })
-                    .collect(),
-                latest_result_at: newest.finished_at.clone(),
+            if passed(l) {
+                open.remove(&key);
+            } else {
+                streak = i + 1;
             }
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        b.latest_result_at
-            .cmp(&a.latest_result_at)
-            .then_with(|| a.name.cmp(&b.name))
-    });
+        }
+        streak as u32
+    }
+}
+
+fn group(lines: &[ReproTestLine]) -> BTreeMap<&str, RecordResults<'_>> {
+    let mut out: BTreeMap<&str, RecordResults<'_>> = BTreeMap::new();
+    for l in lines {
+        out.entry(l.record.as_str())
+            .or_insert_with(|| RecordResults { lines: Vec::new() })
+            .lines
+            .push(l);
+    }
+    for r in out.values_mut() {
+        r.lines.sort_by(|a, b| order_key(b).cmp(&order_key(a)));
+    }
     out
 }
 
-fn order_key(r: &ReproTestBuildResult) -> (&str, &str) {
-    (r.finished_at.as_str(), r.run_id.as_str())
+/// One headline per build, newest result first. Each `(host, environment)`
+/// pair is represented by its newest result; older ones are history.
+pub fn build_summaries(lines: &[ReproTestLine]) -> Vec<ReproTestBuildSummary> {
+    let mut out: Vec<(&ReproTestLine, ReproTestBuildSummary)> = group(lines)
+        .into_values()
+        .map(|rs| {
+            let newest = rs.newest();
+            let (version, release, arch) = rs
+                .lines
+                .iter()
+                .find_map(|l| l.shown.clone())
+                .unwrap_or_default();
+            let summary = ReproTestBuildSummary {
+                record: newest.record.clone(),
+                name: newest.name.clone(),
+                version,
+                release,
+                arch,
+                pairs: rs
+                    .pairs()
+                    .into_values()
+                    .map(|l| ReproTestPairVerdict {
+                        host: l.host.clone(),
+                        environment: l.environment.clone(),
+                        verdict: l.verdict,
+                        run_id: l.run_id.clone(),
+                        finished_at: l.finished_at.clone(),
+                    })
+                    .collect(),
+                latest_result_at: newest.finished_at.clone(),
+            };
+            (newest, summary)
+        })
+        .collect();
+    out.sort_by(|(a, x), (b, y)| order_key(b).cmp(&order_key(a)).then_with(|| x.name.cmp(&y.name)));
+    out.into_iter().map(|(_, b)| b).collect()
 }
 
 fn failed(b: &ReproTestBuildSummary) -> bool {
@@ -532,11 +583,21 @@ type Universe = (std::time::Instant, Vec<PathBuf>, Vec<Published>);
 static UNIVERSE: std::sync::Mutex<Option<Universe>> = std::sync::Mutex::new(None);
 
 /// [`published_builds`], costed, reused for [`UNIVERSE_TTL`] per set of roots.
+/// A pin moved within the TTL is not seen until it lapses.
 pub fn cached_universe(store: &dyn crate::state::StateStore, repo_roots: &[PathBuf]) -> Vec<Published> {
-    let mut slot = UNIVERSE.lock().unwrap_or_else(|e| e.into_inner());
+    universe_in(&UNIVERSE, UNIVERSE_TTL, store, repo_roots)
+}
+
+fn universe_in(
+    cache: &std::sync::Mutex<Option<Universe>>,
+    ttl: std::time::Duration,
+    store: &dyn crate::state::StateStore,
+    repo_roots: &[PathBuf],
+) -> Vec<Published> {
+    let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, roots, builds)) = slot.as_ref()
         && roots == repo_roots
-        && at.elapsed() < UNIVERSE_TTL
+        && at.elapsed() < ttl
     {
         return builds.clone();
     }
@@ -570,38 +631,24 @@ impl NextPolicy {
 
 /// What the results say about one record.
 struct History {
+    /// When the dispatcher received the newest result.
     newest_at: i64,
-    /// Non-reproduced results in a row, newest backwards, across hosts.
     failing_streak: u32,
     /// Some pair's newest result is not `reproduced`.
     any_pair_failing: bool,
     tried_here: bool,
 }
 
-fn histories<'a>(results: &'a [ReproTestBuildResult], host: &str) -> BTreeMap<&'a str, History> {
-    let mut by_record: BTreeMap<&str, Vec<&ReproTestBuildResult>> = BTreeMap::new();
-    for r in results {
-        by_record.entry(r.result.record.as_str()).or_default().push(r);
-    }
-    by_record
+fn histories<'a>(lines: &'a [ReproTestLine], host: &str) -> BTreeMap<&'a str, History> {
+    group(lines)
         .into_iter()
-        .map(|(record, mut rs)| {
-            rs.sort_by(|a, b| order_key(b).cmp(&order_key(a)));
-            let failing_streak = rs
-                .iter()
-                .take_while(|r| r.result.verdict != ReproTestVerdict::Reproduced)
-                .count() as u32;
-            let mut seen: HashSet<(&str, &str)> = HashSet::new();
-            let any_pair_failing = rs.iter().any(|r| {
-                seen.insert((r.host.as_str(), r.environment.as_str()))
-                    && r.result.verdict != ReproTestVerdict::Reproduced
-            });
+        .map(|(record, rs)| {
             let h = History {
-                newest_at: crate::compose_converge::parse_rfc3339_epoch(&rs[0].finished_at)
+                newest_at: crate::compose_converge::parse_rfc3339_epoch(&rs.newest().received_at)
                     .unwrap_or(0),
-                failing_streak,
-                any_pair_failing,
-                tried_here: rs.iter().any(|r| r.host == host),
+                failing_streak: rs.failing_streak(),
+                any_pair_failing: rs.pairs().values().any(|l| !passed(l)),
+                tried_here: rs.lines.iter().any(|l| l.host == host),
             };
             (record, h)
         })
@@ -661,7 +708,7 @@ pub struct NextAsk<'a> {
 /// picked" and "What a rebuild costs".
 pub fn pick_next(
     universe: &[Published],
-    results: &[ReproTestBuildResult],
+    results: &[ReproTestLine],
     ask: &NextAsk,
     policy: &NextPolicy,
 ) -> Vec<autobuilder_api::ReproTestNextBuild> {
@@ -941,13 +988,17 @@ mod tests {
         assert_eq!(reap(&store, &[base], &blobs).unwrap(), 0);
     }
 
-    fn at(record: char, host: &str, finished: &str, run: &str, v: ReproTestVerdict) -> ReproTestBuildResult {
-        ReproTestBuildResult {
+    fn at(record: char, host: &str, finished: &str, run: &str, v: ReproTestVerdict) -> ReproTestLine {
+        ReproTestLine {
+            record: sha(record),
+            name: format!("pkg{record}"),
+            verdict: v,
             run_id: run.into(),
             host: host.into(),
             environment: "podman".into(),
             finished_at: finished.into(),
-            result: result(record, v),
+            received_at: finished.into(),
+            shown: Some(("1.0".into(), 2, "x86_64".into())),
         }
     }
 
@@ -976,9 +1027,9 @@ mod tests {
         );
     }
 
-    fn of(name: &str, release: u32, mut r: ReproTestBuildResult) -> ReproTestBuildResult {
-        r.result.name = name.into();
-        r.result.release = release;
+    fn of(name: &str, release: u32, mut r: ReproTestLine) -> ReproTestLine {
+        r.name = name.into();
+        r.shown = Some(("1.0".into(), release, "x86_64".into()));
         r
     }
 
@@ -1134,7 +1185,7 @@ mod tests {
         let universe = [published('a', Some(30))];
         let p = policy();
         let one = [at('a', "h1", DAY0, "R1", ReproTestVerdict::Diverged)];
-        let due = |results: &[ReproTestBuildResult], after: i64| {
+        let due = |results: &[ReproTestLine], after: i64| {
             !pick_next(&universe, results, &ask("h2", day0() + after, 2), &p).is_empty()
         };
         assert!(!due(&one, 6 * H - 1));
@@ -1147,7 +1198,7 @@ mod tests {
         assert!(!due(&two, 12 * H - 1), "the second failure in a row doubles it");
         assert!(due(&two, 12 * H));
 
-        let many: Vec<ReproTestBuildResult> = (1..=9)
+        let many: Vec<ReproTestLine> = (1..=9)
             .map(|d| at('a', "h1", &format!("2026-09-{:02}T00:00:00Z", 20 + d), &format!("R{d}"), ReproTestVerdict::Diverged))
             .chain([at('a', "h1", DAY0, "RZ", ReproTestVerdict::Diverged)])
             .collect();
@@ -1254,5 +1305,77 @@ mod tests {
         assert_eq!(b.arch, "x86_64", "the build's own arch, not noarch");
         assert_eq!(b.record, sha('c'));
         assert_eq!(b.build_id, "job-cpio");
+    }
+
+    #[test]
+    fn the_universe_is_reused_for_the_same_roots_until_the_ttl_lapses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, other) = (tmp.path().join("Base"), tmp.path().join("Other"));
+        pin_and_stub(&base, "cpio", &sha('c'), &[("bin", "x86_64")]);
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        let cache = std::sync::Mutex::new(None);
+        let hour = std::time::Duration::from_secs(3600);
+        let records = |roots: &[PathBuf], ttl| -> Vec<String> {
+            universe_in(&cache, ttl, &store, roots).into_iter().map(|b| b.record).collect()
+        };
+        let base_only = [base.clone()];
+        assert_eq!(records(&base_only, hour), [sha('c')]);
+        pin_and_stub(&base, "cpio", &sha('d'), &[("bin", "x86_64")]);
+        assert_eq!(records(&base_only, hour), [sha('c')], "a repin stays unseen within the TTL");
+        assert_eq!(records(&[base.clone(), other], hour), [sha('d')], "other roots miss the cache");
+        assert_eq!(records(&base_only, hour), [sha('d')]);
+        pin_and_stub(&base, "cpio", &sha('e'), &[("bin", "x86_64")]);
+        assert_eq!(records(&base_only, std::time::Duration::ZERO), [sha('e')], "a lapsed TTL re-walks");
+    }
+
+    fn received(mut l: ReproTestLine, at: &str) -> ReproTestLine {
+        l.received_at = at.into();
+        l
+    }
+
+    #[test]
+    fn a_future_dated_result_orders_by_when_it_was_received() {
+        let universe = [published('a', Some(30))];
+        let ahead = [received(at('a', "h1", "2099-01-01T00:00:00Z", "R1", ReproTestVerdict::Diverged), DAY0)];
+        let next = pick_next(&universe, &ahead, &ask("h2", day0() + 6 * H, 2), &policy());
+        assert_eq!(names(&next), ["pkga"], "due six hours after receipt, not after 2099");
+        assert_eq!(next[0].reason, autobuilder_api::ReproTestNextReason::Retest);
+
+        let lines = [
+            received(at('a', "h1", "2099-01-01T00:00:00Z", "R1", ReproTestVerdict::Reproduced), DAY0),
+            received(at('a', "h1", "2026-10-02T00:00:00Z", "R2", ReproTestVerdict::Diverged), "2026-10-02T00:01:00Z"),
+        ];
+        let builds = build_summaries(&lines);
+        assert_eq!(builds[0].pairs.len(), 1);
+        assert_eq!(builds[0].pairs[0].verdict, ReproTestVerdict::Diverged, "the later report wins");
+        assert_eq!(builds[0].latest_result_at, "2026-10-02T00:00:00Z", "finished_at is still what is shown");
+    }
+
+    #[test]
+    fn passes_elsewhere_do_not_reset_a_silent_hosts_failure_backoff() {
+        let universe = [published('a', Some(30))];
+        let mut lines = vec![at('a', "gone", "2026-08-01T00:00:00Z", "R00", ReproTestVerdict::Diverged)];
+        lines.extend((1..=30).map(|d| {
+            at('a', "h2", &format!("2026-08-{:02}T12:00:00Z", d), &format!("R{d:02}"), ReproTestVerdict::Reproduced)
+        }));
+        let last = crate::compose_converge::parse_rfc3339_epoch("2026-08-30T12:00:00Z").unwrap();
+        let due = |after: i64| !pick_next(&universe, &lines, &ask("h2", last + after, 1), &policy()).is_empty();
+        assert!(!due(7 * H), "thirty attempts since the failure back it off");
+        assert!(due(7 * 24 * H), "but never past retest_max_secs");
+        assert_eq!(group(&lines)[sha('a').as_str()].failing_streak(), 31);
+
+        let cleared = [
+            at('a', "h1", "2026-08-01T00:00:00Z", "R1", ReproTestVerdict::Diverged),
+            at('a', "h2", "2026-08-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced),
+            at('a', "h1", "2026-08-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced),
+        ];
+        assert_eq!(group(&cleared)[sha('a').as_str()].failing_streak(), 0);
+        let again = [
+            at('a', "h1", "2026-08-01T00:00:00Z", "R1", ReproTestVerdict::Diverged),
+            at('a', "h1", "2026-08-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced),
+            at('a', "h2", "2026-08-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced),
+            at('a', "h1", "2026-08-04T00:00:00Z", "R4", ReproTestVerdict::Error),
+        ];
+        assert_eq!(group(&again)[sha('a').as_str()].failing_streak(), 1, "only the current run of failures counts");
     }
 }
