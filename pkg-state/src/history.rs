@@ -334,7 +334,7 @@ impl Snapshot {
         Self {
             schema: SCHEMA,
             seq,
-            state: digest_sorted(&installed),
+            state: digest(&installed),
             roots,
             installed,
         }
@@ -355,21 +355,19 @@ pub fn state_digest<'a>(installed: impl IntoIterator<Item = &'a Manifest>) -> St
             (id, e)
         })
         .collect();
-    digest_sorted(&map.into_values().collect::<Vec<_>>())
+    digest(map.values())
 }
 
-// `entries` sorted by id; every caller builds them from a BTreeMap.
-fn digest_sorted(entries: &[Entry]) -> String {
-    let text = entries
-        .iter()
-        .map(Entry::canonical_line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
-}
-
-fn map_digest(map: &EntryMap) -> String {
-    digest_sorted(&map.values().cloned().collect::<Vec<_>>())
+// `entries` sorted by id: the lines joined with `\n`.
+fn digest<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> String {
+    let mut hasher = Sha256::new();
+    for (i, e) in entries.into_iter().enumerate() {
+        if i > 0 {
+            hasher.update(b"\n");
+        }
+        hasher.update(e.canonical_line().as_bytes());
+    }
+    format!("sha256:{:x}", hasher.finalize())
 }
 
 /// The record and snapshot a commit would write, or `None` when it changes
@@ -413,7 +411,7 @@ pub(crate) fn build(
         .iter()
         .map(|(id, m)| (id.clone(), Entry::of(id, &Build::of(m, id))))
         .collect();
-    let state_before = map_digest(&after);
+    let state_before = digest(after.values());
     for id in removes {
         after.remove(id);
     }
@@ -663,7 +661,9 @@ impl History {
         let Some(s) = read_listed::<Snapshot>(path, &self.history)? else {
             return Ok(None);
         };
-        if s.seq != seq || s.state != digest_sorted(&sorted(s.installed.clone())) {
+        let mut by_id: Vec<&Entry> = s.installed.iter().collect();
+        by_id.sort_by_cached_key(|e| e.id());
+        if s.seq != seq || s.state != digest(by_id) {
             return Err(Error::invalid_data(path, "snapshot does not match its own digest"));
         }
         Ok(Some(s))
@@ -719,21 +719,21 @@ impl History {
             let Some(r) = self.records.get(&k) else {
                 return Err(unreachable(format!("record #{k} is missing")));
             };
-            if map_digest(&map) != r.state_after {
+            if digest(map.values()) != r.state_after {
                 return Err(unreachable(format!(
                     "record #{k} does not follow from the state after it"
                 )));
             }
             undo(r, &mut map);
             r.roots.undo(&mut roots);
-            if map_digest(&map) != r.state_before {
+            if digest(map.values()) != r.state_before {
                 return Err(unreachable(format!("undoing #{k} does not reach its state_before")));
             }
         }
         if self
             .records
             .get(&seq)
-            .is_some_and(|r| r.state_after != map_digest(&map))
+            .is_some_and(|r| r.state_after != digest(map.values()))
         {
             return Err(unreachable(format!(
                 "the store changed outside pkg between #{seq} and #{}",
@@ -753,11 +753,6 @@ impl History {
         }
         self.state_after(seq - 1)
     }
-}
-
-fn sorted(mut v: Vec<Entry>) -> Vec<Entry> {
-    v.sort_by_key(Entry::id);
-    v
 }
 
 fn undo(r: &Record, map: &mut EntryMap) {
@@ -833,6 +828,30 @@ mod tests {
         for stray in ["x.toml", ".toml", "48.tmp", "-1.toml", "4 8.toml", ".snap.toml"] {
             assert!(classify_name(stray).is_none(), "{stray}");
         }
+    }
+
+    // Records on disk carry these digests: the bytes hashed must not move.
+    #[test]
+    fn digest_is_the_sha256_of_the_joined_lines() {
+        let e = |name: &str| Entry {
+            name: name.into(),
+            subpkg: "bin".into(),
+            variant: None,
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            sha256: "ab".into(),
+        };
+        let entries = [e("a"), e("b")];
+        let joined = "a bin - 1-1 x86_64 ab\nb bin - 1-1 x86_64 ab";
+        assert_eq!(
+            digest(&entries),
+            format!("sha256:{:x}", Sha256::digest(joined.as_bytes()))
+        );
+        assert_eq!(
+            digest([]),
+            format!("sha256:{:x}", Sha256::digest(b""))
+        );
     }
 
     #[test]
