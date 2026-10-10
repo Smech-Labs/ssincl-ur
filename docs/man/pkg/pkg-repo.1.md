@@ -114,7 +114,11 @@ writing anything:
    pick another slot with `--priority`. If the anchor path already holds a
    *different* root, the add is refused: replacing a root another repository
    is verifying against is a re-pin, not an add, and a routine command
-   shouldn't do that silently. Byte-identical is fine.
+   shouldn't do that silently. Byte-identical is fine, and so is an older
+   root that walks forward to the one being pinned: that's the same
+   repository, rotated since `remove --keep-anchor` left its anchor behind,
+   and the file is kept as it is. When no configured repository uses the
+   file, the refusal names it so you can delete it.
 
 Before anything is written, `add` prints what it found (unless you asked for
 `--json`): the name and where it came from,

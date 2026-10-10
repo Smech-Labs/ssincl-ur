@@ -145,19 +145,21 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     // anchor write is an unconditional overwrite, so without this an add whose
     // derived filename collides silently swaps out the trust root another repo
     // is still verifying against -- the exact move an attacker wants, executed
-    // by a routine command. Byte-identical is a no-op re-add and is allowed.
-    if let Ok(existing_anchor) = std::fs::read(&anchor_path)
-        && existing_anchor != root_bytes
-    {
-        return Err(Error::Repo(format!(
-            "{} already holds a DIFFERENT trust anchor (sha256 {}); this add \
-             would replace it, which is a re-pin, not an add. Remove the repo \
-             that owns it first (`pkg repo remove <name>`), or pass --name to \
-             add this one under a different name.",
-            anchor_path.display(),
-            hex::encode(Sha256::digest(&existing_anchor)),
-        )));
-    }
+    // by a routine command. Byte-identical is a no-op re-add and is allowed,
+    // and so is an older anchor that walks forward to this root: the same
+    // trust relationship, rotated since `remove --keep-anchor` left it. That
+    // one is kept as it is, since its content keys the rollback floor.
+    let keep_anchor = match std::fs::read(&anchor_path) {
+        Ok(held) if held != root_bytes => {
+            let walks = pkg_fetch_blob::walk_root_chain(&url, held.clone())
+                .is_ok_and(|c| c.last() == Some(&root_bytes));
+            if !walks {
+                return Err(anchor_clash(&existing, &anchor_path, &held));
+            }
+            true
+        }
+        _ => false,
+    };
 
     let cfg = repos::RepoConfig {
         name: name.clone(),
@@ -173,6 +175,9 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
+        if keep_anchor {
+            println!("  (the anchor already there walks forward to the root above; kept as it is)");
+        }
     }
 
     if args.dry_run {
@@ -196,8 +201,10 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         )?;
     }
 
-    repo_layout::atomic_write(&anchor_path, &root_bytes)
-        .map_err(|source| Error::Io { path: anchor_path.clone(), source })?;
+    if !keep_anchor {
+        repo_layout::atomic_write(&anchor_path, &root_bytes)
+            .map_err(|source| Error::Io { path: anchor_path.clone(), source })?;
+    }
     repo_layout::atomic_write(&config_path, body.as_bytes()).map_err(|source| Error::Io {
         path: config_path.clone(),
         source,
@@ -210,6 +217,30 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         println!("\nAdded repo {name} at priority {priority}.");
     }
     Ok(())
+}
+
+/// The refusal for an anchor path holding a root unrelated to this repo's.
+fn anchor_clash(existing: &[repos::DropIn], path: &Path, held: &[u8]) -> Error {
+    let sha = hex::encode(Sha256::digest(held));
+    let owned = existing.iter().any(|d| d.config.tuf_root.as_deref() == Some(path));
+    Error::Repo(if owned {
+        format!(
+            "{} already holds a DIFFERENT trust anchor (sha256 {sha}); this add \
+             would replace it, which is a re-pin, not an add. Remove the repo \
+             that owns it first (`pkg repo remove <name>`), or pass --name to \
+             add this one under a different name.",
+            path.display()
+        )
+    } else {
+        format!(
+            "{} holds a DIFFERENT trust anchor (sha256 {sha}) that no configured \
+             repo uses, left over from a removed one, and it does not walk \
+             forward to this repo's newest root. Delete that file if you mean \
+             to pin this repo afresh, or pass --name to add it under a \
+             different name.",
+            path.display()
+        )
+    })
 }
 
 pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {

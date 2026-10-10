@@ -236,6 +236,56 @@ fn re_adding_with_the_same_anchor_bytes_is_allowed() {
     assert_eq!(std::fs::read(&anchor).unwrap(), before);
 }
 
+/// An anchor kept across a rotation is the same trust relationship: the re-add
+/// pins the newest root, which the kept one walks forward to, and the kept
+/// file stays as it is because its content keys the rollback floor.
+#[test]
+fn re_adding_over_a_kept_anchor_after_a_rotation_is_allowed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    let repo_root = serve_root.join("Common");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let online = support::RepoKey::fresh();
+    let content = b"#!/bin/sh\necho hi\n";
+    let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet { current: support::current_of(&items), ..Default::default() };
+    support::publish_pinned(&repo_root, &items, pins, &online);
+    let fx = serve(tmp, serve_root);
+    assert!(fx.add("Common").status.success());
+    let anchor = fx.repos_dir.parent().unwrap().join("common.root.json");
+    let before = std::fs::read(&anchor).unwrap();
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes", "--keep-anchor"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    rotate_to(&repo_root, &online.tuf, 2);
+    let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("kept as it is"), "{}", stdout(&out));
+    assert_eq!(std::fs::read(&anchor).unwrap(), before, "the kept anchor was rewritten");
+    let out = fx.pkg(&["list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// An unrelated root left at the anchor path by a removed repo is refused,
+/// and the message names the file instead of a `remove` nothing can satisfy.
+#[test]
+fn a_leftover_unrelated_anchor_is_refused_by_file() {
+    let fx = base_and_common();
+    let anchor = fx.repos_dir.parent().unwrap().join("common.root.json");
+    let base_root = std::fs::read(fx.serve_root.join("Base/metadata/1.root.json")).unwrap();
+    std::fs::write(&anchor, &base_root).unwrap();
+
+    let out = fx.add("Common");
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let e = stderr(&out);
+    assert!(e.contains(&anchor.display().to_string()) && e.contains("no configured"), "{e}");
+    assert!(!e.contains("pkg repo remove"), "{e}");
+    assert_eq!(std::fs::read(&anchor).unwrap(), base_root);
+}
+
 // Two product lines in one chain resolves packages across builds that were
 // never tested together. Refused where a human is standing, not at resolve
 // time, which would brick a machine mid-migration.

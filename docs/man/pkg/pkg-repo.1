@@ -118,7 +118,11 @@ and the anchor (\f[I]<lowercase\-name>\.root\.json\f[R], one directory above
 pick another slot with \f[CR]\-\-priority\f[R]\. If the anchor path already holds a
 \f[I]different\f[R] root, the add is refused: replacing a root another repository
 is verifying against is a re\-pin, not an add, and a routine command
-shouldn't do that silently\. Byte\-identical is fine\.
+shouldn't do that silently\. Byte\-identical is fine, and so is an older
+root that walks forward to the one being pinned: that's the same
+repository, rotated since \f[CR]remove \-\-keep\-anchor\f[R] left its anchor behind,
+and the file is kept as it is\. When no configured repository uses the
+file, the refusal names it so you can delete it\.
 .RE
 .PP
 Before anything is written, \f[CR]add\f[R] prints what it found (unless you asked for
