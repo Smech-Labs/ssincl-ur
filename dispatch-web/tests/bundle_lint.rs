@@ -160,3 +160,18 @@ fn the_bundle_parses() {
         Err(e) => eprintln!("skipping: node not runnable: {e}"),
     }
 }
+
+/// The workspace is ASCII only; a glyph the UI draws is a `\uXXXX` escape.
+#[test]
+fn the_shell_and_bundle_are_ascii() {
+    for rel in ["static/bundle.js", "static/index.html"] {
+        let src = read(rel);
+        let bad: Vec<String> = src
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.is_ascii())
+            .map(|(n, l)| format!("{rel}:{}: {}", n + 1, l.trim()))
+            .collect();
+        assert!(bad.is_empty(), "non-ASCII:\n{}", bad.join("\n"));
+    }
+}

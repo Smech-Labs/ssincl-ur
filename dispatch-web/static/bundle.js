@@ -2565,12 +2565,12 @@
   // checkmarks; these are all neutral shapes (color carries the
   // semantic, shape gives a backup signal for colorblind viewers).
   const OUTCOME_GLYPH = {
-    ok:      "●",  // BLACK CIRCLE             -- pass
-    fail:    "■",  // BLACK SQUARE             -- fail / cancelled
-    run:     "◐",  // CIRCLE LEFT HALF         -- in flight
-    wait:    "○",  // WHITE CIRCLE             -- pending
-    warn:    "▲",  // BLACK UP TRIANGLE        -- open block / alert
-    discard: "▽",  // WHITE DOWN TRIANGLE      -- operator-discarded
+    ok:      "\u25CF",  // BLACK CIRCLE             -- pass
+    fail:    "\u25A0",  // BLACK SQUARE             -- fail / cancelled
+    run:     "\u25D0",  // CIRCLE LEFT HALF         -- in flight
+    wait:    "\u25CB",  // WHITE CIRCLE             -- pending
+    warn:    "\u25B2",  // BLACK UP TRIANGLE        -- open block / alert
+    discard: "\u25BD",  // WHITE DOWN TRIANGLE      -- operator-discarded
   };
 
   function renderOutcome(o) {
@@ -2591,8 +2591,8 @@
   // keeps at least one filled cell, and an unfinished one keeps at
   // least one empty cell, so the glyph never lies about done-ness.
   const PROGRESS_WIDTH = 10;
-  const PROGRESS_FILL = "█"; // FULL BLOCK    -- completed
-  const PROGRESS_VOID = "░"; // LIGHT SHADE   -- remaining
+  const PROGRESS_FILL = "\u2588"; // FULL BLOCK    -- completed
+  const PROGRESS_VOID = "\u2591"; // LIGHT SHADE   -- remaining
   function renderProgressBar(done, total, opts) {
     const t = Math.max(0, Math.trunc(total) || 0);
     if (t === 0) return h("span", { class: "fg-mute" }, "--");
@@ -2612,7 +2612,7 @@
   // Coarse build phases the worker emits as PhaseStart/PhaseEnd, in
   // order. One bar cell per phase; the in-flight phase counts as
   // filled so the bar and label agree (build in flight -> "build
-  // (2/4)" -> ██░░). `repro` is the reproducibility re-build -- a
+  // (2/4)" -> two filled cells, two empty). `repro` is the reproducibility re-build -- a
   // full second pass -- so it gets its own cell, not folded into
   // "build". `started`/`ended` are Sets of phase names seen so far.
   const BUILD_PHASES = [
@@ -6866,14 +6866,32 @@
     root.appendChild(h("h1", null, "reproducibility"));
     // builds?limit caps at 1000 newest-tested, which the passing archive
     // alone exceeds; one call per failing verdict keeps every failure.
+    // Only the summary is needed to say anything; a list that fails is
+    // named rather than blanking the page.
+    const failedReads = [];
+    const orEmpty = (label, p) =>
+      p.catch((e) => {
+        failedReads.push(`${label}: ${(e && e.message) || e}`);
+        return [];
+      });
     const [summary, diverged, incomplete, errored, cleared, runs] = await Promise.all([
       api("/api/v1/repro-tests/summary"),
-      api("/api/v1/repro-tests/builds?current=true&verdict=diverged&limit=1000"),
-      api("/api/v1/repro-tests/builds?current=true&verdict=incomplete&limit=1000"),
-      api("/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000"),
-      api("/api/v1/repro-tests/cleared?limit=50"),
-      api("/api/v1/repro-tests/runs?limit=20"),
+      orEmpty("diverged builds", api("/api/v1/repro-tests/builds?current=true&verdict=diverged&limit=1000")),
+      orEmpty("incomplete builds", api("/api/v1/repro-tests/builds?current=true&verdict=incomplete&limit=1000")),
+      orEmpty("errored builds", api("/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000")),
+      orEmpty("recently cleared", api("/api/v1/repro-tests/cleared?limit=50")),
+      orEmpty("recent runs", api("/api/v1/repro-tests/runs?limit=20")),
     ]);
+    if (failedReads.length) {
+      root.appendChild(
+        h(
+          "div",
+          { class: "err" },
+          h("p", null, "could not be read:"),
+          h("ul", null, ...failedReads.map((f) => h("li", null, f))),
+        ),
+      );
+    }
     const builds = [...new Map([...diverged, ...incomplete, ...errored].map((b) => [b.record, b])).values()]
       .sort((a, b) => b.latest_result_at.localeCompare(a.latest_result_at));
 
@@ -8593,9 +8611,9 @@
         );
       }
     };
-    add("tb-pending", "○", t.pending, "pending");
-    add("tb-blocked", "●", t.blocked, "blocked");
-    add("tb-building", "●", t.building, "building");
+    add("tb-pending", "\u25CB", t.pending, "pending");
+    add("tb-blocked", "\u25CF", t.blocked, "blocked");
+    add("tb-building", "\u25CF", t.building, "building");
     if (!items.length) return null;
     return h("span", { class: "tbadges" }, ...items);
   }
@@ -9413,7 +9431,7 @@
             a.target_id ? `id=${a.target_id}` : null,
           ].filter(Boolean).join(" ");
           // data-attempt-id pairs with attemptParentChip's onclick
-          // so clicking "↑ parent" finds the parent row in the same
+          // so clicking the parent chip finds the parent row in the same
           // table and scrolls/highlights it. No hash mutation so we
           // don't trigger the SPA's hashchange router.
           return h(
@@ -9495,7 +9513,7 @@
           setTimeout(() => row.classList.remove("attempt-row-highlight"), 2000);
         },
       },
-      "↑ ",
+      "\u2191 ",
       short,
     );
   }
@@ -10277,12 +10295,12 @@
       } else {
         const n = (g.cve_ids || []).length;
         const summary =
-          `${n} CVE${n === 1 ? "" : "s"} · highest CVSS ${cveCvss(g.max_cvss)} · ` +
-          `EPSS ${cvePct(g.max_epss)}${g.kev_count > 0 ? " · KEV" : ""}: ` +
+          `${n} CVE${n === 1 ? "" : "s"} \u00B7 highest CVSS ${cveCvss(g.max_cvss)} \u00B7 ` +
+          `EPSS ${cvePct(g.max_epss)}${g.kev_count > 0 ? " \u00B7 KEV" : ""}: ` +
           (g.cve_ids || []).join(", ");
         cveFree = h("span", { title: summary }, [
           g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
-          `${n} CVE${n === 1 ? "" : "s"} · highest CVSS ${cveCvss(g.max_cvss)} · EPSS ${cvePct(g.max_epss)}: `,
+          `${n} CVE${n === 1 ? "" : "s"} \u00B7 highest CVSS ${cveCvss(g.max_cvss)} \u00B7 EPSS ${cvePct(g.max_epss)}: `,
           h("span", { class: "mono" }, (g.cve_ids || []).join(", ")),
         ]);
       }
@@ -13697,7 +13715,7 @@
     const scanned = (data && data.packages_scanned) || 0;
     wrap.appendChild(
       h("p", { class: "muted" }, [
-        `ruleset ${data.ruleset_version}, ${scanned} package(s) scanned. `,
+        `ruleset ${(data && data.ruleset_version) || "?"}, ${scanned} package(s) scanned. `,
         "Promotion turns on SPREAD, not hit count: a rule concentrated in a few packages is ",
         "waivable, one spread across half the distribution is not.",
       ]),
@@ -15055,7 +15073,11 @@
           spdxInput.addEventListener("change", async () => {
             const id = spdxInput.value.trim();
             if (!id) return;
+            // The same out-of-order guard as showCandidate: a late text for
+            // a typed id must not paint over a candidate arrowed to since.
+            const mine = ++showToken;
             const text = await referenceText(id);
+            if (mine !== showToken) return;
             if (!text) {
               navLabel.textContent = `${id}  (no reference text)`;
               referencePre.textContent =
@@ -17452,7 +17474,7 @@
             "tr",
             null,
             h("th", null, "n-v-r"),
-            h("th", null, "repo"),
+            h("th", null, "registry"),
             h("th", null, "status"),
             h("th", null, "pass"),
             h("th", null, "fail"),
@@ -17491,7 +17513,7 @@
                 "td",
                 null,
                 p.registry
-                  ? h("a", { class: "id-repo", href: repoHref(p.registry) }, p.registry)
+                  ? h("a", { class: "id-repo", href: `#/registries/${encodeURIComponent(p.registry)}/recipes` }, p.registry)
                   : h("span", { class: "fg-mute" }, "-"),
               ),
               h(
@@ -19285,6 +19307,9 @@
         h("p", null, "No reference docs are available."),
       );
     }
+    // An unknown slug (a stale link) says so rather than showing the
+    // first doc as if it were the one asked for.
+    const missing = slug && !docs.some((d) => d.slug === slug);
     const active = docs.find((d) => d.slug === slug) || docs[0];
 
     const side = h(
@@ -19303,7 +19328,8 @@
     );
 
     const body = h("article", { class: "ref-body md" });
-    appendChildren(body, mdRender(active.markdown));
+    if (missing) body.appendChild(h("p", { class: "empty" }, `no reference doc named "${slug}"`));
+    else appendChildren(body, mdRender(active.markdown));
 
     const toc = h("nav", { class: "ref-toc" });
     body.querySelectorAll("h2, h3").forEach((el) => {
@@ -19389,9 +19415,9 @@
         const queued = Math.min(pending, cap - filled);
         const dots = h("span", { class: "slot-dots" });
         for (let i = 0; i < cap; i++) {
-          let cls = "slot-free", glyph = "○";
-          if (i < filled) { cls = "slot-run"; glyph = "●"; }
-          else if (i < filled + queued) { cls = "slot-queue"; glyph = "◑"; }
+          let cls = "slot-free", glyph = "\u25CB";
+          if (i < filled) { cls = "slot-run"; glyph = "\u25CF"; }
+          else if (i < filled + queued) { cls = "slot-queue"; glyph = "\u25D1"; }
           dots.appendChild(h("span", { class: cls }, glyph));
         }
         el.appendChild(dots);
@@ -19448,7 +19474,7 @@
         el.hidden = true;
         return;
       }
-      // 30s header poll: running jobs only, not the whole table, and
+      // 120 s header poll: running jobs only, not the whole table, and
       // scoped to each active registry so a same-named scratch/closure or
       // cross-registry build never reads as building on the wrong chip.
       const runningSets = await Promise.all(
@@ -19486,10 +19512,10 @@
             h(
               "span",
               { class: "conv-dots" },
-              convDots("conv-fail", "●", failing),
-              convDots("conv-blocked", "●", blocked),
-              convDots("conv-building", "●", building),
-              convDots("conv-buildable", "○", buildable),
+              convDots("conv-fail", "\u25CF", failing),
+              convDots("conv-blocked", "\u25CF", blocked),
+              convDots("conv-building", "\u25CF", building),
+              convDots("conv-buildable", "\u25CB", buildable),
             ),
           );
           chip.title =
@@ -19529,12 +19555,12 @@
       let cls, dot, text, title;
       if (!fp) {
         cls = "fp-unknown";
-        dot = "○";
+        dot = "\u25CB";
         text = "fixed-point --";
         title = "no bootstrap round has produced a fixed-point attestation yet";
       } else if (fp.status === "pass") {
         cls = "fp-pass";
-        dot = "●";
+        dot = "\u25CF";
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
         title =
           `self-hosting: buildroot triple-double fixed point over ${fp.recipes_total} targets` +
@@ -19545,7 +19571,7 @@
           (fp.finished_at ? ` (${fp.finished_at})` : "");
       } else if (fp.status === "unverified") {
         cls = "fp-unknown";
-        dot = "○";
+        dot = "\u25CB";
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}?`;
         title =
           "every target matched, but the record names no two distinct repos it proved equal " +
@@ -19553,7 +19579,7 @@
           (fp.round_id ? ` -- round ${fp.round_id}` : "");
       } else if (fp.status === "fail") {
         cls = "fp-fail";
-        dot = "●";
+        dot = "\u25CF";
         text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
         title =
           `NOT self-hosting: ${fp.recipes_fail} target(s) diverged` +
@@ -19563,7 +19589,7 @@
           (fp.finished_at ? ` (${fp.finished_at})` : "");
       } else {
         cls = "fp-unknown";
-        dot = "○";
+        dot = "\u25CB";
         text = "fixed-point ?";
         title = "fixed-point status unknown";
       }
