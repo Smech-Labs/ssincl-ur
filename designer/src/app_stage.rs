@@ -9,8 +9,18 @@ use std::path::{Path, PathBuf};
 use crate::source_scan::{Container, detect_container};
 
 /// Ceiling on a release tarball. An Ur Project source drop is single-digit
-/// MB; this leaves room for a vendored tree without inviting a disk filler.
+/// MB; this leaves room for a vendored tree.
 pub const MAX_APP_TARBALL_BYTES: u64 = 512 << 20;
+
+/// The compressed cap says nothing about the expanded tree: 512 MiB of xz
+/// or zstd unpacks to hundreds of GB.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    bytes: u64,
+    entries: u64,
+}
+
+const LIMITS: Limits = Limits { bytes: 4 << 30, entries: 250_000 };
 
 /// Removes its directory on drop, so an early return, an error path or a
 /// panic between here and the plan's end leaks no staged tree.
@@ -80,20 +90,24 @@ pub struct Staged {
 /// `dir` must not exist yet; the caller makes it unique per call so
 /// concurrent plans cannot collide.
 pub fn stage(url: &str, sha256: &str, dir: &Path) -> Result<Staged, String> {
+    stage_within(url, sha256, dir, LIMITS)
+}
+
+fn stage_within(url: &str, sha256: &str, dir: &Path, limits: Limits) -> Result<Staged, String> {
     let scratch = Scratch::create(dir)?;
     let work = dir.join("download");
     let tarball =
         crate::source_scan::fetch_verified(url, sha256, &work, MAX_APP_TARBALL_BYTES)?;
     let tree = dir.join("tree");
-    unpack(&tarball, &tree, &work)?;
-    let _ = std::fs::remove_file(&tarball);
+    unpack(&tarball, &tree, &work, limits)?;
+    let _ = std::fs::remove_dir_all(&work);
     let workspace_root = single_top_level_dir(&tree)?;
     Ok(Staged { scratch, workspace_root })
 }
 
 /// tar-rs refuses an entry whose path would escape `dest`, so a hostile
 /// tarball cannot write outside the scratch tree.
-fn unpack(path: &Path, dest: &Path, work: &Path) -> Result<(), String> {
+fn unpack(path: &Path, dest: &Path, work: &Path, limits: Limits) -> Result<(), String> {
     std::fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
     let open = || {
         std::fs::File::open(path)
@@ -101,27 +115,32 @@ fn unpack(path: &Path, dest: &Path, work: &Path) -> Result<(), String> {
             .map_err(|e| format!("open {}: {e}", path.display()))
     };
     match detect_container(path).map_err(|e| e.to_string())? {
-        Container::Gzip => untar(flate2::read::GzDecoder::new(open()?), dest),
-        Container::Bzip2 => untar(bzip2::read::BzDecoder::new(open()?), dest),
+        Container::Gzip => untar(flate2::read::GzDecoder::new(open()?), dest, limits),
+        Container::Bzip2 => untar(bzip2::read::BzDecoder::new(open()?), dest, limits),
         Container::Zstd => untar(
             zstd::stream::read::Decoder::new(open()?).map_err(|e| e.to_string())?,
             dest,
+            limits,
         ),
-        Container::PlainTar => untar(open()?, dest),
+        Container::PlainTar => untar(open()?, dest, limits),
         Container::Xz => {
             let plain = work.join(format!("{}.tar", ulid::Ulid::new()));
             let result = (|| {
                 let mut input = open()?;
-                let mut out = std::fs::File::create(&plain)
+                let out = std::fs::File::create(&plain)
                     .map_err(|e| format!("create {}: {e}", plain.display()))?;
-                lzma_rs::xz_decompress(&mut input, &mut out)
-                    .map_err(|e| format!("xz decompress {}: {e:?}", path.display()))?;
+                let mut out = Capped { inner: out, left: limits.bytes };
+                lzma_rs::xz_decompress(&mut input, &mut out).map_err(|e| match out.left {
+                    0 => over_bytes(limits),
+                    _ => format!("xz decompress {}: {e:?}", path.display()),
+                })?;
                 drop(out);
                 untar(
                     std::fs::File::open(&plain)
                         .map(std::io::BufReader::new)
                         .map_err(|e| format!("open {}: {e}", plain.display()))?,
                     dest,
+                    limits,
                 )
             })();
             let _ = std::fs::remove_file(&plain);
@@ -134,15 +153,79 @@ fn unpack(path: &Path, dest: &Path, work: &Path) -> Result<(), String> {
     }
 }
 
-fn untar(reader: impl Read, dest: &Path) -> Result<(), String> {
-    let mut archive = tar::Archive::new(reader);
-    archive.set_overwrite(true);
-    archive
-        .unpack(dest)
-        .map_err(|e| format!("unpack into {}: {e}", dest.display()))
+fn over_bytes(limits: Limits) -> String {
+    format!("the tarball unpacks past {} bytes", limits.bytes)
 }
 
-/// A release tarball holds exactly one top-level directory. Anything else
+/// Fails a read or write once `left` bytes have passed through.
+struct Capped<T> {
+    inner: T,
+    left: u64,
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Err(std::io::Error::other("unpacked size budget exhausted"));
+        }
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.inner.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for Capped<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() as u64 > self.left {
+            self.left = 0;
+            return Err(std::io::Error::other("unpacked size budget exhausted"));
+        }
+        let n = self.inner.write(buf)?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// tar-rs's own unpack loop, directories last so a 0555 one cannot block
+/// its children, with an entry count and a byte budget on the stream.
+fn untar(reader: impl Read, dest: &Path, limits: Limits) -> Result<(), String> {
+    let mut capped = Capped { inner: reader, left: limits.bytes };
+    let result = (|| {
+        let mut archive = tar::Archive::new(&mut capped);
+        archive.set_overwrite(true);
+        let fail = |e: std::io::Error| format!("unpack into {}: {e}", dest.display());
+        let mut directories = Vec::new();
+        let mut seen = 0u64;
+        for entry in archive.entries().map_err(fail)? {
+            let mut entry = entry.map_err(fail)?;
+            seen += 1;
+            if seen > limits.entries {
+                return Err(format!("the tarball holds more than {} entries", limits.entries));
+            }
+            if entry.header().entry_type() == tar::EntryType::Directory {
+                directories.push(entry);
+            } else {
+                entry.unpack_in(dest).map_err(fail)?;
+            }
+        }
+        directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+        for mut dir in directories {
+            dir.unpack_in(dest).map_err(fail)?;
+        }
+        Ok(())
+    })();
+    match result {
+        Err(_) if capped.left == 0 => Err(over_bytes(limits)),
+        r => r,
+    }
+}
+
+/// A release tarball holds exactly one top-level directory. Zero or several
 /// is a tarball we have no rule for, so say which it was rather than guess.
 fn single_top_level_dir(tree: &Path) -> Result<PathBuf, String> {
     let mut dirs = Vec::new();
@@ -159,10 +242,11 @@ fn single_top_level_dir(tree: &Path) -> Result<PathBuf, String> {
     }
     dirs.sort();
     others.sort();
-    match (dirs.len(), others.is_empty()) {
+    // A stray LICENSE or checksum beside the one directory is not ambiguous.
+    match dirs.len() {
         // Canonical, so a caller fencing a subdir against it compares like
         // with like (canonicalize resolves away any symlinked data root).
-        (1, true) => {
+        1 => {
             let p = tree.join(&dirs[0]);
             p.canonicalize().map_err(|e| format!("resolve {}: {e}", p.display()))
         }
@@ -184,6 +268,18 @@ mod tests {
     use super::*;
 
     use std::io::Write;
+
+    fn plain_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, body) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, *body).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
 
     fn tar_gz(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -252,11 +348,75 @@ mod tests {
     }
 
     #[test]
+    fn stage_plans_the_one_directory_beside_a_top_level_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = tar_gz(&[("app-1.0/Cargo.toml", ""), ("LICENSE", "MIT"), (".cargo-ok", "")]);
+        let (url, sha) = served(&tmp.path().join("app.tar.gz"), &bytes);
+        let dir = tmp.path().join("stage");
+        let staged = stage(&url, &sha, &dir).unwrap();
+        assert_eq!(staged.workspace_root, dir.join("tree/app-1.0").canonicalize().unwrap());
+        assert!(!dir.join("download").exists(), "the download dir outlived the unpack");
+    }
+
+    /// S3 of the 2026-10-05 designer review: the expanded tree is bounded,
+    /// not only the compressed download.
+    #[test]
+    fn stage_refuses_a_tarball_that_unpacks_past_the_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zeros = vec![0u8; 2 << 20];
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&plain_tar(&[("app-1.0/zeros", &zeros)])).unwrap();
+        let bomb = gz.finish().unwrap();
+        assert!(bomb.len() < 64 << 10);
+        let (url, sha) = served(&tmp.path().join("bomb.tar.gz"), &bomb);
+        let dir = tmp.path().join("stage");
+        let small = Limits { bytes: 1 << 20, entries: 100 };
+        let e = stage_within(&url, &sha, &dir, small).unwrap_err();
+        assert!(e.contains("unpacks past"), "{e}");
+        assert!(!dir.exists(), "a partial tree outlived the refusal");
+
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &plain_tar(&[("app-1.0/zeros", &zeros)])[..], &mut xz).unwrap();
+        let (url, sha) = served(&tmp.path().join("bomb.tar.xz"), &xz);
+        let e = stage_within(&url, &sha, &dir, small).unwrap_err();
+        assert!(e.contains("unpacks past"), "{e}");
+        assert!(!dir.exists());
+
+        let many: Vec<(String, &[u8])> =
+            (0..20).map(|i| (format!("app-1.0/f{i}"), &b""[..])).collect();
+        let many: Vec<(&str, &[u8])> = many.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        let (url, sha) = served(&tmp.path().join("many.tar"), &plain_tar(&many));
+        let few = Limits { bytes: 1 << 20, entries: 10 };
+        let e = stage_within(&url, &sha, &dir, few).unwrap_err();
+        assert!(e.contains("more than 10 entries"), "{e}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn stage_unpacks_every_tar_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar = plain_tar(&[("app-1.0/Cargo.toml", b"[package]\n")]);
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &tar[..], &mut xz).unwrap();
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        bz.write_all(&tar).unwrap();
+        let bz = bz.finish().unwrap();
+        let zst = zstd::stream::encode_all(&tar[..], 3).unwrap();
+        for (name, bytes) in [("a.tar.xz", xz), ("a.tar.bz2", bz), ("a.tar.zst", zst), ("a.tar", tar.clone())] {
+            let (url, sha) = served(&tmp.path().join(name), &bytes);
+            let dir = tmp.path().join(format!("stage-{name}"));
+            let staged = stage(&url, &sha, &dir).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let toml = std::fs::read_to_string(staged.workspace_root.join("Cargo.toml")).unwrap();
+            assert_eq!(toml, "[package]\n", "{name}");
+        }
+    }
+
+    #[test]
     fn unpack_refuses_a_zip() {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("a.zip");
         std::fs::write(&zip, [0x50, 0x4b, 0x03, 0x04, 0, 0]).unwrap();
-        let e = unpack(&zip, &tmp.path().join("out"), tmp.path()).unwrap_err();
+        let e = unpack(&zip, &tmp.path().join("out"), tmp.path(), LIMITS).unwrap_err();
         assert!(e.contains("is a zip"), "{e}");
     }
 
