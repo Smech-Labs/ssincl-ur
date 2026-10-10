@@ -85,6 +85,9 @@ fn license_read_cap(_: &str) -> usize {
 pub struct SourceFetch<'a> {
     /// Content-addressed tarball cache consulted before downloading.
     pub cache_root: Option<&'a Path>,
+    /// Stage repo roots whose `sources/` store is consulted after the cache:
+    /// every published build's tarball is there, upstream long gone or not.
+    pub repo_roots: &'a [PathBuf],
     /// Download ceiling; see [`crate::config::Config::source_fetch_max_bytes`].
     pub max_bytes: u64,
 }
@@ -93,9 +96,78 @@ impl Default for SourceFetch<'_> {
     fn default() -> Self {
         Self {
             cache_root: None,
+            repo_roots: &[],
             max_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
         }
     }
+}
+
+/// A source tarball verified against its pinned sha256: a copy already held
+/// locally, or a fresh download that is deleted on drop.
+#[derive(Debug)]
+pub enum Tarball {
+    Held(PathBuf),
+    Fetched(PathBuf),
+}
+
+impl Tarball {
+    pub fn path(&self) -> &Path {
+        match self {
+            Tarball::Held(p) | Tarball::Fetched(p) => p,
+        }
+    }
+}
+
+impl Drop for Tarball {
+    fn drop(&mut self) {
+        if let Tarball::Fetched(p) = self {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The tarball `sha256` pins, from the cache, then each repo's `sources/`
+/// store, then `url`. A held copy is hashed before use and skipped when it
+/// does not match, so trust comes from the digest, never from where the
+/// bytes sat.
+pub fn obtain_verified(
+    url: &str,
+    sha256: &str,
+    work_dir: &Path,
+    fetch: &SourceFetch<'_>,
+) -> Result<Tarball, String> {
+    let sha = sha256.to_ascii_lowercase();
+    let cached = fetch
+        .cache_root
+        .filter(|_| sha.len() == 64 && sha.is_ascii())
+        .map(|r| r.join(&sha[..2]).join(&sha[2..4]).join(&sha));
+    let stored = fetch
+        .repo_roots
+        .iter()
+        .filter_map(|r| repo_layout::sources_path(r, &sha).ok());
+    // A held copy whose bytes contradict its name is never read, but it is
+    // not quiet either: it is logged, and named if nothing else serves.
+    let mut refused: Vec<String> = Vec::new();
+    for held in cached.into_iter().chain(stored).filter(|p| p.is_file()) {
+        let actual = sha256_file(&held)?;
+        if actual == sha {
+            return Ok(Tarball::Held(held));
+        }
+        let note = format!("held source {} hashes to {actual}, recipe pins {sha}", held.display());
+        eprintln!("designer: {note}; not reading it");
+        refused.push(note);
+    }
+    fetch_verified(url, sha256, work_dir, fetch.max_bytes)
+        .map(Tarball::Fetched)
+        .map_err(|e| refused.into_iter().chain([e]).collect::<Vec<_>>().join("; "))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut f, &mut hasher).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Resolve a `path =` source to its real path, refusing anything (an absolute
@@ -1211,6 +1283,68 @@ mod tests {
         let got = fetch_verified(&url, &sha, &work, 10).unwrap();
         assert!(got.starts_with(&work));
         assert_eq!(std::fs::read(&got).unwrap(), b"0123456789");
+    }
+
+    fn put_source(repo_root: &Path, bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        let p = repo_layout::sources_path(repo_root, &sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        sha
+    }
+
+    #[test]
+    fn a_repo_sources_store_serves_a_tarball_whose_upstream_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (empty, repo) = (tmp.path().join("empty"), tmp.path().join("repo"));
+        let sha = put_source(&repo, b"tarball");
+        let roots = [empty, repo.clone()];
+        let fetch = SourceFetch { repo_roots: &roots, ..Default::default() };
+        let gone = format!("file://{}/missing.tar", tmp.path().display());
+        let got = obtain_verified(&gone, &sha.to_uppercase(), &tmp.path().join("w"), &fetch).unwrap();
+        assert!(matches!(got, Tarball::Held(_)));
+        assert_eq!(got.path(), repo_layout::sources_path(&repo, &sha).unwrap());
+    }
+
+    #[test]
+    fn a_held_copy_that_fails_its_hash_is_skipped_for_the_download() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let sha = format!("{:x}", Sha256::digest(b"good"));
+        let repo = tmp.path().join("repo");
+        let held = repo_layout::sources_path(&repo, &sha).unwrap();
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"tampered").unwrap();
+        let upstream = tmp.path().join("up.tar");
+        std::fs::write(&upstream, b"good").unwrap();
+        let roots = [repo];
+        let fetch = SourceFetch { repo_roots: &roots, ..Default::default() };
+        let work = tmp.path().join("w");
+        let got = obtain_verified(&format!("file://{}", upstream.display()), &sha, &work, &fetch).unwrap();
+        let fetched = got.path().to_path_buf();
+        assert!(matches!(got, Tarball::Fetched(_)) && fetched.starts_with(&work));
+        assert_eq!(std::fs::read(&fetched).unwrap(), b"good");
+        drop(got);
+        assert!(!fetched.exists(), "a download is removed on drop");
+        assert!(held.exists(), "a held copy is never removed");
+    }
+
+    #[test]
+    fn the_cache_is_read_before_the_repo_stores_and_nothing_held_means_a_fetch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, repo) = (tmp.path().join("cache"), tmp.path().join("repo"));
+        let sha = put_source(&repo, b"bytes");
+        let cached = cache.join(&sha[..2]).join(&sha[2..4]).join(&sha);
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"bytes").unwrap();
+        let roots = [repo];
+        let fetch = SourceFetch { cache_root: Some(&cache), repo_roots: &roots, ..Default::default() };
+        let gone = format!("file://{}/missing.tar", tmp.path().display());
+        assert_eq!(obtain_verified(&gone, &sha, &tmp.path().join("w"), &fetch).unwrap().path(), cached);
+        let unheld = "0".repeat(64);
+        let e = obtain_verified(&gone, &unheld, &tmp.path().join("w"), &fetch).unwrap_err();
+        assert!(e.starts_with(&format!("fetch {gone}: ")), "{e}");
     }
 
     #[test]

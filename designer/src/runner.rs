@@ -2099,7 +2099,8 @@ impl Runner {
         );
         let token = crate::dispatcher::resolve_token(&self.config.dispatcher_token)?;
         let client = crate::license_scan::LicenseScanClient::new(socket, token)
-            .with_max_fetch_bytes(self.config.source_fetch_max_bytes);
+            .with_max_fetch_bytes(self.config.source_fetch_max_bytes)
+            .with_source_stores(self.source_cache_root(), self.registry_set().stage_repo_root_paths());
         let outcome = client.scan_recipe_sources(recipe_path, &self.dirs.work)?;
         let (status, review_reason) = crate::license_scan::verdict(&outcome);
         let note = format!(
@@ -2167,6 +2168,17 @@ impl Runner {
     /// covers this recipe at its current sha-set, running the detectors
     /// if not. Inert until `<data-root>/malware` exists, so a host that
     /// has not adopted the criterion is unaffected.
+    /// The dispatcher's source cache beside designer's data dir. With the
+    /// stage repos' `sources/` stores it holds every tarball already built,
+    /// so the pre-build gates read rather than re-download.
+    fn source_cache_root(&self) -> Option<PathBuf> {
+        self.dirs
+            .root
+            .parent()
+            .map(|d| d.join("state").join("cache"))
+            .filter(|d| d.is_dir())
+    }
+
     fn ensure_malware_scan(&self, target: &Target, recipe_path: &Path) -> Result<(), Error> {
         let Some(journal_dir) =
             crate::malware_scan::resolve_journal_dir(self.config.malware_journal_dir.as_deref())
@@ -2191,15 +2203,7 @@ impl Runner {
             if sha_set.is_empty() { "<empty>" } else { &sha_set },
         );
         let version = crate::malware_scan::recipe_version(&recipe_toml).unwrap_or_default();
-        // The dispatcher's source cache sits beside designer's data dir;
-        // every tarball it has built is already there, so the gate reads
-        // rather than re-downloads. The digest is re-verified either way.
-        let cache_root = self
-            .dirs
-            .root
-            .parent()
-            .map(|d| d.join("state").join("cache"))
-            .filter(|d| d.is_dir());
+        let cache_root = self.source_cache_root();
         let outcome = crate::malware_scan::scan_recipe_sources(
             &journal_dir,
             recipe_path,
@@ -2209,6 +2213,7 @@ impl Runner {
             &sha_set,
             crate::source_scan::SourceFetch {
                 cache_root: cache_root.as_deref(),
+                repo_roots: &self.registry_set().stage_repo_root_paths(),
                 max_bytes: self.config.source_fetch_max_bytes,
             },
         )?;

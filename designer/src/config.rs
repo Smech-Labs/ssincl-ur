@@ -203,6 +203,18 @@ impl RegistrySet {
         self
     }
 
+    /// Every registry's stage repo root on disk, each once.
+    pub fn stage_repo_root_paths(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for (_, root) in &self.stage_repo_roots {
+            let root = PathBuf::from(root);
+            if !out.contains(&root) {
+                out.push(root);
+            }
+        }
+        out
+    }
+
     /// The stage repo a closure in `closure_registry` (`None` -> default)
     /// publishes into. `None` when the registry has no primary repo.
     pub fn stage_repo_for(&self, closure_registry: Option<&str>) -> Option<&str> {

@@ -320,6 +320,8 @@ pub struct LicenseScanClient {
     token: String,
     timeout: Duration,
     max_fetch_bytes: u64,
+    cache_root: Option<PathBuf>,
+    repo_roots: Vec<PathBuf>,
 }
 
 impl LicenseScanClient {
@@ -331,12 +333,22 @@ impl LicenseScanClient {
             // (askalono over up to 256 files).
             timeout: Duration::from_secs(300),
             max_fetch_bytes: crate::config::DEFAULT_SOURCE_FETCH_MAX_BYTES,
+            cache_root: None,
+            repo_roots: Vec::new(),
         }
     }
 
     /// Download ceiling for `url =` sources (config `source_fetch_max_bytes`).
     pub fn with_max_fetch_bytes(mut self, max_bytes: u64) -> Self {
         self.max_fetch_bytes = max_bytes;
+        self
+    }
+
+    /// Where a pinned tarball may already be held, read before downloading;
+    /// see [`source_scan::obtain_verified`].
+    pub fn with_source_stores(mut self, cache_root: Option<PathBuf>, repo_roots: Vec<PathBuf>) -> Self {
+        self.cache_root = cache_root;
+        self.repo_roots = repo_roots;
         self
     }
 
@@ -457,16 +469,14 @@ impl LicenseScanClient {
                                      unverifiable bytes"
                                 ))
                             })?;
-                        let tmp = source_scan::fetch_verified(
-                            url,
-                            sha256,
-                            work_dir,
-                            self.max_fetch_bytes,
-                        )
-                        .map_err(Error::LicenseScan)?;
-                        let walk = source_scan::for_each_archive_file(&tmp, work_dir, &mut sink);
-                        let _ = std::fs::remove_file(&tmp);
-                        walk?;
+                        let fetch = source_scan::SourceFetch {
+                            cache_root: self.cache_root.as_deref(),
+                            repo_roots: &self.repo_roots,
+                            max_bytes: self.max_fetch_bytes,
+                        };
+                        let tarball = source_scan::obtain_verified(url, sha256, work_dir, &fetch)
+                            .map_err(Error::LicenseScan)?;
+                        source_scan::for_each_archive_file(tarball.path(), work_dir, &mut sink)?;
                     } else if let Some(rel) = src.get("path").and_then(|v| v.as_str()) {
                         let dir = source_scan::confined_source_path(recipe_dir, rel)
                             .map_err(Error::LicenseScan)?;

@@ -2168,14 +2168,19 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         Some(c) => eprintln!("designer malware-gaps: reading sources from cache {}", c.display()),
         None => eprintln!("designer malware-gaps: no source cache found; sources will be fetched"),
     }
+    let config = std::fs::read_to_string(&dirs.config_path)
+        .ok()
+        .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok());
+    let repo_roots = config
+        .as_ref()
+        .map(|c| live_registry_set(c).stage_repo_root_paths())
+        .unwrap_or_default();
     let fetch = designer::source_scan::SourceFetch {
         cache_root: cache_root.as_deref(),
-        max_bytes: std::fs::read_to_string(&dirs.config_path)
-            .ok()
-            .and_then(|t| toml::from_str::<designer::config::Config>(&t).ok())
-            .map_or(designer::config::DEFAULT_SOURCE_FETCH_MAX_BYTES, |c| {
-                c.source_fetch_max_bytes
-            }),
+        repo_roots: &repo_roots,
+        max_bytes: config.as_ref().map_or(designer::config::DEFAULT_SOURCE_FETCH_MAX_BYTES, |c| {
+            c.source_fetch_max_bytes
+        }),
     };
 
     let mut tally = MalwareSweepTally::default();
@@ -2359,7 +2364,11 @@ fn license_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
         };
         Some(
             designer::license_scan::LicenseScanClient::new(socket, token)
-                .with_max_fetch_bytes(cfg.source_fetch_max_bytes),
+                .with_max_fetch_bytes(cfg.source_fetch_max_bytes)
+                .with_source_stores(
+                    designer::malware_scan::resolve_cache_root_from_deploy_env(layout()),
+                    live_registry_set(&cfg).stage_repo_root_paths(),
+                ),
         )
     } else {
         None
