@@ -128,7 +128,7 @@ mod tests {
         // a patch-missing ERROR diagnostic, lint_clean = false.
         std::fs::write(
             dir.path().join("recipe.toml"),
-            "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\ndescription = \"a thing that does things\"\nhomepage = \"https://x/\"\nlicense_hint = \"MIT\"\n\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = \"0001-x.patch\"\nstrip = 1\nstage = \"build\"\n",
+            "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\ndescription = \"a thing that does things\"\nhomepage = \"https://x/\"\nlicense_hint = \"MIT\"\n\n[[source]]\npath = \"source\"\n\n[[patch]]\nfile = \"0001-x.patch\"\n",
         )
         .unwrap();
         let v = call(&j, "recipe_lint", json!({ "path": dir.path().to_str().unwrap() }));

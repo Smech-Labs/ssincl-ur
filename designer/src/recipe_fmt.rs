@@ -8,7 +8,7 @@
 //!   F4  string arrays one-per-line (empty stays inline)
 //!   F5  exactly one blank line between sections
 //!   F6  comments preserved
-//!   F7  empty `[build_deps]` arrays and an emptied table are dropped
+//!   F7  keys at their loader default are dropped
 //!
 //! [`format_recipe`] rewrites a recipe into canonical form;
 //! [`lint_recipe`] reports whether it already is and, if not, a unified
@@ -160,7 +160,7 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
     })?;
 
     let root = doc.as_table_mut();
-    drop_empty_build_deps(root);
+    drop_defaults(root);
     root.sort_values_by(|k1, _, k2, _| cmp_sections(k1, k2));
 
     // toml_edit renders top-level tables by their stored document
@@ -197,28 +197,78 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
     Ok(format!("{}\n", rendered.trim_matches('\n')))
 }
 
-/// F7: an empty `[build_deps]` array, or the table once emptied, spells
-/// out the loader's default. A comment on either keeps it (F6).
-fn drop_empty_build_deps(root: &mut Table) {
-    let Some(Item::Table(t)) = root.get_mut("build_deps") else {
-        return;
-    };
-    for field in ["needed", "host_only"] {
-        let silent_empty = match t.get_key_value(field) {
-            Some((k, Item::Value(Value::Array(a)))) => {
-                a.is_empty()
-                    && !has_comment(k.leaf_decor().prefix())
-                    && !has_comment(a.decor().suffix())
-                    && !has_comment(Some(a.trailing()))
+/// F7: keys whose value is the loader's default, as (section, key, default).
+/// A plain-table section listed here also goes once it is left empty.
+const DEFAULTS: &[(&str, &str, LoaderDefault)] = &[
+    ("source", "unpack_to", LoaderDefault::Str(".")),
+    ("patch", "strip", LoaderDefault::Int(1)),
+    ("patch", "stage", LoaderDefault::Str("build")),
+    ("build_deps", "needed", LoaderDefault::EmptyArray),
+    ("build_deps", "host_only", LoaderDefault::EmptyArray),
+    ("rust", "features", LoaderDefault::EmptyArray),
+    ("deps", "extra_requires", LoaderDefault::EmptyArray),
+    ("deps", "extra_conflicts", LoaderDefault::EmptyArray),
+    ("check", "enabled", LoaderDefault::Bool(true)),
+];
+
+enum LoaderDefault {
+    EmptyArray,
+    Str(&'static str),
+    Int(i64),
+    Bool(bool),
+}
+
+impl LoaderDefault {
+    fn matches(&self, v: &Value) -> bool {
+        match (self, v) {
+            (LoaderDefault::EmptyArray, Value::Array(a)) => a.is_empty(),
+            (LoaderDefault::Str(d), Value::String(s)) => s.value() == d,
+            (LoaderDefault::Int(d), Value::Integer(i)) => i.value() == d,
+            (LoaderDefault::Bool(d), Value::Boolean(b)) => b.value() == d,
+            _ => false,
+        }
+    }
+}
+
+/// F7: drop what the loader would default back in. A comment on the key,
+/// or on a table being dropped, keeps it (F6).
+fn drop_defaults(root: &mut Table) {
+    for (section, key, default) in DEFAULTS {
+        match root.get_mut(section) {
+            Some(Item::Table(t)) => drop_default(t, key, default),
+            Some(Item::ArrayOfTables(aot)) => {
+                for t in aot.iter_mut() {
+                    drop_default(t, key, default);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (section, _, _) in DEFAULTS {
+        let silent_empty = match root.get(section) {
+            Some(Item::Table(t)) => {
+                t.is_empty() && !has_comment(t.decor().prefix()) && !has_comment(t.decor().suffix())
             }
             _ => false,
         };
         if silent_empty {
-            t.remove(field);
+            root.remove(section);
         }
     }
-    if t.is_empty() && !has_comment(t.decor().prefix()) && !has_comment(t.decor().suffix()) {
-        root.remove("build_deps");
+}
+
+fn drop_default(t: &mut Table, key: &str, default: &LoaderDefault) {
+    let silent_default = match t.get_key_value(key) {
+        Some((k, Item::Value(v))) => {
+            default.matches(v)
+                && !has_comment(k.leaf_decor().prefix())
+                && !has_comment(v.decor().suffix())
+                && !v.as_array().is_some_and(|a| has_comment(Some(a.trailing())))
+        }
+        _ => false,
+    };
+    if silent_default {
+        t.remove(key);
     }
 }
 
@@ -661,8 +711,33 @@ host_only = []
     }
 
     #[test]
-    fn empty_arrays_elsewhere_stay() {
-        let src = format!("{HEAD}[deps]\nextra_requires = []\n");
+    fn loader_defaults_are_dropped() {
+        let src = format!(
+            "{HEAD}[[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"a\"\nunpack_to = \".\"\n\n\
+             [[source]]\nname = \"units\"\nurl = \"v\"\nsha256 = \"b\"\nunpack_to = \"systemd\"\n\n\
+             [[patch]]\nfile = \"0001-a.patch\"\nstrip = 1\nstage = \"build\"\n\n\
+             [[patch]]\nfile = \"0002-b.patch\"\nstrip = 2\nstage = \"pre-probe\"\n\n\
+             [rust]\ndefault_features = false\nfeatures = []\n\n\
+             [deps]\nextra_requires = []\nextra_conflicts = [\"x\"]\n\n\
+             [check]\nenabled = true\n"
+        );
+        let out = fmt(&src);
+        assert_eq!(
+            out,
+            format!(
+                "{HEAD}[[source]]\nname = \"main\"\nurl = \"u\"\nsha256 = \"a\"\n\n\
+                 [[source]]\nname = \"units\"\nurl = \"v\"\nsha256 = \"b\"\nunpack_to = \"systemd\"\n\n\
+                 [[patch]]\nfile = \"0001-a.patch\"\n\n\
+                 [[patch]]\nfile = \"0002-b.patch\"\nstrip = 2\nstage = \"pre-probe\"\n\n\
+                 [rust]\ndefault_features = false\n\n\
+                 [deps]\nextra_conflicts = [\n    \"x\",\n]\n"
+            )
+        );
+    }
+
+    #[test]
+    fn non_default_values_stay() {
+        let src = format!("{HEAD}[probe_args]\nmeson = []\n\n[check]\nenabled = false\n");
         assert_eq!(fmt(&src), src);
     }
 
@@ -820,7 +895,7 @@ host_only = []
 
     #[test]
     fn source_key_order_is_pinned() {
-        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \".\"\nsha256 = \"a\"\nname = \"main\"\nurl = \"u\"\n";
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \"src\"\nsha256 = \"a\"\nname = \"main\"\nurl = \"u\"\n";
         let out = fmt(src);
         assert_eq!(
             keys_after(&out, "[[source]]"),
@@ -830,7 +905,8 @@ host_only = []
 
     #[test]
     fn patch_key_order_is_file_strip_stage() {
-        let out = fmt(REAL);
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[patch]]\nstage = \"pre-probe\"\nstrip = 2\nfile = \"0001-a.patch\"\n";
+        let out = fmt(src);
         assert_eq!(keys_after(&out, "[[patch]]"), vec!["file", "strip", "stage"]);
     }
 
@@ -863,7 +939,7 @@ host_only = []
         let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[deps]\nextra_requires = [\"libfoo\"]\nextra_conflicts = []\n";
         let out = fmt(src);
         assert!(out.contains("extra_requires = [\n    \"libfoo\",\n]"), "{out}");
-        assert!(out.contains("extra_conflicts = []"), "{out}");
+        assert!(!out.contains("extra_conflicts"), "{out}");
     }
 
     #[test]
@@ -954,7 +1030,7 @@ host_only = []
 
     #[test]
     fn in_tree_source_path_keeps_position_after_prefix() {
-        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \".\"\npath = \"source\"\nname = \"main\"\n";
+        let src = "[recipe]\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n[[source]]\nunpack_to = \"sub\"\npath = \"source\"\nname = \"main\"\n";
         // Only name/url/sha256 are pinned; path and unpack_to keep their
         // authored relative order (here: unpack_to before path).
         let out = fmt(src);
@@ -1054,11 +1130,29 @@ host_only = []
 
     /// The value as the loader reads it: F7 drops only what defaults back in.
     fn loader_view(mut v: toml::Value) -> toml::Value {
+        let is_default = |d: &LoaderDefault, v: &toml::Value| match (d, v) {
+            (LoaderDefault::EmptyArray, toml::Value::Array(a)) => a.is_empty(),
+            (LoaderDefault::Str(d), toml::Value::String(s)) => s == d,
+            (LoaderDefault::Int(d), toml::Value::Integer(i)) => i == d,
+            (LoaderDefault::Bool(d), toml::Value::Boolean(b)) => b == d,
+            _ => false,
+        };
         let root = v.as_table_mut().unwrap();
-        if let Some(t) = root.get_mut("build_deps").and_then(toml::Value::as_table_mut) {
-            t.retain(|k, v| !((k == "needed" || k == "host_only") && v.as_array().is_some_and(Vec::is_empty)));
-            if t.is_empty() {
-                root.remove("build_deps");
+        for (section, key, default) in DEFAULTS {
+            let tables: Vec<&mut toml::Table> = match root.get_mut(*section) {
+                Some(toml::Value::Table(t)) => vec![t],
+                Some(toml::Value::Array(a)) => a.iter_mut().filter_map(toml::Value::as_table_mut).collect(),
+                _ => continue,
+            };
+            for t in tables {
+                if t.get(*key).is_some_and(|v| is_default(default, v)) {
+                    t.remove(*key);
+                }
+            }
+        }
+        for (section, _, _) in DEFAULTS {
+            if root.get(*section).and_then(toml::Value::as_table).is_some_and(toml::Table::is_empty) {
+                root.remove(*section);
             }
         }
         v

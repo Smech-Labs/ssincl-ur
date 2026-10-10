@@ -385,13 +385,13 @@ impl CrateNames {
             if let Some(b) = doc.get("build") {
                 out.build.insert(name.clone(), b.clone());
             }
-            if let Some(f) = doc
-                .get("rust")
-                .and_then(|r| r.get("features"))
-                .and_then(toml::Value::as_array)
-            {
-                let feats: Vec<String> = f
-                    .iter()
+            // fmt drops `features = []` (F7), so under `[rust]` an absent key is the empty set.
+            if let Some(r) = doc.get("rust") {
+                let feats: Vec<String> = r
+                    .get("features")
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
                     .filter_map(toml::Value::as_str)
                     .map(str::to_string)
                     .collect();
@@ -2377,6 +2377,20 @@ mod tests {
         // A binary records the exact hash as a rustlib require too.
         assert_eq!(e("hashtool").change, PlanChange::AbiUp);
         assert_eq!(e("hashtool").crate_name, "hashtool");
+    }
+
+    #[test]
+    fn a_formatted_away_empty_feature_list_is_still_a_feature_gap() {
+        let td = feature_gap_registry();
+        let path = td.path().join("recipes/rust-sha2/recipe.toml");
+        let body = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, crate::recipe_fmt::format_recipe(&body).unwrap()).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("features = []"));
+        let names = CrateNames::load(td.path()).unwrap();
+        let plan = plan_from_metadata(META, &sums()).unwrap();
+        let diff = plan_diff(&plan, &names, false, 1, false);
+        let sha2 = diff.entries.iter().find(|e| e.name == "rust-sha2").unwrap();
+        assert_eq!(sha2.change, PlanChange::FeatureUp);
     }
 
     #[test]

@@ -153,8 +153,14 @@ lint`) reports deviations and exits non-zero without writing.
   section or key it immediately precedes.
 - **F7 -- Defaults are not spelled out.** A key whose value is the
   loader's default says nothing, so the formatter drops it:
-  - `[build_deps]`: an empty `needed` or `host_only`, and the table
-    itself once no keys are left.
+  - `[[source]]`: `unpack_to = "."`.
+  - `[[patch]]`: `strip = 1`, `stage = "build"`.
+  - `[build_deps]`: an empty `needed` or `host_only`.
+  - `[rust]`: an empty `features`.
+  - `[deps]`: an empty `extra_requires` or `extra_conflicts`.
+  - `[check]`: `enabled = true`.
+
+  Any of those tables left with no keys goes too.
 
   A comment on the key, or on a table being dropped, keeps it (F6).
 
@@ -168,8 +174,6 @@ license_hint = "GPL-3.0-or-later"
 
 [[patch]]
 file = "0001-fix.patch"
-strip = 1
-stage = "build"
 
 [build_deps]
 needed = [
@@ -351,7 +355,6 @@ out of the recipe directory, no network).
 name = "main"
 url = "https://ftp.gnu.org/gnu/hello/hello-2.12.3.tar.gz"
 sha256 = "0d5f60154382fee10b114a1c34e785d8b1f492073ae2d3a6f7b147687b366aa0"
-unpack_to = "."
 
 # A second remote source unpacked into a subdirectory.
 [[source]]
@@ -368,7 +371,6 @@ unpack_to = "gmp"
 [[source]]
 name = "main"
 path = "source"
-unpack_to = "."
 ```
 
 - `name` (optional, default `"main"`) -- a dedup/diagnostic label.
@@ -386,13 +388,10 @@ the section entirely for a recipe that ships no patches.
 ```toml
 [[patch]]
 file = "0001-add-bootstrap-makefile.patch"
-strip = 1
 stage = "pre-probe"
 
 [[patch]]
 file = "0002-portability.patch"
-strip = 1
-stage = "build"
 ```
 
 - `file` -- the patch filename, resolved relative to the recipe's
@@ -691,17 +690,13 @@ Ada, Go, and D, as well as libraries for these languages.
 name = "gcc"
 url = "https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz"
 sha256 = "a7b3c1f2e0c1bf3b1cd619d9c8b1a8a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4"
-unpack_to = "."
 
 [[patch]]
 file = "0001-usr-native-dynamic-linker.patch"
-strip = 1
 stage = "pre-probe"
 
 [[patch]]
 file = "0002-deterministic-ar.patch"
-strip = 1
-stage = "build"
 
 [build_deps]
 needed = [
@@ -896,10 +891,6 @@ license_hint = "<SPDX-expression>"
 name = "main"
 url = "TODO"
 sha256 = "TODO"
-unpack_to = "."
-
-[build_deps]
-needed = []
 ```
 
 A leaf recipe satisfied entirely by the seed sysroot can stop there:
