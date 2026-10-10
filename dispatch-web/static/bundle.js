@@ -23,10 +23,10 @@
       for (const [k, v] of Object.entries(attrs)) {
         if (v == null || v === false) continue;
         if (k === "class") el.className = v;
-        else if (k.startsWith("on") && typeof v === "function") {
+        else if (k.startsWith("on")) {
+          // A string would become an inline handler: script from text.
+          if (typeof v !== "function") throw new Error(`h(): ${k} must be a function`);
           el.addEventListener(k.slice(2), v);
-        } else if (k === "html") {
-          el.innerHTML = v;
         } else {
           el.setAttribute(k, v);
         }
@@ -46,6 +46,17 @@
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild);
   }
+  // A URL from data (a CVE feed's reference, a federated repo) as an href
+  // only when it is http(s); a javascript: one would run in this origin.
+  function safeUrl(u) {
+    if (typeof u !== "string") return null;
+    try {
+      const p = new URL(u, location.href).protocol;
+      return p === "http:" || p === "https:" ? u : null;
+    } catch (_) {
+      return null;
+    }
+  }
   // SVG sibling of h(): elements must live in the SVG namespace or the
   // browser renders an inert <svg> with no geometry.
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -64,13 +75,37 @@
 
   // -- API helpers ---------------------------------------------------
 
-  async function api(path) {
-    const r = await fetch(path, { headers: { Accept: "application/json" } });
-    if (!r.ok) {
-      const body = await r.text().catch(() => "");
-      throw new Error(`${r.status} ${r.statusText}: ${body || path}`);
+  // One request envelope: JSON in and out, the operator's token as the
+  // bearer unless `tokenless`, and one error shape, `<status>: <reason>`,
+  // which parseActionError reads. designer-api says `error`, the
+  // dispatcher API `message`: both are read, or one of them surfaces as a
+  // wall of raw JSON.
+  async function apiFetch(method, path, body, tokenless) {
+    const headers = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const tok = tokenless ? "" : getDesignerToken();
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const init = { method, headers };
+    if (body !== undefined) init.body = JSON.stringify(body || {});
+    const r = await fetch(path, init);
+    if (r.status === 204) return null;
+    const text = await r.text().catch(() => "");
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_e) {
+      /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
     }
-    return r.json();
+    if (!r.ok) {
+      const reason = json && (json.error || json.message);
+      throw new Error(`${r.status}: ${reason || text || r.statusText}`);
+    }
+    return json;
+  }
+
+  // A read; the proxy injects its viewer token when the browser sends none.
+  function api(path) {
+    return apiFetch("GET", path, undefined, true);
   }
 
   // The operator's per-user designer approval token (PASETO v4
@@ -112,105 +147,23 @@
   // stamps the actor from the token. A missing/insufficient token
   // surfaces here as 401/403 with the server's reason in the JSON
   // `error` field.
-  async function apiPost(path, body) {
-    const headers = { "Content-Type": "application/json", Accept: "application/json" };
-    const tok = getDesignerToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const r = await fetch(path, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body || {}),
-    });
-    const text = await r.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_e) {
-      /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
-    }
-    if (!r.ok) {
-      // designer-api says `error`, the dispatcher API says `message`. Read
-      // both, or one of them surfaces as a wall of raw JSON.
-      const reason = json && (json.error || json.message);
-      const msg = reason || text || `${r.status} ${r.statusText}`;
-      throw new Error(`${r.status}: ${msg}`);
-    }
-    return json;
-  }
-
-  // DELETE with the operator's bearer (Curator-gated writes). Same envelope
-  // handling as apiPost.
-  async function apiDelete(path) {
-    const headers = { Accept: "application/json" };
-    const tok = getDesignerToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const r = await fetch(path, { method: "DELETE", headers });
-    const text = await r.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_e) {
-      /* non-JSON body */
-    }
-    if (!r.ok) {
-      // designer-api says `error`, the dispatcher API says `message`. Read
-      // both, or one of them surfaces as a wall of raw JSON.
-      const reason = json && (json.error || json.message);
-      const msg = reason || text || `${r.status} ${r.statusText}`;
-      throw new Error(`${r.status}: ${msg}`);
-    }
-    return json;
+  function apiPost(path, body) {
+    return apiFetch("POST", path, body || {});
   }
 
   // PATCH with the operator's bearer. The topology layout endpoints are
   // Admin-gated and sparse: an absent field is left alone, so every caller
   // sends only what it is changing. Same envelope handling as apiPost.
-  async function apiPatch(path, body) {
-    const headers = { "Content-Type": "application/json", Accept: "application/json" };
-    const tok = getDesignerToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const r = await fetch(path, { method: "PATCH", headers, body: JSON.stringify(body || {}) });
-    const text = await r.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_e) {
-      /* non-JSON body */
-    }
-    if (!r.ok) {
-      // designer-api says `error`, the dispatcher API says `message`. Read
-      // both, or one of them surfaces as a wall of raw JSON.
-      const reason = json && (json.error || json.message);
-      const msg = reason || text || `${r.status} ${r.statusText}`;
-      throw new Error(`${r.status}: ${msg}`);
-    }
-    return json;
+  function apiPatch(path, body) {
+    return apiFetch("PATCH", path, body || {});
   }
 
   // GET a /designer/v1 read endpoint with the operator's bearer. The
   // review-diff endpoints are Viewer-gated, so unlike the tokenless
   // /local/* reads these carry the pasted approval token; a missing
   // token reads back as 401 here and the panel shows the reason.
-  async function apiGet(path) {
-    const headers = { Accept: "application/json" };
-    const tok = getDesignerToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const r = await fetch(path, { headers });
-    const text = await r.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_e) {
-      /* non-JSON body */
-    }
-    if (!r.ok) {
-      // designer-api says `error`, the dispatcher API says `message`. Read
-      // both, or one of them surfaces as a wall of raw JSON.
-      const reason = json && (json.error || json.message);
-      const msg = reason || text || `${r.status} ${r.statusText}`;
-      throw new Error(`${r.status}: ${msg}`);
-    }
-    return json;
+  function apiGet(path) {
+    return apiFetch("GET", path);
   }
 
   // The set of federated (synced remote) repo names, from
@@ -244,27 +197,8 @@
   // supply the operator token itself, which overrides the viewer one.
   // A missing/insufficient token reads back as 401/403; a finished run
   // as 409. Success is 204 No Content (empty body).
-  async function apiDelete(path) {
-    const headers = { Accept: "application/json" };
-    const tok = getDesignerToken();
-    if (tok) headers.Authorization = `Bearer ${tok}`;
-    const r = await fetch(path, { method: "DELETE", headers });
-    if (r.status === 204) return null;
-    const text = await r.text().catch(() => "");
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_e) {
-      /* non-JSON body (e.g. a proxy 502) -- fall back to raw text */
-    }
-    if (!r.ok) {
-      // designer-api says `error`, the dispatcher API says `message`. Read
-      // both, or one of them surfaces as a wall of raw JSON.
-      const reason = json && (json.error || json.message);
-      const msg = reason || text || `${r.status} ${r.statusText}`;
-      throw new Error(`${r.status}: ${msg}`);
-    }
-    return json;
+  function apiDelete(path) {
+    return apiFetch("DELETE", path);
   }
 
   // -- Modal dialogs ---------------------------------------------------
@@ -6103,9 +6037,11 @@
               h(
                 "td",
                 null,
-                b.url
-                  ? h("a", { class: "id-repo", href: b.url }, b.url)
-                  : h("span", { class: "muted" }, "-"),
+                safeUrl(b.url)
+                  ? h("a", { class: "id-repo", href: safeUrl(b.url) }, b.url)
+                  : b.url
+                    ? h("span", { class: "id-repo" }, b.url)
+                    : h("span", { class: "muted" }, "-"),
               ),
               h(
                 "td",
@@ -14091,7 +14027,9 @@
             null,
             m.refs.map((r, i) => [
               i ? " " : null,
-              h("a", { href: r.url, target: "_blank", rel: "noopener" }, r.type || "ref"),
+              safeUrl(r.url)
+                ? h("a", { href: safeUrl(r.url), target: "_blank", rel: "noopener" }, r.type || "ref")
+                : h("span", { class: "muted", title: String(r.url || "") }, r.type || "ref"),
             ]),
           ),
           h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
@@ -18869,10 +18807,10 @@
 
   function mdLink(label, url) {
     const kids = mdInline(label);
-    if (/^https?:\/\//.test(url)) {
+    if (/^https?:\/\//.test(url) && safeUrl(url)) {
       return h(
         "a",
-        { href: url, target: "_blank", rel: "noopener noreferrer" },
+        { href: safeUrl(url), target: "_blank", rel: "noopener noreferrer" },
         kids,
       );
     }
@@ -18905,7 +18843,7 @@
         kids,
       );
     }
-    return h("a", { href: url }, kids);
+    return safeUrl(url) ? h("a", { href: safeUrl(url) }, kids) : h("span", null, kids);
   }
 
   function mdInline(text) {
