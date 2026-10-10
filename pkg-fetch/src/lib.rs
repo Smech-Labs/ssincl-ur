@@ -22,9 +22,10 @@
 //!   BSD `--tag` line for this file), then a sibling `SHA256SUMS`.
 //!   Fails, rather than downgrading to `None`, when neither lists it.
 //!
-//! - **`GpgSig`**: a detached Binary signature, checked against a
-//!   caller-supplied keyring; revoked, expired, unbound or non-signing
-//!   keys are refused.
+//! - **`GpgSig`**: a detached Binary signature (any of up to 8 in the
+//!   file), checked against a caller-supplied keyring; MD5 and RIPEMD-160
+//!   signatures, expired or mis-dated signatures, and revoked, expired,
+//!   unbound or non-signing keys are refused.
 //!
 //! - **`None`**: fetch and hash only; [`VerificationOutcome::NotVerified`].
 //!

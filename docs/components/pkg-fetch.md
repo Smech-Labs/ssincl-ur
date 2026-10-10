@@ -2,8 +2,9 @@
 
 **Layer:** Network + verification utility (Tier 2)
 **Sizing:** S (~2 weeks)
-**Status:** Implementing (~65%). The sha256 paths and detached-GPG
-verification (via rpgp) both work end-to-end.
+**Status:** Implementing. KnownSha256, Auto and GpgSig (via rpgp) work
+end to end against a loopback HTTP stub; 97.71% line coverage and a
+24h fuzz run over the untrusted-input parsers (2026-09-28).
 
 ## Purpose
 
@@ -102,6 +103,30 @@ pub enum VerificationOutcome {
 }
 
 pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error>;
+
+#[non_exhaustive]
+pub enum Error {
+    Io(io::Error),                         // local write or rename
+    PathIo { what, path, source },         // keyring, file:// source, sidecar file
+    Http(String),                          // transport fault (retried)
+    HttpStatus { url, status },            // 408/429/5xx retried, others not
+    TooLarge { max_bytes },                // payload over max_bytes
+    SidecarTooLarge { url, max_bytes },    // sidecar or .sig over 1 MiB
+    UnsupportedScheme(String),
+    InvalidUrl(String, &'static str),      // includes userinfo in a URL
+    Sha256Mismatch { expected, actual },
+    VerificationFailed { reason },         // Auto found no checksum source
+    GpgSignatureInvalid { reason },        // unparseable, missing, type, hash, time
+    GpgKeyringEmpty { path },
+    GpgKeyMissing,                         // no key in the ring made a signature
+    GpgKeyRevoked { fingerprint },
+    GpgKeyNotSigning { fingerprint },      // subkey binding lacks the sign flag
+    GpgKeyExpired { fingerprint, expired_at },
+    HostNotAllowed { host },
+    InsecureRedirect { url },              // https -> http under a policy
+    FileUrlNotAllowed { url },             // file:// under a policy
+    BadSha256Hex(String),
+}
 ```
 
 ### Verification modes
@@ -109,8 +134,8 @@ pub fn host_allowed(url: &str, allowed: &[String]) -> Result<bool, Error>;
 | Mode | What it does | Use case |
 |------|--------------|----------|
 | `KnownSha256` | Bytes must hash to the operator-supplied sha256. | Operator pastes a release-page hash; upstream-watcher passes a checksum learned from upstream metadata. |
-| `Auto` | Probes `<url>.sha256` and a sibling `SHA256SUMS` for the file's hash, uses whichever yields a usable hex; fails loudly if no source is found. | Bootstrap mode for hosts that publish checksums alongside artifacts. |
-| `GpgSig` | Verify a detached `.sig` / `.asc` against a caller-supplied keyring via rpgp; rejects revoked or expired signing keys. | The ftp.gnu.org canonical path. |
+| `Auto` | Probes `<url>.sha256`, then a sibling `SHA256SUMS` / `sha256sums`, for the file's hash; fails loudly if no source lists it. Sidecar URLs are built without the URL's query. A `.sha256` may be a bare digest or a GNU or BSD `--tag` line for this file. A 4xx, a non-UTF-8 body, or a body that lists no digest for this file is absent (keep probing); a 5xx or transport fault that outlasts the retries, or a body over the 1 MiB sidecar cap, is an error with no fall-through. | Bootstrap mode for hosts that publish checksums alongside artifacts. |
+| `GpgSig` | Verify a detached `.sig` / `.asc` (armored or binary, up to 8 signatures; the first a usable key made wins) against a caller-supplied keyring via rpgp. Each signature must be Binary type and hashed with SHA-1, SHA-2 or SHA-3 (MD5 and RIPEMD-160 refused; SHA-1 still admitted because current upstreams use it). Refuses a signature that has expired, predates its signing key, or is dated more than a day ahead. The primary must be unrevoked and unexpired by its verified self-signatures; a subkey signs only through a verified binding with the sign flag, unrevoked and unexpired. Expiry is judged at `validity` (`Now`, or `AtSignature` for re-verifying pinned bytes). | The ftp.gnu.org canonical path. |
 | `None` | Fetch + hash, return `NotVerified`. | Operator explicitly trusts the URL (typically combined with an allowed-hosts policy on the caller side). |
 
 `Auto` mode is **strict by design**: a missing checksum source is
@@ -127,13 +152,18 @@ explicit.
   is removed and `destination` is untouched.
 - **Retry on transport faults only.** A transport error or an HTTP
   408, 429 or 5xx gets up to `DEFAULT_FETCH_ATTEMPTS` (4) attempts with
-  2s/4s/8s backoff between them. Verification, size, policy and other
+  2s/4s/8s backoff between them. Sidecars and the signature retry where
+  they are fetched, so their faults never re-download the payload. Verification, size, policy and other
   status errors fail at once: they answer the same way every time, and
   retrying a wrong body would mask a substitution. Budget up to 14s of
   backoff on top of the per-read timeout (`DEFAULT_READ_TIMEOUT_SECS`,
   60s) when timing a call.
-- **Streaming.** The whole body is never buffered before
-  hashing. `max_bytes` caps every response.
+- **Streaming.** Hashing and the write to the tmp file stream; the
+  body is never buffered before hashing. Exception: GpgSig keeps an
+  in-memory copy of the whole payload for rpgp, because
+  `atomic_write_streamed` opens the tmp write-only (blocked on
+  repo-layout). `max_bytes` caps the payload; sidecars and signatures
+  are capped at 1 MiB.
 - **No silent verification downgrades.** Every code path that
   returns `Ok` carries a `VerificationOutcome` that the caller
   inspects.
@@ -202,22 +232,23 @@ effective coverage:
 - **Unit:** every verification mode + every error path.
 - **Tampering:** bit-flipped bytes mid-stream must surface as
   `Sha256Mismatch`; covered today by `--sha256 <wrong-hex>`.
-- **Integration:** Auto-mode against a stub HTTP server that
-  serves a tarball + SHA256SUMS. file:// is the v0 stand-in;
-  a stub HTTP server lands when more coverage on the ureq path
-  is warranted.
-- **Fuzz:** the SHA256SUMS line parser is a worthwhile target.
+- **Integration:** a loopback HTTP stub serves the payload, sidecars
+  and signatures: Auto, GpgSig, redirects under a host policy, the
+  retry taxonomy (requests counted per path, sleep injected).
+- **Fuzz:** the `fuzz` feature exposes the sidecar, URL, signature and
+  keyring parsers over bytes; test-fuzz carries five harnesses.
 
 ## Acceptance for MVP
 
 - [x] All four verification modes work (GpgSig verifies a detached
       signature against a caller keyring via rpgp, rejecting revoked
       and expired keys).
-- [ ] Stream-and-hash invariants hold under fuzz.
+- [x] The untrusted-input parsers hold under fuzz (five harnesses,
+      24h, 0 crashes, 2026-09-28).
 - [ ] Auto-mode covers ftp.gnu.org (sibling .sha256 today; GPG
       later) and GitHub release assets (sibling SHA256SUMS).
 - [x] Designer consumes pkg-fetch from its add-seed path.
-- [ ] Coverage >=90%.
+- [x] Coverage >=90% (97.71% lines, 2026-09-28).
 
 ## Out of scope (v0)
 
