@@ -899,3 +899,27 @@ fn explicit_retention_windows_are_honoured() {
     repo.gc_with_source_retention(Duration::ZERO, day, day).unwrap();
     assert!(!gpl.exists() && !mixed.exists(), "a 1-day window reaps a 7-month record");
 }
+
+#[test]
+fn gc_plan_counts_exactly_what_gc_then_deletes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let old = write_data_blob(root, &sha256_hex(b"old"), b"old");
+    set_mtime_seconds_ago(&old, 2 * 86_400);
+    write_data_blob(root, &sha256_hex(b"young"), b"young");
+    let (held, _) = retracted_record(root, "GPL-3.0-only", now_secs() - 30 * 86_400);
+    let (gone, _) = retracted_record(root, "MIT", now_secs() - 3 * 365 * 86_400);
+    let repo = Repo::open(root).unwrap();
+
+    let plan = repo.gc_plan(Duration::from_secs(86_400)).unwrap();
+    let store = |name: &str| plan.iter().find(|s| s.store == name).unwrap().clone();
+    assert_eq!((store("data").reap, store("data").young, store("data").reap_bytes), (1, 1, 3));
+    assert_eq!((store("provenance").reap, store("provenance").held), (1, 1));
+    assert!(old.is_file() && gone.is_file(), "a plan deletes nothing");
+
+    let stats = repo.gc(Duration::from_secs(86_400)).unwrap();
+    assert_eq!(stats.deleted, plan.iter().map(|s| s.reap).sum::<usize>());
+    assert_eq!(stats.bytes_freed, plan.iter().map(|s| s.reap_bytes).sum::<u64>());
+    assert_eq!(stats.kept_recent, plan.iter().map(|s| s.young + s.held).sum::<usize>());
+    assert!(!old.exists() && !gone.exists() && held.is_file());
+}

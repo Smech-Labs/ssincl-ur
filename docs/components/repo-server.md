@@ -97,6 +97,8 @@ impl Repo {
                                     sources_copyleft: Duration,
                                     sources_other: Duration)
         -> Result<GcStats, Error>;
+    // What gc would do, per store, without deleting.
+    pub fn gc_plan(&self, min_age: Duration) -> Result<Vec<GcStore>, Error>;
 
     /// Write metadata/sets.json and re-roll; Ok(false) if unchanged.
     pub fn publish_sets(&self, sets: &pkg_set::SetsJson,
@@ -158,7 +160,7 @@ pub struct RetractOutcome { pub removed_target_keys: Vec<String>,
 
 // validate/gc reporting: ValidateReport (manifests, blobs, orphan and
 // missing payloads, provenance records, sources, aux stores
-// recipes/ license-refs/ policies/, resolve-index check), GcStats,
+// recipes/ license-refs/ policies/, resolve-index check), GcStats, GcStore,
 // OrphanBlob, MissingBlob, MissingRecord, MissingSource, MissingOutput,
 // AuxStoreReport, ResolveIndexCheck, BackfillOutcome, ArchiveBackfill.
 

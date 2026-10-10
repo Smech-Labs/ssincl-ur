@@ -325,6 +325,32 @@ fn retract_removes_pkg_meta_and_target_entry() {
 }
 
 #[test]
+fn a_payload_retracted_long_after_its_publish_is_not_reaped_inside_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    let signer = fresh_signer();
+    let item = build_item(tmp.path(), "libfoo", "1.0.0", b"foo-payload");
+    repo.publish_layer(
+        std::slice::from_ref(&item),
+        Some(&pins(&[("libfoo", "1.0.0", 1)])),
+        Some(&signer),
+    )
+    .unwrap();
+    let data_p = canonical_blob_path(tmp.path(), &item.claimed_sha256);
+    let month_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    filetime::set_file_mtime(&data_p, filetime::FileTime::from_system_time(month_ago)).unwrap();
+
+    repo.retract_package_nvra(&signer, &item.name, &item.version, item.release, &item.arch)
+        .unwrap();
+    let plan = repo.gc_plan(repo_server::METADATA_RETENTION).unwrap();
+    let data = plan.iter().find(|s| s.store == "data").unwrap();
+    assert_eq!((data.reap, data.young), (0, 1), "{plan:?}");
+    let stats = repo.gc(repo_server::METADATA_RETENTION).unwrap();
+    assert_eq!(stats.deleted, 0);
+    assert!(data_p.exists(), "the superseded chain still names it");
+}
+
+#[test]
 fn retract_with_no_metadata_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::open(tmp.path()).unwrap();

@@ -286,6 +286,27 @@ pub struct GcStats {
     pub bytes_freed: u64,
 }
 
+/// One store's orphans as gc judges them: what it deletes now, what is too
+/// young, and (records only) what a source's license window holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GcStore {
+    pub store: String,
+    pub reap: usize,
+    pub reap_bytes: u64,
+    pub young: usize,
+    pub held: usize,
+}
+
+impl GcStats {
+    fn from_stores(stores: &[GcStore]) -> GcStats {
+        GcStats {
+            deleted: stores.iter().map(|s| s.reap).sum(),
+            kept_recent: stores.iter().map(|s| s.young + s.held).sum(),
+            bytes_freed: stores.iter().map(|s| s.reap_bytes).sum(),
+        }
+    }
+}
+
 /// A single artifact to publish: identity for the
 /// name-addressed pkg-meta path, the canonical bytes for that
 /// `pkg-meta`, and the payload bytes that hash to
@@ -909,8 +930,21 @@ impl Repo {
         // After the commit: a failed roll must leave the live chain's pkg-meta
         // in place, or it pins files that 404.
         let mut removed_files: Vec<PathBuf> = Vec::with_capacity(matching.len());
+        let now = SystemTime::now();
         for key in &matching {
             let path = root.join(key);
+            // gc ages an orphan by mtime, so a payload published long ago would
+            // reap at once while the superseded chain still names it. Restart
+            // its clock, as a roll does for the chain; best effort, never fatal.
+            if let Some(blob) = std::fs::read(&path)
+                .ok()
+                .and_then(|b| pkg_format::parse(&b).ok())
+                .and_then(|m| repo_layout::data_path(root, &m.payload.sha256).ok())
+            {
+                if let Ok(f) = std::fs::File::options().write(true).open(&blob) {
+                    let _ = f.set_modified(now);
+                }
+            }
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|source| Error::Io {
                     path: path.clone(),
@@ -1007,6 +1041,23 @@ impl Repo {
         sources_copyleft: Duration,
         sources_other: Duration,
     ) -> Result<GcStats, Error> {
+        let stores = self.sweep(min_age, sources_copyleft, sources_other, true)?;
+        Ok(GcStats::from_stores(&stores))
+    }
+
+    /// What [`gc`](Self::gc) would do now, per store, without deleting: the
+    /// same walk, the same age rule and the same license-window holds.
+    pub fn gc_plan(&self, min_age: Duration) -> Result<Vec<GcStore>, Error> {
+        self.sweep(min_age, DEFAULT_SOURCES_COPYLEFT, DEFAULT_SOURCES_OTHER, false)
+    }
+
+    fn sweep(
+        &self,
+        min_age: Duration,
+        sources_copyleft: Duration,
+        sources_other: Duration,
+        delete: bool,
+    ) -> Result<Vec<GcStore>, Error> {
         // Share the publish advisory lock: an orphan blob seen by
         // validate() could belong to a publish in flight (pass 2 wrote
         // the blob, pass 3 has not yet written its referencing pkg-meta),
@@ -1026,7 +1077,7 @@ impl Repo {
             return Err(Error::GcRefused { malformed });
         }
         let now = SystemTime::now();
-        let mut stats = GcStats::default();
+        let store = |name: &str| GcStore { store: name.to_string(), ..GcStore::default() };
 
         // Payload orphans (data/) and source orphans (sources/) reap on the
         // short window. A source is an orphan only when no record roots it, so
@@ -1039,30 +1090,30 @@ impl Repo {
         // source -- so the long retention that holds a copyleft tarball has
         // nothing to say about them. Like sources, an entry here is already
         // known to be unpinned by any record on disk.
-        let aux_orphans = report
-            .aux_stores
-            .iter()
-            .flat_map(|a| a.orphans.iter());
-        for orphan in report
-            .orphan_blobs
-            .iter()
-            .chain(report.orphan_sources.iter())
-            .chain(aux_orphans)
-        {
-            reap_orphan(orphan, now, min_age, &mut stats)?;
+        let mut stores = Vec::new();
+        let mut short = vec![("data", &report.orphan_blobs), ("sources", &report.orphan_sources)];
+        short.extend(report.aux_stores.iter().map(|a| (a.store, &a.orphans)));
+        for (name, orphans) in short {
+            let mut t = store(name);
+            for orphan in orphans {
+                reap_orphan(orphan, now, min_age, delete, &mut t)?;
+            }
+            stores.push(t);
         }
 
         // Record orphans (no stub -- the package was retracted/superseded).
         // Held past min_age while still inside a rooted source's license
         // window; otherwise reaped like any orphan.
+        let mut records = store("provenance");
         for orphan in &report.orphan_records {
             if record_holds_source(&orphan.path, now, sources_copyleft, sources_other) {
-                stats.kept_recent += 1;
+                records.held += 1;
                 continue;
             }
-            reap_orphan(orphan, now, min_age, &mut stats)?;
+            reap_orphan(orphan, now, min_age, delete, &mut records)?;
         }
-        Ok(stats)
+        stores.push(records);
+        Ok(stores)
     }
 
     /// Publish this repo's package sets as `metadata/sets.json` and hash-pin
@@ -1335,27 +1386,32 @@ fn walk_pkg_metas(root: &Path) -> Result<Vec<(PathBuf, Manifest)>, Error> {
     Ok(out)
 }
 
-/// Reap `orphan` if it has been on disk at least `min_age`; otherwise count it
-/// as kept-recent. The min-age window protects a blob a publish is mid-writing.
+/// Reap `orphan` (only counting it unless `delete`) if it has been on disk at
+/// least `min_age`; otherwise count it as young. The min-age window protects a
+/// blob a publish is mid-writing, and a payload a retraction just orphaned
+/// (the retraction restarts its mtime).
 fn reap_orphan(
     orphan: &OrphanBlob,
     now: SystemTime,
     min_age: Duration,
-    stats: &mut GcStats,
+    delete: bool,
+    tally: &mut GcStore,
 ) -> Result<(), Error> {
     let age = now
         .duration_since(orphan.mtime)
         .unwrap_or(Duration::from_secs(0));
     if age < min_age {
-        stats.kept_recent += 1;
+        tally.young += 1;
         return Ok(());
     }
-    std::fs::remove_file(&orphan.path).map_err(|source| Error::Io {
-        path: orphan.path.clone(),
-        source,
-    })?;
-    stats.deleted += 1;
-    stats.bytes_freed = stats.bytes_freed.saturating_add(orphan.size);
+    if delete {
+        std::fs::remove_file(&orphan.path).map_err(|source| Error::Io {
+            path: orphan.path.clone(),
+            source,
+        })?;
+    }
+    tally.reap += 1;
+    tally.reap_bytes = tally.reap_bytes.saturating_add(orphan.size);
     Ok(())
 }
 
