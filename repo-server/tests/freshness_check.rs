@@ -283,3 +283,25 @@ fn odd_repo_names_and_tokens_stay_apart_or_are_refused() {
     assert!(out.contains("only letters, digits"), "{out}");
     assert!(!out.contains("tk_"), "{out}");
 }
+
+#[test]
+fn an_unparseable_expires_or_a_404_alerts() {
+    let dir = tempfile::tempdir().unwrap();
+    let odd = repo_with(dir.path(), "Odd", Some("9999-99-99T99:99:99Z"));
+    let (code, out) = run(&dir.path().join("s1"), &[&odd], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ALERT [high]") && out.contains("unreadable expires 9999-99-99T99:99:99Z"), "{out}");
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let addr = server.server_addr().to_ip().unwrap();
+    std::thread::spawn(move || {
+        if let Ok(req) = server.recv() {
+            let body = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
+            let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(404));
+        }
+    });
+    let url = PathBuf::from(format!("http://{addr}/repo/Base"));
+    let (code, out) = run(&dir.path().join("s2"), &[&url], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ALERT [high]") && out.contains("cannot read timestamp.json"), "{out}");
+}
