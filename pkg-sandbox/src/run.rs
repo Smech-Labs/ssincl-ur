@@ -696,6 +696,20 @@ fn build_pivot_root_spec(
     Ok((spec, scratch_td))
 }
 
+/// mount(2), with the failure as an `io::Error`. Async-signal-safe.
+unsafe fn mount_raw(
+    source: *const libc::c_char,
+    target: *const libc::c_char,
+    fstype: *const libc::c_char,
+    flags: libc::c_ulong,
+    data: *const libc::c_char,
+) -> std::io::Result<()> {
+    if unsafe { libc::mount(source, target, fstype, flags, data as *const libc::c_void) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Inside the pre_exec child, build the tmpfs-backed new root and
 /// pivot into it. Caller must already have unshared NEWNS and made
 /// `/` private. Async-signal-safe: only libc syscalls + reads from
@@ -708,26 +722,10 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         let slash = c"/".as_ptr();
         let oldroot_after_pivot = c"/oldroot".as_ptr();
 
-        let do_mount_data = |source: *const libc::c_char,
-                             target: *const libc::c_char,
-                             fstype: *const libc::c_char,
-                             flags: libc::c_ulong,
-                             data: *const libc::c_char|
-         -> std::io::Result<()> {
-            if libc::mount(source, target, fstype, flags, data as *const libc::c_void) != 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-        let do_mount = |source, target, fstype, flags| {
-            do_mount_data(source, target, fstype, flags, std::ptr::null())
-        };
-
         // 1. tmpfs as the future new root, mounted on top of the
         //    host scratch dir. From this point on everything we do
         //    inside it stays inside the namespace.
-        do_mount(tmpfs_fs, spec.scratch.as_ptr() as *const _, tmpfs_fs, 0)?;
+        mount_raw(tmpfs_fs, spec.scratch.as_ptr() as *const _, tmpfs_fs, 0, std::ptr::null())?;
 
         // 1b. Force the new-root mode to 0755. A bare tmpfs mount
         //    derives its root mode from 0777 & ~umask, so an
@@ -758,25 +756,27 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         }
 
         // 3. Bind-mount host (or sysroot) /usr and /etc into the new root.
-        do_mount(
+        mount_raw(
             spec.usr_source.as_ptr() as *const _,
             spec.usr_target.as_ptr() as *const _,
             null_ptr,
             libc::MS_BIND | libc::MS_REC,
+            std::ptr::null(),
         )?;
         if let Some(etc) = &spec.etc_source {
-            do_mount(
+            mount_raw(
                 etc.as_ptr() as *const _,
                 spec.etc_target.as_ptr() as *const _,
                 null_ptr,
                 libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
             )?;
         }
 
         // 3b. A curated /dev: a tmpfs holding the standard nodes bound from
         //     the host, a private devpts and a private /dev/shm. The userns
         //     child cannot mknod, so the nodes are binds onto empty files.
-        do_mount_data(
+        mount_raw(
             tmpfs_fs,
             spec.dev_target.as_ptr() as *const _,
             tmpfs_fs,
@@ -793,11 +793,12 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
                 return Err(std::io::Error::last_os_error());
             }
             libc::close(fd);
-            do_mount(
+            mount_raw(
                 source.as_ptr() as *const _,
                 target.as_ptr() as *const _,
                 null_ptr,
                 libc::MS_BIND,
+                std::ptr::null(),
             )?;
         }
         for dir in [&spec.dev_pts, &spec.dev_shm] {
@@ -805,14 +806,14 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        do_mount_data(
+        mount_raw(
             c"devpts".as_ptr(),
             spec.dev_pts.as_ptr() as *const _,
             c"devpts".as_ptr(),
             libc::MS_NOSUID | libc::MS_NOEXEC,
             c"newinstance,ptmxmode=0666,mode=0620".as_ptr(),
         )?;
-        do_mount_data(
+        mount_raw(
             tmpfs_fs,
             spec.dev_shm.as_ptr() as *const _,
             tmpfs_fs,
@@ -834,8 +835,8 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         //    ...) is now permitted -- and gives /proc/<pid> consistent with
         //    the namespace's PIDs instead of leaking the host's. Plus a fresh
         //    tmpfs at /tmp.
-        do_mount(proc_fs, spec.proc_target.as_ptr() as *const _, proc_fs, 0)?;
-        do_mount(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0)?;
+        mount_raw(proc_fs, spec.proc_target.as_ptr() as *const _, proc_fs, 0, std::ptr::null())?;
+        mount_raw(tmpfs_fs, spec.tmp_target.as_ptr() as *const _, tmpfs_fs, 0, std::ptr::null())?;
 
         // 4b. Usrmerge-style top-level symlinks: /bin -> usr/bin
         //     etc. Symlinks (not bind-mounts) so the kernel
@@ -858,11 +859,12 @@ unsafe fn apply_pivot_root(spec: &PivotRootSpec) -> std::io::Result<()> {
         //    in-sandbox `/build`. This is the actual point of the
         //    whole dance: the probe's build commands embed `/build`
         //    instead of a per-run host path.
-        do_mount(
+        mount_raw(
             spec.work_dir_source.as_ptr() as *const _,
             spec.build_target.as_ptr() as *const _,
             null_ptr,
             libc::MS_BIND | libc::MS_REC,
+            std::ptr::null(),
         )?;
 
         // 6. pivot_root into the new root, detaching the old root
@@ -1042,16 +1044,13 @@ unsafe fn mask_tmp(t: &TmpMask) -> std::io::Result<()> {
             }
             slot.store(fd, Relaxed);
         }
-        if libc::mount(
+        mount_raw(
             c"tmpfs".as_ptr(),
             c"/tmp".as_ptr(),
             c"tmpfs".as_ptr(),
             libc::MS_NOSUID | libc::MS_NODEV,
-            c"mode=1777".as_ptr() as *const libc::c_void,
-        ) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
+            c"mode=1777".as_ptr(),
+        )?;
         for d in &t.dirs {
             if libc::mkdir(d.as_ptr() as *const libc::c_char, 0o755) != 0
                 && *libc::__errno_location() != libc::EEXIST
@@ -1090,8 +1089,8 @@ unsafe fn mask_tmp(t: &TmpMask) -> std::io::Result<()> {
             let mut source = [0u8; 32];
             let prefix = b"/proc/self/fd/";
             source[..prefix.len()].copy_from_slice(prefix);
-            format_pid_into(fd, &mut source[prefix.len()..]);
-            let r = libc::mount(
+            format_u32_into(fd as u32, &mut source[prefix.len()..]);
+            let r = mount_raw(
                 source.as_ptr() as *const libc::c_char,
                 target,
                 std::ptr::null(),
@@ -1099,9 +1098,7 @@ unsafe fn mask_tmp(t: &TmpMask) -> std::io::Result<()> {
                 std::ptr::null(),
             );
             libc::close(fd);
-            if r != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            r?;
         }
     }
     Ok(())
@@ -1414,7 +1411,7 @@ unsafe fn child_setup_steps(
                 pid_wr, proceed_rd, ..
             } => {
                 let mut buf = [0u8; 16];
-                let len = format_pid_into(libc::getpid(), &mut buf);
+                let len = format_u32_into(libc::getpid() as u32, &mut buf);
                 write_all_fd(*pid_wr, &buf[..len])?;
                 // One byte means both maps are in place; EOF means the
                 // helper failed and dropped its end.
@@ -1461,55 +1458,43 @@ unsafe fn child_setup_steps(
             return Err(std::io::Error::last_os_error());
         }
         let null_ptr = std::ptr::null::<libc::c_char>();
-        if libc::mount(
+        mount_raw(
             null_ptr,
             c"/".as_ptr(),
             null_ptr,
             libc::MS_REC | libc::MS_PRIVATE,
-            std::ptr::null(),
-        ) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
+            null_ptr,
+        )?;
         // Pivot brings its own binds and procfs; the sysroot mounts are for
         // the no-pivot view only.
         if let Some(spec) = &c.pivot {
             apply_pivot_root(spec)?;
         } else {
             for m in &c.mounts {
-                if libc::mount(
+                mount_raw(
                     m.source.as_ptr() as *const libc::c_char,
                     m.target.as_ptr() as *const libc::c_char,
                     null_ptr,
                     libc::MS_BIND | libc::MS_REC,
-                    std::ptr::null(),
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
+                    null_ptr,
+                )?;
             }
             for target in &c.run_masks {
-                if libc::mount(
+                mount_raw(
                     c"tmpfs".as_ptr(),
                     target.as_ptr() as *const libc::c_char,
                     c"tmpfs".as_ptr(),
                     libc::MS_NOSUID | libc::MS_NODEV,
-                    c"mode=0755".as_ptr() as *const libc::c_void,
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
+                    c"mode=0755".as_ptr(),
+                )?;
             }
-            if libc::mount(
+            mount_raw(
                 c"proc".as_ptr(),
                 c"/proc".as_ptr(),
                 c"proc".as_ptr(),
                 0,
-                std::ptr::null(),
-            ) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
+                null_ptr,
+            )?;
             if let Some(t) = &c.tmp_mask {
                 mask_tmp(t)?;
             }
@@ -1609,11 +1594,9 @@ unsafe fn drop_capabilities() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Format a pid (always positive: it comes from getpid) as decimal ASCII
-/// into `buf`; returns the length. Async-signal-safe.
-fn format_pid_into(pid: libc::pid_t, buf: &mut [u8]) -> usize {
+/// Decimal ASCII of `n` into `buf`; returns the length. Async-signal-safe.
+pub(crate) fn format_u32_into(mut n: u32, buf: &mut [u8]) -> usize {
     let mut tmp = [0u8; 10];
-    let mut n = pid as u32;
     let mut i = 0;
     loop {
         tmp[i] = b'0' + (n % 10) as u8;
@@ -2173,11 +2156,11 @@ mod helper_tests {
     }
 
     #[test]
-    fn format_pid_into_writes_the_decimal_digits() {
+    fn format_u32_into_writes_the_decimal_digits() {
         let mut buf = [0u8; 16];
-        for pid in [1, 7, 10, 4_194_304, i32::MAX] {
-            let n = format_pid_into(pid, &mut buf);
-            assert_eq!(&buf[..n], pid.to_string().as_bytes());
+        for n in [0, 1, 7, 10, 4_194_304, i32::MAX as u32, u32::MAX] {
+            let len = format_u32_into(n, &mut buf);
+            assert_eq!(&buf[..len], n.to_string().as_bytes());
         }
     }
 

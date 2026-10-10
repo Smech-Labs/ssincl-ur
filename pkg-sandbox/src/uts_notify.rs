@@ -280,7 +280,7 @@ unsafe fn write_uts(
         let mut path = [0u8; 32];
         let prefix = b"/proc/";
         path[..prefix.len()].copy_from_slice(prefix);
-        let mut at = prefix.len() + format_u32(req.pid, &mut path[prefix.len()..]);
+        let mut at = prefix.len() + crate::run::format_u32_into(req.pid, &mut path[prefix.len()..]);
         path[at..at + 4].copy_from_slice(b"/mem");
         at += 4;
         path[at] = 0;
@@ -308,23 +308,6 @@ unsafe fn write_uts(
     }
 }
 
-fn format_u32(mut n: u32, buf: &mut [u8]) -> usize {
-    let mut tmp = [0u8; 10];
-    let mut i = 0;
-    loop {
-        tmp[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        i += 1;
-        if n == 0 {
-            break;
-        }
-    }
-    for j in 0..i {
-        buf[j] = tmp[i - 1 - j];
-    }
-    i
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,15 +317,6 @@ mod tests {
         let f = field("7.0.0");
         assert_eq!(&f[..6], b"7.0.0\0");
         assert!(f[5..].iter().all(|b| *b == 0));
-    }
-
-    #[test]
-    fn format_u32_writes_decimal() {
-        let mut b = [0u8; 10];
-        let n = format_u32(4_000_123, &mut b);
-        assert_eq!(&b[..n], b"4000123");
-        assert_eq!(format_u32(0, &mut b), 1);
-        assert_eq!(b[0], b'0');
     }
 
     #[test]
