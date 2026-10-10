@@ -258,7 +258,10 @@ impl Transaction<'_> {
   orphan sweep.
 - **Roots commit with the manifests.** A transaction's roots edit is staged
   in its directory and renamed into place by the same commit, with the old
-  `roots.toml` parked in `backup/`. A history record has to show the roots
+  `roots.toml` parked at `backup/roots.toml`, or at `roots.old.toml` in the
+  txn dir when the transaction backs up a package named `roots.toml` (whose
+  manifest directory takes that path); recovery looks in both. A history
+  record has to show the roots
   the transaction left, and a rollback restores them, so the old "benign
   skew" between a manifest commit and a later roots write is gone.
   `update_roots` is a transaction with no manifest changes, recorded with

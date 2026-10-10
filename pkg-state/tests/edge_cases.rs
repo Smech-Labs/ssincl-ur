@@ -999,3 +999,49 @@ fn recovery_of_one_of_two_fresh_adds_landed() {
 
     assert_versions(root, &[("s", "1.0.0")]);
 }
+
+// The old roots.toml used to be parked at backup/roots.toml, where the
+// remove loop had already made a directory for a package of that name.
+#[test]
+fn a_package_named_roots_toml_can_be_removed_while_editing_roots() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let m = manifest("roots.toml", "bin", vec![regular("/usr/bin/r")]);
+    let id = PackageId::from_manifest(&m);
+    let mut s = State::open(root).unwrap();
+    let mut txn = s.begin_transaction().unwrap();
+    txn.add(m).unwrap();
+    txn.roots_mut().add_package("roots.toml");
+    txn.commit().unwrap();
+
+    let mut txn = s.begin_transaction().unwrap();
+    txn.remove(&id).unwrap();
+    txn.roots_mut().remove_package("roots.toml");
+    txn.commit().expect("remove and unroot in one transaction");
+
+    let s = State::open(root).unwrap();
+    assert!(s.get(&id).is_none());
+    assert!(!s.roots().contains_package("roots.toml"));
+    assert_staging_empty(root, "commit retired its txn dir");
+}
+
+#[test]
+fn recovery_restores_roots_parked_beside_a_package_named_roots_toml() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let _seed = State::open(root).unwrap();
+    let txn = root.join("installed.staging/txn-99999-93");
+    fs::create_dir_all(&txn).unwrap();
+    fs::write(
+        txn.join("plan.toml"),
+        b"[[remove]]\nname = \"roots.toml\"\nsubpkg = \"bin\"\n[roots]\nexisted = true\n",
+    )
+    .unwrap();
+    plant_manifest(&txn.join("backup/roots.toml/bin"), &versioned("roots.toml", "1.0.0"));
+    fs::write(txn.join("roots.old.toml"), "packages = [\"roots.toml\"]\n").unwrap();
+
+    let has = |s: State| s.roots().contains_package("roots.toml");
+    assert!(has(State::open_readonly(root).unwrap()), "reader");
+    assert_versions(root, &[("roots.toml", "1.0.0")]);
+    assert!(has(State::open(root).unwrap()), "recovery");
+}

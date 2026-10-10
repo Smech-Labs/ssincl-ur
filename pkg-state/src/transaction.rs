@@ -330,10 +330,11 @@ impl<'a> Transaction<'a> {
             // the old file reached backup/, as the manifests are.
             if let Some(rp) = &plan.roots {
                 if rp.existed {
-                    fs::create_dir_all(&backup_root).map_err(|e| Error::io(&backup_root, e))?;
-                    let to = backup_root.join(ROOTS_FILE);
+                    let to = crate::state::parked_roots(&self.txn_dir, &plan);
+                    let parent = to.parent().expect("under the txn dir").to_path_buf();
+                    fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))?;
                     fs::rename(&roots_path, &to).map_err(|e| Error::io(&roots_path, e))?;
-                    dirs_to_fsync.insert(backup_root.clone());
+                    dirs_to_fsync.insert(parent);
                 }
                 maybe_fail_at("roots-before-rename-in")?;
                 let from = self.txn_dir.join(STAGED_ROOTS);

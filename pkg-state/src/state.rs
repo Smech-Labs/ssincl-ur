@@ -323,7 +323,7 @@ enum PreCommitStep {
     /// A planned remove whose rename-out completed: the pre-commit
     /// manifest is the copy sitting in the transaction's backup dir.
     RestoreBackup { id: PackageId, backup: PathBuf },
-    /// The old `roots.toml` reached backup/; it is the pre-commit one.
+    /// The old `roots.toml` was parked in the txn dir; it is the pre-commit one.
     RestoreRoots(PathBuf),
     /// There was no `roots.toml` before; whatever is there now is the
     /// commit's.
@@ -377,14 +377,30 @@ fn pre_commit_steps(txn_dir: &Path, plan: &Plan) -> Result<Vec<PreCommitStep>, E
     // The old file goes out before the new one comes in, so with no
     // backup the new one has not landed and the live file is the old one.
     if let Some(rp) = &plan.roots {
-        let backup = backup_root.join(ROOTS_FILE);
         if !rp.existed {
             steps.push(PreCommitStep::DropRoots);
-        } else if present(&backup)? {
-            steps.push(PreCommitStep::RestoreRoots(backup));
+        } else {
+            for backup in [txn_dir.join(PARKED_ROOTS), backup_root.join(ROOTS_FILE)] {
+                if present(&backup)? {
+                    steps.push(PreCommitStep::RestoreRoots(backup));
+                    break;
+                }
+            }
         }
     }
     Ok(steps)
+}
+
+const PARKED_ROOTS: &str = "roots.old.toml";
+
+// backup/roots.toml is where every pkg since the history store looks, so it
+// stays the place unless a package named roots.toml is backed up there.
+pub(crate) fn parked_roots(txn_dir: &Path, plan: &Plan) -> PathBuf {
+    if plan.removes.iter().any(|e| e.name == ROOTS_FILE) {
+        txn_dir.join(PARKED_ROOTS)
+    } else {
+        txn_dir.join("backup").join(ROOTS_FILE)
+    }
 }
 
 // Recovery acts on absence, so only ENOENT may mean absent: an EIO read as
