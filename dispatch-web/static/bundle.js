@@ -4451,22 +4451,7 @@
       slot.appendChild(renderRegistrySelect(regs, active));
       const meta = active && regs.find((r) => r.name === active);
       if (meta) slot.appendChild(renderRegistryMeta(meta));
-      if (problems.length) {
-        slot.appendChild(
-          h(
-            "div",
-            { class: "err" },
-            h("p", null, `${problems.length} recipe${problems.length === 1 ? "" : "s"} failed to parse:`),
-            h(
-              "ul",
-              null,
-              ...problems.map((p) =>
-                h("li", null, `${active ? "" : `${p._registry}/`}${p.recipe}: ${p.error}`),
-              ),
-            ),
-          ),
-        );
-      }
+      if (problems.length) slot.appendChild(renderRecipeProblems(problems, !active));
       slot.appendChild(
         renderRecipesTable(active, recipes, { showRegistry: !active }),
       );
@@ -4475,6 +4460,22 @@
       slot.appendChild(renderError(e));
     }
     return root;
+  }
+
+  /** Recipes whose recipe.toml would not parse, listed beside the good ones. */
+  function renderRecipeProblems(problems, showRegistry) {
+    return h(
+      "div",
+      { class: "err" },
+      h("p", null, `${problems.length} recipe${problems.length === 1 ? "" : "s"} failed to parse:`),
+      h(
+        "ul",
+        null,
+        ...problems.map((p) =>
+          h("li", null, `${showRegistry ? `${p._registry}/` : ""}${p.recipe}: ${p.error}`),
+        ),
+      ),
+    );
   }
 
   function renderRegistrySelect(regs, active) {
@@ -4541,11 +4542,14 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     try {
-      const recipes = await api(
+      // {recipes, problems}: the bare list this once took is long gone.
+      const l = await api(
         `/api/v1/registries/${encodeURIComponent(registryName)}/recipes`,
       );
       clear(slot);
-      slot.appendChild(renderRecipesTable(registryName, recipes));
+      const problems = (l && l.problems) || [];
+      if (problems.length) slot.appendChild(renderRecipeProblems(problems, false));
+      slot.appendChild(renderRecipesTable(registryName, (l && l.recipes) || []));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
