@@ -213,7 +213,7 @@ impl<'a> Transaction<'a> {
         for id in self.adds.keys() {
             let rel = id.relative_path();
             let on_disk = installed.join(&rel).join(MANIFEST_FILE);
-            if staged_out.contains(&rel) || !on_disk.is_file() {
+            if staged_out.contains(&rel) || !crate::state::present(&on_disk)? {
                 continue;
             }
             let bytes = fs::read(&on_disk).map_err(|e| Error::io(&on_disk, e))?;

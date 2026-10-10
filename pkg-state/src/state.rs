@@ -282,13 +282,10 @@ fn txn_dirs(staging: &Path) -> Result<Vec<PathBuf>, Error> {
     for entry in entries {
         let entry = entry.map_err(|e| Error::io(staging, e))?;
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !name.starts_with("txn-") {
+        if !name.starts_with("txn-") || !present_dir(&path)? {
             continue;
         }
         out.push(path);
@@ -417,6 +414,16 @@ pub(crate) fn present(path: &Path) -> Result<bool, Error> {
     }
 }
 
+// present() for a directory: a txn dir skipped on EIO is an orphan the
+// next transaction commits over without recovering.
+fn present_dir(path: &Path) -> Result<bool, Error> {
+    match fs::metadata(path) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
 fn recover_one(txn_dir: &Path, root: &Path) -> Result<(), Error> {
     match classify_txn(txn_dir)? {
         TxnState::Applied => crate::history::settle(&txn_dir.join(STAGED_HISTORY), root)?,
@@ -437,7 +444,7 @@ pub(crate) fn roll_back_per_plan(txn_dir: &Path, root: &Path, plan: &Plan) -> Re
             PreCommitStep::DropAdd(id) => {
                 let target = installed.join(id.relative_path());
                 let manifest = target.join(MANIFEST_FILE);
-                let dropped = manifest.is_file();
+                let dropped = present(&manifest)?;
                 if dropped {
                     fs::remove_file(&manifest).map_err(|e| Error::io(&manifest, e))?;
                 }

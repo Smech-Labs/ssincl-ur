@@ -920,6 +920,21 @@ fn recovery_stops_on_a_plan_it_cannot_stat() {
     assert!(txn.join("backup/foo/bin/manifest.toml").is_file());
 }
 
+// Only ENOENT reads as "no txn dir": one that cannot be stat'd may still
+// hold the only copy of a removed manifest.
+#[test]
+fn recovery_stops_on_a_txn_dir_it_cannot_stat() {
+    let tmp = TempDir::new().unwrap();
+    let mut s = State::open(tmp.path()).unwrap();
+    let txn = tmp.path().join("installed.staging/txn-99999-94");
+    std::os::unix::fs::symlink("txn-99999-94", &txn).unwrap();
+
+    assert!(State::open(tmp.path()).is_err(), "ELOOP must stop recovery");
+    assert!(s.begin_transaction().is_err(), "and begin must not commit over it");
+    assert!(State::open_readonly(tmp.path()).is_err(), "nor a reader guess");
+    assert!(fs::symlink_metadata(&txn).is_ok(), "the entry survives");
+}
+
 // A commit killed part way through a loop over several entries: some of
 // the renames landed, some did not. Readers and recovery must both give
 // back exactly the pre-state.
