@@ -128,9 +128,10 @@ pub fn assemble_deferred_dir_chmod(
     }
     fs::create_dir_all(req.sysroot)?;
 
+    let mut owners = std::collections::HashMap::new();
     let resolved = install_specs(req)?
         .iter()
-        .map(|spec| resolve_one(spec, req.stage_repos, req.pins, req.soft_pins))
+        .map(|spec| resolve_one(spec, req.stage_repos, req.pins, req.soft_pins, &mut owners))
         .collect::<Result<Vec<_>, _>>()?;
     refuse_path_conflicts(&resolved)?;
 
@@ -284,19 +285,20 @@ fn resolve_one<'a>(
     stage_repos: &'a [&'a Path],
     pins: &std::collections::BTreeMap<String, (String, u32)>,
     soft: bool,
+    owners: &mut std::collections::HashMap<String, OwnerPick<'a>>,
 ) -> Result<Resolved<'a>, Error> {
     // Bare names were expanded by context before this point.
-    let Some((name, subpkg)) = spec.split_once('/').map(|(n, s)| (n.to_string(), s.to_string())) else {
-        return Err(Error::InvalidSpec(spec.to_string()));
+    let (name, subpkg) = crate::layout::split_spec(spec)?;
+    // Ownership is per name, so decide it once for all of its subpkgs.
+    let pick = match owners.get(name) {
+        Some(pick) => pick.clone(),
+        None => {
+            let pick = owner_pick(stage_repos, name, pins.get(name), soft)?;
+            owners.insert(name.to_string(), pick.clone());
+            pick
+        }
     };
-    if !repo_layout::is_safe_path_component(&name)
-        || !subpkg.split('/').all(repo_layout::is_safe_path_component)
-    {
-        return Err(Error::InvalidSpec(spec.to_string()));
-    }
-    // A pin binds the resolution to one N-V-R (named-pointer selection).
-    let (resolved_repo, manifest_path) =
-        resolve_manifest(stage_repos, &name, &subpkg, pins.get(&name), soft)?;
+    let (resolved_repo, manifest_path) = manifest_in(stage_repos, pick, name, subpkg)?;
     let (manifest, manifest_sha256) = load_manifest(&manifest_path)?;
     if manifest.package.name != name || manifest.package.subpkg != subpkg {
         return Err(Error::ManifestMismatch {
@@ -362,7 +364,25 @@ pub fn apply_dir_chmod_pass(
     })
 }
 
+/// The owning repo of a name, and the pin assembly applies inside it: the
+/// caller's pin when the owner carries it, none for an unpinned name or a
+/// soft fallback (newest of each subpkg).
+type OwnerPick<'a> = Option<(&'a Path, Option<(String, u32)>)>;
+
+fn owner_pick<'a>(
+    stage_repos: &'a [&'a Path],
+    name: &str,
+    pin: Option<&(String, u32)>,
+    soft: bool,
+) -> Result<OwnerPick<'a>, Error> {
+    Ok(crate::layout::owner(stage_repos, name, pin, soft)?.map(|o| {
+        let effective = pin.filter(|p| **p == o.build).cloned();
+        (o.repo, effective)
+    }))
+}
+
 /// Name-level shadowing: the first repo carrying `name` owns every subpkg of it.
+#[cfg(test)]
 fn resolve_manifest<'a>(
     stage_repos: &'a [&'a Path],
     name: &str,
@@ -370,26 +390,16 @@ fn resolve_manifest<'a>(
     pin: Option<&(String, u32)>,
     soft: bool,
 ) -> Result<(&'a Path, PathBuf), Error> {
-    // The owner is chosen on the NAME: first repo carrying it at the pin.
-    let owner = stage_repos
-        .iter()
-        .find(|repo| repo_carries_name(&repo.join("pkgs"), name, pin))
-        .copied();
+    manifest_in(stage_repos, owner_pick(stage_repos, name, pin, soft)?, name, subpkg)
+}
 
-    // Soft fallback is chain-level, so a higher build never shadows a present named one.
-    let (owner, effective_pin) = match owner {
-        Some(repo) => (Some(repo), pin),
-        None if soft && pin.is_some() => (
-            stage_repos
-                .iter()
-                .find(|repo| repo_carries_name(&repo.join("pkgs"), name, None))
-                .copied(),
-            None,
-        ),
-        None => (None, pin),
-    };
-
-    let Some(owner) = owner else {
+fn manifest_in<'a>(
+    stage_repos: &[&Path],
+    pick: OwnerPick<'a>,
+    name: &str,
+    subpkg: &str,
+) -> Result<(&'a Path, PathBuf), Error> {
+    let Some((owner, effective_pin)) = pick else {
         let searched: Vec<String> = stage_repos.iter().map(|r| r.display().to_string()).collect();
         return Err(Error::PackageNotFound {
             name: name.into(),
@@ -399,56 +409,7 @@ fn resolve_manifest<'a>(
     };
     // Only the owning repo is consulted. A subpkg it does not carry is a hard
     // miss, NOT a reason to drop to a lower repo -- that is the shadowing.
-    find_manifest(&owner.join("pkgs"), name, subpkg, effective_pin).map(|p| (owner, p))
-}
-
-/// Whether this repo publishes `name` at all (at `pin`, when given) -- across
-/// every subpkg, so the owner is decided once per name rather than per subpkg.
-fn repo_carries_name(pkgs_dir: &Path, name: &str, pin: Option<&(String, u32)>) -> bool {
-    let name_dir = pkgs_dir.join(name);
-    if !name_dir.is_dir() {
-        return false;
-    }
-    let Some((pv, pr)) = pin else {
-        return true;
-    };
-    // Subpkgs span a variable number of segments (`lang/ar`); read the N-V-R off the tail.
-    any_pkg_meta(&name_dir, &mut |p| {
-        matches!(nvr_from_tail(p), Some((v, r)) if v == *pv && r == *pr)
-    })
-}
-
-fn any_pkg_meta(dir: &Path, pred: &mut dyn FnMut(&Path) -> bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if any_pkg_meta(&p, pred) {
-                return true;
-            }
-        } else if p.file_name().is_some_and(|f| f == "pkg-meta") && pred(&p) {
-            return true;
-        }
-    }
-    false
-}
-
-/// `(version, release)` from a `.../<version>/<release>/<arch>/pkg-meta` tail.
-fn nvr_from_tail(pkg_meta: &Path) -> Option<(String, u32)> {
-    let mut it = pkg_meta.iter().rev();
-    it.next()?; // pkg-meta
-    it.next()?; // arch
-    let release = release_dir(it.next()?)?;
-    let version = it.next()?.to_str()?.to_string();
-    Some((version, release))
-}
-
-/// The one parser for a `<release>` directory name, so pin ownership and
-/// max-selection never disagree on which directories are builds.
-fn release_dir(name: &std::ffi::OsStr) -> Option<u32> {
-    name.to_str()?.parse().ok()
+    find_manifest(&owner.join("pkgs"), name, subpkg, effective_pin.as_ref()).map(|p| (owner, p))
 }
 
 /// Highest N-V-R then arch under `pkgs/<n>/<subpkg>/`, restricted to `pin` when given.
@@ -458,106 +419,38 @@ fn find_manifest(
     subpkg: &str,
     pin: Option<&(String, u32)>,
 ) -> Result<PathBuf, Error> {
+    let not_found = || Error::PackageNotFound {
+        name: name.into(),
+        subpkg: subpkg.into(),
+        root: pkgs_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| pkgs_dir.to_path_buf()),
+    };
     // Logical subpkg names map to disk through the path encoding (`@` and friends).
     let pkg_dir = pkgs_dir
         .join(name)
         .join(repo_layout::encode_subpkg_path(subpkg));
     if !pkg_dir.is_dir() {
-        return Err(Error::PackageNotFound {
-            name: name.into(),
-            subpkg: subpkg.into(),
-            root: pkgs_dir
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| pkgs_dir.to_path_buf()),
-        });
+        return Err(not_found());
     }
-    // Compared via rpmvercmp: a path sort would put release 9 above 11 and 1.0~rc1 above 1.0.
-    let candidates: Vec<PathBuf> = walk_pkg_metas(&pkg_dir)?;
-    let candidates: Vec<PathBuf> = match pin {
-        Some((pv, pr)) => candidates
-            .into_iter()
-            .filter(|c| {
-                let (v, r, _) = manifest_fields(c, &pkg_dir);
-                v == *pv && r == u64::from(*pr)
-            })
-            .collect(),
-        None => candidates,
-    };
-    // A pin matched nowhere in this repo reads as absent, like a missing pkg dir.
-    if pin.is_some() && candidates.is_empty() {
-        return Err(Error::PackageNotFound {
-            name: name.into(),
-            subpkg: subpkg.into(),
-            root: pkgs_dir
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| pkgs_dir.to_path_buf()),
-        });
+    let mut candidates = crate::layout::leaf_builds(&pkg_dir)?;
+    if let Some(pin) = pin {
+        candidates.retain(|b| b.is(pin));
+        // A pin matched nowhere in this repo reads as absent, like a missing pkg dir.
+        if candidates.is_empty() {
+            return Err(not_found());
+        }
     }
     candidates
         .into_iter()
-        .max_by(|a, b| manifest_cmp(a, b, &pkg_dir))
+        .max_by(crate::layout::build_cmp)
+        .map(|b| b.pkg_meta)
         .ok_or_else(|| Error::PackageDirEmpty {
             name: name.into(),
             subpkg: subpkg.into(),
             dir: pkg_dir,
         })
-}
-
-/// Order two `<version>/<release>/<arch>/pkg-meta` paths by N-V-R (pkg-resolve), then arch.
-fn manifest_cmp(a: &Path, b: &Path, pkg_dir: &Path) -> std::cmp::Ordering {
-    let (va, ra, aa) = manifest_fields(a, pkg_dir);
-    let (vb, rb, ab) = manifest_fields(b, pkg_dir);
-    pkg_resolve::cmp_nvr(&va, ra, &vb, rb).then(aa.cmp(&ab))
-}
-
-/// Extract `(version, release, arch)` from a
-/// `<version>/<release>/<arch>/pkg-meta` path relative to its package dir.
-fn manifest_fields(meta: &Path, pkg_dir: &Path) -> (String, u64, String) {
-    let rel = meta.strip_prefix(pkg_dir).unwrap_or(meta);
-    let comps: Vec<String> = rel
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    // comps == [version, release, arch, "pkg-meta"]
-    let version = comps.first().cloned().unwrap_or_default();
-    let release = comps
-        .get(1)
-        .and_then(|r| release_dir(r.as_ref()))
-        .map_or(0, u64::from);
-    let arch = comps.get(2).cloned().unwrap_or_default();
-    (version, release, arch)
-}
-
-fn walk_pkg_metas(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let mut out = Vec::new();
-    for v in fs::read_dir(root).map_err(|e| Error::Read {
-        path: root.to_path_buf(),
-        source: e,
-    })? {
-        let v = v?;
-        if !v.file_type()?.is_dir() {
-            continue;
-        }
-        for r in fs::read_dir(v.path())? {
-            let r = r?;
-            if !r.file_type()?.is_dir() || release_dir(&r.file_name()).is_none() {
-                continue;
-            }
-            for a in fs::read_dir(r.path())? {
-                let a = a?;
-                if !a.file_type()?.is_dir() {
-                    continue;
-                }
-                let candidate = a.path().join("pkg-meta");
-                if candidate.is_file() {
-                    out.push(candidate);
-                }
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn load_manifest(path: &Path) -> Result<(Manifest, String), Error> {
@@ -657,6 +550,21 @@ mod tests {
 
     fn dir(path: &str, mode: u32) -> pkg_format::FileEntry {
         pkg_format::FileEntry::Directory(pkg_format::DirectoryEntry { path: path.into(), mode, uid: 0, gid: 0 })
+    }
+
+    fn carries(repo: &Path, name: &str, pin: Option<&(String, u32)>) -> bool {
+        crate::layout::NameIndex::load(repo, name).unwrap().select(pin).is_some()
+    }
+
+    /// `(version, release, arch)` of a `<version>/<release>/<arch>/pkg-meta` path under `pkg_dir`.
+    fn fields(meta: &Path, pkg_dir: &Path) -> (String, u64, String) {
+        let c: Vec<String> = meta
+            .strip_prefix(pkg_dir)
+            .unwrap()
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        (c[0].clone(), c[1].parse().unwrap(), c[2].clone())
     }
 
     #[test]
@@ -960,8 +868,8 @@ mod tests {
 
         let got = find_manifest(&pkgs, "x", "bin", None).unwrap();
         assert_eq!(got, pkgs.join("x/bin/1.0/1/x86_64/pkg-meta"));
-        assert!(repo_carries_name(&pkgs, "x", Some(&("1.0".to_string(), 1))));
-        assert!(!repo_carries_name(&pkgs, "x", Some(&("2.0".to_string(), 0))));
+        assert!(carries(repo, "x", Some(&("1.0".to_string(), 1))));
+        assert!(!carries(repo, "x", Some(&("2.0".to_string(), 0))));
         let pin = ("2.0".to_string(), 0u32);
         assert!(matches!(
             find_manifest(&pkgs, "x", "bin", Some(&pin)),
@@ -974,7 +882,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pkgs = tmp.path().join("pkgs");
         fs::create_dir_all(&pkgs).unwrap();
-        let err = walk_pkg_metas(&pkgs.join("absent")).unwrap_err();
+        let err = crate::layout::leaf_builds(&pkgs.join("absent")).unwrap_err();
         assert!(matches!(err, Error::Read { .. }), "got {err:?}");
     }
 
@@ -1243,6 +1151,44 @@ mod tests {
         fs::write(meta_dir.join("pkg-meta"), pkg_format::write(&manifest)).unwrap();
     }
 
+
+    #[test]
+    fn an_empty_name_dir_does_not_shadow_a_lower_repo() {
+        // Expansion already looked past `hi`; assembly owned the name on the
+        // bare dir and failed PackageDirEmpty for the spec expand returned.
+        let tmp = tempfile::tempdir().unwrap();
+        let hi = tmp.path().join("hi");
+        let lo = tmp.path().join("lo");
+        fs::create_dir_all(hi.join("pkgs/foo/bin")).unwrap();
+        seed_one_file_repo(&lo, "foo", "/usr/bin/foo", b"foo");
+        let chain: Vec<&Path> = vec![&hi, &lo];
+        let install = vec!["foo".to_string()];
+        let pins = std::collections::BTreeMap::new();
+        let summary = assemble(&AssembleRequest {
+            context: crate::Context::Host,
+            stage_repos: &chain,
+            install: &install,
+            sysroot: &tmp.path().join("sysroot"),
+            pins: &pins,
+            soft_pins: false,
+        })
+        .unwrap();
+        assert_eq!(summary.installed.len(), 1);
+        assert_eq!(summary.installed[0].origin, lo);
+        assert_eq!(crate::expand(&install, crate::Context::Host, &chain, &pins, false).unwrap(), ["foo/bin"]);
+    }
+
+    #[test]
+    fn a_leading_zero_release_dir_is_one_build_to_both_walkers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkgs = tmp.path().join("pkgs");
+        let d = pkgs.join("foo/bin/1.0/01/x86_64");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("pkg-meta"), b"x").unwrap();
+        let pin = ("1.0".to_string(), 1u32);
+        assert_eq!(find_manifest(&pkgs, "foo", "bin", Some(&pin)).unwrap(), d.join("pkg-meta"));
+        assert_eq!(crate::subpackages_of(tmp.path(), "foo", Some(&pin)).unwrap(), ["bin"]);
+    }
     #[test]
     fn assemble_extracts_a_real_payload_into_the_sysroot() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1556,16 +1502,16 @@ mod tests {
                     .unwrap();
                 let got = find_manifest(&pkgs, "p", "bin", None).unwrap();
                 let pkg_dir = pkgs.join("p/bin");
-                let (gv, gr, ga) = manifest_fields(&got, &pkg_dir);
+                let (gv, gr, ga) = fields(&got, &pkg_dir);
                 prop_assert_eq!(
                     pkg_resolve::cmp_nvr(&gv, gr, &want.0, u64::from(want.1)).then(ga.cmp(&want.2)),
                     std::cmp::Ordering::Equal
                 );
                 for (v, r, _) in &order {
                     let pin = (v.clone(), *r);
-                    prop_assert!(repo_carries_name(&pkgs, "p", Some(&pin)));
+                    prop_assert!(carries(tmp.path(), "p", Some(&pin)));
                     let pinned = find_manifest(&pkgs, "p", "bin", Some(&pin)).unwrap();
-                    let (pv, pr, _) = manifest_fields(&pinned, &pkg_dir);
+                    let (pv, pr, _) = fields(&pinned, &pkg_dir);
                     prop_assert_eq!((&pv, pr), (v, u64::from(*r)));
                 }
             }

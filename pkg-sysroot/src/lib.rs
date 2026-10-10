@@ -41,6 +41,7 @@
 mod assemble;
 mod error;
 mod expand;
+mod layout;
 
 pub use assemble::{
     AssembleRequest, AssembleSummary, InstalledPackage, apply_dir_chmod_pass, assemble,

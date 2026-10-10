@@ -9,9 +9,10 @@
 //! pin), one coherent (version, release) across its subpackages.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::Error;
+use crate::layout::{self, NameIndex, Nvr};
 
 /// What a bare name is in the sysroot for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +51,8 @@ pub fn is_build_relevant_subpkg(subpkg: &str) -> bool {
 /// passes through untouched; a bare name becomes every subpackage `ctx`
 /// keeps from its owning repo. Under `soft` pins a name whose pin no repo
 /// carries falls back to the newest build in the first repo carrying it.
-/// A bare name no repo carries expands to nothing; one that is not a plain
-/// path component is refused.
+/// A bare name no repo carries expands to nothing; a name or spec assembly
+/// would refuse is refused here too.
 pub fn expand(
     names: &[String],
     ctx: Context,
@@ -63,6 +64,7 @@ pub fn expand(
     let mut seen: HashSet<String> = HashSet::new();
     for name in names {
         if name.contains('/') {
+            layout::split_spec(name)?;
             if seen.insert(name.clone()) {
                 out.push(name.clone());
             }
@@ -71,34 +73,11 @@ pub fn expand(
         if !repo_layout::is_safe_path_component(name) {
             return Err(Error::InvalidSpec(name.clone()));
         }
-        let mut backed = false;
-        for repo in repos {
-            let subpkgs = subpackages_of(repo, name, pins.get(name))?;
-            if subpkgs.is_empty() {
-                continue;
-            }
-            backed = true;
-            keep_specs(name, &subpkgs, ctx, &mut seen, &mut out);
-            break; // owner found; lower repos are shadowed for this name
-        }
-        // A soft pin ahead of every built artifact would otherwise resolve
-        // empty and the dep would vanish from the sysroot silently: python
-        // once found no zlib.h, turned the module off and exited 0. Fall back
-        // chain-level, only when NO repo has the pin.
-        if backed || !soft || !pins.contains_key(name) {
+        let Some(owner) = layout::owner(repos, name, pins.get(name), soft)? else {
             continue;
-        }
-        for repo in repos {
-            let Some(nvr) = max_available_nvr(repo, name)? else {
-                continue;
-            };
-            let subpkgs = subpackages_of(repo, name, Some(&nvr))?;
-            if subpkgs.is_empty() {
-                continue;
-            }
-            keep_specs(name, &subpkgs, ctx, &mut seen, &mut out);
-            break;
-        }
+        };
+        let subpkgs = at_build(name, &owner.index, &owner.build);
+        keep_specs(name, &subpkgs, ctx, &mut seen, &mut out);
     }
     Ok(out)
 }
@@ -116,13 +95,11 @@ fn keep_specs(name: &str, subpkgs: &[String], ctx: Context, seen: &mut HashSet<S
 }
 
 /// The newest (version, release) of `name` in `stage_repo`, or `None` when the
-/// name is absent. Max-over-available, ordered exactly as [`subpackages_of`]'s
-/// unpinned arm, so it is the build assembly would resolve. Backs the soft-pin
-/// fallback (docs/design/closure-resolution.md "Hard vs soft pins").
+/// name is absent. The build [`subpackages_of`]'s unpinned arm and assembly
+/// select. Backs the soft-pin fallback (docs/design/closure-resolution.md
+/// "Hard vs soft pins").
 pub fn max_available_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
-    let builds = all_builds(stage_repo, name)?;
-    let newest = builds.iter().max_by(|a, b| build_cmp(a, b)).cloned();
-    Ok(newest.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
+    Ok(NameIndex::load(stage_repo, name)?.select(None))
 }
 
 /// The sole (version, release) of `name` in `stage_repo`: `None` when the name
@@ -130,28 +107,14 @@ pub fn max_available_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String
 /// highest by comparison (docs/design/downgrades.md: current is a named
 /// pointer, never a computed maximum).
 pub fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error> {
-    let mut distinct = all_builds(stage_repo, name)?;
+    let index = NameIndex::load(stage_repo, name)?;
+    let mut distinct: Vec<Nvr> = index.builds().map(layout::Build::nvr).collect();
     distinct.sort();
     distinct.dedup();
-    let sole = match distinct.len() {
-        1 => distinct.into_iter().next(),
+    Ok(match distinct.len() {
+        1 => distinct.pop(),
         _ => None,
-    };
-    Ok(sole.and_then(|(v, r)| r.parse::<u32>().ok().map(|r| (v, r))))
-}
-
-fn all_builds(stage_repo: &Path, name: &str) -> Result<Vec<(String, String)>, Error> {
-    let base = stage_repo.join("pkgs").join(name);
-    if !base.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut leaves)?;
-    let mut builds: Vec<(String, String)> = Vec::new();
-    for (_, leaf_dir) in &leaves {
-        builds.extend(leaf_builds(leaf_dir)?);
-    }
-    Ok(builds)
+    })
 }
 
 /// Print `line` to stderr the first time this process is asked to: a job
@@ -178,46 +141,33 @@ pub fn warn_once(line: String) -> bool {
 /// warning) rather than mixed into the sysroot. An absent name, or a pin no
 /// build matches, is empty -- the caller's chain falls through.
 pub fn subpackages_of(stage_repo: &Path, name: &str, pin: Option<&(String, u32)>) -> Result<Vec<String>, Error> {
-    let base = stage_repo.join("pkgs").join(name);
-    if !base.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut leaves: Vec<(String, PathBuf)> = Vec::new();
-    collect_subpkg_leaves(&base, &base, &mut leaves)?;
-    let mut builds: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    for (logical, leaf_dir) in leaves {
-        builds.push((logical, leaf_builds(&leaf_dir)?));
-    }
-    let newest = match pin {
-        Some((pv, pr)) => {
-            let target = (pv.clone(), pr.to_string());
-            builds
-                .iter()
-                .flat_map(|(_, vr)| vr.iter())
-                .any(|vr| *vr == target)
-                .then_some(target)
-        }
-        None => builds.iter().flat_map(|(_, vr)| vr.iter()).max_by(|a, b| build_cmp(a, b)).cloned(),
-    };
-    let Some(newest) = newest else {
-        return Ok(Vec::new());
-    };
+    let index = NameIndex::load(stage_repo, name)?;
+    Ok(match index.select(pin) {
+        Some(build) => at_build(name, &index, &build),
+        None => Vec::new(),
+    })
+}
 
+/// The leaves of `index` present at `build`, sorted.
+fn at_build(name: &str, index: &NameIndex, build: &Nvr) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut stale_langs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for (logical, vr) in builds {
-        if vr.contains(&newest) {
-            out.push(logical);
-        } else if let Some((v, r)) = vr.iter().max_by(|a, b| build_cmp(a, b)) {
+    let mut stale_langs: BTreeMap<Nvr, Vec<String>> = BTreeMap::new();
+    for (dir, e) in &index.undecodable {
+        eprintln!("worker: skipping subpkg dir {} -- not a valid encoded path: {e}", dir.display());
+    }
+    for leaf in &index.leaves {
+        if leaf.builds.iter().any(|b| b.is(build)) {
+            out.push(leaf.logical.clone());
+        } else if let Some(last) = leaf.builds.iter().max_by(|a, b| layout::build_cmp(a, b)) {
             // Locales go by the hundred when a framework stops translating;
             // one line per stale build keeps the count as the signal.
-            if logical.starts_with("lang/") {
-                stale_langs.entry((v.clone(), r.clone())).or_default().push(logical);
+            if leaf.logical.starts_with("lang/") {
+                stale_langs.entry(last.nvr()).or_default().push(leaf.logical.clone());
             } else {
                 warn_once(format!(
-                    "worker: {name}: skipping stale subpkg {logical} \
-                     (newest {v}-{r}, recipe build is {}-{})",
-                    newest.0, newest.1,
+                    "worker: {name}: skipping stale subpkg {} \
+                     (newest {}-{}, recipe build is {}-{})",
+                    leaf.logical, last.version, last.release, build.0, build.1,
                 ));
             }
         }
@@ -231,102 +181,17 @@ pub fn subpackages_of(stage_repo: &Path, name: &str, pin: Option<&(String, u32)>
         warn_once(format!(
             "worker: {name}: skipping stale lang subpkgs last built at {v}-{r} \
              ({which}; recipe build is {}-{})",
-            newest.0, newest.1,
+            build.0, build.1,
         ));
     }
     out.sort();
-    Ok(out)
-}
-
-fn read_dir(dir: &Path) -> Result<std::fs::ReadDir, Error> {
-    std::fs::read_dir(dir).map_err(|source| Error::Read { path: dir.to_path_buf(), source })
-}
-
-/// The `(version, release)` dir-name pairs holding at least one
-/// `<arch>/pkg-meta` under a subpackage leaf.
-fn leaf_builds(leaf: &Path) -> Result<Vec<(String, String)>, Error> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for v in read_dir(leaf)?.flatten() {
-        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        for r in read_dir(&v.path())?.flatten() {
-            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let has_meta = read_dir(&r.path())?.flatten().any(|a| a.path().join("pkg-meta").is_file());
-            if has_meta {
-                out.push((
-                    v.file_name().to_string_lossy().into_owned(),
-                    r.file_name().to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The same N-V-R order assembly resolves a spec by (`manifest_cmp`), so
-/// expansion and extraction always pick one build.
-fn build_cmp(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
-    let ra = pkg_resolve::parse_release(&a.1);
-    let rb = pkg_resolve::parse_release(&b.1);
-    pkg_resolve::cmp_nvr(&a.0, ra, &b.0, rb)
-}
-
-/// Each subpackage leaf under `base` as its logical name (decoded from the
-/// on-disk encoding) and its directory. A leaf directly holds the
-/// `<v>/<r>/<arch>/pkg-meta` layout; anything else is a namespace dir.
-fn collect_subpkg_leaves(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), Error> {
-    if dir_has_pkg_meta_layout(dir) {
-        if let Ok(rel) = dir.strip_prefix(base) {
-            let encoded: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            // An undecodable dir is a pre-encoding leftover or foreign; skip it.
-            match repo_layout::decode_subpkg_path(&encoded.join("/")) {
-                Ok(logical) => out.push((logical, dir.to_path_buf())),
-                Err(e) => eprintln!("worker: skipping subpkg dir {} -- not a valid encoded path: {e}", dir.display()),
-            }
-        }
-        return Ok(());
-    }
-    for entry in read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            collect_subpkg_leaves(base, &entry.path(), out)?;
-        }
-    }
-    Ok(())
-}
-
-fn dir_has_pkg_meta_layout(dir: &Path) -> bool {
-    let Ok(versions) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for v in versions.flatten() {
-        if !v.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let Ok(releases) = std::fs::read_dir(v.path()) else {
-            continue;
-        };
-        for r in releases.flatten() {
-            if !r.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let Ok(arches) = std::fs::read_dir(r.path()) else {
-                continue;
-            };
-            if arches.flatten().any(|a| a.path().join("pkg-meta").is_file()) {
-                return true;
-            }
-        }
-    }
-    false
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn expand_build(
         names: &[String],
@@ -974,5 +839,93 @@ mod tests {
             expand(&["..".to_string()], Context::Host, &repos, &none, false),
             Err(Error::InvalidSpec(_))
         ));
+    }
+
+    fn seed(root: &Path, name: &str, subpkg: &str, ver: &str, rel: u64) {
+        let meta = repo_layout::pkgs_path(root, name, subpkg, ver, rel, "x86_64").unwrap();
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, b"x").unwrap();
+    }
+
+    /// A pkg-meta at `pkgs/<rel>/pkg-meta`, spelled exactly as given.
+    fn seed_raw(root: &Path, rel: &str) {
+        let d = root.join("pkgs").join(rel);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("pkg-meta"), b"x").unwrap();
+    }
+
+    fn nvr(v: &str, r: u32) -> Option<(String, u32)> {
+        Some((v.to_string(), r))
+    }
+
+    #[test]
+    fn a_stray_release_dir_is_no_build_to_expansion_either() {
+        // Assembly skips a release dir that is not a u32; expansion used to
+        // rank `abc` as release 0 of 2.0, choose it, and drop foo/dev.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed(root, "foo", "bin", "1.0", 1);
+        seed(root, "foo", "dev", "1.0", 1);
+        seed_raw(root, "foo/bin/2.0/abc/x86_64");
+        let none = BTreeMap::new();
+        assert_eq!(expand(&["foo".to_string()], Context::Build, &[root], &none, false).unwrap(), ["foo/bin", "foo/dev"]);
+        assert_eq!(max_available_nvr(root, "foo").unwrap(), nvr("1.0", 1));
+        assert_eq!(sole_unpinned_nvr(root, "foo").unwrap(), nvr("1.0", 1));
+    }
+
+    #[test]
+    fn max_and_sole_nvr_over_absent_single_and_several_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(max_available_nvr(root, "foo").unwrap(), None);
+        assert_eq!(sole_unpinned_nvr(root, "foo").unwrap(), None);
+
+        seed(root, "foo", "bin", "1.0", 9);
+        seed(root, "foo", "lib", "1.0", 9);
+        assert_eq!(max_available_nvr(root, "foo").unwrap(), nvr("1.0", 9));
+        assert_eq!(sole_unpinned_nvr(root, "foo").unwrap(), nvr("1.0", 9), "one build in two subpkgs is still one");
+
+        seed(root, "foo", "bin", "1.0", 11);
+        seed(root, "foo", "bin", "1.0~rc1", 20);
+        assert_eq!(max_available_nvr(root, "foo").unwrap(), nvr("1.0", 11), "11 over 9, 1.0 over 1.0~rc1");
+        assert_eq!(sole_unpinned_nvr(root, "foo").unwrap(), None, "current is a named pointer, never a computed max");
+    }
+
+    #[test]
+    fn an_undecodable_leaf_is_skipped_and_owns_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hi = tmp.path().join("hi");
+        let lo = tmp.path().join("lo");
+        seed(&hi, "foo", "bin", "1.0", 1);
+        seed_raw(&hi, "foo/b\\x41d/1.0/1/x86_64");
+        assert_eq!(subpackages_of(&hi, "foo", None).unwrap(), ["bin"]);
+
+        // A repo whose only leaf does not decode carries nothing, even at the pin.
+        std::fs::remove_dir_all(hi.join("pkgs/foo/bin")).unwrap();
+        seed(&lo, "foo", "bin", "1.0", 1);
+        seed(&lo, "foo", "dev", "1.0", 1);
+        let mut pins = BTreeMap::new();
+        pins.insert("foo".to_string(), ("1.0".to_string(), 1));
+        assert!(subpackages_of(&hi, "foo", pins.get("foo")).unwrap().is_empty());
+        let specs = expand(&["foo".to_string()], Context::Build, &[&hi, &lo], &pins, false).unwrap();
+        assert_eq!(specs, ["foo/bin", "foo/dev"]);
+    }
+
+    #[test]
+    fn walkers_and_explicit_specs_refuse_unsafe_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed(root, "foo", "bin", "1.0", 1);
+        assert!(matches!(subpackages_of(root, "..", None), Err(Error::InvalidSpec(_))));
+        assert!(matches!(max_available_nvr(root, ".."), Err(Error::InvalidSpec(_))));
+        assert!(matches!(sole_unpinned_nvr(root, "a/b"), Err(Error::InvalidSpec(_))));
+        let none = BTreeMap::new();
+        for spec in ["../x/bin", "foo/../x", "foo/", "/abs/bin", "foo/a//b"] {
+            assert!(
+                matches!(expand(&[spec.to_string()], Context::Host, &[root], &none, false), Err(Error::InvalidSpec(ref s)) if s == spec),
+                "{spec}"
+            );
+        }
+        assert_eq!(expand(&["foo/lang/fr".to_string()], Context::Host, &[root], &none, false).unwrap(), ["foo/lang/fr"]);
     }
 }
