@@ -11,6 +11,7 @@ pub fn pin(ctx: &Ctx, args: PinArgs) -> Result<(), Error> {
     if args.names.is_empty() {
         return list(ctx);
     }
+    let _lock = local_pins::lock(&ctx.pins_dir)?;
     let pins = local_pins::load_for(ctx)?;
     drop_stale(&pins);
     let state =
@@ -74,6 +75,7 @@ pub fn unpin(ctx: &Ctx, args: UnpinArgs) -> Result<(), Error> {
     if args.names.is_empty() && !args.all {
         return Err(Error::InvalidArg("name the packages to unpin, or pass --all".into()));
     }
+    let _lock = local_pins::lock(&ctx.pins_dir)?;
     let pins = local_pins::load_for(ctx)?;
     drop_stale(&pins);
     let wanted: BTreeSet<&str> = if args.all {

@@ -248,7 +248,10 @@ fn a_transient_rollback_pins_nothing() {
     let w = World::new();
     w.rollback(None, true).unwrap();
     assert_eq!(w.version_of("up").as_deref(), Some("1.0"));
-    assert!(std::fs::read_dir(&w.pins_d).map_or(true, |mut d| d.next().is_none()));
+    let toml = |d: &Path| {
+        std::fs::read_dir(d).map_or(0, |d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "toml")).count())
+    };
+    assert_eq!(toml(&w.pins_d), 0, "no pins file");
     let plan = w.json(&["--json", "upgrade", "--dry-run"]);
     assert_eq!(upgrades(&plan), ["up"], "the next upgrade moves it forward again");
 }
@@ -423,4 +426,53 @@ fn an_empty_rollback_pins_file_is_reported_and_writes_leave_no_tmp() {
     std::fs::write(w.pins_d.join("rollback-3.toml"), "").unwrap();
     let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
     assert!(stderr(&out).contains("pins were lost in a crash"), "{}", stderr(&out));
+}
+
+/// F5: two writers of pins.d at once lost one update.
+#[test]
+fn concurrent_pins_of_different_names_both_survive() {
+    let w = World::new();
+    w.rollback(None, true).unwrap();
+    for _ in 0..5 {
+        let _ = std::fs::remove_file(w.pins_d.join("local.toml"));
+        std::thread::scope(|s| {
+            let a = s.spawn(|| w.pkg(&["pin", "up"]));
+            let b = s.spawn(|| w.pkg(&["pin", "keep"]));
+            for out in [a.join().unwrap(), b.join().unwrap()] {
+                assert!(out.status.success(), "{}", stderr(&out));
+            }
+        });
+        let pins = pins_file(&w.pins_d, "local.toml");
+        assert!(pins.contains("name = \"up\"") && pins.contains("name = \"keep\""), "{pins}");
+    }
+}
+
+/// F5: a rollback writes its pins before its commit; a `pkg pin` in that
+/// window used to delete them as "never committed".
+#[test]
+fn a_pin_waits_for_the_pins_lock_before_dropping_stale_files() {
+    let w = World::new();
+    let lock = pkg_cli::common::local_pins::lock(&w.pins_d).unwrap();
+    std::fs::write(w.pins_d.join("rollback-3.toml"), "[[pin]]\nname = \"up\"\nversion = \"1.0\"\nrelease = 1\n")
+        .unwrap();
+    let mut child = std::process::Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&w.repos_d)
+        .arg("--pins-dir")
+        .arg(&w.pins_d)
+        .arg("--state-root")
+        .arg(&w.state)
+        .arg("--config")
+        .arg(support::empty_config())
+        .args(["pin", "keep"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "pin did not wait for the lock");
+    assert!(w.pins_d.join("rollback-3.toml").is_file(), "removed while the lock was held");
+    drop(lock);
+    assert!(child.wait().unwrap().success());
+    assert!(!w.pins_d.join("rollback-3.toml").exists(), "still never committed, so removed now");
 }

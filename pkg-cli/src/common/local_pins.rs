@@ -217,6 +217,36 @@ fn stale(h: &pkg_state::History, seq: u64, file: &Path) -> Option<String> {
         .then(|| format!("transaction #{seq} is not the rollback that wrote it"))
 }
 
+/// Held over every read-modify-write of pins.d: `pkg pin` and `pkg unpin`
+/// for their whole run, a rollback from before its apply until after its
+/// commit, so a concurrent writer neither loses an update nor deletes a
+/// rollback's pins as "never committed" while that commit is in flight.
+pub struct PinsLock {
+    _file: std::fs::File,
+}
+
+pub fn lock(dir: &Path) -> Result<PinsLock, Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { path, source }
+    };
+    std::fs::create_dir_all(dir).map_err(io(dir))?;
+    // Not *.toml, so the loader never reads it.
+    let path = dir.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .map_err(io(&path))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|e| io(&path)(e.into()))?;
+    Ok(PinsLock { _file: file })
+}
+
 /// Write `pins` to `dir/name` atomically, or remove the file when empty.
 pub fn write(dir: &Path, name: &str, header: &str, pins: &[Pin]) -> Result<(), Error> {
     let path = dir.join(name);

@@ -54,6 +54,8 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     // Rollbacks newer than the target are being undone, and their pins
     // with them.
     let undone = undone_pins(&h, to, &ctx.pins_dir);
+    // A dry run writes nothing, and runs without root.
+    let _lock = (!args.dry_run).then(|| local_pins::lock(&ctx.pins_dir)).transpose()?;
     let mut pins = local_pins::load_for(ctx)?;
     pins.by_name.retain(|_, l| !undone.contains(&l.file));
 
@@ -114,9 +116,14 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
 
     let pins_dir = ctx.pins_dir.clone();
     let hook_pins = new_pins.clone();
+    let written: std::sync::Arc<std::sync::Mutex<Option<u64>>> = Default::default();
+    let hook_written = written.clone();
     let before_commit = pkg_install::BeforeCommit(Box::new(move |seq, txn: &mut pkg_state::TxnContext| {
         if hook_pins.is_empty() {
             return Ok(());
+        }
+        if let Ok(mut w) = hook_written.lock() {
+            *w = Some(seq);
         }
         let name = local_pins::rollback_file(seq);
         let pins: Vec<Pin> = hook_pins
@@ -176,11 +183,21 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         ..Default::default()
     };
     let applied = super::upgrade::apply_goals_with(ctx, &located.index, &manifests, &*store, goals, &run);
-    // A failed commit leaves no rollback record, so the pins it may have
-    // written are already ignored as never committed; drop them now.
+    // A failed commit leaves no rollback record, so the pins its hook may
+    // have written are already ignored as never committed; drop them now.
+    let hook_seq = written.lock().ok().and_then(|w| *w);
+    if let (Err(_), Some(seq)) = (&applied, hook_seq) {
+        let committed = pkg_state::open_readonly(&ctx.state_root)
+            .and_then(|s| s.history())
+            .is_ok_and(|h| h.record(seq).is_some());
+        if !committed {
+            let _ = std::fs::remove_file(ctx.pins_dir.join(local_pins::rollback_file(seq)));
+        }
+    }
     if applied.is_err() || args.dry_run {
         return applied;
     }
+    // Cleanup only: history already says these are undone.
     for f in &undone {
         if let Err(e) = std::fs::remove_file(f) {
             eprintln!("warning: could not remove {}: {e}", f.display());
