@@ -3,6 +3,7 @@
 mod common;
 
 use common::sha256_hex;
+use pkg_format::provenance;
 use dispatch_tui::error::Error;
 use dispatch_tui::ops::gc::{self, DEFAULT_MIN_AGE};
 use dispatch_tui::ops::topology::Topology;
@@ -95,7 +96,70 @@ fn age(path: &Path, by: Duration) {
 }
 
 fn data(plan: &gc::Plan) -> &gc::Store {
-    plan.stores.iter().find(|s| s.store == "data").unwrap()
+    store(plan, "data")
+}
+
+fn store<'a>(plan: &'a gc::Plan, name: &str) -> &'a gc::Store {
+    plan.stores.iter().find(|s| s.store == name).unwrap()
+}
+
+/// A content-addressed blob under `<store>/`, aged by `by`.
+fn sharded(root: &Path, store: &str, bytes: &[u8], by: Duration) -> (String, PathBuf) {
+    let sha = sha256_hex(bytes);
+    let dir = root.join(store).join(&sha[..2]).join(&sha[2..4]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(&sha);
+    std::fs::write(&path, bytes).unwrap();
+    age(&path, by);
+    (sha, path)
+}
+
+/// A stub-less (retracted) 1.1.0 record pinning one MIT source and one
+/// license reference, both aged past the default window.
+fn retracted_record(root: &Path, published: u64, by: Duration) -> PathBuf {
+    let old = DEFAULT_MIN_AGE * 2;
+    let (src, _) = sharded(root, "sources", b"ca-trust-1.1.0.tar.xz", old);
+    let (lic, _) = sharded(root, "license-refs", b"MIT text", old);
+    let record = provenance::Record {
+        buildroot: provenance::Header {
+            kind: provenance::KIND.to_string(),
+            schema: provenance::SCHEMA,
+            build_id: "01TESTBUILDID".to_string(),
+            registry: "buildroot".to_string(),
+            registry_sha: String::new(),
+            buildroot_repo: "Buildroot-1.1".to_string(),
+            source_date_epoch: 0,
+            published,
+            env_fingerprint: String::new(),
+            winning_probe: "make".to_string(),
+            builder: "ur".into(),
+            builder_version: "v0-test".into(),
+            probe_policy_sha256: String::new(),
+        },
+        recipe: provenance::RecipeSection {
+            name: "ca-trust".into(),
+            version: "1.1.0".into(),
+            release: 1,
+            source_sha256: String::new(),
+            recipe_bundle_sha256: None,
+        },
+        input: Vec::new(),
+        output: Vec::new(),
+        sources: vec![provenance::SourceEntry {
+            name: "ca-trust-1.1.0.tar.xz".into(),
+            sha256: src,
+            spdx: "MIT".into(),
+            verified_by: String::new(),
+            key_fpr: String::new(),
+            sig_created: None,
+        }],
+        license_ref: vec![provenance::LicenseRef {
+            spdx: "MIT".into(),
+            sha256: lic,
+        }],
+        signature: None,
+    };
+    sharded(root, "provenance", &record.signed_bytes(), by).1
 }
 
 #[test]
@@ -176,4 +240,46 @@ fn min_age_parses_hours_and_days_and_holds_the_floor() {
     for bad in ["0h", "0d", "30m", "h", "", "-1h", "x"] {
         assert!(gc::parse_min_age(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn every_store_is_tallied_and_apply_reaps_what_the_plan_counts() {
+    let fx = fixture();
+    let old = DEFAULT_MIN_AGE * 2;
+    for p in [blob(&fx.root, "bin-1.1.0"), blob(&fx.root, "debug-1.1.0")] {
+        age(&p, old);
+    }
+    // No published stamp, written two years ago: past the MIT window, so it reaps.
+    let record = retracted_record(&fx.root, 0, Duration::from_secs(2 * 365 * 86400));
+    let (_, stray_src) = sharded(&fx.root, "sources", b"stray.tar.xz", old);
+    let (_, young_lic) = sharded(&fx.root, "license-refs", b"fresh text", Duration::ZERO);
+
+    let plan = gc::plan(&fx.topo, REPO, DEFAULT_MIN_AGE).unwrap();
+    assert_eq!(data(&plan).reap, 2);
+    let sources = store(&plan, "sources");
+    assert_eq!((sources.reap, sources.young), (1, 0), "the record still roots its own source");
+    assert_eq!(sources.reap_bytes, b"stray.tar.xz".len() as u64);
+    let lic = store(&plan, "license-refs");
+    assert_eq!((lic.reap, lic.young), (0, 1));
+    assert_eq!(plan.orphan_records, 1);
+
+    let stats = gc::apply(&plan).unwrap();
+    assert_eq!(stats.deleted, plan.reap() + plan.orphan_records);
+    assert!(!record.exists() && !stray_src.exists());
+    assert!(young_lic.exists());
+}
+
+#[test]
+fn a_record_inside_its_license_window_is_held_not_reaped() {
+    let fx = fixture();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let record = retracted_record(&fx.root, now, DEFAULT_MIN_AGE * 2);
+    let plan = gc::plan(&fx.topo, REPO, DEFAULT_MIN_AGE).unwrap();
+    assert_eq!(plan.orphan_records, 1);
+    let stats = gc::apply(&plan).unwrap();
+    assert_eq!(stats.deleted, plan.reap(), "the plan counts the record, gc holds it");
+    assert!(record.exists());
 }
