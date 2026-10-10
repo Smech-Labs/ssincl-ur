@@ -231,6 +231,23 @@ fn history_export_writes_the_installed_set_after_that_transaction() {
     assert!(e.contains("no transaction #7") && e.contains("#1 to #2"), "{e}");
 }
 
+/// S2 of the 2026-10-06 pkg-cli review: root writing the export where
+/// someone else planted a link wrote through it onto their target.
+#[test]
+fn history_export_replaces_a_planted_link_instead_of_writing_through_it() {
+    let w = World::new();
+    w.install(&["libfoo"]);
+    let sentinel = w.state.join("sentinel");
+    std::fs::write(&sentinel, "keep").unwrap();
+    let out = w.state.join("exported.pins.toml");
+    std::os::unix::fs::symlink(&sentinel, &out).unwrap();
+    let args = pkg_cli::cli::HistoryExportArgs { seq: 1, output: Some(out.clone()) };
+    pkg_cli::cmd::history::export(&w.ctx(), args).expect("export");
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "keep");
+    assert!(std::fs::symlink_metadata(&out).unwrap().is_file());
+    pkg_cli::common::offline_pins::PinsFile::read(&out).unwrap();
+}
+
 #[test]
 fn removing_a_dangling_root_is_a_recorded_roots_change() {
     let w = World::new();
