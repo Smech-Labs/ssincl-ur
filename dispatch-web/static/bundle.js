@@ -3702,6 +3702,7 @@
     let phaseNote = null;
     let jobFailed = false;
     let jobState = null;
+    let ended = false;
     const phaseSlot = h("div", { class: "phase-pane" }, h("h2", null, "build phase"));
     const phaseStripSlot = h("div");
     phaseSlot.appendChild(phaseStripSlot);
@@ -3858,6 +3859,15 @@
           if (failedNow !== jobFailed) {
             jobFailed = failedNow;
             updatePhaseStrip();
+          }
+          // The meta table and the cancel button were drawn for a live
+          // job: redraw once it ends, or cancel offers itself and then
+          // 409s. Only from a page drawn while the job ran, so the
+          // redrawn page's own replay of this event does not loop.
+          const to = String(ev.to).toLowerCase();
+          if (!ended && isCancellableState(jobState || "") && !isCancellableState(to) && root.isConnected) {
+            ended = true;
+            route({ keepScroll: true, soft: true });
           }
         }
       },
