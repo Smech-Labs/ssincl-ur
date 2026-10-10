@@ -13324,11 +13324,13 @@
       // part of the newest sweep and the review queue silently showed 8
       // of 10 packages. A review surface that truncates is worse than
       // one that errors: it reads as "you are done".
+      const MALWARE_QUEUE_LIMIT = 500;
       const [scans, stats] = await Promise.all([
-        apiGet("/malware/v1/scans?status=NeedsReview&limit=500"),
+        apiGet(`/malware/v1/scans?status=NeedsReview&limit=${MALWARE_QUEUE_LIMIT}`),
         apiGet("/malware/v1/stats").catch(() => null),
       ]);
       clear(slot);
+      if ((scans || []).length >= MALWARE_QUEUE_LIMIT) slot.appendChild(truncatedNote(MALWARE_QUEUE_LIMIT));
       slot.appendChild(renderMalwareScans(scans || [], stats));
     } catch (e) {
       clear(slot);
@@ -13798,6 +13800,12 @@
   // a page.
   const CVE_CORPUS_LIMIT = 10000;
 
+  // A review queue that came back exactly at its limit has more behind it,
+  // and a truncated queue reads as "you are done".
+  function truncatedNote(limit) {
+    return h("p", { class: "err" }, `showing the first ${limit}; more exist and are not shown`);
+  }
+
   async function viewCveGroups() {
     const root = h("section");
     root.appendChild(h("h1", null, "CVE"));
@@ -13818,6 +13826,7 @@
       const groups = (await apiGet(`/cve/v1/groups?limit=${CVE_CORPUS_LIMIT}`)) || [];
       clear(reviewSlot);
       clear(auditSlot);
+      if (groups.length >= CVE_CORPUS_LIMIT) reviewSlot.appendChild(truncatedNote(CVE_CORPUS_LIMIT));
       const parts = renderCveGroups(groups, pkgMap);
       reviewSlot.appendChild(parts.review);
       auditSlot.appendChild(parts.audit);
@@ -14204,9 +14213,16 @@
     );
     if (active) {
       actions.appendChild(
-        decideBtn("revert to default", "", async () =>
-          apiDelete(`/cve/v1/lines/${encodeURIComponent(g.source_name)}`),
-        ),
+        decideBtn("revert to default", "", async () => {
+          const ok = await modalConfirm({
+            title: "revert the branch line",
+            message: `Drop ${g.source_name}'s branch line and go back to the default?`,
+            confirmLabel: "revert",
+            danger: true,
+          });
+          if (!ok) return false;
+          return apiDelete(`/cve/v1/lines/${encodeURIComponent(g.source_name)}`);
+        }),
       );
     }
     return h(
@@ -14247,6 +14263,14 @@
                 title: `remove alias ${al}`,
                 onclick: async (ev) => {
                   ev.preventDefault();
+                  // A missing alias is a silent false negative: confirm.
+                  const ok = await modalConfirm({
+                    title: "remove alias",
+                    message: `Remove the alias ${al} from ${g.source_name}?`,
+                    confirmLabel: "remove",
+                    danger: true,
+                  });
+                  if (!ok) return;
                   try {
                     await apiDelete(
                       `/cve/v1/aliases/${encodeURIComponent(g.source_name)}/${encodeURIComponent(al)}`,
