@@ -174,3 +174,15 @@ fn a_url_repo_is_read_over_http() {
     let (code, out) = run(&dir.path().join("state"), &[&url], &[]);
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn a_knob_that_is_not_whole_seconds_is_a_config_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let stale = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    for (k, v) in [("MIN_LEFT_SECS", "2d"), ("REPEAT_SECS", "6h")] {
+        let (code, out) = run(&dir.path().join("state"), &[&stale], &[(k, v)]);
+        assert_eq!(code, 2, "{k}={v}: {out}");
+        assert!(out.contains(&format!("{k} must be whole seconds")), "{out}");
+        assert!(!out.contains("ALERT"), "{out}");
+    }
+}

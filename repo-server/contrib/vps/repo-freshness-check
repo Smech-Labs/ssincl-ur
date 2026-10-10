@@ -26,6 +26,16 @@ set -u
 : "${REPEAT_SECS:=21600}"
 : "${STATE_DIR:=/var/lib/repo-freshness-check}"
 
+for knob in MIN_LEFT_SECS REPEAT_SECS; do
+    eval "val=\$$knob"
+    case $val in
+        '' | *[!0-9]*)
+            echo "repo-freshness-check: $knob must be whole seconds, got '$val'" >&2
+            exit 2
+            ;;
+    esac
+done
+
 if [ -z "${REPOS:-}" ]; then
     echo "repo-freshness-check: REPOS is empty" >&2
     exit 2
