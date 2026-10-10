@@ -43,13 +43,40 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
     keys_of(name, &roots)
 }
 
-/// The chain from `1.root.json`, if it passes through `anchor` byte for byte.
-/// An install pinned at the newest root still holds packages the clerks
-/// before it signed; each older root is vouched for by the root signature
-/// its successor carries.
+/// The chain from `1.root.json`, if it passes through `anchor` byte for byte
+/// and every root before the anchor is vouched for by its successor. An
+/// install pinned at the newest root still holds packages the clerks before
+/// it signed, but those roots come from the mirror.
 fn full_chain_through(url: &str, anchor: &[u8]) -> Option<Vec<Vec<u8>>> {
     let chain = pkg_fetch_blob::fetch_root_chain(url).ok()?;
-    chain.iter().any(|r| r.as_slice() == anchor).then_some(chain)
+    let at = chain.iter().position(|r| r.as_slice() == anchor)?;
+    (0..at).all(|k| vouched_by_successor(&chain[k], &chain[k + 1])).then_some(chain)
+}
+
+/// Every key `older`'s root role lists signed `newer`. Forward verification
+/// only proves `newer` carries signatures from keys `older` declares, and a
+/// forged `older` declares its own: alongside a real signer of `newer`, a
+/// rogue key that self-signs it would pass, and so would every targets key
+/// it enrolls.
+fn vouched_by_successor(older: &[u8], newer: &[u8]) -> bool {
+    let (Ok(older), Ok(newer)) =
+        (pkg_tuf::Signed::<pkg_tuf::Root>::parse(older), pkg_tuf::Signed::<pkg_tuf::Root>::parse(newer))
+    else {
+        return false;
+    };
+    let (Ok(role), Ok(msg)) = (older.signed.role(pkg_tuf::RoleName::Root), newer.signing_bytes()) else {
+        return false;
+    };
+    role.keyids.iter().all(|id| {
+        let Some(public) = older.signed.keys.get(id).and_then(|k| k.check_ed25519().ok()) else {
+            return false;
+        };
+        newer.signatures.iter().any(|s| {
+            s.keyid == *id
+                && pkg_sign::Signature::from_hex(&s.sig)
+                    .is_ok_and(|sig| pkg_sign::verify_bytes(&public, &msg, &sig).is_ok())
+        })
+    })
 }
 
 fn local_chain(name: &str, metadata: &Path) -> Result<Vec<Vec<u8>>, Error> {
@@ -79,16 +106,9 @@ fn keys_of(name: &str, roots: &[Vec<u8>]) -> Result<Vec<String>, Error> {
     let mut prev: Option<pkg_tuf::Root> = None;
     let mut keys = BTreeSet::new();
     for bytes in roots {
+        // verify_root also refuses anything but prev.version + 1.
         let root = pkg_tuf::verify_root(bytes, prev.as_ref())
             .map_err(|e| Error::Repo(format!("{name}: root chain does not verify: {e}")))?;
-        if let Some(p) = &prev
-            && root.version != p.version + 1
-        {
-            return Err(Error::Repo(format!(
-                "{name}: root version {} follows {}; a chain moves one version at a time",
-                root.version, p.version
-            )));
-        }
         let role = root
             .role(pkg_tuf::RoleName::Targets)
             .map_err(|e| Error::Repo(format!("{name}: root v{}: {e}", root.version)))?;
@@ -189,14 +209,19 @@ mod tests {
         assert!(e.contains("1.root.json not found") && e.contains("trust_key"), "{e}");
     }
 
-    /// A loopback mirror serving `metadata/<v>.root.json` for `roots` at
-    /// versions `first..`, 404 for anything else.
     fn sorted(mut keys: Vec<String>) -> Vec<String> {
         keys.sort();
         keys
     }
 
+    /// A loopback mirror serving `metadata/<v>.root.json` for `roots` at
+    /// versions `first..`, 404 for anything else.
     fn mirror(first: u64, roots: Vec<Vec<u8>>) -> String {
+        mirror_with(first, roots, "404 Not Found")
+    }
+
+    /// [`mirror`], answering `older` for the versions below `first`.
+    fn mirror_with(first: u64, roots: Vec<Vec<u8>>, older: &'static str) -> String {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -210,15 +235,15 @@ mod tests {
                     if let Some(rest) = line.strip_prefix("GET ") {
                         path = rest.split(' ').next().unwrap_or("").to_string();
                     } else if line == "\r\n" {
-                        let body = path
+                        let v = path
                             .strip_prefix("/metadata/")
                             .and_then(|f| f.strip_suffix(".root.json"))
-                            .and_then(|v| v.parse::<u64>().ok())
-                            .and_then(|v| v.checked_sub(first))
-                            .and_then(|i| roots.get(i as usize));
+                            .and_then(|v| v.parse::<u64>().ok());
+                        let body = v.and_then(|v| v.checked_sub(first)).and_then(|i| roots.get(i as usize));
+                        let missing = if v.is_some_and(|v| v < first) { older } else { "404 Not Found" };
                         let head = match body {
                             Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", b.len()),
-                            None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                            None => format!("HTTP/1.1 {missing}\r\nContent-Length: 0\r\n\r\n"),
                         };
                         let _ = conn.write_all(head.as_bytes());
                         if let Some(b) = body {
@@ -276,6 +301,77 @@ mod tests {
         let rogue = signer(9);
         let (_tmp, cfg) = url_repo(mirror(1, vec![root(1, &rogue, &rogue, &[&rogue])]), &chain[1]);
         assert_eq!(targets_keys(&cfg).unwrap(), vec![hex(3)]);
+    }
+
+    /// S1 of the 2026-10-06 pkg-cli review: a forged root before the anchor
+    /// naming a real signer of its successor plus a rogue key passed the
+    /// forward walk, and every targets key it enrolled was trusted.
+    #[test]
+    fn a_forged_root_before_the_anchor_cannot_enroll_a_rogue_key() {
+        let chain = rotated();
+        let (online, offline, rogue) = (signer(1), signer(2), signer(9));
+        let mut v1 = Root::new(1, "2099-01-01T00:00:00Z".into());
+        pkg_tuf::enroll(&mut v1, RoleName::Root, &online).unwrap();
+        pkg_tuf::enroll(&mut v1, RoleName::Root, &rogue).unwrap();
+        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut v1, role, &rogue).unwrap();
+        }
+        let forged = rogue.sign_role(v1).unwrap().to_json_bytes().unwrap();
+        pkg_tuf::verify_root(&forged, None).unwrap();
+        let (_tmp, cfg) = url_repo(mirror(1, vec![forged.clone(), chain[1].clone(), chain[2].clone()]), &chain[1]);
+        let keys = targets_keys(&cfg).unwrap();
+        assert!(!keys.contains(&hex(9)), "rogue key trusted: {keys:?}");
+        assert_eq!(keys, sorted(vec![hex(3), hex(4)]), "fell back to the walk from the anchor");
+
+        // Two forged roots in front of a v3 anchor: v2 names the real v3
+        // signer plus the rogue, v1 the rogue alone.
+        let mut v2 = Root::new(2, "2099-01-01T00:00:00Z".into());
+        pkg_tuf::enroll(&mut v2, RoleName::Root, &offline).unwrap();
+        pkg_tuf::enroll(&mut v2, RoleName::Root, &rogue).unwrap();
+        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut v2, role, &rogue).unwrap();
+        }
+        let f2 = rogue.sign_role(v2).unwrap().to_json_bytes().unwrap();
+        let f1 = root(1, &rogue, &rogue, &[&rogue]);
+        let (_tmp, cfg) = url_repo(mirror(1, vec![f1, f2, chain[2].clone()]), &chain[2]);
+        let keys = targets_keys(&cfg).unwrap();
+        assert!(!keys.contains(&hex(9)), "rogue key trusted: {keys:?}");
+    }
+
+    #[test]
+    fn a_mirror_that_errors_on_the_older_roots_walks_from_the_anchor() {
+        let chain = rotated();
+        let (_tmp, cfg) =
+            url_repo(mirror_with(2, chain[1..].to_vec(), "500 Internal Server Error"), &chain[1]);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
+    }
+
+    #[test]
+    fn an_unreadable_root_is_an_error_not_the_end_of_the_chain() {
+        let (tmp, cfg) = path_repo(&rotated()[..1]);
+        std::fs::create_dir(tmp.path().join("metadata/2.root.json")).unwrap();
+        assert!(matches!(targets_keys(&cfg), Err(Error::Io { .. })));
+    }
+
+    #[test]
+    fn a_version_gap_does_not_verify() {
+        let chain = rotated();
+        let e = keys_of("Dev", &[chain[0].clone(), chain[2].clone()]).unwrap_err().to_string();
+        assert!(e.contains("does not verify"), "{e}");
+        // On disk the walk stops at the first missing version.
+        let (tmp, cfg) = path_repo(&chain[..1]);
+        std::fs::write(tmp.path().join("metadata/3.root.json"), &chain[2]).unwrap();
+        assert_eq!(targets_keys(&cfg).unwrap(), vec![hex(1)]);
+    }
+
+    #[test]
+    fn a_path_chain_past_the_bound_is_refused() {
+        let (tmp, cfg) = path_repo(&[]);
+        for v in 1..=MAX_ROOTS {
+            std::fs::write(tmp.path().join(format!("metadata/{v}.root.json")), b"").unwrap();
+        }
+        let e = targets_keys(&cfg).unwrap_err().to_string();
+        assert!(e.contains("exceeds"), "{e}");
     }
 
     #[test]
