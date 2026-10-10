@@ -73,12 +73,13 @@ would skip it.
 
 Takes every installed subpackage in the pins file, converges it onto what
 this host's chain pins for it, resolves the closure, and bundles the packages
-whose bytes the air-gapped system doesn't already have.
+the air-gapped system isn't already at.
 
-"Doesn't already have" is decided on the payload digest alone. That's the same
-rule pkg-upgrade(1) converges by. A release bump that rebuilt byte-for-byte
-identical isn't work, and shipping it would just be freight that the other side
-declines to install.
+"Already at" means the same payload digest and the same version and release.
+That's the same rule pkg-upgrade(1) converges by. A release bump that rebuilt
+byte-for-byte identical still ships, payload included: the other side has to
+move its recorded version, or a sibling that requires the new one exactly is
+left stranded. Applying it rewrites the label and extracts nothing.
 
 The delta is decided per package name, though. If a name moves, every one of
 its subpackages ships, including the ones that didn't change. A pin names a

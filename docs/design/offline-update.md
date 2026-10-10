@@ -121,7 +121,7 @@ C resolves against its own chain, exactly as an online `pkg upgrade` on A would:
    member rather than having to be inferred. This is also why C never needs to
    reconstruct A's manifests, and never pays for a full-history index.
 3. Ship a name when any of its resolved subpkgs is absent from the pins file or
-   differs in **payload digest**.
+   differs in **payload digest** or in **`(version, release)`**.
 
 ### Goals are per installed subpkg, not per name
 
@@ -133,19 +133,27 @@ have them. On the dogfood VM that turned 211 installed subpkgs into 2166 goals
 and a 1.9 GiB bundle -- nine tenths of it artifacts the receiving side would
 refuse to install anyway, since `pkg upgrade` never installs a fresh subpkg.
 
-### The delta test is the digest, and only the digest
+### The delta test is the digest and the label
 
-Step 3 compares payload digests. Not `(version, release)` as well: that is the
-same rule `pkg upgrade` converges by, and any stricter test ships artifacts the
-receiving side then declines to install, because its resolver skips a converge
-goal whose digest already matches.
+Step 3 ships a name when a subpkg's payload digest differs **or** its
+`(version, release)` does. The label half is the same rule `pkg upgrade`
+converges by ([`pkg-resolve.md`](../components/pkg-resolve.md)): a goal is
+satisfied only on digest and label, and a pin that moved a package to an
+N-V-R whose bytes reproduced exactly is a same-digest upgrade pair --
+metadata work, no payload work. The installed manifest is the record the next
+resolution matches a `=<version>` require against, so a label left behind
+strands a sibling that moved.
 
-The case is real, not theoretical. On the dogfood VM, `systemd` 261.2-5 and
-261.2-6 are byte-identical, as are `dbus` -15 and -16 and `tzdata` 2026c-1 and
--2: release bumps that reproduced. An N-V-R-aware test called 11 names moved
-where 4 had; worse, it would have called them moved on *every* round trip
-forever, since applying the bundle changes nothing and leaves A's recorded
-N-V-R exactly where it was. A permanent, self-renewing delta.
+The bundle ships such a name like any other, payloads included, even though
+they are the bytes A already has. The bundle stays a self-contained one-repo
+chain that verifies on its own, and A's resolver, seeing the same digest under
+a new label, rewrites the label without extracting anything.
+
+This replaced a digest-only test, written when convergence still elided a
+same-digest goal: it skipped `ncurses` 6.6-19 -> 6.6-20 (byte-identical), wrote
+no bundle, and left A offered an update the air gap could never deliver. The
+self-renewing delta that test guarded against is gone with the elision: once
+applied, the bundle has moved A's labels, and the next round trip is empty.
 
 ### The delta is name-granular, and must be
 
