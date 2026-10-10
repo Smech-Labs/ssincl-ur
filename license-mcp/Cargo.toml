@@ -26,6 +26,20 @@ path = "src/bin/license-api.rs"
 name = "license-opinion"
 path = "src/bin/license-opinion.rs"
 
+# The write-capable examples carry tests against a temp journal or dir;
+# `cargo test` runs them (every other example is only built).
+[[example]]
+name = "backfill_group_keys"
+test = true
+
+[[example]]
+name = "retriage_backlog"
+test = true
+
+[[example]]
+name = "seed_header_corpus"
+test = true
+
 [dependencies]
 version-stamp = { path = "../version-stamp" }
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus

@@ -541,8 +541,9 @@ impl Journal {
     /// leaves them grouping byte-identically -- correct but useless on a
     /// backlog. Idempotent, and safe to re-run after a `grant_key`
     /// change: the key is review-queue metadata only, so a rewrite
-    /// cannot alter a verdict, a pattern, or an aggregate.
-    pub fn backfill_group_keys(&self) -> Result<(usize, usize), Error> {
+    /// cannot alter a verdict, a pattern, or an aggregate. `apply = false`
+    /// counts the rewrites without writing.
+    pub fn backfill_group_keys(&self, apply: bool) -> Result<(usize, usize), Error> {
         let mut rows = Vec::new();
         {
             let mut stmt = self
@@ -567,11 +568,14 @@ impl Journal {
             if fresh == old {
                 continue;
             }
+            changed += 1;
+            if !apply {
+                continue;
+            }
             tx.execute(
                 "UPDATE unknowns SET group_key = ?1 WHERE id = ?2",
                 params![&fresh, &id],
             )?;
-            changed += 1;
         }
         tx.commit()?;
         Ok((visited, changed))
@@ -2564,14 +2568,16 @@ See the accompanying LICENSE file for the full text.
 
         // Inserts already key themselves, so a fresh journal backfills
         // to zero changes -- the property that makes re-running safe.
-        assert_eq!(j.backfill_group_keys().unwrap(), (1, 0));
+        assert_eq!(j.backfill_group_keys(true).unwrap(), (1, 0));
 
         // A pre-0008 row (empty key) is the case that needs rewriting.
         j.conn
             .execute("UPDATE unknowns SET group_key = ''", [])
             .unwrap();
-        assert_eq!(j.backfill_group_keys().unwrap(), (1, 1));
-        assert_eq!(j.backfill_group_keys().unwrap(), (1, 0));
+        assert_eq!(j.backfill_group_keys(false).unwrap(), (1, 1));
+        assert_eq!(j.backfill_group_keys(false).unwrap(), (1, 1), "dry run wrote");
+        assert_eq!(j.backfill_group_keys(true).unwrap(), (1, 1));
+        assert_eq!(j.backfill_group_keys(true).unwrap(), (1, 0));
 
         let groups = j.list_unresolved_groups(None).unwrap();
         assert_eq!(groups.len(), 1);

@@ -20,12 +20,15 @@ use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let (Some(src), Some(out)) = (args.next(), args.next()) else {
+    let (Some(src), Some(out), None) = (args.next(), args.next(), args.next()) else {
         eprintln!("usage: seed_header_corpus <license-list-data dir> <out dir>");
         std::process::exit(2);
     };
-    let details = Path::new(&src).join("json/details");
-    let out = Path::new(&out);
+    run(Path::new(&src), Path::new(&out))
+}
+
+fn run(src: &Path, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let details = src.join("json/details");
     std::fs::create_dir_all(out)?;
 
     let mut names: Vec<_> = std::fs::read_dir(&details)?
@@ -69,4 +72,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{no_header} ids publish no standard header, {skipped} deprecated/exception ids skipped"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_only_live_license_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let details = tmp.path().join("lld/json/details");
+        std::fs::create_dir_all(&details).unwrap();
+        for (file, json) in [
+            ("Apache-2.0.json", r#"{"licenseId":"Apache-2.0","standardLicenseHeader":"  Licensed under Apache  "}"#),
+            ("MIT.json", r#"{"licenseId":"MIT"}"#),
+            ("GPL-2.0.json", r#"{"licenseId":"GPL-2.0","isDeprecatedLicenseId":true,"standardLicenseHeader":"old"}"#),
+            ("Classpath-exception-2.0.json", r#"{"licenseId":"Classpath-exception-2.0","standardLicenseHeader":"x"}"#),
+        ] {
+            std::fs::write(details.join(file), json).unwrap();
+        }
+        std::fs::write(details.join("README.md"), "not json").unwrap();
+        let out = tmp.path().join("out");
+        run(&tmp.path().join("lld"), &out).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["Apache-2.0.txt"]);
+        assert_eq!(std::fs::read_to_string(out.join("Apache-2.0.txt")).unwrap(), "Licensed under Apache\n");
+    }
 }
