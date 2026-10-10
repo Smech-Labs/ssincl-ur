@@ -171,4 +171,94 @@ mod tests {
         let sets = pkg_set::MergedSets::default();
         assert!(expand_selection(&[], &sets, &repo).expect("expand").is_empty());
     }
+
+    fn manifest(name: &str, subpkg: &str) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "11".repeat(32), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn repo() -> RepoIndex {
+        RepoIndex::from_manifests([
+            manifest("openssh", "bin"),
+            manifest("openssh", "server"),
+            manifest("openssh", "man"),
+            manifest("zlib", "lib"),
+            manifest("zlib", "dev"),
+            manifest("docs-only", "doc"),
+        ])
+    }
+
+    fn sets(defs: &[(&str, &[&str])]) -> pkg_set::MergedSets {
+        let defs = defs.iter().map(|(name, members)| pkg_set::SetDef {
+            name: name.to_string(),
+            description: None,
+            members: members.iter().map(|m| m.to_string()).collect(),
+        });
+        pkg_set::MergedSets::union_chain(&[pkg_set::SetsJson::from_defs(defs)])
+    }
+
+    fn specs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn ids(v: &[(&str, &str)]) -> Vec<PackageId> {
+        v.iter().map(|(n, s)| PackageId::new(*n, *s)).collect()
+    }
+
+    #[test]
+    fn a_bare_name_takes_only_runtime_subpackages_and_explicit_ones_are_kept() {
+        let got = expand_selection(&specs(&["openssh", "openssh/server"]), &sets(&[]), &repo()).expect("expand");
+        assert_eq!(got, ids(&[("openssh", "bin"), ("openssh", "server")]));
+    }
+
+    #[test]
+    fn a_set_contributes_its_members_in_place_without_duplicates() {
+        let sets = sets(&[("base", &["zlib", "openssh"])]);
+        let got = expand_selection(&specs(&["openssh", "+base", "zlib/lib"]), &sets, &repo()).expect("expand");
+        assert_eq!(got, ids(&[("openssh", "bin"), ("zlib", "lib")]));
+    }
+
+    #[test]
+    fn an_unknown_set_is_reported_with_the_spec() {
+        let err = expand_selection(&specs(&["+nosuchset"]), &sets(&[]), &repo()).expect_err("unknown set");
+        assert!(matches!(&err, Error::Selection { spec, .. } if spec == "+nosuchset"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_subpackage_names_what_the_package_ships() {
+        let err = expand_selection(&specs(&["zlib/bin"]), &sets(&[]), &repo()).expect_err("no zlib/bin");
+        let Error::Selection { spec, detail } = &err else { panic!("{err:?}") };
+        assert_eq!(spec, "zlib/bin");
+        assert!(detail.contains("has no subpackage bin; it ships dev, lib"), "{detail}");
+    }
+
+    #[test]
+    fn a_name_with_no_runtime_subpackage_must_be_spelled_out() {
+        let err = expand_selection(&specs(&["docs-only"]), &sets(&[]), &repo()).expect_err("nothing runtime");
+        let Error::Selection { detail, .. } = &err else { panic!("{err:?}") };
+        assert!(detail.contains("no runtime subpackage (ships doc)"), "{detail}");
+        assert!(detail.contains("docs-only/<subpkg>"), "{detail}");
+        let got = expand_selection(&specs(&["docs-only/doc"]), &sets(&[]), &repo()).expect("explicit");
+        assert_eq!(got, ids(&[("docs-only", "doc")]));
+    }
 }

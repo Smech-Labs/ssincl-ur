@@ -1942,6 +1942,22 @@ mod tests {
     // is a FAT16 volume with a FAT32 BPB: Linux mounts it, edk2 refuses it,
     // and the image looks like it has no bootloader.
     #[test]
+    fn alignment_rounds_to_whole_mib_and_keeps_exact_boundaries() {
+        assert_eq!(ALIGN, 1024 * 1024);
+        for (bytes, up, down) in [
+            (0, 0, 0),
+            (1, ALIGN, 0),
+            (ALIGN - 1, ALIGN, 0),
+            (ALIGN, ALIGN, ALIGN),
+            (ALIGN + 1, 2 * ALIGN, ALIGN),
+            (2_048_408_248_320, 2_048_408_248_320 - 352_256 + ALIGN, 2_048_408_248_320 - 352_256),
+        ] {
+            assert_eq!(align_up(bytes), up, "align_up({bytes})");
+            assert_eq!(align_down(bytes), down, "align_down({bytes})");
+        }
+    }
+
+    #[test]
     fn min_esp_bytes_is_the_first_whole_mib_over_the_fat32_floor() {
         let min = min_esp_bytes();
         assert_eq!(min % ALIGN, 0);
