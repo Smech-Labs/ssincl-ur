@@ -434,8 +434,9 @@ fn verify_one(
     for key in keys {
         let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
         let usable = match signed_by(key, sig, data) {
-            Ok(false) => continue,
-            Ok(true) => check_key_validity(key, &fpr),
+            Ok(None) => continue,
+            Ok(Some(signer_created)) => check_key_validity(key, &fpr)
+                .and_then(|()| check_signature_time(sig, signer_created, unix_now())),
             Err(e) => Err(e),
         };
         if let Err(e) = usable {
@@ -453,15 +454,48 @@ fn verify_one(
     rejected.map_or(Ok(None), Err)
 }
 
-/// Whether `key` made `sig`: its primary, or a subkey the primary bound
-/// for signing. A matching but unusable subkey is the error.
+/// Clock skew a signature's creation time may run ahead of ours.
+const SIG_FUTURE_SKEW_SECS: i64 = 24 * 60 * 60;
+
+/// The signer set these fields to limit its own signature; gpg honours
+/// them, so do we. `sig_created` is recorded as fact, so it must be sane.
+fn check_signature_time(
+    sig: &pgp::packet::Signature,
+    signer_created: i64,
+    now: i64,
+) -> Result<(), Error> {
+    let Some(created) = sig.created().map(|c| c.timestamp()) else {
+        return Ok(());
+    };
+    let invalid = |reason: String| Err(Error::GpgSignatureInvalid { reason });
+    if created < signer_created {
+        return invalid(format!(
+            "signature created at {created} (unix), before its key ({signer_created})"
+        ));
+    }
+    if created > now.saturating_add(SIG_FUTURE_SKEW_SECS) {
+        return invalid(format!("signature created at {created} (unix), in the future"));
+    }
+    if let Some(exp) = sig.signature_expiration_time().filter(|d| !d.is_zero()) {
+        let expired_at = created.saturating_add(exp.num_seconds());
+        if is_expired(expired_at, now) {
+            return invalid(format!("signature expired at {expired_at} (unix)"));
+        }
+    }
+    Ok(())
+}
+
+/// The creation time of the key in `key` that made `sig`: its primary, or
+/// a subkey the primary bound for signing. A matching but unusable subkey
+/// is the error.
 fn signed_by(
     key: &pgp::composed::SignedPublicKey,
     sig: &pgp::packet::Signature,
     data: &[u8],
-) -> Result<bool, Error> {
+) -> Result<Option<i64>, Error> {
+    use pgp::types::PublicKeyTrait;
     if sig.verify(&key.primary_key, data).is_ok() {
-        return Ok(true);
+        return Ok(Some(key.primary_key.created_at().timestamp()));
     }
     let mut rejected: Option<Error> = None;
     for sk in &key.public_subkeys {
@@ -469,13 +503,13 @@ fn signed_by(
             continue;
         }
         match check_subkey_validity(key, sk) {
-            Ok(()) => return Ok(true),
+            Ok(()) => return Ok(Some(sk.key.created_at().timestamp())),
             Err(e) => {
                 rejected.get_or_insert(e);
             }
         }
     }
-    rejected.map_or(Ok(false), Err)
+    rejected.map_or(Ok(None), Err)
 }
 
 /// rpgp checks no self-signature at parse time, and anyone can append a
@@ -555,6 +589,18 @@ fn check_subkey_validity(
         .ok_or(Error::GpgKeyMissing)?;
     if !binding.key_flags().sign() {
         return Err(Error::GpgKeyNotSigning { fingerprint });
+    }
+    if let (Some(created), Some(exp)) = (
+        binding.created(),
+        binding.signature_expiration_time().filter(|d| !d.is_zero()),
+    ) {
+        let expired_at = (*created + *exp).timestamp();
+        if is_expired(expired_at, unix_now()) {
+            return Err(Error::GpgKeyExpired {
+                fingerprint,
+                expired_at,
+            });
+        }
     }
     // RFC 4880 5.2.3.6: a zero key expiration time means never.
     if let Some(exp) = binding.key_expiration_time().filter(|d| !d.is_zero()) {
@@ -2476,6 +2522,74 @@ mod tests {
                 other => panic!("{typ:?}: expected GpgSignatureInvalid, got {other:?}"),
             }
         }
+    }
+
+    /// A Binary signature over `body` by `signer`'s primary, made at
+    /// `created` with `extra` hashed subpackets.
+    fn sig_at(
+        signer: &pgp::composed::SignedSecretKey,
+        body: &[u8],
+        created: chrono::DateTime<chrono::Utc>,
+        extra: Vec<pgp::packet::SubpacketData>,
+    ) -> String {
+        use pgp::composed::{ArmorOptions, StandaloneSignature};
+        let sig = sig_config(pgp::packet::SignatureType::Binary, signer, created, extra)
+            .sign(signer, String::new, std::io::Cursor::new(body))
+            .unwrap();
+        StandaloneSignature::new(sig)
+            .to_armored_string(ArmorOptions::default())
+            .unwrap()
+    }
+
+    /// The key is created two days back.
+    #[test]
+    fn signature_times_the_signer_set_are_honoured() {
+        use pgp::packet::SubpacketData;
+        let now = chrono::Utc::now();
+        let (secret, public) = make_test_key_with_subkey(true);
+        let body = b"timed release\n";
+        let refused = |sig: String, want: &str| match gpg_fetch_raw(&public, body, &sig) {
+            Err(Error::GpgSignatureInvalid { reason }) => assert!(reason.contains(want), "{reason}"),
+            other => panic!("expected GpgSignatureInvalid ({want}), got {other:?}"),
+        };
+        let second = chrono::Duration::seconds(1);
+        let hour_ago = now - chrono::Duration::hours(1);
+        refused(
+            sig_at(&secret, body, hour_ago, vec![SubpacketData::SignatureExpirationTime(second)]),
+            "signature expired",
+        );
+        refused(sig_at(&secret, body, now - chrono::Duration::days(3), vec![]), "before its key");
+        refused(sig_at(&secret, body, now + chrono::Duration::days(2), vec![]), "in the future");
+
+        let lasting = vec![SubpacketData::SignatureExpirationTime(chrono::Duration::days(1))];
+        gpg_fetch_raw(&public, body, &sig_at(&secret, body, hour_ago, lasting)).unwrap();
+        let never = vec![SubpacketData::SignatureExpirationTime(chrono::Duration::zero())];
+        gpg_fetch_raw(&public, body, &sig_at(&secret, body, hour_ago, never)).unwrap();
+        gpg_fetch_raw(&public, body, &sig_at(&secret, body, now + chrono::Duration::hours(1), vec![]))
+            .unwrap();
+    }
+
+    #[test]
+    fn an_expired_subkey_binding_signature_is_refused() {
+        use pgp::packet::{KeyFlags, SignatureType, SubpacketData};
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let mut flags = KeyFlags::default();
+        flags.set_sign(true);
+        let extra = vec![
+            SubpacketData::KeyFlags(flags.into()),
+            SubpacketData::SignatureExpirationTime(chrono::Duration::seconds(1)),
+        ];
+        let binding = sig_config(
+            SignatureType::SubkeyBinding,
+            &secret,
+            chrono::Utc::now() - chrono::Duration::hours(1),
+            extra,
+        )
+        .sign_key_binding(&secret, String::new, &public.public_subkeys[0].key)
+        .unwrap();
+        public.public_subkeys[0].signatures = vec![binding];
+        let err = gpg_fetch_with(&public, &secret.secret_subkeys[0].key).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
     }
 
     struct SigFile(Vec<Vec<u8>>);
