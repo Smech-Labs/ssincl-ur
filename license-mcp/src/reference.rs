@@ -18,6 +18,11 @@ pub const SPDX_TARBALL_URL: &str =
     "https://github.com/spdx/license-list-data/archive/refs/tags/v3.29.0.tar.gz";
 pub const SPDX_TARBALL_SHA256: &str = "d69195f5b11d4b84ffccd12d943e90732694d00fea42dc81fcc66f79d6cc8104";
 
+/// v3.29.0 is 49 MB compressed; its 826 texts total 5 MB, the largest 46 KiB.
+pub const MAX_TARBALL_BYTES: u64 = 128 << 20;
+pub const MAX_TEXT_BYTES: u64 = 1 << 20;
+pub const MAX_TEXTS_BYTES: u64 = 64 << 20;
+
 /// Written after the SPDX texts, so a refreshed drop can never shadow one.
 pub const CUSTOM_TEXTS: &[(&str, &str)] = &[(
     "LicenseRef-NPSL-0.95.txt",
@@ -53,10 +58,16 @@ pub fn seed(dir: &Path, url: &str, sha256: &str) -> Result<Seeded, Error> {
         reason: e.to_string(),
     })?;
     let mut body = Vec::new();
-    resp.into_reader().read_to_end(&mut body).map_err(|e| Error::Fetch {
-        url: url.to_string(),
-        reason: e.to_string(),
-    })?;
+    resp.into_reader()
+        .take(MAX_TARBALL_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| Error::Fetch {
+            url: url.to_string(),
+            reason: e.to_string(),
+        })?;
+    if body.len() as u64 > MAX_TARBALL_BYTES {
+        return Err(too_large(url, "tarball", MAX_TARBALL_BYTES));
+    }
     seed_from_bytes(&body, sha256, dir, url)
 }
 
@@ -104,6 +115,7 @@ pub fn seed_from_tarball<R: Read>(reader: R, dir: &Path, url: &str) -> Result<us
     };
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(reader));
     let mut count = 0;
+    let mut total = 0u64;
     for entry in archive.entries().map_err(fetch_err)? {
         let mut entry = entry.map_err(fetch_err)?;
         if !entry.header().entry_type().is_file() {
@@ -113,7 +125,14 @@ pub fn seed_from_tarball<R: Read>(reader: R, dir: &Path, url: &str) -> Result<us
             continue;
         };
         let mut body = Vec::new();
-        entry.read_to_end(&mut body).map_err(fetch_err)?;
+        (&mut entry).take(MAX_TEXT_BYTES + 1).read_to_end(&mut body).map_err(fetch_err)?;
+        if body.len() as u64 > MAX_TEXT_BYTES {
+            return Err(too_large(url, &name, MAX_TEXT_BYTES));
+        }
+        total += body.len() as u64;
+        if total > MAX_TEXTS_BYTES {
+            return Err(too_large(url, "texts in total", MAX_TEXTS_BYTES));
+        }
         write_atomic(&dir.join(&name), &body)?;
         count += 1;
     }
@@ -129,6 +148,14 @@ pub fn write_custom(dir: &Path) -> Result<usize, Error> {
         write_atomic(&dir.join(name), body.as_bytes())?;
     }
     Ok(CUSTOM_TEXTS.len())
+}
+
+fn too_large(url: &str, what: &str, limit: u64) -> Error {
+    Error::ReferenceTooLarge {
+        url: url.to_string(),
+        what: what.to_string(),
+        limit,
+    }
 }
 
 fn text_name(path: &Path) -> Option<String> {
@@ -355,6 +382,29 @@ mod tests {
         let good: String = sha2::Sha256::digest(&tgz).iter().map(|b| format!("{b:02X}")).collect();
         assert_eq!(seed_from_bytes(&tgz, &good, &dir, "u").unwrap().spdx, 1);
         assert!(is_seeded(&dir));
+    }
+
+    #[test]
+    fn an_oversized_text_is_refused_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reference");
+        let big = vec![b'x'; 2 << 20];
+        let tgz = tarball(&[("l/text/MIT.txt", b"mit"), ("l/text/X.txt", &big)]);
+        let err = seed_from_reader(tgz.as_slice(), &dir, "u").unwrap_err();
+        assert!(matches!(&err, Error::ReferenceTooLarge { what, .. } if what == "X.txt"), "{err}");
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn texts_past_the_total_cap_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = vec![b'x'; MAX_TEXT_BYTES as usize];
+        let n = (MAX_TEXTS_BYTES / MAX_TEXT_BYTES) as usize + 1;
+        let files: Vec<(String, &[u8])> = (0..n).map(|i| (format!("l/text/T{i}.txt"), &body[..])).collect();
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+        let err = seed_from_reader(tarball(&files).as_slice(), &tmp.path().join("r"), "u").unwrap_err();
+        assert!(matches!(&err, Error::ReferenceTooLarge { what, .. } if what == "texts in total"), "{err}");
+        assert!(names(tmp.path()).is_empty());
     }
 
     #[test]

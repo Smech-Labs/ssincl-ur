@@ -116,4 +116,7 @@ pub enum Error {
 
     #[error("{url}: sha256 {found} does not match the pinned {expected}")]
     ReferenceDigest { url: String, expected: String, found: String },
+
+    #[error("{url}: {what} exceeds the {limit}-byte cap")]
+    ReferenceTooLarge { url: String, what: String, limit: u64 },
 }

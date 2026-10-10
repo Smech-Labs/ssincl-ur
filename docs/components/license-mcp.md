@@ -346,7 +346,9 @@ it hashes to the sha256 compiled in beside the URL
 store, so they decide license classification in shipped manifests: a
 moving branch would let an upstream compromise reclassify packages, and
 two nodes seeded on different days would disagree. The pin is bumped by
-hand, URL and digest together. It then unpacks the SPDX texts and the compiled-in `LicenseRef-*` bodies into a
+hand, URL and digest together. The body is capped at 128 MiB, each text
+at 1 MiB and all texts together at 64 MiB; past any cap the seed fails
+and writes nothing. It then unpacks the SPDX texts and the compiled-in `LicenseRef-*` bodies into a
 sibling staging directory and renames it over `reference/` only once
 both are complete. A fetch that fails partway leaves the live directory
 untouched, so `--if-empty` never mistakes a partial set for a seeded one.
