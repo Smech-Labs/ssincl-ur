@@ -60,13 +60,74 @@ pub fn expand(
     pins: &BTreeMap<String, (String, u32)>,
     soft: bool,
 ) -> Result<Vec<String>, Error> {
-    let mut out: Vec<String> = Vec::new();
+    expand_reporting(names, ctx, repos, pins, soft).map(|e| e.specs)
+}
+
+/// What [`expand_reporting`] found: the specs, and the owning repos' leaves
+/// it left out of the build it chose.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    pub specs: Vec<String>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// A subpackage leaf an expansion did not stage. Logging it, and how often,
+/// is the caller's choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Skipped {
+    /// A leaf absent from the chosen `build`, last built at `last`: a rebuild
+    /// dropped it and the old release lingers on disk.
+    Stale { name: String, subpkg: String, last: (String, u32), build: (String, u32) },
+    /// Locale leaves absent from `build`, all last built at `last`. Grouped:
+    /// they go by the hundred when a framework stops translating.
+    StaleLangs { name: String, langs: Vec<String>, last: (String, u32), build: (String, u32) },
+    /// A leaf directory whose on-disk name is not a valid encoded subpackage.
+    Undecodable { dir: std::path::PathBuf, reason: String },
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Skipped::Stale { name, subpkg, last, build } => write!(
+                f,
+                "{name}: skipping stale subpkg {subpkg} (newest {}-{}, recipe build is {}-{})",
+                last.0, last.1, build.0, build.1,
+            ),
+            Skipped::StaleLangs { name, langs, last, build } => {
+                let which = if langs.len() <= 4 {
+                    langs.join(", ")
+                } else {
+                    format!("{} locales", langs.len())
+                };
+                write!(
+                    f,
+                    "{name}: skipping stale lang subpkgs last built at {}-{} ({which}; recipe build is {}-{})",
+                    last.0, last.1, build.0, build.1,
+                )
+            }
+            Skipped::Undecodable { dir, reason } => {
+                write!(f, "skipping subpkg dir {} -- not a valid encoded path: {reason}", dir.display())
+            }
+        }
+    }
+}
+
+/// [`expand`], also returning what each bare name's owning repo holds that
+/// the chosen build left out.
+pub fn expand_reporting(
+    names: &[String],
+    ctx: Context,
+    repos: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+    soft: bool,
+) -> Result<Expansion, Error> {
+    let mut out = Expansion::default();
     let mut seen: HashSet<String> = HashSet::new();
     for name in names {
         if name.contains('/') {
             layout::split_spec(name)?;
             if seen.insert(name.clone()) {
-                out.push(name.clone());
+                out.specs.push(name.clone());
             }
             continue;
         }
@@ -76,8 +137,8 @@ pub fn expand(
         let Some(owner) = layout::owner(repos, name, pins.get(name), soft)? else {
             continue;
         };
-        let subpkgs = at_build(name, &owner.index, &owner.build);
-        keep_specs(name, &subpkgs, ctx, &mut seen, &mut out);
+        let subpkgs = at_build(name, &owner.index, &owner.build, &mut out.skipped);
+        keep_specs(name, &subpkgs, ctx, &mut seen, &mut out.specs);
     }
     Ok(out)
 }
@@ -117,72 +178,46 @@ pub fn sole_unpinned_nvr(stage_repo: &Path, name: &str) -> Result<Option<(String
     })
 }
 
-/// Print `line` to stderr the first time this process is asked to: a job
-/// expands the same chain several times, and one warning per pass is noise.
-/// Returns whether the line was printed.
-pub fn warn_once(line: String) -> bool {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
-    let seen = SEEN.get_or_init(Default::default);
-    let fresh = match seen.lock() {
-        Ok(mut g) => g.insert(line.clone()),
-        Err(_) => true,
-    };
-    if fresh {
-        eprintln!("{line}");
-    }
-    fresh
-}
-
 /// Every subpackage of `name` in `stage_repo` as the logical slash-joined
 /// names the publisher writes (`bin`, `lang/fr`), at one coherent build:
 /// the `pin`ned one, else the newest. Older builds' leaves linger on disk,
 /// and a rebuild that dropped a subpackage leaves it behind at the old
-/// release only, so a leaf not present at that build is skipped (with a
-/// warning) rather than mixed into the sysroot. An absent name, or a pin no
-/// build matches, is empty -- the caller's chain falls through.
+/// release only, so a leaf not present at that build is skipped (see
+/// [`expand_reporting`]) rather than mixed into the sysroot. An absent name,
+/// or a pin no build matches, is empty -- the caller's chain falls through.
 pub fn subpackages_of(stage_repo: &Path, name: &str, pin: Option<&(String, u32)>) -> Result<Vec<String>, Error> {
     let index = NameIndex::load(stage_repo, name)?;
     Ok(match index.select(pin) {
-        Some(build) => at_build(name, &index, &build),
+        Some(build) => at_build(name, &index, &build, &mut Vec::new()),
         None => Vec::new(),
     })
 }
 
-/// The leaves of `index` present at `build`, sorted.
-fn at_build(name: &str, index: &NameIndex, build: &Nvr) -> Vec<String> {
+/// The leaves of `index` present at `build`, sorted; the rest go to `skipped`.
+fn at_build(name: &str, index: &NameIndex, build: &Nvr, skipped: &mut Vec<Skipped>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut stale_langs: BTreeMap<Nvr, Vec<String>> = BTreeMap::new();
-    for (dir, e) in &index.undecodable {
-        eprintln!("worker: skipping subpkg dir {} -- not a valid encoded path: {e}", dir.display());
+    for (dir, reason) in &index.undecodable {
+        skipped.push(Skipped::Undecodable { dir: dir.clone(), reason: reason.clone() });
     }
     for leaf in &index.leaves {
         if leaf.builds.iter().any(|b| b.is(build)) {
             out.push(leaf.logical.clone());
         } else if let Some(last) = leaf.builds.iter().max_by(|a, b| layout::build_cmp(a, b)) {
-            // Locales go by the hundred when a framework stops translating;
-            // one line per stale build keeps the count as the signal.
             if leaf.logical.starts_with("lang/") {
                 stale_langs.entry(last.nvr()).or_default().push(leaf.logical.clone());
             } else {
-                warn_once(format!(
-                    "worker: {name}: skipping stale subpkg {} \
-                     (newest {}-{}, recipe build is {}-{})",
-                    leaf.logical, last.version, last.release, build.0, build.1,
-                ));
+                skipped.push(Skipped::Stale {
+                    name: name.to_string(),
+                    subpkg: leaf.logical.clone(),
+                    last: last.nvr(),
+                    build: build.clone(),
+                });
             }
         }
     }
-    for ((v, r), langs) in stale_langs {
-        let which = if langs.len() <= 4 {
-            langs.join(", ")
-        } else {
-            format!("{} locales", langs.len())
-        };
-        warn_once(format!(
-            "worker: {name}: skipping stale lang subpkgs last built at {v}-{r} \
-             ({which}; recipe build is {}-{})",
-            build.0, build.1,
-        ));
+    for (last, langs) in stale_langs {
+        skipped.push(Skipped::StaleLangs { name: name.to_string(), langs, last, build: build.clone() });
     }
     out.sort();
     out
@@ -621,14 +656,6 @@ mod tests {
     }
 
     #[test]
-    fn warn_once_suppresses_the_repeat_passes() {
-        let line = format!("worker: warn_once probe {:?}", std::time::Instant::now());
-        assert!(warn_once(line.clone()), "first pass prints");
-        assert!(!warn_once(line.clone()), "second pass is suppressed");
-        assert!(!warn_once(line), "third pass is suppressed");
-    }
-
-    #[test]
     fn subpackages_of_rolls_up_stale_lang_leaves_into_one_line() {
         // knotifications 6.29.0-1 shipped no translations where 6.28.0-2
         // shipped 102, so per-leaf warnings buried every other line in the
@@ -651,6 +678,20 @@ mod tests {
             subpackages_of(root, "knotifications", None).unwrap(),
             vec!["lib".to_string()],
             "lang leaves absent from the newest build stay skipped"
+        );
+        let e = expand_reporting(&["knotifications".to_string()], Context::Build, &[root], &BTreeMap::new(), false).unwrap();
+        assert_eq!(
+            e.skipped,
+            [Skipped::StaleLangs {
+                name: "knotifications".into(),
+                langs: vec!["lang/de".into(), "lang/fr".into(), "lang/nl".into()],
+                last: ("6.28.0".into(), 2),
+                build: ("6.29.0".into(), 1),
+            }]
+        );
+        assert_eq!(
+            e.skipped[0].to_string(),
+            "knotifications: skipping stale lang subpkgs last built at 6.28.0-2 (lang/de, lang/fr, lang/nl; recipe build is 6.29.0-1)"
         );
     }
 
@@ -675,6 +716,18 @@ mod tests {
             vec!["bin".to_string(), "doc".to_string()],
             "stale release-1-only subpkg must be skipped"
         );
+        let e = expand_reporting(&["m4".to_string()], Context::Build, &[root], &BTreeMap::new(), false).unwrap();
+        assert_eq!(e.specs, ["m4/bin"], "doc is not build-relevant");
+        assert_eq!(
+            e.skipped,
+            [Skipped::Stale {
+                name: "m4".into(),
+                subpkg: "extra".into(),
+                last: ("1.4.19".into(), 1),
+                build: ("1.4.19".into(), 2),
+            }]
+        );
+        assert_eq!(e.skipped[0].to_string(), "m4: skipping stale subpkg extra (newest 1.4.19-1, recipe build is 1.4.19-2)");
     }
 
     #[test]
@@ -899,6 +952,13 @@ mod tests {
         seed(&hi, "foo", "bin", "1.0", 1);
         seed_raw(&hi, "foo/b\\x41d/1.0/1/x86_64");
         assert_eq!(subpackages_of(&hi, "foo", None).unwrap(), ["bin"]);
+        let e = expand_reporting(&["foo".to_string()], Context::Host, &[&hi], &BTreeMap::new(), false).unwrap();
+        assert_eq!(e.specs, ["foo/bin"]);
+        assert!(
+            matches!(&e.skipped[..], [Skipped::Undecodable { dir, .. }] if dir.ends_with("b\\x41d")),
+            "{:?}",
+            e.skipped
+        );
 
         // A repo whose only leaf does not decode carries nothing, even at the pin.
         std::fs::remove_dir_all(hi.join("pkgs/foo/bin")).unwrap();

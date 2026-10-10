@@ -49,6 +49,6 @@ pub use assemble::{
 };
 pub use error::{Error, ExtractFailure};
 pub use expand::{
-    Context, HOST_SUBPKGS, expand, is_build_relevant_subpkg, max_available_nvr, sole_unpinned_nvr,
-    subpackages_of, warn_once,
+    Context, Expansion, HOST_SUBPKGS, Skipped, expand, expand_reporting, is_build_relevant_subpkg,
+    max_available_nvr, sole_unpinned_nvr, subpackages_of,
 };

@@ -1367,6 +1367,22 @@ impl SysrootPasses<'_> {
     }
 }
 
+/// [`pkg_sysroot::expand`] for one sysroot pass, logging the stale
+/// subpackages it left out to the job log.
+fn expand_noting(
+    names: &[String],
+    ctx: pkg_sysroot::Context,
+    chain: &[&Path],
+    pins: &BTreeMap<String, (String, u32)>,
+    soft: bool,
+) -> Result<Vec<String>, Error> {
+    let e = pkg_sysroot::expand_reporting(names, ctx, chain, pins, soft)?;
+    for s in &e.skipped {
+        eprintln!("worker: {s}");
+    }
+    Ok(e.specs)
+}
+
 /// Fail a hard-pinned build whose `what` names are pinned at an N-V-R no
 /// repo in `chain` has built.
 fn refuse_unbacked(
@@ -1660,7 +1676,7 @@ fn assemble_sysroot(
     // needed_pass_pins -- so a bumped-but-unbuilt elfutils N-V-R does not wedge
     // the member.
     let dev_pins = needed_pass_pins(pins, recipe.name.as_str(), &genuine_deps, strip);
-    let dev_install = pkg_sysroot::expand(&cross_deps, pkg_sysroot::Context::Build, &enum_repos, &dev_pins, pins_soft)?;
+    let dev_install = expand_noting(&cross_deps, pkg_sysroot::Context::Build, &enum_repos, &dev_pins, pins_soft)?;
     if enforce_hard_pins {
         refuse_unbacked("cross-recipe build dep(s)", &cross_deps, &enum_repos, &dev_pins)?;
     }
@@ -1713,7 +1729,7 @@ fn assemble_sysroot(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let host_install =
-            pkg_sysroot::expand(&host_only_names, pkg_sysroot::Context::Host, &chain, &host_pins, pins_soft)?;
+            expand_noting(&host_only_names, pkg_sysroot::Context::Host, &chain, &host_pins, pins_soft)?;
         if enforce_hard_pins {
             refuse_unbacked("host_only build tool(s)", &host_only_names, &chain, &host_pins)?;
         }
@@ -1747,7 +1763,7 @@ fn assemble_sysroot(
         // treatment the needed pass gives the injected strip toolchain.
         let tool_pins = injected_tool_pins(pins, recipe.name.as_str(), probe_tools);
         let tool_install =
-            pkg_sysroot::expand(probe_tools, pkg_sysroot::Context::Host, &chain, &tool_pins, pins_soft)?;
+            expand_noting(probe_tools, pkg_sysroot::Context::Host, &chain, &tool_pins, pins_soft)?;
         if enforce_hard_pins {
             refuse_unbacked("probe build tool(s)", probe_tools, &chain, &tool_pins)?;
         }
