@@ -1333,6 +1333,27 @@ fn run_check_passing_suite_reports_success() {
 }
 
 #[test]
+fn run_check_sees_the_host_kernel_in_uname() {
+    // A fixed kernel would take the one notify listener a suite may ask
+    // for (libseccomp's own tests do), and the check feeds no artifact.
+    skip_unless_userns!();
+    let (_keep, source_tree, _staging) = fresh_tree();
+    let host = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    let out = run_check(
+        &check_plan(
+            source_tree,
+            Command::new("/usr/bin/sh")
+                .arg("-c")
+                .arg(format!("test \"$(uname -r)\" = '{}'", host.trim())),
+        ),
+        None,
+        SeccompDenyAction::Fatal,
+    )
+    .expect("run_check launches the suite");
+    assert!(out.success, "check saw a kernel other than the host's");
+}
+
+#[test]
 fn run_check_failing_suite_is_non_fatal() {
     skip_unless_userns!();
     let (_keep, source_tree, _staging) = fresh_tree();

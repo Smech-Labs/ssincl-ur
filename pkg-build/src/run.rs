@@ -261,7 +261,8 @@ pub fn run_with_strip_cb(
 /// result without blocking the build (see
 /// `docs/design/package-testing.md`). The check inherits the same sandbox
 /// posture as a `Phase::Check`: a private loopback and nothing beyond it,
-/// operator (not root) uid, no write to staging. The only `Err`s are a
+/// operator (not root) uid, no write to staging. It alone reports the
+/// host kernel in `uname`. The only `Err`s are a
 /// [`CheckPlan::validate`] rejection and a sandbox-launch failure.
 pub fn run_check(
     plan: &CheckPlan,
@@ -276,7 +277,7 @@ pub fn run_check(
     // `staging` is unused for a Check phase (the check compiles/runs against
     // the source tree); pass the source tree as a placeholder -- fs_allow
     // dedups it against the source_tree rule rather than emitting a duplicate.
-    let spec = phase_spec(
+    let mut spec = phase_spec(
         &phase,
         plan.net,
         &plan.source_tree,
@@ -290,6 +291,10 @@ pub fn run_check(
         plan.hostname.clone(),
         seccomp,
     )?;
+    // The uname layer holds the seccomp chain's one notify listener, so a
+    // suite that installs its own would get EBUSY. Nothing the check
+    // produces reaches an artifact, so the host kernel is fine here.
+    spec.kernel = None;
 
     let mut trace: Vec<u8> = Vec::new();
     trace.extend_from_slice(b"=== phase: check (non-fatal) ===\n");
