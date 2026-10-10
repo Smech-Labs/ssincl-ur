@@ -6836,9 +6836,10 @@
   async function viewReproducibility() {
     const root = h("section");
     root.appendChild(h("h1", null, "reproducibility"));
-    const [summary, builds, runs] = await Promise.all([
+    const [summary, builds, cleared, runs] = await Promise.all([
       api("/api/v1/repro-tests/summary"),
-      api("/api/v1/repro-tests/builds?limit=1000"),
+      api("/api/v1/repro-tests/builds?current=true&limit=1000"),
+      api("/api/v1/repro-tests/cleared?limit=50"),
       api("/api/v1/repro-tests/runs?limit=20"),
     ]);
 
@@ -6939,6 +6940,60 @@
       if (open.length > shown.length) {
         root.appendChild(h("p", { class: "muted" }, `${open.length - shown.length} more not shown`));
       }
+    }
+
+    // A failed build a newer pin replaced, where the replacement was itself
+    // rebuilt and reproduced: no longer open, listed so the fix is visible.
+    if (cleared.length) {
+      const clearedPair = reproOnePair(cleared.map((c) => c.verified_by));
+      const buildLink = (b) =>
+        h(
+          "a",
+          { href: `#/packages/${encodeURIComponent(b.name)}/${encodeURIComponent(b.version)}/${b.release}` },
+          `${b.version}-${b.release}`,
+        );
+      root.appendChild(h("h2", null, `recently cleared (${cleared.length})`));
+      root.appendChild(
+        h(
+          "table",
+          { class: "catalog-list" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h("th", null, "package"),
+              h("th", null, "failed"),
+              h("th", null, "verdict"),
+              h("th", null, "reproduced"),
+              clearedPair ? null : h("th", null, "verified on"),
+              h("th", null, "verified"),
+            ),
+          ),
+          h(
+            "tbody",
+            null,
+            ...cleared.map((c) => {
+              const bad = [...new Set(c.old.pairs.filter((p) => p.verdict !== "reproduced").map((p) => p.verdict))];
+              return h(
+                "tr",
+                null,
+                h("td", null, c.old.name),
+                h("td", { title: c.old.record }, buildLink(c.old)),
+                h("td", null, ...bad.flatMap((v, k) => [k ? ", " : "", reproVerdict(v)])),
+                h("td", { title: c.current.record }, buildLink(c.current)),
+                clearedPair ? null : h("td", null, `${c.verified_by.host} / ${c.verified_by.environment}`),
+                h(
+                  "td",
+                  { class: "muted", title: `${c.verified_by.finished_at} (run ${c.verified_by.run_id})` },
+                  fmtAgo(c.verified_by.finished_at),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
     }
 
     const details = await Promise.all(
