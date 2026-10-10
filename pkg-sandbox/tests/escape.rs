@@ -941,3 +941,53 @@ fn the_kernel_identity_holds_the_one_listener_a_payload_could_ask_for() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_no_pivot_sandbox_binds_nested_file_and_dir_grants_under_tmp() {
+    skip_unless_userns!();
+    let top = tempfile::tempdir_in("/tmp").unwrap();
+    let t = top.path();
+    std::fs::create_dir_all(t.join("a/b")).unwrap();
+    std::fs::write(t.join("a/b/f.txt"), "granted-file").unwrap();
+    std::fs::write(t.join("a/b/sibling.txt"), "not-granted").unwrap();
+    std::fs::create_dir_all(t.join("x/y")).unwrap();
+    std::fs::write(t.join("x/y/in"), "granted-dir").unwrap();
+    std::fs::write(t.join("x/other"), "not-granted").unwrap();
+
+    let mut spec = build_spec();
+    spec.fs_allow.retain(|r| r.path != std::path::Path::new("/tmp"));
+    spec.fs_allow.push(FsRule::new("/dev", FsAccess::RW));
+    spec.fs_allow.push(FsRule::new(t.join("a/b/f.txt"), FsAccess::RW));
+    spec.fs_allow.push(FsRule::new(t.join("x/y"), FsAccess::RW));
+    let t = t.display();
+    let script = format!(
+        "cat {t}/a/b/f.txt; echo; echo more >> {t}/a/b/f.txt && echo file-written; \
+         cat {t}/x/y/in; echo; echo new > {t}/x/y/out && echo dir-written; \
+         test -e {t}/a/b/sibling.txt && echo leaked=sibling; \
+         test -e {t}/x/other && echo leaked=other; \
+         ls {t}/a/b >/dev/null 2>&1 && echo listed=parent; true"
+    );
+    let o = spawn_command(spec.clone(), Command::new("/bin/sh").arg("-c").arg(script)).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "granted-file\nfile-written\ngranted-dir\ndir-written\n",
+        "stderr={:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let t = top.path();
+    assert_eq!(
+        std::fs::read_to_string(t.join("a/b/f.txt")).unwrap(),
+        "granted-filemore\n"
+    );
+    assert_eq!(std::fs::read_to_string(t.join("x/y/out")).unwrap(), "new\n");
+
+    let missing = t.join("x/missing");
+    spec.fs_allow.push(FsRule::new(&missing, FsAccess::RW));
+    match spawn_command(spec, Command::new("/bin/true")) {
+        Err(pkg_sandbox::Error::SandboxSetup { step, path, .. }) => {
+            assert_eq!(step, "landlock");
+            assert_eq!(path.as_deref(), Some(missing.as_path()));
+        }
+        other => panic!("expected a landlock SandboxSetup error, got {other:?}"),
+    }
+}
