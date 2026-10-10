@@ -92,6 +92,15 @@ pub fn read_token(path: &std::path::Path) -> Result<String, String> {
     Ok(token)
 }
 
+fn open(flags: &Flags, surface: &Surface, token_name: &str) -> Result<ApiClient, String> {
+    let token_file = flags
+        .token_file
+        .clone()
+        .or_else(|| default_token_file(token_name))
+        .ok_or("no --token-file and neither XDG_CONFIG_HOME nor HOME is set")?;
+    ApiClient::connect(&flags.socket, read_token(&token_file)?, surface.probe)
+}
+
 /// The whole of a `*-mcp serve`: parse, load the token, connect, serve.
 pub fn serve<I: Iterator<Item = String>>(
     args: I,
@@ -108,20 +117,7 @@ pub fn serve<I: Iterator<Item = String>>(
             return ExitCode::from(2);
         }
     };
-    let Some(token_file) = flags.token_file.or_else(|| default_token_file(token_name)) else {
-        eprintln!(
-            "{bin} serve: no --token-file and neither XDG_CONFIG_HOME nor HOME is set"
-        );
-        return ExitCode::FAILURE;
-    };
-    let token = match read_token(&token_file) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{bin} serve: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let client = match ApiClient::connect(&flags.socket, token, surface.probe) {
+    let client = match open(&flags, surface, token_name) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{bin} serve: {e}");
@@ -207,13 +203,7 @@ pub fn call<I: Iterator<Item = String>>(
             return ExitCode::from(2);
         }
     };
-    let Some(token_file) = c.flags.token_file.or_else(|| default_token_file(token_name)) else {
-        eprintln!("{bin} call: no --token-file and neither XDG_CONFIG_HOME nor HOME is set");
-        return ExitCode::FAILURE;
-    };
-    let client = match read_token(&token_file)
-        .and_then(|t| ApiClient::connect(&c.flags.socket, t, surface.probe))
-    {
+    let client = match open(&c.flags, surface, token_name) {
         Ok(client) => client,
         Err(e) => {
             eprintln!("{bin} call: {e}");
