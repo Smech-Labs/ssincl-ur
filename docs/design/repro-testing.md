@@ -211,9 +211,9 @@ leaves every repo (see Retention), but a newer pin has made its verdict
 history: no one acts on a superseded build. So the summary counts current
 builds only. A superseded build that failed is **cleared** once its
 package's current build has a result and every pair of that build reads
-`reproduced`; a current build no pair has tested yet clears nothing. With
-no realizing repo root on disk every build counts as current, so a
-missing mount hides nothing.
+`reproduced`; a current build no pair has tested yet clears nothing. When
+the realizing repos pin nothing readable every build counts as current,
+so a missing mount hides nothing.
 
 dispatch-web shows them on a page of its own, "Reproducibility": the
 summary, the current builds whose newest result is not `reproduced` with
