@@ -432,3 +432,33 @@ fn a_failure_between_the_roots_renames_restores_them_inline() {
     assert_roots_only_seeded(&s, "after an inline rollback");
     assert_eq!(s.history().unwrap().newest().unwrap().seq, 1);
 }
+
+// The marker is down, so the transaction is durable whatever settle does:
+// commit must say Ok and leave the move to the next writer.
+#[test]
+fn a_failed_settle_still_commits_and_the_next_begin_finishes_it() {
+    let sc = scenario();
+    let root = &sc.state_root;
+    seed_root(root);
+    let status = sc.run_failing("rooted-add-then-commit", "settle");
+    assert!(status.success(), "commit returned Err for a durable transaction");
+    let staging = root.join("installed.staging");
+    let txn = staging.read_dir().unwrap().next().expect("txn dir left").unwrap().path();
+    assert!(txn.join("applied").is_file());
+    assert!(!root.join("history/00000002.toml").exists(), "not settled yet");
+
+    let ro = pkg_state::open_readonly(root).unwrap();
+    let h = ro.history().unwrap();
+    assert_eq!(h.newest().unwrap().seq, 2, "the staged record is visible");
+    assert!(h.has_snapshot(2));
+    assert_eq!(ro.records_since(1).unwrap().len(), 1);
+    assert!(ro.roots().contains_package("crash-test"));
+
+    let mut s = ro;
+    let t = s.begin_transaction().unwrap();
+    assert_eq!(t.seq(), 3, "the settled record's number is taken");
+    t.rollback().unwrap();
+    assert_staging_empty(root, "begin settled and retired the txn dir");
+    assert!(root.join("history/00000002.toml").is_file());
+    assert!(root.join("history/00000002.snap.toml").is_file());
+}

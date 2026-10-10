@@ -460,6 +460,7 @@ pub(crate) fn write_staged(dir: &Path, record: &Record, snap: &Snapshot) -> Resu
 // Move a settled transaction's staged record and snapshot into history/.
 // Idempotent: recovery replays it after a crash part way through.
 pub(crate) fn settle(staged: &Path, root: &Path) -> Result<(), Error> {
+    crate::transaction::maybe_fail_at("settle")?;
     let entries = match fs::read_dir(staged) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
