@@ -113,4 +113,7 @@ pub enum Error {
 
     #[error("{url}: no */text/*.txt license texts in the tarball")]
     ReferenceTarballEmpty { url: String },
+
+    #[error("{url}: sha256 {found} does not match the pinned {expected}")]
+    ReferenceDigest { url: String, expected: String, found: String },
 }

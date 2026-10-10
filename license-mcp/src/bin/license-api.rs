@@ -44,7 +44,11 @@ fn seed_reference<I: Iterator<Item = String>>(mut args: I) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     eprintln!("license-api seed-reference: fetching {}", license_mcp::reference::SPDX_TARBALL_URL);
-    match license_mcp::reference::seed(&dir, license_mcp::reference::SPDX_TARBALL_URL) {
+    match license_mcp::reference::seed(
+        &dir,
+        license_mcp::reference::SPDX_TARBALL_URL,
+        license_mcp::reference::SPDX_TARBALL_SHA256,
+    ) {
         Ok(n) => {
             println!(
                 "license-api seed-reference: {} SPDX + {} custom text(s) in {}; restart \

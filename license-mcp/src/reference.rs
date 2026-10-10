@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use crate::Error;
 
-/// Always the moving head: SPDX changes rarely enough that tracking a
-/// release pin is not worth the upkeep.
+/// A pinned license-list-data release: the texts extend every build's
+/// tier-2 store, so they must not move under a node. Bump both by hand.
 pub const SPDX_TARBALL_URL: &str =
-    "https://github.com/spdx/license-list-data/archive/refs/heads/main.tar.gz";
+    "https://github.com/spdx/license-list-data/archive/refs/tags/v3.29.0.tar.gz";
+pub const SPDX_TARBALL_SHA256: &str = "d69195f5b11d4b84ffccd12d943e90732694d00fea42dc81fcc66f79d6cc8104";
 
 /// Written after the SPDX texts, so a refreshed drop can never shadow one.
 pub const CUSTOM_TEXTS: &[(&str, &str)] = &[(
@@ -41,7 +42,7 @@ pub fn is_seeded(dir: &Path) -> bool {
     })
 }
 
-pub fn seed(dir: &Path, url: &str) -> Result<Seeded, Error> {
+pub fn seed(dir: &Path, url: &str, sha256: &str) -> Result<Seeded, Error> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(120))
@@ -51,7 +52,26 @@ pub fn seed(dir: &Path, url: &str) -> Result<Seeded, Error> {
         url: url.to_string(),
         reason: e.to_string(),
     })?;
-    seed_from_reader(resp.into_reader(), dir, url)
+    let mut body = Vec::new();
+    resp.into_reader().read_to_end(&mut body).map_err(|e| Error::Fetch {
+        url: url.to_string(),
+        reason: e.to_string(),
+    })?;
+    seed_from_bytes(&body, sha256, dir, url)
+}
+
+/// Nothing is unpacked unless `body` hashes to `sha256`.
+pub fn seed_from_bytes(body: &[u8], sha256: &str, dir: &Path, url: &str) -> Result<Seeded, Error> {
+    use sha2::Digest;
+    let found: String = sha2::Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
+    if !found.eq_ignore_ascii_case(sha256) {
+        return Err(Error::ReferenceDigest {
+            url: url.to_string(),
+            expected: sha256.to_string(),
+            found,
+        });
+    }
+    seed_from_reader(body, dir, url)
 }
 
 /// Unpacks the tarball and the custom texts into a sibling staging dir and
@@ -321,6 +341,27 @@ mod tests {
         assert_eq!(names(&dir), want);
         assert_eq!(names(tmp.path()), ["reference"]);
         assert!(is_seeded(&dir));
+    }
+
+    #[test]
+    fn a_body_off_the_pinned_digest_is_refused_and_writes_nothing() {
+        use sha2::Digest;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reference");
+        let tgz = tarball(&[("l/text/MIT.txt", b"mit")]);
+        let err = seed_from_bytes(&tgz, SPDX_TARBALL_SHA256, &dir, "u").unwrap_err();
+        assert!(matches!(err, Error::ReferenceDigest { .. }), "{err}");
+        assert!(names(tmp.path()).is_empty());
+        let good: String = sha2::Sha256::digest(&tgz).iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(seed_from_bytes(&tgz, &good, &dir, "u").unwrap().spdx, 1);
+        assert!(is_seeded(&dir));
+    }
+
+    #[test]
+    fn the_pin_is_a_tag_and_a_well_formed_sha256() {
+        assert!(SPDX_TARBALL_URL.contains("/refs/tags/v"), "{SPDX_TARBALL_URL}");
+        assert_eq!(SPDX_TARBALL_SHA256.len(), 64);
+        assert!(SPDX_TARBALL_SHA256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
     }
 
     #[test]

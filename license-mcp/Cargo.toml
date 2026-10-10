@@ -69,6 +69,8 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 ureq = { workspace = true }
 tar = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Verifies the pinned SPDX tarball before anything is unpacked.
+sha2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

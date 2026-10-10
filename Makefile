@@ -438,7 +438,8 @@ designer-init:
 # --- license-corpus: seed the full SPDX reference texts -------------
 #
 # Downloads the official SPDX license-list-data plain texts into
-# $(LICENSE_REF)/ (uncommitted assets, ~800 files).
+# $(LICENSE_REF)/ (uncommitted assets, ~800 files), from the release tag
+# and sha256 pinned in license-mcp/src/reference.rs.
 # license-api loads them at startup: every text joins the tier-2
 # scanning store (so a verbatim bzip2-1.0.6 / GFDL / FSFAP body
 # matches at scan time instead of landing in review) and the
