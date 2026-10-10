@@ -117,7 +117,7 @@ fn init(sticks: &[&Path]) -> Human {
 }
 
 fn v1_root(dir: &Path, online: &Signer) -> std::path::PathBuf {
-    let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
+    let mut r = Root::new(1, "2027-01-01T00:00:00Z".into());
     for role in [RoleName::Root, RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
         pkg_tuf::enroll(&mut r, role, online).unwrap();
     }
@@ -269,8 +269,9 @@ fn the_v1_cutover_then_a_clerk_rotation() {
     assert_eq!(v2_root.role(RoleName::Root).unwrap().keyids, vec![root_keyid.clone()]);
     assert_eq!(v2_root.role(RoleName::Timestamp).unwrap().keyids, vec![clerk.keyid().to_string()]);
 
+    // A shorter --expires-days is legitimate but looks like a wrong clock.
     let clerk2 = Signer::new(PrivateKey::from_bytes([13u8; 32])).unwrap();
-    let mut s = Human::answering(&[PASS, "yes"]);
+    let mut s = Human::answering(&[PASS, "earlier", "yes"]);
     run(
         &args(&["sign", "--key", p(&key_file), "--root", p(&v2), "--out", p(dir.path()),
                 "--clerk", &clerk2.key().keyval.public, "--expires-days", "365"]),
@@ -279,6 +280,7 @@ fn the_v1_cutover_then_a_clerk_rotation() {
     )
     .unwrap();
     assert!(s.said.contains("VERIFIES as the successor of version 2"), "{}", s.said);
+    assert!(s.said.contains("would expire before version 2 does"), "{}", s.said);
     let v3 = dir.path().join("3.root.json");
     run(&args(&["verify", "--root", p(&v3), "--previous", p(&v2)]), &mut Human::default(), &opts()).unwrap();
 }
@@ -503,4 +505,147 @@ fn verify_rejects_what_is_not_a_root() {
     let missing = dir.path().join("nope.json");
     let e = run(&args(&["verify", "--root", p(&missing)]), &mut Human::default(), &opts()).unwrap_err();
     assert!(e.to_string().contains("nope.json"), "{e}");
+}
+
+/// The stick's root key as a Signer, for building predecessors by hand.
+fn stick_signer(key_file: &Path) -> Signer {
+    let file = keyfile::KeyFile::parse(&std::fs::read_to_string(key_file).unwrap()).unwrap();
+    Signer::new(file.open(PASS.as_bytes()).unwrap()).unwrap()
+}
+
+/// A root at `version` whose root role is `root_keys`, every online role
+/// `online`, signed by `signers` in order.
+fn hand_root(dir: &Path, version: u64, expires: &str, root_keys: &[&Signer], online: &Signer, signers: &[&Signer]) -> std::path::PathBuf {
+    let mut r = Root::new(version, expires.into());
+    for k in root_keys {
+        pkg_tuf::enroll(&mut r, RoleName::Root, k).unwrap();
+    }
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, online).unwrap();
+    }
+    let mut env = signers[0].sign_role(r).unwrap();
+    for s in &signers[1..] {
+        env = s.cosign(env).unwrap();
+    }
+    let path = dir.join(format!("{version}.root.json"));
+    std::fs::write(&path, env.to_json_bytes().unwrap()).unwrap();
+    path
+}
+
+/// S1 of the 2026-10-08 root-ceremony review: the build host hands the
+/// ceremony a copy of version 2 with its own key added to the root role,
+/// signed by that key alone. It verifies on its own, and used to be signed.
+#[test]
+fn sign_refuses_a_predecessor_its_own_root_key_did_not_sign() {
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    init(&[stick.path()]);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+    let r = stick_signer(&key_file);
+    let (x, clerk) = (Signer::new(PrivateKey::from_bytes([21; 32])).unwrap(), Signer::new(PrivateKey::from_bytes([22; 32])).unwrap());
+    let clerk2 = Signer::new(PrivateKey::from_bytes([23; 32])).unwrap().key().keyval.public;
+    let expires = "2027-06-01T00:00:00Z";
+    let sign = |prev: &Path, extra: &[&str], answers: &[&str]| {
+        let mut a = args(&["sign", "--key", p(&key_file), "--root", p(prev), "--out", p(dir.path()), "--clerk", &clerk2]);
+        a.extend(args(extra));
+        let mut h = Human::answering(answers);
+        let r = run(&a, &mut h, &opts());
+        (r, h.said)
+    };
+
+    let forged = hand_root(dir.path(), 2, expires, &[&r, &x], &clerk, &[&x]);
+    pkg_tuf::verify_root(&std::fs::read(&forged).unwrap(), None).unwrap();
+    let (res, said) = sign(&forged, &[], &[PASS]);
+    let e = res.unwrap_err().to_string();
+    assert!(e.contains("is not signed by it"), "{e}");
+    assert!(!said.contains("Type yes"), "{said}");
+    assert!(!dir.path().join("3.root.json").exists());
+
+    // Signed by the real key, but naming a second root key: never carried
+    // forward unless --root-key says what the new root role is.
+    let two = hand_root(dir.path(), 2, expires, &[&r, &x], &clerk, &[&r]);
+    let (res, _) = sign(&two, &[], &[PASS]);
+    let e = res.unwrap_err().to_string();
+    assert!(e.contains("also lists") && e.contains("--root-key"), "{e}");
+    assert!(!dir.path().join("3.root.json").exists());
+    let (res, said) = sign(&two, &["--root-key", "self"], &[PASS, "yes"]);
+    res.unwrap();
+    assert!(said.contains("sha256 "), "{said}");
+    let v3 = pkg_tuf::verify_root(&std::fs::read(dir.path().join("3.root.json")).unwrap(), None).unwrap();
+    assert_eq!(v3.role(RoleName::Root).unwrap().keyids, vec![r.keyid().to_string()]);
+
+    std::fs::remove_file(dir.path().join("3.root.json")).unwrap();
+    let genuine = hand_root(dir.path(), 2, expires, &[&r], &clerk, &[&r]);
+    sign(&genuine, &[], &[PASS, "yes"]).0.unwrap();
+}
+
+/// S2: one wrong .pub on the stick puts the offline key on an online role.
+#[test]
+fn sign_refuses_to_merge_the_root_key_and_the_clerk() {
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    init(&[stick.path()]);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+    let r = stick_signer(&key_file);
+    let clerk = Signer::new(PrivateKey::from_bytes([22; 32])).unwrap();
+    let v2 = hand_root(dir.path(), 2, "2027-06-01T00:00:00Z", &[&r], &clerk, &[&r]);
+    for extra in [["--clerk", r.key().keyval.public.as_str()], ["--root-key", clerk.key().keyval.public.as_str()]] {
+        let mut a = args(&["sign", "--key", p(&key_file), "--root", p(&v2), "--out", p(dir.path())]);
+        a.extend(args(&extra));
+        let mut h = Human::answering(&[PASS, "yes"]);
+        let e = run(&a, &mut h, &opts()).unwrap_err().to_string();
+        assert!(e.contains("the root and online keys stay apart"), "{extra:?}: {e}");
+        assert!(!dir.path().join("3.root.json").exists());
+    }
+}
+
+/// F1: the laptop has no NTP; a clock at 2000 wrote a root that expired in 2001.
+#[test]
+fn a_wrong_laptop_clock_is_caught_and_an_expired_root_never_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let stick = tempfile::tempdir().unwrap();
+    init(&[stick.path()]);
+    let key_file = stick.path().join(keyfile::FILE_NAME);
+    let r = stick_signer(&key_file);
+    let clerk = Signer::new(PrivateKey::from_bytes([22; 32])).unwrap();
+    let v2 = hand_root(dir.path(), 2, "2027-06-01T00:00:00Z", &[&r], &clerk, &[&r]);
+    let y2k = Opts { kdf: CHEAP, now: UNIX_EPOCH + Duration::from_secs(946_684_800) };
+    let mut h = Human::answering(&[PASS, "yes", "yes"]);
+    let a = args(&["sign", "--key", p(&key_file), "--root", p(&v2), "--out", p(dir.path())]);
+    let e = run(&a, &mut h, &y2k).unwrap_err().to_string();
+    assert!(e.contains("check the laptop clock"), "{e}");
+    assert!(h.said.contains("The laptop clock reads 2000-01-01T00:00:00Z"), "{}", h.said);
+    assert!(!dir.path().join("3.root.json").exists());
+
+    let late = Opts { kdf: CHEAP, now: UNIX_EPOCH + Duration::from_secs(1_900_000_000) };
+    let mut v = Human::default();
+    let e = run(&args(&["verify", "--root", p(&v2)]), &mut v, &late).unwrap_err().to_string();
+    assert!(e.contains("does not verify"), "{e}");
+    assert!(v.said.contains("EXPIRED"), "{}", v.said);
+    let seed = dir.path().join("k.seed");
+    std::fs::write(&seed, hex::encode([22u8; 32])).unwrap();
+    let e = run(&args(&["cosign", "--seed-file", p(&seed), "--root", p(&v2)]), &mut Human::default(), &late)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not after the laptop clock"), "{e}");
+}
+
+/// F3: a root-key signature on a second, different successor is a fork.
+#[test]
+fn cosign_refuses_a_root_that_does_not_succeed_previous() {
+    let dir = tempfile::tempdir().unwrap();
+    let online = Signer::new(PrivateKey::from_bytes([11; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let other = tempfile::tempdir().unwrap();
+    let r = Signer::new(PrivateKey::from_bytes([24; 32])).unwrap();
+    let v3 = hand_root(other.path(), 3, "2027-06-01T00:00:00Z", &[&r], &online, &[&r]);
+    let before = std::fs::read(&v3).unwrap();
+    let seed = dir.path().join("k.seed");
+    std::fs::write(&seed, hex::encode([11u8; 32])).unwrap();
+    let mut h = Human::default();
+    let e = run(&args(&["cosign", "--seed-file", p(&seed), "--root", p(&v3), "--previous", p(&v1)]), &mut h, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not the successor of --previous version 1"), "{e}");
+    assert_eq!(std::fs::read(&v3).unwrap(), before);
 }

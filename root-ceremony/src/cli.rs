@@ -137,7 +137,7 @@ pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Erro
         }
         "cosign" => {
             only(&a, "cosign", &["--key", "--paper", "--seed-file", "--root", "--previous"])?;
-            cosign(&a, term)
+            cosign(&a, term, opts)
         }
         "clerk-new" => {
             only(&a, "clerk-new", &["--out"])?;
@@ -147,7 +147,7 @@ pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Erro
             only(&a, "verify", &["--root", "--previous"])?;
             let bytes = read(required(&a.root, "--root")?)?;
             let prev = load_previous(a.previous.as_deref())?;
-            let r = rootedit::report(&bytes, prev.as_ref())?;
+            let r = rootedit::report(&bytes, prev.as_ref(), opts.now)?;
             term.say(&r.text)?;
             if r.verified { Ok(()) } else { Err(Error::Refused("root does not verify".into())) }
         }
@@ -332,9 +332,14 @@ fn confirm(term: &mut dyn Term, question: &str) -> Result<(), Error> {
     }
 }
 
+enum RootKeyArg {
+    SelfKey,
+    Key(Key),
+}
+
 fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let root_path = required(&a.root, "--root")?;
-    let (_, prev) = load_root(root_path)?;
+    let (prev_bytes, prev) = load_root(root_path)?;
     let out_dir = match &a.out {
         Some(dir) => dir.as_path(),
         None => root_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")),
@@ -343,14 +348,20 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     if out.exists() {
         return Err(Error::Refused(format!("{} already exists", out.display())));
     }
+    // Both parsed before the passphrase, so a bad key file is reported first.
     let clerk = a.clerk.as_deref().map(|h| parse_key("--clerk", h)).transpose()?;
-    let root_key_arg = a.root_key.as_deref().filter(|h| *h != "self").map(|h| parse_key("--root-key", h)).transpose()?;
-    let signer = Signer::new(unlock(a, term, false)?)?;
-    let root_key = match a.root_key.as_deref() {
-        Some("self") => Some(signer.key()),
-        _ => root_key_arg,
+    let root_key_arg = match a.root_key.as_deref() {
+        None => None,
+        Some("self") => Some(RootKeyArg::SelfKey),
+        Some(h) => Some(RootKeyArg::Key(parse_key("--root-key", h)?)),
     };
-    let is_root_now = rootedit::root_keyids(&prev)?.iter().any(|k| k == signer.keyid());
+    let signer = Signer::new(unlock(a, term, false)?)?;
+    let root_key = root_key_arg.map(|r| match r {
+        RootKeyArg::SelfKey => signer.key(),
+        RootKeyArg::Key(k) => k,
+    });
+    let prev_root_ids = rootedit::root_keyids(&prev)?;
+    let is_root_now = prev_root_ids.iter().any(|k| k == signer.keyid());
     let becomes_root = root_key.as_ref().is_some_and(|k| pkg_tuf::keyid_for(k).is_ok_and(|id| id == signer.keyid()));
     if !is_root_now && !becomes_root {
         return Err(Error::Refused(format!(
@@ -359,20 +370,86 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             prev.version
         )));
     }
+    // The predecessor comes off the build host, which may be the reason for
+    // this ceremony: one that lists this key but is not signed by it was
+    // made by whoever holds the other key it lists.
+    if is_root_now {
+        if !rootedit::signed_by(&prev_bytes, &signer.key())? {
+            return Err(Error::Refused(format!(
+                "{} lists key {} as a root key but is not signed by it, as every version since the \
+                 cutover is; this is not the published version {}",
+                root_path.display(),
+                &signer.keyid()[..16],
+                prev.version
+            )));
+        }
+        let others: Vec<&str> =
+            prev_root_ids.iter().filter(|k| *k != signer.keyid()).map(|k| &k[..16.min(k.len())]).collect();
+        if !others.is_empty() && root_key.is_none() {
+            return Err(Error::Refused(format!(
+                "version {}'s root role also lists {}; pass --root-key to name version {}'s root key",
+                prev.version,
+                others.join(", "),
+                prev.version.saturating_add(1)
+            )));
+        }
+    }
     let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
     let next = rootedit::next_root(&prev, &Change { clerk, root_key }, expires)?;
+    term.say(&format!(
+        "--root    sha256 {} (compare with the published fingerprint)",
+        sha256_hex(&prev_bytes)
+    ))?;
     term.say(&rootedit::describe_change(&prev, &next))?;
+    term.say(&format!("The laptop clock reads {}; compare it with a watch.", pkg_tuf::format_expires(opts.now)))?;
+    let earlier = match (pkg_tuf::parse_expires(&next.expires), pkg_tuf::parse_expires(&prev.expires)) {
+        (Ok(n), Ok(p)) => n < p,
+        _ => true,
+    };
+    if earlier {
+        let answer = term.ask(&format!(
+            "Version {} would expire before version {} does. If the clock is right, type earlier: ",
+            next.version, prev.version
+        ))?;
+        if answer.trim() != "earlier" {
+            return Err(Error::Refused("not signed: check the laptop clock".into()));
+        }
+    }
     confirm(term, &format!("Sign version {} with key {}?", next.version, &signer.keyid()[..16]))?;
     let bytes = signer.sign_role(next)?.to_json_bytes()?;
     write_new(&out, &bytes)?;
-    let report = rootedit::report(&read(&out)?, Some(&prev))?;
+    let report = rootedit::report(&read(&out)?, Some(&prev), opts.now)?;
     term.say(&format!("Wrote {}.\n{}", out.display(), report.text))
 }
 
-fn cosign(a: &Args, term: &mut dyn Term) -> Result<(), Error> {
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let path = required(&a.root, "--root")?;
     let env = Signed::<Root>::parse(&read(path)?)?;
     let prev = load_previous(a.previous.as_deref())?;
+    // A root-key signature on a second, different successor is a fork.
+    if let Some(p) = &prev {
+        if p.version.checked_add(1) != Some(env.signed.version) {
+            return Err(Error::Refused(format!(
+                "{} is version {}, not the successor of --previous version {}",
+                path.display(),
+                env.signed.version,
+                p.version
+            )));
+        }
+    }
+    if pkg_tuf::parse_expires(&env.signed.expires).map_or(true, |at| at <= opts.now) {
+        return Err(Error::Refused(format!(
+            "{} expires {}, which is not after the laptop clock {}",
+            path.display(),
+            env.signed.expires,
+            pkg_tuf::format_expires(opts.now)
+        )));
+    }
     let signer = Signer::new(unlock(a, term, true)?)?;
     if env.signatures.iter().any(|s| s.keyid == signer.keyid()) {
         return Err(Error::Refused(format!("{} is already signed by {}", path.display(), signer.keyid())));
@@ -389,11 +466,11 @@ fn cosign(a: &Args, term: &mut dyn Term) -> Result<(), Error> {
             if prev.is_some() { " or of --previous" } else { " (pass --previous for the version it succeeds)" }
         )));
     }
-    term.say(&rootedit::report(&env.to_json_bytes()?, prev.as_ref())?.text)?;
+    term.say(&rootedit::report(&env.to_json_bytes()?, prev.as_ref(), opts.now)?.text)?;
     confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;
     let bytes = signer.cosign(env)?.to_json_bytes()?;
     replace(path, &bytes)?;
-    let report = rootedit::report(&read(path)?, prev.as_ref())?;
+    let report = rootedit::report(&read(path)?, prev.as_ref(), opts.now)?;
     term.say(&format!("Wrote {}.\n{}", path.display(), report.text))
 }
 
