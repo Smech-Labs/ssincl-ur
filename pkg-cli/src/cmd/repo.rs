@@ -621,6 +621,9 @@ fn trust_of(r: &repos::RepoConfig) -> Trust {
         seen: None,
         current: Err(why.to_string()),
     };
+    let Some(url) = r.url.as_deref() else {
+        return none("local repo, nothing to walk");
+    };
     let Some(path) = &r.tuf_root else {
         return none("no tuf_root configured");
     };
@@ -629,24 +632,17 @@ fn trust_of(r: &repos::RepoConfig) -> Trust {
         Err(e) => return none(&format!("{}: {e}", path.display())),
     };
     let anchor = version_and_sha(&bytes);
-    let seen = r.url.as_deref().and_then(|url| {
+    let seen =
         crate::common::trust_state::load(url, &crate::common::trust_state::Anchor::new(path, &bytes))
-            .map(|t| t.root)
+            .map(|t| t.root);
+    let p = verbose::phase(format!("walk {}'s root chain from its anchor", r.name));
+    let current = pkg_fetch_blob::walk_root_chain(url, bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|chain| version_and_sha(chain.last().expect("the walk keeps the anchor")));
+    p.done_with(match &current {
+        Ok((v, _)) => format!("root version {v}"),
+        Err(_) => "failed".to_string(),
     });
-    let current = match r.url.as_deref() {
-        None => Err("local repo, nothing to walk".to_string()),
-        Some(url) => {
-            let p = verbose::phase(format!("walk {}'s root chain from its anchor", r.name));
-            let walked = pkg_fetch_blob::walk_root_chain(url, bytes)
-                .map_err(|e| e.to_string())
-                .and_then(|chain| version_and_sha(chain.last().expect("the walk keeps the anchor")));
-            p.done_with(match &walked {
-                Ok((v, _)) => format!("root version {v}"),
-                Err(_) => "failed".to_string(),
-            });
-            walked
-        }
-    };
     Trust { anchor, seen, current }
 }
 

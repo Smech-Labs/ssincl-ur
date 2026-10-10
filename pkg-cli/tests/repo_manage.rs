@@ -1143,3 +1143,54 @@ fn list_trust_walks_past_an_old_anchor_to_the_rotated_root() {
     assert!(s.contains("anchor   root v1"), "{s}");
     assert!(s.contains(&format!("current  root v2 sha256 {v2}")), "{s}");
 }
+
+/// Each row stands alone: a recorded floor shows, and a row whose walk or
+/// anchor fails says why on that row while the rest still print, exit 0.
+#[test]
+fn list_trust_reports_a_floor_and_every_failure_on_its_own_row() {
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::fs::write(fx.serve_root.join("Common/metadata/2.root.json"), b"not a root").unwrap();
+    let etc = fx.repos_dir.parent().unwrap();
+    std::fs::write(
+        fx.repos_dir.join("40-gone.toml"),
+        format!(
+            "name = \"Gone\"\nurl = \"{}\"\ntuf_root = \"{}\"\npriority = 40\n",
+            fx.url("Base"),
+            etc.join("gone.root.json").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.repos_dir.join("50-local.toml"),
+        format!("name = \"Local\"\npath = \"{}\"\npriority = 50\n", etc.join("local").display()),
+    )
+    .unwrap();
+
+    let out = fx.pkg(&["repo", "list", "--trust"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s = stdout(&out);
+    let row = |name: &str| -> String {
+        let mut lines = s.lines().skip_while(|l| !l.starts_with(&format!("{name} ")));
+        let head = lines.next().unwrap_or_else(|| panic!("no {name} row: {s}"));
+        std::iter::once(head).chain(lines.take_while(|l| l.starts_with(' '))).collect::<Vec<_>>().join("\n")
+    };
+    let base = row("Base");
+    assert!(base.contains("seen     root v1") && base.contains("current  root v1"), "{base}");
+    let common = row("Common");
+    assert!(common.contains("seen     root v1"), "{common}");
+    assert!(common.contains("current  unavailable: ") && common.contains("2.root.json"), "{common}");
+    let gone = row("Gone");
+    assert!(gone.contains("anchor   unavailable: ") && gone.contains("gone.root.json"), "{gone}");
+    let local = row("Local");
+    assert!(local.contains("current  unavailable: local repo, nothing to walk"), "{local}");
+
+    let v = json(&fx.pkg(&["--json", "repo", "list", "--trust"]));
+    let by = |n: &str| v["repos"].as_array().unwrap().iter().find(|r| r["name"] == n).unwrap()["trust"].clone();
+    assert_eq!(by("Base")["seen_root_version"], 1);
+    assert!(by("Common")["current"]["error"].as_str().unwrap().contains("2.root.json"));
+    assert_eq!(by("Local")["seen_root_version"], serde_json::Value::Null);
+}
