@@ -215,7 +215,7 @@ reserved `[env]` key, and the rest of the schema's invariants; those
 fail the build outright, so the lint layer does not re-check them. It
 covers the gaps -- cross-file consistency the loader can't see (it
 only ever reads `recipe.toml`), and fields the loader accepts as
-free-form.
+free-form. L16 is the one deliberate repeat.
 
 - **L1 -- patch-missing (error).** Every `[[patch]].file` must resolve
   to a blob under `patches/`. A typo'd filename otherwise fails only
@@ -285,6 +285,11 @@ free-form.
   promote gate, and is skipped with an info `floor-unavailable` (a
   stderr line from the CLI) when the floor cannot be read. Exempt: the
   recipe's own name (a bootstrap self-pin) and a wholesale floor.
+- **L16 -- source-name-duplicate (error).** Two `[[source]]` blocks
+  share a `name`; an unnamed source counts as `main`. The loader
+  rejects this too, but it only runs inside a build, so without the
+  lint the mistake costs a failed attempt instead of failing lint and
+  promote.
 
 ### `[recipe]` -- identity
 

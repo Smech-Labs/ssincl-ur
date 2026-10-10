@@ -1,5 +1,5 @@
 //! Semantic and cross-file recipe checks the formatter and the autobuilder-core loader do not make.
-//! Rule table (L1-L15) and rationale: "Recipe lint" in docs/components/designer.md.
+//! Rule table (L1-L16) and rationale: "Recipe lint" in docs/components/designer.md.
 
 use std::fmt;
 use std::fs;
@@ -72,6 +72,7 @@ pub fn lint_recipe_dir(dir: &Path) -> Result<Vec<Diagnostic>, Error> {
     check_license(&doc, &mut out);
     check_deps_coordinates(&doc, &mut out);
     check_rust_name(&doc, &mut out);
+    check_source_names(&doc, &mut out);
     Ok(out)
 }
 
@@ -351,6 +352,23 @@ pub fn check_floor(toml_text: &str, floor: &crate::dispatcher::BuildFloor) -> Ve
     out
 }
 
+/// L16: the loader rejects this too, but only once a build parses the recipe.
+fn check_source_names(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
+    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+    for src in sources(doc) {
+        *seen.entry(str_field(src, "name").unwrap_or("main")).or_default() += 1;
+    }
+    for (name, n) in seen.into_iter().filter(|(_, n)| *n > 1) {
+        out.push(Diagnostic::error(
+            "source-name-duplicate",
+            format!(
+                "{n} [[source]] entries are named {name:?} (an unnamed source is \"main\"); \
+                 source names must be unique"
+            ),
+        ));
+    }
+}
+
 /// L13: a bare token lowers to a `package:` capability nothing provides, silently unsatisfiable.
 fn check_deps_coordinates(doc: &toml::Value, out: &mut Vec<Diagnostic>) {
     let Some(deps) = doc.get("deps") else { return };
@@ -491,6 +509,21 @@ mod tests {
         );
         let diags = lint_recipe_dir(dir.path()).unwrap();
         assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn duplicate_source_names_are_an_error() {
+        let src = |name: &str| format!("\n[[source]]\n{name}url = \"https://x/m4-1.4.19.tar.gz\"\nsha256 = \"abc\"\n");
+        for (a, b) in [("", ""), ("", "name = \"main\"\n"), ("name = \"gl\"\n", "name = \"gl\"\n")] {
+            let dir = tempfile::tempdir().unwrap();
+            write_recipe(dir.path(), &format!("{HEADER}{}{}", src(a), src(b)));
+            let diags = lint_recipe_dir(dir.path()).unwrap();
+            assert_eq!(codes(&diags), vec!["source-name-duplicate"], "{a:?} {b:?}");
+            assert!(diags[0].is_error());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        write_recipe(dir.path(), &format!("{HEADER}{}{}", src(""), src("name = \"gl\"\n")));
+        assert!(lint_recipe_dir(dir.path()).unwrap().is_empty());
     }
 
     #[test]

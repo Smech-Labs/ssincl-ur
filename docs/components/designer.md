@@ -1197,7 +1197,7 @@ the header vocabulary rather than a local copy.
 `recipe_lint` run [`src/recipe_lint.rs`](../../designer/src/recipe_lint.rs):
 checks that span the recipe and its sidecar blobs, or that the
 `autobuilder-core` loader treats as free-form. The loader's own hard
-rejections are not repeated. Errors fail `designer lint` (exit 1) and
+rejections are not repeated, except L16. Errors fail `designer lint` (exit 1) and
 refuse promotion; warnings advise.
 
 | Code | Name | Severity | Fires when |
@@ -1216,6 +1216,7 @@ refuse promotion; warnings advise.
 | L13 | deps-bare-package | error | an `extra_requires` / `extra_conflicts` token is a bare name, not `name/subpkg` |
 | L14 | rust-name | warn | a crates.io-sourced recipe not named `rust-*` |
 | L15 | deps-restates-floor | warn | a `[build_deps]` entry stages nothing the build floor does not |
+| L16 | source-name-duplicate | error | two `[[source]]` share a name (an unnamed source is `main`) |
 
 - **L10/L11** enforce the content contract in `docs/design/recipes.md`:
   one line of end-user text saying what the package does. L11's markers
@@ -1236,6 +1237,9 @@ refuse promotion; warnings advise.
   (the dispatcher, else designer-api), not from `lint_recipe_dir`. A bare
   name is redundant only when the floor stages every build-relevant
   subpackage of it.
+- **L16** repeats a loader rejection on purpose: the loader only runs
+  inside a build, so without it the duplicate surfaces as a failed
+  attempt instead of at lint or promote.
 
 ## Key invariants
 
