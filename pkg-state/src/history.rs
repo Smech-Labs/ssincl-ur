@@ -566,7 +566,7 @@ fn read_listed<T: serde::de::DeserializeOwned>(
     history: &Path,
 ) -> Result<Option<T>, Error> {
     let read = |p: &Path| match fs::read(p) {
-        Ok(bytes) => parse_toml(p, &bytes).map(Some),
+        Ok(bytes) => parse_versioned(p, &bytes).map(Some),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Error::io(p, e)),
     };
@@ -576,6 +576,27 @@ fn read_listed<T: serde::de::DeserializeOwned>(
         }
         found => Ok(found),
     }
+}
+
+#[derive(Deserialize)]
+struct SchemaOnly {
+    schema: u32,
+}
+
+// Additive fields do not bump the schema, so a newer one means this pkg
+// would misread the rest; say so rather than report a broken chain.
+fn parse_versioned<T: serde::de::DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T, Error> {
+    let head: SchemaOnly = parse_toml(path, bytes)?;
+    if head.schema > SCHEMA {
+        return Err(Error::invalid_data(
+            path,
+            format!(
+                "schema {} is newer than this pkg ({SCHEMA})",
+                head.schema
+            ),
+        ));
+    }
+    parse_toml(path, bytes)
 }
 
 pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(

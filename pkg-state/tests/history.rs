@@ -322,6 +322,32 @@ fn a_corrupt_record_fails_loud_with_its_path() {
     assert!(format!("{err}").contains("00000002.toml"), "{err}");
 }
 
+// A schema bump is an incompatible change: name it, not a broken chain.
+#[test]
+fn a_record_or_snapshot_from_a_newer_schema_is_refused_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    three_transactions(root);
+    let bump = |file: &str| {
+        let path = root.join("history").join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replacen("schema = 1", "schema = 2", 1)).unwrap();
+    };
+    let newer = "schema 2 is newer than this pkg (1)";
+
+    bump("00000003.snap.toml");
+    let h = open(root).history().expect("snapshots are read on demand");
+    let err = h.snapshot(3).err().expect("newer snapshot");
+    assert!(format!("{err}").contains(newer), "{err}");
+
+    bump("00000002.toml");
+    let err = open(root).history().err().expect("newer record");
+    assert!(format!("{err}").contains(newer), "{err}");
+    let err = open(root).records_since(1).err().expect("newer record");
+    assert!(format!("{err}").contains(newer), "{err}");
+    assert_eq!(open(root).records_since(2).unwrap().len(), 1, "only #3 is read");
+}
+
 // -- crash points --
 
 fn seed_root(root: &std::path::Path) {

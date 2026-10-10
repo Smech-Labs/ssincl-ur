@@ -137,6 +137,9 @@ removed_sets = []
   they do, the record gains `[[repo]] name, generation` per repo the
   transaction resolved through, and the schema does not bump: older records
   simply lack it.
+- **`schema` bumps only for an incompatible change.** A reader refuses a
+  record or snapshot whose `schema` is newer than its own, naming the file
+  and both numbers, instead of misreading it as a broken chain.
 - A `rollback` record also carries `rollback_to = <seq>` and, when it wrote
   pins, `pins_file = "rollback-<seq>.toml"` and `pinned = [<name>...]`.
 
