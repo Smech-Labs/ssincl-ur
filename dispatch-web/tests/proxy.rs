@@ -712,12 +712,18 @@ fn a_proxied_artifact_keeps_the_dispatchers_sandbox_policy() {
     let _web = WebGuard { child: Some(child) };
     let (status, head, _) = http_request(
         &listen,
-        "GET /api/v1/image-tests/x/artifact/report.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        "GET /api/v1/image-tests/runs/R1/artifacts/report.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
     .unwrap();
     assert_eq!(status, 200);
     let head = head.to_ascii_lowercase();
     assert!(head.contains("content-security-policy: sandbox"), "{head}");
     assert!(!head.contains("script-src"), "the SPA's policy replaced the artifact's: {head}");
-    assert!(head.contains("x-frame-options: deny"), "{head}");
+    assert!(head.contains("x-frame-options: sameorigin"), "the test-report popup frames it: {head}");
+    let (_, head, _) = http_request(
+        &listen,
+        "GET /api/v1/image-tests/x/artifact/report.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert!(head.to_ascii_lowercase().contains("x-frame-options: deny"), "only the artifact route: {head}");
 }

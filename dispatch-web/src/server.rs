@@ -665,14 +665,33 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
 ];
 
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let artifact = is_image_test_artifact(req.uri().path());
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
+    if artifact && sandboxed(headers) && !headers.contains_key("x-frame-options") {
+        headers.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
+    }
     for (name, value) in SECURITY_HEADERS {
         if !headers.contains_key(name) {
             headers.insert(name, HeaderValue::from_static(value));
         }
     }
     resp
+}
+
+/// The image-test popup frames a run's HTML report, so that one route may
+/// be framed by this origin -- and only while the dispatcher's own
+/// `sandbox` policy keeps the report scriptless and originless.
+fn is_image_test_artifact(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts.as_slice(), ["", "api", "v1", "image-tests", "runs", run, "artifacts", name] if !run.is_empty() && !name.is_empty())
+}
+
+fn sandboxed(headers: &axum::http::HeaderMap) -> bool {
+    headers.get_all("content-security-policy").iter().any(|v| {
+        v.to_str()
+            .is_ok_and(|v| v.split(';').any(|d| d.split_whitespace().next() == Some("sandbox")))
+    })
 }
 
 /// Stderr per-request timing: method, path+query, status, wall-clock ms.
