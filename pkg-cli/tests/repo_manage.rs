@@ -391,6 +391,7 @@ fn add_with_matching_fingerprint_writes_drop_in_and_anchor() {
     let fx = Fixture::with_repos(&["Common"]);
     let out = fx.add("Common");
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("matches the fingerprint you supplied"), "{}", stdout(&out));
 
     let drop_in = fx.repos_dir.join("10-common.toml");
     let anchor = fx.repos_dir.parent().unwrap().join("common.root.json");

@@ -108,6 +108,60 @@ mod tests {
         let e = read_key_file(&tmp.path().join("absent")).unwrap_err().to_string();
         assert!(e.contains("absent"), "{e}");
 
+        std::fs::write(&f, "aa11\r\nbb22\r\n").unwrap();
+        assert_eq!(read_key_file(&f).unwrap(), vec!["aa11", "bb22"], "CRLF line ends");
+
+        // Text after a key without `#` is kept, so decoding names the line.
+        std::fs::write(&f, "aa11 v1 key\n").unwrap();
+        let keys = read_key_file(&f).unwrap();
+        let e = decode_keys(&keys, Error::Build).unwrap_err().to_string();
+        assert!(e.contains("trust key aa11 v1 key"), "{e}");
+    }
+
+    fn manifest(name: &str, key: &str) -> pkg_format::Manifest {
+        pkg_format::Manifest {
+            meta: Default::default(),
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: "lib".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Default::default(),
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: pkg_format::License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: pkg_format::Signature {
+                algorithm: "ed25519".into(),
+                public_key: key.into(),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    #[test]
+    fn each_installed_key_is_learned_with_the_names_it_signed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(manifest("glibc", &a)).unwrap();
+        tx.add(manifest("hello", &b)).unwrap();
+        tx.commit().unwrap();
+        drop(state);
+
+        let ctx = Ctx::for_test(tmp.path());
+        assert_eq!(installed_signers(&ctx).unwrap(), BTreeSet::from([a.clone(), b.clone()]));
+        let owners = installed_owners(&ctx).unwrap();
+        assert_eq!(owners[&a], BTreeSet::from(["glibc".to_string()]));
+        assert_eq!(owners[&b], BTreeSet::from(["hello".to_string()]));
     }
 
     /// A state that cannot be read is not an empty system: with no key given
