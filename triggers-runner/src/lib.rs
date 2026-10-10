@@ -8,6 +8,7 @@
 mod direct;
 mod resolver;
 mod runner;
+mod tail;
 mod uid;
 
 pub use runner::{ExecError, ExecStatus, RunMode, Runner, TriggerResult, open};

@@ -13,12 +13,13 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pkg_sandbox::{
-    Command as SbCommand, FsAccess, FsRule, NetMode, Output as SbOutput,
-    SandboxSpec as SbSpec, SyscallProfile, spawn_command,
+    Command as SbCommand, FsAccess, FsRule, NetMode, SandboxSpec as SbSpec, SyscallProfile,
+    spawn_command_streaming,
 };
 use triggers_core::TriggerRule;
 
 use crate::direct;
+use crate::tail::Tail;
 use crate::resolver::{self, ExtraArg, ParamInvocation};
 use crate::uid::current_user_to_root;
 
@@ -278,11 +279,9 @@ impl Runner {
                 Ok(spec) => spec,
                 Err(e) => return result(name, argv, ExecStatus::Error(e), start),
             };
-            match spawn_command(spec, cmd) {
-                Ok(o) => {
-                    let SbOutput { status, stdout, stderr } = o;
-                    (classify(status), stdout, stderr)
-                }
+            let (out, err) = (Tail::default(), Tail::default());
+            match spawn_command_streaming(spec, cmd, out.clone(), err.clone()) {
+                Ok(status) => (classify(status), out.take(), err.take()),
                 Err(e) => (
                     ExecStatus::Error(ExecError::Spawn(e.to_string())),
                     Vec::new(),

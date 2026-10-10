@@ -679,6 +679,22 @@ fn prebake_triggers_see_the_given_source_date_epoch() {
 }
 
 #[test]
+fn prebake_output_is_capped_to_its_tail() {
+    skip_unless_userns!();
+    let stage = tempdir_unique();
+    if !stage_dynamic(&stage, "/usr/bin/yes") {
+        eprintln!("skipping: cannot stage /usr/bin/yes");
+        return;
+    }
+    let rule = rule_for("/usr/bin/yes", &[], Duration::from_millis(500));
+    let r = results_first(&mut open(RunMode::Prebake, &stage), &rule);
+    assert_eq!(r.status, ExecStatus::TimedOut, "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(r.stdout.len() <= 1 << 20, "{}", r.stdout.len());
+    assert!(r.stdout.ends_with(b"y\n"));
+    let _ = std::fs::remove_dir_all(&stage);
+}
+
+#[test]
 fn online_triggers_keep_the_clock_even_when_given_an_epoch() {
     let mut runner = open(RunMode::Online, Path::new("/")).with_source_date_epoch(1_767_225_600);
     let r = results_first(

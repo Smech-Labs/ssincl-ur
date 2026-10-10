@@ -4,9 +4,10 @@ use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use crate::tail::Tail;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
@@ -90,19 +91,17 @@ fn kill_group(child: &std::process::Child) {
     unsafe { libc::kill(-pgid, libc::SIGKILL) };
 }
 
-type Drain = (Arc<Mutex<Vec<u8>>>, JoinHandle<()>);
+type Drain = (Tail, JoinHandle<()>);
 
-/// Read in chunks into a shared buffer, so whatever arrived is still there
+/// Read in chunks into a shared tail, so whatever arrived is still there
 /// to take when a drain is abandoned at the deadline.
 fn drain<R: Read + Send + 'static>(mut r: R) -> Drain {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&buf);
+    let buf = Tail::default();
+    let sink = buf.clone();
     let handle = std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         while let Ok(n @ 1..) = r.read(&mut chunk) {
-            if let Ok(mut b) = sink.lock() {
-                b.extend_from_slice(&chunk[..n]);
-            }
+            sink.push(&chunk[..n]);
         }
     });
     (buf, handle)
@@ -115,7 +114,7 @@ fn collect(d: Option<Drain>, deadline: Instant) -> Vec<u8> {
     while !handle.is_finished() && Instant::now() < deadline {
         std::thread::sleep(POLL_INTERVAL);
     }
-    buf.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default()
+    buf.take()
 }
 
 #[cfg(test)]
@@ -140,6 +139,18 @@ mod tests {
         assert!(!st.timed_out);
         assert_eq!(out, b"O");
         assert_eq!(err, b"E");
+    }
+
+    // `exec yes` captured 5 GiB in 2 s before the cap.
+    #[test]
+    fn output_is_capped_to_its_tail() {
+        let (st, out, err) = sh(
+            "yes out & yes err 1>&2 & sleep 30",
+            Duration::from_millis(500),
+        );
+        assert!(st.timed_out);
+        assert!(out.len() <= crate::tail::OUTPUT_CAP && out.ends_with(b"out\n"), "{}", out.len());
+        assert!(err.len() <= crate::tail::OUTPUT_CAP && err.ends_with(b"err\n"), "{}", err.len());
     }
 
     #[test]
