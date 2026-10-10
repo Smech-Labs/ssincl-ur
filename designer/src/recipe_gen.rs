@@ -22,7 +22,7 @@
 //! comments at parse time, so an edit that went through it handed the
 //! canonicalizer a document with none left to keep, and F6 was
 //! unsatisfiable no matter how carefully `recipe_fmt` behaved.
-//! Both writers guarantee the recipes.md F1-F6 form
+//! Both writers guarantee the recipes.md F1-F7 form
 //! (R1 section order, N-V-R / source / patch key order, single-space
 //! `=`, one-per-line `[*_deps]`) on every stub and mutation, identical
 //! to what `designer lint` enforces. Recipe mutation helpers
@@ -421,7 +421,7 @@ fn set_value_keeping_decor(item: &mut Item, new: impl Into<toml_edit::Value>) {
     }
 }
 
-/// Write `recipe.toml` in canonical F1-F6 form via the single
+/// Write `recipe.toml` in canonical F1-F7 form via the single
 /// canonicalizer ([`crate::recipe_fmt`]), so designer-written stubs and
 /// the `designer lint` gate agree byte-for-byte.
 fn write_recipe_doc(candidate_dir: &Path, doc: &DocumentMut) -> Result<(), Error> {

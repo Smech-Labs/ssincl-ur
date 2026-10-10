@@ -2581,10 +2581,11 @@ bin = ["polkit/bin"]
         // The asymmetry is deliberate: `host_only` is derived from the lock, so
         // carrying it across a version bump would resurrect a rustlib the new
         // upstream dropped.
-        let host: Vec<&str> = got["build_deps"]["host_only"]
-            .as_array()
-            .unwrap()
-            .iter()
+        let host: Vec<&str> = got["build_deps"]
+            .get("host_only")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
             .filter_map(toml::Value::as_str)
             .collect();
         assert!(!host.contains(&"rust-dropped-upstream"), "stale host_only not carried: {host:?}");

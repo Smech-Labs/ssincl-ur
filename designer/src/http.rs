@@ -1748,7 +1748,7 @@ fn diagnostic_json(severity: &str, code: &str, message: &str) -> Value {
 }
 
 /// POST /designer/v1/recipes/format -- rewrite the posted recipe into
-/// canonical F1-F6 form. 422 when the TOML does not parse.
+/// canonical F1-F7 form. 422 when the TOML does not parse.
 fn recipes_format(body: &Value) -> HttpResponse {
     let toml = match req_str(body, "toml") {
         Ok(s) => s,
@@ -1791,7 +1791,7 @@ fn recipes_lint(state: &ApiState, body: &Value) -> HttpResponse {
                 diagnostics.push(diagnostic_json(
                     "info",
                     "not-canonical",
-                    "recipe is not in canonical F1-F6 form; run format",
+                    "recipe is not in canonical F1-F7 form; run format",
                 ));
             }
             canonical
@@ -1981,7 +1981,7 @@ fn diagnostics_for_dir(dir: &std::path::Path) -> Vec<Value> {
                 out.push(diagnostic_json(
                     "info",
                     "not-canonical",
-                    "recipe is not in canonical F1-F6 form; run format",
+                    "recipe is not in canonical F1-F7 form; run format",
                 ));
             }
         }

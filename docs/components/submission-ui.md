@@ -58,7 +58,7 @@ Analysis (Viewer):
   `{diagnostics: [{severity, code, message, range}]}`. `range` is reserved for
   per-span diagnostics (null today; the wire shape carries it so per-span
   diagnostics slot in without a client change).
-- `POST /recipes/format` -- canonical F1-F6 form (`recipe_fmt::format_recipe`).
+- `POST /recipes/format` -- canonical F1-F7 form (`recipe_fmt::format_recipe`).
 
 Authoring (Curator):
 - `POST /recipes/redo` -- clone a canonical recipe into a fresh editable

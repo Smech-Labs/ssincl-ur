@@ -294,7 +294,7 @@ usage:
                                                       `watch -n 5 designer dashboard`.
     designer fmt <path>... [--check]
                                                       canonicalize recipe.toml files in place per
-                                                      the F1-F6 rules in docs/design/recipes.md
+                                                      the F1-F7 rules in docs/design/recipes.md
                                                       (section + key order, single-space '=',
                                                       one-per-line [*_deps], comments preserved).
                                                       Each <path> is a recipe.toml, a recipe dir,
@@ -822,7 +822,7 @@ fn abandon<I: Iterator<Item = String>>(args: I) -> ExitCode {
 
 /// `designer fmt <path>... [--check]` and `designer lint <path>...`
 /// (the latter forces `--check`). Canonicalizes recipe.toml files per
-/// recipe_fmt's F1-F6 rules. Reports acted-on counts and fails loud on
+/// recipe_fmt's F1-F7 rules. Reports acted-on counts and fails loud on
 /// an empty match or a parse error; `--check` exits 1 on any drift.
 fn fmt<I: Iterator<Item = String>>(args: I, force_check: bool) -> ExitCode {
     let cmd = if force_check { "lint" } else { "fmt" };

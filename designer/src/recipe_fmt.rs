@@ -1,6 +1,6 @@
 //! Comment-preserving canonical formatter for `recipe.toml`.
 //!
-//! Implements the F1-F6 lexical rules in docs/design/recipes.md on top
+//! Implements the F1-F7 lexical rules in docs/design/recipes.md on top
 //! of the R1-R4 section-order rules:
 //!   F1  per-section key order (recipe/source/patch prefixes)
 //!   F2  one space around `=`
@@ -8,6 +8,7 @@
 //!   F4  string arrays one-per-line (empty stays inline)
 //!   F5  exactly one blank line between sections
 //!   F6  comments preserved
+//!   F7  empty `[build_deps]` arrays and an emptied table are dropped
 //!
 //! [`format_recipe`] rewrites a recipe into canonical form;
 //! [`lint_recipe`] reports whether it already is and, if not, a unified
@@ -61,7 +62,7 @@ const INDENT: &str = "    ";
 /// docs/design/recipes.md L10/L11), `homepage` (absolute http(s)
 /// URL), and `summary` (multi-line prose, emitted as a triple-quoted
 /// TOML string). Any may be `None` to leave the existing value
-/// untouched. Returns the recipe in canonical F1-F6 form, so the new
+/// untouched. Returns the recipe in canonical F1-F7 form, so the new
 /// keys land in their pinned positions (description before homepage,
 /// summary last in the prefix). Validation mirrors the pkg-meta
 /// `[meta]` rules in docs/design/format.md so a candidate never
@@ -151,7 +152,7 @@ pub fn set_recipe_meta(
     format_recipe(&doc.to_string())
 }
 
-/// Rewrite `input` (a `recipe.toml`) into canonical F1-F6 form.
+/// Rewrite `input` (a `recipe.toml`) into canonical F1-F7 form.
 pub fn format_recipe(input: &str) -> Result<String, Error> {
     let mut doc = input.parse::<DocumentMut>().map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
@@ -159,6 +160,7 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
     })?;
 
     let root = doc.as_table_mut();
+    drop_empty_build_deps(root);
     root.sort_values_by(|k1, _, k2, _| cmp_sections(k1, k2));
 
     // toml_edit renders top-level tables by their stored document
@@ -193,6 +195,35 @@ pub fn format_recipe(input: &str) -> Result<String, Error> {
 
     let rendered = doc.to_string();
     Ok(format!("{}\n", rendered.trim_matches('\n')))
+}
+
+/// F7: an empty `[build_deps]` array, or the table once emptied, spells
+/// out the loader's default. A comment on either keeps it (F6).
+fn drop_empty_build_deps(root: &mut Table) {
+    let Some(Item::Table(t)) = root.get_mut("build_deps") else {
+        return;
+    };
+    for field in ["needed", "host_only"] {
+        let silent_empty = match t.get_key_value(field) {
+            Some((k, Item::Value(Value::Array(a)))) => {
+                a.is_empty()
+                    && !has_comment(k.leaf_decor().prefix())
+                    && !has_comment(a.decor().suffix())
+                    && !has_comment(Some(a.trailing()))
+            }
+            _ => false,
+        };
+        if silent_empty {
+            t.remove(field);
+        }
+    }
+    if t.is_empty() && !has_comment(t.decor().prefix()) && !has_comment(t.decor().suffix()) {
+        root.remove("build_deps");
+    }
+}
+
+fn has_comment(raw: Option<&toml_edit::RawString>) -> bool {
+    raw.and_then(|r| r.as_str()).is_some_and(|s| s.contains('#'))
 }
 
 /// Give a section's sub-tables (`[deps.subpackage_requires]`,
@@ -593,6 +624,48 @@ host_only = []
         assert_eq!(fmt(&out), out, "not idempotent");
     }
 
+    const HEAD: &str = "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"L\"\n\n";
+
+    #[test]
+    fn empty_build_deps_table_is_dropped() {
+        let src = format!("{HEAD}[build_deps]\nneeded = []\nhost_only = []\n\n[build]\nserial = true\n");
+        let out = fmt(&src);
+        assert_eq!(headers(&out), vec!["[recipe]", "[build]"], "{out}");
+        assert!(out.contains("license_hint = \"L\"\n\n[build]\n"), "{out}");
+        assert_eq!(fmt(&out), out, "not idempotent");
+    }
+
+    #[test]
+    fn one_empty_build_deps_array_is_dropped() {
+        let out = fmt(&format!("{HEAD}[build_deps]\nneeded = [\"gcc\"]\nhost_only = []\n"));
+        assert_eq!(keys_after(&out, "[build_deps]"), vec!["needed"], "{out}");
+        let out = fmt(&format!("{HEAD}[build_deps]\nneeded = []\nhost_only = [\"bison\"]\n"));
+        assert_eq!(keys_after(&out, "[build_deps]"), vec!["host_only"], "{out}");
+    }
+
+    #[test]
+    fn a_commented_empty_build_deps_entry_stays() {
+        for src in [
+            format!("{HEAD}[build_deps]\n# floor carries everything\nneeded = []\n"),
+            format!("{HEAD}[build_deps]\nneeded = [] # floor carries everything\n"),
+            format!("{HEAD}[build_deps]\nneeded = [\n    # floor carries everything\n]\n"),
+        ] {
+            let out = fmt(&src);
+            assert_eq!(keys_after(&out, "[build_deps]"), vec!["needed"], "{out}");
+            assert!(out.contains("# floor carries everything"), "{out}");
+        }
+        let out = fmt(&format!("{HEAD}# no deps on purpose\n[build_deps]\nneeded = []\n"));
+        assert!(out.contains("# no deps on purpose\n[build_deps]\n"), "{out}");
+        assert!(keys_after(&out, "[build_deps]").is_empty(), "{out}");
+        assert_eq!(fmt(&out), out, "not idempotent");
+    }
+
+    #[test]
+    fn empty_arrays_elsewhere_stay() {
+        let src = format!("{HEAD}[deps]\nextra_requires = []\n");
+        assert_eq!(fmt(&src), src);
+    }
+
     #[test]
     fn strips_alignment_no_padding() {
         let out = fmt(REAL);
@@ -782,7 +855,7 @@ host_only = []
     fn deps_arrays_one_per_line_empty_inline() {
         let out = fmt(REAL);
         assert!(out.contains("needed = [\n    \"filesystem\",\n    \"gcc\",\n]"), "{out}");
-        assert!(out.contains("host_only = []"), "{out}");
+        assert!(!out.contains("host_only"), "{out}");
     }
 
     #[test]
@@ -979,6 +1052,18 @@ host_only = []
         })
     }
 
+    /// The value as the loader reads it: F7 drops only what defaults back in.
+    fn loader_view(mut v: toml::Value) -> toml::Value {
+        let root = v.as_table_mut().unwrap();
+        if let Some(t) = root.get_mut("build_deps").and_then(toml::Value::as_table_mut) {
+            t.retain(|k, v| !((k == "needed" || k == "host_only") && v.as_array().is_some_and(Vec::is_empty)));
+            if t.is_empty() {
+                root.remove("build_deps");
+            }
+        }
+        v
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(256))]
 
@@ -992,8 +1077,8 @@ host_only = []
         fn format_is_idempotent_and_keeps_the_values(text in recipe_like()) {
             if let Ok(once) = format_recipe(&text) {
                 proptest::prop_assert_eq!(format_recipe(&once).unwrap(), once.clone());
-                let before: toml::Value = toml::from_str(&text).unwrap();
-                let after: toml::Value = toml::from_str(&once).unwrap();
+                let before = loader_view(toml::from_str(&text).unwrap());
+                let after = loader_view(toml::from_str(&once).unwrap());
                 proptest::prop_assert_eq!(before, after);
                 let _ = lint_recipe(&text);
             }

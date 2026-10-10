@@ -151,6 +151,12 @@ lint`) reports deviations and exits non-zero without writing.
 - **F6 -- Comments are preserved.** Formatting reorders and
   respaces; it never drops a comment. A comment travels with the
   section or key it immediately precedes.
+- **F7 -- Defaults are not spelled out.** A key whose value is the
+  loader's default says nothing, so the formatter drops it:
+  - `[build_deps]`: an empty `needed` or `host_only`, and the table
+    itself once no keys are left.
+
+  A comment on the key, or on a table being dropped, keeps it (F6).
 
 ```toml
 [recipe]
@@ -170,12 +176,11 @@ needed = [
     "filesystem",
     "gcc",
 ]
-host_only = []
 ```
 
 ### Lint checks
 
-F1-F6 fix how a recipe is *written*; a recipe can be byte-canonical
+F1-F7 fix how a recipe is *written*; a recipe can be byte-canonical
 and still be *wrong* -- name a patch file that isn't there, bump the
 version but not the url, carry a `TODO` the generator left behind. The lint
 layer catches those. It is a separate pass from the formatter: its
@@ -920,7 +925,7 @@ no `[[patch]]`, no overrides, an empty or near-empty `[build_deps]`.
   tolerates it, the generator and bot emit one order; an
   out-of-order file produces noisy diffs and trips the repro gate's
   serialization check.
-- **Hand-formatting against the canonical layer (F1-F6).** Aligning
+- **Hand-formatting against the canonical layer (F1-F7).** Aligning
   `=` into columns, reordering `[recipe]` to alphabetical, collapsing
   `[build_deps]` onto one line -- all of it gets reverted by
   `designer fmt`. Run the formatter instead of fighting it; `designer

@@ -145,7 +145,7 @@ The clone lives at `data/designer/candidates/<name>/<ulid>/` and is
 `target_inspect` (the attempt's `recipe_path`).
 
 `recipe.toml` edits respect the canonical format and section order
-([design/recipes.md](design/recipes.md) R1-R4, F1-F6). Do not align `=`
+([design/recipes.md](design/recipes.md) R1-R4, F1-F7). Do not align `=`
 into columns or reorder `[recipe]`; the formatter reverts it and lint
 gates the drift. Keep `description`/`summary` as end-user text.
 
@@ -188,7 +188,7 @@ ASCII only.
 ### 5. Lint every candidate
 
 Run `recipe_lint(path: "<candidate-dir>")` (mirrors `designer lint`).
-Passing a **directory** runs the full pass: format (F1-F6) plus the
+Passing a **directory** runs the full pass: format (F1-F7) plus the
 semantic + cross-file checks -- missing/orphan patch blobs,
 version/url drift, TODO placeholders, `upstream-key.asc` hygiene, missing homepage/description, and
 description-content provenance, and `[build_deps]` entries that restate

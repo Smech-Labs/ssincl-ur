@@ -1229,7 +1229,7 @@ fn copy_recipe_tree(src: &Path, dest: &Path) -> Result<usize, Error> {
     Ok(count)
 }
 
-/// Atomic F1-F6 rewrite before any journal transition, so a parse failure leaves the proposal pending.
+/// Atomic F1-F7 rewrite before any journal transition, so a parse failure leaves the proposal pending.
 fn canonicalize_recipe_in_place(dir: &Path) -> Result<(), Error> {
     let recipe = dir.join("recipe.toml");
     let src = fs::read_to_string(&recipe).map_err(io_err("read recipe.toml", &recipe))?;
