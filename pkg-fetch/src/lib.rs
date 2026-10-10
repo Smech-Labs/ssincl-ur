@@ -355,6 +355,18 @@ fn parse_detached_signature(bytes: &[u8]) -> Result<pgp::composed::StandaloneSig
             reason: format!("unexpected signature type {typ:?}; a detached release signature is Binary"),
         });
     }
+    // MD5 and RIPEMD-160 are collision-broken or obsolete. SHA-1 stays
+    // until upstreams move off it: 12 of 83 live release .sigs use it.
+    use pgp::crypto::hash::HashAlgorithm as H;
+    let hash = sig.signature.hash_alg();
+    if !matches!(
+        hash,
+        H::SHA1 | H::SHA2_224 | H::SHA2_256 | H::SHA2_384 | H::SHA2_512 | H::SHA3_256 | H::SHA3_512
+    ) {
+        return Err(Error::GpgSignatureInvalid {
+            reason: format!("weak hash algorithm {hash:?}; a release signature needs SHA-2 or better"),
+        });
+    }
     Ok(sig)
 }
 
@@ -1840,15 +1852,19 @@ mod tests {
         signing_key: &impl pgp::types::SecretKeyTrait,
         data: &[u8],
     ) -> String {
+        sign_with_hash(typ, pgp::crypto::hash::HashAlgorithm::SHA2_256, signing_key, data)
+    }
+
+    fn sign_with_hash(
+        typ: pgp::packet::SignatureType,
+        hash: pgp::crypto::hash::HashAlgorithm,
+        signing_key: &impl pgp::types::SecretKeyTrait,
+        data: &[u8],
+    ) -> String {
         use pgp::composed::{ArmorOptions, StandaloneSignature};
-        use pgp::crypto::hash::HashAlgorithm;
         use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
 
-        let mut cfg = SignatureConfig::v4(
-            typ,
-            signing_key.algorithm(),
-            HashAlgorithm::SHA2_256,
-        );
+        let mut cfg = SignatureConfig::v4(typ, signing_key.algorithm(), hash);
         cfg.hashed_subpackets = vec![Subpacket::regular(SubpacketData::SignatureCreationTime(
             std::time::SystemTime::now().into(),
         ))];
@@ -2404,6 +2420,40 @@ mod tests {
                 }
                 other => panic!("{typ:?}: expected GpgSignatureInvalid, got {other:?}"),
             }
+        }
+    }
+
+    /// RSA, because rpgp's EdDSA refuses the short digests by itself.
+    #[test]
+    fn weak_hash_signatures_are_refused() {
+        use pgp::composed::{KeyType, SecretKeyParamsBuilder};
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::SignatureType;
+        let mut rng = rand::thread_rng();
+        let secret = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Rsa(2048))
+            .can_sign(true)
+            .primary_user_id("pkg-fetch rsa test <test@example.invalid>".into())
+            .build()
+            .unwrap()
+            .generate(&mut rng)
+            .unwrap()
+            .sign(&mut rng, String::new)
+            .unwrap();
+        let public = signed_public(&secret);
+        let body = b"rsa-signed release\n";
+        for hash in [HashAlgorithm::MD5, HashAlgorithm::RIPEMD160] {
+            let sig = sign_with_hash(SignatureType::Binary, hash, &secret, body);
+            match gpg_fetch_raw(&public, body, &sig) {
+                Err(Error::GpgSignatureInvalid { reason }) => {
+                    assert!(reason.contains(&format!("weak hash algorithm {hash:?}")), "{reason}")
+                }
+                other => panic!("{hash:?}: expected GpgSignatureInvalid, got {other:?}"),
+            }
+        }
+        for hash in [HashAlgorithm::SHA1, HashAlgorithm::SHA2_256, HashAlgorithm::SHA2_512] {
+            let sig = sign_with_hash(SignatureType::Binary, hash, &secret, body);
+            gpg_fetch_raw(&public, body, &sig).unwrap();
         }
     }
 
