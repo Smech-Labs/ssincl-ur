@@ -2,8 +2,9 @@
 # repo-freshness-check: the dead-man for the Ur trust heartbeat
 # (docs/design/trust.md, "Freshness"). Runs on the mirror host from a
 # systemd timer, reads each served repo's metadata/timestamp.json, and sends
-# an ntfy alert when one has under MIN_LEFT_SECS left or cannot be read. A
-# dead build host, a dead daemon and a stuck push all end that way.
+# an ntfy alert when one has under half its TTL left, expires further out
+# than the TTL, or cannot be read. A dead build host, a dead daemon and a
+# stuck push all end that way.
 # Needs sh, curl, sed and GNU date; no Ur binaries, no keys.
 #
 # Configuration comes from the environment (the service reads
@@ -13,7 +14,9 @@
 #   NTFY_TOKEN_FILE  file holding a bearer token, for a topic that needs one;
 #                  defaults to the ntfy-token credential the unit loads
 #   NTFY_TOKEN     the token itself, when there is no file
-#   MIN_LEFT_SECS  alert below this much time left (default 172800, half of 4 days)
+#   TTL_SECS       the timestamp TTL the heartbeat signs for; keep it equal to
+#                  the dispatcher's [trust] setting (default 345600, 4 days)
+#   MIN_LEFT_SECS  alert below this much time left (default half of TTL_SECS)
 #   REPEAT_SECS    repeat an ongoing alert this often (default 21600)
 #   STATE_DIR      where the last state per repo is kept
 #                  (default /var/lib/repo-freshness-check)
@@ -23,19 +26,25 @@
 # Exit status: 0 all fresh, 1 not, 2 bad config.
 
 set -u
-: "${MIN_LEFT_SECS:=172800}"
+: "${TTL_SECS:=345600}"
 : "${REPEAT_SECS:=21600}"
 : "${STATE_DIR:=/var/lib/repo-freshness-check}"
 
-for knob in MIN_LEFT_SECS REPEAT_SECS; do
-    eval "val=\$$knob"
+whole_secs() {
+    eval "val=\$$1"
     case $val in
         '' | *[!0-9]*)
-            echo "repo-freshness-check: $knob must be whole seconds, got '$val'" >&2
+            echo "repo-freshness-check: $1 must be whole seconds, got '$val'" >&2
             exit 2
             ;;
     esac
-done
+}
+whole_secs TTL_SECS
+whole_secs REPEAT_SECS
+: "${MIN_LEFT_SECS:=$((TTL_SECS / 2))}"
+whole_secs MIN_LEFT_SECS
+# An hour of slack for clock skew between the build host and this one.
+MAX_LEFT_SECS=$((TTL_SECS + 3600))
 
 if [ -z "${REPOS:-}" ]; then
     echo "repo-freshness-check: REPOS is empty" >&2
@@ -90,6 +99,8 @@ for repo in $REPOS; do
             prio=urgent problem="timestamp.json EXPIRED at $expires; clients refuse the repo"
         elif [ $((at - now)) -lt "$MIN_LEFT_SECS" ]; then
             prio=urgent problem="timestamp.json expires $expires; clients refuse the repo after that"
+        elif [ $((at - now)) -gt "$MAX_LEFT_SECS" ]; then
+            prio=high problem="timestamp.json expires $expires, further out than the ${TTL_SECS}s TTL of a public repo"
         fi
     else
         prio=high problem="cannot read timestamp.json: $(printf '%s' "$json" | head -n 1)"

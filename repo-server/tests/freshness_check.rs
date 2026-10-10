@@ -44,7 +44,7 @@ fn run(state: &Path, repos: &[&Path], extra: &[(&str, &str)]) -> (i32, String) {
 fn fresh_repos_are_quiet() {
     let dir = tempfile::tempdir().unwrap();
     let a = repo_with(dir.path(), "Base", Some(&in_hours(96)));
-    let b = repo_with(dir.path(), "Common", Some("2099-01-01T00:00:00Z"));
+    let b = repo_with(dir.path(), "Common", Some(&in_hours(96)));
     let (code, out) = run(&dir.path().join("state"), &[&a, &b], &[]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("ALERT"), "{out}");
@@ -223,4 +223,23 @@ fn a_failed_ntfy_send_is_retried_on_the_next_run() {
     }
     let (_, out) = run(&state, &[&stale], &[("NTFY_URL", &url)]);
     assert!(!out.contains("ALERT"), "{out}");
+}
+
+#[test]
+fn the_thresholds_follow_the_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    let far = repo_with(dir.path(), "Frozen", Some("2099-01-01T00:00:00Z"));
+    let (code, out) = run(&dir.path().join("s1"), &[&far], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ALERT [high]") && out.contains("further out than the 345600s TTL"), "{out}");
+    let (code, out) = run(&dir.path().join("s2"), &[&far], &[("TTL_SECS", "4000000000")]);
+    assert_eq!(code, 0, "{out}");
+
+    let four_days = repo_with(dir.path(), "Base", Some(&in_hours(96)));
+    let (code, out) = run(&dir.path().join("s3"), &[&four_days], &[("TTL_SECS", "864000")]);
+    assert_eq!(code, 1, "under half of a 10-day TTL: {out}");
+    let (code, out) = run(&dir.path().join("s4"), &[&four_days], &[("TTL_SECS", "864000"), ("MIN_LEFT_SECS", "3600")]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&dir.path().join("s5"), &[&four_days], &[("TTL_SECS", "4d")]);
+    assert_eq!(code, 2, "{out}");
 }

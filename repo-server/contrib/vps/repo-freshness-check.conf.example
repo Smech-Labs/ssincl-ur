@@ -13,5 +13,7 @@
 # The repo directories this host serves (or their public base URLs).
 REPOS="/srv/ur/repo/Sandcastle/Base /srv/ur/repo/Sandcastle/Common"
 NTFY_URL=https://cloud.foo-projects.org:444/ur
+# The dispatcher's [trust] timestamp TTL; change both together.
+# TTL_SECS=345600
 # MIN_LEFT_SECS=172800
 # REPEAT_SECS=21600
