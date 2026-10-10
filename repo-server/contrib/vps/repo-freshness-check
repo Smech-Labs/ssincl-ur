@@ -110,6 +110,9 @@ for repo in $REPOS; do
     if [ -r "$state_file" ]; then
         read -r last_state last_alert < "$state_file" || true
     fi
+    # A damaged state file must not abort the run in the arithmetic below.
+    case $last_state in ok | bad) ;; *) last_state=ok ;; esac
+    case ${last_alert:-} in '' | *[!0-9]*) last_alert=0 ;; esac
     if [ -z "$problem" ]; then
         if [ "$last_state" = bad ]; then
             # Left at bad when the send fails, so the next run retries it.
@@ -120,7 +123,7 @@ for repo in $REPOS; do
         continue
     fi
     status=1
-    if [ "$last_state" != bad ] || [ $((now - ${last_alert:-0})) -ge "$REPEAT_SECS" ]; then
+    if [ "$last_state" != bad ] || [ $((now - last_alert)) -ge "$REPEAT_SECS" ]; then
         notify "$prio" "ur: $repo is going stale" \
             "$repo: $problem. Check the heartbeat on the build host and the mirror push." &&
             echo "bad $now" > "$state_file"

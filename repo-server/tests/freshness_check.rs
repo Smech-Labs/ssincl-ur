@@ -243,3 +243,19 @@ fn the_thresholds_follow_the_ttl() {
     let (code, out) = run(&dir.path().join("s5"), &[&four_days], &[("TTL_SECS", "4d")]);
     assert_eq!(code, 2, "{out}");
 }
+
+#[test]
+fn a_damaged_state_file_does_not_stop_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let a = repo_with(dir.path(), "Base", Some(&in_hours(30)));
+    let b = repo_with(dir.path(), "Common", Some(&in_hours(30)));
+    run(&state, &[&a, &b], &[]);
+    for f in std::fs::read_dir(&state).unwrap() {
+        std::fs::write(f.unwrap().path(), "bad 12:00\n").unwrap();
+    }
+    let (code, out) = run(&state, &[&a, &b], &[]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(out.matches("ALERT [urgent]").count(), 2, "{out}");
+    assert!(!out.contains("syntax"), "{out}");
+}
