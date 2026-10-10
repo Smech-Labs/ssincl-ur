@@ -14516,64 +14516,6 @@
     );
   }
 
-  // The designer target page's one-line license verdict (the
-  // "license" row of its meta dl). Third access point to the same
-  // journal rows -- keep all three consistent:
-  //   1. #/license (renderLicenseScans above) tables every row via
-  //      GET /designer/v1/license-scans (designer/src/http.rs
-  //      license_scan_json is the wire shape);
-  //   2. the evidence modal (openScanDetailModal) + resolve flow
-  //      (licenseScanResolve), both reused verbatim here;
-  //   3. this cell, whose rows ride the target-detail payload
-  //      (dispatch-web/src/designer.rs LicenseScanView -- field
-  //      names deliberately mirror license_scan_json so the rows
-  //      feed the shared modal without translation).
-  // matches_sources is this payload's one extra field: whether the
-  // row's sha-set still equals the recipe's current [[source]]
-  // set (null = indeterminate, e.g. path-sources).
-  function renderTargetLicenseCell(scans) {
-    if (!scans || !scans.length) {
-      return h("span", { class: "empty" },
-        "not scanned (daemon scans at first dispatch)");
-    }
-    // Prefer the row covering the recipe's CURRENT sources; fall
-    // back to the newest (rows arrive newest-first) -- a version
-    // bump leaves the prior verdict behind as history, visible in
-    // full on #/license.
-    const s = scans.find((x) => x.matches_sources === true) || scans[0];
-    const unknowns = s.unknown_unresolved != null ? s.unknown_unresolved : 0;
-    return h(
-      "span",
-      null,
-      h(
-        "span",
-        {
-          class: `scan-status ${s.status}`,
-          title: s.review_reason
-            ? `needs review: ${s.review_reason}`
-            : `scanned by ${s.attached_by || "?"}`,
-        },
-        s.status,
-      ),
-      " ",
-      scanDetailLink(s, h("span", { class: "mono", title: s.aggregate || "" },
-        ellipsize(s.aggregate || "--", 100))),
-      unknowns > 0 && h("span", { class: "muted" }, [
-        " -- ", scanDetailLink(s, `${unknowns} unidentified`),
-      ]),
-      s.matches_sources === false && h(
-        "span",
-        {
-          class: "muted",
-          title: `recorded for sha-set ${s.source_sha256s || "(sourceless)"};` +
-            " the recipe's sources have changed since -- the daemon" +
-            " re-scans at next dispatch",
-        },
-        " (stale -- sources changed)",
-      ),
-    );
-  }
-
   // What the scan failed to identify: every persisted unknown
   // (residue + low-confidence resolvables) with its header snippet
   // and, where askalono half-matched, the suggested SPDX. This is
