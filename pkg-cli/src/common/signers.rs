@@ -57,6 +57,15 @@ pub fn decode_keys<'a>(
         .collect()
 }
 
+/// As [`decode_keys`], as the lowercase hex a manifest's `public_key`
+/// carries, for callers that compare keys as strings.
+pub fn canonical_keys<'a>(
+    keys: impl IntoIterator<Item = &'a String>,
+    err: fn(String) -> Error,
+) -> Result<Vec<String>, Error> {
+    Ok(decode_keys(keys, err)?.iter().map(pkg_sign::encode_pubkey).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

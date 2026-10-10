@@ -90,9 +90,9 @@ enum Build {
 /// Keys a PATH target's pkg-meta may be signed by: every key an installed
 /// package is signed with, plus `--trust-key`.
 fn trusted_signers(ctx: &Ctx, extra: &[String]) -> Result<BTreeSet<String>, Error> {
-    crate::common::signers::decode_keys(extra, Error::Provenance)?;
+    let extra = crate::common::signers::canonical_keys(extra, Error::Provenance)?;
     let mut keys = crate::common::signers::installed_signers(ctx);
-    keys.extend(extra.iter().cloned());
+    keys.extend(extra);
     Ok(keys)
 }
 
@@ -1291,6 +1291,14 @@ mod tests {
 
     fn ctx_for(root: &Path) -> Ctx {
         Ctx::for_test(root)
+    }
+
+    #[test]
+    fn an_upper_case_trust_key_is_trusted_as_the_manifest_spells_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
+        let keys = trusted_signers(&ctx_for(&tmp.path().join("absent")), &[key.to_uppercase()]).unwrap();
+        assert!(keys.contains(&key), "{keys:?}");
     }
 
     /// Repo + input payload + output pkg-meta + an unsigned `Record`

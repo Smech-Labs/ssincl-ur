@@ -563,7 +563,7 @@ pub(crate) fn bundle_trust_keys(
         );
         return Ok(BundleTrust { explicit: BTreeSet::new(), owners, no_verify: true });
     }
-    crate::common::signers::decode_keys(&hex_keys, Error::Offline)?;
+    let hex_keys = crate::common::signers::canonical_keys(&hex_keys, Error::Offline)?;
     if hex_keys.is_empty() && owners.is_empty() {
         return Err(Error::InvalidArg(
             "nothing to verify against: this system has no installed packages to \
@@ -1013,6 +1013,23 @@ mod tests {
         let common_hex = pkg_sign::encode_pubkey(&common.public_key());
         let t = bundle_trust_keys(&trust_args(&[&common_hex], false), o).unwrap();
         assert!(verify_bundle(&[signed_by("glibc", &common)], &t).is_ok());
+    }
+
+    /// A key typed or pasted in upper case is the same key, and a manifest
+    /// carries it in lower case.
+    #[test]
+    fn an_upper_case_key_file_vouches_like_the_key_it_names() {
+        let sk = pkg_sign::generate().1;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("rotated.keys");
+        std::fs::write(&file, pkg_sign::encode_pubkey(&sk.public_key()).to_uppercase()).unwrap();
+        let args = crate::cli::BundleTrustArgs {
+            trust_key: Vec::new(),
+            trust_key_file: vec![file],
+            no_verify: false,
+        };
+        let t = bundle_trust_keys(&args, BTreeMap::new()).unwrap();
+        assert!(verify_bundle(&[signed_by("glibc", &sk)], &t).is_ok());
     }
 
     #[test]
