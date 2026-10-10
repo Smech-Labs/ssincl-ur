@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use autobuilder_api::{
-    ERR_BAD_REQUEST, ERR_CONFLICT, ImageTestIngestResponse, ReproTestBuildResult,
+    ERR_BAD_REQUEST, ERR_CONFLICT, ReproTestBuildResult, ReproTestIngestResponse, ReproTestRejected,
     ReproTestBuildSummary, ReproTestCleared, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
     ReproTestSummary, ReproTestVerdict, Role,
 };
@@ -73,7 +73,7 @@ async fn put_run(
     headers: HeaderMap,
     Path(run_id): Path<String>,
     body: Bytes,
-) -> Result<(StatusCode, Json<ImageTestIngestResponse>), ApiErr> {
+) -> Result<(StatusCode, Json<ReproTestIngestResponse>), ApiErr> {
     let claims = require_tester(&app, &headers)?;
     let report: ReproTestReport = serde_json::from_slice(&body)
         .map_err(|e| ApiErr::bad_request(format!("report: {e}")))?;
@@ -85,19 +85,32 @@ async fn put_run(
         .iter()
         .map(|r| (r.record.clone(), r.name.clone(), r.version.clone(), r.release))
         .collect();
-    tokio::task::spawn_blocking(move || {
-        wanted
-            .iter()
-            .try_for_each(|(record, name, version, release)| {
-                repro_tests::check_published(&roots, record, name, version, *release)
-            })
+    let rejected = tokio::task::spawn_blocking(move || {
+        let mut rejected = Vec::new();
+        for (record, name, version, release) in wanted {
+            // The chain moves while a run is out; a record retired since
+            // costs only its own result, not the run's.
+            if repro_tests::find_record(&roots, &record).is_none() {
+                let why = format!("no repo on this host publishes provenance record {record}");
+                rejected.push(ReproTestRejected { record, name, why });
+                continue;
+            }
+            repro_tests::check_published(&roots, &record, &name, &version, release)?;
+        }
+        Ok::<_, String>(rejected)
     })
     .await
     .map_err(|e| internal(format!("record check: {e}")))?
     .map_err(|m| ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, ERR_BAD_REQUEST, m))?;
+    if rejected.len() == report.results.len() {
+        let r = &rejected[0];
+        let m = format!("{} ({}): {}; the run has no result left to record", r.name, &r.record[..12], r.why);
+        return Err(ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, ERR_BAD_REQUEST, m));
+    }
+    let dropped: Vec<String> = rejected.iter().map(|r| r.record.clone()).collect();
 
     let (run, results, artifacts) =
-        repro_tests::records(&report, &claims.sub, &image_tests::utc_now());
+        repro_tests::records(&report, &claims.sub, &image_tests::utc_now(), &dropped);
     let report_json = serde_json::to_string(&report)
         .map_err(|e| internal(format!("serialize report: {e}")))?;
     let status = match app
@@ -123,10 +136,11 @@ async fn put_run(
     }
     Ok((
         status,
-        Json(ImageTestIngestResponse {
+        Json(ReproTestIngestResponse {
             run_id,
             complete: missing.is_empty(),
             missing,
+            rejected,
         }),
     ))
 }

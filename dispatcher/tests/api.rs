@@ -5329,6 +5329,43 @@ async fn repro_test_results_must_name_a_published_record_and_its_recipe() {
 }
 
 #[tokio::test]
+async fn repro_test_run_records_the_rest_when_one_record_was_retired() {
+    let fx = build_fixture();
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    let root = fx.topology.read().unwrap().stage_repos[0].root.clone();
+    fs::remove_file(repo_layout::provenance_path(&root, &jq).unwrap()).unwrap();
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = rtest_report(
+        ITEST_RUN_A,
+        vec![rtest_result(&jq, "jq", 3, "diverged"), rtest_result(&cpio, "cpio", 6, "diverged")],
+        true,
+    );
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ReproTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ingest.rejected.len(), 1);
+    assert_eq!((ingest.rejected[0].record.as_str(), ingest.rejected[0].name.as_str()), (jq.as_str(), "jq"));
+    assert!(ingest.rejected[0].why.contains("no repo on this host publishes"));
+
+    let (_, body) = itest_get(&fx, &format!("/api/v1/repro-tests/builds/{cpio}"), &viewer).await;
+    let history: Vec<autobuilder_api::ReproTestBuildResult> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(history.len(), 1, "the divergence that is still published is recorded");
+    let (_, body) = itest_get(&fx, &format!("/api/v1/repro-tests/builds/{jq}"), &viewer).await;
+    let history: Vec<autobuilder_api::ReproTestBuildResult> = serde_json::from_slice(&body).unwrap();
+    assert!(history.is_empty());
+    let (_, body) = itest_get(&fx, &rtest_run_uri(ITEST_RUN_A), &viewer).await;
+    let run: autobuilder_api::ReproTestRun = serde_json::from_slice(&body).unwrap();
+    assert_eq!(run.summary.counts.diverged, 1);
+
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::OK, "a resend is the identical run");
+    let ingest: autobuilder_api::ReproTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ingest.rejected.len(), 1);
+}
+
+#[tokio::test]
 async fn closed_check_refuses_without_a_token() {
     let fx = build_fixture();
     let req = Request::builder()

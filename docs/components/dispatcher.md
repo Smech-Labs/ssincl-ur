@@ -885,8 +885,9 @@ limits and views: [`image-testing.md`](../design/image-testing.md).
 
 The same hosts publish package rebuilds the same way, under
 `/api/v1/repro-tests/`, keyed by provenance record: every result must name
-a record blob one of the topology's stage repos holds, and that record's
-recipe name, version and release. Artifact bytes live under
+that record's recipe name, version and release, and a result whose record
+blob no stage repo of the topology holds is left out and listed in the
+answer's `rejected` (the report is refused only when that leaves nothing). Artifact bytes live under
 `<state_dir>/../repro-results/blobs/`. On the GC sweep interval the daemon
 forgets the results of every record no stage repo holds any more, and the
 blobs only they cited; with no stage repo root on disk it forgets nothing.

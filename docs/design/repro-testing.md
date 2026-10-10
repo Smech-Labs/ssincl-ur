@@ -78,10 +78,13 @@ one after another. It is published once, after the last rebuild.
 
 1. **`PUT /api/v1/repro-tests/runs/{run_id}`** -- the report below. The
    dispatcher validates it, records the run and one row per result, and
-   answers `{run_id, complete, missing}` with the artifact blobs it does
-   not hold. `201` when recorded, `200` when the identical report was
-   recorded before, `409` when the id is taken by a different report or
-   another host.
+   answers `{run_id, complete, missing, rejected}` with the artifact blobs
+   it does not hold. `201` when recorded, `200` when the identical report
+   was recorded before, `409` when the id is taken by a different report
+   or another host. A result whose record no repo here publishes any more
+   (retracted or reaped while the run was out) is not recorded and is
+   listed in `rejected` as `{record, name, why}`; the rest of the run is.
+   Only when every result is rejected is the report refused, with `422`.
 2. **`PUT /api/v1/repro-tests/blobs/{sha256}`** -- one artifact's bytes,
    for each sha in `missing`. The body must hash to the path.
 
@@ -143,7 +146,7 @@ Both are idempotent. On any network failure, repeat both from step 1.
 | `tool`, `environment` | As in [`image-testing.md`](image-testing.md). `environment.kind` is `vm`, `container` or `hardware`. |
 | `sample` | Free string-valued map saying how the builds were chosen (`dispatcher`, or an operator's list), so a run can be understood. Shown, never interpreted. |
 | `results` | At least one. |
-| `results[].record` | 64 lowercase hex: the provenance record's sha256. Must be a record a repo on this host publishes, and `name`, `version`, `release` must equal its `[recipe]`. At most once per run. |
+| `results[].record` | 64 lowercase hex: the provenance record's sha256. Should be a record a repo on this host publishes (a result whose record is gone is left out, see above), and `name`, `version`, `release` must equal its `[recipe]`, else the report is refused. At most once per run. |
 | `results[].arch`, `buildroot_repo` | Display only. |
 | `results[].verdict` | `reproduced`, `diverged`, `incomplete` or `error`. |
 | `results[].outputs` | Counts from `pkg provenance rebuild --json`; all zero when no rebuild ran. `reproduced` requires `matched == total` and every other count zero. |

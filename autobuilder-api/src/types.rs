@@ -894,6 +894,26 @@ pub struct ReproTestBuildSummary {
     pub latest_result_at: String,
 }
 
+/// The answer to publishing a reproducibility report: as for image tests,
+/// plus the results left out because no repo here publishes their record
+/// any more.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestIngestResponse {
+    pub run_id: String,
+    pub complete: bool,
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub rejected: Vec<ReproTestRejected>,
+}
+
+/// One result a published run did not record, and why.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestRejected {
+    pub record: String,
+    pub name: String,
+    pub why: String,
+}
+
 /// A superseded build that did not reproduce, cleared by its package's
 /// current build reproducing on every pair that tested it.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]

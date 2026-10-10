@@ -147,14 +147,6 @@ pub fn validate_report(r: &ReproTestReport, path_run_id: &str) -> Result<(), Str
     Ok(())
 }
 
-pub fn counts(r: &ReproTestReport) -> ReproTestCounts {
-    let mut c = ReproTestCounts::default();
-    for res in &r.results {
-        bump(&mut c, res.verdict);
-    }
-    c
-}
-
 fn bump(c: &mut ReproTestCounts, v: ReproTestVerdict) {
     match v {
         ReproTestVerdict::Reproduced => c.reproduced += 1,
@@ -169,12 +161,19 @@ pub fn report_digest(r: &ReproTestReport) -> String {
     hex::encode(Sha256::digest(serde_json::to_vec(r).unwrap_or_default()))
 }
 
-/// The rows one validated report becomes. `host` is the token's `sub`.
+/// The rows one validated report becomes, leaving out the results naming a
+/// record in `dropped`. `host` is the token's `sub`.
 pub fn records(
     r: &ReproTestReport,
     host: &str,
     received_at: &str,
+    dropped: &[String],
 ) -> (ReproTestRunRecord, Vec<ReproTestResultRecord>, Vec<ImageTestArtifactRow>) {
+    let kept = |res: &&autobuilder_api::ReproTestResult| !dropped.contains(&res.record);
+    let mut counts = ReproTestCounts::default();
+    for res in r.results.iter().filter(kept) {
+        bump(&mut counts, res.verdict);
+    }
     let run = ReproTestRunRecord {
         run_id: r.run_id.clone(),
         host: host.to_string(),
@@ -183,13 +182,14 @@ pub fn records(
         started_at: normalized(&r.started_at),
         finished_at: normalized(&r.finished_at),
         received_at: received_at.to_string(),
-        counts: counts(r),
+        counts,
         report_sha256: report_digest(r),
     };
     let results = r
         .results
         .iter()
         .enumerate()
+        .filter(|(_, res)| kept(res))
         .map(|(ord, res)| ReproTestResultRecord {
             run_id: r.run_id.clone(),
             ord: ord as u32,
@@ -805,12 +805,16 @@ mod tests {
     fn a_well_formed_report_validates_and_counts() {
         let r = report();
         validate_report(&r, RUN).unwrap();
-        let (run, results, artifacts) = records(&r, "lab", "2026-10-06T10:42:00Z");
+        let (run, results, artifacts) = records(&r, "lab", "2026-10-06T10:42:00Z", &[]);
         assert_eq!(run.finished_at, "2026-10-06T10:41:12Z");
         assert_eq!(run.counts, ReproTestCounts { reproduced: 1, diverged: 1, ..Default::default() });
         assert_eq!(results.len(), 2);
         assert_eq!(results[1].ord, 1);
         assert_eq!(artifacts[0].name, "b.log");
+        let (run, results, _) = records(&r, "lab", "t", &[r.results[1].record.clone()]);
+        assert_eq!(run.counts, ReproTestCounts { reproduced: 1, ..Default::default() });
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].ord, 0);
     }
 
     #[test]
@@ -924,7 +928,7 @@ mod tests {
         let mut r = report();
         r.results[0].record = kept.clone();
         r.results[1].record = sha('f');
-        let (run, results, artifacts) = records(&r, "lab", "t");
+        let (run, results, artifacts) = records(&r, "lab", "t", &[]);
         store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
         let blobs = crate::image_tests::BlobStore::new(&td.path().join("repro-results"));
         let blob = blobs.path(&sha('c'));
