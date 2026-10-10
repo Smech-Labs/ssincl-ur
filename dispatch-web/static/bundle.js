@@ -1861,8 +1861,21 @@
   // Walk every registry to build a {recipe-name -> {version,
   // release, registries}} map; `registries` names every registry
   // carrying the recipe. Failures degrade to an empty map rather than
-  // breaking the page -- callers handle null v/r gracefully.
+  // breaking the page -- callers handle null v/r gracefully. The walk
+  // is held for 30 s (activity polls it every 15 s); each caller gets
+  // its own copy because the build page adds to it.
+  let nvrMapMemo = null;
   async function fetchRecipeNvrMap() {
+    const now = Date.now();
+    if (!nvrMapMemo || now - nvrMapMemo.at > 30000) {
+      nvrMapMemo = { at: now, map: walkRecipeNvrs() };
+      nvrMapMemo.map.then((m) => {
+        if (!m.size && nvrMapMemo && nvrMapMemo.at === now) nvrMapMemo = null;
+      });
+    }
+    return new Map(await nvrMapMemo.map);
+  }
+  async function walkRecipeNvrs() {
     const map = new Map();
     let registries;
     try {
@@ -4720,26 +4733,29 @@
     if (d.files && d.files.length) {
       wrap.appendChild(h("h2", null, "files"));
       for (const f of d.files) {
-        const fileBody = f.text != null
-          ? h("pre", { class: "toml" }, f.text)
-          : h("p", { class: "note" }, f.note || "not shown");
-        wrap.appendChild(
-          h(
-            "details",
-            { class: "recipe-file", open: f.name.startsWith("patches/") },
-            h(
-              "summary",
-              null,
-              h("span", { class: "recipe-file-name" }, f.name),
-              " ",
-              h("span", { class: "recipe-file-size" }, `(${f.bytes} B)`),
-            ),
-            fileBody,
-          ),
-        );
+        wrap.appendChild(recipeFileDetails(f, f.name.startsWith("patches/")));
       }
     }
     return wrap;
+  }
+
+  // One recipe-tree file as a <details>: name and size, then its text
+  // or the server's note on why it is not shown.
+  function recipeFileDetails(f, open) {
+    return h(
+      "details",
+      { class: "recipe-file", open },
+      h(
+        "summary",
+        null,
+        h("span", { class: "recipe-file-name" }, f.name),
+        " ",
+        h("span", { class: "recipe-file-size" }, `(${f.bytes} B)`),
+      ),
+      f.text != null
+        ? h("pre", { class: "toml" }, f.text)
+        : h("p", { class: "note" }, f.note || "not shown"),
+    );
   }
 
   // -- Recipe editor (CodeMirror via static/editor.js) ----------------
@@ -8294,11 +8310,19 @@
     return c.state === "abandoned" || c.state === "completed";
   }
 
+  // Abandon (unless already terminal) then reap; the reap's response.
+  async function abandonAndReap(c, reason) {
+    const enc = encodeURIComponent(c.name);
+    if (!closureIsTerminal(c)) {
+      await apiPost(`/designer/v1/closures/${enc}/abandon`, { reason });
+    }
+    return apiPost(`/designer/v1/closures/${enc}/reap`, {});
+  }
+
   // One-click cleanup for a settled closure: abandon (which makes it
   // terminal) then reap (which reclaims the store + logs), behind a
   // single confirm that quotes the footprint. Journal history survives.
   function cleanupBtn(c, idleDays) {
-    const enc = encodeURIComponent(c.name);
     const t = c.target_counts;
     return decideBtn(
       "clean up",
@@ -8317,12 +8341,7 @@
           danger: true,
         });
         if (!go) return false;
-        if (!closureIsTerminal(c)) {
-          await apiPost(`/designer/v1/closures/${enc}/abandon`, {
-            reason: `settled + idle ${idleDays}d (web cleanup)`,
-          });
-        }
-        const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
+        const r = await abandonAndReap(c, `settled + idle ${idleDays}d (web cleanup)`);
         await modalInfo(
           `cleaned up ${c.name}`,
           `Freed ${fmtBytes((r && r.bytes_freed) || 0)} ` +
@@ -8362,15 +8381,9 @@
           let done = 0;
           const failed = [];
           for (const c of settled) {
-            const enc = encodeURIComponent(c.name);
             const idle = closureSettledIdle(c);
             try {
-              if (!closureIsTerminal(c)) {
-                await apiPost(`/designer/v1/closures/${enc}/abandon`, {
-                  reason: `settled + idle ${idle}d (bulk web cleanup)`,
-                });
-              }
-              const r = await apiPost(`/designer/v1/closures/${enc}/reap`, {});
+              const r = await abandonAndReap(c, `settled + idle ${idle}d (bulk web cleanup)`);
               freed += (r && r.bytes_freed) || 0;
               done += 1;
             } catch (e) {
@@ -8418,6 +8431,17 @@
     return (c.targets || []).filter((t) => t.state === "accepted");
   }
 
+  // A confirm body: what the batch does, then every staged target.
+  function stagedConfirmBody(staged, text) {
+    return h(
+      "div",
+      { class: "modal-msg" },
+      h("p", null, text),
+      h("div", { class: "stage-flush-list" },
+        staged.map((t) => h("div", { class: "id-target" }, t.name))),
+    );
+  }
+
   // The stage-mode header for a closure: a toggle, an explanation of
   // what accept currently means, and -- once anything is staged -- the
   // flush that lands the whole batch. The per-proposal accept/reject
@@ -8463,23 +8487,14 @@
           `promote ${staged.length} staged`,
           "ok",
           async () => {
-            const list = h("div", { class: "stage-flush-list" });
-            for (const t of staged) {
-              list.appendChild(h("div", { class: "id-target" }, t.name));
-            }
-            const msg = h("div", { class: "modal-msg" });
-            msg.appendChild(
-              h(
-                "p",
-                null,
-                `Write all ${staged.length} staged recipes into ` +
-                  `${c.registry || "the default registry"} and promote them ` +
-                  `as one batch? Every one has already passed its promotion ` +
-                  `gates. The flush is all-or-nothing: if any member fails, ` +
-                  `the tree is restored and nothing is promoted.`,
-              ),
+            const msg = stagedConfirmBody(
+              staged,
+              `Write all ${staged.length} staged recipes into ` +
+                `${c.registry || "the default registry"} and promote them ` +
+                `as one batch? Every one has already passed its promotion ` +
+                `gates. The flush is all-or-nothing: if any member fails, ` +
+                `the tree is restored and nothing is promoted.`,
             );
-            msg.appendChild(list);
             const go = await modalConfirm({
               title: `promote ${staged.length} staged recipes`,
               message: msg,
@@ -8507,23 +8522,14 @@
           `back out ${staged.length} staged`,
           "no",
           async () => {
-            const list = h("div", { class: "stage-flush-list" });
-            for (const t of staged) {
-              list.appendChild(h("div", { class: "id-target" }, t.name));
-            }
-            const msg = h("div", { class: "modal-msg" });
-            msg.appendChild(
-              h(
-                "p",
-                null,
-                `Take back all ${staged.length} staged acceptances? Each returns ` +
-                  `to "proposed" with its proposal re-opened for review. Nothing ` +
-                  `is unwritten -- a staged accept never reached canonical -- and ` +
-                  `the closure can then be abandoned or reviewed again. All or ` +
-                  `nothing: if one member is mid-promotion, none are backed out.`,
-              ),
+            const msg = stagedConfirmBody(
+              staged,
+              `Take back all ${staged.length} staged acceptances? Each returns ` +
+                `to "proposed" with its proposal re-opened for review. Nothing ` +
+                `is unwritten -- a staged accept never reached canonical -- and ` +
+                `the closure can then be abandoned or reviewed again. All or ` +
+                `nothing: if one member is mid-promotion, none are backed out.`,
             );
-            msg.appendChild(list);
             const go = await modalConfirm({
               title: `back out ${staged.length} staged acceptances`,
               message: msg,
@@ -9207,15 +9213,11 @@
       head.appendChild(h("span", { class: "note" }, "(unchanged)"));
       return head;
     }
-    const padEnd = (s, n) => {
-      s = String(s);
-      return s.length >= n ? s : s + " ".repeat(n - s.length);
-    };
     const pre = h("pre", { class: "cd-lines" });
     for (const d of deps) {
-      const sub = padEnd(`[${d.subpkg}]`, 14);
+      const sub = `[${d.subpkg}]`.padEnd(14);
       const cap = d.constraint ? `${d.capability} ${d.constraint}` : d.capability;
-      const line = `${d.sign} ${padEnd(d.relation, 9)} ${sub} ${cap}\n`;
+      const line = `${d.sign} ${String(d.relation).padEnd(9)} ${sub} ${cap}\n`;
       pre.appendChild(h("span", { class: d.sign === "+" ? "cd-add" : "cd-del" }, line));
     }
     const wrap = h("div");
@@ -9258,16 +9260,12 @@
     // One printf-style monospace line per row, whole line coloured by
     // sign: "<+/-> [subpkg]<pad20> <perms10> <uid:gid> <path>". No
     // columns -- the fields are space-aligned in a single <pre>.
-    const padEnd = (s, n) => {
-      s = String(s);
-      return s.length >= n ? s : s + " ".repeat(n - s.length);
-    };
     const pre = h("pre", { class: "cd-lines" });
     for (const r of rows) {
-      const sub = padEnd(`[${r.subpkg}]`, 20);
+      const sub = `[${r.subpkg}]`.padEnd(20);
       // Align on the colon: uid right-justified, gid left-justified, so
       // 0:0 and 23123:23123 keep the colon (and the path) in column.
-      const own = `${String(r.uid).padStart(8)}:${padEnd(r.gid, 8)}`;
+      const own = `${String(r.uid).padStart(8)}:${String(r.gid).padEnd(8)}`;
       const path = r.target ? `${r.path} -> ${r.target}` : r.path;
       const line = `${r.sign} ${sub} ${lsPerms(r.kind, r.mode)} ${own} ${path}\n`;
       pre.appendChild(h("span", { class: r.sign === "+" ? "cd-add" : "cd-del" }, line));
@@ -9640,23 +9638,7 @@
           return;
         }
         for (const f of data.files) {
-          const fileBody = f.text != null
-            ? h("pre", { class: "toml" }, f.text)
-            : h("p", { class: "note" }, f.note || "not shown");
-          body.appendChild(
-            h(
-              "details",
-              { class: "recipe-file", open: f.name === "recipe.toml" },
-              h(
-                "summary",
-                null,
-                h("span", { class: "recipe-file-name" }, f.name),
-                " ",
-                h("span", { class: "recipe-file-size" }, `(${f.bytes} B)`),
-              ),
-              fileBody,
-            ),
-          );
+          body.appendChild(recipeFileDetails(f, f.name === "recipe.toml"));
         }
       } catch (e) {
         loaded = false;
@@ -9736,14 +9718,13 @@
       const tname = d.target && d.target.name;
       const tver =
         d.target && d.target.version != null ? String(d.target.version) : null;
+      const reads = [];
       if (tname && tver) {
-        try {
-          const q = new URLSearchParams({ source_name: tname, version: tver });
-          const groups = (await apiGet(`/cve/v1/groups?${q.toString()}`)) || [];
-          cve.group = groups.length ? groups[0] : null;
-        } catch (e) {
-          cve.error = String((e && e.message) || e);
-        }
+        const q = new URLSearchParams({ source_name: tname, version: tver });
+        reads.push(apiGet(`/cve/v1/groups?${q.toString()}`).then(
+          (groups) => { cve.group = groups && groups.length ? groups[0] : null; },
+          (e) => { cve.error = String((e && e.message) || e); },
+        ));
       }
       // The malware scan for this target's (name, version) -- the fourth
       // ingest criterion's row in the review overview. Same shape as the
@@ -9757,38 +9738,38 @@
       // before it becomes a refusal.
       const malware = { scan: null, error: null };
       if (tname && tver) {
-        try {
-          const q = new URLSearchParams({ name: tname, version: tver, subject: "source" });
-          const rows = (await apiGet(`/malware/v1/scans?${q.toString()}`)) || [];
-          malware.scan = rows.length ? rows[0] : null;
-        } catch (e) {
-          malware.error = String((e && e.message) || e);
-        }
+        const q = new URLSearchParams({ name: tname, version: tver, subject: "source" });
+        reads.push(apiGet(`/malware/v1/scans?${q.toString()}`).then(
+          (rows) => { malware.scan = rows && rows.length ? rows[0] : null; },
+          (e) => { malware.error = String((e && e.message) || e); },
+        ));
       }
       // Same gate answer the closure list greyed its button on, so the
       // detail page an operator clicks through to does not disagree with
       // the row they clicked.
-      await refreshProposalGates(d.closure_name);
+      reads.push(refreshProposalGates(d.closure_name));
       // The target repo's baseline package-check counts -- the build a
       // promotion would replace. The dispatcher keys it by the canonical
       // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades
       // to an "unavailable" Testing line rather than failing the page.
       const testing = { baseline: null, baselineJobId: null, error: null };
       if (tname && d.canonical_test_nvr) {
-        try {
-          const q = new URLSearchParams({
-            recipe: tname,
-            version: String(d.canonical_test_nvr.version),
-            release: String(d.canonical_test_nvr.release),
-          });
-          if (d.test_registry) q.set("registry", d.test_registry);
-          const cr = await apiGet(`/api/v1/check-result?${q.toString()}`);
-          testing.baseline = cr && cr.check ? cr.check : null;
-          testing.baselineJobId = cr && cr.job_id ? cr.job_id : null;
-        } catch (e) {
-          testing.error = String((e && e.message) || e);
-        }
+        const q = new URLSearchParams({
+          recipe: tname,
+          version: String(d.canonical_test_nvr.version),
+          release: String(d.canonical_test_nvr.release),
+        });
+        if (d.test_registry) q.set("registry", d.test_registry);
+        reads.push(apiGet(`/api/v1/check-result?${q.toString()}`).then(
+          (cr) => {
+            testing.baseline = cr && cr.check ? cr.check : null;
+            testing.baselineJobId = cr && cr.job_id ? cr.job_id : null;
+          },
+          (e) => { testing.error = String((e && e.message) || e); },
+        ));
       }
+      // The four reads are independent; each settles its own slot.
+      await Promise.all(reads);
       clear(slot);
       // In-place contents modal for the build-outputs subpackages. The
       // scratch job-id comes from the proposal's winning attempt; a
@@ -13145,9 +13126,6 @@
     }, ms);
     trackTimer(handle, null);
   }
-
-  // opts.keepScroll: in-place refreshes (decision buttons, token
-  // set/clear) re-render the current view and want the scroll
   // -- License corpus review ----------------------------------------
 
   // The corpus-review surface. Lists license-mcp's curated header
@@ -15900,11 +15878,6 @@
     pre.scrollTop += markTop - preTop - pre.clientHeight * 0.2;
   }
 
-  // position held. Navigation (hashchange passes its Event here, which
-  // lacks keepScroll) falls through to the natural top-of-page reset.
-  // opts.soft: an auto-refresh re-render -- swap the rebuilt view in
-  // only once it is ready, with no intervening loading placeholder, so
-  // the current content does not blink out on every tick.
   // -- Rust supply chain (read-only) ---------------------------------
   // Three gates over the rustlib: graph, each one a check that has to be
   // run by hand today. Spec: docs/components/dispatch-web.md.
@@ -16268,6 +16241,13 @@
   let routeGen = 0;
   let paintedGen = 0;
 
+  // opts.keepScroll: in-place refreshes (decision buttons, token
+  // set/clear) re-render the current view and want the scroll
+  // position held. Navigation (hashchange passes its Event here, which
+  // lacks keepScroll) falls through to the natural top-of-page reset.
+  // opts.soft: an auto-refresh re-render -- swap the rebuilt view in
+  // only once it is ready, with no intervening loading placeholder, so
+  // the current content does not blink out on every tick.
   async function route(opts) {
     const gen = ++routeGen;
     // The card is positioned from a rect and anchored to a button this
