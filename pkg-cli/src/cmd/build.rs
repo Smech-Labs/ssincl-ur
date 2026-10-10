@@ -205,7 +205,8 @@ fn build_in(
     ));
 
     let p = verbose::phase(format!("compose sysroot {}", sysroot.display()));
-    let trusted = trusted_keys(ctx, &args.trust_key)?;
+    let own = pkg_sign::encode_pubkey(&key.public_key());
+    let trusted = trusted_keys(ctx, &own, &args.trust_key)?;
     let store = payload_store_for(ctx)?;
     crate::common::progress::expect_closure(&idx, closure.install.iter());
     let composer = compose_fhs::FhsComposer::open_at(&sysroot_state, &sysroot, &idx, &*store)
@@ -401,28 +402,21 @@ fn expand(idx: &RepoIndex, spec: &str, kind: Kind) -> Result<Vec<PackageId>, Str
     }
 }
 
-/// The keys that signed this system's installed packages, plus any given --
-/// the trust rule of `pkg offline upgrade`.
-fn trusted_keys(ctx: &Ctx, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
-    let from_state = crate::common::signers::learned(
-        crate::common::signers::installed_signers(ctx),
-        !extra.is_empty(),
-        Error::Build,
-    )?;
+/// The keys that signed this system's installed packages, this contributor's
+/// own build key, and any given: one flat set, any key for any name. A local
+/// build chains what earlier local builds, bundles and path repos produced,
+/// so a key is not scoped to the names it signed here, unlike `pkg offline`.
+fn trusted_keys(ctx: &Ctx, own: &str, extra: &[String]) -> Result<Vec<PublicKey>, Error> {
+    let from_state =
+        crate::common::signers::learned(crate::common::signers::installed_signers(ctx), true, Error::Build)?;
     let learned = from_state.len();
     let mut hex: BTreeSet<String> = from_state;
+    hex.insert(own.to_string());
     hex.extend(extra.iter().cloned());
-    if hex.is_empty() {
-        return Err(Error::Build(
-            "nothing to verify the buildroot against: this system has no installed \
-             packages to learn a signing key from, so pass --trust-key <hex>"
-                .into(),
-        ));
-    }
     verbose::log(
         1,
         format!(
-            "trust: {} key(s) -- {learned} from installed state, {} given",
+            "trust: {} key(s) -- {learned} from installed state, the build key, {} given",
             hex.len(),
             extra.len()
         ),
@@ -729,15 +723,16 @@ mod tests {
     }
 
     #[test]
-    fn trusted_keys_needs_a_key_from_somewhere_and_names_a_bad_one() {
+    fn the_build_key_vouches_for_earlier_local_builds_and_a_bad_key_is_named() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = Ctx::for_test(&tmp.path().join("state"));
-        let e = trusted_keys(&ctx, &[]).unwrap_err().to_string();
-        assert!(e.contains("pass --trust-key"), "{e}");
-        let e = trusted_keys(&ctx, &["zz".into()]).unwrap_err().to_string();
+        let own = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
+        let keys = trusted_keys(&ctx, &own, &[]).unwrap();
+        assert_eq!(keys.iter().map(pkg_sign::encode_pubkey).collect::<Vec<_>>(), [own.clone()]);
+        let e = trusted_keys(&ctx, &own, &["zz".into()]).unwrap_err().to_string();
         assert!(e.contains("trust key zz"), "{e}");
-        let (pk, _) = pkg_sign::generate();
-        assert_eq!(trusted_keys(&ctx, &[pkg_sign::encode_pubkey(&pk)]).unwrap().len(), 1);
+        let other = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
+        assert_eq!(trusted_keys(&ctx, &own, &[other, own.clone()]).unwrap().len(), 2);
     }
 
     #[test]

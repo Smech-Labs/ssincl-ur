@@ -114,9 +114,14 @@ and are refused by name.
 ## Who signed the buildroot?
 
 Every buildroot manifest has to be signed by a key you trust. That's any key
-that signed a package already installed on this machine, plus any you give
-with `--trust-key`. On a machine with nothing installed, there's nothing to
-learn a key from, so you have to pass one.
+that signed a package already installed on this machine, your own build key,
+and any you give with `--trust-key`. So a package an earlier `pkg build`
+published into a local repository can be a dependency of the next build
+without being installed first. Any of these keys is trusted for any package
+name: a local build is meant to chain local builds, bundles and path
+repositories, so `pkg build` does not scope a key to the names it signed the
+way `pkg offline upgrade` does. On a machine with nothing installed from the
+chain you build against, pass its key with `--trust-key`.
 
 ## Which subpackages does a name bring in?
 
@@ -241,8 +246,8 @@ named. Silently carrying some other build would be worse.
 `--trust-key` *HEX*
 :   Can be repeated. An Ed25519 public key trusted to sign buildroot
     manifests, on top of the keys that signed this machine's installed
-    packages. You need it on a machine that has nothing installed from the
-    chain it builds against.
+    packages and your own build key. You need it on a machine that has
+    nothing installed from the chain it builds against.
 
 `--work` *DIR*
 :   Scratch directory for the sysroot, the source cache and the build tree.

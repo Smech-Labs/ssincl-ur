@@ -7,8 +7,11 @@ use pkg_sign::PublicKey;
 use crate::cmd::{Ctx, Error};
 use crate::common::offline_pins::PinsFile;
 
-/// Every key that signed an installed package. No state directory is an empty
-/// set; a state that cannot be read is an error, never "nothing installed".
+/// Every key that signed an installed package, as one flat set: the weaker
+/// rule, for scratch that is only read (`pkg build`, `pkg provenance`).
+/// What upgrades this system scopes keys by name with `installed_owners`.
+/// No state directory is an empty set; a state that cannot be read is an
+/// error, never "nothing installed".
 pub fn installed_signers(ctx: &Ctx) -> Result<BTreeSet<String>, pkg_state::Error> {
     with_installed(ctx, |state| PinsFile::keys_of(state.list().map(|(_, m)| m)))
 }

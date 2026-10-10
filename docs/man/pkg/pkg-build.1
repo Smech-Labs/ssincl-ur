@@ -127,9 +127,14 @@ and are refused by name\.
 .SS "Who signed the buildroot?"
 .PP
 Every buildroot manifest has to be signed by a key you trust\. That's any key
-that signed a package already installed on this machine, plus any you give
-with \f[CR]\-\-trust\-key\f[R]\. On a machine with nothing installed, there's nothing to
-learn a key from, so you have to pass one\.
+that signed a package already installed on this machine, your own build key,
+and any you give with \f[CR]\-\-trust\-key\f[R]\. So a package an earlier \f[CR]pkg build\f[R]
+published into a local repository can be a dependency of the next build
+without being installed first\. Any of these keys is trusted for any package
+name: a local build is meant to chain local builds, bundles and path
+repositories, so \f[CR]pkg build\f[R] does not scope a key to the names it signed the
+way \f[CR]pkg offline upgrade\f[R] does\. On a machine with nothing installed from the
+chain you build against, pass its key with \f[CR]\-\-trust\-key\f[R]\.
 
 .SS "Which subpackages does a name bring in?"
 .PP
@@ -266,8 +271,8 @@ should say so\.
 \f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
 Can be repeated\. An Ed25519 public key trusted to sign buildroot
 manifests, on top of the keys that signed this machine's installed
-packages\. You need it on a machine that has nothing installed from the
-chain it builds against\.
+packages and your own build key\. You need it on a machine that has
+nothing installed from the chain it builds against\.
 .TP
 \f[B]\f[CB]\-\-work\f[B] \f[BI]DIR\f[B]\f[R]
 Scratch directory for the sysroot, the source cache and the build tree\.
