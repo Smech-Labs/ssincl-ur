@@ -425,11 +425,9 @@ pub fn overall(builds: &[ReproTestBuildSummary], latest_report_at: String) -> Re
     let mut counts = ReproTestCounts::default();
     let mut hosts = BTreeSet::new();
     for b in builds {
-        let verdicts: BTreeSet<&str> = b.pairs.iter().map(|p| verdict_token(p.verdict)).collect();
+        let verdicts: HashSet<ReproTestVerdict> = b.pairs.iter().map(|p| p.verdict).collect();
         for v in verdicts {
-            if let Some(v) = parse_verdict(v) {
-                bump(&mut counts, v);
-            }
+            bump(&mut counts, v);
         }
         hosts.extend(b.pairs.iter().map(|p| p.host.as_str()));
     }
