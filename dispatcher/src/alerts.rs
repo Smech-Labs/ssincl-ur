@@ -147,6 +147,34 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_reduced_to_visible_ascii() {
+        assert_eq!(header_safe("ur: Base-\u{e9}\r\nX-Evil: 1\tend"), "ur: Base-???X-Evil: 1?end");
+    }
+
+    #[test]
+    fn the_token_never_follows_a_redirect() {
+        let (target, rx) = stub();
+        let hop = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let hop_url = format!("http://{}/ur", hop.server_addr().to_ip().unwrap());
+        std::thread::spawn(move || {
+            if let Ok(req) = hop.recv() {
+                let to = tiny_http::Header::from_bytes("Location", target.as_bytes()).unwrap();
+                let _ = req.respond(tiny_http::Response::empty(302).with_header(to));
+            }
+        });
+        let token = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(token.path(), "tk_secret\n").unwrap();
+        let a = Alerter::from_config(&AlertsConfig {
+            ntfy_url: Some(hop_url),
+            ntfy_token_file: Some(token.path().to_path_buf()),
+        })
+        .unwrap();
+        a.send(&Alert { title: "t".into(), body: "b".into(), priority: Priority::High });
+        let (headers, _) = rx.recv_timeout(Duration::from_secs(5)).expect("the redirect was followed");
+        assert!(headers.iter().all(|(h, _)| h != "authorization"), "{headers:?}");
+    }
+
+    #[test]
     fn a_missing_or_empty_token_file_is_refused() {
         let cfg = |p: &std::path::Path| AlertsConfig {
             ntfy_url: Some("http://127.0.0.1:1/ur".into()),
