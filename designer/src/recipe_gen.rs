@@ -156,6 +156,7 @@ pub fn fetch_and_write_stub(
             pkg_fetch::Verification::GpgSig {
                 sig_url: sig_url_ref,
                 keyring,
+                validity: pkg_fetch::KeyValidity::Now,
             }
         }
         (Some(sha), _) => pkg_fetch::Verification::KnownSha256 { sha256: sha },
@@ -268,9 +269,12 @@ pub fn reverify_source(
     let work_path = dirs.work.join(format!("{}.bin", Ulid::new()));
     let result = pkg_fetch::fetch(&pkg_fetch::FetchRequest {
         url,
+        // The sha256 is already pinned; a key snapshot that expired after
+        // the release was signed must not fail the re-verify.
         verification: pkg_fetch::Verification::GpgSig {
             sig_url: &sig_url,
             keyring,
+            validity: pkg_fetch::KeyValidity::AtSignature,
         },
         destination: &work_path,
         max_bytes: None,

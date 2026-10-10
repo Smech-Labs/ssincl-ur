@@ -60,8 +60,22 @@ pub struct FetchRequest<'a> {
 pub enum Verification<'a> {
     KnownSha256 { sha256: &'a str },
     Auto,
-    GpgSig { sig_url: &'a str, keyring: &'a Path },
+    GpgSig { sig_url: &'a str, keyring: &'a Path, validity: KeyValidity },
     None,
+}
+
+/// When GpgSig judges key, subkey and signature expiry. A revocation
+/// refuses at any time.
+pub enum KeyValidity {
+    /// The current clock. Pinning a release.
+    Now,
+    /// The signature's creation time (`sig_created`), as
+    /// upstream-signature-attestation.md asks of a re-verifier: bytes
+    /// already pinned by sha256, checked against a key snapshot that may
+    /// have expired since. The signer chooses that time, so a holder of an
+    /// expired key can backdate; a signature dated more than a day ahead
+    /// of the clock is refused in both modes.
+    AtSignature,
 }
 
 pub struct FetchResult {

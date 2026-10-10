@@ -76,8 +76,25 @@ pub enum Verification<'a> {
     /// Never tries GPG: that trust is per recipe, so always explicit.
     Auto,
     /// `keyring` is a key file (armored or binary) or a directory of them.
-    GpgSig { sig_url: &'a str, keyring: &'a Path },
+    GpgSig {
+        sig_url: &'a str,
+        keyring: &'a Path,
+        validity: KeyValidity,
+    },
     None,
+}
+
+/// The time GpgSig judges key, subkey and signature expiry at. A
+/// revocation refuses at any time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeyValidity {
+    /// The current clock: pinning a release.
+    #[default]
+    Now,
+    /// The signature's creation time (the current clock if it has none).
+    /// For re-verifying bytes already pinned by sha256 against a key
+    /// snapshot that has expired since; the signer chooses that time.
+    AtSignature,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,14 +183,15 @@ fn fetch_once(req: &FetchRequest<'_>) -> Result<FetchResult, Error> {
                 Verification::Auto => {
                     verify_auto(req.url, &sha256, req.allowed_hosts)?
                 }
-                Verification::GpgSig { sig_url, .. } => {
-                    verify_gpg_sig(
-                        sig_url,
-                        &keys,
-                        tee.as_deref().unwrap_or(&[]),
-                        req.allowed_hosts,
-                    )?
-                }
+                Verification::GpgSig {
+                    sig_url, validity, ..
+                } => verify_gpg_sig(
+                    sig_url,
+                    &keys,
+                    tee.as_deref().unwrap_or(&[]),
+                    req.allowed_hosts,
+                    *validity,
+                )?,
                 Verification::None => VerificationOutcome::NotVerified,
             };
             Ok((sha256, size, outcome))
@@ -397,6 +415,7 @@ fn verify_gpg_sig(
     keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
     allowed_hosts: Option<&[String]>,
+    validity: KeyValidity,
 ) -> Result<VerificationOutcome, Error> {
     let sig_bytes = match try_fetch_bytes(sig_url, allowed_hosts)? {
         Some(b) => b,
@@ -411,7 +430,7 @@ fn verify_gpg_sig(
     // "expired" rather than "missing" when nothing else verifies.
     let mut rejected: Option<Error> = None;
     for sig in parse_detached_signatures(&sig_bytes)? {
-        match verify_one(&sig, keys, data) {
+        match verify_one(&sig, keys, data, validity) {
             Ok(Some(outcome)) => return Ok(outcome),
             Ok(None) => {}
             Err(e) => {
@@ -427,16 +446,22 @@ fn verify_one(
     sig: &pgp::packet::Signature,
     keys: &[pgp::composed::SignedPublicKey],
     data: &[u8],
+    validity: KeyValidity,
 ) -> Result<Option<VerificationOutcome>, Error> {
     use pgp::types::PublicKeyTrait;
     check_signature_rules(sig)?;
+    let now = unix_now();
+    let at = match validity {
+        KeyValidity::Now => now,
+        KeyValidity::AtSignature => sig.created().map_or(now, |c| c.timestamp()),
+    };
     let mut rejected: Option<Error> = None;
     for key in keys {
         let fpr = hex::encode(key.primary_key.fingerprint().as_bytes());
-        let usable = match signed_by(key, sig, data) {
+        let usable = match signed_by(key, sig, data, at) {
             Ok(None) => continue,
-            Ok(Some(signer_created)) => check_key_validity(key, &fpr)
-                .and_then(|()| check_signature_time(sig, signer_created, unix_now())),
+            Ok(Some(signer_created)) => check_signature_time(sig, signer_created, now, at)
+                .and_then(|()| check_key_validity(key, &fpr, at)),
             Err(e) => Err(e),
         };
         if let Err(e) = usable {
@@ -459,10 +484,12 @@ const SIG_FUTURE_SKEW_SECS: i64 = 24 * 60 * 60;
 
 /// The signer set these fields to limit its own signature; gpg honours
 /// them, so do we. `sig_created` is recorded as fact, so it must be sane.
+/// Expiry is judged at `at`, the future bound always at `now`.
 fn check_signature_time(
     sig: &pgp::packet::Signature,
     signer_created: i64,
     now: i64,
+    at: i64,
 ) -> Result<(), Error> {
     let Some(created) = sig.created().map(|c| c.timestamp()) else {
         return Ok(());
@@ -478,7 +505,7 @@ fn check_signature_time(
     }
     if let Some(exp) = sig.signature_expiration_time().filter(|d| !d.is_zero()) {
         let expired_at = created.saturating_add(exp.num_seconds());
-        if is_expired(expired_at, now) {
+        if is_expired(expired_at, at) {
             return invalid(format!("signature expired at {expired_at} (unix)"));
         }
     }
@@ -492,6 +519,7 @@ fn signed_by(
     key: &pgp::composed::SignedPublicKey,
     sig: &pgp::packet::Signature,
     data: &[u8],
+    at: i64,
 ) -> Result<Option<i64>, Error> {
     use pgp::types::PublicKeyTrait;
     if sig.verify(&key.primary_key, data).is_ok() {
@@ -502,7 +530,7 @@ fn signed_by(
         if sig.verify(&sk.key, data).is_err() {
             continue;
         }
-        match check_subkey_validity(key, sk) {
+        match check_subkey_validity(key, sk, at) {
             Ok(()) => return Ok(Some(sk.key.created_at().timestamp())),
             Err(e) => {
                 rejected.get_or_insert(e);
@@ -517,6 +545,7 @@ fn signed_by(
 fn check_key_validity(
     key: &pgp::composed::SignedPublicKey,
     fingerprint: &str,
+    at: i64,
 ) -> Result<(), Error> {
     let primary = &key.primary_key;
     if key
@@ -530,7 +559,7 @@ fn check_key_validity(
         });
     }
     if let Some(exp) = primary_expires_at(key) {
-        if is_expired(exp, unix_now()) {
+        if is_expired(exp, at) {
             return Err(Error::GpgKeyExpired {
                 fingerprint: fingerprint.to_string(),
                 expired_at: exp,
@@ -569,6 +598,7 @@ fn primary_expires_at(key: &pgp::composed::SignedPublicKey) -> Option<i64> {
 fn check_subkey_validity(
     key: &pgp::composed::SignedPublicKey,
     subkey: &pgp::composed::SignedPublicSubKey,
+    at: i64,
 ) -> Result<(), Error> {
     use pgp::packet::SignatureType;
     use pgp::types::PublicKeyTrait;
@@ -595,7 +625,7 @@ fn check_subkey_validity(
         binding.signature_expiration_time().filter(|d| !d.is_zero()),
     ) {
         let expired_at = (*created + *exp).timestamp();
-        if is_expired(expired_at, unix_now()) {
+        if is_expired(expired_at, at) {
             return Err(Error::GpgKeyExpired {
                 fingerprint,
                 expired_at,
@@ -605,7 +635,7 @@ fn check_subkey_validity(
     // RFC 4880 5.2.3.6: a zero key expiration time means never.
     if let Some(exp) = binding.key_expiration_time().filter(|d| !d.is_zero()) {
         let exp = (*subkey.key.created_at() + *exp).timestamp();
-        if is_expired(exp, unix_now()) {
+        if is_expired(exp, at) {
             return Err(Error::GpgKeyExpired {
                 fingerprint,
                 expired_at: exp,
@@ -1220,6 +1250,7 @@ mod tests {
             Verification::GpgSig {
                 sig_url: "http://127.0.0.1:1/never.sig",
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
         );
         let err = out.unwrap_err();
@@ -1714,6 +1745,7 @@ mod tests {
         let verification = Verification::GpgSig {
             sig_url: &sig_url,
             keyring: &keyring,
+            validity: KeyValidity::Now,
         };
         match fetch_under_policy(&format!("{base}/p.tar.gz"), verification) {
             Err(Error::HostNotAllowed { host }) => assert_eq!(host, "127.0.0.2"),
@@ -1734,6 +1766,7 @@ mod tests {
         let verification = Verification::GpgSig {
             sig_url: &sig_url,
             keyring: &keyring,
+            validity: KeyValidity::Now,
         };
         let out = fetch_under_policy(&url, verification).unwrap();
         assert!(matches!(out.verification, VerificationOutcome::Verified { method: "gpg_sig", .. }));
@@ -1742,6 +1775,7 @@ mod tests {
         let verification = Verification::GpgSig {
             sig_url: &missing,
             keyring: &keyring,
+            validity: KeyValidity::Now,
         };
         match fetch_under_policy(&url, verification) {
             Err(Error::GpgSignatureInvalid { reason }) => {
@@ -2001,6 +2035,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &sig_url,
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2048,6 +2083,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2084,6 +2120,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2111,6 +2148,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&absent),
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2142,6 +2180,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2175,6 +2214,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
                 keyring: &keyring_dir,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
@@ -2318,7 +2358,7 @@ mod tests {
     fn unbound_subkey_is_missing() {
         let (_, mut public) = make_test_key_with_subkey(true);
         public.public_subkeys[0].signatures.clear();
-        let err = check_subkey_validity(&public, &public.public_subkeys[0]).unwrap_err();
+        let err = check_subkey_validity(&public, &public.public_subkeys[0], unix_now()).unwrap_err();
         assert!(matches!(err, Error::GpgKeyMissing), "got {err:?}");
     }
 
@@ -2446,6 +2486,16 @@ mod tests {
         body: &[u8],
         sig: &[u8],
     ) -> Result<FetchResult, Error> {
+        gpg_fetch_files_at(keyring_bytes, keyring_in_dir, body, sig, KeyValidity::Now)
+    }
+
+    fn gpg_fetch_files_at(
+        keyring_bytes: &[u8],
+        keyring_in_dir: bool,
+        body: &[u8],
+        sig: &[u8],
+        validity: KeyValidity,
+    ) -> Result<FetchResult, Error> {
         let tmp = tempdir().unwrap();
         let src = write_payload(tmp.path(), "src.bin", body);
         let keyring = if keyring_in_dir {
@@ -2463,6 +2513,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_path),
                 keyring: &keyring,
+                validity,
             },
             destination: &dest,
             max_bytes: None,
@@ -2590,6 +2641,77 @@ mod tests {
         public.public_subkeys[0].signatures = vec![binding];
         let err = gpg_fetch_with(&public, &secret.secret_subkeys[0].key).unwrap_err();
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+    }
+
+    /// Re-verifying an old release against a key snapshot that has
+    /// expired since: valid when it signed, so valid at its signature time.
+    #[test]
+    fn at_signature_judges_expiry_when_the_release_was_signed() {
+        use pgp::composed::ArmorOptions;
+        use pgp::packet::SignatureType;
+        let now = chrono::Utc::now();
+        let (secret, public) = make_test_key_with_subkey(true);
+        let body = b"old release\n";
+        let day_ago = now - chrono::Duration::days(1);
+        let sig = sig_at(&secret, body, day_ago, vec![]);
+        let fetch_as = |key: &pgp::composed::SignedPublicKey, validity| {
+            let ring = key.to_armored_string(ArmorOptions::default()).unwrap();
+            gpg_fetch_files_at(ring.as_bytes(), false, body, sig.as_bytes(), validity)
+        };
+
+        // Created two days back, expired an hour ago; newer than the
+        // self-signature make_test_key_with_subkey made just now.
+        let lifetime = Some(chrono::Duration::days(2) - chrono::Duration::hours(1));
+        let mut expired = public.clone();
+        expired.details.users[0].signatures.push(user_id_sig(
+            SignatureType::CertPositive,
+            &secret,
+            &public,
+            now + chrono::Duration::seconds(5),
+            lifetime,
+        ));
+        let err = fetch_as(&expired, KeyValidity::Now).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
+        let out = fetch_as(&expired, KeyValidity::AtSignature).unwrap();
+        match out.verification {
+            VerificationOutcome::Verified { sig_created, .. } => {
+                let t = chrono::DateTime::parse_from_rfc3339(&sig_created.unwrap()).unwrap();
+                assert_eq!(t.timestamp(), day_ago.timestamp());
+            }
+            other => panic!("expected Verified, got {other:?}"),
+        }
+
+        let mut revoked = public.clone();
+        revoked.details.revocation_signatures.push(key_revocation(&secret, &public));
+        let err = fetch_as(&revoked, KeyValidity::AtSignature).unwrap_err();
+        assert!(matches!(err, Error::GpgKeyRevoked { .. }), "got {err:?}");
+
+        let future = sig_at(&secret, body, now + chrono::Duration::days(2), vec![]);
+        let ring = expired.to_armored_string(ArmorOptions::default()).unwrap();
+        let err = gpg_fetch_files_at(ring.as_bytes(), false, body, future.as_bytes(), KeyValidity::AtSignature)
+            .unwrap_err();
+        assert!(matches!(err, Error::GpgSignatureInvalid { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn at_signature_judges_subkey_expiry_when_the_release_was_signed() {
+        use pgp::packet::SignatureType;
+        let now = chrono::Utc::now();
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let lifetime = Some(chrono::Duration::days(2) - chrono::Duration::hours(1));
+        let binding = subkey_sig(
+            SignatureType::SubkeyBinding,
+            &secret,
+            &public.public_subkeys[0].key,
+            now - chrono::Duration::days(2),
+            lifetime,
+        );
+        public.public_subkeys[0].signatures = vec![binding];
+        let at = |when: chrono::DateTime<chrono::Utc>| {
+            check_subkey_validity(&public, &public.public_subkeys[0], when.timestamp())
+        };
+        assert!(matches!(at(now), Err(Error::GpgKeyExpired { .. })));
+        at(now - chrono::Duration::days(1)).unwrap();
     }
 
     struct SigFile(Vec<Vec<u8>>);
@@ -2737,14 +2859,14 @@ mod tests {
     fn check_key_validity_rejects_revoked_key() {
         let (secret, mut public) = make_test_key_with_subkey(true);
         assert!(
-            check_key_validity(&public, "fpr").is_ok(),
+            check_key_validity(&public, "fpr", unix_now()).is_ok(),
             "a fresh, unrevoked, non-expiring key must be valid"
         );
         public
             .details
             .revocation_signatures
             .push(key_revocation(&secret, &public));
-        let err = check_key_validity(&public, "fpr").unwrap_err();
+        let err = check_key_validity(&public, "fpr", unix_now()).unwrap_err();
         assert!(matches!(err, Error::GpgKeyRevoked { .. }), "got {err:?}");
     }
 
@@ -2756,7 +2878,7 @@ mod tests {
             .details
             .revocation_signatures
             .push(key_revocation(&other, &public));
-        check_key_validity(&public, "fpr").unwrap();
+        check_key_validity(&public, "fpr", unix_now()).unwrap();
     }
 
     /// Primary expiry comes from the newest self-certification that
@@ -2782,11 +2904,11 @@ mod tests {
 
         let mut forged = public.clone();
         forged.details.users[0].signatures.push(certify(&other, hour));
-        check_key_validity(&forged, "fpr").unwrap();
+        check_key_validity(&forged, "fpr", unix_now()).unwrap();
 
         let mut genuine = public.clone();
         genuine.details.users[0].signatures.push(certify(&secret, hour));
-        let err = check_key_validity(&genuine, "fpr").unwrap_err();
+        let err = check_key_validity(&genuine, "fpr", unix_now()).unwrap_err();
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
 
         // Created two days back, a three-day expiry still has a day left.
@@ -2794,11 +2916,11 @@ mod tests {
         extended.details.users[0]
             .signatures
             .push(certify(&secret, chrono::Duration::days(3)));
-        check_key_validity(&extended, "fpr").unwrap();
+        check_key_validity(&extended, "fpr", unix_now()).unwrap();
 
         let mut zero = public.clone();
         zero.details.users[0].signatures.push(certify(&secret, chrono::Duration::zero()));
-        check_key_validity(&zero, "fpr").unwrap();
+        check_key_validity(&zero, "fpr", unix_now()).unwrap();
     }
 
     fn user_id_sig(
@@ -2849,7 +2971,7 @@ mod tests {
             None,
         );
         public.details.users[0].signatures.extend([expired, revoked]);
-        let err = check_key_validity(&public, "fpr").unwrap_err();
+        let err = check_key_validity(&public, "fpr", unix_now()).unwrap_err();
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
     }
 
@@ -2863,7 +2985,7 @@ mod tests {
 
         let mut set = public.clone();
         set.details.direct_signatures.push(direct_key_sig(&secret, &public, now, hour));
-        let err = check_key_validity(&set, "fpr").unwrap_err();
+        let err = check_key_validity(&set, "fpr", unix_now()).unwrap_err();
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
 
         let mut cleared = public.clone();
@@ -2872,11 +2994,11 @@ mod tests {
             .signatures
             .push(user_id_sig(SignatureType::CertPositive, &secret, &public, old, hour));
         cleared.details.direct_signatures.push(direct_key_sig(&secret, &public, now, None));
-        check_key_validity(&cleared, "fpr").unwrap();
+        check_key_validity(&cleared, "fpr", unix_now()).unwrap();
 
         let mut forged = public.clone();
         forged.details.direct_signatures.push(direct_key_sig(&other, &public, now, hour));
-        check_key_validity(&forged, "fpr").unwrap();
+        check_key_validity(&forged, "fpr", unix_now()).unwrap();
     }
 
     #[test]
@@ -3212,6 +3334,7 @@ mod tests {
             verification: Verification::GpgSig {
                 sig_url: &file_url(&sig_dir),
                 keyring: &keyring,
+                validity: KeyValidity::Now,
             },
             destination: &dest,
             max_bytes: None,
