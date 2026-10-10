@@ -6836,12 +6836,18 @@
   async function viewReproducibility() {
     const root = h("section");
     root.appendChild(h("h1", null, "reproducibility"));
-    const [summary, builds, cleared, runs] = await Promise.all([
+    // builds?limit caps at 1000 newest-tested, which the passing archive
+    // alone exceeds; one call per failing verdict keeps every failure.
+    const [summary, diverged, incomplete, errored, cleared, runs] = await Promise.all([
       api("/api/v1/repro-tests/summary"),
-      api("/api/v1/repro-tests/builds?current=true&limit=1000"),
+      api("/api/v1/repro-tests/builds?current=true&verdict=diverged&limit=1000"),
+      api("/api/v1/repro-tests/builds?current=true&verdict=incomplete&limit=1000"),
+      api("/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000"),
       api("/api/v1/repro-tests/cleared?limit=50"),
       api("/api/v1/repro-tests/runs?limit=20"),
     ]);
+    const builds = [...new Map([...diverged, ...incomplete, ...errored].map((b) => [b.record, b])).values()]
+      .sort((a, b) => b.latest_result_at.localeCompare(a.latest_result_at));
 
     if (!summary.builds) {
       root.appendChild(h("p", { class: "empty" }, "no reproducibility results yet"));
