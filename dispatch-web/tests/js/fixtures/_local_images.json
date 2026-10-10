@@ -1,0 +1,293 @@
+{
+ "path": "/local/images",
+ "status": 200,
+ "json": {
+  "compositions": [
+   {
+    "name": "baremetal",
+    "latest": "01M4KG23ZTH6Z6M5SZPTHB4QYE",
+    "builds": [
+     {
+      "build_id": "01M4KG23ZTH6Z6M5SZPTHB4QYE",
+      "finished_at": "2026-10-10T18:09:07.628863384Z",
+      "artifact": "baremetal.pins.toml",
+      "total_bytes": 4169655,
+      "closure_fingerprint": "141f8c330c82798ff30b21b07cf26b0e298e371d4c823ca6e4b06cbb8b81490f",
+      "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+      "latest": true,
+      "signed": true
+     },
+     {
+      "build_id": "01M4KCKR6X1KWDQVEWJV9VMBN6",
+      "finished_at": "2026-10-10T17:08:50.835485462Z",
+      "artifact": "baremetal.pins.toml",
+      "total_bytes": 4169683,
+      "closure_fingerprint": "d42a397b37a82e43daa37dfeb0c613c731d2a50fccd25e4ec99b72d35701e525",
+      "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J9W0AWD8XNRJA0G9TNWH91",
+      "finished_at": "2026-10-10T07:01:41.136557736Z",
+      "artifact": "baremetal.pins.toml",
+      "total_bytes": 4169645,
+      "closure_fingerprint": "3156e2650e443c2b057eda7068b2fad392d044b59d37fe0b934147f3a5c8dfd7",
+      "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J6CFJP8HQN0CPB29BH9TD3",
+      "finished_at": "2026-10-10T06:00:47.981818506Z",
+      "artifact": "baremetal.pins.toml",
+      "total_bytes": 4169645,
+      "closure_fingerprint": "fc985a4c4a74a7b18108a7dc417168eb68811911c89bdf1ba1222e99e20ea1e2",
+      "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J2XXE371NKXCDSR1MWEXD8",
+      "finished_at": "2026-10-10T05:00:23.673369604Z",
+      "artifact": "baremetal.pins.toml",
+      "total_bytes": 4169731,
+      "closure_fingerprint": "63538bb05ae99a328009dcabf849d07401f835861e46eeb9929bc2da154082f4",
+      "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+      "latest": false,
+      "signed": true
+     }
+    ]
+   },
+   {
+    "name": "container-base",
+    "latest": "01M4J7D5H8CQ546EDYYDK1XEFT",
+    "builds": [
+     {
+      "build_id": "01M4J7D5H8CQ546EDYYDK1XEFT",
+      "finished_at": "2026-10-10T06:18:40.478953424Z",
+      "artifact": "container-base",
+      "total_bytes": 30872404,
+      "closure_fingerprint": "9016671b1012a299939b3ad25ff734e2f9a68e5d281a0d9e75552af1b7e7ef23",
+      "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+      "latest": true,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HMXA7CBQ953GNKMFG2P93S",
+      "finished_at": "2026-10-10T00:55:26.143998874Z",
+      "artifact": "container-base",
+      "total_bytes": 30811098,
+      "closure_fingerprint": "79d85bfac54bbcd473947e3542a899745986e2dee163171776c7597514cd74ad",
+      "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HDF918E41X8KM4PKY20KCT",
+      "finished_at": "2026-10-09T22:45:25.62484746Z",
+      "artifact": "container-base",
+      "total_bytes": 30811106,
+      "closure_fingerprint": "8a23dfc66157230b5e16fa439eebcca3bc0c1551886b42a0e8b67f8833f0177a",
+      "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4FH014MH3D3P96F7TMJHQPG",
+      "finished_at": "2026-10-09T05:08:29.970229231Z",
+      "artifact": "container-base",
+      "total_bytes": 100925543,
+      "closure_fingerprint": "8b1811b4b974ab87f0c3fabb8b8ef29c02ed8212916521fed2a85a50bbdc9e92",
+      "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4FGH7F2PT8ZFQXV1JC6SD52",
+      "finished_at": "2026-10-09T05:00:25.60764608Z",
+      "artifact": "container-base",
+      "total_bytes": 100925543,
+      "closure_fingerprint": "8b1811b4b974ab87f0c3fabb8b8ef29c02ed8212916521fed2a85a50bbdc9e92",
+      "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+      "latest": false,
+      "signed": true
+     }
+    ]
+   },
+   {
+    "name": "generic-cloud",
+    "latest": "01M4KFK7ZE07V3VY4DZGB57D9X",
+    "builds": [
+     {
+      "build_id": "01M4KFK7ZE07V3VY4DZGB57D9X",
+      "finished_at": "2026-10-10T18:01:12.840790276Z",
+      "artifact": "generic-cloud.qcow2",
+      "total_bytes": 593872078,
+      "closure_fingerprint": "7ab1e42b264dc9c8445ddbbbfafa69dac47df844318cde228aed86bae8766cc4",
+      "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+      "latest": true,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J7DFMY8VX6B90QTRMYG98V",
+      "finished_at": "2026-10-10T06:18:55.279349331Z",
+      "artifact": "generic-cloud.qcow2",
+      "total_bytes": 593872078,
+      "closure_fingerprint": "76a7b2be462248f1d760ef0ff60f3267dc33625c5886935bc885a5c2c5537095",
+      "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HMZKG99WQR3R7DFDDPY5BS",
+      "finished_at": "2026-10-10T00:56:48.357011677Z",
+      "artifact": "generic-cloud.qcow2",
+      "total_bytes": 593741006,
+      "closure_fingerprint": "9c8c59360151d36380748d049a272297f70434b1cb930d62e7f87cf74dbbc918",
+      "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HDREKB7TW2GPZ5V2S10JG8",
+      "finished_at": "2026-10-09T22:50:31.926248619Z",
+      "artifact": "generic-cloud.qcow2",
+      "total_bytes": 593741006,
+      "closure_fingerprint": "19bd00a889d2eff5c12ab24b0e09e28f698c87f5ad396e0dfcbfea7d90ae28aa",
+      "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4GZT6E4KQPDA101VY49N0YW",
+      "finished_at": "2026-10-09T18:46:50.540975001Z",
+      "artifact": "generic-cloud.qcow2",
+      "total_bytes": 593741006,
+      "closure_fingerprint": "82964eaf0eedfb09d20f28336ae8770c4bd79012d19d0d794f6d1e13f43976bb",
+      "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+      "latest": false,
+      "signed": true
+     }
+    ]
+   },
+   {
+    "name": "generic-iso",
+    "latest": "01M4KFM5B3CC9HBZG1EQQK75JN",
+    "builds": [
+     {
+      "build_id": "01M4KFM5B3CC9HBZG1EQQK75JN",
+      "finished_at": "2026-10-10T18:01:49.600412174Z",
+      "artifact": "generic-iso.iso",
+      "total_bytes": 368318963,
+      "closure_fingerprint": "2acea811cad46de5165e2914f783051629096549d0cde38750fcb6b33966572c",
+      "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+      "latest": true,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J7HBSFXX4T12MKTPCDBB7J",
+      "finished_at": "2026-10-10T06:21:08.596818726Z",
+      "artifact": "generic-iso.iso",
+      "total_bytes": 368318963,
+      "closure_fingerprint": "d07673af722e66fdbebb306197ac1a159d0267a0ad2cbc0b3916372364ad749f",
+      "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HN6GAWMCYKG8C2SB3SZ4NQ",
+      "finished_at": "2026-10-10T01:00:38.427236982Z",
+      "artifact": "generic-iso.iso",
+      "total_bytes": 368318963,
+      "closure_fingerprint": "9ff61962120386ef9e9da43d05bc2b5085bb33ea3b8cd68bcecb6e1948e9961f",
+      "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HE1M2C1BDEQKFAD349EHNE",
+      "finished_at": "2026-10-09T22:55:38.636917995Z",
+      "artifact": "generic-iso.iso",
+      "total_bytes": 368318963,
+      "closure_fingerprint": "928cce16dfcd2cf1cf8902590210192c8cd3bae2ac3aa6e9edcfcbfd2c77734c",
+      "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4H03C0B2XG4BKC42S7CX4ZJ",
+      "finished_at": "2026-10-09T18:51:55.651499665Z",
+      "artifact": "generic-iso.iso",
+      "total_bytes": 368318963,
+      "closure_fingerprint": "b11fa2ff1b1b01f52c13d700c3f4fb7cc97379c0ac5ab0b4e197bb406e20c42b",
+      "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+      "latest": false,
+      "signed": true
+     }
+    ]
+   },
+   {
+    "name": "live-usb",
+    "latest": "01M4KGA12DK19NN07BQH2G5GT0",
+    "builds": [
+     {
+      "build_id": "01M4KGA12DK19NN07BQH2G5GT0",
+      "finished_at": "2026-10-10T18:14:32.820289014Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 1794377136,
+      "closure_fingerprint": "c964f097b5e7df0b46dc2d011daa0b18cafec7a039be6e4a9d723a1bb4704b12",
+      "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+      "latest": true,
+      "signed": true
+     },
+     {
+      "build_id": "01M4KCS0FPX94G68Z8BMBZDS1E",
+      "finished_at": "2026-10-10T17:12:55.948261785Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 1791228400,
+      "closure_fingerprint": "90ce0c66eba785ccd9491336ed834c46049de3c99eebcc02bfcf20492099bcea",
+      "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J97BPPK6SH1QC7WGN7AMTP",
+      "finished_at": "2026-10-10T06:51:34.446621606Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 1791228370,
+      "closure_fingerprint": "91ead47cf38d84eaf076bd05574137ddf2ff0b7bfed3d6358d95afc551373633",
+      "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4J5HMFEMP7VB4ZWD8SQ371T",
+      "finished_at": "2026-10-10T05:47:17.056119733Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 1791228370,
+      "closure_fingerprint": "795dd1cb0db24201834368df8601c88e5378f666f95a4ef13ccae01c803a4676",
+      "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+      "latest": false,
+      "signed": true
+     },
+     {
+      "build_id": "01M4HZG3RMDFTA5BCY7A4Z7XF1",
+      "finished_at": "2026-10-10T04:01:27.720907539Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 1791228453,
+      "closure_fingerprint": "c80c9677546b4248a489bc3463849f98d867342dbbdf728f5230e484394ef53b",
+      "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+      "latest": false,
+      "signed": true
+     }
+    ]
+   }
+  ],
+  "totals": {
+   "compositions": 6,
+   "builds": 30,
+   "bytes": 14412794362
+  }
+ }
+}

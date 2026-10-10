@@ -1,0 +1,114 @@
+{
+ "path": "/api/v1/repro-tests/builds/a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4K1EJAFWP33BKB562PM8WRG",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T14:32:15Z",
+   "result": {
+    "record": "a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+    "name": "gtk3",
+    "version": "3.24.43",
+    "release": 11,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 44049,
+    "outputs": {
+     "total": 125,
+     "matched": 125,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4JATGRG75R8N5ZNR7NR1319",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T07:47:12Z",
+   "result": {
+    "record": "a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+    "name": "gtk3",
+    "version": "3.24.43",
+    "release": 11,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "error",
+    "duration_ms": 609727,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild timed out after 600s"
+    ],
+    "artifacts": [
+     "gtk3-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4JAMKSYECFZQDKCD7DA21P8",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T07:18:20Z",
+   "result": {
+    "record": "a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+    "name": "gtk3",
+    "version": "3.24.43",
+    "release": 11,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 45380,
+    "outputs": {
+     "total": 125,
+     "matched": 125,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4G20HBE8HHGKPQAMQ7PJ34R",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T10:08:32Z",
+   "result": {
+    "record": "a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+    "name": "gtk3",
+    "version": "3.24.43",
+    "release": 11,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 44315,
+    "outputs": {
+     "total": 125,
+     "matched": 125,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  }
+ ]
+}

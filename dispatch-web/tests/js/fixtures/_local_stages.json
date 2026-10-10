@@ -1,0 +1,85 @@
+{
+ "path": "/local/stages",
+ "status": 200,
+ "json": {
+  "stages": [
+   {
+    "stage": "seed",
+    "kind": "seed",
+    "repo_name": "Seed",
+    "buildroot_label": "upstream Fedora RPMs (seed)",
+    "buildroot_repo": null,
+    "present": true,
+    "latest_run_id": null,
+    "packages": 0,
+    "blessed": false,
+    "retired": false
+   },
+   {
+    "stage": "buildroot 1.5",
+    "kind": "buildroot",
+    "repo_name": "Buildroot-1.5",
+    "buildroot_label": "Buildroot-1.4",
+    "buildroot_repo": "Buildroot-1.4",
+    "present": true,
+    "latest_run_id": "01KWB5H4EAHAN4F0TKNWYG50WT",
+    "packages": 120,
+    "blessed": true,
+    "retired": false
+   },
+   {
+    "stage": "buildroot 2.5",
+    "kind": "buildroot",
+    "repo_name": "Buildroot-2.5",
+    "buildroot_label": "Buildroot-2.4",
+    "buildroot_repo": "Buildroot-2.4",
+    "present": true,
+    "latest_run_id": "01KX0ET5A0J7JW5AWTNXPMBKAN",
+    "packages": 129,
+    "blessed": true,
+    "retired": false
+   },
+   {
+    "stage": "buildroot 3.4",
+    "kind": "buildroot",
+    "repo_name": "Buildroot-3.4",
+    "buildroot_label": "Buildroot-3.3",
+    "buildroot_repo": "Buildroot-3.3",
+    "present": true,
+    "latest_run_id": null,
+    "packages": 95,
+    "blessed": true,
+    "retired": false
+   },
+   {
+    "stage": "buildroot 4.5",
+    "kind": "buildroot",
+    "repo_name": "Buildroot-4.5",
+    "buildroot_label": "Buildroot-4.4",
+    "buildroot_repo": "Buildroot-4.4",
+    "present": true,
+    "latest_run_id": "01KZAQSE2R2SBRJ9NQZMA6SE5S",
+    "packages": 96,
+    "blessed": true,
+    "retired": false
+   }
+  ],
+  "fixed_point": {
+   "status": "pass",
+   "round_id": "01M338FC8200E9EDMC8TBEJVJM",
+   "finished_at": "2026-09-22T00:32:56.578161969Z",
+   "registry": "buildroot",
+   "registry_sha": "6d841e5d6e9aa12d59dfafa5fcba2cb77f81d715",
+   "recipes_total": 1649,
+   "recipes_pass": 1649,
+   "recipes_fail": 0,
+   "witness_repo": "Buildroot-6.4",
+   "stage1_repo": "Buildroot-6.3",
+   "stage2_repo": "Buildroot-6.4"
+  },
+  "source": {
+   "catalog_root": "/var/lib/dispatcher/catalog",
+   "repo_root": "/var/lib/dispatcher/repos"
+  }
+ }
+}

@@ -1,0 +1,56 @@
+{
+ "path": "/api/v1/image-tests/builds?composition=container-base&limit=500",
+ "status": 200,
+ "json": [
+  {
+   "composition": "container-base",
+   "build_id": "01M4J7D5H8CQ546EDYYDK1XEFT",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T06:21:25Z"
+  },
+  {
+   "composition": "container-base",
+   "build_id": "01M4HMXA7CBQ953GNKMFG2P93S",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T01:01:07Z"
+  },
+  {
+   "composition": "container-base",
+   "build_id": "01M4HDF918E41X8KM4PKY20KCT",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-09T22:49:31Z"
+  },
+  {
+   "composition": "container-base",
+   "build_id": "01M4FH014MH3D3P96F7TMJHQPG",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-09T05:30:32Z"
+  },
+  {
+   "composition": "container-base",
+   "build_id": "01M4FGH7F2PT8ZFQXV1JC6SD52",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-09T05:02:04Z"
+  }
+ ]
+}

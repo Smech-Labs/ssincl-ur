@@ -1,0 +1,58 @@
+{
+ "path": "/local/candidates",
+ "status": 200,
+ "json": {
+  "candidates": [
+   {
+    "target_id": "01M4KH0JV3YBBWZ56S6SN4Z2CK",
+    "closure": "sofar-pkg-tests-20261010",
+    "registry": "common",
+    "name": "kplotting",
+    "state": "building",
+    "version": "6.31.0",
+    "release": 2,
+    "updated_at": "2026-10-10T18:25:46.914Z"
+   },
+   {
+    "target_id": "01KWJ9WF4G68W75G6KB3KDD1JA",
+    "closure": "web-edit-openssl",
+    "registry": "base",
+    "name": "openssl",
+    "state": "proposed",
+    "version": "3.5.9",
+    "release": 3,
+    "updated_at": "2026-10-10T18:25:45.179Z"
+   },
+   {
+    "target_id": "01M4KH0BZV4D4ABJ12MY3Y498N",
+    "closure": "sofar-pkg-tests-20261010",
+    "registry": "common",
+    "name": "ki18n",
+    "state": "building",
+    "version": "6.31.0",
+    "release": 2,
+    "updated_at": "2026-10-10T18:25:44.677Z"
+   },
+   {
+    "target_id": "01M4KH0H8PYHC0T1S2KN33JVKW",
+    "closure": "sofar-pkg-tests-20261010",
+    "registry": "common",
+    "name": "kholidays",
+    "state": "building",
+    "version": "6.31.0",
+    "release": 2,
+    "updated_at": "2026-10-10T18:25:42.149Z"
+   },
+   {
+    "target_id": "01M4KH0J4XEBWHNRAY4E59QCS1",
+    "closure": "sofar-pkg-tests-20261010",
+    "registry": "common",
+    "name": "kunitconversion",
+    "state": "pending",
+    "version": "6.31.0",
+    "release": 2,
+    "updated_at": "2026-10-10T18:25:41.022Z"
+   }
+  ]
+ }
+}

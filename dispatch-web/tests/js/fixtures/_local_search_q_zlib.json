@@ -1,0 +1,393 @@
+{
+ "path": "/local/search?q=zlib",
+ "status": 200,
+ "json": {
+  "query": "zlib",
+  "facets": [
+   {
+    "kind": "recipe_name",
+    "label": "Recipe names",
+    "count": 2
+   },
+   {
+    "kind": "package",
+    "label": "Packages",
+    "count": 27
+   },
+   {
+    "kind": "provides",
+    "label": "Provides",
+    "count": 130
+   },
+   {
+    "kind": "requires",
+    "label": "Requires",
+    "count": 97
+   },
+   {
+    "kind": "file",
+    "label": "Files",
+    "count": 7485
+   }
+  ],
+  "groups": [
+   {
+    "kind": "recipe_name",
+    "label": "Recipe names",
+    "hits": [
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "15",
+      "repo": "",
+      "arch": "",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/recipes/base/recipes/zlib/recipe.toml",
+      "pinned": false
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "",
+      "arch": "",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/recipes/buildroot/recipes/zlib/recipe.toml",
+      "pinned": false
+     }
+    ]
+   },
+   {
+    "kind": "package",
+    "label": "Packages",
+    "hits": [
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/staticdev/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "debug",
+       "debugsrc",
+       "dev",
+       "lib",
+       "man"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.2",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.2/pkgs/zlib/staticdev/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "debug",
+       "debugsrc",
+       "dev",
+       "lib",
+       "man"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.3",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.3/pkgs/zlib/staticdev/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "debug",
+       "debugsrc",
+       "dev",
+       "lib",
+       "man"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.4",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.4/pkgs/zlib/staticdev/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "debug",
+       "debugsrc",
+       "dev",
+       "lib",
+       "man"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "13",
+      "repo": "Buildroot-3.4",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-3.4/pkgs/zlib/staticdev/1.3.2/13/x86_64/pkg-meta",
+      "subpkgs": [
+       "debug",
+       "debugsrc",
+       "dev",
+       "lib",
+       "man"
+      ],
+      "pinned": true
+     }
+    ]
+   },
+   {
+    "kind": "provides",
+    "label": "Provides",
+    "hits": [
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.2",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.2/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.3",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.3/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.4",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.4/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "13",
+      "repo": "Buildroot-3.4",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-3.4/pkgs/zlib/dev/1.3.2/13/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     }
+    ]
+   },
+   {
+    "kind": "requires",
+    "label": "Requires",
+    "hits": [
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "15",
+      "repo": "Sandcastle-Base",
+      "arch": "x86_64",
+      "namespace": "package",
+      "text": "zlib/data",
+      "source_key": "/var/lib/dispatcher/repos/Sandcastle/Base/pkgs/zlib/lib/1.3.2/15/x86_64/pkg-meta",
+      "subpkgs": [
+       "lib"
+      ],
+      "pinned": false
+     },
+     {
+      "package": "cairo",
+      "version": "1.18.4",
+      "release": "6",
+      "repo": "Sandcastle-Common",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Sandcastle/Common/pkgs/cairo/dev/1.18.4/6/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": false
+     },
+     {
+      "package": "cairo",
+      "version": "1.18.4",
+      "release": "5",
+      "repo": "Sandcastle-Common",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Sandcastle/Common/pkgs/cairo/dev/1.18.4/5/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": false
+     },
+     {
+      "package": "curl",
+      "version": "8.22.0",
+      "release": "2",
+      "repo": "Sandcastle-Common",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Sandcastle/Common/pkgs/curl/dev/8.22.0/2/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": false
+     },
+     {
+      "package": "curl",
+      "version": "8.22.0",
+      "release": "1",
+      "repo": "Sandcastle-Common",
+      "arch": "noarch",
+      "namespace": "pkgconfig",
+      "text": "zlib",
+      "source_key": "/var/lib/dispatcher/repos/Sandcastle/Common/pkgs/curl/dev/8.22.0/1/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": false
+     }
+    ]
+   },
+   {
+    "kind": "file",
+    "label": "Files",
+    "hits": [
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "noarch",
+      "namespace": null,
+      "text": "/usr/include/zlib.h",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "noarch",
+      "namespace": null,
+      "text": "/usr/lib/pkgconfig/zlib.pc",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/dev/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "dev"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "noarch",
+      "namespace": null,
+      "text": "/usr/share/man/man3/zlib.3.gz",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/man/1.3.2/14/noarch/pkg-meta",
+      "subpkgs": [
+       "man"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "/usr/share/pkg-licenses/zlib",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/lib/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "lib"
+      ],
+      "pinned": true
+     },
+     {
+      "package": "zlib",
+      "version": "1.3.2",
+      "release": "14",
+      "repo": "Buildroot-6.1",
+      "arch": "x86_64",
+      "namespace": null,
+      "text": "/usr/share/pkg-licenses/zlib/LICENSE",
+      "source_key": "/var/lib/dispatcher/repos/Buildroot-6.1/pkgs/zlib/lib/1.3.2/14/x86_64/pkg-meta",
+      "subpkgs": [
+       "lib"
+      ],
+      "pinned": true
+     }
+    ]
+   }
+  ],
+  "total": 8206,
+  "offset": 0,
+  "limit": 100,
+  "index_sources": 153321,
+  "index_newest_at": 1791656298
+ }
+}

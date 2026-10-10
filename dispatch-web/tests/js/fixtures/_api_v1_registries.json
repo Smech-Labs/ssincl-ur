@@ -1,0 +1,21 @@
+{
+ "path": "/api/v1/registries",
+ "status": 200,
+ "json": [
+  {
+   "name": "base",
+   "stage_repo": "Sandcastle-Base",
+   "recipes_total": 93
+  },
+  {
+   "name": "common",
+   "stage_repo": "Sandcastle-Common",
+   "recipes_total": 1643
+  },
+  {
+   "name": "buildroot",
+   "stage_repo": "",
+   "recipes_total": 92
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "path": "/api/v1/repro-tests/builds?current=true&verdict=incomplete&limit=1000",
+ "status": 200,
+ "json": [
+  {
+   "record": "b1d9c002b8d823ea7c3369d901561ca524a4b2d0dcacf3c8e2ec3145593d4878",
+   "name": "blktrace",
+   "version": "1.3.0",
+   "release": 4,
+   "arch": "x86_64",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "incomplete",
+     "run_id": "01M4HA0XA85E11YCQSXPQT8KEY",
+     "finished_at": "2026-10-09T21:46:12Z"
+    }
+   ],
+   "latest_result_at": "2026-10-09T21:46:12Z"
+  }
+ ]
+}

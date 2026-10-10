@@ -1,0 +1,1002 @@
+{
+ "path": "/local/packages",
+ "status": 200,
+ "json": {
+  "repos_included": [
+   {
+    "name": "Buildroot-1.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-1.5/metadata",
+    "tuf_version": 248,
+    "tuf_expires": "2099-01-01T00:00:00Z"
+   },
+   {
+    "name": "Buildroot-2.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-2.5/metadata",
+    "tuf_version": 133,
+    "tuf_expires": "2099-01-01T00:00:00Z"
+   },
+   {
+    "name": "Buildroot-3.4",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-3.4/metadata",
+    "tuf_version": 190,
+    "tuf_expires": "2099-01-01T00:00:00Z"
+   },
+   {
+    "name": "Buildroot-4.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-4.5/metadata",
+    "tuf_version": 193,
+    "tuf_expires": "2099-01-01T00:00:00Z"
+   },
+   {
+    "name": "Buildroot-5.1",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-5.1/metadata",
+    "tuf_version": 186,
+    "tuf_expires": "2099-01-01T00:00:00Z"
+   }
+  ],
+  "packages": [
+   {
+    "name": "NetworkManager",
+    "subpackages": [
+     {
+      "name": "bin",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 3070296,
+        "uncompressed": 7316624,
+        "sha256": "19fcf0dd580a51b9af65cdbf637d39747f5314c341bf8b0b0ec8733d39f182f2"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 3089998,
+        "uncompressed": 7379385,
+        "sha256": "37905c7fe567533eb744e3157645d469052036a385f3d23ff41df2d5be81969f"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 2423693,
+        "uncompressed": 5574585,
+        "sha256": "69e444941e4ce517c7a7ec69da7493520b2585fa6e136cfb29b7910d8217c2dc"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "5",
+        "arch": "x86_64",
+        "compressed": 2423691,
+        "uncompressed": 5574585,
+        "sha256": "479effbca71c46fa7cb0d63a974a4ad7c45f927bcd9c0fa0ccdc23ccffd35f33"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "4",
+        "arch": "x86_64",
+        "compressed": 2423691,
+        "uncompressed": 5574585,
+        "sha256": "56f46591e5aa11ab33f2114f22d4a1abe45251b13ec798a5398de121e997d238"
+       }
+      ]
+     },
+     {
+      "name": "data",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 470151,
+        "uncompressed": 4460194,
+        "sha256": "a9f11ef6b099bbf4ed6f4c78399081e1ac1fb37300fa199d12ce20712753295d"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 451661,
+        "uncompressed": 4396992,
+        "sha256": "b0bbc4816cbf5b0b7266e3d50e8fcf51c524efed00dc53bc2caf1d892a1ac997"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 444618,
+        "uncompressed": 4320075,
+        "sha256": "acd5d4aa7b3d0a35d2f1806f404edadb11d18a1b3125288b8e2f3b129aa239b4"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "5",
+        "arch": "noarch",
+        "compressed": 414809,
+        "uncompressed": 4148118,
+        "sha256": "6073edf3500dda9bfaa176058ab6069a2f0c477f99fbaa571dd36534ab8e882c"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "4",
+        "arch": "noarch",
+        "compressed": 516925,
+        "uncompressed": 4493514,
+        "sha256": "91322619987f108b1e6b3c61b3a8a0aef02f74c11887d60aa3220562be2af963"
+       }
+      ]
+     },
+     {
+      "name": "debug",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 18758879,
+        "uncompressed": 53049144,
+        "sha256": "9ee8386866126478e9f722182fe5021630403e15aba1bf8e1e9761000d7b30d7"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 18758885,
+        "uncompressed": 53049144,
+        "sha256": "c611c587b8d94077f8019366c32984286e7099f14c99255dc9418ead35742e11"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 15940849,
+        "uncompressed": 43866960,
+        "sha256": "d6e63f354ec2ceb17b1f91c0c8aa2b98daf51bb7896410bf903e466411626689"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "5",
+        "arch": "x86_64",
+        "compressed": 15940850,
+        "uncompressed": 43866960,
+        "sha256": "4eca134a0f94892b0abd7880c3870eee66117f9b0a955279fba1369635529d2f"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "4",
+        "arch": "x86_64",
+        "compressed": 15940850,
+        "uncompressed": 43866960,
+        "sha256": "60b03fabcf45acccef993f11e703075a6e642987a17a3f408a7c8c9ce472a587"
+       }
+      ]
+     },
+     {
+      "name": "debugsrc",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 3521397,
+        "uncompressed": 22231869,
+        "sha256": "d1b998aef362a1df524e797041c9743e3dbdb8d62a1bd67e0e786a0b0292ef3e"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 3521397,
+        "uncompressed": 22231869,
+        "sha256": "9b0030692993dd0c88bd4e19197b650310d06d3df0a0c379b0dd51987bced28c"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 3498727,
+        "uncompressed": 22017972,
+        "sha256": "67b938678b21f23ddfbabd46c53b3c080b9d5933162a4d6a57fc8504f4db4e58"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "5",
+        "arch": "noarch",
+        "compressed": 3498727,
+        "uncompressed": 22017972,
+        "sha256": "85143e8ddbee2dab0d8efd9f26178d72f274ad1d53daae63b666ee8b6a506b96"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "4",
+        "arch": "noarch",
+        "compressed": 3498727,
+        "uncompressed": 22017972,
+        "sha256": "a77c0a1928313ff71150721dcafcdb389910985e0ef23d4bdcdc9c919fabafd8"
+       }
+      ]
+     },
+     {
+      "name": "dev",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 107904,
+        "uncompressed": 613356,
+        "sha256": "c0156b5eaa99ae30728cc2a05fdc66ddfb8e40759cc393d1d82dc64ab812e006"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.51.4",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 107904,
+        "uncompressed": 613356,
+        "sha256": "48bd4d6de40f6d15b60d45f8b13c69955043395528ef51a071431bd70962d7ea"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 105886,
+        "uncompressed": 601161,
+        "sha256": "db040948ad8c9a2023c5f621d4766f37fa0411b0f0c0be9d9e7c3a1532d7b967"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "5",
+        "arch": "noarch",
+        "compressed": 105886,
+        "uncompressed": 601161,
+        "sha256": "0e0c3d1085a4fcb6c7978b52afa0e126bcd295d1c5c332ebc7ed5e6b21945b2f"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "1.50.0",
+        "release": "4",
+        "arch": "noarch",
+        "compressed": 105886,
+        "uncompressed": 601161,
+        "sha256": "a35c1d7bdc0eae452bca991f028c4a67a8b4caf6fd3cd132cb3c2f30329678ed"
+       }
+      ]
+     }
+    ],
+    "total_versions": 511
+   },
+   {
+    "name": "SDL2",
+    "subpackages": [
+     {
+      "name": "data",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "3",
+        "arch": "noarch",
+        "compressed": 20297,
+        "uncompressed": 60065,
+        "sha256": "8010b148bb36ee5be7acc481d52328689189ce1b81ece2d6171ba3d13241f2cc"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 20297,
+        "uncompressed": 60065,
+        "sha256": "f957b7ed5f0da77293a1893f547b6ca22588a748ed5029f2e56a422412e7e06e"
+       }
+      ]
+     },
+     {
+      "name": "debug",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "3",
+        "arch": "x86_64",
+        "compressed": 3056836,
+        "uncompressed": 7972296,
+        "sha256": "acb2630b4adf273570fa1c580944311b1b9555e08ed1db381f5343dcbc458f79"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 3056738,
+        "uncompressed": 7972080,
+        "sha256": "54179ceb761a064491d2dd5d69a033b52fa22634a88963094c0500f51c32296c"
+       }
+      ]
+     },
+     {
+      "name": "debugsrc",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "3",
+        "arch": "noarch",
+        "compressed": 1798456,
+        "uncompressed": 11233322,
+        "sha256": "dc470d854aa668f8f4c03cf20db9fa6fc89a161a74ddb8fd0a43983fc5000ce3"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 1798456,
+        "uncompressed": 11233322,
+        "sha256": "f78da558feb0e6dad47c93879dfb872afe72bdc810fd8b88615ce95d9bb5de9c"
+       }
+      ]
+     },
+     {
+      "name": "dev",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "3",
+        "arch": "noarch",
+        "compressed": 404886,
+        "uncompressed": 2454824,
+        "sha256": "7db7f1323f8fdff10487c90a29f1e590c4cd11586eac797d5a779312359a95b0"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 404886,
+        "uncompressed": 2454824,
+        "sha256": "474bc2e99d1c9456a4a528d22e9582f656cdde25f7487d1d504aaec0615c1b47"
+       }
+      ]
+     },
+     {
+      "name": "lib",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "3",
+        "arch": "x86_64",
+        "compressed": 834974,
+        "uncompressed": 1934928,
+        "sha256": "386bd8a30808027da278c77b8fbb98ffc7bc57c6368bd75d448be45d1d11d28f"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "2.32.10",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 857479,
+        "uncompressed": 2057728,
+        "sha256": "2cbcdfd8806f8538240797c658fcef8a2156279e32434d717861c98c71469ecd"
+       }
+      ]
+     }
+    ],
+    "total_versions": 12
+   },
+   {
+    "name": "abseil-cpp",
+    "subpackages": [
+     {
+      "name": "data",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 4218,
+        "uncompressed": 11361,
+        "sha256": "091cf970063b5a93231a058f117454e31effaa6ac5350bf4d6896a51ac2ec753"
+       }
+      ]
+     },
+     {
+      "name": "debug",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 7410848,
+        "uncompressed": 24078064,
+        "sha256": "b913eded0fc57d9361ed95f513a71f204ee6d7863c800625d2bc37fb06deee4e"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 7408571,
+        "uncompressed": 24075376,
+        "sha256": "be9eef81d33402016fc7b8d0e665a79197e67164250be32a1f1ab046a3618a32"
+       }
+      ]
+     },
+     {
+      "name": "debugsrc",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 1093881,
+        "uncompressed": 4745900,
+        "sha256": "3aaeed37aa16d90378fee8ac8fecbf650e7ba9be51157177544556c34028dee3"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 1093881,
+        "uncompressed": 4745900,
+        "sha256": "983cd33077e741d35121a18e4d297d64db62e9cf4c8b7f13ed9f0305192f546b"
+       }
+      ]
+     },
+     {
+      "name": "dev",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 898600,
+        "uncompressed": 4346515,
+        "sha256": "0842163302673b8ce632e26b768f843a86b7a1db0f10dee667d421274f74d036"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 898600,
+        "uncompressed": 4346515,
+        "sha256": "e0c4a0226d36d0f2ba33774fd7982e3043e6c364f8c66bf2919d60adc2d79710"
+       }
+      ]
+     },
+     {
+      "name": "lib",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 696040,
+        "uncompressed": 2647032,
+        "sha256": "e16c5447d3ca6a37fddddaa5842bf714577e43ab61c301f878012aae614a71e0"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "20260817.0",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 712221,
+        "uncompressed": 2686105,
+        "sha256": "35645b7529767efb5e06fee349bdac78b69bb009c7dbafa3760c0c5628c0b206"
+       }
+      ]
+     }
+    ],
+    "total_versions": 9
+   },
+   {
+    "name": "accountsservice",
+    "subpackages": [
+     {
+      "name": "bin",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 82221,
+        "uncompressed": 227816,
+        "sha256": "3f22e0205bc0a87fe30c5bea6735df47dfd2f35e2c0df707b078c4c67cdc21bf"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 100202,
+        "uncompressed": 283435,
+        "sha256": "b39142a727d36a0b8c711a062346ce5dca266c8b6d3ffd4c651efbabfa45bbc3"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 80937,
+        "uncompressed": 225947,
+        "sha256": "2b26d234e0171f5f2dd9a4f18f2a0e66735b8391254afd585a9a487a67b8f9c9"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 80937,
+        "uncompressed": 225947,
+        "sha256": "caa78a77fe97495415d1354bda1be83d650b930a706c8a624c5a31156e624c9d"
+       }
+      ]
+     },
+     {
+      "name": "data",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 38090,
+        "uncompressed": 243174,
+        "sha256": "db4fb020cc3d2dec93432f1e921eeac2f06c8c4b86cb897219dfa45fd9134153"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 25032,
+        "uncompressed": 208027,
+        "sha256": "53157cad80427d511fca07e14e07e12e44d698d764dd76607b7d7110de1c2a43"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 24559,
+        "uncompressed": 204286,
+        "sha256": "2bceac1288ca94f102c8cbe66fe31c19c4240cd17339f471d5ba3a170fc707a6"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 28107,
+        "uncompressed": 214810,
+        "sha256": "0687c4c112a1067759f57d428323df4b903c76c738be6a1cf902f48ed2de98f7"
+       }
+      ]
+     },
+     {
+      "name": "debug",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 414654,
+        "uncompressed": 1235368,
+        "sha256": "6f64963f552e962e1af67c6e46772b049c7ccd5c8a6913a6606447e6a2ada177"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 414867,
+        "uncompressed": 1235288,
+        "sha256": "8a7f08ac38bba94dd04a8218d18c53efcdec0eb44784f28b34f8179d7b184dbc"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "2",
+        "arch": "x86_64",
+        "compressed": 363993,
+        "uncompressed": 1117936,
+        "sha256": "dafba3635fb3db462889511c4c7ea56a40786adf8d14cca3fb2b9b6855852fb2"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "1",
+        "arch": "x86_64",
+        "compressed": 363993,
+        "uncompressed": 1117936,
+        "sha256": "6b0d67fff2f1f8ff6d66376695c9f7596e7c8d3a036740ad109cd37f5b184ceb"
+       }
+      ]
+     },
+     {
+      "name": "debugsrc",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 116743,
+        "uncompressed": 1015250,
+        "sha256": "3081819d85382f5b1201fb03638a4749642a1e07c28b7687e92b71f21c5986d4"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 116743,
+        "uncompressed": 1015250,
+        "sha256": "eb6177270aa6cc5391fffb5d4cad698de5797b240bb9c565b3d87cc7009aa6ff"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 101167,
+        "uncompressed": 913835,
+        "sha256": "db391c7548b5549d753b162be41a31186c08f2ca25fdd7f1c37c142df3dbb77b"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 101167,
+        "uncompressed": 913835,
+        "sha256": "4f3be561090694c0386b66a595a1927844c3618d852028a97e339d54cddaee3a"
+       }
+      ]
+     },
+     {
+      "name": "dev",
+      "versions": [
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 3408,
+        "uncompressed": 16904,
+        "sha256": "f5cf3ff97fa1c124c40b0f0997272d7f54fc55d269e7e1ff6f4d080b9652e3c1"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "26.27.3",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 3408,
+        "uncompressed": 16904,
+        "sha256": "bdcb2a6b9b36835e94e8131812dcdb37e9e3d9c18e3bab2cbd979a71a6d294d2"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 3413,
+        "uncompressed": 16874,
+        "sha256": "fd548a72de858b172c5645207f2458073b7fa64ccffe6bbc79e94d05fc59a3a3"
+       },
+       {
+        "repo": "Sandcastle/Common",
+        "version": "23.13.9",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 3413,
+        "uncompressed": 16874,
+        "sha256": "7e452054f5b2ab6fc4f542e43c91bc33d4ae6f96d6a03752f0322bbd624c7ad7"
+       }
+      ]
+     }
+    ],
+    "total_versions": 320
+   },
+   {
+    "name": "acl",
+    "subpackages": [
+     {
+      "name": "bin",
+      "versions": [
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "7",
+        "arch": "x86_64",
+        "compressed": 30333,
+        "uncompressed": 92904,
+        "sha256": "2dcc1164efa8a3fb56f3269bc4a71cf8a4eaa455538f7533bbf0141a17acd58a"
+       },
+       {
+        "repo": "Buildroot-6.1",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 44175,
+        "uncompressed": 137369,
+        "sha256": "c8bea75cecf3fd5047c3542be4ab9f40cfd99f9c2d660917be1f9ed7533171e1"
+       },
+       {
+        "repo": "Buildroot-6.2",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 44766,
+        "uncompressed": 142041,
+        "sha256": "b8cdb61c679009391195d538caa4f8013b7af0622325629b99d0626f39d9e1c9"
+       },
+       {
+        "repo": "Buildroot-6.3",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 44766,
+        "uncompressed": 142041,
+        "sha256": "dfd1b67e99eabb69ec879ed00a13761ae0a05942bc23cc9a29607abeb906a826"
+       },
+       {
+        "repo": "Buildroot-6.4",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 44766,
+        "uncompressed": 142041,
+        "sha256": "39a24e5bee80a8d8297a9093c14819e745045fa0e9fe3b3519dd1197c9f151e4"
+       }
+      ]
+     },
+     {
+      "name": "data",
+      "versions": [
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "7",
+        "arch": "noarch",
+        "compressed": 12525,
+        "uncompressed": 45073,
+        "sha256": "fa0c91f5cd32213f3a02933f91a0126955fbce914769646fceac498fab00a3e7"
+       },
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "3",
+        "arch": "noarch",
+        "compressed": 91,
+        "uncompressed": 0,
+        "sha256": "a0507b3d3e969a3bc7a95a504ab6e85ef68685de2d12232758fe96ecdfef3031"
+       },
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "2",
+        "arch": "noarch",
+        "compressed": 91,
+        "uncompressed": 0,
+        "sha256": "67fa75978eb8ced4644157b6ef6a101f7504866abd906b57f5d65ca674689eba"
+       },
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "1",
+        "arch": "noarch",
+        "compressed": 91,
+        "uncompressed": 0,
+        "sha256": "9bca2b76f8acac3d9861d379a440d368aad95da942444d65af955c5c93c01de6"
+       },
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.3.2",
+        "release": "7",
+        "arch": "noarch",
+        "compressed": 91,
+        "uncompressed": 0,
+        "sha256": "9790d1bbd61e2fbed820a03fdb7eb9bad2320b533581c3b18a3823cbe741905a"
+       }
+      ]
+     },
+     {
+      "name": "debug",
+      "versions": [
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "7",
+        "arch": "x86_64",
+        "compressed": 130837,
+        "uncompressed": 383952,
+        "sha256": "0e02a8277376d75df7cc06375b6b228b36a6bcdb170eafa33b7f5db99ea69401"
+       },
+       {
+        "repo": "Buildroot-6.1",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 131303,
+        "uncompressed": 385136,
+        "sha256": "76895cbb85e343473a7b62009c87a4e323e96eaa5a2244cda148c9c73b878025"
+       },
+       {
+        "repo": "Buildroot-6.2",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 130849,
+        "uncompressed": 383800,
+        "sha256": "4a5fb54a36197915816b715e9ba558c751b178ae3e5b7d85b8f69c29fb96e484"
+       },
+       {
+        "repo": "Buildroot-6.3",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 130849,
+        "uncompressed": 383800,
+        "sha256": "1cb67ed783ac08ec1c718882e06ae11d94e67e4de3d5f526b85e23dba0ba32ff"
+       },
+       {
+        "repo": "Buildroot-6.4",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "x86_64",
+        "compressed": 130849,
+        "uncompressed": 383800,
+        "sha256": "e1c9496981e2eace51bb763aba681deaaa75b7251861d7554f858d057e76fbf6"
+       }
+      ]
+     },
+     {
+      "name": "debugsrc",
+      "versions": [
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "7",
+        "arch": "noarch",
+        "compressed": 41604,
+        "uncompressed": 220676,
+        "sha256": "31c5d49db003134329f405355b2bb1c65306adfe687207cdbef4c701cf63751e"
+       },
+       {
+        "repo": "Buildroot-6.1",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 41604,
+        "uncompressed": 220676,
+        "sha256": "65d4d8723bd20f42d032d01059ba378f91a435cd24aa41147aac258a9360ebe9"
+       },
+       {
+        "repo": "Buildroot-6.2",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 41604,
+        "uncompressed": 220676,
+        "sha256": "c6c78c6c633661f2527537088ca3dfa10c4f9aa1317ab835491df05fc3a57b25"
+       },
+       {
+        "repo": "Buildroot-6.3",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 41604,
+        "uncompressed": 220676,
+        "sha256": "f0e08106e7f33a14a164361c53a81321c94f4b9fb546e34668285424a21099dd"
+       },
+       {
+        "repo": "Buildroot-6.4",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 41604,
+        "uncompressed": 220676,
+        "sha256": "06e16f168ff9a8db77cca6b3eecf48104905658fb1aff6e1c31e89970d02e16f"
+       }
+      ]
+     },
+     {
+      "name": "dev",
+      "versions": [
+       {
+        "repo": "Sandcastle/Base",
+        "version": "2.4.0",
+        "release": "7",
+        "arch": "noarch",
+        "compressed": 2485,
+        "uncompressed": 6858,
+        "sha256": "6a9ba7eabb14c4a3eb2f01b357240b6408c818c29190293c7c0f7806e84aa650"
+       },
+       {
+        "repo": "Buildroot-6.1",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 2485,
+        "uncompressed": 6858,
+        "sha256": "42aff9f983e872fb6dc77f2564de59f5f46b857c540380306f6311fddd4db7a7"
+       },
+       {
+        "repo": "Buildroot-6.2",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 2485,
+        "uncompressed": 6858,
+        "sha256": "360cf7c0b56799baa2a1ef656030ae18ba4ed076e44ff8bea47ba2194d220b71"
+       },
+       {
+        "repo": "Buildroot-6.3",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 2485,
+        "uncompressed": 6858,
+        "sha256": "7c8d62ba77afd2698c1d7bfd03246baa5d8dbcb8e4e3944d61f435a1583de8ed"
+       },
+       {
+        "repo": "Buildroot-6.4",
+        "version": "2.4.0",
+        "release": "6",
+        "arch": "noarch",
+        "compressed": 2485,
+        "uncompressed": 6858,
+        "sha256": "81b89590c6774c37e18323032cbf47a58a5b2e56961a31d6fcab066e244da837"
+       }
+      ]
+     }
+    ],
+    "total_versions": 438
+   }
+  ],
+  "totals": {
+   "packages": 1736,
+   "subpackages": 23417,
+   "versions": 151273
+  },
+  "skipped_targets": 0
+ }
+}

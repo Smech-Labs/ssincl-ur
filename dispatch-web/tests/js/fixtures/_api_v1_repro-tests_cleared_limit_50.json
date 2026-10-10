@@ -1,0 +1,221 @@
+{
+ "path": "/api/v1/repro-tests/cleared?limit=50",
+ "status": 200,
+ "json": [
+  {
+   "old": {
+    "record": "233d5b3c6537f7b0aa9c6b22778624608f8e838ca34959e21360bb33e0e6f143",
+    "name": "at-spi2-core",
+    "version": "2.62.0.1",
+    "release": 2,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "diverged",
+      "run_id": "01M4G9D6XTG6BE3JM2DJC2B43X",
+      "finished_at": "2026-10-09T12:20:03Z"
+     }
+    ],
+    "latest_result_at": "2026-10-09T12:20:03Z"
+   },
+   "current": {
+    "record": "ca17c43615c4bdb64e834f9355f04dbbdb87d6434a9fb2d22cf024e0791fba95",
+    "name": "at-spi2-core",
+    "version": "2.62.1",
+    "release": 1,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "reproduced",
+      "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+      "finished_at": "2026-10-10T18:15:22Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T18:15:22Z"
+   },
+   "verified_by": {
+    "host": "ur-test",
+    "environment": "podman",
+    "verdict": "reproduced",
+    "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+    "finished_at": "2026-10-10T18:15:22Z"
+   }
+  },
+  {
+   "old": {
+    "record": "081f1fa85d52184d2f707aaf094f75c3d28302fd5f33e257f37693ff059e7bdf",
+    "name": "wireguard-tools",
+    "version": "1.0.20260223",
+    "release": 4,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "diverged",
+      "run_id": "01M4GN4JMPBFBTTEN337RMWE2M",
+      "finished_at": "2026-10-09T15:44:03Z"
+     }
+    ],
+    "latest_result_at": "2026-10-09T15:44:03Z"
+   },
+   "current": {
+    "record": "ba7e4f2b6aaf958fdbf466f75254c80ec4867b9567d9fb5802c18221417de2b8",
+    "name": "wireguard-tools",
+    "version": "1.0.20260223",
+    "release": 6,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "reproduced",
+      "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+      "finished_at": "2026-10-10T18:15:22Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T18:15:22Z"
+   },
+   "verified_by": {
+    "host": "ur-test",
+    "environment": "podman",
+    "verdict": "reproduced",
+    "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+    "finished_at": "2026-10-10T18:15:22Z"
+   }
+  },
+  {
+   "old": {
+    "record": "778abb616f4c7caea98387dc0d7aca0bf4bd5b35c4c044016db717a7440e50b1",
+    "name": "prison",
+    "version": "6.30.0",
+    "release": 2,
+    "arch": "noarch",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "diverged",
+      "run_id": "01M4GBZKMV4C94HFVP39NN4YFY",
+      "finished_at": "2026-10-09T13:02:19Z"
+     }
+    ],
+    "latest_result_at": "2026-10-09T13:02:19Z"
+   },
+   "current": {
+    "record": "6edc1281f4bdfa5a404f955ab336d36bec9c569b266713fcbccf33599312fe89",
+    "name": "prison",
+    "version": "6.31.0",
+    "release": 3,
+    "arch": "noarch",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "reproduced",
+      "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+      "finished_at": "2026-10-10T18:09:43Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T18:09:43Z"
+   },
+   "verified_by": {
+    "host": "ur-test",
+    "environment": "podman",
+    "verdict": "reproduced",
+    "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+    "finished_at": "2026-10-10T18:09:43Z"
+   }
+  },
+  {
+   "old": {
+    "record": "516c6653cd4d56647c6c770fc0e550d24e1f0f59107e1783c17d2aa26e77c76e",
+    "name": "keyutils",
+    "version": "1.6.3",
+    "release": 9,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "diverged",
+      "run_id": "01M4K0JTZ20H6KK6GGY9KT42JV",
+      "finished_at": "2026-10-10T13:53:42Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T13:53:42Z"
+   },
+   "current": {
+    "record": "9eb6a003efdd681effbeb01367f60c38f0cee2096e6912c164e7b3d406b4bdb3",
+    "name": "keyutils",
+    "version": "1.6.3",
+    "release": 10,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "reproduced",
+      "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+      "finished_at": "2026-10-10T17:24:12Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T17:24:12Z"
+   },
+   "verified_by": {
+    "host": "ur-test",
+    "environment": "podman",
+    "verdict": "reproduced",
+    "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+    "finished_at": "2026-10-10T17:24:12Z"
+   }
+  },
+  {
+   "old": {
+    "record": "288f38c7d5816200cc7ad9a61e71acb74a5d89f4e78a19ac9ce6446194da51d4",
+    "name": "keyutils",
+    "version": "1.6.3",
+    "release": 8,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "diverged",
+      "run_id": "01M4GBZKMV4C94HFVP39NN4YFY",
+      "finished_at": "2026-10-09T13:02:19Z"
+     }
+    ],
+    "latest_result_at": "2026-10-09T13:02:19Z"
+   },
+   "current": {
+    "record": "9eb6a003efdd681effbeb01367f60c38f0cee2096e6912c164e7b3d406b4bdb3",
+    "name": "keyutils",
+    "version": "1.6.3",
+    "release": 10,
+    "arch": "x86_64",
+    "pairs": [
+     {
+      "host": "ur-test",
+      "environment": "podman",
+      "verdict": "reproduced",
+      "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+      "finished_at": "2026-10-10T17:24:12Z"
+     }
+    ],
+    "latest_result_at": "2026-10-10T17:24:12Z"
+   },
+   "verified_by": {
+    "host": "ur-test",
+    "environment": "podman",
+    "verdict": "reproduced",
+    "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+    "finished_at": "2026-10-10T17:24:12Z"
+   }
+  }
+ ]
+}

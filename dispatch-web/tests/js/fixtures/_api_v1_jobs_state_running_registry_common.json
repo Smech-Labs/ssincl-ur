@@ -1,0 +1,5 @@
+{
+ "path": "/api/v1/jobs?state=running&registry=common",
+ "status": 200,
+ "json": []
+}

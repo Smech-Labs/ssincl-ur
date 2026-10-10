@@ -1,0 +1,106 @@
+{
+ "path": "/api/v1/runs",
+ "status": 200,
+ "json": [
+  {
+   "id": "01M4KH0RD35PRX7DAV17688YAF",
+   "trigger": {
+    "kind": "manual",
+    "operator": "designer"
+   },
+   "mode": "release",
+   "kind": "build",
+   "registry": "_scratch",
+   "registry_sha": "",
+   "stage_repo": "Sandcastle-Common",
+   "started_at": "2026-10-10T18:25:47.427759131Z",
+   "summary": {
+    "recipes_total": 1,
+    "recipes_ok": 0,
+    "recipes_fail": 0,
+    "recipes_skip": 0
+   },
+   "recipe_path": "/var/lib/dispatcher/designer/candidates/kplotting/01M4KH0JV3V2EQVRZK9MNGXXR8"
+  },
+  {
+   "id": "01M4KH0P6RFB2TKSS5SSZQTZ4T",
+   "trigger": {
+    "kind": "manual",
+    "operator": "designer"
+   },
+   "mode": "release",
+   "kind": "build",
+   "registry": "_scratch",
+   "registry_sha": "",
+   "stage_repo": "Sandcastle-Common",
+   "started_at": "2026-10-10T18:25:45.176601777Z",
+   "summary": {
+    "recipes_total": 1,
+    "recipes_ok": 0,
+    "recipes_fail": 0,
+    "recipes_skip": 0
+   },
+   "recipe_path": "/var/lib/dispatcher/designer/candidates/ki18n/01M4KH0BZVJ8KR00EA8J4V00M9"
+  },
+  {
+   "id": "01M4KH0KR2TYHAV6Q8WDW6D5TK",
+   "trigger": {
+    "kind": "manual",
+    "operator": "designer"
+   },
+   "mode": "release",
+   "kind": "build",
+   "registry": "_scratch",
+   "registry_sha": "",
+   "stage_repo": "Sandcastle-Common",
+   "started_at": "2026-10-10T18:25:42.658446081Z",
+   "summary": {
+    "recipes_total": 1,
+    "recipes_ok": 0,
+    "recipes_fail": 0,
+    "recipes_skip": 0
+   },
+   "recipe_path": "/var/lib/dispatcher/designer/candidates/kholidays/01M4KH0H8PAQD95AG7JWCDHBHK"
+  },
+  {
+   "id": "01M4KH0HDXWGADCCVRW262TTZT",
+   "trigger": {
+    "kind": "manual",
+    "operator": "designer"
+   },
+   "mode": "release",
+   "kind": "build",
+   "registry": "_scratch",
+   "registry_sha": "",
+   "stage_repo": "Sandcastle-Common",
+   "started_at": "2026-10-10T18:25:40.28561173Z",
+   "summary": {
+    "recipes_total": 1,
+    "recipes_ok": 0,
+    "recipes_fail": 0,
+    "recipes_skip": 0
+   },
+   "recipe_path": "/var/lib/dispatcher/designer/candidates/kguiaddons/01M4KH0AAB5791Y690FSDEV4PC"
+  },
+  {
+   "id": "01M4KH0F5ADFRG6RKSSQ5F2DY1",
+   "trigger": {
+    "kind": "manual",
+    "operator": "designer"
+   },
+   "mode": "release",
+   "kind": "build",
+   "registry": "_scratch",
+   "registry_sha": "",
+   "stage_repo": "Sandcastle-Common",
+   "started_at": "2026-10-10T18:25:37.962652805Z",
+   "summary": {
+    "recipes_total": 1,
+    "recipes_ok": 0,
+    "recipes_fail": 0,
+    "recipes_skip": 0
+   },
+   "recipe_path": "/var/lib/dispatcher/designer/candidates/kdbusaddons/01M4KH0CXKE3QQ8ZTF0HCGWB1Q"
+  }
+ ]
+}

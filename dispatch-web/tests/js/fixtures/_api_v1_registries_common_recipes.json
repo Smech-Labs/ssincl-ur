@@ -1,0 +1,54 @@
+{
+ "path": "/api/v1/registries/common/recipes",
+ "status": 200,
+ "json": {
+  "recipes": [
+   {
+    "name": "NetworkManager",
+    "version": "1.51.4",
+    "release": 2,
+    "description": "Network connection manager and its client library",
+    "license_hint": "GPL-2.0-or-later",
+    "build_deps_count": 15,
+    "has_patches": false
+   },
+   {
+    "name": "SDL2",
+    "version": "2.32.10",
+    "release": 3,
+    "description": "Cross-platform library for window, input, audio and OpenGL/Vulkan context management",
+    "license_hint": "Zlib AND BSD-3-Clause AND (GPL-3.0-only OR BSD-3-Clause OR HIDAPI)",
+    "build_deps_count": 23,
+    "has_patches": false
+   },
+   {
+    "name": "abseil-cpp",
+    "version": "20260817.0",
+    "release": 2,
+    "description": "Abseil C++ common libraries (strings, containers, synchronization, logging)",
+    "license_hint": "Apache-2.0",
+    "build_deps_count": 0,
+    "has_patches": false
+   },
+   {
+    "name": "accountsservice",
+    "version": "26.27.3",
+    "release": 2,
+    "description": "D-Bus service for querying and manipulating user account information",
+    "license_hint": "GPL-3.0-or-later",
+    "build_deps_count": 11,
+    "has_patches": true
+   },
+   {
+    "name": "acme",
+    "version": "5.8.0",
+    "release": 1,
+    "description": "ACME protocol client library for Python",
+    "license_hint": "Apache-2.0",
+    "build_deps_count": 1,
+    "has_patches": false
+   }
+  ],
+  "problems": []
+ }
+}

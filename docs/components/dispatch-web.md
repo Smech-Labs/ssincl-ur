@@ -626,6 +626,20 @@ opaque byte streams.
   stream; both receive every frame in order.
 - **Failure isolation:** Dispatcher UDS missing or refusing -> proxy
   returns 502 with a useful message; the proxy stays alive.
+- **SPA lint:** `tests/bundle_lint.rs` holds the bundle's invariants as
+  text: no HTML sink or string eval, every href a route, a same-origin
+  path or `safeUrl()`-checked, no inline script in `index.html`, no
+  top-level function declared twice, ASCII only, and `node --check`.
+- **SPA routes:** `tests/js/smoke.mjs` loads the bundle in node under a
+  small DOM shim (`tests/js/dom.mjs`) and renders every top-level route
+  against responses recorded into `tests/js/fixtures/`, failing on an
+  error block, a throw or a fetch with no fixture. It also runs one
+  route race (an older view must not paint over a newer one) and unit
+  checks of the pure helpers. `cargo test` runs it where node is
+  installed. Fixtures are re-recorded by hand when a wire shape changes
+  on purpose: `node tests/js/smoke.mjs --record http://127.0.0.1:8081`,
+  with `DW_TOKEN` set for the token-gated reads, whose hand-written
+  stand-ins are kept otherwise.
 
 ## Acceptance criteria for MVP
 

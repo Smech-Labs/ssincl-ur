@@ -1,0 +1,114 @@
+{
+ "path": "/api/v1/repro-tests/builds/f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4KCCY2F1E5MZMFSXAE1XZY3",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T17:06:58Z",
+   "result": {
+    "record": "f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+    "name": "rust-axum",
+    "version": "0.8.9",
+    "release": 6,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 7355,
+    "outputs": {
+     "total": 1,
+     "matched": 1,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4KCCYQ3MMWH600GECV4VKPF",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T17:06:25Z",
+   "result": {
+    "record": "f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+    "name": "rust-axum",
+    "version": "0.8.9",
+    "release": 6,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "error",
+    "duration_ms": 7835,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild gave no report: Error: crun: container `05b23d9345ca70417819c83afb5c00cfc89f1f5e40299a50f547b0145713c6ca` does not exist: open `/run/user/986/crun/05b23d9345ca70417819c83afb5c00cfc89f1f5e40299a50f547b0145713c6ca/status`: No such file or directory: OCI runtime attempted to invoke a command that was not found"
+    ],
+    "artifacts": [
+     "rust-axum-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4HAK78E8P4Y4ZGMZ0AZ73SG",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T21:58:01Z",
+   "result": {
+    "record": "f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+    "name": "rust-axum",
+    "version": "0.8.9",
+    "release": 6,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 7596,
+    "outputs": {
+     "total": 1,
+     "matched": 1,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4F248D4E8YFNR7S3MKDPKGG",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T00:53:22Z",
+   "result": {
+    "record": "f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+    "name": "rust-axum",
+    "version": "0.8.9",
+    "release": 6,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 7416,
+    "outputs": {
+     "total": 1,
+     "matched": 1,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  }
+ ]
+}

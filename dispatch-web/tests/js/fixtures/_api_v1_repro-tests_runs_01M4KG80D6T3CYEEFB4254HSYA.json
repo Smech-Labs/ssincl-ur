@@ -1,0 +1,158 @@
+{
+ "path": "/api/v1/repro-tests/runs/01M4KG80D6T3CYEEFB4254HSYA",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+   "host": "ur-test",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-10-10T18:12:16Z",
+   "finished_at": "2026-10-10T18:15:22Z",
+   "received_at": "2026-10-10T18:15:23Z",
+   "counts": {
+    "reproduced": 10,
+    "diverged": 0,
+    "incomplete": 0,
+    "error": 0
+   },
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M4KG80D6T3CYEEFB4254HSYA",
+   "started_at": "2026-10-10T18:12:16Z",
+   "finished_at": "2026-10-10T18:15:22Z",
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "image": "container-base/01M4J7D5H8CQ546EDYYDK1XEFT",
+     "pkg": "0.0.74",
+     "podman": "podman version 6.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container e95ef94d3e4d from image 9e7eadc877ef (2026.09)",
+    "profile": {
+     "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400",
+     "host_kernel": "7.2.8-3-stable",
+     "network": "private",
+     "podman": "podman version 6.1.3",
+     "runtime": "podman"
+    }
+   },
+   "sample": {
+    "method": "dispatcher",
+    "reasons": "gstreamer:untested json-c:untested fribidi:untested lcms2:untested libxslt:untested libosinfo:untested at-spi2-core:untested wireguard-tools:untested harfbuzz:untested pango:untested",
+    "requested": "10"
+   },
+   "results": [
+    {
+     "record": "659f0716e6e15fead28688b7942ae8460926aeecb4d7a94431551f31ae65a90e",
+     "name": "gstreamer",
+     "version": "1.28.8",
+     "release": 2,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 22065,
+     "outputs": {
+      "total": 52,
+      "matched": 52,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "4da09db32e7c0f52bf312bb519deb490ee52671352eb05e8d69286084c1bdb82",
+     "name": "json-c",
+     "version": "0.19",
+     "release": 9,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7917,
+     "outputs": {
+      "total": 4,
+      "matched": 4,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "b1d1f9bf53abaaded0a0b582d2d35db98ae4aeffb41a18a5dca6b92165d14ccb",
+     "name": "fribidi",
+     "version": "1.0.17",
+     "release": 3,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7536,
+     "outputs": {
+      "total": 7,
+      "matched": 7,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "d721b95683ae72c235e75648e4996229d682b8c57f6b6ac6069ef29e80fd4dfd",
+     "name": "lcms2",
+     "version": "2.19.1",
+     "release": 3,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 8312,
+     "outputs": {
+      "total": 5,
+      "matched": 5,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "d1169905c1f38ea1551db869e88f5fff142bcac885f5c280f783146878ba0e9c",
+     "name": "libxslt",
+     "version": "1.1.45",
+     "release": 5,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7729,
+     "outputs": {
+      "total": 8,
+      "matched": 8,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": []
+  },
+  "artifacts_present": []
+ }
+}

@@ -1,0 +1,158 @@
+{
+ "path": "/api/v1/repro-tests/runs/01M4KEA1BYWMERK6AB1WF1QTJM",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M4KEA1BYWMERK6AB1WF1QTJM",
+   "host": "ur-test",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-10-10T17:38:25Z",
+   "finished_at": "2026-10-10T17:39:45Z",
+   "received_at": "2026-10-10T17:39:45Z",
+   "counts": {
+    "reproduced": 10,
+    "diverged": 0,
+    "incomplete": 0,
+    "error": 0
+   },
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M4KEA1BYWMERK6AB1WF1QTJM",
+   "started_at": "2026-10-10T17:38:25Z",
+   "finished_at": "2026-10-10T17:39:45Z",
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "image": "container-base/01M4J7D5H8CQ546EDYYDK1XEFT",
+     "pkg": "0.0.74",
+     "podman": "podman version 6.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container ab194f174355 from image 9e7eadc877ef (2026.09)",
+    "profile": {
+     "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400",
+     "host_kernel": "7.2.8-3-stable",
+     "network": "private",
+     "podman": "podman version 6.1.3",
+     "runtime": "podman"
+    }
+   },
+   "sample": {
+    "method": "dispatcher",
+    "reasons": "iana-etc:recheck inxi:recheck libmnl:recheck rust-hashlink-0_11:recheck rust-md-5:recheck rust-mio:recheck rust-target-lexicon:recheck tpm2-tools:recheck chrony:recheck cpuid:recheck",
+    "requested": "10"
+   },
+   "results": [
+    {
+     "record": "21d9322247412d9d536de2a9d47633bd81847889e2e7eaf68678ba88e32f368f",
+     "name": "iana-etc",
+     "version": "20260930",
+     "release": 1,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 3296,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "fe3c5fa108b44fb6bb94d2cbe84276f39c61fa6d0a593668a2f772700ca96d4c",
+     "name": "inxi",
+     "version": "3.3.41",
+     "release": 2,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 3740,
+     "outputs": {
+      "total": 3,
+      "matched": 3,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "a4c38585a6dcb4d708e561691d64e7ae3a87f081269bb6bc86f8cb4eaa049a85",
+     "name": "libmnl",
+     "version": "1.0.5",
+     "release": 2,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7938,
+     "outputs": {
+      "total": 5,
+      "matched": 5,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "d0f3dcc795e850f3c98da91d947ff2dfa97bfde8dcd053e5f4f792dbc8501c80",
+     "name": "rust-hashlink-0_11",
+     "version": "0.11.1",
+     "release": 3,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 5112,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "c145311060c95c3b31a617d9c2327c8370cd710c650423144917632fb70a37d6",
+     "name": "rust-md-5",
+     "version": "0.10.6",
+     "release": 3,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 5091,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": []
+  },
+  "artifacts_present": []
+ }
+}

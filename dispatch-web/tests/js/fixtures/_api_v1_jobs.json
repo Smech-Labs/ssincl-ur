@@ -1,0 +1,321 @@
+{
+ "path": "/api/v1/jobs",
+ "status": 200,
+ "json": [
+  {
+   "id": "01M4FZP7798DATKCV353XSCRNZ",
+   "run_id": "01M4FZP779M2D75JBF9Q5S7EZF",
+   "recipe": "accountsservice",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-09T09:25:13.066404146Z",
+   "finished_at": "2026-10-09T09:25:28.152984019Z",
+   "duration_s": 15,
+   "artifacts": [
+    {
+     "name": "accountsservice",
+     "subpkg": "bin",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "07479b3a3205fd617d4297bf57bd2ab268c993952f75492018df1c8e888b32bb"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "data",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "32c8f3e18edd162c27fe84a64e467304a328bb01f51de095d4b0aec081aa072b"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debug",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "0905839e8809c44d857707d787d25c5bcdfd85f962f8ce3f1e11483edb1c0444"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debugsrc",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "76fffdc4ba6e2bc7395819579b8f2b4be62194c6101a04af7cf370c6477ccd48"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "dev",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "388177b3fccaaa2fb7c982e06d177533561f7f520b3733af10dd2225e044e473"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4FZP7798DATKCV353XSCRNZ.log",
+   "version": "26.27.3",
+   "release": 2,
+   "check": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "no_tests"
+   }
+  },
+  {
+   "id": "01M4GWPB4NSE27AT46WSSWGHBX",
+   "run_id": "01M4GWPB4N4373RV52D4C7FNR0",
+   "recipe": "accountsservice",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-09T17:52:05.789091541Z",
+   "finished_at": "2026-10-09T17:52:25.569932885Z",
+   "duration_s": 20,
+   "artifacts": [
+    {
+     "name": "accountsservice",
+     "subpkg": "bin",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "07479b3a3205fd617d4297bf57bd2ab268c993952f75492018df1c8e888b32bb"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "data",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "32c8f3e18edd162c27fe84a64e467304a328bb01f51de095d4b0aec081aa072b"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debug",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "0905839e8809c44d857707d787d25c5bcdfd85f962f8ce3f1e11483edb1c0444"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debugsrc",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "76fffdc4ba6e2bc7395819579b8f2b4be62194c6101a04af7cf370c6477ccd48"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "dev",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "388177b3fccaaa2fb7c982e06d177533561f7f520b3733af10dd2225e044e473"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4GWPB4NSE27AT46WSSWGHBX.log",
+   "version": "26.27.3",
+   "release": 2,
+   "check": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "no_tests"
+   }
+  },
+  {
+   "id": "01M4FNCC50RJQVQYWX98Z783TC",
+   "run_id": "01M4FNCC50JPQED3VRA6924D1C",
+   "recipe": "at-spi2-core",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-09T06:25:04.674109136Z",
+   "finished_at": "2026-10-09T06:25:27.621501562Z",
+   "duration_s": 23,
+   "artifacts": [
+    {
+     "name": "at-spi2-core",
+     "subpkg": "bin",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "cf522034694fc27109c0fe35f2f078773f144624a6dc44cce6d053e2c2dae862"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "data",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "d9f2a8fa67b1ee3efb2c36e3f5d29bd01ea35475322f413076584658a5324ee1"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debug",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "3519db055406aeea6618ec2f3a68541b25ad7365f72eb65567053f0ec4128b9b"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debugsrc",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "d979f5815cd2c5b49ef2148c1466cdf72291b1245a5100151a78abf4e173d440"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "dev",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "62d87ecf7e603eb9b45572b9ae92c01ee8a655e768a9341742daad15e9c5a8d3"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4FNCC50RJQVQYWX98Z783TC.log",
+   "version": "2.62.0.1",
+   "release": 3,
+   "check": {
+    "passed": 5,
+    "failed": 5,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "ran"
+   }
+  },
+  {
+   "id": "01M4GW63DQAW4XF4BV0MQE46MD",
+   "run_id": "01M4GW63DQ786NN2QP4MM31NZX",
+   "recipe": "at-spi2-core",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-09T17:43:13.59874997Z",
+   "finished_at": "2026-10-09T17:43:44.667226985Z",
+   "duration_s": 31,
+   "artifacts": [
+    {
+     "name": "at-spi2-core",
+     "subpkg": "bin",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "cf522034694fc27109c0fe35f2f078773f144624a6dc44cce6d053e2c2dae862"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "data",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "d9f2a8fa67b1ee3efb2c36e3f5d29bd01ea35475322f413076584658a5324ee1"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debug",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "3519db055406aeea6618ec2f3a68541b25ad7365f72eb65567053f0ec4128b9b"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debugsrc",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "d979f5815cd2c5b49ef2148c1466cdf72291b1245a5100151a78abf4e173d440"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "dev",
+     "version": "2.62.0.1",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "62d87ecf7e603eb9b45572b9ae92c01ee8a655e768a9341742daad15e9c5a8d3"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4GW63DQAW4XF4BV0MQE46MD.log",
+   "version": "2.62.0.1",
+   "release": 3,
+   "check": {
+    "passed": 5,
+    "failed": 5,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "ran"
+   }
+  },
+  {
+   "id": "01M4KE8KYCA4RSRHEPHFWX618Y",
+   "run_id": "01M4KE8KYCYPNXHEST8MRB0J3J",
+   "recipe": "at-spi2-core",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-10T17:37:39.276989674Z",
+   "finished_at": "2026-10-10T17:38:02.648396027Z",
+   "duration_s": 23,
+   "artifacts": [
+    {
+     "name": "at-spi2-core",
+     "subpkg": "bin",
+     "version": "2.62.1",
+     "release": 1,
+     "arch": "x86_64",
+     "sha256": "15ceda00af5c4975f9f5c95eb6e135394e076fc29f6108776d7df3c0ad3b3f7f"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "data",
+     "version": "2.62.1",
+     "release": 1,
+     "arch": "noarch",
+     "sha256": "8db39f97bc11237bcb4166b34843744a5ee6d9efca42e573017ff1ab1151b681"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debug",
+     "version": "2.62.1",
+     "release": 1,
+     "arch": "x86_64",
+     "sha256": "5a503998d7bb6be62ba85f0a54401d53588442fd46c1bc66685835d113d65da8"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "debugsrc",
+     "version": "2.62.1",
+     "release": 1,
+     "arch": "noarch",
+     "sha256": "7541940e2ad15c6a7034d721864d97105d5b6a7f486cbc3a17b1cc524cca6dd3"
+    },
+    {
+     "name": "at-spi2-core",
+     "subpkg": "dev",
+     "version": "2.62.1",
+     "release": 1,
+     "arch": "noarch",
+     "sha256": "41ec415fb6cec7dd188afc8abdbc8a39b2011ceec7fcf16d9355b55ab9ce1d9c"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KE8KYCA4RSRHEPHFWX618Y.log",
+   "version": "2.62.1",
+   "release": 1,
+   "check": {
+    "passed": 5,
+    "failed": 5,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "ran"
+   }
+  }
+ ]
+}

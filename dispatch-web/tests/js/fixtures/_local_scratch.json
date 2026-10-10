@@ -1,0 +1,13 @@
+{
+ "path": "/local/scratch",
+ "status": 200,
+ "json": {
+  "scratch_root": "/var/cache/dispatcher/scratch-repos",
+  "attempts": [],
+  "totals": {
+   "attempts": 0,
+   "pkg_metas": 0
+  },
+  "skipped_files": 0
+ }
+}

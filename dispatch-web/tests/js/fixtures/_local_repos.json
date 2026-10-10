@@ -1,0 +1,68 @@
+{
+ "path": "/local/repos",
+ "status": 200,
+ "json": {
+  "repo_root": "/var/lib/dispatcher/repos",
+  "repos": [
+   {
+    "name": "Buildroot-1.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-1.5/metadata",
+    "tuf_version": 248,
+    "tuf_expires": "2099-01-01T00:00:00Z",
+    "packages": 120,
+    "subpackages": 1832,
+    "versions": 1832,
+    "pending": false,
+    "retired": false
+   },
+   {
+    "name": "Buildroot-2.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-2.5/metadata",
+    "tuf_version": 133,
+    "tuf_expires": "2099-01-01T00:00:00Z",
+    "packages": 129,
+    "subpackages": 2043,
+    "versions": 2043,
+    "pending": false,
+    "retired": false
+   },
+   {
+    "name": "Buildroot-3.4",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-3.4/metadata",
+    "tuf_version": 190,
+    "tuf_expires": "2099-01-01T00:00:00Z",
+    "packages": 95,
+    "subpackages": 1686,
+    "versions": 1686,
+    "pending": false,
+    "retired": false
+   },
+   {
+    "name": "Buildroot-4.5",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-4.5/metadata",
+    "tuf_version": 193,
+    "tuf_expires": "2099-01-01T00:00:00Z",
+    "packages": 96,
+    "subpackages": 1689,
+    "versions": 1689,
+    "pending": false,
+    "retired": false
+   },
+   {
+    "name": "Buildroot-5.1",
+    "metadata_dir": "/var/lib/dispatcher/repos/Buildroot-5.1/metadata",
+    "tuf_version": 186,
+    "tuf_expires": "2099-01-01T00:00:00Z",
+    "packages": 91,
+    "subpackages": 1639,
+    "versions": 1654,
+    "pending": false,
+    "retired": true
+   }
+  ],
+  "skipped": [
+   "Buildroot-6.5",
+   "dist"
+  ]
+ }
+}

@@ -1,0 +1,114 @@
+{
+ "path": "/api/v1/repro-tests/builds/31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T17:24:12Z",
+   "result": {
+    "record": "31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+    "name": "cmake",
+    "version": "4.4.4",
+    "release": 2,
+    "arch": "x86_64",
+    "buildroot_repo": "Buildroot-6.4",
+    "verdict": "reproduced",
+    "duration_ms": 403629,
+    "outputs": {
+     "total": 6,
+     "matched": 6,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4JM772V107SBJRGSTM45SRM",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T11:14:48Z",
+   "result": {
+    "record": "31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+    "name": "cmake",
+    "version": "4.4.4",
+    "release": 2,
+    "arch": "x86_64",
+    "buildroot_repo": "Buildroot-6.4",
+    "verdict": "error",
+    "duration_ms": 3618379,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild timed out after 3600s"
+    ],
+    "artifacts": [
+     "cmake-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4JKSJT3342DN2YJWWZYAEDZ",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T10:03:06Z",
+   "result": {
+    "record": "31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+    "name": "cmake",
+    "version": "4.4.4",
+    "release": 2,
+    "arch": "x86_64",
+    "buildroot_repo": "Buildroot-6.4",
+    "verdict": "reproduced",
+    "duration_ms": 388786,
+    "outputs": {
+     "total": 6,
+     "matched": 6,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4GDDCF5B043PZTMK2Q5SSS3",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T13:33:10Z",
+   "result": {
+    "record": "31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+    "name": "cmake",
+    "version": "4.4.4",
+    "release": 2,
+    "arch": "x86_64",
+    "buildroot_repo": "Buildroot-6.4",
+    "verdict": "reproduced",
+    "duration_ms": 391255,
+    "outputs": {
+     "total": 6,
+     "matched": 6,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  }
+ ]
+}

@@ -1,0 +1,126 @@
+{
+ "path": "/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000",
+ "status": 200,
+ "json": [
+  {
+   "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+   "name": "xdg-desktop-portal-kde",
+   "version": "6.7.5",
+   "release": 2,
+   "arch": "noarch",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "reproduced",
+     "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+     "finished_at": "2026-10-10T18:09:43Z"
+    },
+    {
+     "host": "ur-zgnbox",
+     "environment": "podman",
+     "verdict": "error",
+     "run_id": "01M4JRC0FG7QKZ829QKHXMZ7AR",
+     "finished_at": "2026-10-10T11:39:51Z"
+    }
+   ],
+   "latest_result_at": "2026-10-10T18:09:43Z"
+  },
+  {
+   "record": "31bbd90f7dba6edb9dc5ecc609c34c17ebe90c4b532b3a5c82ee1995bf74a4cc",
+   "name": "cmake",
+   "version": "4.4.4",
+   "release": 2,
+   "arch": "x86_64",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "reproduced",
+     "run_id": "01M4KCZ5JG9BMMQJ8Y96VM29HH",
+     "finished_at": "2026-10-10T17:24:12Z"
+    },
+    {
+     "host": "ur-zgnbox",
+     "environment": "podman",
+     "verdict": "error",
+     "run_id": "01M4JM772V107SBJRGSTM45SRM",
+     "finished_at": "2026-10-10T11:14:48Z"
+    }
+   ],
+   "latest_result_at": "2026-10-10T17:24:12Z"
+  },
+  {
+   "record": "f453ec3d725ad34f015e68b9bbed9901cac657937c2be4e3947f7eccce22765e",
+   "name": "rust-axum",
+   "version": "0.8.9",
+   "release": 6,
+   "arch": "x86_64",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "reproduced",
+     "run_id": "01M4KCCY2F1E5MZMFSXAE1XZY3",
+     "finished_at": "2026-10-10T17:06:58Z"
+    },
+    {
+     "host": "ur-zgnbox",
+     "environment": "podman",
+     "verdict": "error",
+     "run_id": "01M4KCCYQ3MMWH600GECV4VKPF",
+     "finished_at": "2026-10-10T17:06:25Z"
+    }
+   ],
+   "latest_result_at": "2026-10-10T17:06:58Z"
+  },
+  {
+   "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+   "name": "linux-kernel-stable",
+   "version": "7.2.9",
+   "release": 1,
+   "arch": "x86_64",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "reproduced",
+     "run_id": "01M4K6YZQ31BDDR22HRFYNH677",
+     "finished_at": "2026-10-10T15:58:41Z"
+    },
+    {
+     "host": "ur-zgnbox",
+     "environment": "podman",
+     "verdict": "error",
+     "run_id": "01M4K76NVXB7XFV8T8MZ5YR1CR",
+     "finished_at": "2026-10-10T16:45:50Z"
+    }
+   ],
+   "latest_result_at": "2026-10-10T16:45:50Z"
+  },
+  {
+   "record": "a19b58879fd751b614d77991f1db5c04ba77095a0dd2f13a61d48ac860611d02",
+   "name": "gtk3",
+   "version": "3.24.43",
+   "release": 11,
+   "arch": "x86_64",
+   "pairs": [
+    {
+     "host": "ur-test",
+     "environment": "podman",
+     "verdict": "reproduced",
+     "run_id": "01M4K1EJAFWP33BKB562PM8WRG",
+     "finished_at": "2026-10-10T14:32:15Z"
+    },
+    {
+     "host": "ur-zgnbox",
+     "environment": "podman",
+     "verdict": "error",
+     "run_id": "01M4JATGRG75R8N5ZNR7NR1319",
+     "finished_at": "2026-10-10T07:47:12Z"
+    }
+   ],
+   "latest_result_at": "2026-10-10T14:32:15Z"
+  }
+ ]
+}

@@ -1,0 +1,54 @@
+{
+ "path": "/api/v1/registries/base/recipes",
+ "status": 200,
+ "json": {
+  "recipes": [
+   {
+    "name": "acl",
+    "version": "2.4.0",
+    "release": 7,
+    "description": "Access control list utilities (getfacl/setfacl) and libacl, from the Linux XFS/attr project.",
+    "license_hint": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    "build_deps_count": 1,
+    "has_patches": false
+   },
+   {
+    "name": "attr",
+    "version": "2.6.0",
+    "release": 6,
+    "description": "Extended attribute utilities (getfattr/setfattr) and libattr, from the Linux XFS/attr project.",
+    "license_hint": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+    "build_deps_count": 0,
+    "has_patches": false
+   },
+   {
+    "name": "audit",
+    "version": "4.2.1",
+    "release": 4,
+    "description": "Linux kernel audit userspace -- libaudit and audit trail tools (auditctl, ausearch, aureport)",
+    "license_hint": "GPL-2.0-or-later AND LGPL-2.0-or-later",
+    "build_deps_count": 2,
+    "has_patches": true
+   },
+   {
+    "name": "autoconf",
+    "version": "2.73",
+    "release": 6,
+    "description": "GNU autoconf -- generates configure scripts from configure.ac",
+    "license_hint": "GPL-3.0-or-later",
+    "build_deps_count": 0,
+    "has_patches": false
+   },
+   {
+    "name": "automake",
+    "version": "1.19",
+    "release": 2,
+    "description": "GNU automake -- generates Makefile.in from Makefile.am",
+    "license_hint": "GPL-2.0-or-later",
+    "build_deps_count": 0,
+    "has_patches": false
+   }
+  ],
+  "problems": []
+ }
+}

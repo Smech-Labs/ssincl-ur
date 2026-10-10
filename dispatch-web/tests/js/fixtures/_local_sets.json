@@ -1,0 +1,747 @@
+{
+ "path": "/local/sets",
+ "status": 200,
+ "json": {
+  "registries": [
+   {
+    "registry": "common",
+    "sets": [
+     {
+      "name": "archive",
+      "description": "Archive and compression/decompression format tools",
+      "members": [
+       "brotli",
+       "bzip2",
+       "cpio",
+       "gzip",
+       "lz4"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "build-sys",
+      "description": "Ur Project build system -- the dispatcher, designer, watchers and API daemons, pulling in the +build tools needed for them.",
+      "members": [
+       "+build",
+       "bump-watcher",
+       "cve-mcp",
+       "cve-watcher",
+       "designer"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "console",
+      "description": "Standard console tools (bash, util-linux, bash-completion, etc.)",
+      "members": [
+       "acl",
+       "attr",
+       "bash",
+       "bash-completion",
+       "bzip2"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "firmware-pc",
+      "description": "Device firmware for x86_64 PC hardware -- GPUs, WiFi, Bluetooth, and other staple device firmwares.",
+      "members": [
+       "linux-firmware/data",
+       "linux-firmware/gpu-amd",
+       "linux-firmware/gpu-intel",
+       "linux-firmware/gpu-nvidia",
+       "linux-firmware/wifi"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "gdm-login",
+      "description": "GNOME Display Manager -- Wayland login screen, the gnome-shell greeter it runs, and the session services that greeter needs",
+      "members": [
+       "accountsservice",
+       "adwaita-fonts",
+       "adwaita-icon-theme",
+       "dbus",
+       "dbus-broker"
+      ],
+      "unbuilt_members": []
+     }
+    ],
+    "warnings": [
+     "set +archive member bzip2 is not built by any recipe in this registry",
+     "set +archive member cpio is not built by any recipe in this registry",
+     "set +archive member gzip is not built by any recipe in this registry",
+     "set +archive member lz4 is not built by any recipe in this registry",
+     "set +archive member tar is not built by any recipe in this registry"
+    ]
+   },
+   {
+    "registry": "base",
+    "sets": [
+     {
+      "name": "build",
+      "description": "Build-essential floor -- the toolchain and probe build-systems every recipe compiles with",
+      "members": [
+       "autoconf",
+       "automake",
+       "bash",
+       "binutils",
+       "bison"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "sys",
+      "description": "Boot-critical floor -- bootloader, init, identity, and the runtime nothing else can start without",
+      "members": [
+       "audit",
+       "bash",
+       "boot-manager",
+       "ca-certs",
+       "ca-trust"
+      ],
+      "unbuilt_members": []
+     }
+    ],
+    "warnings": [
+     "set +sys member boot-manager is not built by any recipe in this registry",
+     "set +sys member ca-certs is not built by any recipe in this registry",
+     "set +sys member ca-trust is not built by any recipe in this registry",
+     "set +sys member dbus is not built by any recipe in this registry",
+     "set +sys member dbus-broker is not built by any recipe in this registry"
+    ]
+   },
+   {
+    "registry": "buildroot",
+    "sets": [
+     {
+      "name": "build",
+      "description": "Build-essential floor -- the toolchain and probe build-systems every recipe compiles with",
+      "members": [
+       "autoconf",
+       "automake",
+       "bash",
+       "binutils",
+       "bison"
+      ],
+      "unbuilt_members": []
+     },
+     {
+      "name": "sys",
+      "description": "Boot-critical floor -- bootloader, init, identity, and the runtime nothing else can start without",
+      "members": [
+       "audit",
+       "bash",
+       "boot-manager",
+       "ca-certs",
+       "ca-trust"
+      ],
+      "unbuilt_members": []
+     }
+    ],
+    "warnings": [
+     "set +sys member boot-manager is not built by any recipe in this registry",
+     "set +sys member ca-certs is not built by any recipe in this registry",
+     "set +sys member ca-trust is not built by any recipe in this registry",
+     "set +sys member dbus is not built by any recipe in this registry",
+     "set +sys member dbus-broker is not built by any recipe in this registry"
+    ]
+   }
+  ],
+  "union": [
+   {
+    "name": "archive",
+    "description": "Archive and compression/decompression format tools",
+    "contributors": [
+     "common"
+    ],
+    "members": [
+     {
+      "name": "brotli",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "bzip2",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "cpio",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "gzip",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "lz4",
+      "registries": [
+       "common"
+      ]
+     }
+    ],
+    "expanded": [
+     "brotli",
+     "bzip2",
+     "cpio",
+     "gzip",
+     "lz4"
+    ]
+   },
+   {
+    "name": "build",
+    "description": "Build-essential floor -- the toolchain and probe build-systems every recipe compiles with",
+    "contributors": [
+     "base",
+     "buildroot"
+    ],
+    "members": [
+     {
+      "name": "autoconf",
+      "registries": [
+       "base",
+       "buildroot"
+      ]
+     },
+     {
+      "name": "automake",
+      "registries": [
+       "base",
+       "buildroot"
+      ]
+     },
+     {
+      "name": "bash",
+      "registries": [
+       "base",
+       "buildroot"
+      ]
+     },
+     {
+      "name": "binutils",
+      "registries": [
+       "base",
+       "buildroot"
+      ]
+     },
+     {
+      "name": "bison",
+      "registries": [
+       "base",
+       "buildroot"
+      ]
+     }
+    ],
+    "expanded": [
+     "autoconf",
+     "automake",
+     "bash",
+     "binutils",
+     "bison"
+    ]
+   },
+   {
+    "name": "build-sys",
+    "description": "Ur Project build system -- the dispatcher, designer, watchers and API daemons, pulling in the +build tools needed for them.",
+    "contributors": [
+     "common"
+    ],
+    "members": [
+     {
+      "name": "+build",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "bump-watcher",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "cve-mcp",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "cve-watcher",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "designer",
+      "registries": [
+       "common"
+      ]
+     }
+    ],
+    "expanded": [
+     "autoconf",
+     "automake",
+     "bash",
+     "binutils",
+     "bison"
+    ]
+   },
+   {
+    "name": "console",
+    "description": "Standard console tools (bash, util-linux, bash-completion, etc.)",
+    "contributors": [
+     "common"
+    ],
+    "members": [
+     {
+      "name": "acl",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "attr",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "bash",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "bash-completion",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "bzip2",
+      "registries": [
+       "common"
+      ]
+     }
+    ],
+    "expanded": [
+     "acl",
+     "attr",
+     "bash",
+     "bash-completion",
+     "bzip2"
+    ]
+   },
+   {
+    "name": "firmware-pc",
+    "description": "Device firmware for x86_64 PC hardware -- GPUs, WiFi, Bluetooth, and other staple device firmwares.",
+    "contributors": [
+     "common"
+    ],
+    "members": [
+     {
+      "name": "linux-firmware/data",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "linux-firmware/gpu-amd",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "linux-firmware/gpu-intel",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "linux-firmware/gpu-nvidia",
+      "registries": [
+       "common"
+      ]
+     },
+     {
+      "name": "linux-firmware/wifi",
+      "registries": [
+       "common"
+      ]
+     }
+    ],
+    "expanded": [
+     "linux-firmware/data",
+     "linux-firmware/gpu-amd",
+     "linux-firmware/gpu-intel",
+     "linux-firmware/gpu-nvidia",
+     "linux-firmware/wifi"
+    ]
+   }
+  ],
+  "built_in": {
+   "NetworkManager": "common",
+   "accountsservice": "common",
+   "acl": "base",
+   "adwaita-fonts": "common",
+   "adwaita-icon-theme": "common",
+   "attr": "base",
+   "audit": "base",
+   "autoconf": "base",
+   "automake": "base",
+   "avahi": "common",
+   "baobab": "common",
+   "bash": "base",
+   "bash-completion": "common",
+   "binutils": "base",
+   "bison": "base",
+   "blktrace": "common",
+   "bluedevil": "common",
+   "bluez": "common",
+   "bolt": "common",
+   "boot-manager": "common",
+   "bpftrace": "common",
+   "breeze": "common",
+   "breeze-gtk": "common",
+   "breeze-icons": "common",
+   "brotli": "common",
+   "btop": "common",
+   "btrfs-progs": "common",
+   "bump-watcher": "common",
+   "bzip2": "base",
+   "ca-certs": "common",
+   "ca-trust": "common",
+   "cifs-utils": "common",
+   "cmake": "base",
+   "colord": "common",
+   "coreutils": "base",
+   "cpio": "base",
+   "cpuid": "common",
+   "cryptsetup": "common",
+   "cups": "common",
+   "cups-browsed": "common",
+   "curl": "common",
+   "cve-mcp": "common",
+   "cve-watcher": "common",
+   "dbus": "common",
+   "dbus-broker": "common",
+   "dconf": "common",
+   "debugedit": "base",
+   "dejavu-fonts": "common",
+   "designer": "common",
+   "desktop-file-utils": "common",
+   "diffutils": "base",
+   "dispatch": "common",
+   "dispatch-cli": "common",
+   "dispatch-tui": "common",
+   "dispatch-web": "common",
+   "dmidecode": "common",
+   "dosfstools": "common",
+   "drkonqi": "common",
+   "e2fsprogs": "common",
+   "ed": "common",
+   "elfutils": "base",
+   "encodings": "common",
+   "erofs-utils": "common",
+   "ethtool": "common",
+   "evince": "common",
+   "evolution-data-server": "common",
+   "exo": "common",
+   "expat": "base",
+   "file": "base",
+   "filesystem": "base",
+   "findutils": "base",
+   "flex": "base",
+   "font-alias": "common",
+   "font-cursor-misc": "common",
+   "font-misc-misc": "common",
+   "fontconfig": "common",
+   "garcon": "common",
+   "gawk": "base",
+   "gcc": "base",
+   "gcr": "common",
+   "gdbm": "base",
+   "gdm": "common",
+   "geoclue": "common",
+   "gettext": "base",
+   "gjs": "common",
+   "glibc": "base",
+   "gmp": "base",
+   "gnome-autoar": "common",
+   "gnome-backgrounds": "common",
+   "gnome-bluetooth": "common",
+   "gnome-boxes": "common",
+   "gnome-calculator": "common",
+   "gnome-calendar": "common",
+   "gnome-characters": "common",
+   "gnome-clocks": "common",
+   "gnome-connections": "common",
+   "gnome-console": "common",
+   "gnome-contacts": "common",
+   "gnome-control-center": "common",
+   "gnome-desktop": "common",
+   "gnome-disk-utility": "common",
+   "gnome-font-viewer": "common",
+   "gnome-keyring": "common",
+   "gnome-maps": "common",
+   "gnome-menus": "common",
+   "gnome-session": "common",
+   "gnome-settings-daemon": "common",
+   "gnome-shell": "common",
+   "gnome-shell-extensions": "common",
+   "gnome-system-monitor": "common",
+   "gnome-text-editor": "common",
+   "gnome-themes-extra": "common",
+   "gnome-weather": "common",
+   "gptfdisk": "common",
+   "grep": "base",
+   "gsettings-desktop-schemas": "common",
+   "gtk3": "common",
+   "gtk4": "common",
+   "gvfs": "common",
+   "gweather-locations": "common",
+   "gzip": "base",
+   "hdparm": "common",
+   "hicolor-icon-theme": "common",
+   "htop": "common",
+   "hwdata": "common",
+   "iana-etc": "common",
+   "iceauth": "common",
+   "iftop": "common",
+   "iio-sensor-proxy": "common",
+   "iotop": "common",
+   "iperf3": "common",
+   "iproute2": "common",
+   "iptraf-ng": "common",
+   "iputils": "common",
+   "isl": "base",
+   "iso-codes": "common",
+   "kactivitymanagerd": "common",
+   "kde-cli-tools": "common",
+   "kde-gtk-config": "common",
+   "kdeplasma-addons": "common",
+   "kernel-headers": "base",
+   "kgamma": "common",
+   "kglobalacceld": "common",
+   "kimageformats": "common",
+   "kinfocenter": "common",
+   "kirigami": "common",
+   "kmenuedit": "common",
+   "kmod": "base",
+   "krunner": "common",
+   "kscreen": "common",
+   "kscreenlocker": "common",
+   "ksshaskpass": "common",
+   "ksystemstats": "common",
+   "kwallet": "common",
+   "kwallet-pam": "common",
+   "kwin": "common",
+   "kwrited": "common",
+   "latencytop": "common",
+   "libX11": "common",
+   "libXScrnSaver": "common",
+   "libXaw": "common",
+   "libXcomposite": "common",
+   "libXcursor": "common",
+   "libXdamage": "common",
+   "libXext": "common",
+   "libXfixes": "common",
+   "libXi": "common",
+   "libXinerama": "common",
+   "libXmu": "common",
+   "libXpm": "common",
+   "libXrandr": "common",
+   "libXrender": "common",
+   "libXt": "common",
+   "libXtst": "common",
+   "libadwaita": "common",
+   "libcanberra": "common",
+   "libgweather": "common",
+   "libnma": "common",
+   "libnotify": "common",
+   "libsecret": "common",
+   "libtool": "base",
+   "libuv": "base",
+   "libxcb": "common",
+   "libxcrypt": "base",
+   "libxfce4ui": "common",
+   "libxfce4util": "common",
+   "libxfce4windowing": "common",
+   "license-mcp": "common",
+   "lightdm": "common",
+   "lightdm-gtk-greeter": "common",
+   "linux-firmware": "common",
+   "linux-pam": "base",
+   "lm-sensors": "common",
+   "localsearch": "common",
+   "lshw": "common",
+   "lsof": "common",
+   "ltrace": "common",
+   "lvm2": "common",
+   "lz4": "base",
+   "lzop": "common",
+   "m4": "base",
+   "make": "base",
+   "malware-mcp": "common",
+   "mdadm": "common",
+   "meson": "base",
+   "milou": "common",
+   "mkfontscale": "common",
+   "mousepad": "common",
+   "mpc": "base",
+   "mpfr": "base",
+   "mtools": "common",
+   "mtr": "common",
+   "multipath-tools": "common",
+   "mutter": "common",
+   "nano": "common",
+   "nautilus": "common",
+   "ncdu": "common",
+   "ncurses": "base",
+   "nfs-utils": "common",
+   "ninja": "base",
+   "nmap": "common",
+   "noto-emoji-fonts": "common",
+   "ntfs-3g": "common",
+   "numactl": "common",
+   "nvme-cli": "common",
+   "ocean-sound-theme": "common",
+   "openssh": "common",
+   "openssl": "base",
+   "os-release": "base",
+   "oxygen-sounds": "common",
+   "p7zip": "common",
+   "parted": "common",
+   "patch": "base",
+   "pciutils": "common",
+   "perf": "common",
+   "perl": "base",
+   "pigz": "common",
+   "pipewire": "common",
+   "pkgconf": "base",
+   "plasma-desktop": "common",
+   "plasma-disks": "common",
+   "plasma-firewall": "common",
+   "plasma-integration": "common",
+   "plasma-nm": "common",
+   "plasma-pa": "common",
+   "plasma-systemmonitor": "common",
+   "plasma-thunderbolt": "common",
+   "plasma-welcome": "common",
+   "plasma-workspace": "common",
+   "plasma-workspace-wallpapers": "common",
+   "polkit": "common",
+   "polkit-kde-agent-1": "common",
+   "power-profiles-daemon": "common",
+   "powerdevil": "common",
+   "powertop": "common",
+   "procps-ng": "common",
+   "psmisc": "common",
+   "pv": "common",
+   "python": "base",
+   "qqc2-breeze-style": "common",
+   "qqc2-desktop-style": "common",
+   "qtdeclarative": "common",
+   "qtsvg": "common",
+   "qtwayland": "common",
+   "readline": "base",
+   "rhash": "base",
+   "ristretto": "common",
+   "rsync": "common",
+   "samba": "common",
+   "sddm": "common",
+   "sed": "base",
+   "setxkbmap": "common",
+   "shadow": "common",
+   "shared-mime-info": "common",
+   "shell-defaults": "common",
+   "smartmontools": "common",
+   "socat": "common",
+   "sof-firmware": "common",
+   "sound-theme-freedesktop": "common",
+   "startup-notification": "common",
+   "strace": "common",
+   "sysstat": "common",
+   "systemd": "base",
+   "systemsettings": "common",
+   "systemtap": "common",
+   "sysusers": "base",
+   "tar": "base",
+   "tcpdump": "common",
+   "texinfo": "base",
+   "thunar": "common",
+   "thunar-volman": "common",
+   "tinysparql": "common",
+   "trace-cmd": "common",
+   "traceroute": "common",
+   "tzdata": "common",
+   "udisks2": "common",
+   "unzip": "common",
+   "upower": "common",
+   "upstream-resolver": "common",
+   "upstream-watcher": "common",
+   "usbutils": "common",
+   "util-linux": "base",
+   "util-linux-lib": "base",
+   "vim": "common",
+   "wget": "common",
+   "which": "base",
+   "whois": "common",
+   "wireguard-tools": "common",
+   "wireplumber": "common",
+   "wpa_supplicant": "common",
+   "xauth": "common",
+   "xdg-desktop-portal": "common",
+   "xdg-desktop-portal-gnome": "common",
+   "xdg-desktop-portal-kde": "common",
+   "xdg-utils": "common",
+   "xdpyinfo": "common",
+   "xev": "common",
+   "xf86-input-libinput": "common",
+   "xfce4-appfinder": "common",
+   "xfce4-clipman-plugin": "common",
+   "xfce4-notifyd": "common",
+   "xfce4-panel": "common",
+   "xfce4-power-manager": "common",
+   "xfce4-screenshooter": "common",
+   "xfce4-session": "common",
+   "xfce4-settings": "common",
+   "xfce4-taskmanager": "common",
+   "xfce4-terminal": "common",
+   "xfce4-whiskermenu-plugin": "common",
+   "xfconf": "common",
+   "xfdesktop": "common",
+   "xfsprogs": "common",
+   "xfwm4": "common",
+   "xhost": "common",
+   "xinit": "common",
+   "xinput": "common",
+   "xkbcomp": "common",
+   "xkeyboard-config": "common",
+   "xkill": "common",
+   "xlsclients": "common",
+   "xmessage": "common",
+   "xmodmap": "common",
+   "xorg-server": "common",
+   "xprop": "common",
+   "xrandr": "common",
+   "xrdb": "common",
+   "xrefresh": "common",
+   "xset": "common",
+   "xsetroot": "common",
+   "xwayland": "common",
+   "xwininfo": "common",
+   "xz": "base",
+   "zip": "common",
+   "zlib": "base",
+   "zstd": "base"
+  }
+ }
+}

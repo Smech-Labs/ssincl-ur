@@ -1,0 +1,387 @@
+{
+ "path": "/local/supply-chain",
+ "status": 200,
+ "json": {
+  "repos": [
+   {
+    "repo": "Buildroot-1.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-1.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "manifests": 0,
+     "crates_provided": 0,
+     "consumers": 0,
+     "edges": 0,
+     "dangling": 0
+    },
+    "dangling": [],
+    "crates": []
+   },
+   {
+    "repo": "Buildroot-2.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-2.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "manifests": 0,
+     "crates_provided": 0,
+     "consumers": 0,
+     "edges": 0,
+     "dangling": 0
+    },
+    "dangling": [],
+    "crates": []
+   },
+   {
+    "repo": "Buildroot-3.4",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-3.4/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "manifests": 0,
+     "crates_provided": 0,
+     "consumers": 0,
+     "edges": 0,
+     "dangling": 0
+    },
+    "dangling": [],
+    "crates": []
+   },
+   {
+    "repo": "Buildroot-4.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-4.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "manifests": 0,
+     "crates_provided": 0,
+     "consumers": 0,
+     "edges": 0,
+     "dangling": 0
+    },
+    "dangling": [],
+    "crates": []
+   },
+   {
+    "repo": "Buildroot-5.1",
+    "available": true,
+    "reason": null,
+    "totals": {
+     "manifests": 1639,
+     "crates_provided": 26,
+     "consumers": 0,
+     "edges": 0,
+     "dangling": 0
+    },
+    "dangling": [],
+    "crates": [
+     {
+      "crate_name": "addr2line",
+      "providers": [
+       {
+        "package": "rust/lib",
+        "version": "1.98.1",
+        "release": 1,
+        "abi": "39f169f7c0959208"
+       }
+      ],
+      "consumers": 0
+     },
+     {
+      "crate_name": "adler2",
+      "providers": [
+       {
+        "package": "rust/lib",
+        "version": "1.98.1",
+        "release": 1,
+        "abi": "5bbdc25c65fac36b"
+       }
+      ],
+      "consumers": 0
+     },
+     {
+      "crate_name": "alloc",
+      "providers": [
+       {
+        "package": "rust/lib",
+        "version": "1.98.1",
+        "release": 1,
+        "abi": "96dc2cfc2339906f"
+       }
+      ],
+      "consumers": 0
+     },
+     {
+      "crate_name": "cfg_if",
+      "providers": [
+       {
+        "package": "rust/lib",
+        "version": "1.98.1",
+        "release": 1,
+        "abi": "0bcc5a12b39a9073"
+       }
+      ],
+      "consumers": 0
+     },
+     {
+      "crate_name": "compiler_builtins",
+      "providers": [
+       {
+        "package": "rust/lib",
+        "version": "1.98.1",
+        "release": 1,
+        "abi": "9b0e1b0adb3d64d5"
+       }
+      ],
+      "consumers": 0
+     }
+    ]
+   }
+  ],
+  "waves": [
+   {
+    "closure": "ca-trust-1.2.7",
+    "state": "active",
+    "unplanned": 0,
+    "plans": [
+     {
+      "plan_id": "rustplan:4efd28f288ebe4e7",
+      "members": 1,
+      "decided": 1,
+      "abandoned": 0,
+      "complete": true,
+      "waiting_on": []
+     }
+    ]
+   },
+   {
+    "closure": "common-bumps",
+    "state": "active",
+    "unplanned": 452,
+    "plans": [
+     {
+      "plan_id": "rustplan:3148e22b69eadaa5",
+      "members": 0,
+      "decided": 0,
+      "abandoned": 106,
+      "complete": true,
+      "waiting_on": []
+     },
+     {
+      "plan_id": "rustplan:7123594b4e200fff",
+      "members": 0,
+      "decided": 0,
+      "abandoned": 18,
+      "complete": true,
+      "waiting_on": []
+     },
+     {
+      "plan_id": "rustplan:cc0d364602ec4a48",
+      "members": 0,
+      "decided": 0,
+      "abandoned": 3,
+      "complete": true,
+      "waiting_on": []
+     }
+    ]
+   },
+   {
+    "closure": "glycin-jxl-20261008",
+    "state": "active",
+    "unplanned": 0,
+    "plans": [
+     {
+      "plan_id": "rustplan:f8f199f80af02200",
+      "members": 8,
+      "decided": 8,
+      "abandoned": 0,
+      "complete": true,
+      "waiting_on": []
+     }
+    ]
+   },
+   {
+    "closure": "glycin-libglycin-20261008",
+    "state": "active",
+    "unplanned": 3,
+    "plans": [
+     {
+      "plan_id": "rustplan:3f7dedd4cc7fa371",
+      "members": 4,
+      "decided": 4,
+      "abandoned": 0,
+      "complete": true,
+      "waiting_on": []
+     },
+     {
+      "plan_id": "rustplan:448cd74abea4a9e6",
+      "members": 16,
+      "decided": 16,
+      "abandoned": 1,
+      "complete": true,
+      "waiting_on": []
+     },
+     {
+      "plan_id": "rustplan:9da8d8ce4b8e0d61",
+      "members": 0,
+      "decided": 0,
+      "abandoned": 1,
+      "complete": true,
+      "waiting_on": []
+     }
+    ]
+   },
+   {
+    "closure": "glycin-svg-20261008",
+    "state": "active",
+    "unplanned": 0,
+    "plans": [
+     {
+      "plan_id": "rustplan:c280242f6ae75d19",
+      "members": 4,
+      "decided": 4,
+      "abandoned": 0,
+      "complete": true,
+      "waiting_on": []
+     }
+    ]
+   }
+  ],
+  "waves_reason": null,
+  "drift": [
+   {
+    "repo": "Buildroot-1.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-1.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "compared": 0,
+     "clean": 0,
+     "modified": 0,
+     "unbuilt": 0,
+     "orphaned": 0,
+     "unpinned": 0,
+     "unreadable": 0
+    },
+    "rows": []
+   },
+   {
+    "repo": "Buildroot-2.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-2.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "compared": 0,
+     "clean": 0,
+     "modified": 0,
+     "unbuilt": 0,
+     "orphaned": 0,
+     "unpinned": 0,
+     "unreadable": 0
+    },
+    "rows": []
+   },
+   {
+    "repo": "Buildroot-3.4",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-3.4/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "compared": 0,
+     "clean": 0,
+     "modified": 0,
+     "unbuilt": 0,
+     "orphaned": 0,
+     "unpinned": 0,
+     "unreadable": 0
+    },
+    "rows": []
+   },
+   {
+    "repo": "Buildroot-4.5",
+    "available": false,
+    "reason": "/var/lib/dispatcher/repos/Buildroot-4.5/metadata/resolve-index: No such file or directory (os error 2)",
+    "totals": {
+     "compared": 0,
+     "clean": 0,
+     "modified": 0,
+     "unbuilt": 0,
+     "orphaned": 0,
+     "unpinned": 0,
+     "unreadable": 0
+    },
+    "rows": []
+   },
+   {
+    "repo": "Buildroot-5.1",
+    "available": true,
+    "reason": null,
+    "totals": {
+     "compared": 91,
+     "clean": 0,
+     "modified": 91,
+     "unbuilt": 1,
+     "orphaned": 0,
+     "unpinned": 0,
+     "unreadable": 0
+    },
+    "rows": [
+     {
+      "package": "acl",
+      "class": "modified",
+      "registry": "buildroot",
+      "built_version": "2.4.0",
+      "built_release": 5,
+      "registry_version": "2.4.0",
+      "registry_release": 6,
+      "built_bundle": "05c7f230d801899e602e893c538eaeb53d838c77bae40b2ca591e74ada35a271",
+      "registry_bundle": "ea8f69fda079a6268a0503c120c536ec512beb6d2f6d152f4b15baea1cb4cbe4",
+      "detail": null
+     },
+     {
+      "package": "attr",
+      "class": "modified",
+      "registry": "buildroot",
+      "built_version": "2.6.0",
+      "built_release": 4,
+      "registry_version": "2.6.0",
+      "registry_release": 5,
+      "built_bundle": "e4838e88e55e0a62f529d3c47b4d921a7d195c49a6ac1ac6d53a104273341bdc",
+      "registry_bundle": "bcc807360e231692b02672dad93c97015c370b6fa495fd9ec0bd13c985451f04",
+      "detail": null
+     },
+     {
+      "package": "audit",
+      "class": "modified",
+      "registry": "buildroot",
+      "built_version": "4.2.1",
+      "built_release": 2,
+      "registry_version": "4.2.1",
+      "registry_release": 3,
+      "built_bundle": "db40830618cfc64f42b152b270c0a52e712adfc5b83410cb57c78911382747c2",
+      "registry_bundle": "aa5e2c1e9326ba005a59dae72aa2cdb883e79a814ba2ffcc2876b4eadbe6b1e9",
+      "detail": null
+     },
+     {
+      "package": "autoconf",
+      "class": "modified",
+      "registry": "buildroot",
+      "built_version": "2.73",
+      "built_release": 4,
+      "registry_version": "2.73",
+      "registry_release": 5,
+      "built_bundle": "afdbe72bdf16410bf343f87e24a8bb8cb3f400e6470b0e87eb26db687e961e90",
+      "registry_bundle": "ebbcaa04a2bdcda1555d2409849d650b30f5a836efa96c5d02572a0e9224cf27",
+      "detail": null
+     },
+     {
+      "package": "automake",
+      "class": "modified",
+      "registry": "buildroot",
+      "built_version": "1.18.1",
+      "built_release": 10,
+      "registry_version": "1.19",
+      "registry_release": 1,
+      "built_bundle": "103bd056b7bef294ffbd3a7a1a88dadcda40f5eb56ecba45b3e244e7af658953",
+      "registry_bundle": "78c599e3e158dd5df879bef2e04df3917e6a95dbd2ad816af1666583f8cb6654",
+      "detail": null
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -1,0 +1,66 @@
+{
+ "path": "/api/v1/jobs?state=running",
+ "status": 200,
+ "json": [
+  {
+   "id": "01M4KH0D14JP934JWDS9Y8DA38",
+   "run_id": "01M4KH0D14GK82A0CHXC2KV1PS",
+   "recipe": "attica",
+   "kind": "build",
+   "state": "running",
+   "started_at": "2026-10-10T18:25:35.781906455Z",
+   "artifacts": [],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KH0D14JP934JWDS9Y8DA38.log",
+   "version": "6.31.0",
+   "release": 2
+  },
+  {
+   "id": "01M4KH0F5AR3HX73FSW3M073J5",
+   "run_id": "01M4KH0F5ADFRG6RKSSQ5F2DY1",
+   "recipe": "kdbusaddons",
+   "kind": "build",
+   "state": "running",
+   "started_at": "2026-10-10T18:25:37.963330099Z",
+   "artifacts": [],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KH0F5AR3HX73FSW3M073J5.log",
+   "version": "6.31.0",
+   "release": 2
+  },
+  {
+   "id": "01M4KH0HDXMP6683YQJK7PEMYD",
+   "run_id": "01M4KH0HDXWGADCCVRW262TTZT",
+   "recipe": "kguiaddons",
+   "kind": "build",
+   "state": "running",
+   "started_at": "2026-10-10T18:25:40.286162988Z",
+   "artifacts": [],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KH0HDXMP6683YQJK7PEMYD.log",
+   "version": "6.31.0",
+   "release": 2
+  },
+  {
+   "id": "01M4KH0KR2HEV903PM3FRT8GKB",
+   "run_id": "01M4KH0KR2TYHAV6Q8WDW6D5TK",
+   "recipe": "kholidays",
+   "kind": "build",
+   "state": "running",
+   "started_at": "2026-10-10T18:25:42.659025108Z",
+   "artifacts": [],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KH0KR2HEV903PM3FRT8GKB.log",
+   "version": "6.31.0",
+   "release": 2
+  },
+  {
+   "id": "01M4KH0P6R824Z8P9FJ0KR7JNK",
+   "run_id": "01M4KH0P6RFB2TKSS5SSZQTZ4T",
+   "recipe": "ki18n",
+   "kind": "build",
+   "state": "running",
+   "started_at": "2026-10-10T18:25:45.177163386Z",
+   "artifacts": [],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4KH0P6R824Z8P9FJ0KR7JNK.log",
+   "version": "6.31.0",
+   "release": 2
+  }
+ ]
+}

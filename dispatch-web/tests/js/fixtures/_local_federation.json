@@ -1,0 +1,11 @@
+{
+ "path": "/local/federation",
+ "status": 200,
+ "json": {
+  "bases": [],
+  "cache": {
+   "blobs": 0,
+   "bytes": 0
+  }
+ }
+}

@@ -1,0 +1,289 @@
+{
+ "path": "/api/v1/jobs?limit=10000",
+ "status": 200,
+ "json": [
+  {
+   "id": "01M4CS9NPX0X8NDAY7R42RRX8G",
+   "run_id": "01M4CS9NPX1H4CRKKK2QBJ6XP5",
+   "recipe": "SDL2",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-08T03:35:47.166344106Z",
+   "finished_at": "2026-10-08T03:37:01.81655349Z",
+   "duration_s": 74,
+   "artifacts": [
+    {
+     "name": "SDL2",
+     "subpkg": "data",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "184b4c945c45fe6c83eed9a9e51dba792fb2d56219b8b4d8f0296736d3433a34"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "debug",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "29c8b77c466a625a15989ce078738059263b3d06ada95b8a787c2879467d5d88"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "debugsrc",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "932ca22b885f3721c883e798f5d61f34d3dd78f7cde58d079aab8cb6b93cbb43"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "dev",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "9a105e4bf08f73856e0c76d9f53d4c481f7869fcdc2dc0c5567249f98b9b6b35"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "lib",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "43879314aacc8e748ed1fb1300b8104888bdd00ce44856f28737be1ea46a1a52"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4CS9NPX0X8NDAY7R42RRX8G.log",
+   "version": "2.32.10",
+   "release": 3
+  },
+  {
+   "id": "01M4E79247037KR8HXN0CGRKQD",
+   "run_id": "01M4E79247PX31C4RWNFHBBYRC",
+   "recipe": "SDL2",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-08T16:59:21.611433726Z",
+   "finished_at": "2026-10-08T17:00:22.181689277Z",
+   "duration_s": 61,
+   "artifacts": [
+    {
+     "name": "SDL2",
+     "subpkg": "data",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "184b4c945c45fe6c83eed9a9e51dba792fb2d56219b8b4d8f0296736d3433a34"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "debug",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "29c8b77c466a625a15989ce078738059263b3d06ada95b8a787c2879467d5d88"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "debugsrc",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "932ca22b885f3721c883e798f5d61f34d3dd78f7cde58d079aab8cb6b93cbb43"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "dev",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "noarch",
+     "sha256": "9a105e4bf08f73856e0c76d9f53d4c481f7869fcdc2dc0c5567249f98b9b6b35"
+    },
+    {
+     "name": "SDL2",
+     "subpkg": "lib",
+     "version": "2.32.10",
+     "release": 3,
+     "arch": "x86_64",
+     "sha256": "43879314aacc8e748ed1fb1300b8104888bdd00ce44856f28737be1ea46a1a52"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4E79247037KR8HXN0CGRKQD.log",
+   "version": "2.32.10",
+   "release": 3
+  },
+  {
+   "id": "01M4EF6SMXRW1H5RAP7SK1DV48",
+   "run_id": "01M4EF6SMXEET3YW5QC8H08JAP",
+   "recipe": "abseil-cpp",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-08T19:17:55.998348336Z",
+   "finished_at": "2026-10-08T19:19:19.826715444Z",
+   "duration_s": 84,
+   "artifacts": [
+    {
+     "name": "abseil-cpp",
+     "subpkg": "data",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "47cc495cb914b2070d613bdd543eef6aa6376df78b672c450f1b7a201b11b307"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "debug",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "2671f8f52f1975b05573d69d7e334b581ed9ec7e141c5f50e523bbb1af8ceeec"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "debugsrc",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "35ce7c8f4b66d424218b7dfc6fd247c94a4e0c2c32d2daefe265860b4737d7b0"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "dev",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "8c069720903a5b2418972d0a70077008f746dab9fc8041a84abd4b7b9496d78f"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "lib",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "747e2b8780c038a484652a05770cb276b0ec432d96f94585d301d0eec1f5a1ae"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4EF6SMXRW1H5RAP7SK1DV48.log",
+   "version": "20260817.0",
+   "release": 2
+  },
+  {
+   "id": "01M4EGRWXEPE6B8NBCRYJSBB4Z",
+   "run_id": "01M4EGRWXEWDDMZ2H42GCQBD4B",
+   "recipe": "abseil-cpp",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-08T19:45:17.746873344Z",
+   "finished_at": "2026-10-08T19:46:42.28166118Z",
+   "duration_s": 85,
+   "artifacts": [
+    {
+     "name": "abseil-cpp",
+     "subpkg": "data",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "47cc495cb914b2070d613bdd543eef6aa6376df78b672c450f1b7a201b11b307"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "debug",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "2671f8f52f1975b05573d69d7e334b581ed9ec7e141c5f50e523bbb1af8ceeec"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "debugsrc",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "35ce7c8f4b66d424218b7dfc6fd247c94a4e0c2c32d2daefe265860b4737d7b0"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "dev",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "8c069720903a5b2418972d0a70077008f746dab9fc8041a84abd4b7b9496d78f"
+    },
+    {
+     "name": "abseil-cpp",
+     "subpkg": "lib",
+     "version": "20260817.0",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "747e2b8780c038a484652a05770cb276b0ec432d96f94585d301d0eec1f5a1ae"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4EGRWXEPE6B8NBCRYJSBB4Z.log",
+   "version": "20260817.0",
+   "release": 2
+  },
+  {
+   "id": "01M4FZP7798DATKCV353XSCRNZ",
+   "run_id": "01M4FZP779M2D75JBF9Q5S7EZF",
+   "recipe": "accountsservice",
+   "kind": "build",
+   "state": "succeeded",
+   "started_at": "2026-10-09T09:25:13.066404146Z",
+   "finished_at": "2026-10-09T09:25:28.152984019Z",
+   "duration_s": 15,
+   "artifacts": [
+    {
+     "name": "accountsservice",
+     "subpkg": "bin",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "07479b3a3205fd617d4297bf57bd2ab268c993952f75492018df1c8e888b32bb"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "data",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "32c8f3e18edd162c27fe84a64e467304a328bb01f51de095d4b0aec081aa072b"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debug",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "x86_64",
+     "sha256": "0905839e8809c44d857707d787d25c5bcdfd85f962f8ce3f1e11483edb1c0444"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "debugsrc",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "76fffdc4ba6e2bc7395819579b8f2b4be62194c6101a04af7cf370c6477ccd48"
+    },
+    {
+     "name": "accountsservice",
+     "subpkg": "dev",
+     "version": "26.27.3",
+     "release": 2,
+     "arch": "noarch",
+     "sha256": "388177b3fccaaa2fb7c982e06d177533561f7f520b3733af10dd2225e044e473"
+    }
+   ],
+   "log_path": "/var/lib/dispatcher/state/logs/01M4FZP7798DATKCV353XSCRNZ.log",
+   "version": "26.27.3",
+   "release": 2,
+   "check": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "errored": 0,
+    "xfailed": 0,
+    "status": "no_tests"
+   }
+  }
+ ]
+}

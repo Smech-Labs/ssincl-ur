@@ -1,0 +1,130 @@
+{
+ "path": "/local/tests",
+ "status": 200,
+ "json": {
+  "summary": {
+   "total": 1586,
+   "no_suite": 0,
+   "with_failures": 97,
+   "waived": 1,
+   "rejected": 0
+  },
+  "packages": [
+   {
+    "recipe": "NetworkManager",
+    "version": "1.51.4",
+    "release": 2,
+    "registry": "common",
+    "status": "ran",
+    "counts": {
+     "passed": 11,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "delta": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "finished_at": "2026-09-28T23:46:35.314129803Z",
+    "verdict": null
+   },
+   {
+    "recipe": "accountsservice",
+    "version": "26.27.3",
+    "release": 2,
+    "registry": "common",
+    "status": "no_tests",
+    "counts": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "delta": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "finished_at": "2026-10-09T17:52:25.569932885Z",
+    "verdict": null
+   },
+   {
+    "recipe": "acl",
+    "version": "2.4.0",
+    "release": 7,
+    "registry": "base",
+    "status": "ran",
+    "counts": {
+     "passed": 7,
+     "failed": 3,
+     "skipped": 4,
+     "errored": 0,
+     "xfailed": 2
+    },
+    "delta": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "finished_at": "2026-10-04T02:39:02.519221204Z",
+    "verdict": null
+   },
+   {
+    "recipe": "adwaita-fonts",
+    "version": "51.0",
+    "release": 2,
+    "registry": "common",
+    "status": "no_tests",
+    "counts": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "delta": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "finished_at": "2026-10-08T19:47:24.772517713Z",
+    "verdict": null
+   },
+   {
+    "recipe": "adwaita-icon-theme",
+    "version": "51.0",
+    "release": 2,
+    "registry": "common",
+    "status": "no_tests",
+    "counts": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "delta": {
+     "passed": 0,
+     "failed": 0,
+     "skipped": 0,
+     "errored": 0,
+     "xfailed": 0
+    },
+    "finished_at": "2026-10-08T19:47:34.461131445Z",
+    "verdict": null
+   }
+  ]
+ }
+}

@@ -1,0 +1,96 @@
+{
+ "path": "/api/v1/repro-tests/builds/b1d9c002b8d823ea7c3369d901561ca524a4b2d0dcacf3c8e2ec3145593d4878",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4HA0XA85E11YCQSXPQT8KEY",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T21:46:12Z",
+   "result": {
+    "record": "b1d9c002b8d823ea7c3369d901561ca524a4b2d0dcacf3c8e2ec3145593d4878",
+    "name": "blktrace",
+    "version": "1.3.0",
+    "release": 4,
+    "arch": "x86_64",
+    "buildroot_repo": "Base",
+    "verdict": "incomplete",
+    "duration_ms": 563,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "provenance: reproduction-INCOMPLETE: 222 problem(s) across 111 input(s):\n  - Base:autoconf/bin payload MISSING (/var/cache/pkg/provenance/Base/data/5e/28/5e28f4f0ba3ff212c516b96057b71e5995ba2d529f0546ba7fe832abc77065e3)\n  - Base:autoconf/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/bin/2.73/4/noarch/pkg-meta)\n  - Base:autoconf/data payload MISSING (/var/cache/pkg/provenance/Base/data/65/4e/654efd8f19b42d91daae10bd8b8cf8c4a9de024c51a3ff33cf1d44dce697b290)\n  - Base:autoconf/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/data/2.73/4/noarch/pkg-meta)\n  - Base:automake/bin payload MISSING (/var/cache/pkg/provenance/Base/data/0d/19/0d19c8f271ceb4a5b63b9374d680b695f533979fced318b286a19837953e2b90)\n  - Base:automake/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/bin/1.18.1/10/noarch/pkg-meta)\n  - Base:automake/data payload MISSING (/var/cache/pkg/provenance/Base/data/b6/2e/b62e1236a913a86db186d09861415db3fb5e8443b3f882349cbaa0abab3e9185)\n  - Base:automake/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/data/1.18.1/10/noarch/pkg-meta)\n  - Base:bash/bin payload MISSING (/var/cache/pkg/provenance/Base/data/f8/f5/f8f511e71cf9d45eae332638fa1a70f32590ce557dbebdf4ecd96ac0c0541f5a)\n  - Base:bash/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bash/bin/5.3/15/x86_64/pkg-meta)\n  - Base:binutils/bin payload MISSING (/var/cache/pkg/provenance/Base/data/24/80/248024daf9c3a4675bffffbb04cd705f1ddfd961280244339d7015b48fb4d5a8)\n  - Base:binutils/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/bin/2.47/1/x86_64/pkg-meta)\n  - Base:binutils/data payload MISSING (/var/cache/pkg/provenance/Base/data/bc/6a/bc6a70cd9e9b9c91f6aa597f0b8b459096f58a47edcb1550e9ddbfb09392a635)\n  - Base:binutils/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/data/2.47/1/noarch/pkg-meta)\n  - Base:binutils/lib payload MISSING (/var/cache/pkg/provenance/Base/data/f2/e3/f2e3812b3fbbdb2b837fb5e1894c5cef950b7ae9b01e7cc48cb6853bc43a2f1d)\n  - Base:binutils/lib pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/lib/2.47/1/x86_64/pkg-meta)\n  - Base:bison/bin payload MISSING (/var/cache/pkg/provenance/Base/data/8d/8e/8d8e07e54067695ba78bb75a9aec24a38061ffdb3478bf8e18a7fd5654baaee4)\n  - Base:bison/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/bin/3.8.2/9/x86_64/pkg-meta)\n  - Base:bison/data payload MISSING (/var/cache/pkg/provenance/Base/data/96/59/9659373982d5ee27273e4d07c422fb688b29efdbb15add98db23bf3dffd01615)\n  - Base:bison/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/data/3.8.2/9/noarch/pkg-meta)\n  ... 202 more"
+    ],
+    "artifacts": [
+     "blktrace-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4G0KJP9JMMTG08RAFA3TS2Z",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T09:43:41Z",
+   "result": {
+    "record": "b1d9c002b8d823ea7c3369d901561ca524a4b2d0dcacf3c8e2ec3145593d4878",
+    "name": "blktrace",
+    "version": "1.3.0",
+    "release": 4,
+    "arch": "x86_64",
+    "buildroot_repo": "Base",
+    "verdict": "incomplete",
+    "duration_ms": 523,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "provenance: reproduction-INCOMPLETE: 222 problem(s) across 111 input(s):\n  - Base:autoconf/bin payload MISSING (/var/cache/pkg/provenance/Base/data/5e/28/5e28f4f0ba3ff212c516b96057b71e5995ba2d529f0546ba7fe832abc77065e3)\n  - Base:autoconf/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/bin/2.73/4/noarch/pkg-meta)\n  - Base:autoconf/data payload MISSING (/var/cache/pkg/provenance/Base/data/65/4e/654efd8f19b42d91daae10bd8b8cf8c4a9de024c51a3ff33cf1d44dce697b290)\n  - Base:autoconf/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/data/2.73/4/noarch/pkg-meta)\n  - Base:automake/bin payload MISSING (/var/cache/pkg/provenance/Base/data/0d/19/0d19c8f271ceb4a5b63b9374d680b695f533979fced318b286a19837953e2b90)\n  - Base:automake/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/bin/1.18.1/10/noarch/pkg-meta)\n  - Base:automake/data payload MISSING (/var/cache/pkg/provenance/Base/data/b6/2e/b62e1236a913a86db186d09861415db3fb5e8443b3f882349cbaa0abab3e9185)\n  - Base:automake/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/data/1.18.1/10/noarch/pkg-meta)\n  - Base:bash/bin payload MISSING (/var/cache/pkg/provenance/Base/data/f8/f5/f8f511e71cf9d45eae332638fa1a70f32590ce557dbebdf4ecd96ac0c0541f5a)\n  - Base:bash/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bash/bin/5.3/15/x86_64/pkg-meta)\n  - Base:binutils/bin payload MISSING (/var/cache/pkg/provenance/Base/data/24/80/248024daf9c3a4675bffffbb04cd705f1ddfd961280244339d7015b48fb4d5a8)\n  - Base:binutils/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/bin/2.47/1/x86_64/pkg-meta)\n  - Base:binutils/data payload MISSING (/var/cache/pkg/provenance/Base/data/bc/6a/bc6a70cd9e9b9c91f6aa597f0b8b459096f58a47edcb1550e9ddbfb09392a635)\n  - Base:binutils/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/data/2.47/1/noarch/pkg-meta)\n  - Base:binutils/lib payload MISSING (/var/cache/pkg/provenance/Base/data/f2/e3/f2e3812b3fbbdb2b837fb5e1894c5cef950b7ae9b01e7cc48cb6853bc43a2f1d)\n  - Base:binutils/lib pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/lib/2.47/1/x86_64/pkg-meta)\n  - Base:bison/bin payload MISSING (/var/cache/pkg/provenance/Base/data/8d/8e/8d8e07e54067695ba78bb75a9aec24a38061ffdb3478bf8e18a7fd5654baaee4)\n  - Base:bison/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/bin/3.8.2/9/x86_64/pkg-meta)\n  - Base:bison/data payload MISSING (/var/cache/pkg/provenance/Base/data/96/59/9659373982d5ee27273e4d07c422fb688b29efdbb15add98db23bf3dffd01615)\n  - Base:bison/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/data/3.8.2/9/noarch/pkg-meta)\n  ... 202 more"
+    ],
+    "artifacts": [
+     "blktrace-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4FBN25G7BY9N8S55CTT6QMB",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T03:36:12Z",
+   "result": {
+    "record": "b1d9c002b8d823ea7c3369d901561ca524a4b2d0dcacf3c8e2ec3145593d4878",
+    "name": "blktrace",
+    "version": "1.3.0",
+    "release": 4,
+    "arch": "x86_64",
+    "buildroot_repo": "Base",
+    "verdict": "incomplete",
+    "duration_ms": 522,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "provenance: reproduction-INCOMPLETE: 222 problem(s) across 111 input(s):\n  - Base:autoconf/bin payload MISSING (/var/cache/pkg/provenance/Base/data/5e/28/5e28f4f0ba3ff212c516b96057b71e5995ba2d529f0546ba7fe832abc77065e3)\n  - Base:autoconf/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/bin/2.73/4/noarch/pkg-meta)\n  - Base:autoconf/data payload MISSING (/var/cache/pkg/provenance/Base/data/65/4e/654efd8f19b42d91daae10bd8b8cf8c4a9de024c51a3ff33cf1d44dce697b290)\n  - Base:autoconf/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/autoconf/data/2.73/4/noarch/pkg-meta)\n  - Base:automake/bin payload MISSING (/var/cache/pkg/provenance/Base/data/0d/19/0d19c8f271ceb4a5b63b9374d680b695f533979fced318b286a19837953e2b90)\n  - Base:automake/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/bin/1.18.1/10/noarch/pkg-meta)\n  - Base:automake/data payload MISSING (/var/cache/pkg/provenance/Base/data/b6/2e/b62e1236a913a86db186d09861415db3fb5e8443b3f882349cbaa0abab3e9185)\n  - Base:automake/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/automake/data/1.18.1/10/noarch/pkg-meta)\n  - Base:bash/bin payload MISSING (/var/cache/pkg/provenance/Base/data/f8/f5/f8f511e71cf9d45eae332638fa1a70f32590ce557dbebdf4ecd96ac0c0541f5a)\n  - Base:bash/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bash/bin/5.3/15/x86_64/pkg-meta)\n  - Base:binutils/bin payload MISSING (/var/cache/pkg/provenance/Base/data/24/80/248024daf9c3a4675bffffbb04cd705f1ddfd961280244339d7015b48fb4d5a8)\n  - Base:binutils/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/bin/2.47/1/x86_64/pkg-meta)\n  - Base:binutils/data payload MISSING (/var/cache/pkg/provenance/Base/data/bc/6a/bc6a70cd9e9b9c91f6aa597f0b8b459096f58a47edcb1550e9ddbfb09392a635)\n  - Base:binutils/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/data/2.47/1/noarch/pkg-meta)\n  - Base:binutils/lib payload MISSING (/var/cache/pkg/provenance/Base/data/f2/e3/f2e3812b3fbbdb2b837fb5e1894c5cef950b7ae9b01e7cc48cb6853bc43a2f1d)\n  - Base:binutils/lib pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/binutils/lib/2.47/1/x86_64/pkg-meta)\n  - Base:bison/bin payload MISSING (/var/cache/pkg/provenance/Base/data/8d/8e/8d8e07e54067695ba78bb75a9aec24a38061ffdb3478bf8e18a7fd5654baaee4)\n  - Base:bison/bin pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/bin/3.8.2/9/x86_64/pkg-meta)\n  - Base:bison/data payload MISSING (/var/cache/pkg/provenance/Base/data/96/59/9659373982d5ee27273e4d07c422fb688b29efdbb15add98db23bf3dffd01615)\n  - Base:bison/data pkg-meta MISSING (/var/cache/pkg/provenance/Base/pkgs/bison/data/3.8.2/9/noarch/pkg-meta)\n  ... 202 more"
+    ],
+    "artifacts": [
+     "blktrace-rebuild.log"
+    ]
+   }
+  }
+ ]
+}

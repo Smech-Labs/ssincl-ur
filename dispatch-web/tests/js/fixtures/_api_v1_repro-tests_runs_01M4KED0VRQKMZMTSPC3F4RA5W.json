@@ -1,0 +1,158 @@
+{
+ "path": "/api/v1/repro-tests/runs/01M4KED0VRQKMZMTSPC3F4RA5W",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+   "host": "ur-test",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-10-10T17:40:03Z",
+   "finished_at": "2026-10-10T18:09:43Z",
+   "received_at": "2026-10-10T18:09:43Z",
+   "counts": {
+    "reproduced": 10,
+    "diverged": 0,
+    "incomplete": 0,
+    "error": 0
+   },
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+   "started_at": "2026-10-10T17:40:03Z",
+   "finished_at": "2026-10-10T18:09:43Z",
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "image": "container-base/01M4J7D5H8CQ546EDYYDK1XEFT",
+     "pkg": "0.0.74",
+     "podman": "podman version 6.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container f92ec9b8533a from image 9e7eadc877ef (2026.09)",
+    "profile": {
+     "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400",
+     "host_kernel": "7.2.8-3-stable",
+     "network": "private",
+     "podman": "podman version 6.1.3",
+     "runtime": "podman"
+    }
+   },
+   "sample": {
+    "method": "dispatcher",
+    "reasons": "xdg-desktop-portal-kde:retest ntfs-3g:recheck rust:recheck rust-gdk4-sys:recheck rust-gio-unix:recheck rust-icu_properties_data:recheck rust-pyo3:recheck rust-rustls-webpki:recheck rust-tracing-subscriber:recheck prison:recheck",
+    "requested": "10"
+   },
+   "results": [
+    {
+     "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+     "name": "xdg-desktop-portal-kde",
+     "version": "6.7.5",
+     "release": 2,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 99983,
+     "outputs": {
+      "total": 58,
+      "matched": 58,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "b66606289ef45125730680df02be7d7e475223066dda235f7dce9814f8f5ad00",
+     "name": "ntfs-3g",
+     "version": "2026.9.28",
+     "release": 1,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 32072,
+     "outputs": {
+      "total": 8,
+      "matched": 8,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "ef1d8c1fbabe78fc0b82525e81e641d4e702d57b5b22ba5270ea9204c86cc1ca",
+     "name": "rust",
+     "version": "1.99.0",
+     "release": 1,
+     "arch": "x86_64",
+     "buildroot_repo": "Buildroot-6.4",
+     "verdict": "reproduced",
+     "duration_ms": 1564159,
+     "outputs": {
+      "total": 7,
+      "matched": 7,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "9449981f379d0e38da1fd18fece164947c46f727719186bd0097c5b3304294e8",
+     "name": "rust-gdk4-sys",
+     "version": "0.9.6",
+     "release": 6,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7875,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "fc15bd09e8db3bb45966a38aa7d86906da96175c7040fa99537fbd8ca1c80ce1",
+     "name": "rust-gio-unix",
+     "version": "0.22.8",
+     "release": 1,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 5710,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": []
+  },
+  "artifacts_present": []
+ }
+}

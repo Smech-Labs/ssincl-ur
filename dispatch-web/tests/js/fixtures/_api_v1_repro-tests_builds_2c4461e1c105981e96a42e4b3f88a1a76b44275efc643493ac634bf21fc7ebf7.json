@@ -1,0 +1,147 @@
+{
+ "path": "/api/v1/repro-tests/builds/2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4KED0VRQKMZMTSPC3F4RA5W",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T18:09:43Z",
+   "result": {
+    "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+    "name": "xdg-desktop-portal-kde",
+    "version": "6.7.5",
+    "release": 2,
+    "arch": "noarch",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 99983,
+    "outputs": {
+     "total": 58,
+     "matched": 58,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4JRC0FG7QKZ829QKHXMZ7AR",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T11:39:51Z",
+   "result": {
+    "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+    "name": "xdg-desktop-portal-kde",
+    "version": "6.7.5",
+    "release": 2,
+    "arch": "noarch",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "error",
+    "duration_ms": 671741,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild timed out after 640s"
+    ],
+    "artifacts": [
+     "xdg-desktop-portal-kde-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4JRC28CW6V5J2611BDZVDP1",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T11:18:08Z",
+   "result": {
+    "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+    "name": "xdg-desktop-portal-kde",
+    "version": "6.7.5",
+    "release": 2,
+    "arch": "noarch",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 100421,
+    "outputs": {
+     "total": 58,
+     "matched": 58,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4GP4XMXXPXBQCT3BQQSA63K",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T16:02:28Z",
+   "result": {
+    "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+    "name": "xdg-desktop-portal-kde",
+    "version": "6.7.5",
+    "release": 2,
+    "arch": "noarch",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 102309,
+    "outputs": {
+     "total": 58,
+     "matched": 58,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4FCGH2H6YKP0A2DP35YAHQY",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T03:55:53Z",
+   "result": {
+    "record": "2c4461e1c105981e96a42e4b3f88a1a76b44275efc643493ac634bf21fc7ebf7",
+    "name": "xdg-desktop-portal-kde",
+    "version": "6.7.5",
+    "release": 2,
+    "arch": "noarch",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "diverged",
+    "duration_ms": 100641,
+    "outputs": {
+     "total": 58,
+     "matched": 54,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 4
+    },
+    "messages": [
+     "xdg-desktop-portal-kde/lang/ca@valencia 6.7.5-2.noarch: payload matched, published pkg-meta absent",
+     "xdg-desktop-portal-kde/lang/sr@ijekavian 6.7.5-2.noarch: payload matched, published pkg-meta absent",
+     "xdg-desktop-portal-kde/lang/sr@ijekavianlatin 6.7.5-2.noarch: payload matched, published pkg-meta absent",
+     "xdg-desktop-portal-kde/lang/sr@latin 6.7.5-2.noarch: payload matched, published pkg-meta absent"
+    ],
+    "artifacts": [
+     "xdg-desktop-portal-kde-rebuild.log"
+    ]
+   }
+  }
+ ]
+}

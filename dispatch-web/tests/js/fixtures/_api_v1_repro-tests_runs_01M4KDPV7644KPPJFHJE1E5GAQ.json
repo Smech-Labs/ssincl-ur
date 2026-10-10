@@ -1,0 +1,158 @@
+{
+ "path": "/api/v1/repro-tests/runs/01M4KDPV7644KPPJFHJE1E5GAQ",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M4KDPV7644KPPJFHJE1E5GAQ",
+   "host": "ur-test",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-10-10T17:27:56Z",
+   "finished_at": "2026-10-10T17:38:25Z",
+   "received_at": "2026-10-10T17:38:25Z",
+   "counts": {
+    "reproduced": 10,
+    "diverged": 0,
+    "incomplete": 0,
+    "error": 0
+   },
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M4KDPV7644KPPJFHJE1E5GAQ",
+   "started_at": "2026-10-10T17:27:56Z",
+   "finished_at": "2026-10-10T17:38:25Z",
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "image": "container-base/01M4J7D5H8CQ546EDYYDK1XEFT",
+     "pkg": "0.0.74",
+     "podman": "podman version 6.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container 2fa3e38c7e52 from image 9e7eadc877ef (2026.09)",
+    "profile": {
+     "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400",
+     "host_kernel": "7.2.8-3-stable",
+     "network": "private",
+     "podman": "podman version 6.1.3",
+     "runtime": "podman"
+    }
+   },
+   "sample": {
+    "method": "dispatcher",
+    "reasons": "isl:recheck libcloudproviders:recheck ocean-sound-theme:recheck rust-num-traits:recheck rust-rand_core-0_5:recheck rust-toml:recheck xset:recheck yara:recheck gdb:recheck golang:recheck",
+    "requested": "10"
+   },
+   "results": [
+    {
+     "record": "f2a5ed82e45706af15646fc17b1e77935745dc9b2a8b27c9c15526b17379ccf0",
+     "name": "isl",
+     "version": "0.28",
+     "release": 4,
+     "arch": "noarch",
+     "buildroot_repo": "Buildroot-6.4",
+     "verdict": "reproduced",
+     "duration_ms": 44738,
+     "outputs": {
+      "total": 6,
+      "matched": 6,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "ce9311f1896955211d95cbe9981b5249f0d660895973abb43a31399679331d59",
+     "name": "libcloudproviders",
+     "version": "0.4.1",
+     "release": 2,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7352,
+     "outputs": {
+      "total": 4,
+      "matched": 4,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "af3da8a4c8bf909f02b935e54d1ce785423fc36e069d3f89a4b2d605a0488981",
+     "name": "ocean-sound-theme",
+     "version": "6.7.5",
+     "release": 2,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 13784,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "78ac1daf80cd41bff8403fc3ee5227bedbe9e534d3115bd92a530cdfa4114478",
+     "name": "rust-num-traits",
+     "version": "0.2.19",
+     "release": 11,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 6100,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "10117c8aabcb2e75762292976140d6018c4a86977e0018a46e5c5de81875e13c",
+     "name": "rust-rand_core-0_5",
+     "version": "0.5.1",
+     "release": 2,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 5405,
+     "outputs": {
+      "total": 1,
+      "matched": 1,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": []
+  },
+  "artifacts_present": []
+ }
+}

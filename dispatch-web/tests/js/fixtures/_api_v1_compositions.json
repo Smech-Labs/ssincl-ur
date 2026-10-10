@@ -1,0 +1,93 @@
+{
+ "path": "/api/v1/compositions",
+ "status": 200,
+ "json": [
+  {
+   "name": "baremetal",
+   "description": "Repo state for hosts that update in place",
+   "type": "pins",
+   "arch": "x86_64",
+   "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+   "name_matches_dir": true,
+   "last_build": {
+    "build_id": "01M4KG23ZTH6Z6M5SZPTHB4QYE",
+    "run_id": "01M4KG23ZTQN4XA3486NPNGKE0",
+    "published_at": "2026-10-10T18:09:07.628863384Z",
+    "composition_sha256": "9b6669c31d3b41ff1f16467cf46c4ec67ddfb93a3e3439a30ef68322a10df682",
+    "closure_fingerprint": "141f8c330c82798ff30b21b07cf26b0e298e371d4c823ca6e4b06cbb8b81490f"
+   },
+   "drift": "held-off",
+   "hold_off_remaining_secs": 2579
+  },
+  {
+   "name": "container-base",
+   "description": "Minimal OCI base: a shell and pkg, no init",
+   "type": "oci",
+   "arch": "x86_64",
+   "version": "2026.09",
+   "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+   "name_matches_dir": true,
+   "last_build": {
+    "build_id": "01M4J7D5H8CQ546EDYYDK1XEFT",
+    "run_id": "01M4J7D5H8VFY7B1JDRR8Z4JSP",
+    "published_at": "2026-10-10T06:18:40.478953424Z",
+    "composition_sha256": "64e2f889292a7d2d88749b8e8d1c5adcc7a9cfa66a6fd720ba8bb0df6f1aab23",
+    "closure_fingerprint": "9016671b1012a299939b3ad25ff734e2f9a68e5d281a0d9e75552af1b7e7ef23"
+   },
+   "drift": "up-to-date"
+  },
+  {
+   "name": "generic-cloud",
+   "description": "Headless cloud disk image; the administrator arrives from a config drive",
+   "type": "disk",
+   "arch": "x86_64",
+   "version": "2026.09",
+   "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+   "name_matches_dir": true,
+   "last_build": {
+    "build_id": "01M4KFK7ZE07V3VY4DZGB57D9X",
+    "run_id": "01M4KFK7ZEVCWSNA9NXNBH2CME",
+    "published_at": "2026-10-10T18:01:12.840790276Z",
+    "composition_sha256": "eb0e21d5e64ee95f4e5136d70016083114439e4ad5ae55350f64d9fe5d843529",
+    "closure_fingerprint": "7ab1e42b264dc9c8445ddbbbfafa69dac47df844318cde228aed86bae8766cc4"
+   },
+   "drift": "held-off",
+   "hold_off_remaining_secs": 2104
+  },
+  {
+   "name": "generic-iso",
+   "description": "Hybrid live ISO for providers that take nothing but an uploaded ISO",
+   "type": "disk",
+   "arch": "x86_64",
+   "version": "2026.09",
+   "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+   "name_matches_dir": true,
+   "last_build": {
+    "build_id": "01M4KFM5B3CC9HBZG1EQQK75JN",
+    "run_id": "01M4KFM5B3N621HGEKZC1WWPB2",
+    "published_at": "2026-10-10T18:01:49.600412174Z",
+    "composition_sha256": "2518fd0f6930d419235c2214a6184f2195f4e07cb55623fbc44a03420422a854",
+    "closure_fingerprint": "2acea811cad46de5165e2914f783051629096549d0cde38750fcb6b33966572c"
+   },
+   "drift": "held-off",
+   "hold_off_remaining_secs": 2141
+  },
+  {
+   "name": "live-usb",
+   "description": "GNOME desktop on a USB stick, booted on real Intel hardware",
+   "type": "disk",
+   "arch": "x86_64",
+   "version": "2026.09",
+   "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+   "name_matches_dir": true,
+   "last_build": {
+    "build_id": "01M4KGA12DK19NN07BQH2G5GT0",
+    "run_id": "01M4KGA12DFTFMHZ2SG7EY68ZY",
+    "published_at": "2026-10-10T18:14:32.820289014Z",
+    "composition_sha256": "3006b6223af62ac15cec9a6f51dd8e0b344c404c5c1ccc6505406ac65aaf4ca9",
+    "closure_fingerprint": "c964f097b5e7df0b46dc2d011daa0b18cafec7a039be6e4a9d723a1bb4704b12"
+   },
+   "drift": "up-to-date"
+  }
+ ]
+}

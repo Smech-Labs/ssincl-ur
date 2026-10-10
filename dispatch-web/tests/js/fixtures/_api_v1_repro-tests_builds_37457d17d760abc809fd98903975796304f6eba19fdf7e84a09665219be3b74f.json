@@ -1,0 +1,144 @@
+{
+ "path": "/api/v1/repro-tests/builds/37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M4K76NVXB7XFV8T8MZ5YR1CR",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T16:45:50Z",
+   "result": {
+    "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+    "name": "linux-kernel-stable",
+    "version": "7.2.9",
+    "release": 1,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "error",
+    "duration_ms": 3618578,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild timed out after 3600s"
+    ],
+    "artifacts": [
+     "linux-kernel-stable-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4K6YZQ31BDDR22HRFYNH677",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T15:58:41Z",
+   "result": {
+    "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+    "name": "linux-kernel-stable",
+    "version": "7.2.9",
+    "release": 1,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 1625289,
+    "outputs": {
+     "total": 7,
+     "matched": 7,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4JDVBYDWZT5WZW1NB1J0PWW",
+   "host": "ur-zgnbox",
+   "environment": "podman",
+   "finished_at": "2026-10-10T09:25:56Z",
+   "result": {
+    "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+    "name": "linux-kernel-stable",
+    "version": "7.2.9",
+    "release": 1,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "error",
+    "duration_ms": 3620632,
+    "outputs": {
+     "total": 0,
+     "matched": 0,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [
+     "rebuild timed out after 3600s"
+    ],
+    "artifacts": [
+     "linux-kernel-stable-rebuild.log"
+    ]
+   }
+  },
+  {
+   "run_id": "01M4JDV994AP0PRKJQW04315F0",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-10T08:40:17Z",
+   "result": {
+    "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+    "name": "linux-kernel-stable",
+    "version": "7.2.9",
+    "release": 1,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 1641583,
+    "outputs": {
+     "total": 7,
+     "matched": 7,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  },
+  {
+   "run_id": "01M4G60YSMDA5353KVPV65C3NC",
+   "host": "ur-test",
+   "environment": "podman",
+   "finished_at": "2026-10-09T11:45:57Z",
+   "result": {
+    "record": "37457d17d760abc809fd98903975796304f6eba19fdf7e84a09665219be3b74f",
+    "name": "linux-kernel-stable",
+    "version": "7.2.9",
+    "release": 1,
+    "arch": "x86_64",
+    "buildroot_repo": "Sandcastle-Base",
+    "verdict": "reproduced",
+    "duration_ms": 1691890,
+    "outputs": {
+     "total": 7,
+     "matched": 7,
+     "diverged": 0,
+     "missing": 0,
+     "extra": 0,
+     "unverified": 0
+    },
+    "messages": [],
+    "artifacts": []
+   }
+  }
+ ]
+}

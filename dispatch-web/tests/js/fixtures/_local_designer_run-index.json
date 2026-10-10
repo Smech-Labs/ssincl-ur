@@ -1,0 +1,48 @@
+{
+ "path": "/local/designer/run-index",
+ "status": 200,
+ "json": {
+  "runs": [
+   {
+    "run_id": "01M4KH0RD35PRX7DAV17688YAF",
+    "closure_id": "01M4J6PPHC7KTF72ASQX91TXEW",
+    "closure_name": "sofar-pkg-tests-20261010",
+    "target_id": "01M4KH0JV3YBBWZ56S6SN4Z2CK",
+    "target_name": "kplotting",
+    "registry": "common"
+   },
+   {
+    "run_id": "01M4KH0P6RFB2TKSS5SSZQTZ4T",
+    "closure_id": "01M4J6PPHC7KTF72ASQX91TXEW",
+    "closure_name": "sofar-pkg-tests-20261010",
+    "target_id": "01M4KH0BZV4D4ABJ12MY3Y498N",
+    "target_name": "ki18n",
+    "registry": "common"
+   },
+   {
+    "run_id": "01M4KH0KR2TYHAV6Q8WDW6D5TK",
+    "closure_id": "01M4J6PPHC7KTF72ASQX91TXEW",
+    "closure_name": "sofar-pkg-tests-20261010",
+    "target_id": "01M4KH0H8PYHC0T1S2KN33JVKW",
+    "target_name": "kholidays",
+    "registry": "common"
+   },
+   {
+    "run_id": "01M4KH0HDXWGADCCVRW262TTZT",
+    "closure_id": "01M4J6PPHC7KTF72ASQX91TXEW",
+    "closure_name": "sofar-pkg-tests-20261010",
+    "target_id": "01M4KH0AAB8VA4W86VSRRTQQKP",
+    "target_name": "kguiaddons",
+    "registry": "common"
+   },
+   {
+    "run_id": "01M4KH0F5ADFRG6RKSSQ5F2DY1",
+    "closure_id": "01M4J6PPHC7KTF72ASQX91TXEW",
+    "closure_name": "sofar-pkg-tests-20261010",
+    "target_id": "01M4KH0CXM9YA7PVZ2SX0THD22",
+    "target_name": "kdbusaddons",
+    "registry": "common"
+   }
+  ]
+ }
+}

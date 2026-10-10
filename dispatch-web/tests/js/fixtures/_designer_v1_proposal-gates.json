@@ -1,0 +1,7 @@
+{
+ "path": "/designer/v1/proposal-gates",
+ "status": 401,
+ "json": {
+  "error": "missing Authorization header"
+ }
+}

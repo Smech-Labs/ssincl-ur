@@ -1,0 +1,130 @@
+{
+ "path": "/api/v1/layout",
+ "status": 200,
+ "json": {
+  "registries": [
+   {
+    "name": "base",
+    "git_url": "file:///var/lib/dispatcher/recipes/base",
+    "local_path": "/var/lib/dispatcher/recipes/base",
+    "default_mode": "release",
+    "closure": "base-bumps"
+   },
+   {
+    "name": "common",
+    "git_url": "file:///var/lib/dispatcher/recipes/common",
+    "local_path": "/var/lib/dispatcher/recipes/common",
+    "default_mode": "release",
+    "closure": "common-bumps"
+   },
+   {
+    "name": "buildroot",
+    "git_url": "file:///var/lib/dispatcher/recipes/buildroot",
+    "local_path": "/var/lib/dispatcher/recipes/buildroot",
+    "default_mode": "bootstrap",
+    "closure": "buildroot-bumps"
+   }
+  ],
+  "repos": [
+   {
+    "name": "Seed",
+    "root": "/var/lib/dispatcher/repos/Seed",
+    "kind": "seed",
+    "primary": false,
+    "scratch_floor": false,
+    "watch": {
+     "upstream": false,
+     "cve": false,
+     "bump": false,
+     "malware": false
+    },
+    "trust": {
+     "trust_root_path": "/var/lib/dispatcher/catalog/trust/Seed.root.json",
+     "has_signing_key": false,
+     "trust_root_present": true,
+     "signing_key_path": "/var/lib/dispatcher/keys/Seed.seed"
+    }
+   },
+   {
+    "name": "Buildroot-1.5",
+    "root": "/var/lib/dispatcher/repos/Buildroot-1.5",
+    "kind": "native",
+    "primary": false,
+    "scratch_floor": false,
+    "watch": {
+     "upstream": false,
+     "cve": false,
+     "bump": false,
+     "malware": false
+    },
+    "trust": {
+     "trust_root_path": "/var/lib/dispatcher/catalog/trust/Buildroot-1.5.root.json",
+     "has_signing_key": true,
+     "trust_root_present": true,
+     "signing_key_path": "/var/lib/dispatcher/keys/Buildroot-1.5.seed"
+    }
+   },
+   {
+    "name": "Sandcastle-Base",
+    "root": "/var/lib/dispatcher/repos/Sandcastle/Base",
+    "kind": "native",
+    "realizes": "base",
+    "primary": true,
+    "scratch_floor": true,
+    "buildroot_repo": "Buildroot-6.4",
+    "watch": {
+     "upstream": true,
+     "cve": true,
+     "bump": true,
+     "malware": true
+    },
+    "trust": {
+     "trust_root_path": "/var/lib/dispatcher/catalog/trust/Base.root.json",
+     "has_signing_key": true,
+     "trust_root_present": true,
+     "signing_key_path": "/var/lib/dispatcher/keys/Sandcastle-Base.seed"
+    }
+   },
+   {
+    "name": "Sandcastle-Common",
+    "root": "/var/lib/dispatcher/repos/Sandcastle/Common",
+    "kind": "native",
+    "realizes": "common",
+    "primary": true,
+    "scratch_floor": false,
+    "buildroot_repo": "Sandcastle-Base",
+    "watch": {
+     "upstream": true,
+     "cve": true,
+     "bump": true,
+     "malware": true
+    },
+    "trust": {
+     "trust_root_path": "/var/lib/dispatcher/catalog/trust/Common.root.json",
+     "has_signing_key": true,
+     "trust_root_present": true,
+     "signing_key_path": "/var/lib/dispatcher/keys/Sandcastle-Common.seed"
+    }
+   },
+   {
+    "name": "Buildroot-2.5",
+    "root": "/var/lib/dispatcher/repos/Buildroot-2.5",
+    "kind": "native",
+    "primary": true,
+    "scratch_floor": false,
+    "watch": {
+     "upstream": false,
+     "cve": false,
+     "bump": false,
+     "malware": false
+    },
+    "trust": {
+     "trust_root_path": "/var/lib/dispatcher/catalog/trust/Buildroot-2.5.root.json",
+     "has_signing_key": true,
+     "trust_root_present": true,
+     "signing_key_path": "/var/lib/dispatcher/keys/Buildroot-2.5.seed"
+    }
+   }
+  ]
+ }
+}

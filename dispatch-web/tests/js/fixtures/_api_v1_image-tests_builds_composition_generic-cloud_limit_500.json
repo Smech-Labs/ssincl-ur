@@ -1,0 +1,56 @@
+{
+ "path": "/api/v1/image-tests/builds?composition=generic-cloud&limit=500",
+ "status": 200,
+ "json": [
+  {
+   "composition": "generic-cloud",
+   "build_id": "01M4KFK7ZE07V3VY4DZGB57D9X",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T18:15:59Z"
+  },
+  {
+   "composition": "generic-cloud",
+   "build_id": "01M4J7DFMY8VX6B90QTRMYG98V",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T06:31:17Z"
+  },
+  {
+   "composition": "generic-cloud",
+   "build_id": "01M4HMZKG99WQR3R7DFDDPY5BS",
+   "reporting": 2,
+   "passing": 0,
+   "failing": 2,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T01:10:19Z"
+  },
+  {
+   "composition": "generic-cloud",
+   "build_id": "01M4HDREKB7TW2GPZ5V2S10JG8",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-09T23:02:34Z"
+  },
+  {
+   "composition": "generic-cloud",
+   "build_id": "01M4GZT6E4KQPDA101VY49N0YW",
+   "reporting": 2,
+   "passing": 2,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-09T18:57:17Z"
+  }
+ ]
+}

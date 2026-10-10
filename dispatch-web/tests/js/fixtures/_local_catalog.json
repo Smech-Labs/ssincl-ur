@@ -1,0 +1,87 @@
+{
+ "path": "/local/catalog",
+ "status": 200,
+ "json": {
+  "name": "urlinux-dev",
+  "schema": 1,
+  "revision": 9,
+  "generated_at": "2026-09-07T18:47:20Z",
+  "arches": [
+   "x86_64"
+  ],
+  "owner_key_fingerprint": "ed25519:1041051a10a169af409ab10b5b7635023323a872017b84997c6d5e8208ac821c",
+  "stage_repos": [
+   {
+    "name": "Buildroot-1.5",
+    "tuf_root_path": "trust/Buildroot-1.5.root.json",
+    "tuf_root_sha256": "23c32d433a7e6a553a08947bca3e60928ff99d29c52134be01790d978032e069",
+    "retention_runs": 10,
+    "retention_days": 30
+   },
+   {
+    "name": "Buildroot-2.5",
+    "tuf_root_path": "trust/Buildroot-2.5.root.json",
+    "tuf_root_sha256": "408df94643fcfcba10d437970eb0f4322993ef5d5b59b2a1a9da7b16d6b1dcc8",
+    "retention_runs": 10,
+    "retention_days": 30
+   },
+   {
+    "name": "Buildroot-3.4",
+    "tuf_root_path": "trust/Buildroot-3.4.root.json",
+    "tuf_root_sha256": "163121c45d2029d1f16f1358aea0cb44a44d425fff2675a7b2711df363afada3",
+    "retention_runs": 10,
+    "retention_days": 30
+   },
+   {
+    "name": "Buildroot-4.5",
+    "tuf_root_path": "trust/Buildroot-4.5.root.json",
+    "tuf_root_sha256": "b3a07cc237feccaff77eb6687ca3bc4cffcaa3001d3325ddca5f46952673a6df",
+    "retention_runs": 10,
+    "retention_days": 30
+   },
+   {
+    "name": "Buildroot-5.5",
+    "tuf_root_path": "trust/Buildroot-5.5.root.json",
+    "tuf_root_sha256": "4406a2858d9f786bf1d8bfd6e5d2d68d8b6b8d5d5ea7819b6ee5687645b36df0",
+    "retention_runs": 10,
+    "retention_days": 30
+   }
+  ],
+  "release_repos": [],
+  "recipe_registries": [
+   {
+    "name": "base",
+    "git_url": "file:///var/lib/dispatcher/recipes/base",
+    "git_ref": "refs/heads/main",
+    "shape": "local",
+    "publishes_to": "Sandcastle-Base",
+    "stage_max": "native"
+   },
+   {
+    "name": "buildroot",
+    "git_url": "file:///var/lib/dispatcher/recipes/buildroot",
+    "git_ref": "refs/heads/main",
+    "shape": "local",
+    "publishes_to": "Buildroot-5.5",
+    "stage_max": "stage2"
+   },
+   {
+    "name": "common",
+    "git_url": "file:///var/lib/dispatcher/recipes/common",
+    "git_ref": "refs/heads/main",
+    "shape": "local",
+    "publishes_to": "Sandcastle-Common",
+    "stage_max": "native"
+   }
+  ],
+  "image_registries": [],
+  "signing": {
+   "farm_url": "https://signing.invalid/dev"
+  },
+  "source": {
+   "catalog_root": "/var/lib/dispatcher/catalog",
+   "owner_key_path": "/var/lib/dispatcher/keys/owner-dev.pub.hex",
+   "expected_schema": 1
+  }
+ }
+}

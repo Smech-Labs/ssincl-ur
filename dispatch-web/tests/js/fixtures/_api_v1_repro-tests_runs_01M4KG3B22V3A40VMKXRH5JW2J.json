@@ -1,0 +1,158 @@
+{
+ "path": "/api/v1/repro-tests/runs/01M4KG3B22V3A40VMKXRH5JW2J",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M4KG3B22V3A40VMKXRH5JW2J",
+   "host": "ur-test",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-10-10T18:09:43Z",
+   "finished_at": "2026-10-10T18:12:16Z",
+   "received_at": "2026-10-10T18:12:16Z",
+   "counts": {
+    "reproduced": 10,
+    "diverged": 0,
+    "incomplete": 0,
+    "error": 0
+   },
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M4KG3B22V3A40VMKXRH5JW2J",
+   "started_at": "2026-10-10T18:09:43Z",
+   "finished_at": "2026-10-10T18:12:16Z",
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "image": "container-base/01M4J7D5H8CQ546EDYYDK1XEFT",
+     "pkg": "0.0.74",
+     "podman": "podman version 6.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container 2855764dad9d from image 9e7eadc877ef (2026.09)",
+    "profile": {
+     "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400",
+     "host_kernel": "7.2.8-3-stable",
+     "network": "private",
+     "podman": "podman version 6.1.3",
+     "runtime": "podman"
+    }
+   },
+   "sample": {
+    "method": "dispatcher",
+    "reasons": "libsoup:untested flac:untested gdk-pixbuf:untested graphene:untested gptfdisk:untested libxmlb:untested docbook-xsl:untested glib:untested opus:untested colord:untested",
+    "requested": "10"
+   },
+   "results": [
+    {
+     "record": "75f0d12f4c6702008d3f29dac9e209bd8401fb99d5533bc97e55d7bb93c76b67",
+     "name": "libsoup",
+     "version": "3.8.0",
+     "release": 4,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 15171,
+     "outputs": {
+      "total": 77,
+      "matched": 77,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "e89cbb6778758373dc5b2089b110df8b4b64d989fd6fb35909e1ea75be29f3dd",
+     "name": "flac",
+     "version": "1.5.0",
+     "release": 3,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 13975,
+     "outputs": {
+      "total": 7,
+      "matched": 7,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "686e67fca9d65c1fd0185ccc2f30c29d41683aa6ee3137265df1aabb39f74916",
+     "name": "gdk-pixbuf",
+     "version": "2.44.8",
+     "release": 4,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 12543,
+     "outputs": {
+      "total": 115,
+      "matched": 115,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "13b1433056848a4e0b1384614cbf00d1090ce2be0141090bc18b2f30b7747a83",
+     "name": "graphene",
+     "version": "1.10.8",
+     "release": 11,
+     "arch": "noarch",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 10141,
+     "outputs": {
+      "total": 5,
+      "matched": 5,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "record": "2dc55ed5adab05fa208a12b6776a9ced06ace661a118ec1c959319c5c41be918",
+     "name": "gptfdisk",
+     "version": "1.0.10",
+     "release": 6,
+     "arch": "x86_64",
+     "buildroot_repo": "Sandcastle-Base",
+     "verdict": "reproduced",
+     "duration_ms": 7633,
+     "outputs": {
+      "total": 5,
+      "matched": 5,
+      "diverged": 0,
+      "missing": 0,
+      "extra": 0,
+      "unverified": 0
+     },
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": []
+  },
+  "artifacts_present": []
+ }
+}

@@ -1,0 +1,9 @@
+{
+ "path": "/local/paths",
+ "status": 200,
+ "json": {
+  "repos": "/var/lib/dispatcher/repos",
+  "recipes": "/var/lib/dispatcher/recipes",
+  "trust": "/var/lib/dispatcher/catalog/trust"
+ }
+}

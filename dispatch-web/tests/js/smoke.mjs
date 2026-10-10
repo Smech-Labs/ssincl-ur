@@ -1,0 +1,258 @@
+// Renders every top-level route of bundle.js in node against recorded
+// responses and fails on an error body, a throw, or a fetch with no
+// fixture. Wire-shape bugs (a view reading the wrong envelope) show up
+// here the first time the route renders.
+//
+//   node tests/js/smoke.mjs                         replay the fixtures
+//   node tests/js/smoke.mjs --record http://127.0.0.1:8081
+//                                                   re-record them from a live dispatch-web
+//
+// Recording reads as the proxy's viewer; the token-gated cve, license and
+// malware reads need DW_TOKEN set to an operator token. Without it their
+// hand-written fixtures ("hand": true) are kept.
+
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { Document, Event, Node } from "./dom.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixtures = join(here, "fixtures");
+const recordBase = process.argv[2] === "--record" ? process.argv[3] : null;
+
+const ROUTES = [
+  "#/", "#/builds", "#/registries", "#/registries/base/recipes", "#/candidates", "#/catalog",
+  "#/closures", "#/designer", "#/convergence", "#/audit", "#/packages", "#/repos", "#/runs",
+  "#/stages", "#/trust", "#/upstreams", "#/search?q=zlib", "#/sets", "#/tests",
+  "#/compositions", "#/images", "#/reproducibility", "#/supply-chain",
+  "#/topology", "#/license", "#/cve", "#/malware", "#/reference", "#/recipes/new",
+];
+
+const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
+
+// Recorded bodies are cut to a few rows each so the fixtures stay small;
+// a view renders five rows the same way it renders five thousand.
+function trim(v) {
+  if (Array.isArray(v)) return v.slice(0, 5).map(trim);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, trim(x)]));
+  if (typeof v === "string" && v.length > 4000) return v.slice(0, 4000);
+  return v;
+}
+
+function response(status, rec) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: String(status),
+    headers: { get: () => null },
+    json: async () => (rec.json !== undefined ? rec.json : JSON.parse(rec.text)),
+    text: async () => (rec.text !== undefined ? rec.text : JSON.stringify(rec.json)),
+  };
+}
+
+const missing = new Set();
+let gate = null; // (path) -> Promise | null: holds a response back for the race case
+
+async function fetchStub(path, init) {
+  const method = (init && init.method) || "GET";
+  if (method !== "GET") throw new Error(`a render sent ${method} ${path}`);
+  const held = gate && gate(path);
+  if (held) await held;
+  const file = join(fixtures, fixtureName(path));
+  if (recordBase) {
+    const r = await fetch(recordBase + path, { headers: (init && init.headers) || {} });
+    const body = await r.text();
+    if (r.status === 401 || r.status === 403) {
+      try {
+        const kept = JSON.parse(readFileSync(file, "utf8"));
+        if (kept.hand) return response(kept.status, kept);
+      } catch (_) {
+        // no hand-written fixture: record the refusal
+      }
+    }
+    let rec;
+    try {
+      rec = { status: r.status, json: trim(JSON.parse(body)) };
+    } catch (_) {
+      rec = { status: r.status, text: body.slice(0, 4000) };
+    }
+    const ascii = JSON.stringify({ path, ...rec }, null, 1)
+      .replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    writeFileSync(file, `${ascii}\n`);
+    return response(rec.status, rec);
+  }
+  let rec;
+  try {
+    rec = JSON.parse(readFileSync(file, "utf8"));
+  } catch (_) {
+    missing.add(path);
+    return response(599, { json: { error: "fixture", reason: `no fixture for ${path}` } });
+  }
+  return response(rec.status, rec);
+}
+
+function makeWindow() {
+  const document = new Document();
+  const main = document.createElement("main");
+  main.id = "main";
+  for (const id of ["fpbox", "convbox", "slotbox", "tokenbox", "diskfree"]) {
+    const s = document.createElement("span");
+    s.id = id;
+    document.body.appendChild(s);
+  }
+  document.body.appendChild(main);
+  const store = new Map();
+  const listeners = new Map();
+  const w = {
+    document,
+    Node,
+    Event,
+    console,
+    URL,
+    URLSearchParams,
+    Promise,
+    fetch: fetchStub,
+    location: { hash: "", href: "http://dispatch.test/", origin: "http://dispatch.test" },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    navigator: { clipboard: { writeText: async () => {} } },
+    history: { replaceState() {}, pushState() {} },
+    EventSource: class {
+      constructor(url) { this.url = url; }
+      addEventListener() {}
+      close() {}
+    },
+    setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return t; },
+    clearTimeout,
+    setInterval: (fn, ms) => { const t = setInterval(fn, ms); t.unref(); return t; },
+    clearInterval,
+    requestAnimationFrame: (fn) => setImmediate(fn),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    innerWidth: 1280,
+    innerHeight: 800,
+    scrollY: 0,
+    scrollTo() {},
+    addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+    removeEventListener: (t, fn) => { listeners.set(t, (listeners.get(t) || []).filter((f) => f !== fn)); },
+    alert() {},
+    confirm: () => false,
+    prompt: () => null,
+  };
+  w.window = w;
+  w.globalThis = w;
+  return w;
+}
+
+function load() {
+  const win = makeWindow();
+  const src = readFileSync(join(here, "../../static/bundle.js"), "utf8");
+  const anchor = '  if (document.readyState === "loading") {';
+  const at = src.lastIndexOf(anchor);
+  if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
+  const hook =
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError };\n";
+  vm.createContext(win);
+  vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
+  return win;
+}
+
+const failures = [];
+const check = (ok, what) => { if (!ok) failures.push(what); };
+
+// div.err is renderError's block; a bare .err also styles counts.
+const errorText = (main) =>
+  main.querySelectorAll("div.err").map((e) => e.textContent).filter(Boolean);
+
+async function render(win, hash) {
+  win.location.hash = hash;
+  await win.__dw.route();
+  return win.document.getElementById("main");
+}
+
+async function main() {
+  if (recordBase) {
+    mkdirSync(fixtures, { recursive: true });
+    for (const f of readdirSync(fixtures)) {
+      if (!JSON.parse(readFileSync(join(fixtures, f), "utf8")).hand) rmSync(join(fixtures, f));
+    }
+  }
+  const win = load();
+  if (recordBase && process.env.DW_TOKEN) win.localStorage.setItem("ur.designer.token", process.env.DW_TOKEN);
+  for (const hash of ROUTES) {
+    try {
+      const m = await render(win, hash);
+      const errs = errorText(m);
+      check(!errs.length, `${hash}: error body: ${errs.join(" | ")}`);
+      check(m.textContent.trim() !== "loading...", `${hash}: never painted`);
+    } catch (e) {
+      check(false, `${hash}: threw: ${(e && e.stack) || e}`);
+    }
+  }
+  if (recordBase) {
+    console.log(`recorded ${readdirSync(fixtures).length} fixtures`);
+    if (failures.length) console.error(`while recording:\n${failures.join("\n")}`);
+    return;
+  }
+
+  // A slow older route must not paint over a newer one.
+  const alone = (await render(win, "#/registries")).textContent;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  gate = (p) => (p.startsWith("/api/v1/jobs") ? held : null);
+  win.location.hash = "#/builds";
+  const slow = win.__dw.route();
+  await new Promise((r) => setImmediate(r));
+  gate = null;
+  const fast = render(win, "#/registries");
+  await fast;
+  release();
+  await slow;
+  check(win.document.getElementById("main").textContent === alone, "race: the older #/builds painted over #/registries");
+
+  const d = win.__dw;
+  check(d.safeUrl("javascript:alert(1)") === null, "safeUrl let javascript: through");
+  check(d.safeUrl("data:text/html,x") === null, "safeUrl let data: through");
+  check(d.safeUrl("https://nvd.nist.gov/x") === "https://nvd.nist.gov/x", "safeUrl refused https");
+  check(d.safeUrl(42) === null, "safeUrl took a non-string");
+  const at = (t) => JSON.stringify(d.auditTarget(t));
+  check(at("dev//registries/dev/recipes/zlib") === '{"kind":"recipe","recipe":"zlib","registry":"dev"}', `auditTarget recipe: ${at("dev//registries/dev/recipes/zlib")}`);
+  check(at("scratch//x/recipes/zlib/") === '{"kind":"recipe","recipe":"zlib","registry":null}', "auditTarget scratch recipe");
+  check(at("/candidates/zlib/01J00000000000000000000000") === '{"kind":"candidate","recipe":"zlib"}', "auditTarget candidate");
+  check(at("image-test/01J00000000000000000000000") === '{"kind":"image-test","id":"01J00000000000000000000000"}', "auditTarget image-test");
+  check(at("/api/v1/jobs/J-1?x") === '{"kind":"job","id":"J-1"}', "auditTarget job");
+  check(d.auditTarget("nonsense") === null && d.auditTarget(null) === null, "auditTarget took junk");
+  const ref = d.recipeRefFromSourceKey("git/dev/recipes/a+b/recipe.toml");
+  check(ref && ref.registry === "dev" && ref.name === "a+b" && ref.href === "#/registries/dev/recipes/a%2Bb", "recipeRefFromSourceKey");
+  check(d.recipeRefFromSourceKey("dev/recipes/zlib/other.toml") === null, "recipeRefFromSourceKey took a non-recipe path");
+
+  const stubbed = (status, json) => async () => response(status, { json });
+  win.fetch = stubbed(404, {});
+  let r = await d.localGet("/local/x");
+  check(!r.ok && r.status === 404 && r.reason === "not configured", `localGet 404: ${JSON.stringify(r)}`);
+  r = await d.localGet("/local/x", "not found");
+  check(r.reason === "not found", "localGet 404 with notFound");
+  win.fetch = stubbed(500, { error: "io", reason: "disk on fire" });
+  r = await d.localGet("/local/x");
+  check(!r.ok && r.status === 500 && r.reason === "disk on fire" && r.body.error === "io", `localGet 500: ${JSON.stringify(r)}`);
+  win.fetch = async () => { throw new Error("offline"); };
+  r = await d.localGet("/local/x");
+  check(!r.ok && r.status === 0 && r.reason === "offline", "localGet network failure");
+  win.fetch = fetchStub;
+
+  for (const p of missing) failures.push(`no fixture for ${p}; re-record with --record`);
+  if (failures.length) {
+    console.error(`smoke: ${failures.length} failure(s)\n${failures.join("\n")}`);
+    process.exit(1);
+  }
+  console.log(`smoke: ${ROUTES.length} routes, race and helper checks passed`);
+}
+
+main().then(() => process.exit(0), (e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -1,0 +1,41 @@
+{
+ "path": "/api/v1/audit?limit=200",
+ "status": 200,
+ "json": [
+  {
+   "ts": "2026-10-10T18:25:47.428034588Z",
+   "subject": "designer",
+   "action": "dispatch",
+   "target": "scratch//var/lib/dispatcher/designer/candidates/kplotting/01M4KH0JV3V2EQVRZK9MNGXXR8",
+   "token_claims_hash": "767d5797b360c044"
+  },
+  {
+   "ts": "2026-10-10T18:25:45.176867758Z",
+   "subject": "designer",
+   "action": "dispatch",
+   "target": "scratch//var/lib/dispatcher/designer/candidates/ki18n/01M4KH0BZVJ8KR00EA8J4V00M9",
+   "token_claims_hash": "767d5797b360c044"
+  },
+  {
+   "ts": "2026-10-10T18:25:42.658670985Z",
+   "subject": "designer",
+   "action": "dispatch",
+   "target": "scratch//var/lib/dispatcher/designer/candidates/kholidays/01M4KH0H8PAQD95AG7JWCDHBHK",
+   "token_claims_hash": "767d5797b360c044"
+  },
+  {
+   "ts": "2026-10-10T18:25:40.285885926Z",
+   "subject": "designer",
+   "action": "dispatch",
+   "target": "scratch//var/lib/dispatcher/designer/candidates/kguiaddons/01M4KH0AAB5791Y690FSDEV4PC",
+   "token_claims_hash": "767d5797b360c044"
+  },
+  {
+   "ts": "2026-10-10T18:25:37.962912753Z",
+   "subject": "designer",
+   "action": "dispatch",
+   "target": "scratch//var/lib/dispatcher/designer/candidates/kdbusaddons/01M4KH0CXKE3QQ8ZTF0HCGWB1Q",
+   "token_claims_hash": "767d5797b360c044"
+  }
+ ]
+}

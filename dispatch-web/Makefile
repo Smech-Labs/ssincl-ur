@@ -27,9 +27,10 @@ editor-typecheck: editor-install
 editor-clean:
 	rm -rf editor/node_modules
 
-# The bundle's syntax and security invariants, as tests/bundle_lint.rs also
-# holds them in `cargo test`: a syntax error in bundle.js ships as a blank
-# page.
+# The bundle's syntax and security invariants, and every route rendered in
+# node against recorded responses (tests/js/smoke.mjs), as
+# tests/bundle_lint.rs also holds them in `cargo test`: a syntax error in
+# bundle.js ships as a blank page.
 check:
 	node --check static/bundle.js
 	cargo test -p dispatch-web --test bundle_lint

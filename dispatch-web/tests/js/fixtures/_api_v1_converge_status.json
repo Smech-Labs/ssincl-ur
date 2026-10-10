@@ -1,0 +1,44 @@
+{
+ "path": "/api/v1/converge/status",
+ "status": 200,
+ "json": [
+  {
+   "registry": "base",
+   "repo": "Sandcastle-Base",
+   "built": [
+    "acl",
+    "attr",
+    "audit",
+    "autoconf",
+    "automake"
+   ],
+   "buildable": [],
+   "blocked": [],
+   "suppressed": []
+  },
+  {
+   "registry": "common",
+   "repo": "Sandcastle-Common",
+   "built": [
+    "NetworkManager",
+    "SDL2",
+    "abseil-cpp",
+    "accountsservice",
+    "acme"
+   ],
+   "buildable": [],
+   "blocked": [],
+   "suppressed": []
+  },
+  {
+   "registry": "buildroot",
+   "repo": "",
+   "error": "no stage repo realizes registry 'buildroot'",
+   "unrealized": true,
+   "built": [],
+   "buildable": [],
+   "blocked": [],
+   "suppressed": []
+  }
+ ]
+}

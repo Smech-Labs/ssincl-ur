@@ -175,3 +175,20 @@ fn the_shell_and_bundle_are_ascii() {
         assert!(bad.is_empty(), "non-ASCII:\n{}", bad.join("\n"));
     }
 }
+
+/// Every top-level route rendered in node against recorded responses,
+/// plus a route race and the pure helpers: tests/js/smoke.mjs. Skipped
+/// where node is not installed.
+#[test]
+fn every_route_renders_against_recorded_responses() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/js/smoke.mjs");
+    match std::process::Command::new("node").arg(&p).output() {
+        Ok(out) => assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(e) => eprintln!("skipping: node not runnable: {e}"),
+    }
+}

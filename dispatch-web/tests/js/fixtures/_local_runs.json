@@ -1,0 +1,74 @@
+{
+ "path": "/local/runs",
+ "status": 200,
+ "json": {
+  "repo_root": "/var/lib/dispatcher/repos",
+  "runs": [
+   {
+    "run_id": "01M4KG2Q05KY8HWYJA3EB7S4X0",
+    "repo": "Sandcastle/Common",
+    "manifest_present": true,
+    "manifest_sig_present": false,
+    "mtime_ms": 1791656362940,
+    "recipes": [
+     "kcoreaddons"
+    ],
+    "recipes_total": 1,
+    "recipes_ok": 1,
+    "recipes_fail": 0
+   },
+   {
+    "run_id": "01M4KG4PGQCG2EVJJYY1E74FDQ",
+    "repo": "Sandcastle/Common",
+    "manifest_present": true,
+    "manifest_sig_present": false,
+    "mtime_ms": 1791656073708,
+    "recipes": [
+     "syntax-highlighting"
+    ],
+    "recipes_total": 1,
+    "recipes_ok": 1,
+    "recipes_fail": 0
+   },
+   {
+    "run_id": "01M4KG2PZ10WW33BB5E07PHXMH",
+    "repo": "Sandcastle/Common",
+    "manifest_present": true,
+    "manifest_sig_present": false,
+    "mtime_ms": 1791656060049,
+    "recipes": [
+     "kconfig"
+    ],
+    "recipes_total": 1,
+    "recipes_ok": 1,
+    "recipes_fail": 0
+   },
+   {
+    "run_id": "01M4KG7S8WBWWP5VYDRW1PVHZY",
+    "repo": "Sandcastle/Common",
+    "manifest_present": true,
+    "manifest_sig_present": false,
+    "mtime_ms": 1791655999938,
+    "recipes": [
+     "threadweaver"
+    ],
+    "recipes_total": 1,
+    "recipes_ok": 1,
+    "recipes_fail": 0
+   },
+   {
+    "run_id": "01M4KG4N8DA3604ZMGM90VSMYJ",
+    "repo": "Sandcastle/Common",
+    "manifest_present": true,
+    "manifest_sig_present": false,
+    "mtime_ms": 1791655926589,
+    "recipes": [
+     "kitemmodels"
+    ],
+    "recipes_total": 1,
+    "recipes_ok": 1,
+    "recipes_fail": 0
+   }
+  ]
+ }
+}

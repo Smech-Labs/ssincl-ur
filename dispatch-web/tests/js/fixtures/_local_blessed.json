@@ -1,0 +1,15 @@
+{
+ "path": "/local/blessed",
+ "status": 200,
+ "json": {
+  "blessed": [
+   "Buildroot-1.5",
+   "Buildroot-2.5",
+   "Buildroot-3.4",
+   "Buildroot-4.5",
+   "Buildroot-5.5"
+  ],
+  "current": "Buildroot-6.4",
+  "source": "/etc/dispatcher/blessed-bases.list"
+ }
+}

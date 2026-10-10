@@ -1,0 +1,15 @@
+{
+ "path": "/api/v1/repro-tests/summary",
+ "status": 200,
+ "json": {
+  "builds": 1722,
+  "counts": {
+   "reproduced": 1721,
+   "diverged": 0,
+   "incomplete": 1,
+   "error": 9
+  },
+  "hosts": 2,
+  "latest_report_at": "2026-10-10T18:15:23Z"
+ }
+}

@@ -1,0 +1,46 @@
+{
+ "path": "/api/v1/image-tests/builds?composition=baremetal&limit=500",
+ "status": 200,
+ "json": [
+  {
+   "composition": "baremetal",
+   "build_id": "01M4KCKR6X1KWDQVEWJV9VMBN6",
+   "reporting": 1,
+   "passing": 0,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T18:00:09Z"
+  },
+  {
+   "composition": "baremetal",
+   "build_id": "01M4J9W0AWD8XNRJA0G9TNWH91",
+   "reporting": 1,
+   "passing": 0,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T07:51:34Z"
+  },
+  {
+   "composition": "baremetal",
+   "build_id": "01M4J6CFJP8HQN0CPB29BH9TD3",
+   "reporting": 1,
+   "passing": 0,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T06:52:33Z"
+  },
+  {
+   "composition": "baremetal",
+   "build_id": "01M4J2XXE371NKXCDSR1MWEXD8",
+   "reporting": 1,
+   "passing": 0,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-10-10T05:09:10Z"
+  }
+ ]
+}
