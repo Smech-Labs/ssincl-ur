@@ -613,6 +613,15 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         artifacts: Vec::new(),
     };
     m.insert(s("ReproTestReport"), Shape::Object(keys(&rreport)));
+    let rrejected = ReproTestRejected { record: "3".repeat(64), name: "jq".into(), why: "w".into() };
+    m.insert(s("ReproTestRejected"), Shape::Object(keys(&rrejected)));
+    let ringest = ReproTestIngestResponse {
+        run_id: "r".into(),
+        complete: true,
+        missing: Vec::new(),
+        rejected: vec![rrejected],
+    };
+    m.insert(s("ReproTestIngestResponse"), Shape::Object(keys(&ringest)));
     let rcounts = ReproTestCounts { reproduced: 1, ..Default::default() };
     m.insert(s("ReproTestCounts"), Shape::Object(keys(&rcounts)));
     let rsummary = ReproTestRunSummary {

@@ -382,17 +382,17 @@ paths:
           description: Already recorded, identical.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ImageTestIngestResponse' }
+              schema: { $ref: '#/components/schemas/ReproTestIngestResponse' }
         '201':
           description: Recorded.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/ImageTestIngestResponse' }
+              schema: { $ref: '#/components/schemas/ReproTestIngestResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422':
-          description: A result names a record no repo here publishes, or not its recipe.
+          description: A result names a record but not its recipe, or no repo here publishes any result's record.
     get:
       summary: One reproducibility test run, with its report
       responses:
@@ -1445,6 +1445,29 @@ components:
         artifacts:
           type: array
           items: { $ref: '#/components/schemas/ImageTestArtifact' }
+
+    ReproTestIngestResponse:
+      type: object
+      required: [run_id, complete, missing, rejected]
+      properties:
+        run_id:   { type: string }
+        complete: { type: boolean }
+        missing:
+          type: array
+          description: sha256 of every declared artifact the store does not hold yet.
+          items: { type: string }
+        rejected:
+          type: array
+          description: Results not recorded because no repo here publishes their record any more.
+          items: { $ref: '#/components/schemas/ReproTestRejected' }
+
+    ReproTestRejected:
+      type: object
+      required: [record, name, why]
+      properties:
+        record: { type: string }
+        name:   { type: string }
+        why:    { type: string }
 
     ReproTestCounts:
       type: object
