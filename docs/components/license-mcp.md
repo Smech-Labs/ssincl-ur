@@ -338,6 +338,13 @@ async runtime, mirroring `designer-api`. At startup a missing
 templates (run `license-api seed-reference`); any other error reading it
 refuses to start.
 
+`license-api seed-reference [--if-empty]` (also run by `dispatch init`)
+unpacks the SPDX texts and the compiled-in `LicenseRef-*` bodies into a
+sibling staging directory and renames it over `reference/` only once
+both are complete. A fetch that fails partway leaves the live directory
+untouched, so `--if-empty` never mistakes a partial set for a seeded one.
+A re-seed replaces the whole directory: a text SPDX dropped goes with it.
+
 Authorization uses the shared `dispatch-token` crate (PASETO verify +
 role check). The corpus is **global**, not registry-scoped, so only the
 role is checked -- no registry/stage-repo scope target. The decision

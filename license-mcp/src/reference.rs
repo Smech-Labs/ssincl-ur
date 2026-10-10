@@ -42,7 +42,6 @@ pub fn is_seeded(dir: &Path) -> bool {
 }
 
 pub fn seed(dir: &Path, url: &str) -> Result<Seeded, Error> {
-    create_dir(dir)?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(120))
@@ -52,14 +51,31 @@ pub fn seed(dir: &Path, url: &str) -> Result<Seeded, Error> {
         url: url.to_string(),
         reason: e.to_string(),
     })?;
-    let spdx = seed_from_tarball(resp.into_reader(), dir, url)?;
-    let custom = write_custom(dir)?;
-    Ok(Seeded { spdx, custom })
+    seed_from_reader(resp.into_reader(), dir, url)
+}
+
+/// Unpacks the tarball and the custom texts into a sibling staging dir and
+/// swaps it in only once both are complete, so a stream cut short leaves
+/// `dir` exactly as it was (and `is_seeded` false on a fresh node).
+pub fn seed_from_reader<R: Read>(reader: R, dir: &Path, url: &str) -> Result<Seeded, Error> {
+    let stage = sibling(dir, "seed")?;
+    remove_tree(&stage)?;
+    let staged = (|| {
+        let spdx = seed_from_tarball(reader, &stage, url)?;
+        let custom = write_custom(&stage)?;
+        Ok(Seeded { spdx, custom })
+    })();
+    match staged {
+        Ok(n) => swap_in(&stage, dir).map(|()| n),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            Err(e)
+        }
+    }
 }
 
 /// Copies every `*/text/<id>.txt` of a license-list-data `.tar.gz` into
-/// `dir`, by basename only. Each file lands by rename so a live reader
-/// never sees a torn text.
+/// `dir`, by basename only.
 pub fn seed_from_tarball<R: Read>(reader: R, dir: &Path, url: &str) -> Result<usize, Error> {
     create_dir(dir)?;
     let fetch_err = |e: std::io::Error| Error::Fetch {
@@ -124,6 +140,45 @@ fn create_dir(dir: &Path) -> Result<(), Error> {
         path: dir.display().to_string(),
         source,
     })
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.display().to_string();
+    move |source| Error::Io { path, source }
+}
+
+fn sibling(dir: &Path, tag: &str) -> Result<PathBuf, Error> {
+    let name = dir.file_name().ok_or_else(|| Error::Io {
+        path: dir.display().to_string(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "no directory name"),
+    })?;
+    Ok(dir.with_file_name(format!(".{}.{tag}-{}", name.to_string_lossy(), std::process::id())))
+}
+
+fn remove_tree(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(path)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// The window between the two renames shows no dir at all, which reads as
+/// unseeded (bundled fallback, `--if-empty` re-seeds), never as a partial set.
+fn swap_in(stage: &Path, dir: &Path) -> Result<(), Error> {
+    let old = sibling(dir, "old")?;
+    remove_tree(&old)?;
+    let had_old = dir.exists();
+    if had_old {
+        std::fs::rename(dir, &old).map_err(io_err(dir))?;
+    }
+    if let Err(e) = std::fs::rename(stage, dir) {
+        if had_old {
+            let _ = std::fs::rename(&old, dir);
+        }
+        let _ = std::fs::remove_dir_all(stage);
+        return Err(io_err(dir)(e));
+    }
+    if had_old { remove_tree(&old) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -215,6 +270,57 @@ mod tests {
         for (name, body) in CUSTOM_TEXTS {
             assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), *body);
         }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_truncated_stream_leaves_a_fresh_dir_unseeded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reference");
+        let big: Vec<u8> = (0..200_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        let tgz = tarball(&[("l/text/MIT.txt", b"mit"), ("l/text/Big.txt", &big)]);
+        let err = seed_from_reader(&tgz[..tgz.len() / 2], &dir, "u").unwrap_err();
+        assert!(matches!(err, Error::Fetch { .. }), "{err}");
+        assert!(!dir.exists());
+        assert!(!is_seeded(&dir));
+        assert!(names(tmp.path()).is_empty(), "staging dir left behind");
+    }
+
+    #[test]
+    fn a_truncated_stream_leaves_a_seeded_dir_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reference");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("Old.txt"), "old").unwrap();
+        let tgz = tarball(&[("l/text/MIT.txt", b"mit")]);
+        assert!(seed_from_reader(&tgz[..10], &dir, "u").is_err());
+        assert_eq!(names(&dir), ["Old.txt"]);
+        assert_eq!(names(tmp.path()), ["reference"]);
+    }
+
+    #[test]
+    fn a_full_stream_replaces_the_dir_with_every_text_plus_the_custom_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reference");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("Gone.txt"), "dropped upstream").unwrap();
+        let tgz = tarball(&[("l/text/MIT.txt", b"mit"), ("l/text/0BSD.txt", b"0bsd")]);
+        let n = seed_from_reader(tgz.as_slice(), &dir, "u").unwrap();
+        assert_eq!(n, Seeded { spdx: 2, custom: CUSTOM_TEXTS.len() });
+        let mut want = vec!["0BSD.txt".to_string(), "MIT.txt".to_string()];
+        want.extend(CUSTOM_TEXTS.iter().map(|(n, _)| n.to_string()));
+        want.sort();
+        assert_eq!(names(&dir), want);
+        assert_eq!(names(tmp.path()), ["reference"]);
+        assert!(is_seeded(&dir));
     }
 
     #[test]
