@@ -203,10 +203,11 @@
 
   // -- Modal dialogs ---------------------------------------------------
   //
-  // Promise-based replacements for window.prompt/confirm/alert. All
-  // three build on one shell: backdrop + dialog + header; Esc,
-  // backdrop-click, and the [x] dismiss, as does a hashchange (the
-  // router is about to replace the page). Dismissal resolves with the
+  // Promise-based replacements for window.prompt/confirm/alert. They
+  // and every review modal build on one shell: backdrop + dialog +
+  // header; Esc (to the topmost dialog only), backdrop-click, and the
+  // [x] dismiss, as does a hashchange (the router is about to replace
+  // the page). Dismissal resolves with the
   // cancel value so a pending decideBtn run() aborts quietly.
 
   // Dialogs open over the spot that was clicked (clamped to the
@@ -220,17 +221,24 @@
   // confirm-then-info, say -- must keep every dialog anchored to the
   // original click, not jump to wherever the previous one's button sat.
   let lastPointer = null;
-  let openDialogs = 0;
+  // Open backdrops, oldest first: only the topmost one takes keys, so
+  // one Esc closes a form opened over a review modal and not both.
+  const openDialogs = [];
   document.addEventListener(
     "mousedown",
     (ev) => {
-      if (openDialogs > 0) return;
+      if (openDialogs.length > 0) return;
       lastPointer = { x: ev.clientX, y: ev.clientY };
     },
     true,
   );
 
-  function dialogShell(title, onDismiss) {
+  // opts.cls: the dialog's size class (default the action dialog).
+  // opts.bare: no .modal-body; the caller appends its own parts to
+  // `dialog`. opts.anchored: false centres a large dialog instead of
+  // opening it at the pointer. opts.onKey: keys other than Esc.
+  function dialogShell(title, onDismiss, opts) {
+    const o = opts || {};
     let settled = false;
     const teardown = () => {
       document.removeEventListener("keydown", onKey);
@@ -243,16 +251,19 @@
       settled = true;
       teardown();
       backdrop.remove();
-      openDialogs -= 1;
+      openDialogs.splice(openDialogs.indexOf(backdrop), 1);
       return true;
     };
     const dismiss = () => {
-      if (finish()) onDismiss();
+      if (finish() && onDismiss) onDismiss();
     };
     const onKey = (ev) => {
+      if (openDialogs[openDialogs.length - 1] !== backdrop) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
         dismiss();
+      } else if (o.onKey) {
+        o.onKey(ev);
       }
     };
     const backdrop = h("div", {
@@ -261,10 +272,10 @@
         if (ev.target === ev.currentTarget) dismiss();
       },
     });
-    const body = h("div", { class: "modal-body" });
+    const body = o.bare ? null : h("div", { class: "modal-body" });
     const dialog = h(
       "div",
-      { class: "modal-dialog modal-action", role: "dialog" },
+      { class: `modal-dialog ${o.cls || "modal-action"}`, role: "dialog" },
       h(
         "div",
         { class: "modal-header" },
@@ -290,8 +301,8 @@
     document.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", dismiss);
     document.body.appendChild(backdrop);
-    openDialogs += 1;
-    if (lastPointer) {
+    openDialogs.push(backdrop);
+    if (lastPointer && o.anchored !== false) {
       const place = () => {
         const r = dialog.getBoundingClientRect();
         const pad = 8;
@@ -314,7 +325,7 @@
       // near the viewport edge leaves half the form off-screen.
       requestAnimationFrame(place);
     }
-    return { body, finish, dismiss };
+    return { body, dialog, finish, dismiss };
   }
 
   // modalForm({title, submitLabel, danger, fields}) resolves to a
@@ -3849,7 +3860,6 @@
       let openContents = null;
       if (nvr) {
         openContents = makeContentsModalOpener({
-          root,
           slot: outputsSlot,
           name: nvr.name,
           version: nvr.version,
@@ -7170,58 +7180,15 @@
   // server's bare sandbox CSP -- scriptless, in an opaque origin. Any
   // filtering is the report's own, done in CSS.
   async function openImageTestReports(composition, buildId) {
-    let closed = false;
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", close);
-      backdrop.remove();
-    };
-    const onKey = (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        close();
-      }
-    };
-    const backdrop = h("div", {
-      class: "modal-backdrop",
-      onclick: (ev) => {
-        if (ev.target === ev.currentTarget) close();
-      },
+    const shell = dialogShell(`${composition} ${buildId} -- test reports`, null, {
+      cls: "modal-itest-report",
+      bare: true,
+      anchored: false,
     });
     const picker = h("div", { class: "itest-runs" });
     const body = h("div", { class: "itest-report-body" }, renderLoading());
-    backdrop.appendChild(
-      h(
-        "div",
-        { class: "modal-dialog modal-itest-report", role: "dialog" },
-        h(
-          "div",
-          { class: "modal-header" },
-          h("h2", null, `${composition} ${buildId} -- test reports`),
-          h(
-            "a",
-            {
-              class: "modal-close",
-              href: "#",
-              title: "close",
-              "aria-label": "close",
-              onclick: (ev) => {
-                ev.preventDefault();
-                close();
-              },
-            },
-            "x",
-          ),
-        ),
-        picker,
-        body,
-      ),
-    );
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", close);
-    document.body.appendChild(backdrop);
+    shell.dialog.appendChild(picker);
+    shell.dialog.appendChild(body);
 
     const say = (msg) => {
       clear(body);
@@ -7249,7 +7216,7 @@
           .catch(() => null),
       ),
     );
-    if (closed) return;
+    if (!shell.dialog.isConnected) return;
 
     const tabLink = h("a", { class: "itest-open", target: "_blank", rel: "noopener noreferrer" }, "open in a tab");
     const buttons = runs.map((r, i) =>
@@ -9789,7 +9756,6 @@
       ) {
         const jobId = resolved.attempt.job_id;
         openContents = makeContentsModalOpener({
-          root,
           slot,
           name: t.name,
           version: String(t.version),
@@ -11393,7 +11359,6 @@
     // breadcrumb are kept in lockstep with the open modal by the shared
     // controller.
     const openContents = makeContentsModalOpener({
-      root,
       slot,
       name,
       version,
@@ -11651,83 +11616,25 @@
     return frag;
   }
 
-  // Modal containing one subpackage's contents listing. Pure DOM: the
-  // X, the backdrop, and Esc all call close(), which removes the node
-  // and invokes the caller's onClose -- no hash navigation, so the host
-  // page is not re-fetched or re-rendered. Returns { backdrop, close }
-  // so the caller can also dismiss it programmatically (e.g. when the
-  // operator picks a different subpackage). The onClose callback is
-  // where a caller wires whatever it wants close to mean: the
-  // package-detail page clears its in-page highlight; the
-  // designer-target page navigates the hash back to the bare view.
+  // Modal containing one subpackage's contents listing. Pure DOM: no
+  // hash navigation, so the host page is not re-fetched or re-rendered.
+  // close() also lets the caller dismiss it (e.g. when the operator
+  // picks a different subpackage); onClose is where the caller clears
+  // whatever it highlighted.
   function renderContentsModal(name, version, release, subpkg, onClose) {
-    const nvr = `${name}-${version}-${release}`;
-    let closed = false;
-    const teardown = () => {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", onHashChange);
-    };
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      teardown();
-      backdrop.remove();
-      if (onClose) onClose();
-    };
-    const backdrop = h(
-      "div",
-      {
-        class: "modal-backdrop",
-        onclick: (ev) => {
-          if (ev.target === ev.currentTarget) close();
-        },
-      },
-    );
-    const dialog = h(
-      "div",
-      { class: "modal-dialog modal-contents", role: "dialog" },
-    );
-    const header = h(
-      "div",
-      { class: "modal-header" },
-      h("h2", null, `${nvr} / ${subpkg}`),
-      h(
-        "a",
-        {
-          class: "modal-close",
-          href: "#",
-          title: "close",
-          "aria-label": "close",
-          onclick: (ev) => {
-            ev.preventDefault();
-            close();
-          },
-        },
-        "x",
-      ),
-    );
+    const shell = dialogShell(`${name}-${version}-${release} / ${subpkg}`, onClose, {
+      cls: "modal-contents",
+      bare: true,
+      anchored: false,
+    });
     const body = h("pre", { class: "contents-body" }, "loading...");
-    dialog.appendChild(header);
-    dialog.appendChild(body);
-    backdrop.appendChild(dialog);
-    const onKey = (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        close();
-      }
+    shell.dialog.appendChild(body);
+    return {
+      body,
+      close: () => {
+        if (shell.finish() && onClose) onClose();
+      },
     };
-    // A hash change means the SPA router is about to replace the whole
-    // view (the backdrop goes with it); just drop the document-level
-    // handlers so they don't outlive the modal. This does NOT call
-    // onClose -- the new route owns the page now, and for hash-driven
-    // callers firing onClose here would clobber the navigation.
-    const onHashChange = () => {
-      closed = true;
-      teardown();
-    };
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", onHashChange);
-    return { backdrop, close };
   }
 
   // Shared in-place contents-modal controller used by every view that
@@ -11739,7 +11646,7 @@
   // appended while the modal is open. `fetchText(subpkg)` supplies the
   // body. Returns openContents(subpkg).
   function makeContentsModalOpener(opts) {
-    const { root, slot, name, version, release, titleEl, fetchText } = opts;
+    const { slot, name, version, release, titleEl, fetchText } = opts;
     let activeModal = null;
     const setActiveSubpkg = (active) => {
       slot
@@ -11777,18 +11684,13 @@
         setTitleSubpkg(null);
       });
       activeModal = modal;
-      root.appendChild(modal.backdrop);
       fetchText(subpkg)
         .then((text) => {
-          const body = modal.backdrop.querySelector(".contents-body");
-          if (body) {
-            clear(body);
-            body.appendChild(contentsFragment(text, name));
-          }
+          clear(modal.body);
+          modal.body.appendChild(contentsFragment(text, name));
         })
         .catch((e) => {
-          const body = modal.backdrop.querySelector(".contents-body");
-          if (body) body.textContent = `(contents fetch failed: ${e})`;
+          modal.body.textContent = `(contents fetch failed: ${e})`;
         });
     };
   }
@@ -14499,24 +14401,8 @@
   // and, where askalono half-matched, the suggested SPDX. This is
   // the evidence a curator reads before resolving the aggregate.
   function openScanDetailModal(s) {
-    let closed = false;
-    const teardown = () => {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", onHashChange);
-    };
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
     let arrowNav = null; // set once the evidence body renders
     const onKey = (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        close();
-        return;
-      }
       if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
       // Leave cursor keys alone inside text fields.
       const t = ev.target;
@@ -14525,36 +14411,13 @@
       ev.preventDefault();
       arrowNav(ev.key === "ArrowLeft" ? -1 : 1, ev.shiftKey);
     };
-    const onHashChange = () => {
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
-    const backdrop = h("div", {
-      class: "modal-backdrop",
-      onclick: (ev) => {
-        if (ev.target === ev.currentTarget) close();
-      },
+    const shell = dialogShell(`${s.recipe} -- scan evidence`, null, {
+      cls: "modal-scan-detail",
+      bare: true,
+      anchored: false,
+      onKey,
     });
-    const header = h(
-      "div",
-      { class: "modal-header" },
-      h("h2", null, `${s.recipe} -- scan evidence`),
-      h(
-        "a",
-        {
-          class: "modal-close",
-          href: "#",
-          title: "close",
-          "aria-label": "close",
-          onclick: (ev) => {
-            ev.preventDefault();
-            close();
-          },
-        },
-        "x",
-      ),
-    );
+    const close = shell.finish;
     const body = h("div", { class: "scan-detail-body" }, renderLoading());
     // Booked terms for the resolve prefill come from THIS array, read
     // live at click time -- never re-fetched. Booking mutates these
@@ -14570,17 +14433,8 @@
             }),
           ])
         : null;
-    const dialog = h(
-      "div",
-      { class: "modal-dialog modal-scan-detail", role: "dialog" },
-      header,
-      body,
-      actions,
-    );
-    backdrop.appendChild(dialog);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", onHashChange);
-    document.body.appendChild(backdrop);
+    shell.dialog.appendChild(body);
+    if (actions) shell.dialog.appendChild(actions);
 
     apiGet(`/license/v1/scans/${encodeURIComponent(s.scan_id)}`)
       .then((d) => {
@@ -15561,59 +15415,17 @@
   // header snippet on the left, the canonical SPDX reference text on the
   // right, so the operator can eyeball the diff before promote/retire.
   // The truncated `snippet_head` in the table row isn't enough to judge
-  // a match. Pure DOM, attached to <body>: the backdrop is position-
-  // fixed full-screen, and Esc / backdrop-click / a route change all
-  // tear it down. Both panes load from the per-pattern detail endpoint
+  // a match. Built on dialogShell, so Esc / backdrop-click / a route
+  // change all tear it down. Both panes load from the per-pattern detail endpoint
   // (full snippet_text + corpus reference_text, null when the spdx has
   // no bundled template).
   function openLicenseCompareModal(p) {
-    let closed = false;
-    const teardown = () => {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("hashchange", onHashChange);
-    };
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
-    const onKey = (ev) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        close();
-      }
-    };
-    const onHashChange = () => {
-      closed = true;
-      teardown();
-      backdrop.remove();
-    };
-    const backdrop = h("div", {
-      class: "modal-backdrop",
-      onclick: (ev) => {
-        if (ev.target === ev.currentTarget) close();
-      },
+    const shell = dialogShell(`${p.spdx || "(no spdx)"} -- ${p.status}`, null, {
+      cls: "modal-license-compare",
+      bare: true,
+      anchored: false,
     });
-    const header = h(
-      "div",
-      { class: "modal-header" },
-      h("h2", null, `${p.spdx || "(no spdx)"} -- ${p.status}`),
-      h(
-        "a",
-        {
-          class: "modal-close",
-          href: "#",
-          title: "close",
-          "aria-label": "close",
-          onclick: (ev) => {
-            ev.preventDefault();
-            close();
-          },
-        },
-        "x",
-      ),
-    );
+    const close = shell.finish;
     const snippetPre = h("pre", { class: "compare-text" }, "loading...");
     const referencePre = h("pre", { class: "compare-text" }, "loading...");
     const body = h(
@@ -15649,17 +15461,10 @@
       }
       decisionBtns.push(decideBtn("retire", "no", () => licenseRetire(p), finishDecision));
     }
-    const dialog = h(
-      "div",
-      { class: "modal-dialog modal-license-compare", role: "dialog" },
-      header,
-      body,
-      decisionBtns.length ? h("div", { class: "modal-actions" }, decisionBtns) : null,
-    );
-    backdrop.appendChild(dialog);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", onHashChange);
-    document.body.appendChild(backdrop);
+    shell.dialog.appendChild(body);
+    if (decisionBtns.length) {
+      shell.dialog.appendChild(h("div", { class: "modal-actions" }, decisionBtns));
+    }
 
     apiGet(`/license/v1/patterns/${encodeURIComponent(p.id)}`)
       .then((d) => {
