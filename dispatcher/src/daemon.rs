@@ -683,30 +683,17 @@ async fn trust_heartbeat_loop(
     alerter: Arc<crate::alerts::Alerter>,
 ) {
     let period = std::time::Duration::from_secs(config.trust.heartbeat_interval_secs.max(1));
-    let mut interval = tokio::time::interval(period);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut memory = crate::heartbeat::HeartbeatMemory::default();
-    loop {
-        interval.tick().await;
+    blocking_state_loop("trust-heartbeat", period, move |memory: &mut crate::heartbeat::HeartbeatMemory| {
         let cfg = config_with_topology(&config, &topology);
-        let alerter = alerter.clone();
-        let mut held = std::mem::take(&mut memory);
-        let outcome = tokio::task::spawn_blocking(move || {
-            let t = crate::heartbeat::tick(&cfg.stage_repos, &cfg.trust, std::time::SystemTime::now(), &mut held);
-            for (name, r) in &t.refreshed {
-                eprintln!("trust-heartbeat: {name} re-signed ({:?}), timestamp expires {}", r.kind, r.timestamp_expires);
-            }
-            for alert in &t.alerts {
-                alerter.send(alert);
-            }
-            held
-        })
-        .await;
-        match outcome {
-            Ok(held) => memory = held,
-            Err(e) => eprintln!("trust-heartbeat: task join error: {e}"),
+        let t = crate::heartbeat::tick(&cfg.stage_repos, &cfg.trust, std::time::SystemTime::now(), memory);
+        for (name, r) in &t.refreshed {
+            eprintln!("trust-heartbeat: {name} re-signed ({:?}), timestamp expires {}", r.kind, r.timestamp_expires);
         }
-    }
+        for alert in &t.alerts {
+            alerter.send(alert);
+        }
+    })
+    .await
 }
 
 /// Probes each `[trust].probe_urls` public timestamp, so a dead mirror host or
@@ -718,27 +705,42 @@ async fn trust_probe_loop(
 ) {
     let period = std::time::Duration::from_secs(config.trust.probe_interval_secs.max(60));
     let ttl = std::time::Duration::from_secs(config.trust.timestamp_ttl_secs);
+    blocking_state_loop("trust-probe", period, move |memory: &mut crate::heartbeat::ProbeMemory| {
+        let cfg = config_with_topology(&config, &topology);
+        let roots = crate::heartbeat::local_public_roots(&cfg.stage_repos);
+        let now = std::time::SystemTime::now();
+        let urls = &cfg.trust.probe_urls;
+        for alert in crate::heartbeat::probe_pass(urls, &roots, now, ttl, memory, crate::heartbeat::fetch_timestamp) {
+            alerter.send(&alert);
+        }
+    })
+    .await
+}
+
+/// Runs `pass` on a blocking thread every `period`, first tick immediate,
+/// carrying `state` from one pass to the next. A pass that panics loses the
+/// state, which only resets its repeat schedule.
+async fn blocking_state_loop<S, F>(name: &'static str, period: std::time::Duration, pass: F)
+where
+    S: Default + Send + 'static,
+    F: Fn(&mut S) + Send + Sync + 'static,
+{
+    let pass = Arc::new(pass);
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut memory = crate::heartbeat::ProbeMemory::new();
+    let mut state = S::default();
     loop {
         interval.tick().await;
-        let cfg = config_with_topology(&config, &topology);
-        let alerter = alerter.clone();
-        let mut held = std::mem::take(&mut memory);
-        let outcome = tokio::task::spawn_blocking(move || {
-            let roots = crate::heartbeat::local_public_roots(&cfg.stage_repos);
-            let now = std::time::SystemTime::now();
-            let urls = &cfg.trust.probe_urls;
-            for alert in crate::heartbeat::probe_pass(urls, &roots, now, ttl, &mut held, crate::heartbeat::fetch_timestamp) {
-                alerter.send(&alert);
-            }
+        let pass = pass.clone();
+        let mut held = std::mem::take(&mut state);
+        match tokio::task::spawn_blocking(move || {
+            pass(&mut held);
             held
         })
-        .await;
-        match outcome {
-            Ok(held) => memory = held,
-            Err(e) => eprintln!("trust-probe: task join error: {e}"),
+        .await
+        {
+            Ok(held) => state = held,
+            Err(e) => eprintln!("{name}: task join error: {e}"),
         }
     }
 }
@@ -1694,6 +1696,19 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_loop_carries_its_state_into_the_next_pass() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let task = tokio::spawn(blocking_state_loop("test", std::time::Duration::from_millis(5), move |n: &mut u32| {
+            *n += 1;
+            let _ = tx.lock().unwrap().send(*n);
+        }));
+        let seen: Vec<u32> = (0..3).map(|_| rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).collect();
+        task.abort();
+        assert_eq!(seen, [1, 2, 3]);
+    }
+
     use super::*;
     use crate::state_sqlite::SqliteStateStore;
     use autobuilder_api::{
