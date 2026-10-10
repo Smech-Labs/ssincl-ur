@@ -2,7 +2,7 @@
 
 **Layer:** Ops tooling (trust)
 **Sizing:** S (~1 week)
-**Status:** MVP (2026-10-02); bolero harnesses not yet written
+**Status:** MVP (2026-10-02); bolero harnesses in test-fuzz since 2026-10-09
 
 ## Purpose
 
@@ -45,12 +45,18 @@ root-ceremony --version
 
 - **`init`** generates the root key and writes every backup:
   - `<DIR>/root-key.enc` on each stick, under a passphrase asked twice
-    (12 characters at least). Each file is read back and decrypted before
-    the command moves on.
+    (12 characters at least). Each file is first written as
+    `root-key.enc.partial`, read back and decrypted, and renamed into place
+    only after both sheets have been typed back, so an interrupted run never
+    leaves a key with no paper backup; the rerun removes the partial file.
+    The read-back is served from the page cache, so it proves the write
+    call, not the stick: a dead stick is found by the `check` drill.
   - The two paper shares, shown one at a time. Each is typed back in from
     the hand-written copy before the next is shown, so a sheet that does
     not read is found at the table, not in a disaster.
   - Prints the public key and keyid.
+  - Runs only at a terminal: in script mode every prompt and line goes to
+    stdout, and here those lines are the shares.
 - **`check`** restores the key from a stick or from both sheets and prints its
   keyid. It is the two-yearly backup drill. With `--seed-file` it names the key
   a dispatcher seed holds, before that seed co-signs or is shredded.
@@ -67,11 +73,24 @@ root-ceremony --version
   - Expiry defaults to 730 days.
   - Refuses a key that is neither a root key of the current root nor being
     made one, which catches the wrong stick.
+  - The current root comes off the build host, which may be the reason for
+    the ceremony. When the signing key is already a root key of it, the file
+    must carry that key's own valid signature (every version since the
+    cutover does), and a root role naming any other key is refused unless
+    `--root-key` names the new one. The file's SHA-256 is printed to compare
+    with the published fingerprint.
+  - Refuses a result in which an online role shares a key with the root
+    role, in either direction.
+  - Prints the laptop's clock, to compare with a watch: the laptop has no
+    network and no NTP. A new expiry earlier than the current root's asks
+    for a typed `earlier` before the usual `yes`.
   - Refuses a role whose threshold is not 1. Multi-signer is not built.
 - **`cosign`** adds this key's signature to an existing root, rewritten in
   place by tmp + rename. `--seed-file` reads a 64-hex seed as the dispatcher
   stores it: the cutover's v1 key on the build host, where that key lives
-  and must not travel.
+  and must not travel. With `--previous`, the root must be that version's
+  successor: a root-key signature on a second, different N+1 is a fork. An
+  expired root is refused.
 - **`clerk-new`** mints a clerk on the build host: a fresh seed written to
   `--out` as 64 hex characters and a newline, the dispatcher's `<repo>.seed`
   format, mode 0600, never over an existing file. It also writes the public
@@ -84,11 +103,13 @@ root-ceremony --version
   verifies on its own and lacks only the previous version's root signature
   is reported as waiting for that signature, not as a failure: it is the
   expected state after `sign` in a ceremony whose old root key co-signs
-  elsewhere. `verify` still exits non-zero for it.
+  elsewhere. `verify` still exits non-zero for it. A root whose `expires`
+  is not after the clock is reported EXPIRED and does not verify; every
+  report says how many days it has left.
 
 Prompts, passphrases and share lines go through `/dev/tty`, with echo off for
 the passphrase. When stdin is not a terminal, every prompt reads a line from
-stdin instead, which is what tests use.
+stdin instead, which is what tests use; `init` refuses that mode.
 
 ## Formats
 
@@ -136,9 +157,13 @@ Sheet A is 32 random bytes; sheet B is the seed XOR sheet A.
 - The seed is never written in plaintext: not to a file, and not to stdout
   outside the terminal session that displays a share.
 - Seed, shares, passphrase and derived key live in `Zeroizing` buffers.
-- Every file written goes down by tmp + fsync + rename.
-- Every root `sign` or `cosign` writes is re-read and passed through
-  `pkg_tuf::verify_root` before the command reports success.
+- Every file written goes down by tmp + fsync + rename, never over an
+  existing file unless it is `cosign`'s own target (`renameat2`
+  `RENAME_NOREPLACE`), and the tmp is removed on every error path.
+- Every root `sign` or `cosign` writes is re-read and reported through
+  `pkg_tuf::verify_root`. The report is printed, not a gate: `sign` in a
+  root-key rotation legitimately ends short of the old key's signature.
+  Only `verify` turns the verdict into an exit status.
 
 ## Test requirements
 
@@ -155,7 +180,13 @@ Crypto class ([`design/testing.md`](../design/testing.md)):
   with one signature; the v1 cutover verifies only after the old key
   cosigns; a root-key rotation needs both; the wrong key is refused before
   anything is written; an existing output is never overwritten.
-- `bolero` harnesses on the key-file and share-line parsers.
+- Hostile inputs, as a compromised build host would hand them over: a
+  predecessor signed only by an extra root key it lists, one naming two
+  root keys, a clerk equal to the root key, a laptop clock in 2000, an
+  expired root, and a `cosign` of a root that does not succeed
+  `--previous` are each refused before anything is written.
+- `bolero` harnesses on the key-file and share-line parsers
+  (`test-fuzz/harnesses/root-ceremony-keyfile`, `root-ceremony-share-line`).
 
 ## Out of scope
 

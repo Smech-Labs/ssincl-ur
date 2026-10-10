@@ -106,6 +106,19 @@ root-ceremony check --key /mnt/b/root-key.enc      # exercise the other stick to
 `sign` writes `<N+1>.root.json` beside the old one and should report VERIFIES as
 the successor of version N.
 
+`sign` prints the SHA-256 of the `--root` file before it asks for `yes`. Compare
+it with the one written down at the end of the last ceremony: the transfer
+stick comes from the build host, and a ceremony after a suspected compromise is
+exactly when that file cannot be trusted. Then write down the new one, on paper
+kept with the sheets:
+
+```sh
+sha256sum /mnt/transfer/Base/$((N + 1)).root.json
+```
+
+`sign` also prints the laptop's clock; check it against a watch before typing
+`yes`. These checks need a `root-ceremony` from 2026-10-09 or later.
+
 Back on the build host, per repo: install the new seed over the live one
 (`install -m 600 -o dispatch -g dispatch keys/next/<repo>.seed keys/<repo>.seed`),
 `POST /api/v1/layout/reload-trust`, then `POST
