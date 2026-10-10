@@ -59,7 +59,7 @@ pub fn validate_index_pattern(pattern: &str, index_url: &str) -> Result<(), Erro
 }
 pub use branch::BranchEvidence;
 pub use watch::{
-    Outcome, Report, Scheduler, assess_bump, bump_to_version_store, observe, latest_of, poll_once,
+    Outcome, Report, Scheduler, assess_bump, bump_to_version_store, observe, observe_with, latest_of, poll_once,
     poll_once_with, submit_once, submit_once_store, submit_once_with, watch_db,
 };
 pub use status::StatusRecord;

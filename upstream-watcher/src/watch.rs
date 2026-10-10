@@ -551,8 +551,13 @@ pub fn latest_of<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a 
 /// param (an anitya package nobody maps, an index regex matching
 /// nothing), as distinct from a transport error.
 pub fn observe(config: &WatchConfig) -> Result<Vec<String>, Error> {
-    let fetcher = UreqFetcher::new();
-    poll_history(&config.source_kind, &config.upstream_url, &fetcher)
+    observe_with(config, &UreqFetcher::new())
+}
+
+/// [`observe`] through an explicit [`Fetcher`], so recorded responses can
+/// drive the history parsers offline.
+pub fn observe_with(config: &WatchConfig, fetcher: &dyn Fetcher) -> Result<Vec<String>, Error> {
+    poll_history(&config.source_kind, &config.upstream_url, fetcher)
 }
 
 fn poll_history(

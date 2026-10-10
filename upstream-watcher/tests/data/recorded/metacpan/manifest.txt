@@ -1,0 +1,2 @@
+200	0.body	https://fastapi.metacpan.org/v1/release/Class-Inspector
+200	1.body	https://fastapi.metacpan.org/v1/release/versions/Class-Inspector

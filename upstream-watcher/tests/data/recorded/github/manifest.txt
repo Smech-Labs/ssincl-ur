@@ -1,0 +1,2 @@
+200	0.body	https://api.github.com/repos/rhash/RHash/releases/latest
+200	1.body	https://api.github.com/repos/rhash/RHash/tags?per_page=100

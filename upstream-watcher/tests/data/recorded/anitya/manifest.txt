@@ -1,0 +1,2 @@
+200	0.body	https://release-monitoring.org/api/v2/packages/?name=less&distribution=Fedora
+200	1.body	https://release-monitoring.org/api/v2/projects/?name=less

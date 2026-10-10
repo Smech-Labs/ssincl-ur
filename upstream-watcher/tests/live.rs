@@ -3,11 +3,28 @@
 //! deliberately when network is available:
 //!
 //!   cargo test -p upstream-watcher -- --ignored
+//!
+//! `record_backend_fixtures` re-records the offline fixtures that
+//! `recorded.rs` replays (tests/data/recorded/); review the diff.
+
+mod common;
 
 use std::time::Duration;
 
 use tempfile::tempdir;
-use upstream_watcher::{SourceKind, WatchConfig, poll_once};
+use upstream_watcher::{SourceKind, WatchConfig, observe_with, poll_once, poll_once_with};
+
+#[test]
+#[ignore = "network: re-records tests/data/recorded from every live backend"]
+fn record_backend_fixtures() {
+    let scratch = tempdir().unwrap();
+    for case in common::cases() {
+        let rec = common::Record::new(common::recorded_dir().join(case.name));
+        let cfg = common::config(&case, scratch.path());
+        poll_once_with(&cfg, &rec).unwrap_or_else(|e| panic!("{}: poll: {e}", case.name));
+        observe_with(&cfg, &rec).unwrap_or_else(|e| panic!("{}: history: {e}", case.name));
+    }
+}
 
 #[test]
 #[ignore = "network: polls api.github.com"]

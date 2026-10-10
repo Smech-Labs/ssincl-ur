@@ -70,7 +70,7 @@ fetcher pattern); the concrete client speaks MCP to designer-mcp.
 ## Test requirements
 
 - **Unit:** version comparison logic per source kind; tag-template normalization; new-version detection; bump planning against corpus-derived tag shapes.
-- **Integration:** real polls against test upstreams (GitHub releases test repo, FTP index fixture); a recorded designer handoff (mock) driven end-to-end from a poll.
+- **Integration:** one recorded real response set per live backend (GitHub releases, release-monitoring.org, FTP index, crates.io, MetaCPAN) under `tests/data/recorded/`, replayed offline through the real poll and history paths on every `cargo test`; the `#[ignore]` live polls stay as the upstream drift check and re-record the fixtures; a recorded designer handoff (mock) driven end-to-end from a poll.
 - **Edge cases:** version-string oddities (release candidates, date-stamped, hash-suffixed, name-prefixed, underscore-separated); rate-limiting backoff.
 
 ## Acceptance criteria for MVP

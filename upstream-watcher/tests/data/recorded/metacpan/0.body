@@ -1,0 +1,260 @@
+{
+   "abstract" : "Get information about a class and its structure",
+   "archive" : "Class-Inspector-1.36.tar.gz",
+   "author" : "PLICEASE",
+   "authorized" : true,
+   "changes_file" : "Changes",
+   "checksum_md5" : "084c3aeec023639d21ecbaf7d4460b21",
+   "checksum_sha256" : "cc295d23a472687c24489d58226ead23b9fdc2588e522f0b5f0747741700694e",
+   "date" : "2019-07-19T12:36:51",
+   "dependency" : [
+      {
+         "module" : "perl",
+         "phase" : "test",
+         "relationship" : "requires",
+         "version" : "5.008"
+      },
+      {
+         "module" : "Test::More",
+         "phase" : "test",
+         "relationship" : "requires",
+         "version" : "0.98"
+      },
+      {
+         "module" : "perl",
+         "phase" : "configure",
+         "relationship" : "requires",
+         "version" : "5.008"
+      },
+      {
+         "module" : "ExtUtils::MakeMaker",
+         "phase" : "configure",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "perl",
+         "phase" : "runtime",
+         "relationship" : "requires",
+         "version" : "5.008"
+      },
+      {
+         "module" : "base",
+         "phase" : "runtime",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "File::Spec",
+         "phase" : "runtime",
+         "relationship" : "requires",
+         "version" : "0.80"
+      },
+      {
+         "module" : "YAML",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "FindBin",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::Pod",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::More",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0.98"
+      },
+      {
+         "module" : "Test::Pod::Spelling::CommonMistakes",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::EOL",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::Pod::Coverage",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::Fixme",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0.07"
+      },
+      {
+         "module" : "Test2::Tools::PerlCritic",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::Strict",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      },
+      {
+         "module" : "Test::NoTabs",
+         "phase" : "develop",
+         "relationship" : "requires",
+         "version" : "0"
+      }
+   ],
+   "deprecated" : false,
+   "distribution" : "Class-Inspector",
+   "download_url" : "https://cpan.metacpan.org/authors/id/P/PL/PLICEASE/Class-Inspector-1.36.tar.gz",
+   "first" : false,
+   "id" : "ylOyTMpVsZ6QVyUD2s11GXrSoMs",
+   "license" : [
+      "perl_5"
+   ],
+   "main_module" : "Class::Inspector",
+   "maturity" : "released",
+   "metadata" : {
+      "abstract" : "Get information about a class and its structure",
+      "author" : [
+         "Graham Ollis <plicease@cpan.org>",
+         "Adam Kennedy <adamk@cpan.org>"
+      ],
+      "dynamic_config" : 0,
+      "generated_by" : "Dist::Zilla version 6.012, CPAN::Meta::Converter version 2.150010",
+      "license" : [
+         "perl_5"
+      ],
+      "meta-spec" : {
+         "url" : "http://search.cpan.org/perldoc?CPAN::Meta::Spec",
+         "version" : 2
+      },
+      "name" : "Class-Inspector",
+      "no_index" : {
+         "directory" : [
+            "t",
+            "xt",
+            "inc",
+            "local",
+            "perl5",
+            "fatlib",
+            "example",
+            "blib",
+            "examples",
+            "eg"
+         ]
+      },
+      "prereqs" : {
+         "configure" : {
+            "requires" : {
+               "ExtUtils::MakeMaker" : "0",
+               "perl" : "5.008"
+            }
+         },
+         "develop" : {
+            "requires" : {
+               "FindBin" : "0",
+               "Test2::Tools::PerlCritic" : "0",
+               "Test::EOL" : "0",
+               "Test::Fixme" : "0.07",
+               "Test::More" : "0.98",
+               "Test::NoTabs" : "0",
+               "Test::Pod" : "0",
+               "Test::Pod::Coverage" : "0",
+               "Test::Pod::Spelling::CommonMistakes" : "0",
+               "Test::Strict" : "0",
+               "YAML" : "0"
+            }
+         },
+         "runtime" : {
+            "requires" : {
+               "File::Spec" : "0.80",
+               "base" : "0",
+               "perl" : "5.008"
+            }
+         },
+         "test" : {
+            "requires" : {
+               "Test::More" : "0.98",
+               "perl" : "5.008"
+            }
+         }
+      },
+      "provides" : {
+         "Class::Inspector" : {
+            "file" : "lib/Class/Inspector.pm",
+            "version" : "1.36"
+         },
+         "Class::Inspector::Functions" : {
+            "file" : "lib/Class/Inspector/Functions.pm",
+            "version" : "1.36"
+         }
+      },
+      "release_status" : "stable",
+      "resources" : {
+         "bugtracker" : {
+            "web" : "https://github.com/plicease/Class-Inspector/issues"
+         },
+         "homepage" : "https://metacpan.org/pod/Class::Inspector",
+         "repository" : {
+            "type" : "git",
+            "url" : "git://github.com/plicease/Class-Inspector.git",
+            "web" : "https://github.com/plicease/Class-Inspector"
+         }
+      },
+      "version" : "1.36",
+      "x_contributors" : [
+         "Adam Kennedy <adamk@cpan.org>",
+         "Graham Ollis <plicease@cpan.org>",
+         "Tom Wyant",
+         "Steffen M\u00fcller",
+         "Kivanc Yazan (KYZN)"
+      ],
+      "x_generated_by_perl" : "v5.28.1",
+      "x_serialization_backend" : "Cpanel::JSON::XS version 4.12",
+      "x_use_unsafe_inc" : 0
+   },
+   "name" : "Class-Inspector-1.36",
+   "provides" : [
+      "Class::Inspector",
+      "Class::Inspector::Functions"
+   ],
+   "resources" : {
+      "bugtracker" : {
+         "web" : "https://github.com/plicease/Class-Inspector/issues"
+      },
+      "homepage" : "https://metacpan.org/pod/Class::Inspector",
+      "repository" : {
+         "type" : "git",
+         "url" : "git://github.com/plicease/Class-Inspector.git",
+         "web" : "https://github.com/plicease/Class-Inspector"
+      }
+   },
+   "stat" : {
+      "mode" : 33188,
+      "mtime" : 1563539811,
+      "size" : 27412
+   },
+   "status" : "latest",
+   "tests" : {
+      "fail" : 1,
+      "na" : "1",
+      "pass" : 15894,
+      "unknown" : "8"
+   },
+   "version" : "1.36",
+   "version_numified" : 1.36
+}
