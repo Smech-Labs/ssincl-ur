@@ -70,6 +70,18 @@ pub struct Entry {
     pub sha256: String,
 }
 
+impl From<&pkg_state::Entry> for Entry {
+    fn from(e: &pkg_state::Entry) -> Self {
+        Entry {
+            name: e.name.clone(),
+            subpkg: e.subpkg.clone(),
+            version: e.version.clone(),
+            release: e.release,
+            sha256: e.sha256.clone(),
+        }
+    }
+}
+
 impl PinsFile {
     /// Build from installed manifests, sorted by `(name, subpkg)` so the output
     /// is a function of the state rather than of the iteration order.

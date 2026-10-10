@@ -60,17 +60,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     pins.by_name.retain(|_, l| !undone.contains(&l.file));
 
     let chain = build_chain(ctx, false, Facet::Resolve)?;
-    let entries: Vec<Entry> = target
-        .installed
-        .iter()
-        .map(|e| Entry {
-            name: e.name.clone(),
-            subpkg: e.subpkg.clone(),
-            version: e.version.clone(),
-            release: e.release,
-            sha256: e.sha256.clone(),
-        })
-        .collect();
+    let entries: Vec<Entry> = target.installed.iter().map(Entry::from).collect();
     let located = super::upgrade_to::locate(
         ctx,
         &chain,
