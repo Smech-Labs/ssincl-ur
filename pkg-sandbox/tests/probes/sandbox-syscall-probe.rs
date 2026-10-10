@@ -33,6 +33,45 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    // uname(2) with a NULL buffer: EFAULT, whoever answers the call.
+    if syscall == "uname-null" {
+        let ret = unsafe { libc::syscall(libc::SYS_uname, 0usize) };
+        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        println!("probe_returned ret={ret} errno={errno}");
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    // An allow-all filter asking for its own user-notification listener,
+    // as libseccomp's notify tests and container runtimes do.
+    if syscall == "new-listener" {
+        let mut allow = libc::sock_filter {
+            code: (libc::BPF_RET | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ALLOW,
+        };
+        let prog = libc::sock_fprog {
+            len: 1,
+            filter: &mut allow,
+        };
+        let ret = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+                &prog as *const libc::sock_fprog,
+            )
+        };
+        if ret >= 0 {
+            println!("new_listener ok");
+        } else {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            println!("new_listener errno={errno}");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+
     // Leave both teardown links a PID 1 has: the launcher's process group
     // (setsid) and the parent-death signal. Then keep writing to the named
     // file so the test can see whether anything is still running.

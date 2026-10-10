@@ -431,8 +431,12 @@ fn a_build_cannot_configure_its_own_network_namespace() {
 
 #[cfg(target_arch = "x86_64")]
 fn probe_returns(name: &str) -> String {
+    probe_returns_in(build_spec(), name)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn probe_returns_in(mut spec: SandboxSpec, name: &str) -> String {
     let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
-    let mut spec = build_spec();
     spec.fs_allow.push(FsRule::new(
         std::path::Path::new(probe).parent().unwrap(),
         FsAccess::RX,
@@ -906,4 +910,34 @@ fn a_pivoted_multi_range_payload_gets_no_inherited_fd() {
         return;
     };
     pivoted_payload_gets_no_inherited_fd(uid_map);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn uname_with_a_bad_buffer_fails_efault_under_the_kernel_identity() {
+    skip_unless_userns!();
+    let mut spec = build_spec();
+    spec.kernel = Some(fixed_kernel());
+    let out = probe_returns_in(spec, "uname-null");
+    assert!(
+        out.contains(&format!("ret=-1 errno={}", libc::EFAULT)),
+        "{out:?}"
+    );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_kernel_identity_holds_the_one_listener_a_payload_could_ask_for() {
+    // The kernel allows one user-notification listener per filter chain,
+    // and the uname layer is inherited by everything in the sandbox.
+    skip_unless_userns!();
+    let out = probe_returns("new-listener");
+    assert!(out.contains("new_listener ok"), "{out:?}");
+    let mut spec = build_spec();
+    spec.kernel = Some(fixed_kernel());
+    let out = probe_returns_in(spec, "new-listener");
+    assert!(
+        out.contains(&format!("new_listener errno={}", libc::EBUSY)),
+        "{out:?}"
+    );
 }
