@@ -96,9 +96,8 @@ impl Tokens {
             return;
         }
         let n = ROLES.len();
-        let cur = self.req.role % n;
         if let Some(i) = (1..=n)
-            .map(|k| (cur + k) % n)
+            .map(|k| (self.req.role + k) % n)
             .find(|&i| ROLES[i].1.starts_with(c))
         {
             self.req.role = i;
@@ -341,5 +340,46 @@ mod tests {
         let f = crate::ui::tests::strip_ansi(&f);
         assert!(f.contains("days must be a number"), "{f}");
         assert!(crate::ui::tests::strip_ansi(&t.keys(200)).contains("clear"));
+    }
+
+    #[test]
+    fn esc_says_clear_for_either_result_and_quit_for_neither() {
+        let dir = keys();
+        let mut t = Tokens::new();
+        let esc = |t: &Tokens| {
+            let k = crate::ui::tests::strip_ansi(&t.keys(200));
+            (k.contains(" esc  clear"), k.contains(" esc  quit"))
+        };
+        assert_eq!(esc(&t), (false, true));
+        t.error = Some("no".to_string());
+        assert_eq!(esc(&t), (true, false));
+        t.error = None;
+        t.key(Key::Down, dir.path());
+        typed(&mut t, dir.path(), "sofar");
+        t.key(Key::Enter, dir.path());
+        assert!(t.minted.is_some());
+        assert_eq!(esc(&t), (true, false));
+    }
+
+    #[test]
+    fn the_form_shows_the_picked_role_and_a_caret_only_where_typing_goes() {
+        let dir = keys();
+        let mut t = Tokens::new();
+        t.key(Key::Char('t'), dir.path());
+        let frame = |t: &Tokens| {
+            let mut f = String::new();
+            t.frame(200, 40, &mut f);
+            crate::ui::tests::strip_ansi(&f)
+        };
+        let f = frame(&t);
+        assert!(f.contains("role    tester "), "{f}");
+        assert!(!f.contains("tester_"), "{f}");
+        t.key(Key::Down, dir.path());
+        typed(&mut t, dir.path(), "host1");
+        t.req.name = "Auke".to_string();
+        let f = frame(&t);
+        assert!(f.contains("host1_"), "{f}");
+        assert!(f.contains("Auke ") && !f.contains("Auke_"), "{f}");
+        assert!(!f.contains("tester_"), "{f}");
     }
 }
