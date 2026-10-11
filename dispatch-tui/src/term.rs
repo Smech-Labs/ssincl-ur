@@ -4,6 +4,7 @@ use rustix::termios::{
     InputModes, LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
 };
 use std::io::Write;
+use std::os::fd::{AsFd, BorrowedFd};
 
 pub const CLEAR: &str = "\x1b[2J\x1b[H";
 pub const HIDE_CURSOR: &str = "\x1b[?25l";
@@ -28,8 +29,10 @@ impl Raw {
         let original = tcgetattr(std::io::stdin())?;
         let mut raw = original.clone();
         // ISIG stays on so Ctrl-C always gets out; a raw terminal is recoverable with `reset`.
-        raw.local_modes &= !(LocalModes::ICANON | LocalModes::ECHO);
-        raw.input_modes &= !(InputModes::IXON | InputModes::ICRNL);
+        raw.local_modes.remove(LocalModes::ICANON);
+        raw.local_modes.remove(LocalModes::ECHO);
+        raw.input_modes.remove(InputModes::IXON);
+        raw.input_modes.remove(InputModes::ICRNL);
         raw.special_codes[SpecialCodeIndex::VMIN] = 1;
         raw.special_codes[SpecialCodeIndex::VTIME] = 0;
         tcsetattr(std::io::stdin(), OptionalActions::Now, &raw)?;
@@ -62,7 +65,7 @@ impl NoSignals {
             return NoSignals { saved: None };
         };
         let mut quiet = saved.clone();
-        quiet.local_modes &= !LocalModes::ISIG;
+        quiet.local_modes.remove(LocalModes::ISIG);
         if tcsetattr(std::io::stdin(), OptionalActions::Now, &quiet).is_err() {
             return NoSignals { saved: None };
         }
@@ -101,10 +104,9 @@ pub fn decode(buf: &[u8]) -> Option<(Option<Key>, usize)> {
         b'\r' | b'\n' => Some((Some(Key::Enter), 1)),
         0x1b => match buf.get(1)? {
             b'[' => {
-                let mut i = 2;
-                while let Some(&b) = buf.get(i) {
+                for (i, &b) in buf.iter().enumerate().skip(2) {
                     match b {
-                        0x20..=0x3f => i += 1,
+                        0x20..=0x3f => {}
                         0x40..=0x7e => {
                             let key = match (i, b) {
                                 (2, b'A') => Some(Key::Up),
@@ -144,23 +146,26 @@ pub fn decode(buf: &[u8]) -> Option<(Option<Key>, usize)> {
     }
 }
 
-/// Wait up to `timeout_ms` (-1 forever) for fd 0, then read what is there.
-/// `Ok(false)` on a timeout or an interrupting signal such as a resize.
-fn read_input(buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<bool> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let stdin = std::io::stdin();
-    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-    let timeout = (timeout_ms >= 0).then(|| Timespec {
+/// The poll(2) timeout for `timeout_ms`; a negative one waits forever.
+fn poll_timeout(timeout_ms: i32) -> Option<rustix::event::Timespec> {
+    (timeout_ms >= 0).then(|| rustix::event::Timespec {
         tv_sec: i64::from(timeout_ms / 1000),
         tv_nsec: i64::from(timeout_ms % 1000) * 1_000_000,
-    });
-    match poll(&mut fds, timeout.as_ref()) {
+    })
+}
+
+/// Wait up to `timeout_ms` (-1 forever) for `fd`, then read what is there.
+/// `Ok(false)` on a timeout or an interrupting signal such as a resize.
+fn read_input(fd: BorrowedFd<'_>, buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    match poll(&mut fds, poll_timeout(timeout_ms).as_ref()) {
         Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(false),
         Ok(_) => {}
         Err(e) => return Err(e.into()),
     }
     let mut chunk = [0u8; 256];
-    let got = match rustix::io::read(&stdin, &mut chunk) {
+    let got = match rustix::io::read(fd, &mut chunk) {
         Ok(n) => n,
         Err(rustix::io::Errno::INTR) => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -175,28 +180,38 @@ fn read_input(buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn next_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
-    let mut buf = INPUT.lock().unwrap_or_else(|e| e.into_inner());
-    loop {
-        if let Some((key, used)) = decode(&buf) {
+/// Reads one escape sequence may take before what is held is flushed.
+const SEQ_READS: usize = 32;
+
+fn next_key_from(
+    fd: BorrowedFd<'_>,
+    buf: &mut Vec<u8>,
+    timeout_ms: i32,
+) -> std::io::Result<Option<Key>> {
+    if buf.is_empty() && !read_input(fd, buf, timeout_ms)? {
+        return Ok(None);
+    }
+    for _ in 0..SEQ_READS {
+        if let Some((key, used)) = decode(buf) {
             buf.drain(..used);
             return Ok(key);
         }
-        if buf.is_empty() {
-            if !read_input(&mut buf, timeout_ms)? {
-                return Ok(None);
-            }
-            continue;
-        }
-        if !read_input(&mut buf, ESC_WAIT_MS)? {
-            if buf[0] == 0x1b {
-                buf.drain(..1);
-                return Ok(Some(Key::Esc));
-            }
-            buf.clear();
-            return Ok(None);
+        if !read_input(fd, buf, ESC_WAIT_MS)? {
+            break;
         }
     }
+    if buf[0] == 0x1b {
+        buf.drain(..1);
+        return Ok(Some(Key::Esc));
+    }
+    buf.clear();
+    Ok(None)
+}
+
+fn next_key(timeout_ms: i32) -> std::io::Result<Option<Key>> {
+    let mut buf = INPUT.lock().unwrap_or_else(|e| e.into_inner());
+    let stdin = std::io::stdin();
+    next_key_from(stdin.as_fd(), &mut buf, timeout_ms)
 }
 
 /// One keypress, blocking. `None` for a swallowed sequence or a signal.
@@ -209,9 +224,15 @@ pub fn size() -> (u16, u16) {
     let Ok(ws) = rustix::termios::tcgetwinsize(std::io::stdout()) else {
         return (80, 24);
     };
-    let cols = if ws.ws_col == 0 { 80 } else { ws.ws_col };
-    let rows = if ws.ws_row == 0 { 24 } else { ws.ws_row };
-    (cols, rows)
+    or_default(ws.ws_col, ws.ws_row)
+}
+
+/// A zero dimension, as a serial console reports, is the 80x24 default.
+fn or_default(cols: u16, rows: u16) -> (u16, u16) {
+    (
+        if cols == 0 { 80 } else { cols },
+        if rows == 0 { 24 } else { rows },
+    )
 }
 
 /// One keypress or a timeout, so the draw loop keeps servicing a running sweep.
@@ -236,11 +257,13 @@ pub fn line(inner: &str, cols: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, Key};
+    use super::*;
+    use std::os::unix::net::UnixStream;
 
     fn keys(mut b: &[u8]) -> Vec<Option<Key>> {
         let mut out = Vec::new();
         while let Some((k, n)) = decode(b) {
+            assert!(n > 0, "no progress on {b:?}");
             out.push(k);
             b = &b[n..];
         }
@@ -276,5 +299,206 @@ mod tests {
         assert_eq!(decode(&[0xc3]), None);
         assert_eq!(keys(&[0xff, b'a']), [None, Some(Key::Char('a'))]);
         assert_eq!(keys(&[0xc3, b'a']), [None, Some(Key::Char('a'))]);
+    }
+
+    #[test]
+    fn every_arrow_form_and_every_utf8_length_decodes() {
+        assert_eq!(keys(b"\x1b[B"), [Some(Key::Down)]);
+        assert_eq!(keys(b"\x1bOA"), [Some(Key::Up)]);
+        assert_eq!(keys(b"\x1bOx"), [None]);
+        assert_eq!(decode(b"\x1b["), None);
+        assert_eq!(decode(b"\x1b[1\x01"), Some((None, 3)));
+        assert_eq!(decode(&[0x80]), Some((None, 1)));
+        assert_eq!(decode("\u{20ac}".as_bytes()), Some((Some(Key::Char('\u{20ac}')), 3)));
+        assert_eq!(decode("\u{1f600}".as_bytes()), Some((Some(Key::Char('\u{1f600}')), 4)));
+    }
+
+    #[test]
+    fn the_poll_timeout_splits_milliseconds_and_waits_forever_below_zero() {
+        assert_eq!(poll_timeout(-1), None);
+        assert_eq!(poll_timeout(0), Some(rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }));
+        assert_eq!(
+            poll_timeout(2500),
+            Some(rustix::event::Timespec { tv_sec: 2, tv_nsec: 500_000_000 })
+        );
+    }
+
+    #[test]
+    fn a_zero_dimension_takes_the_default() {
+        assert_eq!(or_default(0, 0), (80, 24));
+        assert_eq!(or_default(0, 50), (80, 50));
+        assert_eq!(or_default(100, 0), (100, 24));
+        assert_eq!(or_default(100, 50), (100, 50));
+    }
+
+    fn fed(bytes: &[u8]) -> UnixStream {
+        let (r, mut w) = UnixStream::pair().unwrap();
+        w.write_all(bytes).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            drop(w);
+        });
+        r
+    }
+
+    fn next(r: &UnixStream, buf: &mut Vec<u8>, timeout_ms: i32) -> std::io::Result<Option<Key>> {
+        next_key_from(r.as_fd(), buf, timeout_ms)
+    }
+
+    #[test]
+    fn a_held_key_is_answered_without_reading() {
+        let r = fed(b"");
+        let mut buf = b"yn".to_vec();
+        assert_eq!(next(&r, &mut buf, 0).unwrap(), Some(Key::Char('y')));
+        assert_eq!(buf, b"n");
+    }
+
+    #[test]
+    fn a_key_on_the_fd_is_read_and_decoded() {
+        let r = fed(b"q\x1b[A");
+        let mut buf = Vec::new();
+        assert_eq!(next(&r, &mut buf, 1000).unwrap(), Some(Key::Char('q')));
+        assert_eq!(next(&r, &mut buf, 1000).unwrap(), Some(Key::Up));
+        assert!(buf.is_empty());
+        assert_eq!(next(&r, &mut buf, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn a_split_sequence_reads_its_tail() {
+        let r = fed(b"Bx");
+        let mut buf = b"\x1b[".to_vec();
+        assert_eq!(next(&r, &mut buf, 0).unwrap(), Some(Key::Down));
+        assert_eq!(buf, b"x");
+    }
+
+    #[test]
+    fn a_lone_esc_is_a_key_once_the_wait_runs_out() {
+        let r = fed(b"\x1b");
+        let mut buf = Vec::new();
+        assert_eq!(next(&r, &mut buf, 1000).unwrap(), Some(Key::Esc));
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn a_cut_character_is_dropped_once_the_wait_runs_out() {
+        let r = fed(&[0xc3]);
+        let mut buf = Vec::new();
+        assert_eq!(next(&r, &mut buf, 1000).unwrap(), None);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn a_closed_terminal_is_an_error() {
+        let (r, w) = UnixStream::pair().unwrap();
+        drop(w);
+        let err = next(&r, &mut Vec::new(), 1000).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn the_line_helpers_end_the_line() {
+        assert_eq!(fill("x", 8, ON_BAR), format!("{}\r\n", crate::style::fill("x", 8, ON_BAR)));
+        assert_eq!(section("x", 8, ON_BAR), format!("{}\r\n", crate::style::section("x", 8, ON_BAR)));
+        assert_eq!(line("x", 8), format!("{}\r\n", crate::style::line("x", 8)));
+    }
+
+    const CHILD: &str = "DISPATCH_TUI_TERM_CHILD";
+
+    fn child(test: &str, stdin: std::process::Stdio) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .stdin(stdin)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn stdin_keys_and_a_pipe_size() {
+        use std::io::{BufRead, BufReader};
+        if std::env::var_os(CHILD).is_some() {
+            println!("size={:?}", size());
+            println!("waited={:?}", wait_key(5000));
+            println!("read={:?}", read_key());
+            return;
+        }
+        let mut c = child("term::tests::stdin_keys_and_a_pipe_size", std::process::Stdio::piped());
+        let mut input = c.stdin.take().unwrap();
+        input.write_all(b"z").unwrap();
+        let mut out = BufReader::new(c.stdout.take().unwrap());
+        let mut lines = Vec::new();
+        let mut l = String::new();
+        while out.read_line(&mut l).unwrap() > 0 {
+            if l.starts_with("waited=") {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                input.write_all(b"y").unwrap();
+            }
+            lines.push(std::mem::take(&mut l));
+        }
+        assert!(c.wait().unwrap().success());
+        let lines = lines.concat();
+        assert!(lines.contains("size=(80, 24)\n"), "{lines}");
+        assert!(lines.contains("waited=Ok(Some(Char('z')))\n"), "{lines}");
+        assert!(lines.contains("read=Ok(Some(Char('y')))\n"), "{lines}");
+    }
+
+    fn modes() -> String {
+        let t = tcgetattr(std::io::stdin()).unwrap();
+        format!(
+            "{} {} {} {}",
+            t.local_modes.bits(),
+            t.input_modes.bits(),
+            t.special_codes[SpecialCodeIndex::VMIN],
+            t.special_codes[SpecialCodeIndex::VTIME]
+        )
+    }
+
+    #[test]
+    fn raw_mode_and_quiet_signals_restore_the_terminal() {
+        use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
+        if std::env::var_os(CHILD).is_some() {
+            println!("\nbefore {}", modes());
+            {
+                let _raw = Raw::enter().unwrap();
+                println!("\nraw {}", modes());
+            }
+            println!("\nafter {}", modes());
+            {
+                let _quiet = NoSignals::enter();
+                println!("quiet {}", modes());
+            }
+            println!("restored {}", modes());
+            return;
+        }
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+        let Ok(master) = openpt(flags) else {
+            eprintln!("no pty here; skipped");
+            return;
+        };
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let slave = ioctl_tiocgptpeer(&master, flags).unwrap();
+        let c = child("term::tests::raw_mode_and_quiet_signals_restore_the_terminal", slave.into());
+        let out = c.wait_with_output().unwrap();
+        drop(master);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&format!("{ALT_SCREEN}{HIDE_CURSOR}\n")), "{text:?}");
+        assert!(text.contains(&format!("{SHOW_CURSOR}{MAIN_SCREEN}{RESET}\n")), "{text:?}");
+        let get = |tag: &str| -> Vec<u32> {
+            let l = text.lines().find_map(|l| l.strip_prefix(&format!("{tag} "))).unwrap();
+            l.split(' ').map(|n| n.parse().unwrap()).collect()
+        };
+        let before = get("before");
+        let canon = (LocalModes::ICANON | LocalModes::ECHO).bits();
+        let flow = (InputModes::IXON | InputModes::ICRNL).bits();
+        let isig = LocalModes::ISIG.bits();
+        assert_eq!(before[0] & (canon | isig), canon | isig, "{text}");
+        assert_eq!(before[1] & flow, flow, "{text}");
+        assert_eq!(get("raw"), [before[0] & !canon, before[1] & !flow, 1, 0]);
+        assert_eq!(get("after"), before);
+        assert_eq!(get("quiet"), [before[0] & !isig, before[1], before[2], before[3]]);
+        assert_eq!(get("restored"), before);
     }
 }

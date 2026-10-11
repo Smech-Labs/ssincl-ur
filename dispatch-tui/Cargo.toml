@@ -45,3 +45,5 @@ rustix = { version = "1", default-features = false, features = ["event", "proces
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# A pty, so raw mode is checked against a real line discipline.
+rustix = { version = "1", default-features = false, features = ["pty", "std"] }
