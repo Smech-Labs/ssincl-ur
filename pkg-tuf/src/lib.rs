@@ -52,7 +52,7 @@ pub use role::{
     KEYTYPE_ED25519, Key, KeyVal, MetaFile, Role, RoleEntry, RoleName, Root, SCHEME_ED25519,
     SPEC_VERSION, Snapshot, TargetFile, Targets, Timestamp,
 };
-pub use rollback::{check_no_rollback, role_keys_changed};
+pub use rollback::{check_no_rollback, role_keys_changed, role_keys_revoked};
 pub use sign::{
     Signer, enroll, enroll_key, revoke, verify_role, verify_root_rotation, verify_root_self,
 };

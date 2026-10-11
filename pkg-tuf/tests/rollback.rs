@@ -8,7 +8,7 @@ mod common;
 use common::{future_expires, sample_targets, signer_from_seed};
 use pkg_tuf::{
     Error, Root, RoleEntry, RoleName, Snapshot, Targets, Timestamp, check_no_rollback, enroll,
-    enroll_key, revoke, role_keys_changed,
+    enroll_key, revoke, role_keys_changed, role_keys_revoked,
 };
 use std::collections::BTreeMap;
 
@@ -170,4 +170,20 @@ fn a_role_missing_from_one_root_counts_as_changed() {
     let mut new = old.clone();
     new.roles.remove("targets");
     assert!(role_keys_changed(&old, &new, RoleName::Targets));
+}
+
+#[test]
+fn only_dropping_a_key_counts_as_revoked() {
+    let old = clerk_root(209);
+    let mut added = old.clone();
+    enroll_key(&mut added, RoleName::Timestamp, &signer_from_seed(210).key()).unwrap();
+    assert!(!role_keys_revoked(&old, &added, RoleName::Timestamp));
+    let mut raised = added.clone();
+    raised.roles.get_mut("timestamp").unwrap().threshold = 2;
+    assert!(!role_keys_revoked(&added, &raised, RoleName::Timestamp));
+    assert!(revoke(&mut added, RoleName::Timestamp, signer_from_seed(209).keyid()).unwrap());
+    assert!(role_keys_revoked(&old, &added, RoleName::Timestamp));
+    let mut gone = old.clone();
+    gone.roles.remove("targets");
+    assert!(role_keys_revoked(&old, &gone, RoleName::Targets));
 }

@@ -27,6 +27,18 @@ pub fn role_keys_changed(old: &Root, new: &Root, role: RoleName) -> bool {
     role_keys(old, role) != role_keys(new, role)
 }
 
+/// Whether `new` dropped any of `role`'s keyids from `old`: the rotation that
+/// retires a key, and so the only one whose old versions can no longer be
+/// trusted. Adding a key or moving the threshold leaves every key that
+/// signed the old versions in place, and their floors with it.
+pub fn role_keys_revoked(old: &Root, new: &Root, role: RoleName) -> bool {
+    match (role_keys(old, role), role_keys(new, role)) {
+        (Some((was, _)), Some((now, _))) => !was.is_subset(&now),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 fn role_keys(root: &Root, role: RoleName) -> Option<(BTreeSet<&str>, u32)> {
     let e = root.roles.get(role.as_str())?;
     Some((e.keyids.iter().map(String::as_str).collect(), e.threshold))
