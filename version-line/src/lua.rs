@@ -83,9 +83,9 @@ pub fn eval_predicate_with(
         (n, v)
     });
     let call = "(function(r) if type(r) ~= 'boolean' then return -1 end return r and 1 or 0 end)(__f())";
-    match eval(src, raw, call, "predicate", Some(pkgs.collect()), |ctx| ctx.arg_integer(1).unwrap_or(-1))? {
-        1 => Ok(true),
-        0 => Ok(false),
+    match eval(src, raw, call, "predicate", Some(pkgs.collect()), |ctx| ctx.arg_integer(1))? {
+        Some(1) => Ok(true),
+        Some(0) => Ok(false),
         _ => Err(format!("track predicate must return true or false for {raw:?}: {src:?}")),
     }
 }
@@ -139,17 +139,13 @@ pub fn eval_line(src: &str, raw: &str) -> Result<Vec<LineAtom>, String> {
 pub fn pkg_refs(src: &str) -> Result<Vec<String>, String> {
     const FN: &str = "pkgversion";
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let bytes = src.as_bytes();
     let mut names: Vec<String> = Vec::new();
-    let mut from = 0;
-    while let Some(off) = src[from..].find(FN) {
-        let at = from + off;
-        let end = at + FN.len();
-        from = end;
-        if (at > 0 && ident(bytes[at - 1])) || bytes.get(end).is_some_and(|&b| ident(b)) {
+    for (at, _) in src.match_indices(FN) {
+        let rest = &src[at + FN.len()..];
+        if src[..at].bytes().next_back().is_some_and(ident) || rest.bytes().next().is_some_and(ident) {
             continue;
         }
-        let name = literal_arg(&src[end..])
+        let name = literal_arg(rest)
             .ok_or_else(|| format!("pkgversion takes one literal recipe name, as pkgversion(\"qtbase\"): {src:?}"))?;
         if !names.iter().any(|n| n == name) {
             names.push(name.to_string());
@@ -549,6 +545,8 @@ mod tests {
             vec!["qtbase".to_string(), "llvm".to_string()]
         );
         assert_eq!(pkg_refs("return my_pkgversion(x) or pkgversions").unwrap(), Vec::<String>::new());
+        assert_eq!(pkg_refs("pkgversion'llvm'").unwrap(), vec!["llvm".to_string()]);
+        assert_eq!(pkg_refs("x=pkgversion('apkgversionb')").unwrap(), vec!["apkgversionb".to_string()]);
         for bad in [
             "return pkgversion(name).major",
             "return pkgversion('').major",
