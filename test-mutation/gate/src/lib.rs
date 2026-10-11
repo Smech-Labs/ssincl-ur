@@ -6,6 +6,8 @@
 
 mod config;
 mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 mod outcomes;
 mod verify;
 

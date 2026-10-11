@@ -402,3 +402,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "test_coverage_gate::parse_llvm_cov_report on llvm-cov JSON exports (UTF-8 only): accepted metrics have covered <= count and a derived percent in 0..=100, or N/A at count 0."
+
+[[harness]]
+id              = "test-mutation-gate-parse-outcomes"
+crate           = "harnesses/test-mutation-gate-parse-outcomes"
+target          = "parse_outcomes"
+seed_corpus     = "harnesses/test-mutation-gate-parse-outcomes/seed_corpus/parse_outcomes"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "test_mutation_gate::fuzz::parse_outcomes on cargo-mutants outcomes.json (UTF-8 only): counted mutants never exceed the outcomes entries and every kill rate is in 0..=100."
+
+[[harness]]
+id              = "test-mutation-gate-parse-schedule"
+crate           = "harnesses/test-mutation-gate-parse-schedule"
+target          = "parse_schedule"
+seed_corpus     = "harnesses/test-mutation-gate-parse-schedule/seed_corpus/parse_schedule"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "test_mutation_gate::fuzz::parse_schedule on ci/schedule.toml (UTF-8 only): an accepted schedule is non-empty, unique by id, and every kill_rate_target is in 0..=100."

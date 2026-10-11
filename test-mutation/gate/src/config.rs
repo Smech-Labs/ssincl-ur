@@ -29,7 +29,11 @@ pub fn load_schedule(path: &Path) -> Result<Schedule, Error> {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let schedule: Schedule = toml::from_str(&text).map_err(|e| Error::ParseSchedule {
+    schedule_from_str(path, &text)
+}
+
+pub(crate) fn schedule_from_str(path: &Path, text: &str) -> Result<Schedule, Error> {
+    let schedule: Schedule = toml::from_str(text).map_err(|e| Error::ParseSchedule {
         path: path.to_path_buf(),
         source: e,
     })?;

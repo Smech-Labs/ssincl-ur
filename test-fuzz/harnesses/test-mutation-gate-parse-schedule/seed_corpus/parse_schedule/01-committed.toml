@@ -1,0 +1,80 @@
+# test-mutation CI schedule.
+#
+# Each entry declares one crate that runs under cargo-mutants on a CI
+# schedule. Mutation testing is deterministic and finite (one run tests
+# every generated mutant once), so the schedule is "how often" and
+# "with what wall-clock cap", not "cumulative time per week" like
+# coverage-guided fuzzing.
+#
+# Only `id` and `kill_rate_target` are read by anything today: the
+# gate (gate/) checks outcomes against them. No CI driver exists yet,
+# so `path`, `frequency`, `max_run_seconds`, `classification` and
+# `description` are declarations for that future driver, not enforced
+# behavior.
+#
+# Conventions:
+#   - frequency: "nightly" or "weekly". Crates whose tests are slow or
+#     whose mutant set is large can move to "weekly".
+#   - max_run_seconds: intended wall-clock cap per invocation. Nothing
+#     enforces it yet; a runaway mutant is bounded by
+#     `timeout_multiplier` in config.toml.
+#   - kill_rate_target: integer percent, 0..=100. The gate fails a
+#     crate if
+#       caught / (caught + missed + timeout) * 100 < kill_rate_target.
+#     Unviable outcomes are excluded from the denominator (a mutant that
+#     does not compile says nothing about the tests); Timeout counts as
+#     missed (a hung suite did not catch the mutant).
+#   - classification: "crypto" or "parsing" -- the two load-bearing
+#     classes per docs/design/testing.md. Informational; the gate
+#     ignores it.
+#
+# Add a new crate here when it reaches `mvp` phase and its STATUS.toml
+# shows passing tests. Crates still in `design` or `scaffolded` have
+# nothing to mutate against and are skipped.
+
+[[crate]]
+id               = "pkg-sign"
+path             = "pkg-sign"
+classification   = "crypto"
+frequency        = "nightly"
+max_run_seconds  = 1800        # 30 min; pkg-sign is small (~180 src lines)
+kill_rate_target = 80
+description      = "ed25519 keypair, signing, verification, hex codecs."
+
+[[crate]]
+id               = "pkg-format"
+path             = "pkg-format"
+classification   = "parsing"
+frequency        = "nightly"
+max_run_seconds  = 5400        # 90 min
+kill_rate_target = 80
+description      = "TOML manifest parser; canonical-form round-trip."
+
+[[crate]]
+id               = "pkg-payload"
+path             = "pkg-payload"
+classification   = "parsing"
+frequency        = "nightly"
+max_run_seconds  = 5400        # 90 min
+kill_rate_target = 80
+description      = "tar.zst payload open/verify; streaming SHA-256."
+
+[[crate]]
+id               = "pkg-tuf"
+path             = "pkg-tuf"
+classification   = "parsing"  # also crypto, but mutation testing exercises
+                              # the parse paths primarily; verify_* is
+                              # covered by per-primitive test vectors.
+frequency        = "weekly"
+max_run_seconds  = 10800       # 3h; ~1100 src lines + threshold-signing surface
+kill_rate_target = 80
+description      = "TUF metadata parse + verify; threshold signing."
+
+[[crate]]
+id               = "pkg-tar"
+path             = "pkg-tar"
+classification   = "parsing"
+frequency        = "nightly"
+max_run_seconds  = 3600        # 1h; ~720 src lines, fast tar.zst tests
+kill_rate_target = 80
+description      = "offline .pkgtar bundle reader/writer; tar.zst layout."

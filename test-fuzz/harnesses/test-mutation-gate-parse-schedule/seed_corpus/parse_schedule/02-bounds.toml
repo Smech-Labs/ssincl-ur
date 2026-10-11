@@ -1,0 +1,7 @@
+[[crate]]
+id = "a"
+kill_rate_target = 0
+
+[[crate]]
+id = "b"
+kill_rate_target = 100

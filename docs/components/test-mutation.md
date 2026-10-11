@@ -48,6 +48,8 @@ pub struct Verdict { pub crates: Vec<CrateVerdict>, pub passed: bool }
 pub fn verify_crate(id: &str, outcomes: &Outcomes, schedule: &Schedule) -> Result<CrateVerdict, Error>;
 pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, Error>;
 
+#[cfg(feature = "fuzz")] pub mod fuzz;   // parse_outcomes/parse_schedule over &[u8] for test-fuzz
+
 pub enum Error { Io, ParseSchedule, ParseOutcomes, OutcomesSchema, UnknownCrate, NoMutants,
                  EmptySchedule, DuplicateCrate, InvalidTarget }
 ```

@@ -1,0 +1,5 @@
+[[crate]]
+id = "a"
+kill_rate_target = 80
+frequency = "nightly"
+extra = [1, 2]

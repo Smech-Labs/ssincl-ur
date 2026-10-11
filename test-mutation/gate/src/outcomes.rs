@@ -74,7 +74,11 @@ pub fn parse_outcomes(path: &Path) -> Result<Outcomes, Error> {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let root: Root = serde_json::from_str(&text).map_err(|e| Error::ParseOutcomes {
+    outcomes_from_str(path, &text)
+}
+
+pub(crate) fn outcomes_from_str(path: &Path, text: &str) -> Result<Outcomes, Error> {
+    let root: Root = serde_json::from_str(text).map_err(|e| Error::ParseOutcomes {
         path: path.to_path_buf(),
         source: e,
     })?;

@@ -1,0 +1,458 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Success",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 6E111479478,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.351177193,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/host_api.rs:66:9: replace LuaSandbox::install_host_api -> Result<(), Error> with Ok(())",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/host_api.rs",
+          "function": {
+            "function_name": "LuaSandbox::install_host_api",
+            "return_type": "-> Result<(), Error>",
+            "span": {
+              "start": {
+                "line": 53,
+                "column": 5
+              },
+              "end": {
+                "line": 112,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 66,
+              "column": 9
+            },
+            "end": {
+              "line": 111,
+              "column": 15
+            }
+          },
+          "replacement": "Ok(())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/pkg-lua__src__host_api.rs_line_66_col_9.log",
+      "diff_path": "diff/pkg-lua__src__host_api.rs_line_66_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.501628976,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.100858448,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/host_api.rs:116:5: replace push_file_entry_list with ()",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/host_api.rs",
+          "function": {
+            "function_name": "push_file_entry_list",
+            "return_type": "",
+            "span": {
+              "start": {
+                "line": 115,
+                "column": 1
+              },
+              "end": {
+                "line": 121,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 116,
+              "column": 5
+            },
+            "end": {
+              "line": 120,
+              "column": 6
+            }
+          },
+          "replacement": "()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/pkg-lua__src__host_api.rs_line_116_col_5.log",
+      "diff_path": "diff/pkg-lua__src__host_api.rs_line_116_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.701503974,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.100631163,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/host_api.rs:240:5: replace in_package_namespace -> BTreeMap<Capability, V> with BTreeMap::from_iter([(Default::default(), Default::default())])",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/host_api.rs",
+          "function": {
+            "function_name": "in_package_namespace",
+            "return_type": "-> BTreeMap<Capability, V>",
+            "span": {
+              "start": {
+                "line": 239,
+                "column": 1
+              },
+              "end": {
+                "line": 241,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 240,
+              "column": 5
+            },
+            "end": {
+              "line": 240,
+              "column": 72
+            }
+          },
+          "replacement": "BTreeMap::from_iter([(Default::default(), Default::default())])",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/pkg-lua__src__host_api.rs_line_240_col_5_001.log",
+      "diff_path": "diff/pkg-lua__src__host_api.rs_line_240_col_5_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.15063845,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/host_api.rs:252:5: replace read_map_field -> Result<Option<BTreeMap<String, V>>, String> with Ok(Some(BTreeMap::from_iter([(String::new(), Default::default())])))",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/host_api.rs",
+          "function": {
+            "function_name": "read_map_field",
+            "return_type": "-> Result<Option<BTreeMap<String, V>>, String>",
+            "span": {
+              "start": {
+                "line": 243,
+                "column": 1
+              },
+              "end": {
+                "line": 285,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 252,
+              "column": 5
+            },
+            "end": {
+              "line": 284,
+              "column": 6
+            }
+          },
+          "replacement": "Ok(Some(BTreeMap::from_iter([(String::new(), Default::default())])))",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/pkg-lua__src__host_api.rs_line_252_col_5_002.log",
+      "diff_path": "diff/pkg-lua__src__host_api.rs_line_252_col_5_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.150606845,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/sandbox.rs:129:34: delete - in LuaContext<'a>::arg_string",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/sandbox.rs",
+          "function": {
+            "function_name": "LuaContext<'a>::arg_string",
+            "return_type": "-> Option<&[u8]>",
+            "span": {
+              "start": {
+                "line": 109,
+                "column": 5
+              },
+              "end": {
+                "line": 137,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 129,
+              "column": 34
+            },
+            "end": {
+              "line": 129,
+              "column": 35
+            }
+          },
+          "replacement": "",
+          "genre": "UnaryOperator"
+        }
+      },
+      "summary": "MissedMutant",
+      "log_path": "log/pkg-lua__src__sandbox.rs_line_129_col_34.log",
+      "diff_path": "diff/pkg-lua__src__sandbox.rs_line_129_col_34.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.701486303,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.401193127,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/sandbox.rs:260:23: replace == with != in LuaContext<'a>::protected",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/sandbox.rs",
+          "function": {
+            "function_name": "LuaContext<'a>::protected",
+            "return_type": "",
+            "span": {
+              "start": {
+                "line": 255,
+                "column": 5
+              },
+              "end": {
+                "line": 265,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 260,
+              "column": 23
+            },
+            "end": {
+              "line": 260,
+              "column": 25
+            }
+          },
+          "replacement": "!=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "MissedMutant",
+      "log_path": "log/pkg-lua__src__sandbox.rs_line_260_col_23.log",
+      "diff_path": "diff/pkg-lua__src__sandbox.rs_line_260_col_23.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.400958398,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 0.351096673,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "pkg-lua/src/sys.rs:67:36: replace << with >>",
+          "package": "pkg-lua",
+          "file": "pkg-lua/src/sys.rs",
+          "function": null,
+          "span": {
+            "start": {
+              "line": 67,
+              "column": 36
+            },
+            "end": {
+              "line": 67,
+              "column": 38
+            }
+          },
+          "replacement": ">>",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "Timeout",
+      "log_path": "log/pkg-lua__src__sys.rs_line_67_col_36.log",
+      "diff_path": "diff/pkg-lua__src__sys.rs_line_67_col_36.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.451156535,
+          "process_status": "Success",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 60.016938341,
+          "process_status": "Timeout",
+          "argv": [
+            "/usr/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=pkg-lua@0.0.0"
+          ]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 7,
+  "missed": 2,
+  "caught": 2,
+  "timeout": 1,
+  "unviable": 2,
+  "success": 0,
+  "start_time": "2026-09-28T04:04:05.371231015Z",
+  "end_time": "2026-09-28T04:09:34.938464212Z",
+  "cargo_mutants_version": "27.1.0"
+}

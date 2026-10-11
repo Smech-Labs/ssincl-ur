@@ -9,6 +9,11 @@ description = "Mutation gate runner for the Ur Project: compare cargo-mutants ou
 
 [lib]
 
+[features]
+# Byte-slice entry points for the test-fuzz harnesses; never enabled in
+# a shipped build.
+fuzz = []
+
 [[bin]]
 name = "test-mutation-gate"
 path = "src/bin/test-mutation-gate.rs"

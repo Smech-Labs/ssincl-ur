@@ -1,0 +1,3 @@
+[[crates]]
+id = "a"
+kill_rate_target = 80

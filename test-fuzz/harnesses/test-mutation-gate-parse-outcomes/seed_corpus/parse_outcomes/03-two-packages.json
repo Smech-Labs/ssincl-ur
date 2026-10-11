@@ -1,0 +1,1 @@
+{"outcomes":[{"scenario":{"Mutant":{"package":"a"}},"summary":"CaughtMutant"},{"scenario":{"Mutant":{"package":"b"}},"summary":"MissedMutant"},{"scenario":{"Mutant":{"package":"a"}},"summary":"Timeout"},{"scenario":{"Mutant":{"package":"a"}},"summary":"Unviable"}]}
