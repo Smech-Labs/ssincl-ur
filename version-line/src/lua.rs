@@ -469,6 +469,10 @@ mod tests {
             eval_transform("return string.rep('x', 1 << 30)", "1").unwrap_err(),
             "snippet exceeded the memory cap"
         );
+        assert_eq!(
+            eval_transform("return #string.rep('x', 2 * 1024 * 1024)", "1").unwrap(),
+            "2097152"
+        );
         for src in [
             "return os.execute('true')",
             "return io.open('/etc/passwd')",
@@ -567,5 +571,6 @@ mod tests {
     #[test]
     fn runtime_error_surfaces_not_silent() {
         assert!(eval_predicate("return v.nope.deeper", "1.2.3").is_err());
+        assert_eq!(eval_predicate("error({})", "1").unwrap_err(), "snippet raised an error");
     }
 }
