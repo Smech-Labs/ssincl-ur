@@ -110,9 +110,11 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     // Counted by physical key, not keyid: a threshold is a number of signers.
     let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut rejected = Vec::new();
-    // One verify per key: a key repeated with bad signatures is otherwise an
-    // Ed25519 verify per copy, as many as the file can carry.
-    let mut tried: BTreeSet<[u8; 32]> = BTreeSet::new();
+    // A key repeated with bad signatures is otherwise an Ed25519 verify per
+    // copy, as many as the file can carry. Capped per key rather than one
+    // try each, so a bad copy placed first cannot hide the good one.
+    const MAX_FAILURES_PER_KEY: u32 = 4;
+    let mut failures: BTreeMap<[u8; 32], u32> = BTreeMap::new();
 
     for sig in &envelope.signatures {
         let short = sig.keyid.get(..16).unwrap_or(&sig.keyid);
@@ -120,16 +122,22 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
             rejected.push(format!("{short}: not a {} key", role_name.as_str()));
             continue;
         };
-        if !tried.insert(*pubkey.as_bytes()) {
+        if counted.contains(pubkey.as_bytes()) {
+            continue;
+        }
+        let failed = failures.entry(*pubkey.as_bytes()).or_default();
+        if *failed >= MAX_FAILURES_PER_KEY {
             continue;
         }
         let Ok(sig_bytes) = Signature::from_hex(&sig.sig) else {
+            *failed += 1;
             rejected.push(format!("{short}: signature is not 64 bytes of hex"));
             continue;
         };
         if pkg_sign::verify_bytes(pubkey, &bytes, &sig_bytes).is_ok() {
             counted.insert(*pubkey.as_bytes());
         } else {
+            *failed += 1;
             rejected.push(format!("{short}: signature does not verify"));
         }
     }

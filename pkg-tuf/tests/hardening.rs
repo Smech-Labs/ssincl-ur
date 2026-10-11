@@ -37,14 +37,24 @@ fn an_empty_meta_hash_map_is_refused() {
 }
 
 #[test]
-fn a_key_repeated_with_bad_signatures_is_tried_once() {
+fn a_key_repeated_with_bad_signatures_is_tried_a_bounded_number_of_times() {
     let s = signer_from_seed(7);
     let root = fresh_root_single_signer(&s);
     let mut env = s.sign_role(sample_timestamp()).unwrap();
     let bogus = Sig { keyid: s.keyid().into(), sig: "00".repeat(64) };
     env.signatures = vec![bogus; 5000];
     match verify_role(&root, &env) {
-        Err(Error::ThresholdNotMet { rejected, .. }) => assert_eq!(rejected.len(), 1),
+        Err(Error::ThresholdNotMet { rejected, .. }) => assert_eq!(rejected.len(), 4),
         other => panic!("{other:?}"),
     }
+}
+
+// The bound must not let a bad copy placed first hide the good signature.
+#[test]
+fn a_bad_signature_before_a_good_one_does_not_hide_it() {
+    let s = signer_from_seed(7);
+    let root = fresh_root_single_signer(&s);
+    let mut env = s.sign_role(sample_timestamp()).unwrap();
+    env.signatures.insert(0, Sig { keyid: s.keyid().into(), sig: "00".repeat(64) });
+    assert_eq!(verify_role(&root, &env).unwrap(), 1);
 }
