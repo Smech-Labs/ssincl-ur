@@ -152,6 +152,15 @@ fn compose_fixture_as(
     artifact: OciArtifact,
     output: &str,
 ) -> (std::path::PathBuf, compose_core::TriggerResults) {
+    let out = try_compose_fixture_as(dir, artifact, output).expect("compose");
+    (out.artifact, out.triggers)
+}
+
+fn try_compose_fixture_as(
+    dir: &Path,
+    artifact: OciArtifact,
+    output: &str,
+) -> Result<compose_core::CompositionOutput, compose_core::Error> {
     let (manifest, payload, pk) = fixture();
     let store = MapStore::default();
     store.insert(manifest.payload.sha256.clone(), payload);
@@ -168,8 +177,7 @@ fn compose_fixture_as(
 
     let mut composer = open_at(&stage_root, &out_path, OciLayout::Merged, &repo, &store).unwrap();
     composer.artifact = artifact;
-    let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
-    (out.artifact, out.triggers)
+    compose(composer, closure, TriggerMode::Prebake, &repo, &[pk])
 }
 
 fn read_json(path: &Path) -> serde_json::Value {
@@ -868,4 +876,17 @@ fn the_composer_debug_shows_its_paths_and_knobs() {
     for needle in ["OciComposer", "ImageLayout", "stage", "o.oci", "latest"] {
         assert!(dbg.contains(needle), "{dbg} lacks {needle}");
     }
+}
+
+#[test]
+fn stale_blobs_that_cannot_be_cleared_fail_the_compose() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let held = dir.path().join("container-base.oci/blobs/held");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("orphan"), b"x").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = try_compose_fixture_as(dir.path(), OciArtifact::ImageLayout, "container-base.oci");
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(r.is_err(), "an orphan blob survived a compose that reported success");
 }

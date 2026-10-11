@@ -248,6 +248,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hash_writer_flushes_its_inner_writer() {
+        struct Flushes(u32);
+        impl Write for Flushes {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let mut w = HashWriter::new(Flushes(0));
+        w.flush().unwrap();
+        assert_eq!(w.into_parts().0 .0, 1);
+    }
+
+    #[test]
     fn hash_writer_reports_the_digest_and_length_of_what_passed_through() {
         let mut w = HashWriter::new(Vec::new());
         w.write_all(b"abc").unwrap();
