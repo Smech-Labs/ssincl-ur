@@ -101,3 +101,41 @@ pub struct NeedsReboot {
 /// transaction touched. The same `/proc/<pid>/maps` scan that
 /// powers `pkg_gc::check_removable` powers this.
 pub use pkg_gc::NeedsRestart;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conflicts(n: usize) -> Vec<FileConflict> {
+        (0..n)
+            .map(|i| FileConflict {
+                path: format!("/usr/bin/f{i}"),
+                incoming: PackageId::new("new", "bin"),
+                owner: PackageId::new("old", "bin"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_conflict_names_its_path_and_both_packages() {
+        assert_eq!(describe_conflicts(&[]), "");
+        assert_eq!(
+            describe_conflicts(&conflicts(2)),
+            concat!(
+                "\n  /usr/bin/f0: new/bin would replace old/bin's",
+                "\n  /usr/bin/f1: new/bin would replace old/bin's",
+            )
+        );
+    }
+
+    #[test]
+    fn ten_conflicts_are_all_shown_and_the_eleventh_is_counted() {
+        let ten = describe_conflicts(&conflicts(10));
+        assert_eq!(ten.lines().count(), 11);
+        assert!(!ten.contains("more"), "{ten}");
+        let eleven = describe_conflicts(&conflicts(11));
+        assert_eq!(eleven.lines().count(), 12);
+        assert!(eleven.ends_with("\n  ... and 1 more"), "{eleven}");
+        assert!(!eleven.contains("/usr/bin/f10"), "{eleven}");
+    }
+}
