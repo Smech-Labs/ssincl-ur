@@ -1056,6 +1056,17 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_directory_target_is_not_a_page_even_when_absent_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("usr/share/man")).unwrap();
+        std::os::unix::fs::symlink("de", root.join("usr/share/man/en")).unwrap();
+        let mut m = pkg(vec![dir("/usr/share/man/de"), link("/usr/share/man/en", "de")]);
+        assert!(compress_docs(&mut m, root).unwrap().is_empty());
+        assert_eq!(target_of(&m, "/usr/share/man/en"), "de");
+    }
+
+    #[test]
     fn compression_is_deterministic() {
         let body = b"reproducible man page body, gzipped twice\n".repeat(40);
         assert_eq!(
