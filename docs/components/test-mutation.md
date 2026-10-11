@@ -78,4 +78,4 @@ Exit codes: 0 all pass, 1 a crate below target (or missing outcomes), 2 usage, 3
 - [x] cargo-mutants runs against the workspace (every scheduled crate, plus sweeps of most mvp-or-later crates; results in `STATUS.toml`).
 - [ ] Per-crate kill rates tracked in CI. The gate computes and reports them; no CI driver invokes it.
 - [x] >=80% kill-rate gate implemented for the crypto and parsing crates in the schedule (pass and fail paths tested in `gate/tests/`). Enforcement waits on the CI driver.
-- [x] Gate crate tested: 12 tests (5 library, 7 CLI), 82% line coverage measured with `cargo llvm-cov`.
+- [x] Gate crate tested: 46 tests (21 library, 25 CLI) plus two test-fuzz harnesses (`test-mutation-gate-parse-outcomes`, `-parse-schedule`). Last measured line coverage 82% (2026-09-30, before the 2026-10-10 test additions); `cargo llvm-cov` is broken on the current toolchain, so not re-measured.
