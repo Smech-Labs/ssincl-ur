@@ -1038,21 +1038,41 @@ pub fn watch_db(
 ) -> Result<(), Error> {
     let store = DbStore::new(db);
     let mut tick = TickState::new(defaults);
-    let mut next_reconcile = Instant::now();
+    let mut clock = ReconcileClock::new(reconcile_every, Instant::now());
     loop {
-        if Instant::now() >= next_reconcile {
+        if clock.due(Instant::now()) {
             reconcile_tick(db, roots, &mut tick, reconcile_every, emit);
-            next_reconcile = Instant::now() + reconcile_every;
+            clock.arm(Instant::now());
         }
         tick.scheduler.run_due(Instant::now(), &store, handoff, emit);
-        let now = Instant::now();
-        let due = tick
-            .scheduler
-            .next_due()
-            .map_or(next_reconcile, |d| d.min(next_reconcile));
-        if due > now {
-            std::thread::sleep(due - now);
-        }
+        std::thread::sleep(clock.sleep_for(tick.scheduler.next_due(), Instant::now()));
+    }
+}
+
+/// When [`watch_db`] next reconciles, and how long it may sleep before
+/// either that or the next poll falls due.
+struct ReconcileClock {
+    every: Duration,
+    next: Instant,
+}
+
+impl ReconcileClock {
+    fn new(every: Duration, start: Instant) -> Self {
+        ReconcileClock { every, next: start }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    fn arm(&mut self, now: Instant) {
+        self.next = now + self.every;
+    }
+
+    fn sleep_for(&self, poll_due: Option<Instant>, now: Instant) -> Duration {
+        poll_due
+            .map_or(self.next, |d| d.min(self.next))
+            .saturating_duration_since(now)
     }
 }
 
@@ -1115,7 +1135,15 @@ fn reconcile_tick(
                 Ok((desired, rejected)) => {
                     record_rejected(&store, &rejected, emit);
                     let sync = t.scheduler.sync(desired, Instant::now());
-                    if sync.added + sync.updated + sync.removed + rep.repointed.len() + rep.retired.len() + rep.restored.len() > 0 {
+                    let counts = [
+                        sync.added,
+                        sync.updated,
+                        sync.removed,
+                        rep.repointed.len(),
+                        rep.retired.len(),
+                        rep.restored.len(),
+                    ];
+                    if counts.iter().any(|&n| n > 0) {
                         emit(&format!(
                             "reconcile: {} scanned, {} new, {} repointed, {} retired, {} restored; scheduler +{} ~{} -{}",
                             rep.scanned, rep.inserted.len(), rep.repointed.len(), rep.retired.len(), rep.restored.len(),
@@ -3598,5 +3626,191 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             &mut |l| lines.push(l.to_string()),
         );
         assert!(lines.iter().any(|l| l.starts_with("reconcile failed")), "{lines:?}");
+    }
+
+    #[test]
+    fn the_reconcile_clock_is_due_from_its_start_until_armed() {
+        let t0 = Instant::now();
+        let every = Duration::from_secs(60);
+        let mut c = ReconcileClock::new(every, t0);
+        assert!(c.due(t0));
+        c.arm(t0);
+        assert!(!c.due(t0));
+        assert!(!c.due(t0 + every - Duration::from_millis(1)));
+        assert!(c.due(t0 + every));
+    }
+
+    #[test]
+    fn the_watch_loop_sleeps_until_the_earlier_of_a_poll_and_a_reconcile() {
+        let t0 = Instant::now();
+        let mut c = ReconcileClock::new(Duration::from_secs(60), t0);
+        c.arm(t0);
+        assert_eq!(c.sleep_for(None, t0), Duration::from_secs(60));
+        assert_eq!(c.sleep_for(Some(t0 + Duration::from_secs(5)), t0), Duration::from_secs(5));
+        assert_eq!(c.sleep_for(Some(t0 + Duration::from_secs(90)), t0), Duration::from_secs(60));
+        assert_eq!(c.sleep_for(Some(t0), t0 + Duration::from_secs(1)), Duration::ZERO);
+        assert_eq!(c.sleep_for(None, t0 + Duration::from_secs(61)), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_watch_loop_reconciles_before_it_polls() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let db = Db::open_in_memory().unwrap();
+            let h = MockHandoff::new();
+            let r = watch_db(
+                &db,
+                &WatchRoots::Fixed(Vec::new()),
+                &tick_defaults("c"),
+                Duration::from_secs(3600),
+                &h,
+                &mut |l| {
+                    tx.send(l.to_string()).unwrap();
+                    panic!("stop the loop");
+                },
+            );
+            drop(r);
+        });
+        let line = rx.recv_timeout(Duration::from_secs(5)).expect("watch_db must run a reconcile tick");
+        assert!(line.contains("idle"), "{line}");
+    }
+
+    #[test]
+    fn a_reconcile_tick_reports_a_change_once() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("base");
+        tick_registry(&root);
+        let roots = WatchRoots::Fixed(vec![root]);
+        let db = Db::open_in_memory().unwrap();
+        let mut t = TickState::new(&tick_defaults("c"));
+        let every = Duration::from_secs(60);
+        let mut first = Vec::new();
+        reconcile_tick(&db, &roots, &mut t, every, &mut |l| first.push(l.to_string()));
+        assert!(first.iter().any(|l| l.starts_with("reconcile: 1 scanned, 1 new")), "{first:?}");
+        let mut second = Vec::new();
+        reconcile_tick(&db, &roots, &mut t, every, &mut |l| second.push(l.to_string()));
+        assert!(second.is_empty(), "{second:?}");
+    }
+
+    #[test]
+    fn a_rust_plan_that_collided_is_described_and_flagged() {
+        let partial = Outcome::Planned {
+            observed: "v2.0.0".into(),
+            planned: 3,
+            submitted: 1,
+        };
+        let (kind, detail, flagged) = outcome_fields(&Ok(partial));
+        assert_eq!(kind, "planned");
+        assert!(flagged);
+        assert_eq!(
+            detail,
+            "v2.0.0 -> rust_plan filed 1/3 crate(s); 2 crate(s) collided (version pinned elsewhere); last_seen advanced"
+        );
+        let whole = Outcome::Planned {
+            observed: "v2.0.0".into(),
+            planned: 3,
+            submitted: 3,
+        };
+        let (_, detail, flagged) = outcome_fields(&Ok(whole));
+        assert!(!flagged);
+        assert_eq!(detail, "v2.0.0 -> rust_plan filed 3/3 crate(s); last_seen advanced");
+    }
+
+    #[test]
+    fn the_series_summary_shows_the_five_newest_series() {
+        let history: Vec<String> = (1..=7)
+            .flat_map(|m| (0..3).map(move |p| format!("1.{m}.{p}")))
+            .collect();
+        let ev = branch::assess("9.0.0", "1.7.2", &history).unwrap();
+        assert_eq!(
+            summarize_series(&ev),
+            "1.7->1.7.2 (x3), 1.6->1.6.2 (x3), 1.5->1.5.2 (x3), 1.4->1.4.2 (x3), 1.3->1.3.2 (x3)"
+        );
+    }
+
+    #[test]
+    fn a_workspace_member_plan_names_the_member_it_picked() {
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        let bytes = VecBytes(tarball_of(&[
+            ("Cargo.toml", "[workspace]\nmembers = [\"ca-trust\", \"other\"]\n"),
+            ("Cargo.lock", "# lock\n"),
+            ("ca-trust/Cargo.toml", "[package]\nname = \"ca-trust\"\n"),
+            ("other/Cargo.toml", "[package]\nname = \"other\"\n"),
+        ]));
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let h = MockHandoff::new();
+        let mut lines = Vec::new();
+        submit_once_with(&e, &fetcher, &bytes, &h, &mut |l| lines.push(l.to_string())).unwrap();
+        assert!(h.last_plan().app_dir.ends_with("ca-trust"));
+        assert!(lines.iter().any(|l| l.starts_with("member:   ca-trust ")), "{lines:?}");
+
+        let dir = tempdir().unwrap();
+        let e = root_entry(dir.path());
+        let fetcher = SeqFetcher::new(&[(200, &release("v2.0.0"))]);
+        let mut lines = Vec::new();
+        submit_once_with(&e, &fetcher, &VecBytes(make_tarball(true)), &h, &mut |l| {
+            lines.push(l.to_string())
+        })
+        .unwrap();
+        assert!(!lines.iter().any(|l| l.starts_with("member:")), "{lines:?}");
+    }
+
+    fn refused_github_cfg(base: &std::path::Path) -> WatchConfig {
+        WatchConfig {
+            upstream_url: "http://127.0.0.1:1".into(),
+            ..github_cfg(base)
+        }
+    }
+
+    #[test]
+    fn the_real_transport_wrappers_poll_through_ureq() {
+        let dir = tempdir().unwrap();
+        let cfg = refused_github_cfg(dir.path());
+        assert!(matches!(observe(&cfg), Err(Error::Http { .. })));
+        assert!(matches!(poll_once(&cfg), Err(Error::Http { .. })));
+        let ev = assess_bump(&cfg, "3.0.0", "2.0.0").expect("a downgrade needs no history");
+        assert_eq!(ev.anomaly, branch::Anomaly::Downgrade);
+        assert!(ev.series_summary.is_empty());
+
+        let mut e = entry(dir.path());
+        e.config = refused_github_cfg(dir.path());
+        let t0 = Instant::now();
+        let mut s = Scheduler::new(vec![e], t0).unwrap();
+        let state_root = dir.path().join("state");
+        let store = FileStore::new(&state_root);
+        let r = s.run_due(t0, &store, &MockHandoff::new(), &mut |_| {});
+        assert_eq!(r.len(), 1);
+        assert!(matches!(r[0].result, Err(Error::Http { .. })), "{:?}", r[0].result);
+    }
+
+    #[test]
+    fn an_anitya_fallback_breaks_a_name_tie_on_the_recipe_source_host() {
+        let dir = tempdir().unwrap();
+        let rd = dir.path().join("wget");
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(
+            rd.join("recipe.toml"),
+            "[recipe]\nname = \"wget\"\nversion = \"1.0\"\nrelease = 1\n\n\
+             [[source]]\nurl = \"https://ftp.gnu.org/gnu/wget/wget-1.0.tar.gz\"\nsha256 = \"0\"\n",
+        )
+        .unwrap();
+        let cfg = WatchConfig {
+            source_kind: SourceKind::ReleaseMonitoringOrg {
+                distro: "Fedora".into(),
+                package: "wget".into(),
+            },
+            upstream_url: "https://release-monitoring.org".into(),
+            recipe_dir: rd,
+            state_root: dir.path().join("state"),
+            poll_interval: Duration::from_secs(60),
+        };
+        let projects = r#"{"items": [
+            {"name": "wget", "homepage": "https://crates.io/crates/wget", "stable_versions": ["0.9"]},
+            {"name": "wget", "homepage": "https://www.gnu.org/software/wget/", "stable_versions": ["1.25"]}
+        ]}"#;
+        let fetcher = SeqFetcher::new(&[(200, r#"{"items": []}"#), (200, projects)]);
+        let v = poll_once_with(&cfg, &fetcher).unwrap().unwrap();
+        assert_eq!(v.raw, "1.25");
     }
 }
