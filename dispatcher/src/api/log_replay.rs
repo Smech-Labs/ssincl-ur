@@ -71,11 +71,11 @@ fn tail<R: Read + Seek>(
 ) -> std::io::Result<Replay> {
     let mut pos = len;
     let mut buf: Vec<u8> = Vec::new();
-    while pos > 0
-        && buf.len() < max_bytes
-        && tail_lines(&buf, pos, include_partial).len() < limit
-    {
+    while tail_lines(&buf, pos, include_partial).len() < limit {
         let step = (buf.len().max(FIRST_CHUNK).min(max_bytes - buf.len()) as u64).min(pos);
+        if step == 0 {
+            break;
+        }
         pos -= step;
         let mut chunk = read_at(r, pos, step as usize)?;
         chunk.extend_from_slice(&buf);
@@ -95,11 +95,8 @@ fn tail<R: Read + Seek>(
     let resume = if include_partial || buf.ends_with(b"\n") {
         len
     } else {
-        match buf.iter().rposition(|&b| b == b'\n') {
-            Some(i) => pos + i as u64 + 1,
-            None if pos == 0 => 0,
-            None => len,
-        }
+        // pos > 0 with no newline returned above, so None means pos == 0.
+        buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| pos + i as u64 + 1)
     };
     Ok(Replay {
         skipped_bytes: keep.first().map_or(resume, |(o, _)| *o),
@@ -120,10 +117,13 @@ fn window<R: Read + Seek>(
     let mut buf: Vec<u8> = Vec::new();
     let mut newlines = 0usize;
     let avail = len.saturating_sub(start);
-    while (buf.len() as u64) < avail && buf.len() < max_bytes && newlines <= limit {
-        let left = (avail - buf.len() as u64).min((max_bytes - buf.len()) as u64);
-        let step = (buf.len().max(FIRST_CHUNK) as u64).min(left) as usize;
+    let want = avail.min(max_bytes as u64) as usize;
+    while newlines <= limit {
+        let step = buf.len().max(FIRST_CHUNK).min(want - buf.len());
         let chunk = read_at(r, start + buf.len() as u64, step)?;
+        if chunk.is_empty() {
+            break;
+        }
         newlines += chunk.iter().filter(|&&b| b == b'\n').count();
         buf.extend_from_slice(&chunk);
     }
@@ -258,6 +258,52 @@ mod tests {
         assert_eq!(r.resume, 0);
         let (r, _) = run(b"done\npart", None, 10, true, REPLAY_MAX_BYTES);
         assert_eq!(texts(&r), ["done", "part"]);
+        assert_eq!(r.resume, 9);
+    }
+
+    fn thousand_byte_lines(n: usize) -> Vec<u8> {
+        (0..n).flat_map(|i| format!("{i:0999}\n").into_bytes()).collect()
+    }
+
+    #[test]
+    fn tail_stops_reading_once_the_limit_is_met_exactly() {
+        let body = thousand_byte_lines(200);
+        let (r, read) = run(&body, None, 65, true, REPLAY_MAX_BYTES);
+        assert_eq!(r.lines.len(), 65);
+        assert_eq!(r.skipped_bytes, 135_000);
+        assert_eq!(read, FIRST_CHUNK);
+    }
+
+    #[test]
+    fn a_second_chunk_never_reads_past_the_byte_cap() {
+        let body = numbered(200_000);
+        let max = FIRST_CHUNK + FIRST_CHUNK / 2;
+        let (r, read) = run(&body, None, 100_000, true, max);
+        assert_eq!(read, max);
+        assert_eq!(r.lines.last().unwrap().1, "line 199999");
+        let (r, read) = run(&body, Some(0), 100_000, true, max);
+        assert_eq!(read, max);
+        assert_eq!(r.lines[0], (12, "line 000001".into()));
+        assert_eq!(r.resume, (max / 12 * 12) as u64);
+    }
+
+    #[test]
+    fn forward_reads_a_log_bigger_than_one_chunk_to_its_end() {
+        let body = numbered(10_000);
+        let (r, read) = run(&body, Some(12), 100_000, false, REPLAY_MAX_BYTES);
+        assert_eq!(read, body.len() - 12);
+        assert_eq!(r.lines.len(), 9_998);
+        assert_eq!(r.lines[0], (24, "line 000002".into()));
+        assert_eq!(r.lines.last().unwrap().1, "line 009999");
+        assert_eq!(r.resume, body.len() as u64);
+    }
+
+    #[test]
+    fn forward_counts_newlines_to_decide_on_another_chunk() {
+        let body = numbered(10_000);
+        let (r, _) = run(&body, Some(0), 6_000, false, REPLAY_MAX_BYTES);
+        assert_eq!(r.lines.len(), 6_000);
+        assert_eq!(r.lines.last().unwrap().1, "line 006000");
     }
 
     #[test]
@@ -341,6 +387,18 @@ mod tests {
         }
         let (r, _) = run(&body, Some(body.len() as u64), 10, true, 100);
         assert!(r.lines.is_empty());
+    }
+
+    #[test]
+    fn forward_reread_holds_back_a_partial_unless_asked() {
+        let mut body = b"aaaaaaaaaa\n".to_vec();
+        body.extend(std::iter::repeat_n(b'b', 79));
+        body.extend_from_slice(b"\ncc");
+        let (r, _) = run(&body, Some(0), 10, false, 90);
+        assert_eq!(r.lines, [(11, "b".repeat(79))]);
+        assert_eq!(r.resume, 91);
+        let (r, _) = run(&body, Some(0), 10, true, 90);
+        assert_eq!(texts(&r), ["b".repeat(79), "cc".into()]);
     }
 
     #[test]
