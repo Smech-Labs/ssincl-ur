@@ -173,3 +173,11 @@ fn a_hostile_file_name_prints_without_its_escapes() {
     let o = run(d.path(), &["frobnicate\x1b[2J"]);
     assert!(stderr(&o).contains("unknown command 'frobnicate?[2J'"), "{}", stderr(&o));
 }
+
+#[test]
+fn no_command_without_a_terminal_fails_and_says_so() {
+    let (d, _) = deployment();
+    let o = run(d.path(), &[]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not a terminal"), "{}", stderr(&o));
+}
