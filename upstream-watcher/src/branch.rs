@@ -95,16 +95,12 @@ pub struct BranchEvidence {
 pub fn assess(cur: &str, obs: &str, history: &[String]) -> Option<BranchEvidence> {
     let cs = Version::parse(cur)?.series();
     let os = Version::parse(obs)?.series();
-    if cs == os {
-        return None;
-    }
     let summary = series_summary(history);
-    let anomaly = if os < cs {
-        Anomaly::Downgrade
-    } else if is_genuine_cross(cs, os, &summary) {
-        Anomaly::SeriesCross
-    } else {
-        return None;
+    let anomaly = match os.cmp(&cs) {
+        std::cmp::Ordering::Equal => return None,
+        std::cmp::Ordering::Less => Anomaly::Downgrade,
+        std::cmp::Ordering::Greater if is_genuine_cross(cs, os, &summary) => Anomaly::SeriesCross,
+        std::cmp::Ordering::Greater => return None,
     };
     Some(BranchEvidence {
         current: cur.to_string(),
