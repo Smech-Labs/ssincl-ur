@@ -313,6 +313,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pinned_metadata_dir_is_served_verbatim() {
+        let pin = PathBuf::from("/srv/repos/Base/metadata");
+        let lt = LocalTrust { metadata_dir: Some(Arc::new(pin.clone())), repo_root: None };
+        assert_eq!(lt.resolve(), Some(pin));
+        assert_eq!(LocalTrust::default().resolve(), None);
+    }
+
+    #[test]
     fn truncate_cuts_hex_at_n_chars() {
         assert_eq!(truncate(&"a".repeat(30), 24), format!("{}...", "a".repeat(24)));
         assert_eq!(truncate(&"a".repeat(24), 24), "a".repeat(24));
