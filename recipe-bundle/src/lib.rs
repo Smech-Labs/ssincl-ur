@@ -433,6 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_where_a_top_level_file_goes_is_not_bundled() {
+        let plain = tempfile::tempdir().unwrap();
+        let with_dir = tempfile::tempdir().unwrap();
+        for d in [plain.path(), with_dir.path()] {
+            write(d, "recipe.toml", b"[recipe]\nname = \"x\"\n");
+        }
+        write(with_dir.path(), "overrides.lua/inner", b"x");
+        assert_eq!(address(with_dir.path()).unwrap(), address(plain.path()).unwrap());
+    }
+
+    #[test]
+    fn an_ancestor_that_is_a_file_is_an_error_not_a_pass() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "a", b"x");
+        let e = refuse_symlinked_ancestor(d.path(), Path::new("a/b/c")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotADirectory);
+        refuse_symlinked_ancestor(d.path(), Path::new("new/b/c")).unwrap();
+    }
+
+    #[test]
     fn incidental_files_are_not_bundled() {
         let a = tempfile::tempdir().unwrap();
         sample(a.path());
