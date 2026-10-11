@@ -41,28 +41,30 @@ impl ServeFlags {
 pub fn parse_serve_flags<I: Iterator<Item = String>>(
     bin: &str,
     usage: &str,
-    mut args: I,
+    args: I,
 ) -> Result<ServeFlags, ExitCode> {
+    serve_flags(args).map_err(|msg| {
+        eprintln!("{bin} serve: {msg}\n\n{usage}");
+        ExitCode::from(2)
+    })
+}
+
+fn serve_flags<I: Iterator<Item = String>>(mut args: I) -> Result<ServeFlags, String> {
     let mut flags = ServeFlags::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--root" => match args.next() {
                 Some(v) => flags.root = Some(v),
-                None => {
-                    eprintln!("{bin} serve: --root needs a path\n\n{usage}");
-                    return Err(ExitCode::from(2));
-                }
+                None => return Err("--root needs a path".into()),
             },
             other if other.starts_with("--") => {
-                eprintln!("{bin} serve: unknown flag {other:?}\n\n{usage}");
-                return Err(ExitCode::from(2));
+                return Err(format!("unknown flag {other:?}"));
             }
             other => {
-                eprintln!(
-                    "{bin} serve: unexpected argument {other:?} -- paths are not \
-                     configurable; see /etc/dispatcher\n\n{usage}"
-                );
-                return Err(ExitCode::from(2));
+                return Err(format!(
+                    "unexpected argument {other:?} -- paths are not configurable; see \
+                     /etc/dispatcher"
+                ));
             }
         }
     }
@@ -115,6 +117,14 @@ mod tests {
         for cmd in [&["/data"][..], &["--root"], &["--nope"]] {
             assert_eq!(parse_serve_flags("b", "u", argv(cmd)), Err(ExitCode::from(2)), "{cmd:?}");
         }
+    }
+
+    #[test]
+    fn serve_flag_errors_name_what_was_wrong() {
+        let err = |cmd: &[&str]| serve_flags(argv(cmd)).unwrap_err();
+        assert_eq!(err(&["--root"]), "--root needs a path");
+        assert_eq!(err(&["--nope"]), "unknown flag \"--nope\"");
+        assert!(err(&["/data"]).starts_with("unexpected argument \"/data\""), "{}", err(&["/data"]));
     }
 
     #[test]
