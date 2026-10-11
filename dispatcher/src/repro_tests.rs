@@ -968,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_with_any_two_kinds_of_bad_output_is_refused() {
+    fn a_pass_with_any_bad_output_is_refused() {
         let mut r = report();
         r.results[0].outputs.diverged = 1;
         r.results[0].outputs.missing = 1;
@@ -977,6 +977,11 @@ mod tests {
         r.results[0].outputs.diverged = 1;
         r.results[0].outputs.extra = 1;
         assert!(refused(&r).contains("is reproduced, but"));
+        for set in [|o: &mut ReproTestOutputs| o.missing = 1, |o: &mut ReproTestOutputs| o.extra = 1] {
+            let mut r = report();
+            set(&mut r.results[0].outputs);
+            assert!(refused(&r).contains("is reproduced, but"));
+        }
     }
 
     #[test]
