@@ -360,17 +360,17 @@ fn guarded(
     required: Role,
     f: impl FnOnce(&TokenClaims, &ApiState) -> HttpResponse,
 ) -> HttpResponse {
-    let bearer = match auth_header {
-        Some(b) if !b.trim().is_empty() => b,
-        _ => return HttpResponse::err(401, "missing Authorization header"),
-    };
-    let claims = match state.verifier.verify(bearer) {
-        Ok(c) => c,
-        Err(e) => return HttpResponse::err(401, e.to_string()),
-    };
-    match dispatch_token::verify::authorize(&claims, required, None, None) {
-        AuthorizationDecision::Granted => f(&claims, state),
-        AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
+    let gate = uds_http::guard(
+        auth_header,
+        |bearer| state.verifier.verify(bearer),
+        |claims| match dispatch_token::verify::authorize(claims, required, None, None) {
+            AuthorizationDecision::Granted => Ok(()),
+            AuthorizationDecision::Denied { reason } => Err(reason),
+        },
+    );
+    match gate {
+        Ok(claims) => f(&claims, state),
+        Err(r) => HttpResponse::err(r.status, r.message),
     }
 }
 
@@ -801,22 +801,7 @@ fn resolve_one_reference(state: &ApiState, spdx: &str) -> Option<String> {
 /// `%XX` escapes in a path segment decoded; the router splits on '/'
 /// without decoding, and an expression id carries spaces.
 fn percent_decode(seg: &str) -> String {
-    let b = seg.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&uds_http::pct_decode_bytes(seg)).into_owned()
 }
 
 /// Rank EVERY reference body against a snippet and return the best
@@ -1116,12 +1101,7 @@ fn excluded_retire(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
 /// the only caller wants an integer, so no unescaping and no repeated
 /// keys. Returns `None` when there is no query string or no such key.
 fn query_param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
-    path.split_once('?')?
-        .1
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(k, _)| *k == key)
-        .map(|(_, v)| v)
+    uds_http::query_param(path.split_once('?')?.1, key)
 }
 
 /// The collapsed review queue: one entry per distinct license notice,
@@ -1388,11 +1368,7 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
     let server = uds_http::serve_unix(socket_path, 4, move |request| {
         let method = request.method().as_str().to_string();
         let url = request.url().to_string();
-        let auth = request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Authorization"))
-            .map(|h| h.value.as_str().to_string());
+        let auth = uds_http::authorization(request);
         let mut body = String::new();
         let resp = match std::io::Read::read_to_string(request.as_reader(), &mut body) {
             Ok(_) => handle_request(&state, &method, &url, auth.as_deref(), &body),
