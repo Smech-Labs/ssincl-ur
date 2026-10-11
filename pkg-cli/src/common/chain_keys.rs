@@ -309,14 +309,8 @@ mod tests {
     #[test]
     fn a_forged_root_before_the_anchor_cannot_enroll_a_rogue_key() {
         let chain = rotated();
-        let (online, offline, rogue) = (signer(1), signer(2), signer(9));
-        let mut v1 = Root::new(1, "2099-01-01T00:00:00Z".into());
-        pkg_tuf::enroll(&mut v1, RoleName::Root, &online).unwrap();
-        pkg_tuf::enroll(&mut v1, RoleName::Root, &rogue).unwrap();
-        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
-            pkg_tuf::enroll(&mut v1, role, &rogue).unwrap();
-        }
-        let forged = rogue.sign_role(v1).unwrap().to_json_bytes().unwrap();
+        let (offline, rogue) = (signer(2), signer(9));
+        let forged = forged_v1(&[&rogue]);
         pkg_tuf::verify_root(&forged, None).unwrap();
         let (_tmp, cfg) = url_repo(mirror(1, vec![forged.clone(), chain[1].clone(), chain[2].clone()]), &chain[1]);
         let keys = targets_keys(&cfg).unwrap();
@@ -336,6 +330,41 @@ mod tests {
         let (_tmp, cfg) = url_repo(mirror(1, vec![f1, f2, chain[2].clone()]), &chain[2]);
         let keys = targets_keys(&cfg).unwrap();
         assert!(!keys.contains(&hex(9)), "rogue key trusted: {keys:?}");
+    }
+
+    fn forged_v1(signers: &[&Signer]) -> Vec<u8> {
+        let (online, rogue) = (signer(1), signer(9));
+        let mut v1 = Root::new(1, "2099-01-01T00:00:00Z".into());
+        pkg_tuf::enroll(&mut v1, RoleName::Root, &online).unwrap();
+        pkg_tuf::enroll(&mut v1, RoleName::Root, &rogue).unwrap();
+        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut v1, role, &rogue).unwrap();
+        }
+        let mut env = signers[0].sign_role(v1).unwrap();
+        for s in &signers[1..] {
+            env = s.cosign(env).unwrap();
+        }
+        env.to_json_bytes().unwrap()
+    }
+
+    #[test]
+    fn a_root_its_own_keys_all_sign_still_needs_them_on_its_successor() {
+        let chain = rotated();
+        let forged = forged_v1(&[&signer(9), &signer(1)]);
+        let (_tmp, cfg) = url_repo(mirror(1, vec![forged, chain[1].clone(), chain[2].clone()]), &chain[1]);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
+    }
+
+    #[test]
+    fn a_signature_labelled_with_a_root_keyid_must_also_verify() {
+        let chain = rotated();
+        let rogue = signer(9);
+        let mut v2 = pkg_tuf::Signed::<Root>::parse(&chain[1]).unwrap();
+        v2.signatures.push(pkg_tuf::Sig { keyid: rogue.keyid().to_string(), sig: "00".repeat(64) });
+        let v2 = v2.to_json_bytes().unwrap();
+        let forged = forged_v1(&[&rogue]);
+        let (_tmp, cfg) = url_repo(mirror(1, vec![forged, v2.clone(), chain[2].clone()]), &v2);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
     }
 
     #[test]
