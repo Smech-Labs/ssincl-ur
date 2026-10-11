@@ -236,8 +236,12 @@ fn eval(name: &str, toks: &mut Toks, facts: &TargetFacts, depth: usize) -> Optio
                 _ => Some(false),
             }
         }
-        // bare ident (`unix`, `rustix_use_libc`, ...)
-        _ => Some(facts.ident(name)),
+        // bare ident (`unix`, ...); cargo reads `true`/`false` as literals
+        _ => match name {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => Some(facts.ident(name)),
+        },
     }
 }
 
@@ -254,6 +258,18 @@ mod tests {
 
     fn x86() -> TargetFacts {
         facts_for("x86_64")
+    }
+
+    #[test]
+    fn boolean_literals_evaluate_like_cargo() {
+        let t = x86();
+        assert!(spec_matches("cfg(true)", &t));
+        assert!(spec_matches("cfg(all(unix, true))", &t));
+        assert!(spec_matches("cfg(any(windows, true))", &t));
+        assert!(!spec_matches("cfg(not(true))", &t));
+        assert!(!spec_matches("cfg(false)", &t));
+        assert!(spec_matches("cfg(not(false))", &t));
+        assert!(!spec_matches("cfg(all(unix, false))", &t));
     }
 
     #[test]
