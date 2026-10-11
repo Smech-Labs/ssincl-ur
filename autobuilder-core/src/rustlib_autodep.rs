@@ -351,4 +351,38 @@ mod tests {
         );
         assert!(manifests[0].deps.requires.is_empty());
     }
+
+    #[test]
+    fn a_library_crate_keeps_its_requires_off_the_bin_subpkg() {
+        let src = TempDir::new().unwrap();
+        std::fs::write(
+            src.path().join("Cargo.toml"),
+            "[package]\nname=\"serde\"\nversion=\"1.0.200\"\n\n[[bin]]\nname=\"serde\"\npath=\"src/main.rs\"\n\n[dependencies]\nserde_derive=\"1\"\n",
+        )
+        .unwrap();
+        let sysroot = TempDir::new().unwrap();
+        let rl = sysroot.path().join("usr/lib/rustlib/x86_64-unknown-linux-gnu/lib");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::write(rl.join("libserde_derive-bbbb2222bbbb2222.rlib"), b"").unwrap();
+
+        let mut manifests = vec![
+            manifest(
+                "rustlib",
+                &["/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libserde-aaaa1111aaaa1111.rlib"],
+            ),
+            manifest("bin", &["/usr/bin/serde"]),
+        ];
+        apply_rustlib_autodep(&mut manifests, src.path(), Some(sysroot.path()), "x86_64", &[], true, &Default::default());
+        assert_eq!(manifests[0].deps.requires.len(), 1);
+        assert!(manifests[1].deps.requires.is_empty());
+    }
+
+    #[test]
+    fn a_provide_needs_both_the_rustlib_tree_and_an_artifact_suffix() {
+        let lib = "/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib";
+        assert!(rustlib_provide_from_path(&format!("{lib}/libserde-aaaa1111aaaa1111.rlib")).is_some());
+        assert!(rustlib_provide_from_path(&format!("{lib}/libserde-aaaa1111aaaa1111.rmeta")).is_none());
+        assert!(rustlib_provide_from_path("/usr/lib/libserde-aaaa1111aaaa1111.rlib").is_none());
+        assert!(rustlib_provide_from_path("/usr/lib/libserde-aaaa1111aaaa1111.so").is_none());
+    }
 }
