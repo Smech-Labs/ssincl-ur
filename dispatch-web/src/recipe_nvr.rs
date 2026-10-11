@@ -617,9 +617,15 @@ mod tests {
         }
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join("leaf"), "x").unwrap();
+        let mut at_cap = dir.clone();
+        for i in 0..MAX_RECIPE_DEPTH {
+            at_cap = at_cap.join(format!("d{i}"));
+        }
+        std::fs::write(at_cap.join("mid"), "x").unwrap();
         let bundle = load_recipe_bundle(&dir).unwrap();
         assert!(bundle.truncated);
         assert!(bundle.files.iter().all(|f| !f.name.ends_with("leaf")));
+        assert!(bundle.files.iter().any(|f| f.name.ends_with("d7/mid")), "{:?}", bundle.files);
     }
 
     #[test]
@@ -652,6 +658,26 @@ mod tests {
             .sum();
         assert!(inlined <= MAX_RECIPE_TOTAL_BYTES, "{inlined}");
         assert!(bundle.files.iter().any(|f| f.text.is_none()));
+    }
+
+    #[test]
+    fn the_total_budget_is_eight_mebibytes() {
+        assert_eq!(MAX_RECIPE_TOTAL_BYTES, 8 << 20);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        write_recipe(&dir, "pkg", "1.0", 1);
+        std::fs::write(dir.join("big.patch"), "a".repeat(64 * 1024)).unwrap();
+        let bundle = load_recipe_bundle(&dir).unwrap();
+        let f = bundle.files.iter().find(|f| f.name == "big.patch").unwrap();
+        assert_eq!(f.text.as_ref().map(String::len), Some(64 * 1024), "{:?}", f.note);
+    }
+
+    #[test]
+    fn a_file_longer_than_its_stat_says_is_not_shown_cut_short() {
+        let f = read_recipe_file(Path::new("/proc/self"), Path::new("/proc/self/status"), 4);
+        assert_eq!(f.text, None);
+        assert_eq!(f.bytes, 5);
+        assert!(f.note.as_deref().unwrap().contains("too large"), "{f:?}");
     }
 
     #[test]
@@ -701,6 +727,34 @@ mod tests {
         assert_eq!(read_recipe_vr(p), Some(("1.3.10".into(), 2)));
         // Unchanged file: the cached pair answers.
         assert_eq!(read_recipe_vr(p), Some(("1.3.10".into(), 2)));
+    }
+
+    fn stamp(dir: &Path, secs: u64) {
+        let f = std::fs::File::options().write(true).open(dir.join("recipe.toml")).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn read_recipe_vr_keys_its_cache_on_mtime_and_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("acl");
+        let p = dir.to_str().unwrap();
+        write_recipe(&dir, "acl", "1.0", 1);
+        stamp(&dir, 1_000_000);
+        assert_eq!(read_recipe_vr(p), Some(("1.0".into(), 1)));
+        let other = tmp.path().join("attr");
+        write_recipe(&other, "attr", "2.5", 1);
+        assert_eq!(read_recipe_vr(other.to_str().unwrap()), Some(("2.5".into(), 1)));
+
+        write_recipe(&dir, "acl", "2.0", 1);
+        stamp(&dir, 1_000_000);
+        assert_eq!(read_recipe_vr(p), Some(("1.0".into(), 1)));
+        write_recipe(&dir, "acl", "2.0.1", 1);
+        stamp(&dir, 1_000_000);
+        assert_eq!(read_recipe_vr(p), Some(("2.0.1".into(), 1)));
+        write_recipe(&dir, "acl", "3.0.1", 1);
+        stamp(&dir, 2_000_000);
+        assert_eq!(read_recipe_vr(p), Some(("3.0.1".into(), 1)));
     }
 
     #[test]
