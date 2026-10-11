@@ -457,6 +457,81 @@ mod tests {
     }
 
     #[test]
+    fn attribution_between_two_grants_is_dropped_from_the_span() {
+        let text = "Licensed under the MIT license.\nCopyright (c) 2020 Foo Inc.\n\n\
+                    Permission is hereby granted.";
+        assert_eq!(
+            grant_key(text),
+            "licensed under the mit license. permission is hereby granted."
+        );
+    }
+
+    #[test]
+    fn strict_pass_drops_attribution_even_when_it_grants() {
+        let text = "Copyright (c) 2020 Foo. Redistribution permitted.\n\
+                    Licensed under the MIT license.";
+        assert_eq!(grant_key(text), "licensed under the mit license.");
+    }
+
+    #[test]
+    fn fallback_pass_keeps_only_the_attribution_lines_that_grant() {
+        let text = "Copyright 2020 A. Licensed under MIT.\nCopyright 2021 B.\n\
+                    Copyright 2022 C. Permission granted.";
+        assert_eq!(
+            grant_key(text),
+            "licensed under mit. copyright 2022 c. permission granted."
+        );
+    }
+
+    #[test]
+    fn span_closes_at_the_line_holding_the_last_grant() {
+        let text = "Some text here. Permission granted.\nunrelated trailing words.";
+        assert_eq!(grant_key(text), "permission granted.");
+    }
+
+    #[test]
+    fn span_cap_is_exactly_forty_lines() {
+        let mut text = String::from("Permission granted.\n");
+        for i in 1..=40 {
+            text.push_str(&format!("filler {i}\n"));
+        }
+        text.push_str("Permission granted.\n");
+        let key = grant_key(&text);
+        assert!(key.ends_with("filler 38 filler 39"), "{key}");
+    }
+
+    #[test]
+    fn two_char_leader_strips_without_a_space() {
+        assert_eq!(
+            normalize_for_grouping("/*Licensed under the MIT license*/"),
+            "licensed under the mit license"
+        );
+    }
+
+    #[test]
+    fn trailing_hash_and_underscore_rules_are_stripped() {
+        assert_eq!(normalize_for_grouping("Licensed under MIT ##"), "licensed under mit");
+        assert_eq!(normalize_for_grouping("Licensed under MIT __"), "licensed under mit");
+    }
+
+    #[test]
+    fn bare_rights_reservation_is_attribution() {
+        assert_eq!(normalize_for_grouping("All rights reserved"), "");
+        assert_eq!(normalize_for_grouping("All rights reserved."), "");
+    }
+
+    #[test]
+    fn copyright_sign_alone_claims_attribution() {
+        assert_eq!(normalize_for_grouping("\u{a9} 2020 Jane Doe"), "");
+    }
+
+    #[test]
+    fn year_must_stand_alone_and_may_end_the_line() {
+        assert!(!has_year("x 12020"));
+        assert!(has_year("copyright 2024"));
+    }
+
+    #[test]
     fn rem_and_dnl_need_a_token_boundary() {
         assert_eq!(
             normalize_for_grouping("dnl Licensed under the ISC license"),
