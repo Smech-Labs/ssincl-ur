@@ -131,23 +131,18 @@ pub(crate) fn get_with_retry(
     retries: u32,
     backoff: Duration,
 ) -> Result<ureq::Response, ureq::Error> {
-    let mut attempt: u32 = 0;
-    loop {
+    for attempt in 1..=retries {
         match agent.get(url).call() {
-            Ok(resp) => return Ok(resp),
-            Err(e) => {
-                if attempt < retries && is_transient(&e) {
-                    attempt += 1;
-                    let delay = retry_delay(backoff, attempt);
-                    if !delay.is_zero() {
-                        std::thread::sleep(delay);
-                    }
-                    continue;
+            Err(e) if is_transient(&e) => {
+                let delay = retry_delay(backoff, attempt);
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
                 }
-                return Err(e);
             }
+            done => return done,
         }
     }
+    agent.get(url).call()
 }
 
 /// Delay before retry `attempt` (1-based): `base`, doubling, capped at eight
