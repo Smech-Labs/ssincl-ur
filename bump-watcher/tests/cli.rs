@@ -121,6 +121,18 @@ fn scan_of_a_clean_chain_exits_0() {
 }
 
 #[test]
+fn scan_with_only_missing_drift_exits_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_pkg(tmp.path(), &manifest("curl", "bin", "8.0", 1, &[], &["libnowhere.so.1"]));
+    let pins = tmp.path().join("pins.toml");
+    std::fs::write(&pins, "[pins]\ncurl = \"8.0-1\"\n").unwrap();
+    let out = run(&["scan", "--repo", tmp.path().to_str().unwrap(), "--pins", pins.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("MISSING curl-8.0-1 requires libnowhere.so.1"), "{}", stdout(&out));
+    assert!(stderr(&out).contains("1 recipe(s), 0 stale (rebuild-due), 1 missing"), "{}", stderr(&out));
+}
+
+#[test]
 fn scan_usage_and_setup_errors_exit_2() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().to_str().unwrap();
