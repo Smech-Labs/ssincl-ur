@@ -23,23 +23,18 @@ impl TagTemplate {
             return None;
         }
         let mut sep = None;
-        let mut i = b.len();
-        loop {
-            while i > 0 && b[i - 1].is_ascii_digit() {
-                i -= 1;
-            }
-            if i >= 2
-                && matches!(b[i - 1], b'.' | b'_')
-                && b[i - 2].is_ascii_digit()
-                && sep.is_none_or(|s| s == b[i - 1])
+        let mut head = trim_digits(b);
+        while let Some((&s, rest)) = head.split_last() {
+            if !matches!(s, b'.' | b'_')
+                || !rest.last().is_some_and(u8::is_ascii_digit)
+                || sep.is_some_and(|p| p != s)
             {
-                sep = Some(b[i - 1]);
-                i -= 1;
-            } else {
                 break;
             }
+            sep = Some(s);
+            head = trim_digits(rest);
         }
-        let prefix = &raw[..i];
+        let prefix = &raw[..head.len()];
         if cuts_into_a_version(prefix) {
             return None;
         }
@@ -47,7 +42,7 @@ impl TagTemplate {
             prefix: prefix.to_string(),
             separator: sep.unwrap_or(b'.') as char,
         };
-        Some((template, raw[i..].replace('_', ".")))
+        Some((template, raw[head.len()..].replace('_', ".")))
     }
 
     /// Render a dotted version back into this tag shape:
@@ -95,15 +90,16 @@ fn portable_suffix_start(raw: &str) -> Option<usize> {
     if !b.last()?.is_ascii_digit() {
         return None;
     }
-    let mut i = b.len();
-    while i > 0 && b[i - 1].is_ascii_digit() {
-        i -= 1;
+    let head = trim_digits(b);
+    match head {
+        [.., d, b'p'] if d.is_ascii_digit() => Some(head.len() - 1),
+        _ => None,
     }
-    if i >= 2 && b[i - 1] == b'p' && b[i - 2].is_ascii_digit() {
-        Some(i - 1)
-    } else {
-        None
-    }
+}
+
+fn trim_digits(b: &[u8]) -> &[u8] {
+    let n = b.iter().rev().take_while(|c| c.is_ascii_digit()).count();
+    &b[..b.len() - n]
 }
 
 #[cfg(test)]
@@ -161,6 +157,7 @@ mod tests {
         assert_eq!(normalize("9.9p2"), "9.9p2");
         assert_eq!(normalize("v10.3p1"), "10.3p1");
         assert_eq!(normalize("openssh-10.3p1"), "10.3p1");
+        assert_eq!(normalize("xp1"), "1");
         assert_eq!(normalize("nodigits"), "nodigits");
     }
 
