@@ -475,3 +475,77 @@ fn unit_files_are_listed_without_templates() {
         ]
     );
 }
+
+#[test]
+fn a_build_running_what_is_installed_is_running_not_stale() {
+    let mut u = with_exec("/usr/bin/fake", 42);
+    u.build = services::Build {
+        running: Some("0.0.44".into()),
+        installed: Some("0.0.44".into()),
+        replaced: false,
+    };
+    assert_eq!(u.version(), ("0.0.44".to_string(), services::Certainty::Running));
+    u.build.installed = None;
+    assert_eq!(u.version(), ("0.0.44".to_string(), services::Certainty::Running));
+}
+
+fn endpoint(reachable: bool) -> services::Endpoint {
+    services::Endpoint {
+        home: Home::Runtime,
+        path: PathBuf::from("/run/x.sock"),
+        reachable,
+        error: None,
+    }
+}
+
+#[test]
+fn the_report_counts_each_kind_of_trouble_apart() {
+    let failed = |id: &str, met: &str| {
+        services::parse_show(&format!(
+            "Id={id}.service\nActiveState=failed\nSubState=failed\nConditionResult={met}\n"
+        ))
+        .remove(0)
+    };
+    let mut units: Vec<services::Unit> = ["a", "b", "c"].iter().map(|id| failed(id, "yes")).collect();
+    units.extend(["d", "e"].iter().map(|id| failed(id, "no")));
+    for u in &mut units[..2] {
+        u.build = services::Build {
+            running: Some("1".into()),
+            installed: Some("2".into()),
+            replaced: false,
+        };
+    }
+    let socket = |name: &str, eps: Vec<services::Endpoint>| services::Socket {
+        name: name.into(),
+        endpoints: eps,
+    };
+    let r = services::Report {
+        units,
+        sockets: vec![
+            socket("up", vec![endpoint(true), endpoint(false), endpoint(false)]),
+            socket("down1", vec![endpoint(false)]),
+            socket("down2", vec![endpoint(false)]),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(r.failed(), 3);
+    assert_eq!(r.latched(), 2);
+    assert_eq!(r.unreachable(), 2);
+    assert_eq!(r.stale(), 2);
+    assert_eq!(r.restart_pending(), 2);
+    assert_eq!(services::Report::default().restart_pending(), 0);
+}
+
+#[test]
+fn a_socket_file_with_no_unit_behind_it_is_still_probed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = deploy_env::Layout::under(tmp.path());
+    let runtime = layout.socket("orphan");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    std::fs::write(&runtime, b"").unwrap();
+    std::fs::write(runtime.with_file_name("stray.pid"), b"1\n").unwrap();
+
+    let socks = services::sockets(&layout, &[]);
+    let names: Vec<&str> = socks.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["orphan"]);
+}

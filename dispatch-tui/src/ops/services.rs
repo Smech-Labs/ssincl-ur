@@ -538,19 +538,19 @@ fn ask_version(exe: &Path, name: &str, who: &RunAs) -> Option<String> {
         let _ = tx.send(out);
     });
     let deadline = Instant::now() + VERSION_TIMEOUT;
+    // No guard or comparison here: a mutated one would poll forever.
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            _ => {
-                // The child leads its own group (process_group(0)) and is not
-                // yet reaped, so the group id is still ours to signal.
-                if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            Ok(None) => {
+                if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                    kill_group(&mut child);
+                    return None;
                 }
-                let _ = child.wait();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                kill_group(&mut child);
                 return None;
             }
         }
@@ -562,6 +562,15 @@ fn ask_version(exe: &Path, name: &str, who: &RunAs) -> Option<String> {
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .ok()?;
     parse_version(&String::from_utf8_lossy(&out), name)
+}
+
+/// The child leads its own group (process_group(0)) and is not yet reaped,
+/// so the group id is still ours to signal.
+fn kill_group(child: &mut std::process::Child) {
+    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+    let _ = child.wait();
 }
 
 const VERSION_OUTPUT_CAP: u64 = 1 << 20;
@@ -733,4 +742,36 @@ pub fn control_failure(verb: Verb, unit: &Unit, stderr: &str) -> String {
         );
     }
     msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(user: &str) -> Unit {
+        let mut u = parse_show("Id=x.service\n").remove(0);
+        u.user = user.to_string();
+        u
+    }
+
+    #[test]
+    fn a_console_that_is_not_root_never_switches_user() {
+        assert!(RunAs::of(&named("")).ids.is_none());
+        if !rustix::process::geteuid().is_root() {
+            assert!(RunAs::of(&named("root")).ids.is_none());
+        }
+    }
+
+    #[test]
+    fn user_and_group_names_resolve_through_the_system_databases() {
+        assert_eq!(user_ids("root"), Some((0, 0)));
+        assert_eq!(user_ids("no-such-user-dispatch-tui"), None);
+        assert_eq!(group_id("root"), Some(0));
+        assert_eq!(group_id("no-such-group-dispatch-tui"), None);
+    }
+
+    #[test]
+    fn host_uptime_reads_the_kernels_clock() {
+        assert!(host_uptime().is_some_and(|s| s > 1), "{:?}", host_uptime());
+    }
 }
