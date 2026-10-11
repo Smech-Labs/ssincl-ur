@@ -164,7 +164,6 @@ pub fn resolve_data_dir(layout: &deploy_env::Layout) -> Result<ResolvedDataDir, 
 
     let mut config = Config {
         socket_path,
-        viewer_token_path: None,
         ..Config::default()
     };
     crate::config::apply_web_section(&mut config, &layout.config_file("dispatch.toml"))?;
