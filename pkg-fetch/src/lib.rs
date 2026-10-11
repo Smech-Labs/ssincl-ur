@@ -2769,6 +2769,55 @@ mod tests {
         assert!(matches!(err, Error::GpgKeyExpired { .. }), "got {err:?}");
     }
 
+    #[test]
+    fn a_subkey_binding_signature_inside_its_lifetime_holds() {
+        use pgp::packet::{KeyFlags, SignatureType, SubpacketData};
+        let (secret, mut public) = make_test_key_with_subkey(true);
+        let mut flags = KeyFlags::default();
+        flags.set_sign(true);
+        let extra = vec![
+            SubpacketData::KeyFlags(flags.into()),
+            SubpacketData::SignatureExpirationTime(chrono::Duration::days(3)),
+        ];
+        let binding = sig_config(SignatureType::SubkeyBinding, &secret, chrono::Utc::now(), extra)
+            .sign_key_binding(&secret, String::new, &public.public_subkeys[0].key)
+            .unwrap();
+        public.public_subkeys[0].signatures = vec![binding];
+        gpg_fetch_with(&public, &secret.secret_subkeys[0].key).unwrap();
+    }
+
+    #[test]
+    fn only_a_retryable_failure_is_tried_again() {
+        let slept = std::cell::Cell::new(0);
+        let sleep = |_| slept.set(slept.get() + 1);
+        let mut n = 0;
+        let r: Result<(), u32> = with_retries(&sleep, |e: &u32| *e == 1, || {
+            n += 1;
+            Err(2)
+        });
+        assert_eq!((r, n, slept.get()), (Err(2), 1, 0));
+        let mut n = 0;
+        let r: Result<(), u32> = with_retries(&sleep, |e: &u32| *e == 1, || {
+            n += 1;
+            Err(1)
+        });
+        assert_eq!((r, n, slept.get()), (Err(1), DEFAULT_FETCH_ATTEMPTS, DEFAULT_FETCH_ATTEMPTS - 1));
+    }
+
+    #[test]
+    fn a_signature_may_run_a_day_ahead_of_the_clock_and_no_more() {
+        let (secret, _) = make_test_key_with_subkey(true);
+        let created = chrono::Utc::now();
+        let t = created.timestamp();
+        let sig = sig_config(pgp::packet::SignatureType::Binary, &secret, created, vec![])
+            .sign(&secret, String::new, std::io::Cursor::new(b"x"))
+            .unwrap();
+        let skew = SIG_FUTURE_SKEW_SECS;
+        check_signature_time(&sig, 0, t - skew, t).unwrap();
+        let e = check_signature_time(&sig, 0, t - skew - 1, t).unwrap_err().to_string();
+        assert!(e.contains("in the future"), "{e}");
+    }
+
     /// Re-verifying an old release against a key snapshot that has
     /// expired since: valid when it signed, so valid at its signature time.
     #[test]
@@ -2907,14 +2956,16 @@ mod tests {
         let keyring = public.to_armored_string(ArmorOptions::default()).unwrap();
         let body = b"release\n";
         let one = binary_detached_sig(&secret.secret_subkeys[0].key, body);
-        let at_cap = sig_file(vec![one.clone(); MAX_SIGNATURES], false);
-        gpg_fetch_files(keyring.as_bytes(), false, body, &at_cap).unwrap();
-        let over = sig_file(vec![one; MAX_SIGNATURES + 1], false);
-        match gpg_fetch_files(keyring.as_bytes(), false, body, &over) {
-            Err(Error::GpgSignatureInvalid { reason }) => {
-                assert!(reason.contains("more than"), "{reason}")
+        for armored in [false, true] {
+            let at_cap = sig_file(vec![one.clone(); MAX_SIGNATURES], armored);
+            gpg_fetch_files(keyring.as_bytes(), false, body, &at_cap).unwrap();
+            let over = sig_file(vec![one.clone(); MAX_SIGNATURES + 1], armored);
+            match gpg_fetch_files(keyring.as_bytes(), false, body, &over) {
+                Err(Error::GpgSignatureInvalid { reason }) => {
+                    assert!(reason.contains("more than"), "{reason}")
+                }
+                other => panic!("expected GpgSignatureInvalid (armored {armored}), got {other:?}"),
             }
-            other => panic!("expected GpgSignatureInvalid, got {other:?}"),
         }
     }
 
