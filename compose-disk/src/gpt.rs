@@ -1667,7 +1667,7 @@ fn run_mtools(tool: &str, args: &[String]) -> Result<(), Error> {
 /// compares trees: two composes of one closure agreed on all 35,286 files and
 /// differed in the four bytes holding its write time. `--invariant` is the
 /// other half -- it is what makes mkfs.fat read the variable at all.
-fn run_pinned<S: AsRef<OsStr>>(tool: &str, args: &[S]) -> Result<(), Error> {
+pub(crate) fn run_pinned<S: AsRef<OsStr>>(tool: &str, args: &[S]) -> Result<(), Error> {
     let mut cmd = Command::new(tool);
     cmd.env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH);
     run_cmd(cmd, tool, args)

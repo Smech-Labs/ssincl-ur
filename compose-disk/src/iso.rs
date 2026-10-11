@@ -8,11 +8,11 @@
 //! appended as a GPT `EF00` partition on a stick.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::assemble::{stash_boot, staged_sd_boot, walk_boot, ESP_DIRS, SD_BOOT_DEST};
 use crate::error::Error;
-use crate::gpt::{self, spawn_err, ESP_VOLUME_ID, ROOT_SOURCE_DATE_EPOCH};
+// run_pinned: xorriso derives its dates and UUIDs from SOURCE_DATE_EPOCH.
+use crate::gpt::{self, run_pinned, ESP_VOLUME_ID};
 
 /// Where the root image sits in the ISO9660 tree. live-init's default for
 /// `ur.live.image=`, so the cmdline need not say it.
@@ -137,19 +137,7 @@ fn build_efi_image(
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
     }
-    run_pinned(
-        "mkfs.fat",
-        &[
-            "--invariant".into(),
-            "-C".into(),
-            "-n".into(),
-            label.into(),
-            "-i".into(),
-            ESP_VOLUME_ID.into(),
-            out.display().to_string(),
-            (bytes / 1024).to_string(),
-        ],
-    )?;
+    run_pinned("mkfs.fat", &efi_mkfs_argv(out, label, bytes))?;
 
     let spec = out.display().to_string();
     let mut dirs = Vec::new();
@@ -172,6 +160,19 @@ fn build_efi_image(
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&empty);
     Ok(())
+}
+
+fn efi_mkfs_argv(out: &Path, label: &str, bytes: u64) -> [String; 8] {
+    [
+        "--invariant".into(),
+        "-C".into(),
+        "-n".into(),
+        label.into(),
+        "-i".into(),
+        ESP_VOLUME_ID.into(),
+        out.display().to_string(),
+        (bytes / 1024).to_string(),
+    ]
 }
 
 fn fresh_dir(dir: &Path) -> Result<PathBuf, Error> {
@@ -412,25 +413,6 @@ pub(crate) fn xorriso_args(
     a
 }
 
-/// Run a tool with `SOURCE_DATE_EPOCH` pinned: xorriso derives the volume
-/// dates and the GPT and volume UUIDs from it, and mkfs.fat stamps the volume
-/// label's entry with it.
-fn run_pinned(tool: &str, args: &[String]) -> Result<(), Error> {
-    let res = Command::new(tool)
-        .args(args)
-        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
-        .output()
-        .map_err(|e| spawn_err(tool, e))?;
-    if !res.status.success() {
-        return Err(Error::Tool {
-            tool: tool.into(),
-            code: compose_core::exit_code(&res.status),
-            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
-        });
-    }
-    Ok(())
-}
-
 fn mkdir(dir: &Path) -> Result<(), Error> {
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))
 }
@@ -603,6 +585,73 @@ mod tests {
         let s = scratch("nosdboot");
         let r = build_efi_image(&s.join("efi.img"), &s, &s.join("stash"), &s.join("work"), "ESP");
         assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("systemd-boot")), "{r:?}");
+        let _ = std::fs::remove_dir_all(&s);
+    }
+
+    #[test]
+    fn the_efi_image_is_sized_in_kib_and_carries_the_esp_volume_id() {
+        assert_eq!(
+            efi_mkfs_argv(Path::new("/w/efi.img"), "ESP", 3 * gpt::ALIGN),
+            ["--invariant", "-C", "-n", "ESP", "-i", ESP_VOLUME_ID, "/w/efi.img", "3072"]
+                .map(String::from)
+        );
+    }
+
+    #[test]
+    fn the_efi_image_is_content_plus_a_quarter_plus_two_mib() {
+        assert_eq!(efi_image_bytes(4 * gpt::ALIGN), 7 * gpt::ALIGN);
+        assert_eq!(efi_image_bytes(4 * gpt::ALIGN + 3), 8 * gpt::ALIGN);
+        assert_eq!(efi_image_bytes(0), 2 * gpt::ALIGN);
+    }
+
+    #[test]
+    fn a_tree_is_measured_and_copied_whole() {
+        let s = scratch("tree");
+        let src = s.join("src");
+        std::fs::create_dir_all(src.join("a/b")).expect("mkdir");
+        std::fs::write(src.join("top"), b"123").expect("write");
+        std::fs::write(src.join("a/b/deep"), b"12345").expect("write");
+        assert_eq!(tree_bytes(&src).expect("bytes"), 8);
+        assert_eq!(tree_bytes(&src.join("top")).expect("file"), 0);
+        assert_eq!(file_bytes(&src.join("a/b/deep")).expect("file"), 5);
+        let dest = fresh_dir(&s.join("dest")).expect("fresh");
+        assert_eq!(dest, s.join("dest"));
+        copy_tree(&src, &dest).expect("copy");
+        assert_eq!(std::fs::read(dest.join("a/b/deep")).expect("deep"), b"12345");
+        assert_eq!(tree_bytes(&dest).expect("bytes"), 8);
+        copy_tree(&src.join("top"), &s.join("never")).expect("a file copies nothing");
+        assert!(!s.join("never").exists());
+        let again = fresh_dir(&dest).expect("fresh again");
+        assert_eq!(std::fs::read_dir(&again).expect("read").count(), 0);
+        let _ = std::fs::remove_dir_all(&s);
+    }
+
+    #[test]
+    fn only_digit_runs_compare_as_numbers() {
+        use std::cmp::Ordering::*;
+        assert_eq!(version_cmp("ab", "b"), Less);
+        assert_eq!(version_cmp("10", "a"), Less);
+        assert_eq!(version_cmp("tok-7.10", "tok-7.9"), Greater);
+        assert_eq!(version_cmp("007", "7"), Less);
+    }
+
+    #[test]
+    fn an_iso_without_systemd_boot_fails_before_xorriso() {
+        let s = scratch("noboot");
+        let staging = s.join("staging");
+        std::fs::create_dir_all(staging.join("usr")).expect("mkdir");
+        let img = IsoImage {
+            out: &s.join("out.iso"),
+            staging: &staging,
+            work: &s.join("work"),
+            firmware: Firmware::Uefi,
+            label: "UR_LIVE",
+            esp_label: "ESP",
+            compression: "lz4",
+            timeout_secs: 0,
+        };
+        assert!(assemble_iso(&img).is_err());
+        assert!(!s.join("out.iso").exists());
         let _ = std::fs::remove_dir_all(&s);
     }
 }
