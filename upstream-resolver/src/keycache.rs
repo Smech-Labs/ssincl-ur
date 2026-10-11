@@ -181,7 +181,8 @@ fn find_cached(cache_dir: &Path, fingerprint: &str) -> Option<std::path::PathBuf
             && p.is_file()
             && p.file_stem()
                 .and_then(|s| s.to_str())
-                .is_some_and(|s| s.len() > fingerprint.len() && s.ends_with(fingerprint))
+                .and_then(|s| s.strip_suffix(fingerprint))
+                .is_some_and(|head| !head.is_empty())
     })
 }
 
@@ -511,6 +512,34 @@ mod tests {
         assert!(r.found);
         assert_eq!(r.source, "cache");
         assert!(r.armored.is_some());
+    }
+
+    #[test]
+    fn find_cached_takes_only_an_asc_file_whose_stem_extends_the_id() {
+        let fpr = "0123456789ABCDEF".repeat(2) + "01234567";
+        let kid = &fpr[fpr.len() - 16..];
+        let lone = |name: &str, dir: bool| {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = tmp.path().join(name);
+            if dir {
+                std::fs::create_dir(&p).unwrap();
+            } else {
+                std::fs::write(&p, "k").unwrap();
+            }
+            let got = find_cached(tmp.path(), kid);
+            (tmp, p, got)
+        };
+        let (_t, p, got) = lone(&format!("{fpr}.asc"), false);
+        assert_eq!(got, Some(p));
+        for (name, dir) in [
+            (format!("{}.asc", "F".repeat(40)), false),
+            (format!("{fpr}.txt"), false),
+            (fpr.clone(), false),
+            (format!("{fpr}.asc"), true),
+        ] {
+            let (_t, _p, got) = lone(&name, dir);
+            assert_eq!(got, None, "{name} dir={dir}");
+        }
     }
 
     #[test]
