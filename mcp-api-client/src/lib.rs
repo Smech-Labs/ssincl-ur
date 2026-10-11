@@ -330,6 +330,7 @@ mod tests {
     fn query_is_escaped_and_omitted_when_absent() {
         assert_eq!(query(&json!({ "state": "needs review" }), &["state"]), "?state=needs%20review");
         assert_eq!(query(&json!({}), &["state"]), "");
+        assert_eq!(query(&json!({ "state": "" }), &["state"]), "");
     }
 
     #[test]
