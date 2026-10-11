@@ -377,6 +377,7 @@ mod tests {
         let v = up.join("Buildroot-2.5");
         std::fs::create_dir_all(v.join("pkgs/bash/bin/5.2/1/x86_64")).unwrap();
         std::fs::write(v.join("pkgs/bash/bin/5.2/1/x86_64/pkg-meta"), b"x").unwrap();
+        std::fs::write(v.join("pkgs/bash/bin/5.2/1/x86_64/pkg-data"), b"x").unwrap();
         std::fs::create_dir_all(v.join("pkgs/acl/lang/en\\x40boldquot/2/3/noarch")).unwrap();
         std::fs::write(
             v.join("pkgs/acl/lang/en\\x40boldquot/2/3/noarch/pkg-meta"),
@@ -503,6 +504,113 @@ mod tests {
         assert_eq!(b.name, "Base");
         assert!(b.synced, "blocked = {}", b.blocked);
         assert_eq!(b.timestamp_version, 7);
+        assert_eq!(b.root, mirror.display().to_string());
+    }
+
+    #[test]
+    fn a_synced_legacy_view_is_kept_over_an_unsynced_mirror() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Base/pkgs")).unwrap();
+        std::fs::write(
+            up.join("Base/.federation-meta"),
+            br#"{"url":"http://peer/Base/","timestamp_version":3}"#,
+        )
+        .unwrap();
+        let cfg_path = tmp.path().join("topology.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[[stage_repos]]\nname = \"Base\"\nroot = \"{}\"\nurl = \"http://peer/Base/\"\n",
+                tmp.path().join("repos/Base").display()
+            ),
+        )
+        .unwrap();
+        let view = load_view(Some(&up), None, Some(&cfg_path));
+        assert_eq!(view.bases.len(), 1, "{:?}", view.bases);
+        assert!(view.bases[0].synced, "blocked = {}", view.bases[0].blocked);
+        assert_eq!(view.bases[0].timestamp_version, 3);
+    }
+
+    #[test]
+    fn an_unsynced_mirror_does_not_replace_a_legacy_view_mid_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Base/pkgs")).unwrap();
+        std::fs::write(
+            up.join("Base/.federation-sync"),
+            br#"{"started_at":"t","timestamp_version":4,"done":1,"total":2}"#,
+        )
+        .unwrap();
+        let cfg_path = tmp.path().join("topology.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[[stage_repos]]\nname = \"Base\"\nroot = \"{}\"\nurl = \"http://peer/Base/\"\n",
+                tmp.path().join("repos/Base").display()
+            ),
+        )
+        .unwrap();
+        let view = load_view(Some(&up), None, Some(&cfg_path));
+        assert_eq!(view.bases[0].blocked, "first sync in progress (1/2 manifests)");
+    }
+
+    #[test]
+    fn an_anchored_base_with_no_root_is_configured_never_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let anchor = tmp.path().join("b.root.json");
+        std::fs::write(&anchor, b"{}").unwrap();
+        let cfg_path = tmp.path().join("topology.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[[stage_repos]]\nname = \"B\"\nurl = \"http://peer/B/\"\ntrust_root_path = \"{}\"\n",
+                anchor.display()
+            ),
+        )
+        .unwrap();
+        let view = load_view(None, None, Some(&cfg_path));
+        assert_eq!(view.bases[0].blocked, "configured, never synced");
+    }
+
+    #[test]
+    fn the_scratch_floor_flag_wins_over_the_legacy_scalar() {
+        let flagged: Topology = toml::from_str(
+            r#"
+            scratch_buildroot_repo = "Base"
+            [[stage_repos]]
+            name = "Base"
+            [[stage_repos]]
+            name = "Common"
+            scratch_floor = true
+            "#,
+        )
+        .unwrap();
+        assert!(is_scratch_floor(&flagged, "Common"));
+        assert!(!is_scratch_floor(&flagged, "Base"));
+        let legacy: Topology = toml::from_str(
+            r#"
+            scratch_buildroot_repo = "Base"
+            [[stage_repos]]
+            name = "Base"
+            [[stage_repos]]
+            name = "Common"
+            "#,
+        )
+        .unwrap();
+        assert!(is_scratch_floor(&legacy, "Base"));
+        assert!(!is_scratch_floor(&legacy, "Common"));
+    }
+
+    #[test]
+    fn an_unreadable_federation_meta_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let up = tmp.path().join("upstream");
+        std::fs::create_dir_all(up.join("Base/.federation-meta")).unwrap();
+        let view = load_view(Some(&up), None, None);
+        let b = &view.bases[0];
+        assert!(!b.synced);
+        assert!(b.blocked.contains("unreadable"), "blocked = {}", b.blocked);
     }
 
     /// With the anchor present the reason has to move on, or it would just be
