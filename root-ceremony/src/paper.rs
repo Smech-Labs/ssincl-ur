@@ -58,7 +58,7 @@ pub fn checksum(sheet: Sheet, line: usize, bytes: &[u8; LINE_BYTES]) -> u8 {
     let mut h = Sha256::new();
     h.update(b"root-ceremony share\n");
     h.update(&digits);
-    (luhn16(&digits) << 4) | (h.finalize()[0] & 0xf)
+    luhn16(&digits) * 16 + (h.finalize()[0] & 0xf)
 }
 
 fn luhn16(digits: &[u8]) -> u8 {
@@ -68,7 +68,7 @@ fn luhn16(digits: &[u8]) -> u8 {
         .enumerate()
         .map(|(i, &d)| {
             let v = u32::from(d) * if i % 2 == 0 { 2 } else { 1 };
-            v / 16 + v % 16
+            if v > 15 { v - 15 } else { v }
         })
         .sum();
     ((16 - sum % 16) % 16) as u8
@@ -214,6 +214,64 @@ mod tests {
                     let mut t = digits;
                     t[i] = d;
                     assert_ne!(luhn16(&t), c, "position {i} -> {d}");
+                }
+            }
+        }
+    }
+
+    fn vector_share() -> [u8; 32] {
+        std::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11))
+    }
+
+    #[test]
+    fn sheets_render_as_they_were_printed() {
+        let keyid = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            render(Sheet::A, &vector_share(), &keyid).as_str(),
+            "ROOT KEY -- SHEET A OF 2 -- keyid 0123456789abcdef\n\
+             1: 0b30 557a f6\n2: 9fc4 e90e 8c\n3: 3358 7da2 1a\n4: c7ec 1136 b4\n\
+             5: 5b80 a5ca 33\n6: ef14 395e c9\n7: 83a8 cdf2 5e\n8: 173c 6186 e3\n"
+        );
+        assert_eq!(
+            render(Sheet::B, &vector_share(), &keyid).as_str(),
+            "ROOT KEY -- SHEET B OF 2 -- keyid 0123456789abcdef\n\
+             1: 0b30 557a ea\n2: 9fc4 e90e 7a\n3: 3358 7da2 04\n4: c7ec 1136 a5\n\
+             5: 5b80 a5ca 24\n6: ef14 395e ba\n7: 83a8 cdf2 45\n8: 173c 6186 db\n"
+        );
+        assert_eq!(parse_line(Sheet::A, 6, "ef14 395e c9").unwrap(), [0xef, 0x14, 0x39, 0x5e]);
+    }
+
+    #[test]
+    fn luhn16_vectors() {
+        let cases: [(&[u8], u8); 8] = [
+            (&[0], 0),
+            (&[1], 14),
+            (&[8], 15),
+            (&[0xf], 1),
+            (&[0xf, 0], 1),
+            (&[7, 0xc], 0),
+            (&[0xa, 3, 1, 2, 3, 4, 5, 6, 7, 8], 7),
+            (&[0xb, 8, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf], 12),
+        ];
+        for (digits, want) in cases {
+            assert_eq!(luhn16(digits), want, "{digits:?}");
+        }
+    }
+
+    #[test]
+    fn every_adjacent_transposition_is_caught() {
+        let share = vector_share();
+        for sheet in [Sheet::A, Sheet::B] {
+            for line in 1..=LINES {
+                let good = render_line(sheet, line, &line_bytes(&share, line));
+                let body: Vec<char> = good.split_once(": ").unwrap().1.chars().filter(|c| *c != ' ').collect();
+                for i in 0..body.len() - 1 {
+                    if body[i] != body[i + 1] {
+                        let mut swapped = body.clone();
+                        swapped.swap(i, i + 1);
+                        let typo: String = swapped.iter().collect();
+                        assert!(parse_line(sheet, line, &typo).is_err(), "{} line {line}: {typo} passed", sheet.letter());
+                    }
                 }
             }
         }
