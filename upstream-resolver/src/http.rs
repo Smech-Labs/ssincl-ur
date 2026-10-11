@@ -281,6 +281,17 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_authorization_header_reads_as_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state_with(FakeFetcher::new(), tmp.path());
+        for tok in [None, Some(""), Some("  \t")] {
+            let r = handle_request(&st, "POST", "/upstream/v1/probe", tok, "{}");
+            assert_eq!(r.status, 401, "{tok:?}");
+            assert_eq!(r.body["error"], "missing Authorization header", "{tok:?}");
+        }
+    }
+
+    #[test]
     fn viewer_can_probe() {
         let tmp = tempfile::tempdir().unwrap();
         let f = FakeFetcher::new().with_text("https://h/f.tar.xz", "x");
