@@ -810,4 +810,172 @@ mod tests {
         assert!(changed.contains(&PathBuf::from("/usr/bin/sh")));
         assert!(changed.contains(&PathBuf::from("/usr/bin/bash")));
     }
+
+    struct NoStore;
+
+    impl PayloadStore for NoStore {
+        fn open(&self, sha256: &str) -> std::io::Result<Box<dyn std::io::Read + '_>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, sha256.to_string()))
+        }
+    }
+
+    fn on_device(dev: &Path, root: RootShape) -> DiskImageSpec {
+        DiskImageSpec {
+            root,
+            target: ImageTarget::Device(dev.to_path_buf()),
+            ..DiskImageSpec::default()
+        }
+    }
+
+    #[test]
+    fn the_default_disk_is_four_gib() {
+        assert_eq!(DEFAULT_DISK_BYTES, 4_294_967_296);
+    }
+
+    #[test]
+    fn only_a_writable_root_on_a_device_installs_in_place() {
+        let dev = Path::new("/nonexistent/disk");
+        assert!(on_device(dev, RootShape::WritableExt4).installs_in_place());
+        assert!(!on_device(dev, RootShape::ReadOnlyErofs).installs_in_place());
+        assert!(!DiskImageSpec::default().installs_in_place());
+    }
+
+    #[test]
+    fn an_installed_guest_answers_to_its_own_identifiers() {
+        let id = DiskIdentity::fresh().unwrap();
+        let guest = GuestConfig {
+            cmdline: format!("root=PARTUUID={ROOT_PARTUUID} ro quiet"),
+            ..GuestConfig::default()
+        };
+        let g = installed_guest(&guest, &id);
+        assert_eq!(g.cmdline, format!("root=PARTUUID={} ro quiet", id.root));
+        assert_eq!(g.root_partuuid, id.root);
+        assert_eq!(g.esp_partuuid.as_deref(), Some(id.esp.as_str()));
+        assert!(g.generate_machine_id);
+    }
+
+    #[test]
+    fn an_image_lands_beside_the_staging_tree_named_for_its_shape() {
+        let t = tempfile::tempdir().unwrap();
+        let staging = t.path().join("disk.staging");
+        let repo = RepoIndex::new();
+        let c = open(DiskImageSpec::default(), &staging, &repo, &NoStore);
+        assert_eq!(c.output_path(), t.path().join("disk.staging.raw"));
+        let iso = DiskImageSpec {
+            root: RootShape::LiveIso,
+            ..DiskImageSpec::default()
+        };
+        let c = open(iso, &staging, &repo, &NoStore);
+        assert_eq!(c.output_path(), t.path().join("disk.staging.iso"));
+    }
+
+    #[test]
+    fn preparing_a_read_only_root_on_a_device_leaves_the_device_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = RepoIndex::new();
+        let dev = t.path().join("absent-disk");
+        let spec = on_device(&dev, RootShape::ReadOnlyErofs);
+        let mut c = open(spec, &t.path().join("staging"), &repo, &NoStore);
+        c.prepare().unwrap();
+        assert!(!dev.exists());
+    }
+
+    #[test]
+    fn an_install_that_cannot_prepare_its_target_fails_the_finalize() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = RepoIndex::new();
+        let dev = t.path().join("disk");
+        std::fs::File::create(&dev).unwrap().set_len(8 << 30).unwrap();
+        let staging = t.path().join("staging");
+        std::fs::create_dir_all(staging.join("occupied")).unwrap();
+        let c = open(on_device(&dev, RootShape::WritableExt4), &staging, &repo, &NoStore);
+        let r = c.finalize();
+        assert!(matches!(&r, Err(e) if e.to_string().contains("not empty")), "{r:?}");
+    }
+
+    fn static_init() -> Vec<u8> {
+        let mut b = vec![0u8; 64 + 56];
+        b[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        b[0x12] = 0x3e;
+        b[0x20] = 64;
+        b[0x36] = 56;
+        b[0x38] = 1;
+        b[64] = 1;
+        b
+    }
+
+    fn read_only<'r>(staging: &Path, repo: &'r RepoIndex) -> DiskImageComposer<'r, 'static> {
+        let spec = DiskImageSpec {
+            root: RootShape::ReadOnlyErofs,
+            esp_bytes: 16 * ALIGN,
+            size: DiskSize::Bytes(256 * ALIGN),
+            ..DiskImageSpec::default()
+        };
+        open(spec, staging, repo, &NoStore)
+    }
+
+    #[test]
+    fn a_read_only_root_without_an_init_is_refused_by_name() {
+        let t = tempfile::tempdir().unwrap();
+        let staging = t.path().join("staging");
+        std::fs::create_dir_all(staging.join("usr")).unwrap();
+        let repo = RepoIndex::new();
+        let r = read_only(&staging, &repo).assemble();
+        assert!(
+            matches!(&r, Err(Error::Layout(m)) if m.contains("live-init/bin-static")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_only_root_is_assembled_live_with_its_initramfs() {
+        let t = tempfile::tempdir().unwrap();
+        let staging = t.path().join("staging");
+        let init = staging.join(guest::LIVE_INIT_STATIC);
+        std::fs::create_dir_all(init.parent().unwrap()).unwrap();
+        std::fs::write(&init, static_init()).unwrap();
+        let repo = RepoIndex::new();
+        let r = read_only(&staging, &repo).assemble();
+        assert!(r.is_err(), "no closure, no bootloader: {r:?}");
+        assert!(
+            !matches!(&r, Err(Error::Layout(m)) if m.contains("assemble_raw")),
+            "{r:?}"
+        );
+        assert!(staging.join(guest::LIVE_INITRAMFS).is_file());
+    }
+
+    #[test]
+    fn a_read_only_roots_seeded_entries_get_its_initramfs() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let staging = t.path().join("staging");
+        let init = staging.join(guest::LIVE_INIT_STATIC);
+        std::fs::create_dir_all(init.parent().unwrap()).unwrap();
+        std::fs::write(&init, static_init()).unwrap();
+        let entries = staging.join("boot/loader/entries");
+        let bin = staging.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        write_stand_in(
+            &bin,
+            &format!(
+                "#!/bin/sh\nmkdir -p {0}\nprintf 'linux /tok/6.0/linux\\n' > {0}/tok-6.0.conf\n",
+                entries.display()
+            ),
+        );
+        let repo = RepoIndex::new();
+        let mut c = read_only(&staging, &repo);
+        c.spec.guest = Some(GuestConfig {
+            seed_boot_entries: true,
+            ..GuestConfig::for_root(RootShape::ReadOnlyErofs)
+        });
+        let work = t.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let _ = c.assemble_in(&work);
+        let conf = std::fs::read_to_string(work.join("boot-stash/loader/entries/tok-6.0.conf"))
+            .expect("the entry was stashed for the ESP");
+        assert!(conf.contains("initrd    /tok/6.0/initrd"), "{conf}");
+    }
 }
