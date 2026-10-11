@@ -13,7 +13,7 @@ pub const ALT_SCREEN: &str = "\x1b[?1049h";
 pub const MAIN_SCREEN: &str = "\x1b[?1049l";
 
 pub use crate::style::{
-    BOLD, CYAN, DIM, GREEN, GREY, MARGIN, ON_BAR, ON_DANGER, ON_KEY, ON_SEL, ON_WARN, RED,
+    BOLD, CYAN, DIM, GREEN, GREY, MARGIN, MARGINS, ON_BAR, ON_DANGER, ON_KEY, ON_SEL, ON_WARN, RED,
     RESET, REVERSE, YELLOW, plain, take_visible, visible_len, wrap,
 };
 

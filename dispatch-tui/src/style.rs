@@ -38,7 +38,7 @@ pub const ON_KEY: &str = "\x1b[47m\x1b[30m";
 pub const MARGIN: usize = 2;
 
 /// The margin on both sides of a line.
-const MARGINS: usize = MARGIN * 2;
+pub const MARGINS: usize = MARGIN * 2;
 
 /// Printable width, ignoring SGR escapes. A line carrying colour is longer
 /// than it looks, and padding on `str::len` shears every column after it.
