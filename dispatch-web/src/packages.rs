@@ -316,10 +316,12 @@ pub(crate) fn payload_sizes(pkg_meta_path: &Path) -> (u64, u64) {
         return (0, 0);
     };
     if let Ok(mut cache) = SIZE_CACHE.lock() {
-        if cache.len() >= SIZE_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(pkg_meta_path.to_path_buf(), SizeCacheEntry { mtime, len, sizes });
+        crate::memo::insert_bounded(
+            &mut cache,
+            SIZE_CACHE_MAX_ENTRIES,
+            pkg_meta_path.to_path_buf(),
+            SizeCacheEntry { mtime, len, sizes },
+        );
     }
     sizes
 }
@@ -842,6 +844,32 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let ver = &hello.subpackages[0].versions[0];
         assert_eq!(ver.compressed, 0);
         assert_eq!(ver.uncompressed, 0);
+    }
+
+    fn stamped(p: &Path, body: &str, secs: u64) {
+        std::fs::write(p, body).unwrap();
+        let f = std::fs::File::options().write(true).open(p).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn payload_sizes_cache_is_keyed_on_mtime_and_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkg-meta");
+        let other = tmp.path().join("other-pkg-meta");
+        let with = |size: &str| {
+            String::from_utf8(VALID_PKG_META.to_vec()).unwrap().replace("size      = 2907", &format!("size      = {size}"))
+        };
+        stamped(&p, &with("2907"), 1_000_000);
+        assert_eq!(payload_sizes(&p), (2907, 12445));
+        std::fs::write(&other, VALID_PKG_META).unwrap();
+        assert_eq!(payload_sizes(&other), (2907, 12445));
+        stamped(&p, &with("3907"), 1_000_000);
+        assert_eq!(payload_sizes(&p), (2907, 12445));
+        stamped(&p, &with("39070"), 1_000_000);
+        assert_eq!(payload_sizes(&p), (39070, 12445));
+        stamped(&p, &with("49070"), 2_000_000);
+        assert_eq!(payload_sizes(&p), (49070, 12445));
     }
 
     #[test]
