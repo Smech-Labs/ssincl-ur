@@ -104,7 +104,10 @@ mod tests {
     #[test]
     fn foreign_names_are_refused() {
         let a = list(&[]);
-        for h in ["attacker.example", "attacker.example:8081", "ur-build.lan.attacker.example", "ur-build.evil", ""] {
+        for h in [
+            "attacker.example", "attacker.example:8081", "ur-build.lan.attacker.example", "ur-build.evil", "",
+            "localhost:evil", "ur-build.lan:80x",
+        ] {
             assert!(!a.allows(h), "{h}");
         }
     }
