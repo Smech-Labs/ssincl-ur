@@ -15,13 +15,12 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// Denominator excludes Unviable and Timeout (tooling artefacts).
+    /// Unviable is excluded; a Timeout is a hung suite and counts as missed.
     pub fn scored(&self) -> u32 {
-        self.caught + self.missed
+        self.caught + self.missed + self.timeout
     }
 
-    /// Returns `None` when no mutants contributed to the denominator
-    /// (i.e., the run yielded only Unviable/Timeout/no mutants at all).
+    /// `None` when the run yielded only Unviable mutants or none at all.
     pub fn kill_rate(&self) -> Option<f64> {
         let denom = self.scored();
         if denom == 0 {

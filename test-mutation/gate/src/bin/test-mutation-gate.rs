@@ -25,8 +25,8 @@ Exit codes:
 `verify-all` looks for `<outcomes-dir>/<crate-id>.json` for every
 `[[crate]]` entry in the schedule and verifies them together.
 
-Kill rate denominator excludes Unviable + Timeout (tooling artefacts):
-    kill_rate = caught / (caught + missed) * 100
+Kill rate denominator excludes Unviable; Timeout counts as missed:
+    kill_rate = caught / (caught + missed + timeout) * 100
 A run with zero scored mutants does not pass; the operator must look.
 ";
 

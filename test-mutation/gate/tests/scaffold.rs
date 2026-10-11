@@ -71,8 +71,8 @@ fn outcomes_aggregates_caught_missed_unviable_timeout() {
     assert_eq!(p.missed, 1);
     assert_eq!(p.unviable, 1);
     assert_eq!(p.timeout, 1);
-    assert_eq!(p.scored(), 3);
-    assert!((p.kill_rate().unwrap() - (2.0 / 3.0 * 100.0)).abs() < 1e-9);
+    assert_eq!(p.scored(), 4);
+    assert!((p.kill_rate().unwrap() - 50.0).abs() < 1e-9);
     let q = o.get("q").unwrap();
     assert_eq!(q.caught, 1);
     assert_eq!(q.scored(), 1);
@@ -84,7 +84,7 @@ fn kill_rate_none_when_no_scored_mutants_does_not_pass() {
         caught: 0,
         missed: 0,
         unviable: 5,
-        timeout: 1,
+        timeout: 0,
     };
     assert!(counts.kill_rate().is_none());
 
@@ -152,4 +152,38 @@ fn verify_all_on_an_empty_schedule_does_not_pass() {
     let v = verify_all(&Schedule { crates: vec![] }, dir.path()).unwrap();
     assert!(v.crates.is_empty());
     assert!(!v.passed, "an empty schedule gates nothing and must not pass");
+}
+
+#[test]
+fn timeouts_count_as_missed() {
+    let schedule = Schedule {
+        crates: vec![CrateTarget {
+            id: "p".into(),
+            kill_rate_target: 80,
+        }],
+    };
+    let mut outcomes = Outcomes::default();
+    let hung = Counts {
+        caught: 1,
+        timeout: 500,
+        ..Counts::default()
+    };
+    outcomes.by_package.insert("p".into(), hung);
+    let v = verify_crate("p", &outcomes, &schedule).unwrap();
+    assert_eq!(hung.scored(), 501);
+    assert!(!v.passed, "a suite that hangs on every mutant must not pass");
+
+    let only_timeouts = Counts {
+        timeout: 3,
+        ..Counts::default()
+    };
+    assert_eq!(only_timeouts.kill_rate(), Some(0.0));
+
+    let edge = Counts {
+        caught: 4,
+        timeout: 1,
+        ..Counts::default()
+    };
+    outcomes.by_package.insert("p".into(), edge);
+    assert!(verify_crate("p", &outcomes, &schedule).unwrap().passed);
 }

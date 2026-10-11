@@ -68,7 +68,7 @@ Output lands in `mutants.out/` at the workspace root. Key files:
 - `caught.txt`   -- mutants the test suite killed.
 - `missed.txt`   -- mutants the test suite let through (these are the bugs).
 - `unviable.txt` -- mutants that did not compile (tooling artefact, ignore).
-- `timeout.txt`  -- mutants whose tests ran past `timeout_multiplier`.
+- `timeout.txt`  -- mutants whose tests ran past `timeout_multiplier` (scored as missed).
 - `outcomes.json`-- machine-readable per-mutant verdict (CI parses this).
 
 `mutants.out/` is `.gitignore`d at the workspace root.
@@ -94,12 +94,14 @@ cargo run --bin test-mutation-gate -- verify-all \
 The gate parses each outcomes.json, groups by package, and computes:
 
 ```
-kill_rate = caught / (caught + missed) * 100
+kill_rate = caught / (caught + missed + timeout) * 100
 ```
 
-`Unviable` and `Timeout` are excluded from the denominator: they are
-properties of the mutation engine, not of the test suite. A run with
-zero scored mutants does NOT pass -- the operator must investigate.
+`Unviable` is excluded from the denominator: a mutant that does not
+compile says nothing about the test suite. `Timeout` counts as missed:
+cargo-mutants reports a hung test run as a timeout, and a suite that
+hangs on a mutant has not caught it. A run with zero scored mutants
+does NOT pass -- the operator must investigate.
 
 Exit codes:
 

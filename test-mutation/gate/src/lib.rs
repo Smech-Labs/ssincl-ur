@@ -14,11 +14,11 @@
 //! - [`verify_all`] -- run [`verify_crate`] across every crate in the
 //!   schedule, reading per-crate outcomes files from a directory.
 //!
-//! Kill-rate denominator excludes `Unviable` and `Timeout` mutants
-//! (cargo-mutants tooling artefacts, not signals of test quality):
+//! Kill-rate denominator excludes `Unviable` mutants; `Timeout` counts
+//! as missed (a hung suite did not catch the mutant):
 //!
 //! ```text
-//! kill_rate = caught / (caught + missed) * 100
+//! kill_rate = caught / (caught + missed + timeout) * 100
 //! ```
 
 mod config;

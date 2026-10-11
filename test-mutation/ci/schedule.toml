@@ -20,9 +20,10 @@
 #     `timeout_multiplier` in config.toml.
 #   - kill_rate_target: integer percent, 0..=100. The gate fails a
 #     crate if
-#       caught / (caught + missed) * 100 < kill_rate_target.
-#     Unviable and Timeout outcomes are excluded from the denominator
-#     because they are tooling artefacts, not test-quality signals.
+#       caught / (caught + missed + timeout) * 100 < kill_rate_target.
+#     Unviable outcomes are excluded from the denominator (a mutant that
+#     does not compile says nothing about the tests); Timeout counts as
+#     missed (a hung suite did not catch the mutant).
 #   - classification: "crypto" or "parsing" -- the two load-bearing
 #     classes per docs/design/testing.md. Informational; the gate
 #     ignores it.
