@@ -37,18 +37,21 @@ pub const ON_KEY: &str = "\x1b[47m\x1b[30m";
 /// bands above it.
 pub const MARGIN: usize = 2;
 
+/// The margin on both sides of a line.
+const MARGINS: usize = MARGIN * 2;
+
 /// Printable width, ignoring SGR escapes. A line carrying colour is longer
 /// than it looks, and padding on `str::len` shears every column after it.
 pub fn visible_len(s: &str) -> usize {
     let mut n = 0;
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        match sgr_len(rest) {
-            Some(len) => rest = &rest[len..],
-            None => {
-                n += 1;
-                rest = &rest[c.len_utf8()..];
-            }
+    let mut next = 0;
+    for (i, _) in s.char_indices() {
+        if i < next {
+            continue;
+        }
+        match sgr_len(&s[i..]) {
+            Some(len) => next = i + len,
+            None => n += 1,
         }
     }
     n
@@ -64,11 +67,14 @@ pub fn visible_len(s: &str) -> usize {
 pub fn take_visible(s: &str, n: usize) -> String {
     let mut out = String::new();
     let mut seen = 0;
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        if let Some(len) = sgr_len(rest) {
-            out.push_str(&rest[..len]);
-            rest = &rest[len..];
+    let mut next = 0;
+    for (i, c) in s.char_indices() {
+        if i < next {
+            continue;
+        }
+        if let Some(len) = sgr_len(&s[i..]) {
+            next = i + len;
+            out.push_str(&s[i..next]);
             continue;
         }
         if seen == n {
@@ -80,7 +86,6 @@ pub fn take_visible(s: &str, n: usize) -> String {
             c => c,
         });
         seen += 1;
-        rest = &rest[c.len_utf8()..];
     }
     out
 }
@@ -154,7 +159,7 @@ pub fn fill(inner: &str, cols: usize, style: &str) -> String {
 }
 
 fn painted(inner: &str, cols: usize, style: &str, lead: &str) -> String {
-    let room = cols.saturating_sub(MARGIN * 2);
+    let room = cols.saturating_sub(MARGINS);
     let body = take_visible(inner, room);
     let pad = room - visible_len(&body);
     let lead = take_visible(lead, cols.min(MARGIN));
@@ -177,7 +182,7 @@ pub fn line(inner: &str, cols: usize) -> String {
     format!(
         "{}{}{RESET}",
         " ".repeat(MARGIN.min(cols)),
-        take_visible(inner, cols.saturating_sub(MARGIN * 2))
+        take_visible(inner, cols.saturating_sub(MARGINS))
     )
 }
 
@@ -199,7 +204,7 @@ pub fn title(name: &str, right: &str, cols: usize) -> String {
     let title = format!("{BOLD}{name}{RESET}");
     let right = format!("{GREY}{right}{RESET}");
     let gap = cols
-        .saturating_sub(MARGIN * 2 + visible_len(&title) + visible_len(&right))
+        .saturating_sub(MARGINS + visible_len(&title) + visible_len(&right))
         .max(1);
     line(&format!("{title}{}{right}", " ".repeat(gap)), cols)
 }
@@ -237,7 +242,7 @@ pub fn button(label: &str, focused: bool, style: &str) -> String {
 /// interface, and an eighty-column terminal must not lose the one that
 /// quits. Keycaps rather than bare letters, so they read as buttons.
 pub fn keybar(keys: &[(&str, &str)], cols: usize) -> Vec<String> {
-    let room = cols.saturating_sub(MARGIN * 2).max(8);
+    let room = cols.saturating_sub(MARGINS).max(8);
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     let mut used = 0;
@@ -268,7 +273,7 @@ pub fn keybar(keys: &[(&str, &str)], cols: usize) -> Vec<String> {
 /// coloured. Wrapped rather than truncated because a refusal names the
 /// remedy, and the half a truncation eats is the half that says what to do.
 pub fn status(text: &str, colour: &str, cols: usize) -> Vec<String> {
-    wrap(text, cols.saturating_sub(MARGIN * 2).max(8))
+    wrap(text, cols.saturating_sub(MARGINS).max(8))
         .into_iter()
         .map(|l| format!("{}{colour}{}{RESET}", " ".repeat(MARGIN), plain(&l)))
         .collect()
@@ -542,5 +547,57 @@ mod tests {
             let _ = keybar(&[("q", "quit")], w);
             let _ = status("text", RED, w);
         }
+    }
+
+    #[test]
+    fn plain_text_counts_every_character() {
+        assert_eq!(visible_len("abc"), 3);
+        assert_eq!(take_visible("abc", 2), "ab");
+        assert_eq!(take_visible(&format!("ab{RED}c"), 2), format!("ab{RED}"));
+    }
+
+    #[test]
+    fn the_title_gap_fills_the_width_exactly() {
+        assert_eq!(
+            title("abc", "cd", 14),
+            format!("  {BOLD}abc{RESET}     {GREY}cd{RESET}{RESET}")
+        );
+    }
+
+    fn cap(k: &str, a: &str) -> String {
+        format!("{BOLD}{ON_KEY} {k} {RESET}{CYAN} {a}{RESET}")
+    }
+
+    #[test]
+    fn the_keybar_wraps_at_exactly_the_room_it_has() {
+        let keys = [("q", "quit"), ("r", "run")];
+        assert_eq!(keybar(&keys, 22), [format!("  {}   {}", cap("q", "quit"), cap("r", "run"))]);
+        assert_eq!(
+            keybar(&keys, 21),
+            [format!("  {}", cap("q", "quit")), format!("  {}", cap("r", "run"))]
+        );
+        let three = [("q", "quit"), ("r", "run"), ("x", "y")];
+        assert_eq!(keybar(&three, 30).len(), 1);
+        assert_eq!(keybar(&three, 29).len(), 2);
+    }
+
+    #[test]
+    fn a_status_wraps_inside_both_margins() {
+        assert_eq!(
+            status("aaaa bbbbbb", RED, 14),
+            [format!("  {RED}aaaa{RESET}"), format!("  {RED}bbbbbb{RESET}")]
+        );
+        assert_eq!(status("aaaa bbbbbb", RED, 15), [format!("  {RED}aaaa bbbbbb{RESET}")]);
+    }
+
+    #[test]
+    fn a_flag_cell_greys_the_negative() {
+        assert_eq!(flag_cell(true, "on", "off", 4, GREEN, false), format!("{GREEN}on  {RESET}"));
+        assert_eq!(flag_cell(false, "on", "off", 4, GREEN, false), format!("{GREY}off {RESET}"));
+    }
+
+    #[test]
+    fn a_header_separates_columns_with_one_space() {
+        assert_eq!(head(&[("ab", 3), ("cdef", 3)]), format!("{DIM}ab  cd~{RESET}"));
     }
 }
