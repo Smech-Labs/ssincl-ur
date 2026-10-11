@@ -65,7 +65,7 @@ Exit codes: 0 all pass, 1 a crate below target (or missing outcomes), 2 usage, 3
 
 - Kill rate is `caught / (caught + missed + timeout) * 100`. `Unviable` is excluded from the denominator (a mutant that does not compile says nothing about the tests). `Timeout` counts as missed: cargo-mutants reports a hung test run as a timeout, and a suite that hangs on a mutant has not caught it, so 1 caught plus 500 timeouts is 0.2%, not 100%.
 - A crate with zero scored mutants does not pass; "pass by zero" is never the default.
-- In `verify-all`, a missing `<id>.json` is a FAIL verdict (exit 1, reported alongside the others); a malformed one is a hard parse error (exit 3).
+- In `verify-all`, an absent `<id>.json` (NotFound) is a FAIL verdict (exit 1, reported alongside the others: a crashed run for one crate). Any other stat or read error, a malformed file, and a file that holds no mutants for the crate's package (a wrong package name) are hard errors (exit 3).
 - Schedule load rejects a `kill_rate_target` above 100, a schedule with no `[[crate]]` entries, a crate id declared twice, and an unknown top-level key (a misspelled `[[crates]]` would otherwise read as an empty schedule). Unknown keys inside a `[[crate]]` entry and unknown `outcomes.json` fields are ignored, so new cargo-mutants or schedule fields do not break the gate.
 - An empty schedule never passes: `verify_all` over zero crates reports `passed = false`.
 - Mutation testing is expensive; intended to run on a schedule (nightly/weekly), not every PR. Not enforced: nothing runs it on a schedule yet.

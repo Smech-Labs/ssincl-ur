@@ -50,31 +50,28 @@ pub fn verify_crate(id: &str, outcomes: &Outcomes, schedule: &Schedule) -> Resul
     })
 }
 
-/// Verify every crate in `schedule`. For each, read
-/// `<outcomes_dir>/<crate-id>.json`. If a per-crate file is missing
-/// the crate is reported as failed with `NoMutants`-equivalent
-/// semantics (counts zeroed); the caller's exit code therefore
-/// reflects "every gated crate must have outcomes."
+/// Verify every crate in `schedule` against `<outcomes_dir>/<crate-id>.json`.
 pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, Error> {
     let mut crates = Vec::with_capacity(schedule.crates.len());
     for target in &schedule.crates {
         let path = outcomes_dir.join(format!("{}.json", target.id));
-        // A missing per-crate file is a gate FAILURE (cargo-mutants
-        // produced no results for a gated crate), not a hard error:
-        // it must yield a failed verdict (exit 1) so it is reported
-        // alongside the other crates, distinct from a malformed file
-        // which stays a ParseOutcomes hard error (exit 3).
-        let verdict = if path.exists() {
-            let outcomes = parse_outcomes(&path)?;
-            verify_crate(&target.id, &outcomes, schedule)?
-        } else {
-            CrateVerdict {
+        // Only an absent file is a soft FAIL reported alongside the
+        // others (a crashed run for one crate); any other stat error,
+        // a malformed file, or a file that lacks the crate's package
+        // (wrong package name) is a hard error.
+        let verdict = match std::fs::metadata(&path) {
+            Ok(_) => {
+                let outcomes = parse_outcomes(&path)?;
+                verify_crate(&target.id, &outcomes, schedule)?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => CrateVerdict {
                 id: target.id.clone(),
                 target: target.kill_rate_target,
                 counts: Counts::default(),
                 kill_rate: None,
                 passed: false,
-            }
+            },
+            Err(source) => return Err(Error::Io { path, source }),
         };
         crates.push(verdict);
     }

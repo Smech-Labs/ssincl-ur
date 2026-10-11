@@ -285,3 +285,51 @@ fn committed_schedule_still_loads() {
     let s = test_mutation_gate::load_schedule(std::path::Path::new(path)).unwrap();
     assert!(!s.crates.is_empty());
 }
+
+fn verify_all_in(dir: &std::path::Path, targets: &[(&str, u32)]) -> (Option<i32>, String, String) {
+    let schedule = write_schedule(targets);
+    run(&[
+        "verify-all",
+        "--schedule",
+        schedule.path().to_str().unwrap(),
+        "--outcomes-dir",
+        dir.to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn verify_all_outcomes_path_that_is_a_directory_is_an_io_error() {
+    let outcomes_dir = TempDir::new().unwrap();
+    std::fs::create_dir(outcomes_dir.path().join("pkg-sign.json")).unwrap();
+    let (code, stdout, stderr) = verify_all_in(outcomes_dir.path(), &[("pkg-sign", 80)]);
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("i/o error"), "stderr: {stderr}");
+}
+
+#[test]
+fn verify_all_unsearchable_outcomes_dir_is_an_io_error_not_a_missing_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let outer = TempDir::new().unwrap();
+    let outcomes_dir = outer.path().join("out");
+    std::fs::create_dir(&outcomes_dir).unwrap();
+    std::fs::write(outcomes_dir.join("pkg-sign.json"), b"{\"outcomes\":[]}").unwrap();
+    std::fs::set_permissions(&outcomes_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::metadata(outcomes_dir.join("pkg-sign.json")).is_ok() {
+        std::fs::set_permissions(&outcomes_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return; // running with CAP_DAC_OVERRIDE; permissions are not enforced
+    }
+    let (code, stdout, stderr) = verify_all_in(&outcomes_dir, &[("pkg-sign", 80)]);
+    std::fs::set_permissions(&outcomes_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("i/o error"), "stderr: {stderr}");
+}
+
+#[test]
+fn verify_all_file_without_the_crates_package_is_a_hard_error() {
+    let outcomes_dir = TempDir::new().unwrap();
+    let other = write_outcomes(&[("pkg-other", 5, 0, 0, 0)]);
+    std::fs::copy(other.path(), outcomes_dir.path().join("pkg-sign.json")).unwrap();
+    let (code, stdout, stderr) = verify_all_in(outcomes_dir.path(), &[("pkg-sign", 80)]);
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("no mutants"), "stderr: {stderr}");
+}
