@@ -1094,4 +1094,33 @@ mod tests {
         assert!(!root.exists());
         remove_tree(&root).unwrap();
     }
+
+    #[test]
+    fn a_plain_file_is_removed_and_a_bad_path_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("leftover");
+        std::fs::write(&file, b"x").unwrap();
+        remove_tree(&file).unwrap();
+        assert!(!file.exists());
+        std::fs::write(&file, b"x").unwrap();
+        let err = remove_tree(&file.join("below")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn an_owner_writable_dir_is_not_chmodded() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        let ctime = |p: &Path| {
+            let m = std::fs::symlink_metadata(p).unwrap();
+            (m.ctime(), m.ctime_nsec())
+        };
+        let before = ctime(&dir);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        make_writable(&dir).unwrap();
+        assert_eq!(ctime(&dir), before);
+    }
 }
