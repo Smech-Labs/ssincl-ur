@@ -61,7 +61,7 @@ pub(crate) fn read_json_line<R: BufRead>(
             return Ok(Line::Eof);
         }
         if buf.last() != Some(&b'\n') && n as u64 > MAX_LINE {
-            skip_line(input)?;
+            input.skip_until(b'\n')?;
             return Ok(Line::TooLong);
         }
         let end = buf.len() - buf.iter().rev().take_while(|b| b.is_ascii_whitespace()).count();
@@ -71,21 +71,6 @@ pub(crate) fn read_json_line<R: BufRead>(
         if !buf.is_empty() {
             return Ok(Line::Data);
         }
-    }
-}
-
-fn skip_line<R: BufRead>(input: &mut R) -> std::io::Result<()> {
-    loop {
-        let avail = input.fill_buf()?;
-        if avail.is_empty() {
-            return Ok(());
-        }
-        if let Some(i) = avail.iter().position(|&b| b == b'\n') {
-            input.consume(i + 1);
-            return Ok(());
-        }
-        let len = avail.len();
-        input.consume(len);
     }
 }
 
