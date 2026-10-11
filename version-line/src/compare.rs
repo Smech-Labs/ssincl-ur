@@ -170,6 +170,7 @@ mod tests {
         assert_eq!(compare("1:2.3", "2.3"), Equal);
         assert_eq!(compare("2:1.0", "1:9.0"), Less);
         assert_eq!(compare("x:1.0", "x:1.0"), Equal);
+        assert_eq!(compare("x:1.0", "1.0"), Less);
     }
 
     #[test]
