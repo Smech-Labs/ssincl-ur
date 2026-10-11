@@ -612,12 +612,54 @@ fn a_commit_whose_index_sync_fails_is_taken_back_off_the_branch() {
     let err = repo
         .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
         .unwrap_err();
+    assert!(matches!(err, registry_git::Error::Git { .. }), "{err}");
     assert!(err.to_string().contains("index.lock"), "{err}");
     assert_eq!(
         git(&root, &["rev-parse", "refs/heads/main"]),
         head.sha.to_string(),
         "an Err never leaves the branch moved"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_cannot_be_taken_back_is_reported_as_landed() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/curl")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    let index = root.join(".git/index");
+    std::fs::remove_file(&index).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&index).status().unwrap();
+    assert!(made.success());
+
+    let branch = root.join(".git/refs/heads/main");
+    let lock = root.join(".git/refs/heads/main.lock");
+    let seed = head.sha.to_string();
+    let jammer = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::fs::read_to_string(&branch).unwrap().trim() == seed {
+            assert!(std::time::Instant::now() < deadline, "the branch never moved");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(&lock, "").unwrap();
+        drop(std::fs::OpenOptions::new().write(true).open(&index).unwrap());
+    });
+
+    let err = repo
+        .commit(&paths, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap_err();
+    jammer.join().unwrap();
+    let on_branch = git(&root, &["rev-parse", "refs/heads/main"]);
+    assert_ne!(on_branch, head.sha.to_string());
+    match err {
+        registry_git::Error::Landed { sha, reason } => {
+            assert_eq!(sha.to_string(), on_branch);
+            assert!(reason.contains("main.lock"), "{reason}");
+        }
+        other => panic!("expected Landed, got {other}"),
+    }
 }
 
 #[test]
