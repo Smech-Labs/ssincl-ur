@@ -57,6 +57,7 @@ mod tests {
         for i in 0..(3 * OUTPUT_CAP / 1000) {
             t.push(format!("{i:0999}\n").as_bytes());
         }
+        assert!(t.0.lock().unwrap().len() <= 2 * OUTPUT_CAP);
         let out = t.take();
         assert_eq!(out.len(), OUTPUT_CAP);
         let last = 3 * OUTPUT_CAP / 1000 - 1;

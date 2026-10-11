@@ -473,7 +473,7 @@ impl Runner {
         }
         let mut resolved = PathBuf::from("/");
         let mut pending: Vec<_> = steps(canonical).rev().collect();
-        let mut links = 0;
+        let mut links_left = MAX_LINKS;
         let mut exists = true;
         while let Some(step) = pending.pop() {
             let Some(name) = step else {
@@ -492,10 +492,10 @@ impl Runner {
                 resolved = next;
                 continue;
             }
-            links += 1;
-            if links > MAX_LINKS {
+            let Some(left) = links_left.checked_sub(1) else {
                 return Err(escape());
-            }
+            };
+            links_left = left;
             let target = std::fs::read_link(self.staged(&next)).map_err(|_| escape())?;
             if target.is_absolute() {
                 resolved = PathBuf::from("/");
