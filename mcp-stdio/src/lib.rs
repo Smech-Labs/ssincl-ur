@@ -127,10 +127,44 @@ pub fn serve_stdio(handle: impl FnMut(Request) -> Option<String>) -> std::io::Re
 mod tests {
     use super::*;
 
-    fn run(input: &str, handle: impl FnMut(Request) -> Option<String>) -> String {
+    pub(crate) struct EofGuard<R>(R, u32);
+
+    impl<R> EofGuard<R> {
+        pub(crate) fn new(inner: R) -> Self {
+            Self(inner, 0)
+        }
+    }
+
+    impl<R: BufRead> Read for EofGuard<R> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.fill_buf()?.read(out)?;
+            self.consume(n);
+            Ok(n)
+        }
+    }
+
+    impl<R: BufRead> BufRead for EofGuard<R> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            let avail = self.0.fill_buf()?;
+            if avail.is_empty() {
+                self.1 += 1;
+                assert!(self.1 < 5, "reader polled past EOF");
+            }
+            Ok(avail)
+        }
+        fn consume(&mut self, n: usize) {
+            self.0.consume(n);
+        }
+    }
+
+    fn run_bytes(input: &[u8], handle: impl FnMut(Request) -> Option<String>) -> String {
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out, handle).unwrap();
+        serve(EofGuard::new(input), &mut out, handle).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    fn run(input: &str, handle: impl FnMut(Request) -> Option<String>) -> String {
+        run_bytes(input.as_bytes(), handle)
     }
 
     fn echo_id(req: Request) -> Option<String> {
@@ -245,7 +279,7 @@ mod tests {
     fn invalid_utf8_line_is_a_parse_error_and_loop_continues() {
         let mut out = Vec::new();
         let input = b"\xff\xfe\n{\"id\":3,\"method\":\"ping\"}\n";
-        serve(&input[..], &mut out, echo_id).unwrap();
+        serve(EofGuard::new(&input[..]), &mut out, echo_id).unwrap();
         let out = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -261,7 +295,7 @@ mod tests {
         let mut input = vec![b'a'; MAX_LINE as usize + 2];
         input.extend_from_slice(b"bbb\n{\"id\":4,\"method\":\"ping\"}\n");
         let mut out = Vec::new();
-        serve(&input[..], &mut out, echo_id).unwrap();
+        serve(EofGuard::new(&input[..]), &mut out, echo_id).unwrap();
         let out = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -280,7 +314,7 @@ mod tests {
         input.extend_from_slice(b"\"}\n");
         let mut seen = 0;
         let mut out = Vec::new();
-        serve(&input[..], &mut out, |req| {
+        serve(EofGuard::new(&input[..]), &mut out, |req| {
             seen = req.method.len();
             None
         })
@@ -290,10 +324,25 @@ mod tests {
     }
 
     #[test]
+    fn final_line_of_exactly_max_len_without_newline_is_read_whole() {
+        let mut input = b"{\"id\":6,\"method\":\"".to_vec();
+        let pad = MAX_LINE as usize - input.len() - 2;
+        input.extend(std::iter::repeat_n(b'm', pad));
+        input.extend_from_slice(b"\"}");
+        let mut seen = 0;
+        let out = run_bytes(&input, |req| {
+            seen = req.method.len();
+            None
+        });
+        assert!(out.is_empty(), "{out}");
+        assert_eq!(seen, pad);
+    }
+
+    #[test]
     fn overlong_final_line_without_newline_ends_at_eof() {
         let input = vec![b'a'; MAX_LINE as usize + 5];
         let mut out = Vec::new();
-        serve(&input[..], &mut out, |_| panic!("handler must not run")).unwrap();
+        serve(EofGuard::new(&input[..]), &mut out, |_| panic!("handler must not run")).unwrap();
         assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     }
 
@@ -358,19 +407,20 @@ mod tests {
     #[test]
     fn invalid_envelopes_yield_invalid_request_without_calling_handler() {
         let cases = [
-            ("[{\"id\":1,\"method\":\"ping\"}]", Value::Null),
-            ("42", Value::Null),
-            ("{}", Value::Null),
-            ("{\"id\":1}", json!(1)),
-            ("{\"id\":1,\"method\":5}", json!(1)),
+            ("[{\"id\":1,\"method\":\"ping\"}]", Value::Null, "invalid request"),
+            ("42", Value::Null, "invalid request"),
+            ("{}", Value::Null, "missing method"),
+            ("{\"id\":1}", json!(1), "missing method"),
+            ("{\"id\":1,\"method\":5}", json!(1), "missing method"),
         ];
-        for (line, id) in cases {
+        for (line, id, message) in cases {
             let out = run(&format!("{line}\n"), |_| panic!("handler must not run for {line}"));
             let lines: Vec<&str> = out.lines().collect();
             assert_eq!(lines.len(), 1, "{line}");
             let v: Value = serde_json::from_str(lines[0]).unwrap();
             assert_eq!(v["error"]["code"], INVALID_REQUEST, "{line}");
             assert_eq!(v["id"], id, "{line}");
+            assert_eq!(v["error"]["message"], message, "{line}");
         }
     }
 }
