@@ -362,8 +362,9 @@ impl<'a> Transaction<'a> {
 
         maybe_crash_at("after-fsync-before-marker");
 
-        if let Err(e) =
-            write_applied_marker(&self.txn_dir).and_then(|()| maybe_fail_at("after-marker-write"))
+        if let Err(e) = maybe_fail_at("before-marker-write")
+            .and_then(|()| write_applied_marker(&self.txn_dir))
+            .and_then(|()| maybe_fail_at("after-marker-write"))
         {
             // The marker can have landed although the write reported failure
             // (the parent fsync is its last step). Take it back first: a

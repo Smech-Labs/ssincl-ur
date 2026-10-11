@@ -209,6 +209,45 @@ fn a_failed_marker_write_leaves_pre_state_on_disk() {
 }
 
 #[test]
+fn a_marker_write_that_never_landed_rolls_back_inline() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let status = sc.run_failing("swap-then-commit", "before-marker-write");
+    assert!(!status.success(), "commit must report the failure");
+
+    let installed = state_root.join("installed");
+    assert!(installed.join(PRE).join("bin/manifest.toml").is_file());
+    assert!(!installed.join(POST).join("bin/manifest.toml").exists());
+    assert_staging_empty(state_root, "the inline rollback retires its txn dir");
+}
+
+// A marker that cannot be taken back may read as applied, so commit must
+// not roll back under it; the txn dir is left for recovery to judge.
+#[test]
+fn a_marker_that_cannot_be_removed_skips_the_inline_rollback() {
+    let sc = scenario();
+    let state_root = &sc.state_root;
+    seed_preinstalled(state_root);
+
+    let mut s = pkg_state::open(state_root).unwrap();
+    let mut txn = s.begin_transaction().unwrap();
+    let staging = state_root.join("installed.staging");
+    let txn_dir = staging.read_dir().unwrap().next().unwrap().unwrap().path();
+    std::fs::create_dir(txn_dir.join("applied")).unwrap();
+    txn.remove(&PackageId::new(PRE, "bin")).unwrap();
+    txn.add(manifest(POST, "bin", vec![regular("/usr/bin/crash-test")]))
+        .unwrap();
+    txn.commit().expect_err("the marker cannot land on a directory");
+    assert!(txn_dir.join("applied").is_dir(), "the txn dir is kept");
+
+    let s = pkg_state::open(state_root).expect("recovery");
+    assert_pre_state(&s, "after recovering a commit with no marker");
+    assert_staging_empty(state_root, "recovery retires the txn dir");
+}
+
+#[test]
 fn a_failed_inline_rollback_keeps_the_txn_dir_for_recovery() {
     // The apply fails, then so does the inline restore. The backup is the
     // only copy of the removed manifest, so the txn dir has to survive.
