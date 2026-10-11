@@ -4,7 +4,7 @@
 
 mod common;
 
-use bump_watcher::{DriftKind, Pins, RepoAbi, compute_drift, parse_pins};
+use bump_watcher::{DriftKind, Pins, RepoAbi, compute_drift, parse_pins, registry_pins};
 use common::{manifest, write_pkg};
 
 fn pins(entries: &[(&str, &str)]) -> Pins {
@@ -212,4 +212,69 @@ fn pinned_read_unions_every_subpkg_and_ignores_other_nvrs() {
     assert!(foo.requires.iter().any(|s| s.wire() == "libbar.so.1"), "bin subpkg missing");
     // The old release's soname is not read.
     assert!(!foo.provides.iter().any(|s| s.wire() == "libfoo.so.4"), "old N-V-R leaked in");
+}
+
+#[test]
+fn a_pin_below_a_newer_published_release_reads_the_pinned_build() {
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("foo", "lib", "2.0", 1, &["libfoo.so.5"], &[]));
+    write_pkg(base.path(), &manifest("foo", "lib", "2.0", 2, &["libfoo.so.6"], &[]));
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &pins(&[("foo", "2.0-1")]));
+    assert!(notes.is_empty(), "{notes:?}");
+    let foo = &repo_abi.recipes["foo"];
+    assert_eq!(foo.release, 1);
+    assert!(foo.provides.iter().any(|s| s.wire() == "libfoo.so.5"));
+    assert!(!foo.provides.iter().any(|s| s.wire() == "libfoo.so.6"));
+}
+
+#[test]
+fn a_pkg_meta_misfiled_under_the_pinned_path_is_not_read() {
+    let base = tempfile::tempdir().unwrap();
+    write_pkg(base.path(), &manifest("foo", "lib", "2.0", 1, &["libfoo.so.5"], &[]));
+    let stray = manifest("foo", "lib", "2.0", 7, &["libstray.so.1"], &[]);
+    let dir = base.path().join("pkgs/foo/lib/2.0/1/aarch64");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pkg-meta"), pkg_format::write(&stray)).unwrap();
+    let (repo_abi, notes) = RepoAbi::load_pinned_chain(&[base.path()], &pins(&[("foo", "2.0-1")]));
+    assert!(notes.is_empty(), "{notes:?}");
+    let foo = &repo_abi.recipes["foo"];
+    assert!(foo.provides.iter().any(|s| s.wire() == "libfoo.so.5"));
+    assert!(!foo.provides.iter().any(|s| s.wire() == "libstray.so.1"), "misfiled meta read");
+}
+
+#[test]
+fn disk_max_takes_each_recipe_newest_nvr_and_skips_stray_files() {
+    let floor = tempfile::tempdir().unwrap();
+    write_pkg(floor.path(), &manifest("foo", "lib", "1.0", 1, &["libfoo.so.4"], &[]));
+    write_pkg(floor.path(), &manifest("foo", "lib", "2.0", 1, &["libfoo.so.5"], &[]));
+    write_pkg(floor.path(), &manifest("foo", "bin", "2.0", 1, &[], &["libbar.so.1"]));
+    write_pkg(floor.path(), &manifest("bar", "lib", "1.2", 3, &["libbar.so.1"], &[]));
+    std::fs::write(floor.path().join("pkgs/README"), "not a recipe\n").unwrap();
+    let abi = RepoAbi::load_disk_max(floor.path());
+    assert_eq!(abi.recipes.keys().collect::<Vec<_>>(), vec!["bar", "foo"]);
+    let foo = &abi.recipes["foo"];
+    assert_eq!(foo.nvr(), "2.0-1");
+    assert!(foo.provides.iter().any(|s| s.wire() == "libfoo.so.5"));
+    assert!(!foo.provides.iter().any(|s| s.wire() == "libfoo.so.4"), "older build leaked in");
+    assert!(foo.requires.iter().any(|s| s.wire() == "libbar.so.1"), "bin subpkg missing");
+    assert_eq!(abi.recipes["bar"].nvr(), "1.2-3");
+}
+
+#[test]
+fn registry_pins_reads_only_single_component_recipe_paths() {
+    let reg = tempfile::tempdir().unwrap();
+    std::fs::write(
+        reg.path().join("registry.toml"),
+        "[[recipe]]\npath = \"recipes/zlib\"\n[[recipe]]\npath = \"recipes/a/b\"\n\
+         [[recipe]]\npath = \"recipes/\"\n[[recipe]]\npath = \"other/x\"\n",
+    )
+    .unwrap();
+    for dir in ["recipes/zlib", "recipes/a/b", "recipes", "other/x"] {
+        let d = reg.path().join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("recipe.toml"), "[recipe]\nversion = \"1.3.1\"\nrelease = 5\n").unwrap();
+    }
+    let p = registry_pins(reg.path());
+    assert_eq!(p.keys().collect::<Vec<_>>(), vec!["zlib"]);
+    assert_eq!(p["zlib"], ("1.3.1".to_string(), 5));
 }
