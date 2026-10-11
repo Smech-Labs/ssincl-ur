@@ -26,7 +26,10 @@ pub enum Error {
     #[error("crate '{name}' is not declared in the schedule")]
     UnknownCrate { name: String },
 
-    #[error("crate '{name}' has no mutants in outcomes (cargo-mutants ran 0 testable mutants -- is the package name correct, or are all mutants Unviable?)")]
+    #[error("outcomes {path} does not match the cargo-mutants schema the gate knows ({detail}); did cargo-mutants change its outcomes.json format?")]
+    OutcomesSchema { path: PathBuf, detail: String },
+
+    #[error("crate '{name}' has no mutants in outcomes (is the cargo-mutants --package name the schedule id?)")]
     NoMutants { name: String },
 
     #[error("schedule {path} declares no [[crate]] entries; an empty gate passes nothing")]

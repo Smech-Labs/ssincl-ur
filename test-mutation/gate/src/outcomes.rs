@@ -43,10 +43,8 @@ impl Outcomes {
     }
 }
 
-/// Minimal slice of cargo-mutants `outcomes.json` -- only the fields
-/// the gate cares about. The full schema has scenarios, durations,
-/// argv arrays, diff paths, etc.; ignoring them keeps the gate
-/// resilient to additions in future cargo-mutants releases.
+/// Only the fields the gate needs; the rest of the cargo-mutants schema
+/// is ignored so additive releases do not break the gate.
 #[derive(Debug, Deserialize)]
 struct Root {
     outcomes: Vec<Outcome>,
@@ -55,17 +53,12 @@ struct Root {
 #[derive(Debug, Deserialize)]
 struct Outcome {
     scenario: Scenario,
-    summary: Summary,
+    summary: serde_json::Value,
 }
 
-/// `scenario` is either the string `"Baseline"` or an object
-/// `{ "Mutant": { "package": ..., ... } }`. Untagged enum picks the
-/// right shape per element; the `Tag` arm exists so serde accepts
-/// the `"Baseline"` variant without erroring.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Scenario {
-    #[allow(dead_code)]
     Tag(String),
     Mutant {
         #[serde(rename = "Mutant")]
@@ -78,18 +71,6 @@ struct MutantScenario {
     package: String,
 }
 
-/// `summary` is either the bare string `"Success" | "CaughtMutant" |
-/// "MissedMutant" | "Unviable" | "Timeout"` or an object like
-/// `{ "Failure": <int> }`. We only need to bucket the bare-string
-/// variants for Mutant scenarios; everything else is ignored.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Summary {
-    Tag(String),
-    #[allow(dead_code)]
-    Tagged(serde_json::Value),
-}
-
 pub fn parse_outcomes(path: &Path) -> Result<Outcomes, Error> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Io {
         path: path.to_path_buf(),
@@ -99,23 +80,32 @@ pub fn parse_outcomes(path: &Path) -> Result<Outcomes, Error> {
         path: path.to_path_buf(),
         source: e,
     })?;
+    let schema = |detail: String| Error::OutcomesSchema {
+        path: path.to_path_buf(),
+        detail,
+    };
 
     let mut by_package: BTreeMap<String, Counts> = BTreeMap::new();
     for outcome in root.outcomes {
-        let Scenario::Mutant { mutant } = outcome.scenario else {
-            continue;
+        let package = match outcome.scenario {
+            Scenario::Mutant { mutant } => mutant.package,
+            Scenario::Tag(tag) if tag == "Baseline" => continue,
+            Scenario::Tag(tag) => return Err(schema(format!("unknown scenario {tag:?}"))),
         };
-        let Summary::Tag(tag) = outcome.summary else {
-            continue;
+        let counts = by_package.entry(package).or_default();
+        let slot = match outcome.summary.as_str() {
+            Some("CaughtMutant") => &mut counts.caught,
+            Some("MissedMutant") => &mut counts.missed,
+            Some("Unviable") => &mut counts.unviable,
+            Some("Timeout") => &mut counts.timeout,
+            _ => {
+                return Err(schema(format!(
+                    "unknown mutant summary {}",
+                    outcome.summary
+                )));
+            }
         };
-        let counts = by_package.entry(mutant.package).or_default();
-        match tag.as_str() {
-            "CaughtMutant" => counts.caught += 1,
-            "MissedMutant" => counts.missed += 1,
-            "Unviable" => counts.unviable += 1,
-            "Timeout" => counts.timeout += 1,
-            _ => {}
-        }
+        *slot += 1;
     }
     Ok(Outcomes { by_package })
 }

@@ -187,3 +187,87 @@ fn timeouts_count_as_missed() {
     outcomes.by_package.insert("p".into(), edge);
     assert!(verify_crate("p", &outcomes, &schedule).unwrap().passed);
 }
+
+fn parse_text(text: &str) -> Result<Outcomes, test_mutation_gate::Error> {
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+    parse_outcomes(f.path())
+}
+
+#[test]
+fn unknown_mutant_summary_tag_is_a_schema_error_naming_the_tag() {
+    let err = parse_text(
+        r#"{"outcomes":[{"scenario":{"Mutant":{"package":"p"}},"summary":"KilledMutant"}]}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::OutcomesSchema { .. }), "{err:?}");
+    let msg = err.to_string();
+    assert!(msg.contains("KilledMutant"), "{msg}");
+    assert!(msg.contains("schema"), "{msg}");
+}
+
+#[test]
+fn object_form_mutant_summary_is_a_schema_error() {
+    let err = parse_text(
+        r#"{"outcomes":[{"scenario":{"Mutant":{"package":"p"}},"summary":{"Failure":1}}]}"#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Failure"), "{err}");
+}
+
+#[test]
+fn baseline_summary_is_not_checked() {
+    let o = parse_text(
+        r#"{"outcomes":[{"scenario":"Baseline","summary":{"Failure":1}},
+                        {"scenario":"Baseline","summary":"Failure"}]}"#,
+    )
+    .unwrap();
+    assert!(o.by_package.is_empty());
+}
+
+#[test]
+fn unknown_scenario_tag_is_a_schema_error() {
+    let err = parse_text(r#"{"outcomes":[{"scenario":"Rebaseline","summary":"Success"}]}"#)
+        .unwrap_err();
+    assert!(err.to_string().contains("Rebaseline"), "{err}");
+}
+
+#[test]
+fn mutant_scenario_without_package_is_a_parse_error() {
+    let err = parse_text(
+        r#"{"outcomes":[{"scenario":{"Mutant":{"name":"x"}},"summary":"CaughtMutant"}]}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::ParseOutcomes { .. }), "{err:?}");
+}
+
+#[test]
+fn other_packages_are_counted_separately_and_do_not_leak() {
+    let o = parse_text(
+        r#"{"outcomes":[{"scenario":{"Mutant":{"package":"a"}},"summary":"MissedMutant"},
+                        {"scenario":{"Mutant":{"package":"b"}},"summary":"CaughtMutant"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(o.get("a").unwrap().caught, 0);
+    assert_eq!(o.get("a").unwrap().missed, 1);
+    assert_eq!(o.get("b").unwrap().caught, 1);
+    assert!(o.get("c").is_none());
+}
+
+#[test]
+fn real_cargo_mutants_27_1_outcomes_parse() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/outcomes-27.1.0.json");
+    let o = parse_outcomes(std::path::Path::new(path)).unwrap();
+    assert_eq!(o.by_package.len(), 1);
+    let c = o.get("pkg-lua").unwrap();
+    assert_eq!(
+        *c,
+        Counts {
+            caught: 2,
+            missed: 2,
+            unviable: 2,
+            timeout: 1
+        }
+    );
+    assert_eq!(c.scored(), 5);
+}
