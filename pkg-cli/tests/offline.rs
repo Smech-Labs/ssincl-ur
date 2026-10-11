@@ -855,3 +855,24 @@ fn a_bundle_declaring_far_more_than_its_size_is_refused_unread() {
     let err = failed(&env.offline_upgrade(&env.trusted()));
     assert!(err.contains("exceeds the per-entry cap"), "{err}");
 }
+
+/// A bundle carries no freshness, so an older one validly signed by an
+/// installed key still applies (offline-update.md accepts that). It must not
+/// apply silently.
+#[test]
+fn a_bundle_that_takes_a_package_back_says_so() {
+    let env = Env::new();
+    let new = env.pkg("libfoo", "bin", "2.0.0", 1, b"new");
+    let old = env.pkg("libfoo", "bin", "1.0.0", 1, b"old");
+    env.publish(&old);
+    env.install(&new);
+    env.pin(&[("libfoo", "1.0.0", 1)]);
+    ok(&env.export_pins(&[]));
+    ok(&env.bundle_create(&[]));
+
+    let out = env.offline_upgrade(&[]);
+    let plan = ok(&out);
+    assert!(plan.contains("~ libfoo/bin 2.0.0-1 -> 1.0.0-1"), "{plan}");
+    let warned = String::from_utf8_lossy(&out.stderr);
+    assert!(warned.contains("libfoo/bin goes back from 2.0.0-1 to 1.0.0-1"), "{warned}");
+}

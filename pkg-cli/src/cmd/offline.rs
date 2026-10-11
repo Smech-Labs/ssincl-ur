@@ -441,6 +441,15 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
     // rather than reading them back out of the pins file is the whole trick:
     // the file crosses untrusted media, this does not.
     let known = crate::common::offline_pins::PinsFile::owners_of(state.list().map(|(_, m)| m));
+    let running: BTreeMap<PackageId, (String, u32)> = state
+        .list()
+        .map(|(_, m)| {
+            (
+                PackageId::new(m.package.name.clone(), m.package.subpkg.clone()),
+                (m.package.version.clone(), m.package.release),
+            )
+        })
+        .collect();
     drop(state);
 
     let trusted = bundle_trust_keys(&args.trust, known)?;
@@ -476,6 +485,8 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         return Ok(());
     }
 
+    warn_downgrades(&goals, &running);
+
     let repo_idx = chain.shadowed_index();
     let store = BundleStore { blobs: data_blobs };
     // `held` is zero by construction: a name the bundle does not carry is
@@ -499,6 +510,27 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
             ..Default::default()
         },
     )
+}
+
+/// Say so when a bundle takes a package back to an older build. A bundle
+/// carries no freshness of its own, so replaying an old one validly signed by
+/// a trusted key is a downgrade the operator should see before it applies
+/// (docs/design/offline-update.md accepts the replay; it does not hide it).
+fn warn_downgrades(goals: &[Goal], running: &BTreeMap<PackageId, (String, u32)>) {
+    for g in goals {
+        let Goal::Converge(sel) = g else { continue };
+        let Some((version, release)) = running.get(&sel.id) else { continue };
+        let older = pkg_resolve::vercmp(&sel.version, version)
+            .then(sel.release.cmp(release))
+            .is_lt();
+        if older {
+            eprintln!(
+                "warning: {} goes back from {version}-{release} to {}-{}: \
+                 the bundle carries an older build than this system runs",
+                sel.id, sel.version, sel.release
+            );
+        }
+    }
 }
 
 /// Goals for the installed packages the bundle speaks for. Returns the goals
