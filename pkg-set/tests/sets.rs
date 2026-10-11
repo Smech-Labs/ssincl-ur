@@ -421,3 +421,19 @@ fn depth_cap_sees_through_memoized_sets() {
     assert!(matches!(merged.expand("root"), Err(Error::SetTooDeep { set, .. }) if set == "s1"));
     assert!(matches!(merged.check_cycles(), Err(Error::SetTooDeep { .. })));
 }
+
+#[test]
+fn a_memoized_set_counts_its_own_nesting_against_the_cap() {
+    // s1 is two deep; under a 63-deep stack that is one past the cap.
+    let mut sets = serde_json::Map::new();
+    sets.insert("root".into(), serde_json::json!({ "members": ["+s1", "+d0"] }));
+    for i in 0..62 {
+        let next = if i < 61 { format!("+d{}", i + 1) } else { "+s1".to_string() };
+        sets.insert(format!("d{i}"), serde_json::json!({ "members": [next] }));
+    }
+    sets.insert("s1".into(), serde_json::json!({ "members": ["+s2"] }));
+    sets.insert("s2".into(), serde_json::json!({ "members": ["gcc"] }));
+    let doc = serde_json::json!({ "sets": sets }).to_string();
+    let merged = MergedSets::union_chain(&[SetsJson::from_json(&doc).unwrap()]);
+    assert!(matches!(merged.expand("root"), Err(Error::SetTooDeep { set, .. }) if set == "s1"));
+}
