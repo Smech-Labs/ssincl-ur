@@ -1366,4 +1366,153 @@ SKIP: t-cipher-gcm
     fn unrecognized_autotools_output_is_none() {
         assert!(parse_counts("autotools", "configure: nothing relevant here\n").is_none());
     }
+
+    fn counts(passed: u32, failed: u32, skipped: u32, errored: u32, xfailed: u32, extra: &[(&str, i64)]) -> CheckResult {
+        CheckResult {
+            passed,
+            failed,
+            skipped,
+            errored,
+            xfailed,
+            status: CheckStatus::NoSuite,
+            extra: extra.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        }
+    }
+
+    #[test]
+    fn classify_make_warning_beside_nothing_to_do_is_parse_error() {
+        let out = b"make[1]: Nothing to be done for 'check'.\nmake[1]: warning: jobserver unavailable\n";
+        let r = classify("autotools", out, b"", true, false);
+        assert_eq!(r.status, CheckStatus::ParseError);
+    }
+
+    #[test]
+    fn classify_no_check_target_inside_directory_noise_is_no_tests() {
+        let err = b"\
++ make check
+make: Entering directory '/build'
+make[1]: *** No rule to make target 'check'.  Stop.
+make: Leaving directory '/build'
+";
+        let r = classify("make", b"", err, false, false);
+        assert_eq!(r.status, CheckStatus::NoTests);
+    }
+
+    #[test]
+    fn classify_no_check_target_beside_an_interrupt_is_failed_to_run() {
+        let err = b"\
+make[1]: *** No rule to make target 'check'.  Stop.
+make: *** [Makefile:12: check] Interrupt
+";
+        let r = classify("make", b"", err, false, false);
+        assert_eq!(r.status, CheckStatus::FailedToRun);
+    }
+
+    #[test]
+    fn automake_box_reads_every_label() {
+        let text = "# PASS:  5\n# FAIL:  1\n# SKIP:  2\n# XFAIL: 3\n# ERROR: 4\n# XPASS: 0\n";
+        assert_eq!(parse_automake(text), Some(counts(5, 1, 2, 4, 3, &[])));
+    }
+
+    #[test]
+    fn cargo_extra_sums_measured_and_filtered() {
+        let text = "\
+test result: ok. 3 passed; 0 failed; 0 ignored; 2 measured; 4 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 5 filtered out; finished in 0.01s
+";
+        assert_eq!(
+            parse_cargo(text),
+            Some(counts(4, 0, 0, 0, 0, &[("measured", 3), ("filtered_out", 9)]))
+        );
+        let zero = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+        assert_eq!(parse_cargo(zero), Some(counts(2, 0, 0, 0, 0, &[])));
+    }
+
+    #[test]
+    fn meson_reads_every_label() {
+        let text = "\
+Ok:                 10
+Expected Fail:      2
+Fail:               1
+Unexpected Pass:    3
+Skipped:            4
+Timeout:            5
+Unexpected Pass:    1
+";
+        assert_eq!(parse_meson(text), Some(counts(10, 5, 4, 5, 2, &[("unexpected_pass", 4)])));
+        let clean = "Ok: 3\nUnexpected Pass: 0\n";
+        assert_eq!(parse_meson(clean), Some(counts(3, 0, 0, 0, 0, &[])));
+    }
+
+    #[test]
+    fn tap_accepts_a_test_number_glued_to_ok() {
+        assert_eq!(parse_tap("ok1\nnot ok2\n"), Some(counts(1, 1, 0, 0, 0, &[])));
+    }
+
+    #[test]
+    fn tap_without_todo_pass_has_no_extra() {
+        let r = parse_tap("ok 1\nnot ok 2 # TODO later\n").unwrap();
+        assert_eq!(r, counts(1, 0, 0, 0, 1, &[]));
+    }
+
+    #[test]
+    fn prove_reads_per_file_skip_counts() {
+        let text = "\
+t/a.t (Wstat: 0 Tests: 10 Failed: 1 Skip: 2)
+t/b.t (Wstat: 0 Tests: 6 Failed: 3 Skip: 1)
+Files=2, Tests=16,  0 wallclock secs
+Result: FAIL
+";
+        assert_eq!(parse_prove(text), Some(counts(9, 4, 3, 0, 0, &[])));
+    }
+
+    #[test]
+    fn autotest_all_passed_anchor_needs_both_halves() {
+        assert_eq!(parse_autotest("All 12 tests passed.\n"), Some(counts(12, 0, 0, 0, 0, &[])));
+        assert_eq!(parse_autotest("All 12 tests passed.\nAll done in 3 seconds\n"), Some(counts(12, 0, 0, 0, 0, &[])));
+        assert_eq!(parse_autotest("50% tests passed out of 4\n"), None);
+    }
+
+    #[test]
+    fn autotest_ignores_a_failed_line_without_a_summary_shape() {
+        let text = "\
+ERROR: 10 tests were run,
+2 failed unexpectedly.
+1 test was skipped.
+the 7 failed checks are listed in testsuite.log
+";
+        assert_eq!(parse_autotest(text), Some(counts(7, 2, 1, 0, 0, &[])));
+    }
+
+    #[test]
+    fn autotest_folds_unsupported_into_skipped() {
+        let text = "\
+20 tests behaved as expected.
+3 tests were unsupported.
+1 test was unsupported.
+";
+        assert_eq!(parse_autotest(text), Some(counts(20, 0, 4, 0, 0, &[])));
+    }
+
+    #[test]
+    fn automake_serial_reads_every_label() {
+        let text = "\
+PASS: a
+FAIL: b
+SKIP: c
+XFAIL: d
+XFAIL: e
+ERROR: f
+XPASS: g
+XPASS: h
+";
+        assert_eq!(parse_automake_serial(text), Some(counts(1, 3, 1, 1, 2, &[("xpass", 2)])));
+        assert_eq!(parse_automake_serial("PASS: a\n"), Some(counts(1, 0, 0, 0, 0, &[])));
+    }
+
+    #[test]
+    fn dejagnu_without_unexpected_successes_has_no_extra() {
+        let text = "# of expected passes 7\n# of unresolved testcases 1\n# of untested testcases 2\n";
+        assert_eq!(parse_dejagnu(text), Some(counts(7, 0, 2, 1, 0, &[])));
+    }
 }
