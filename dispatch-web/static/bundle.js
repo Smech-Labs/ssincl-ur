@@ -1062,7 +1062,7 @@
       goto: hit
         ? errGoto(hit, hit.proposal ? "waiting on your review" : "not reviewable yet")
         : null,
-      note: "To strand a dependent deliberately, the accept has to be re-run with --abi-override <reason>; that bypass is recorded on the decision note.",
+      note: "To strand a dependent deliberately, use approve anyway below; the reason you give is recorded on the decision note.",
       raw: p.raw,
     };
   }
@@ -1336,35 +1336,36 @@
       {
         class: cls ? `act ${cls}` : "act",
         title: title || null,
-        onclick: async (ev) => {
-          const btn = ev.currentTarget;
-          btn.disabled = true;
-          try {
-            const did = await run();
-            if (did === false) {
-              btn.disabled = false;
-              return;
-            }
-            if (after) {
-              after();
-            } else {
-              await route({ keepScroll: true });
-            }
-          } catch (e) {
-            await modalInfo(
-              "action failed",
-              await explainActionError((e && e.message) || e),
-            );
-            btn.disabled = false;
-            // A multi-step action can fail after its first step landed
-            // (abandoned but not reaped, paused but not resumed): show
-            // what the server holds now, not the page from before.
-            await route({ keepScroll: true, soft: true });
-          }
-        },
+        onclick: (ev) => runDecision(ev.currentTarget, run, after),
       },
       label,
     );
+  }
+
+  async function runDecision(btn, run, after) {
+    btn.disabled = true;
+    try {
+      const did = await run();
+      if (did === false) {
+        btn.disabled = false;
+        return;
+      }
+      if (after) {
+        after();
+      } else {
+        await route({ keepScroll: true });
+      }
+    } catch (e) {
+      await modalInfo(
+        "action failed",
+        await explainActionError((e && e.message) || e),
+      );
+      btn.disabled = false;
+      // A multi-step action can fail after its first step landed
+      // (abandoned but not reaped, paused but not resumed): show
+      // what the server holds now, not the page from before.
+      await route({ keepScroll: true, soft: true });
+    }
   }
 
   const PROPOSAL_DECIDE_TITLES = {
@@ -1603,13 +1604,53 @@
   // events in some browsers, which takes the hover card with it, and a
   // dead control that cannot say why it is dead is the thing this change
   // exists to remove. Clicking explains instead of acting.
-  function gatedBtn(label, cls, gate) {
+  // The gates designer lets an operator bypass with a recorded reason:
+  // each strands consumers rather than shipping something that cannot
+  // work. soname-abi is deliberately absent -- a consumer it catches
+  // cannot run at all.
+  const ABI_OVERRIDABLE_GATES = new Set(["abi-cascade", "rustlib-abi", "soname-drop"]);
+
+  // `override(reason)` approves past an overridable gate; without it the
+  // dialog only explains.
+  function gatedBtn(label, cls, gate, override, after) {
     const btn = h(
       "button",
       {
         class: cls ? `act ${cls} gated` : "act gated",
         "aria-disabled": "true",
-        onclick: async () => modalInfo("approve is gated", await explainGateRefusal(gate)),
+        onclick: async () => {
+          const why = await explainGateRefusal(gate);
+          if (!override || !ABI_OVERRIDABLE_GATES.has(gate.field)) {
+            return modalInfo("approve is gated", why);
+          }
+          const strand = await modalConfirm({
+            title: "approve is gated",
+            message: why,
+            confirmLabel: "approve anyway...",
+            danger: true,
+          });
+          if (!strand) return;
+          await runDecision(
+            btn,
+            async () => {
+              const v = await modalForm({
+                title: "approve and strand dependents",
+                submitLabel: "approve",
+                danger: true,
+                fields: [
+                  {
+                    key: "reason",
+                    label: "why strand them (recorded on the decision note)",
+                    required: true,
+                  },
+                ],
+              });
+              if (!v) return false;
+              return override(v.reason.trim());
+            },
+            after,
+          );
+        },
       },
       label,
     );
@@ -1653,7 +1694,13 @@
       // withdraw and reject stay live: neither writes to the canonical
       // tree, so a gated candidate is still one an operator may drop.
       gate
-        ? gatedBtn("approve", "ok", gate)
+        ? gatedBtn(
+            "approve",
+            "ok",
+            gate,
+            (reason) => decide({ decision: "approve", abi_override: reason }),
+            after("approve"),
+          )
         : decideBtn("approve", "ok", () => decide({ decision: "approve" }), after("approve"), t.approve),
       decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), after("withdraw"), t.withdraw),
       decideBtn("reject", "no", async () => {
