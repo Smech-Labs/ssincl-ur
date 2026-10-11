@@ -335,8 +335,20 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
             })
             .with_trusted_root_digest(f.root, f.root_sha256.clone());
     }
-    let view = client.refresh().map_err(|e| Error::BaseSync {
-        message: format!("{}: verify metadata chain from {url}: {e}", s.name),
+    let view = client.refresh().map_err(|e| {
+        // A floor that refuses a peer deliberately recreated under the same
+        // pinned root has one way out; say it rather than leave it to be found.
+        let hint = if held.as_ref().is_some_and(|m| m.floor.is_some()) {
+            format!(
+                " (if {url} was deliberately recreated, remove {} to sync it as first contact)",
+                meta_path.display()
+            )
+        } else {
+            String::new()
+        };
+        Error::BaseSync {
+            message: format!("{}: verify metadata chain from {url}: {e}{hint}", s.name),
+        }
     })?;
     let timestamp_version = view.verified.timestamp.version;
 
@@ -1105,6 +1117,7 @@ mod tests {
         let report = sync_all(&cfg, true).unwrap();
         let msg = &report.failures.first().expect("a replay must fail the sync").message;
         assert!(msg.contains("went backwards"), "{msg}");
+        assert!(msg.contains(".federation-meta to sync it as first contact"), "{msg}");
     }
 
     #[test]
