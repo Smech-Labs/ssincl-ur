@@ -112,7 +112,7 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
         }
     }
     let published = result?;
-    report(ctx, &args.out, &published, &public_key);
+    print!("{}", report(ctx.json, &args.out, &published, &public_key));
     Ok(())
 }
 
@@ -215,15 +215,7 @@ fn build_in(
         .map_err(|e| Error::Compose(e.to_string()))?;
     pkg_build::build_users(&sysroot).map_err(|e| Error::Build(e.to_string()))?;
     p.done();
-    // Every phase is spawned as `/bin/sh -c`; without it the sandbox fails
-    // with a bare ENOENT that names neither the shell nor the floor.
-    if !sysroot.join("bin/sh").exists() {
-        return Err(Error::Build(format!(
-            "the buildroot has no /bin/sh, so no build phase can start: the chain's \
-             +{FLOOR_SET} set lacks the FHS skeleton (`filesystem`) or a shell. Stage \
-             them with --with until the set carries them."
-        )));
-    }
+    require_shell(&sysroot)?;
 
     let strip = if sysroot.join("usr/bin/eu-strip").exists() {
         StripPolicy::SeparateRequired
@@ -549,9 +541,22 @@ fn pins_with(
     })
 }
 
-fn report(ctx: &Ctx, out: &Path, arts: &[Artifact], public_key: &str) {
+// Every phase is spawned as `/bin/sh -c`; without it the sandbox fails with a
+// bare ENOENT that names neither the shell nor the floor.
+fn require_shell(sysroot: &Path) -> Result<(), Error> {
+    if sysroot.join("bin/sh").exists() {
+        return Ok(());
+    }
+    Err(Error::Build(format!(
+        "the buildroot has no /bin/sh, so no build phase can start: the chain's \
+         +{FLOOR_SET} set lacks the FHS skeleton (`filesystem`) or a shell. Stage \
+         them with --with until the set carries them."
+    )))
+}
+
+fn report(json: bool, out: &Path, arts: &[Artifact], public_key: &str) -> String {
     let root_json = out.join("metadata/1.root.json");
-    if ctx.json {
+    if json {
         let packages: Vec<serde_json::Value> = arts
             .iter()
             .map(|a| {
@@ -572,26 +577,15 @@ fn report(ctx: &Ctx, out: &Path, arts: &[Artifact], public_key: &str) {
             "public_key": public_key,
             "packages": packages,
         });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
-        return;
+        return format!("{}\n", serde_json::to_string_pretty(&v).unwrap());
     }
-    println!(
-        "published {} subpackage(s) into {}",
-        arts.len(),
-        out.display()
-    );
+    let mut s = format!("published {} subpackage(s) into {}\n", arts.len(), out.display());
     for a in arts {
-        println!(
-            "  {}/{} {}-{}.{}",
-            a.name, a.subpkg, a.version, a.release, a.arch
-        );
+        s += &format!("  {}/{} {}-{}.{}\n", a.name, a.subpkg, a.version, a.release, a.arch);
     }
-    println!("trust anchor {} (key {public_key})", root_json.display());
+    s + &format!("trust anchor {} (key {public_key})\n", root_json.display())
 }
 
-/// Remove a scratch tree. A composed sysroot carries 0555 dirs
-/// (`/usr/include`) whose entries an unprivileged owner cannot unlink, so
-/// every dir is opened up first.
 const WORK_MARKER: &str = ".pkg-work";
 
 /// A `--work` the operator names is removed whole after a successful run, so
@@ -615,6 +609,9 @@ pub(crate) fn claim_work_dir(work: &Path) -> Result<(), Error> {
     std::fs::write(work.join(WORK_MARKER), b"").map_err(io)
 }
 
+/// Remove a scratch tree. A composed sysroot carries 0555 dirs
+/// (`/usr/include`) whose entries an unprivileged owner cannot unlink, so
+/// every dir is opened up first.
 pub(crate) fn remove_tree(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => {
@@ -728,7 +725,7 @@ mod tests {
         let ctx = Ctx::for_test(&tmp.path().join("state"));
         let own = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
         let keys = trusted_keys(&ctx, &own, &[]).unwrap();
-        assert_eq!(keys.iter().map(pkg_sign::encode_pubkey).collect::<Vec<_>>(), [own.clone()]);
+        assert_eq!(keys.iter().map(pkg_sign::encode_pubkey).collect::<Vec<_>>(), std::slice::from_ref(&own));
         let e = trusted_keys(&ctx, &own, &["zz".into()]).unwrap_err().to_string();
         assert!(e.contains("trust key zz"), "{e}");
         let other = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
@@ -753,6 +750,68 @@ mod tests {
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         claim_work_dir(&empty).unwrap();
+    }
+
+    #[test]
+    fn a_work_dir_that_cannot_be_listed_is_refused_not_claimed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let blind = tmp.path().join("blind");
+        std::fs::create_dir_all(&blind).unwrap();
+        std::fs::write(blind.join("recipe.toml"), b"keep").unwrap();
+        std::fs::set_permissions(&blind, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let r = claim_work_dir(&blind);
+        std::fs::set_permissions(&blind, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(r, Err(Error::Io { .. })), "{r:?}");
+        assert!(!blind.join(WORK_MARKER).exists());
+    }
+
+    #[test]
+    fn an_unreadable_pins_file_is_refused_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("repo");
+        let (_, key) = pkg_sign::generate();
+        publish(&out, key.clone(), &built_one(tmp.path(), "which", 9, b"one"), false).unwrap();
+        let pins = out.join(repo_server::PROVISIONAL_PINS_FILE);
+        std::fs::set_permissions(&pins, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = publish(&out, key, &built_one(tmp.path(), "m4", 2, b"m4"), false);
+        std::fs::set_permissions(&pins, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(&r, Err(Error::Io { path, .. }) if *path == pins), "{r:?}");
+    }
+
+    #[test]
+    fn a_buildroot_without_a_shell_is_refused_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let e = require_shell(tmp.path()).unwrap_err().to_string();
+        assert!(e.contains("no /bin/sh") && e.contains(FLOOR_SET), "{e}");
+        std::fs::create_dir_all(tmp.path().join("bin")).unwrap();
+        std::fs::write(tmp.path().join("bin/sh"), b"").unwrap();
+        require_shell(tmp.path()).unwrap();
+    }
+
+    #[test]
+    fn the_report_names_every_package_and_the_trust_anchor() {
+        let arts = [Artifact {
+            name: "which".into(),
+            subpkg: "bin".into(),
+            version: "2.25".into(),
+            release: 9,
+            arch: "x86_64".into(),
+            sha256: "ab".into(),
+        }];
+        let out = Path::new("/r");
+        let text = report(false, out, &arts, "KEY");
+        assert_eq!(
+            text,
+            "published 1 subpackage(s) into /r\n  which/bin 2.25-9.x86_64\n\
+             trust anchor /r/metadata/1.root.json (key KEY)\n"
+        );
+        let v: serde_json::Value = serde_json::from_str(&report(true, out, &arts, "KEY")).unwrap();
+        assert_eq!(v["public_key"], "KEY");
+        assert_eq!(v["root_json"], "/r/metadata/1.root.json");
+        assert_eq!(v["packages"][0]["payload_sha256"], "ab");
+        assert_eq!(v["packages"][0]["release"], 9);
     }
     use pkg_format::{
         Deps, Drops, License, MultiInstallable, PackageHeader, PayloadRef, Signature,
