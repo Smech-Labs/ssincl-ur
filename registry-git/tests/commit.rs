@@ -545,6 +545,31 @@ fn verify_reports_a_file_the_commit_holds_but_the_tree_no_longer_does() {
 }
 
 #[test]
+fn a_removed_recipe_verifies_as_removed() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/zlib")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    std::fs::remove_dir_all(root.join("recipes/zlib")).unwrap();
+    let sha = repo
+        .commit(&paths, &msg("zlib: drop"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    assert_eq!(git(&root, &["ls-tree", "-r", &sha.to_string(), "--", "recipes/zlib"]), "");
+    repo.verify_tree(&sha, &paths).unwrap();
+}
+
+#[test]
+fn verify_refuses_a_path_it_cannot_stat_rather_than_reading_it_as_absent() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let head = repo.head().unwrap();
+    let paths = [Path::new("recipes/zlib/recipe.toml/patches")];
+    let err = repo.verify_tree(&head.sha, &paths).unwrap_err();
+    assert!(matches!(err, registry_git::Error::Io { .. }), "{err}");
+}
+
+#[test]
 fn head_reports_the_branch_the_promotion_will_move() {
     let (_tmp, root) = fixture();
     let repo = Repo::discover(&root).unwrap().unwrap();
