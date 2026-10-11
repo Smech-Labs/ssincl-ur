@@ -64,8 +64,7 @@ fn a_seed_file_cosign_runs_from_a_script() {
 #[test]
 fn init_refuses_without_a_terminal_and_prints_no_sheet() {
     let dir = tempfile::tempdir().unwrap();
-    let pass = "correct horse battery\n";
-    let (ok, out, err) = run(&["init", "--usb", dir.path().to_str().unwrap()], &pass.repeat(2));
+    let (ok, out, err) = run(&["init", "--usb", dir.path().to_str().unwrap()], "");
     assert!(!ok);
     assert!(err.contains("runs only at a terminal"), "{err}");
     assert!(!out.contains("SHEET"), "{out}");
