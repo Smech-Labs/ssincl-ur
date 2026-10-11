@@ -475,6 +475,17 @@ fn load_curation_verifier(keys_dir: &Path, override_file: Option<&Path>) -> Resu
     }
 }
 
+/// The default config file is optional; one that exists must load.
+fn load_config_or_default(path: &Path) -> Result<Config, Error> {
+    match load_config(path) {
+        Ok(c) => Ok(c),
+        Err(Error::ConfigRead { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Config::default())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn explicit_server(args: &[String]) -> Result<Server, UsageError> {
     let mut config_path: Option<PathBuf> = None;
     let mut listen_override: Option<String> = None;
@@ -518,15 +529,7 @@ fn explicit_server(args: &[String]) -> Result<Server, UsageError> {
 
     let mut config = match config_path.as_deref() {
         Some(p) => load_config(p)?,
-        None => match load_config(Path::new("/etc/dispatch/web.toml")) {
-            Ok(c) => c,
-            Err(Error::ConfigRead { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                Config::default()
-            }
-            Err(e) => return Err(e.into()),
-        },
+        None => load_config_or_default(Path::new("/etc/dispatch/web.toml"))?,
     };
 
     if let Some(addr) = listen_override {
@@ -575,6 +578,17 @@ mod tests {
             Ok(Curation::Disabled(_)) => None,
             Err(_) => panic!("unexpected usage error"),
         }
+    }
+
+    #[test]
+    fn only_a_missing_default_config_falls_back_to_the_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let absent = load_config_or_default(&d.path().join("web.toml")).unwrap();
+        assert_eq!(absent, Config::default());
+        assert!(matches!(load_config_or_default(d.path()), Err(Error::ConfigRead { .. })));
+        let bad = d.path().join("bad.toml");
+        std::fs::write(&bad, "listen = 1\n").unwrap();
+        assert!(matches!(load_config_or_default(&bad), Err(Error::ConfigParse { .. })));
     }
 
     #[test]
