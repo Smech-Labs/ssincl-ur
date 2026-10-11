@@ -349,7 +349,7 @@ impl Maint {
             &format!("{}{}?{}", term::BOLD, p.summary, term::RESET),
             w,
         ));
-        let room = w.saturating_sub(term::MARGIN * 2 + 2).max(8);
+        let room = w.saturating_sub(term::MARGINS + 2).max(8);
         for n in &p.notes {
             for (i, l) in term::wrap(n, room).into_iter().enumerate() {
                 let prefix = if i == 0 {
@@ -405,5 +405,123 @@ fn health_colour(h: Health) -> &'static str {
         Health::Keyless => term::YELLOW,
         Health::Inert | Health::Unknown => term::GREY,
         Health::Working | Health::Waiting => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{Fake, strip_ansi};
+
+    fn tab(api: &Fake) -> Maint {
+        let mut m = Maint::new();
+        m.refresh(api);
+        m
+    }
+
+    fn on(m: &mut Maint, name: &str) {
+        m.cursor = m.rows.iter().position(|r| r.name == name).unwrap();
+    }
+
+    fn frame(m: &Maint, cols: u16) -> String {
+        let mut s = String::new();
+        m.frame(cols, 40, &mut s);
+        s
+    }
+
+    #[test]
+    fn the_status_line_and_keys_are_drawn() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        assert_eq!(
+            m.status_line(80),
+            format!("  {}2 repos, 2 job(s) running or pending{}", term::DIM, term::RESET)
+        );
+        assert!(strip_ansi(&m.keys(200)).contains("arm override"));
+        m.armed = true;
+        on(&mut m, "Buildroot-5.2");
+        m.key(Key::Char('x'), &api);
+        assert_eq!(m.keys(200), super::super::keybar(&[("y", "confirm"), ("n", "cancel")], 200));
+    }
+
+    #[test]
+    fn n_and_esc_cancel_the_dialog() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        on(&mut m, "Buildroot-5.2");
+        for no in [Key::Char('n'), Key::Char('N'), Key::Esc] {
+            m.armed = true;
+            m.key(Key::Char('x'), &api);
+            assert!(m.confirm.is_some());
+            m.key(no, &api);
+            assert!(m.confirm.is_none());
+            assert_eq!(m.status_text(), "cancelled");
+        }
+        assert!(api.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn up_and_down_stay_inside_the_list() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        m.key(Key::Down, &api);
+        assert_eq!(m.cursor, 1);
+        m.key(Key::Char('j'), &api);
+        assert_eq!(m.cursor, 1);
+        m.key(Key::Up, &api);
+        assert_eq!(m.cursor, 0);
+        m.key(Key::Char('j'), &api);
+        m.key(Key::Char('k'), &api);
+        assert_eq!(m.cursor, 0);
+    }
+
+    #[test]
+    fn the_selected_row_is_marked_and_its_detail_names_what_it_floors() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        let f = strip_ansi(&frame(&m, 120));
+        assert!(f.contains("floor for Buildroot-5.2"), "{f}");
+        on(&mut m, "Buildroot-5.2");
+        let f = strip_ansi(&frame(&m, 120));
+        let row = |name: &str| f.lines().find(|l| l.get(2..).is_some_and(|r| r.starts_with(name))).unwrap();
+        assert!(row("Buildroot-5.2").starts_with("> "), "{f}");
+        assert!(row("Buildroot-5.1").starts_with("  "), "{f}");
+        assert!(!f.contains("floor for"), "{f}");
+    }
+
+    #[test]
+    fn dialog_notes_wrap_under_their_own_indent() {
+        let api = Fake::stuck_buildroot();
+        let mut m = tab(&api);
+        on(&mut m, "Buildroot-5.2");
+        m.armed = true;
+        m.key(Key::Char('x'), &api);
+        let notes = m.confirm.as_ref().unwrap().notes.clone();
+        assert!(notes.iter().any(|n| term::wrap(n, 24).len() > 1), "{notes:?}");
+        let mut want = String::new();
+        for n in &notes {
+            for (i, l) in term::wrap(n, 24).into_iter().enumerate() {
+                let prefix = if i == 0 {
+                    format!("{}-{} ", term::DIM, term::RESET)
+                } else {
+                    "  ".to_string()
+                };
+                want.push_str(&term::line(&format!("{prefix}{l}"), 30));
+            }
+        }
+        let f = frame(&m, 30);
+        assert!(f.contains(&want), "{f:?}\n{want:?}");
+    }
+
+    #[test]
+    fn health_takes_the_table_palette() {
+        assert_eq!(health_colour(Health::Idle), term::GREEN);
+        assert_eq!(health_colour(Health::Stuck), term::RED);
+        assert_eq!(health_colour(Health::Error), term::RED);
+        assert_eq!(health_colour(Health::Keyless), term::YELLOW);
+        assert_eq!(health_colour(Health::Inert), term::GREY);
+        assert_eq!(health_colour(Health::Unknown), term::GREY);
+        assert_eq!(health_colour(Health::Working), "");
+        assert_eq!(health_colour(Health::Waiting), "");
     }
 }
