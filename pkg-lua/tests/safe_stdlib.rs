@@ -140,9 +140,7 @@ fn print_remains_unreachable_after_opening() {
 
 #[test]
 fn instruction_cap_still_aborts_infinite_loop_with_stdlib_open() {
-    let mut sb = LuaSandbox::create(ONE_MIB, 10_000).expect("create");
-    sb.open_safe_stdlib().expect("open_safe_stdlib");
-    let err = sb.run("while true do end").unwrap_err();
+    let err = run_with_watchdog(10_000, "while true do end").unwrap_err();
     assert!(matches!(err, Error::InstructionLimit), "got {err:?}");
 }
 
