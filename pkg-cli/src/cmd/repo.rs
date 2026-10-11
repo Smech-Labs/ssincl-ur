@@ -1030,7 +1030,9 @@ mod tests {
         assert!(validate_name("../etc").is_err());
         assert!(validate_name("a/b").is_err());
         assert!(validate_name(".hidden").is_err());
-        assert!(validate_name("..").is_err());
+        for dots in [".", ".."] {
+            assert!(validate_name(dots).unwrap_err().to_string().contains("must not be . or .."));
+        }
         assert!(validate_name("").is_err());
         assert!(validate_name("na me").is_err());
     }

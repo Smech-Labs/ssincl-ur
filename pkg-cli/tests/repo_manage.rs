@@ -210,6 +210,7 @@ fn an_add_refuses_to_overwrite_a_different_anchor() {
         "{}",
         stderr(&out)
     );
+    assert!(stderr(&out).contains("already holds"), "{}", stderr(&out));
     assert_eq!(
         std::fs::read(&anchor).unwrap(),
         before,
@@ -233,6 +234,7 @@ fn re_adding_with_the_same_anchor_bytes_is_allowed() {
 
     let out = fx.add("Base");
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("kept as it is"), "{}", stdout(&out));
     assert_eq!(std::fs::read(&anchor).unwrap(), before);
 }
 
@@ -523,6 +525,61 @@ fn a_second_add_of_the_same_name_is_refused() {
 }
 
 #[test]
+fn priority_zero_is_a_slot_and_a_negative_one_is_refused() {
+    let fx = Fixture::with_repos(&["Base", "Common"]);
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--priority=-1"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("priority must not be negative, got -1"), "{}", stderr(&out));
+    assert!(std::fs::read_dir(&fx.repos_dir).unwrap().next().is_none());
+
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--priority", "0"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(fx.repos_dir.join("00-common.toml").exists());
+    let sha = fx.anchor_sha("Base");
+    let out = fx.pkg(&["repo", "add", &fx.url("Base"), "--fingerprint", &sha, "--priority", "5"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(fx.repos_dir.join("05-base.toml").exists());
+}
+
+#[test]
+fn the_plan_states_attestations_only_when_the_repo_makes_some() {
+    let fx = base_and_common();
+    let out = fx.add("Base");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("Attests:"), "{}", stdout(&out));
+    let out = fx.add("Common");
+    assert!(stdout(&out).contains("\nAttests:   consumes Base\n"), "{}", stdout(&out));
+
+    let fx = streamed();
+    let sha = fx.anchor_sha("Sandcastle/Base");
+    let out = fx.pkg(&["repo", "add", &fx.url("Sandcastle/Base"), "--fingerprint", &sha]);
+    assert!(
+        stdout(&out).contains("\nAttests:   name Sandcastle-Base; stream Sandcastle\n"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn only_a_dropped_attested_edge_is_logged() {
+    let fx = base_and_common();
+    let sha = fx.anchor_sha("Base");
+    let out = fx.pkg(&["-v", "repo", "add", &fx.url("Base"), "--fingerprint", &sha]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("dropped attested"), "{}", stderr(&out));
+
+    let fx = base_and_common();
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&["-v", "repo", "add", &fx.url("Common"), "--fingerprint", &sha]);
+    assert!(
+        stderr(&out).contains("dropped attested consumes edge(s) not configured here: Base"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn a_later_add_ladders_above_the_earlier_one() {
     let fx = Fixture::with_repos(&["Base", "Common"]);
     assert!(fx.add("Base").status.success());
@@ -594,6 +651,20 @@ fn remove_drops_the_drop_in_and_the_anchor() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!fx.repos_dir.join("10-common.toml").exists());
     assert!(!anchor.exists(), "anchor left behind");
+}
+
+#[test]
+fn remove_drops_its_own_anchor_beside_another_repos() {
+    let fx = Fixture::with_repos(&["Base", "Common"]);
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    let etc = fx.repos_dir.parent().unwrap();
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!etc.join("common.root.json").exists(), "anchor left behind");
+    assert!(etc.join("base.root.json").exists());
+    assert!(!stdout(&out).contains("WARNING"), "{}", stdout(&out));
 }
 
 /// A removed repo's anti-rollback floor goes with it, so re-adding it with a
@@ -691,6 +762,7 @@ fn remove_refuses_while_another_repo_consumes_it() {
     // --force is the documented override, and the config is then dangling.
     let out = fx.pkg(&["repo", "remove", "Base", "--yes", "--force"]);
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("WARNING: Common still consume(s) it"), "{}", stdout(&out));
     assert!(!fx.repos_dir.join("10-base.toml").exists());
     let out = fx.pkg(&["repo", "list"]);
     assert!(!out.status.success(), "dangling edge should refuse");
@@ -754,6 +826,50 @@ fn list_hides_disabled_repos_until_all() {
 
     let out = fx.pkg(&["repo", "list", "--all"]);
     assert!(stdout(&out).contains("Common"), "{}", stdout(&out));
+}
+
+#[test]
+fn list_notes_hidden_disabled_repos_only_when_some_are_hidden() {
+    let fx = Fixture::with_repos(&["Base", "Common"]);
+    assert!(fx.add("Base").status.success());
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(!stdout(&out).contains("disabled repo"), "{}", stdout(&out));
+
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--disabled"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(stdout(&out).contains("\n1 disabled repo(s) not shown; pass --all."), "{}", stdout(&out));
+    let out = fx.pkg(&["repo", "list", "--all"]);
+    assert!(!stdout(&out).contains("disabled repo"), "{}", stdout(&out));
+}
+
+#[test]
+fn list_prints_a_consumes_line_only_for_a_repo_with_edges() {
+    let fx = Fixture::with_repos(&["Base", "Common"]);
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(!stdout(&out).contains("  consumes"), "{}", stdout(&out));
+
+    let fx = base_and_common();
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "list"]);
+    assert_eq!(stdout(&out).matches("  consumes").count(), 1, "{}", stdout(&out));
+    assert!(stdout(&out).contains("  consumes Base\n"), "{}", stdout(&out));
+}
+
+#[test]
+fn list_json_gives_each_repo_its_own_config_path() {
+    let fx = Fixture::with_repos(&["Base", "Common"]);
+    assert!(fx.add("Base").status.success());
+    assert!(fx.add("Common").status.success());
+    let out = fx.pkg(&["repo", "list", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    for (r, file) in v["repos"].as_array().unwrap().iter().zip(["20-common.toml", "10-base.toml"]) {
+        assert_eq!(r["config_path"], fx.repos_dir.join(file).display().to_string(), "{r}");
+    }
 }
 
 #[test]
@@ -825,7 +941,7 @@ fn disable_refuses_while_another_enabled_repo_consumes_it() {
 
     let out = fx.pkg(&["repo", "disable", "Base"]);
     assert!(!out.status.success(), "{}", stdout(&out));
-    assert!(stderr(&out).contains("Common"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Base is consumed by Common"), "{}", stderr(&out));
     // Refused means untouched, not half-applied.
     let body = std::fs::read_to_string(fx.repos_dir.join("10-base.toml")).unwrap();
     assert!(body.contains("enabled = true"), "{body}");
