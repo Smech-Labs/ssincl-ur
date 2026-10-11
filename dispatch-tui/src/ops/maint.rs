@@ -219,15 +219,14 @@ impl Plan {
 /// The repo and everything flooring on it, as converge_gate::affected_repos computes it.
 fn blast_radius(repo: &str, all: &[RepoState]) -> Vec<String> {
     let mut out = vec![repo.to_string()];
-    let mut i = 0;
-    while i < out.len() {
-        let name = out[i].clone();
+    let mut queue = std::collections::VecDeque::from([repo.to_string()]);
+    while let Some(name) = queue.pop_front() {
         for s in all {
             if s.floor.as_deref() == Some(name.as_str()) && !out.contains(&s.name) {
                 out.push(s.name.clone());
+                queue.push_back(s.name.clone());
             }
         }
-        i += 1;
     }
     out
 }

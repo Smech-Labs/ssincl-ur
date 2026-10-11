@@ -399,3 +399,127 @@ fn a_409_is_explained_with_the_override_hint() {
     let e = maint::apply(&p, &all[0], &api, false).unwrap_err().to_string();
     assert!(e.contains("HTTP 500"), "{e}");
 }
+
+#[test]
+fn each_action_names_its_own_verb() {
+    let verbs: Vec<&str> = [
+        Action::Detach,
+        Action::Delete,
+        Action::Cancel,
+        Action::Quiesce,
+        Action::Resume,
+    ]
+    .iter()
+    .map(|a| a.verb())
+    .collect();
+    assert_eq!(verbs, ["detach", "delete", "cancel", "quiesce", "resume"]);
+}
+
+#[test]
+fn the_survey_files_each_job_under_its_own_repo() {
+    let all = states(
+        &[repo("A", None, false, None), repo("B", None, false, None)],
+        &[job("A", "run-1"), job("B", "run-2"), job("B", "run-3")],
+    );
+    let runs = |n: &str| -> Vec<String> {
+        all.iter()
+            .find(|s| s.name == n)
+            .unwrap()
+            .in_flight
+            .iter()
+            .map(|j| j.run_id.clone())
+            .collect()
+    };
+    assert_eq!(runs("A"), ["run-1"]);
+    assert_eq!(runs("B"), ["run-2", "run-3"]);
+}
+
+#[test]
+fn a_registry_left_without_a_realizer_is_judged_on_that_registry_alone() {
+    let all = states(
+        &[
+            repo("A", Some("r"), false, Some("Seed")),
+            repo("Other", Some("q"), true, Some("Seed")),
+            repo("Seed", None, false, None),
+        ],
+        &[],
+    );
+    let p = maint::plan(&all, "A", Action::Detach).unwrap();
+    assert!(p.notes.iter().any(|n| n.contains("no realizer")), "{:?}", p.notes);
+
+    let all = states(
+        &[
+            repo("A", Some("r"), false, Some("Seed")),
+            repo("B", Some("r"), true, Some("Seed")),
+            repo("Seed", None, false, None),
+        ],
+        &[],
+    );
+    let p = maint::plan(&all, "A", Action::Detach).unwrap();
+    assert!(!p.notes.iter().any(|n| n.contains("no realizer")), "{:?}", p.notes);
+}
+
+#[test]
+fn an_outcome_is_forced_only_when_override_was_both_sent_and_needed() {
+    let all = states(
+        &[repo("Seed", None, false, None), repo("A", None, false, Some("Seed"))],
+        &[job("A", "run-1")],
+    );
+    let a = all.iter().find(|s| s.name == "A").unwrap();
+    let gated = maint::plan(&all, "A", Action::Delete).unwrap();
+    assert!(gated.needs_override());
+    assert!(!maint::apply(&gated, a, &Fake::new(), false).unwrap().forced);
+    assert!(maint::apply(&gated, a, &Fake::new(), true).unwrap().forced);
+
+    let quiet = states(
+        &[repo("Seed", None, false, None), repo("A", None, false, Some("Seed"))],
+        &[],
+    );
+    let a = quiet.iter().find(|s| s.name == "A").unwrap();
+    let free = maint::plan(&quiet, "A", Action::Delete).unwrap();
+    assert!(!maint::apply(&free, a, &Fake::new(), true).unwrap().forced);
+}
+
+#[test]
+fn the_blast_radius_reaches_every_dependent_of_a_branching_floor() {
+    let all = states(
+        &[
+            repo("A", Some("r"), true, None),
+            repo("B", None, false, Some("A")),
+            repo("C", None, false, Some("A")),
+            repo("D", None, false, Some("C")),
+            repo("E", None, false, Some("B")),
+        ],
+        &[job("D", "run-d"), job("E", "run-e")],
+    );
+    let p = maint::plan(&all, "A", Action::Detach).unwrap();
+    let mut gated: Vec<&str> = p.blockers.iter().map(|j| j.repo.as_str()).collect();
+    gated.sort();
+    assert_eq!(gated, ["D", "E"]);
+}
+
+#[test]
+fn the_survey_reads_each_repos_own_convergence() {
+    use dispatch_tui::client::Converge;
+    let snap: Snapshot = serde_json::from_str(&format!(
+        r#"{{"registries":[],"repos":[{},{}]}}"#,
+        repo("A", Some("r"), true, None),
+        repo("B", Some("q"), true, None)
+    ))
+    .unwrap();
+    let converge = [
+        Converge {
+            repo: "B".into(),
+            error: Some("registry q will not load".into()),
+            ..Default::default()
+        },
+        Converge {
+            repo: "A".into(),
+            ..Default::default()
+        },
+    ];
+    let all = maint::survey(&snap, &[], &converge);
+    let note = |n: &str| all.iter().find(|s| s.name == n).unwrap().health_note.clone();
+    assert_eq!(note("B"), "registry q will not load");
+    assert_ne!(note("A"), "registry q will not load");
+}
