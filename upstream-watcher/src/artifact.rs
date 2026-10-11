@@ -22,6 +22,8 @@ pub const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 const ARTIFACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+const READ_CHUNK: usize = 64 * 1024;
+
 pub trait ByteSource: Send + Sync {
     /// Open `url` for reading. Non-2xx statuses come back as
     /// [`Error::HttpStatus`]; transport errors as [`Error::Http`].
@@ -86,16 +88,12 @@ fn stream_sha256(
         None => None,
     };
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = [0u8; READ_CHUNK];
     let mut total: u64 = 0;
-    loop {
-        let n = reader.read(&mut buf).map_err(|source| Error::Http {
-            url: url.to_string(),
-            source: Box::new(source),
-        })?;
-        if n == 0 {
-            break;
-        }
+    while let n @ 1.. = reader.read(&mut buf).map_err(|source| Error::Http {
+        url: url.to_string(),
+        source: Box::new(source),
+    })? {
         total += n as u64;
         if total > max_bytes {
             if let Some(dest) = dest {
@@ -267,6 +265,12 @@ mod tests {
         // Pins the 4 * 1024 * 1024 * 1024 product; any `* -> +` shrinks
         // the cap drastically.
         assert_eq!(DEFAULT_MAX_ARTIFACT_BYTES, 4_294_967_296);
+    }
+
+    #[test]
+    fn a_download_gets_half_an_hour_in_64_kib_reads() {
+        assert_eq!(ARTIFACT_TIMEOUT, std::time::Duration::from_secs(1800));
+        assert_eq!(READ_CHUNK, 65_536);
     }
 
     #[test]
