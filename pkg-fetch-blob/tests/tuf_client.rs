@@ -1414,6 +1414,44 @@ fn a_pinned_timestamp_keeps_its_chain_across_a_roll() {
     client.fetch_archive(&view).expect("the pinned archive is still served");
 }
 
+// The root decides, not what the server happens to carry: with consistent
+// snapshots off, a metadata target is read from its legacy name even though
+// the hash-named copy is there.
+#[test]
+fn a_root_without_consistent_snapshots_reads_only_the_legacy_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let mut body = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+    pkg_tuf::enroll_key(&mut body, pkg_tuf::RoleName::Root, &signer.key()).unwrap();
+    for role in [
+        pkg_tuf::RoleName::Targets,
+        pkg_tuf::RoleName::Snapshot,
+        pkg_tuf::RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut body, role, &signer).unwrap();
+    }
+    body.consistent_snapshot = false;
+    let env = signer.sign_role(body).unwrap();
+    std::fs::write(
+        tmp.path().join("metadata/2.root.json"),
+        serde_json::to_vec(&env).unwrap(),
+    )
+    .unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    assert!(!client.trusted_root().consistent_snapshot);
+    client.fetch_archive(&view).unwrap();
+    let hits = server.take_hits();
+    let archive_sha = &view.target("metadata/archive.json").unwrap().hashes["sha256"];
+    assert!(hits.iter().any(|h| h == "/metadata/archive.json"), "{hits:?}");
+    let hashed = format!("/metadata/{archive_sha}.archive.json");
+    assert!(!hits.contains(&hashed), "{hashed} fetched: {hits:?}");
+}
+
 #[test]
 fn a_repo_without_write_once_names_falls_back_to_the_legacy_ones() {
     let tmp = tempfile::tempdir().unwrap();
