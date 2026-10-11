@@ -1307,6 +1307,27 @@ fn mode_acceptable(requested: u32, got: u32) -> bool {
     got & !requested == 0
 }
 
+/// After a refused chmod to `mode`: `Ok` only if what `path` reports instead
+/// is no wider.
+fn accept_refused_mode(path: &Path, mode: u32) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    let promote = |source| Error::Promote {
+        path: path.to_path_buf(),
+        source,
+    };
+    let got = std::fs::metadata(path)
+        .map_err(promote)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if !mode_acceptable(mode, got) {
+        return Err(promote(std::io::Error::other(format!(
+            "filesystem refuses mode {mode:04o} and reports the wider {got:04o}"
+        ))));
+    }
+    Ok(())
+}
+
 /// Rename every staged file and symlink onto rootfs, top-down, creating
 /// missing directories. An existing directory takes a new mode only from an
 /// incoming manifest that lists it, so shared dirs (`/usr/bin`) don't bounce.
@@ -1349,20 +1370,7 @@ fn promote_staging_to_rootfs(
         if std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).is_ok() {
             return Ok(());
         }
-        let got = std::fs::metadata(path)
-            .map_err(at(path))?
-            .permissions()
-            .mode()
-            & 0o7777;
-        if !mode_acceptable(mode, got) {
-            return Err(Error::Promote {
-                path: path.to_path_buf(),
-                source: std::io::Error::other(format!(
-                    "filesystem refuses mode {mode:04o} and reports the wider {got:04o}"
-                )),
-            });
-        }
-        Ok(())
+        accept_refused_mode(path, mode)
     }
 
     /// Promote one file or symlink whose destination is on a different
@@ -1650,6 +1658,133 @@ mod tests {
             resolve_in_root(root, Path::new(&format!("{long}/x")), false),
             None
         );
+    }
+
+    fn promote(
+        staging: &std::path::Path,
+        rootfs: &std::path::Path,
+        displaced: &[&str],
+        listed: &[(&str, u32)],
+    ) -> Result<(), super::Error> {
+        let displaced = displaced.iter().map(|p| rootfs.join(p)).collect();
+        let listed = listed.iter().copied().collect();
+        super::promote_staging_to_rootfs(staging, rootfs, &displaced, &listed)
+    }
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    fn chmod(path: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_new_directory_takes_exactly_its_staged_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (staging, rootfs) = (tmp.path().join("s"), tmp.path().join("r"));
+        std::fs::create_dir_all(staging.join("d")).unwrap();
+        std::fs::create_dir(&rootfs).unwrap();
+        chmod(&staging.join("d"), 0o750);
+
+        promote(&staging, &rootfs, &[], &[]).unwrap();
+        assert_eq!(mode_of(&rootfs.join("d")), 0o750);
+    }
+
+    #[test]
+    fn a_refused_chmod_is_accepted_only_if_the_mode_left_is_no_wider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("f");
+        std::fs::write(&f, b"").unwrap();
+        chmod(&f, 0o640);
+
+        super::accept_refused_mode(&f, 0o644).unwrap();
+        super::accept_refused_mode(&f, 0o4640).unwrap();
+        let err = super::accept_refused_mode(&f, 0o600).unwrap_err();
+        assert!(
+            matches!(err, super::Error::Promote { ref path, .. } if *path == f),
+            "{err:?}"
+        );
+        assert!(super::accept_refused_mode(&tmp.path().join("gone"), 0o644).is_err());
+    }
+
+    #[test]
+    fn a_file_turned_directory_is_exchanged_in_whole() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (staging, rootfs) = (tmp.path().join("s"), tmp.path().join("r"));
+        std::fs::create_dir_all(staging.join("p")).unwrap();
+        std::fs::write(staging.join("p/c"), b"new").unwrap();
+        std::fs::create_dir(&rootfs).unwrap();
+        std::fs::write(rootfs.join("p"), b"old").unwrap();
+        let staged = std::fs::metadata(staging.join("p")).unwrap().ino();
+
+        promote(&staging, &rootfs, &["p"], &[]).unwrap();
+        assert_eq!(std::fs::metadata(rootfs.join("p")).unwrap().ino(), staged);
+        assert_eq!(std::fs::read(rootfs.join("p/c")).unwrap(), b"new");
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn a_listed_directory_mode_never_lands_on_a_non_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (staging, rootfs) = (tmp.path().join("s"), tmp.path().join("r"));
+        std::fs::create_dir_all(staging.join("f")).unwrap();
+        std::fs::create_dir(&rootfs).unwrap();
+        std::fs::write(rootfs.join("f"), b"").unwrap();
+        chmod(&rootfs.join("f"), 0o644);
+
+        promote(&staging, &rootfs, &[], &[("/f", 0o755)]).unwrap();
+        assert_eq!(mode_of(&rootfs.join("f")), 0o644);
+    }
+
+    #[test]
+    fn a_listed_directory_already_at_its_mode_is_not_chmodded() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (staging, rootfs) = (tmp.path().join("s"), tmp.path().join("r"));
+        std::fs::create_dir_all(staging.join("d")).unwrap();
+        std::fs::create_dir_all(rootfs.join("d")).unwrap();
+        chmod(&rootfs.join("d"), 0o755);
+        let ctime = |m: std::fs::Metadata| (m.ctime(), m.ctime_nsec());
+        let before = ctime(std::fs::metadata(rootfs.join("d")).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        promote(&staging, &rootfs, &[], &[("/d", 0o755)]).unwrap();
+        assert_eq!(ctime(std::fs::metadata(rootfs.join("d")).unwrap()), before);
+    }
+
+    #[test]
+    fn a_rename_refused_for_permission_fails_at_the_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (staging, rootfs) = (tmp.path().join("s"), tmp.path().join("r"));
+        std::fs::create_dir_all(staging.join("ro")).unwrap();
+        std::fs::write(staging.join("ro/f"), b"x").unwrap();
+        std::fs::create_dir_all(rootfs.join("ro")).unwrap();
+        let sealed = rootfs.join("ro");
+        chmod(&sealed, 0o555);
+        if std::fs::write(sealed.join("probe"), b"").is_ok() {
+            eprintln!("skipping: running with DAC override, a 0555 dir does not seal");
+            chmod(&sealed, 0o755);
+            return;
+        }
+
+        let err = promote(&staging, &rootfs, &[], &[]);
+        chmod(&sealed, 0o755);
+        match err {
+            Err(super::Error::Promote { path, source }) => {
+                assert_eq!(path, sealed.join("f"));
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!sealed.join(".pkg-install.f.tmp").exists());
     }
 
     #[test]
