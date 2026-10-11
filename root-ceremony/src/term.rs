@@ -88,6 +88,7 @@ impl Tty {
 }
 
 /// Byte at a time, so nothing typed sits in a buffer this module does not zero.
+#[allow(clippy::unbuffered_bytes)]
 fn read_line(input: impl Read) -> Result<Zeroizing<String>, Error> {
     let mut line = Zeroizing::new(Vec::new());
     for byte in input.bytes() {
