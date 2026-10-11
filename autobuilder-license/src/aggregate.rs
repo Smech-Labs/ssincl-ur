@@ -181,6 +181,14 @@ mod tests {
     }
 
     #[test]
+    fn or_after_a_closed_group_is_still_top_level() {
+        let tail_or = expr("(MIT OR Apache-2.0) OR Zlib");
+        let gpl = expr("GPL-2.0-only");
+        let got = aggregate_spdx([&tail_or, &gpl]).unwrap();
+        assert_eq!(got.as_str(), "((MIT OR Apache-2.0) OR Zlib) AND GPL-2.0-only");
+    }
+
+    #[test]
     fn known_conflict_apache_gpl2() {
         let apache = expr("Apache-2.0");
         let gpl = expr("GPL-2.0-only");
