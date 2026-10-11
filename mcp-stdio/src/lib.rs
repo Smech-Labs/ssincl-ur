@@ -60,7 +60,8 @@ pub(crate) fn read_json_line<R: BufRead>(
         if n == 0 {
             return Ok(Line::Eof);
         }
-        if buf.last() != Some(&b'\n') && n as u64 > MAX_LINE {
+        let terminated = buf.ends_with(b"\n");
+        if !terminated && n as u64 > MAX_LINE {
             input.skip_until(b'\n')?;
             return Ok(Line::TooLong);
         }
@@ -68,8 +69,11 @@ pub(crate) fn read_json_line<R: BufRead>(
         buf.truncate(end);
         let start = buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
         buf.drain(..start);
-        if !buf.is_empty() {
-            return Ok(Line::Data);
+        // Only a newline-terminated blank line loops, so no flipped test above can spin at EOF.
+        match (buf.is_empty(), terminated) {
+            (false, _) => return Ok(Line::Data),
+            (true, false) => return Ok(Line::Eof),
+            (true, true) => {}
         }
     }
 }
@@ -255,7 +259,7 @@ mod tests {
 
     #[test]
     fn blank_lines_skipped() {
-        let out = run("\n   \n\t\n", |_| panic!("handler must not run"));
+        let out = run("\n   \n\t\n  ", |_| panic!("handler must not run"));
         assert!(out.is_empty());
     }
 
