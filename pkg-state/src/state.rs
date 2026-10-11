@@ -714,6 +714,7 @@ mod tests {
         fs::write(tmp.path().join("txn-2-0"), b"x").unwrap();
         fs::create_dir(tmp.path().join("other")).unwrap();
         assert_eq!(txn_dirs(tmp.path()).unwrap(), [tmp.path().join("txn-1-0")]);
+        assert!(!present_dir(&tmp.path().join("txn-3-0")).unwrap(), "a txn dir gone mid-scan");
     }
 
     #[test]
