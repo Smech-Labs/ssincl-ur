@@ -77,8 +77,10 @@ proptest! {
             prop_assert!(matches!(res, Err(Error::TrustRootOutsideTrustDir(_))), "{path:?}: {res:?}");
         } else {
             let segs = normalized(&path);
+            // A trailing "/" or "/." after the file asks for a directory: ENOTDIR.
             let exists = segs.len() == 2
-                && (segs[1] == "stage-bootstrap.root.json" || segs[1] == "release.root.json");
+                && (segs[1] == "stage-bootstrap.root.json" || segs[1] == "release.root.json")
+                && path.ends_with(segs[1]);
             prop_assert_eq!(res.is_ok(), exists, "{:?}: {:?}", path, res);
         }
     }
