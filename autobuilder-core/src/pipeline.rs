@@ -1621,9 +1621,6 @@ fn is_foreign_platform_module(name: &str) -> bool {
 /// each starting with a letter or underscore. Rejects the leftovers of a
 /// sloppy parse (`Foo::`, `::Bar`, an empty token).
 fn is_module_name(s: &str) -> bool {
-    if s.is_empty() || s.contains(":::") {
-        return false;
-    }
     let segs: Vec<&str> = s.split("::").collect();
     !segs.iter().any(|seg| {
         seg.is_empty()
@@ -6621,6 +6618,65 @@ mod perl_module_autodep_tests {
     /// own files.
     fn scan_one(files: &[FileEntry], root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
         scan_perl_modules(files, root, &shipped_module_names(files))
+    }
+
+    #[test]
+    fn perl_trees_are_anchored_at_usr_and_a_libdir() {
+        assert!(perl_tree("/usr/share/perl5/5.44.0").is_none());
+        assert!(perl_tree("/opt/lib/perl5/5.44.0").is_none());
+        assert!(matches!(perl_tree("/usr/lib64/perl5/5.44.0"), Some(PerlTree::Core("5.44.0"))));
+        assert_eq!(perl_module_name("/usr/share/perl5/5.44.0/Carp.pm"), None);
+        assert_eq!(perl_module_name("/opt/lib/perl5/5.44.0/Carp.pm"), None);
+    }
+
+    #[test]
+    fn a_directory_below_the_core_version_provides_nothing() {
+        let (p, r) = scan_perlapi(&[FileEntry::Directory(pkg_format::DirectoryEntry {
+            path: "/usr/lib/perl5/5.44.0/x86_64-linux-thread-multi".into(),
+            ..Default::default()
+        })]);
+        assert!(p.is_empty() && r.is_empty());
+    }
+
+    #[test]
+    fn an_unterminated_parent_list_keeps_only_package_names() {
+        assert!(inherited_modules("parent foo").is_empty());
+        assert_eq!(v(inherited_modules("parent Foo::Bar")), vec!["Foo::Bar"]);
+    }
+
+    #[test]
+    fn only_an_executable_perl_script_is_scanned() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        stage(root, "/usr/bin/plain", "#!/usr/bin/perl\nuse Foo::Plain;\n", false);
+        stage(root, "/usr/bin/shell", "#!/bin/sh\nuse Foo::Shell;\n", true);
+        stage(root, "/usr/bin/tool", "#!/usr/bin/perl\nuse Foo::Tool;\n", true);
+        let files = [
+            regular("/usr/bin/plain", false),
+            regular("/usr/bin/shell", true),
+            regular("/usr/bin/tool", true),
+        ];
+        let (p, r) = scan_perl_modules(&files, root, &BTreeSet::new());
+        assert!(p.is_empty());
+        assert_eq!(v(r), vec!["Foo::Tool"]);
+    }
+
+    #[test]
+    fn the_use_scan_reads_a_file_of_exactly_the_cap() {
+        let td = tempfile::TempDir::new().unwrap();
+        let root = td.path();
+        let padded = |module: &str, len: u64| {
+            let mut body = format!("use {module};\n");
+            body.push_str(&"#".repeat(len as usize - body.len()));
+            body
+        };
+        const AT: &str = "/usr/lib/perl5/vendor_perl/5.44.0/At.pm";
+        const OVER: &str = "/usr/lib/perl5/vendor_perl/5.44.0/Over.pm";
+        stage(root, AT, &padded("Foo::At", PERL_SCAN_MAX_BYTES), false);
+        stage(root, OVER, &padded("Foo::Over", PERL_SCAN_MAX_BYTES + 1), false);
+        let (_, r) = scan_perl_modules(&[regular(AT, false), regular(OVER, false)], root, &BTreeSet::new());
+        assert_eq!(v(r), vec!["Foo::At"]);
+        assert_eq!(PERL_SCAN_MAX_BYTES, 8_388_608);
     }
 
     #[test]
