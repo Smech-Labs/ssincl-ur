@@ -22,9 +22,9 @@ The repository as a whole is governed by [The Update Framework](https://theupdat
 What the client (`pkg-fetch-blob`, `pkg-cli`) enforces:
 
 - **Mix-and-match:** every role is signature-checked against the newest root, and each parent's meta entry binds the child's version and hash.
-- **Rollback:** a persisted per-repo version floor; a set whose versions went backwards is refused.
+- **Rollback:** a persisted per-repo version floor, with the digest of the root it was recorded under; a set whose versions went backwards is refused, and so is a different root at a version already trusted (a fork only a retired root key could sign). The federation sync keeps the same floor per peer in `.federation-meta`.
 - **Freeze:** all four roles are checked against the wall clock, so a mirror or network that replays old metadata is caught once it expires. The producer's TTLs and the re-signing heartbeat are under "Freshness" below.
-- **Key compromise:** keys rotate by publishing a new root that the old root key signs. When a rotation replaces a role's keys, the client drops its version floor for that role (TUF 5.3.11 fast-forward recovery), so metadata a stolen key signed at a huge version cannot wedge it.
+- **Key compromise:** keys rotate by publishing a new root that the old root key signs. When a rotation revokes a role key, the client drops its version floor for that role (TUF 5.3.11 fast-forward recovery), so metadata a stolen key signed at a huge version cannot wedge it. A rotation that only adds a key or moves a threshold keeps the floors: every old version still verifies, so dropping them would only reopen a replay window.
 - **Ambiguous input:** duplicate JSON keys, non-canonical key encodings and small-order Ed25519 keys are refused; signatures are verified with `verify_strict`.
 
 ## Threshold
@@ -55,7 +55,7 @@ There is no automatic clerk rotation. Rotating without a human would need an onl
 
 What a rotation costs:
 
-- **Online clients** follow it on their own: they walk to the new root, and fast-forward recovery drops the floors of the role whose keys changed.
+- **Online clients** follow it on their own: they walk to the new root, and fast-forward recovery drops the floors of a role whose key was revoked.
 - **Published manifests** stay installable. An online install trusts a `.pkg-meta` through its hash in `current.json` and a signature by any key its repo's root chain ever enrolled for targets, so manifests signed by a retired clerk remain valid until rebuilt.
 - **Air-gapped machines** are asked once: `pkg offline upgrade` trusts the keys that signed what is installed ([`offline-update.md`](offline-update.md), "Trust"), so the first bundle signed by the new clerk needs `--trust-key`.
 - **Compositions** trust, per repo, every key its verified root chain ever enrolled for the targets role ([`images.md`](images.md)). A `url` repo's chain is walked from `1.root.json` and used only when it passes through the pinned anchor byte for byte; a mirror without the older roots, or a chain that misses the anchor, leaves the walk starting at the anchor. The older roots come from the mirror, so each is used only when every key its own root role lists signed its successor: forward verification alone would let a forged predecessor name a real signer of the next root beside a key of its own, and enroll whatever targets keys it likes. A chain that fails this rule leaves the walk starting at the anchor. With it, an install pinned at the newest root still trusts packages earlier clerks signed. A repo holds packages from every clerk that built one still published, so a rotation needs no descriptor edit. The walk does not distinguish a clerk retired on schedule from one revoked for compromise: the revoked key stays trusted for manifest signatures. For a `url` repo TUF still pins every manifest hash under the current clerk; a `path` repo has only the signature, and its chain is read from the same directory as its packages. A descriptor that must refuse a key names its keys explicitly, which replaces the walk for that repo.
