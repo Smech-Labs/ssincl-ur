@@ -1164,7 +1164,7 @@ const MAX_SYMLINK_HOPS: usize = 40;
 pub(crate) fn resolve_in_root(merged_root: &Path, logical: &str) -> Option<PathBuf> {
     let mut pending: VecDeque<String> = logical.split('/').map(str::to_string).collect();
     let mut resolved: Vec<String> = Vec::new();
-    let mut hops = 0;
+    let mut hops_left = MAX_SYMLINK_HOPS;
     while let Some(seg) = pending.pop_front() {
         match seg.as_str() {
             "" | "." => continue,
@@ -1178,10 +1178,7 @@ pub(crate) fn resolve_in_root(merged_root: &Path, logical: &str) -> Option<PathB
         let on_disk = merged_root.join(resolved.join("/"));
         let meta = std::fs::symlink_metadata(&on_disk).ok()?;
         if meta.file_type().is_symlink() {
-            hops += 1;
-            if hops > MAX_SYMLINK_HOPS {
-                return None;
-            }
+            hops_left = hops_left.checked_sub(1)?;
             let target = std::fs::read_link(&on_disk).ok()?;
             let target = target.to_str()?;
             resolved.pop();
