@@ -53,6 +53,7 @@
 //! ESP also means it mounts as its own volume when the stick is plugged into
 //! another machine, which is how an operator edits `user-data`.
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -528,6 +529,10 @@ pub fn partition(image: &Path, layout: &GptLayout) -> Result<(), Error> {
 /// to the medium's.
 pub fn partition_with(image: &Path, layout: &GptLayout, id: &DiskIdentity) -> Result<(), Error> {
     run("sgdisk", &["-Z".into(), image.display().to_string()])?;
+    run("sgdisk", &partition_argv(image, layout, id))
+}
+
+fn partition_argv(image: &Path, layout: &GptLayout, id: &DiskIdentity) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-a".into(),
         (ALIGN / SECTOR).to_string(),
@@ -597,7 +602,7 @@ pub fn partition_with(image: &Path, layout: &GptLayout, id: &DiskIdentity) -> Re
         ]);
     }
     args.extend(["-U".into(), id.disk.clone(), image.display().to_string()]);
-    run("sgdisk", &args)
+    args
 }
 
 /// Below this, a volume is not FAT32 no matter what its BPB says. The FAT
@@ -675,8 +680,9 @@ fn fat_force(image: &Path) -> Vec<String> {
 pub fn min_esp_bytes() -> u64 {
     const MIB: u64 = 1024 * 1024;
     // Monotonic in the size, so the first MiB that clears the floor is the
-    // floor. Whole MiB because every other size in a layout is.
-    (1..)
+    // floor. Whole MiB because every other size in a layout is. Bounded so a
+    // broken estimate panics instead of searching forever.
+    (1..=65536)
         .map(|mib| mib * MIB)
         .find(|&n| esp_cluster_estimate(n) >= FAT32_MIN_CLUSTERS)
         .expect("a FAT32 fits in some number of MiB")
@@ -736,6 +742,10 @@ pub fn format_seed_node(node: &Path, label: &str, volume_id: Option<&str>) -> Re
 
 pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), Error> {
     check_esp_clusters(layout)?;
+    run_pinned("mkfs.fat", &esp_mkfs_argv(image, layout, label))
+}
+
+fn esp_mkfs_argv(image: &Path, layout: &GptLayout, label: &str) -> Vec<String> {
     let mut args = fat_force(image);
     args.extend([
             "--invariant".into(),
@@ -751,7 +761,7 @@ pub fn format_esp(image: &Path, layout: &GptLayout, label: &str) -> Result<(), E
             image.display().to_string(),
             (layout.esp_len() / 1024).to_string(),
     ]);
-    run_pinned("mkfs.fat", &args)
+    args
 }
 
 /// Format the seed partition in place as FAT16, labelled `label`.
@@ -769,6 +779,10 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
             "format_seed on a layout with no seed partition".into(),
         ));
     }
+    run_pinned("mkfs.fat", &seed_mkfs_argv(image, layout, label))
+}
+
+fn seed_mkfs_argv(image: &Path, layout: &GptLayout, label: &str) -> Vec<String> {
     let mut args = fat_force(image);
     args.extend([
             "--invariant".into(),
@@ -782,7 +796,7 @@ pub fn format_seed(image: &Path, layout: &GptLayout, label: &str) -> Result<(), 
             image.display().to_string(),
             (layout.seed_len() / 1024).to_string(),
     ]);
-    run_pinned("mkfs.fat", &args)
+    args
 }
 
 /// Copy a host file onto the seed partition at `dest` (an absolute FAT path).
@@ -1013,31 +1027,64 @@ pub fn build_root_ext4(
     staging: &Path,
     label: &str,
 ) -> Result<(), Error> {
-    // mke2fs' block count is in filesystem blocks; pin 4 KiB so the count is
-    // derived, not assumed.
-    const BLOCK_SIZE: u64 = 4096;
-    let blocks = layout.root_len() / BLOCK_SIZE;
-    let out = Command::new("mke2fs")
-        // The root ext4 carries the same clock in its superblock as the
-        // persistence volume does; `-d` also stamps every directory it
-        // creates. mke2fs reads SOURCE_DATE_EPOCH for both.
+    let args = ext4_argv(
+        image,
+        label,
+        ROOT_FS_UUID,
+        layout.root_offset(),
+        layout.root_len(),
+        Some(staging),
+    );
+    run_mke2fs(Command::new("mke2fs"), &args)
+}
+
+/// mke2fs' block count is in filesystem blocks; pin 4 KiB so the count is
+/// derived, not assumed.
+const EXT4_BLOCK_SIZE: u64 = 4096;
+
+/// An ext4 of `bytes` at `offset` inside `image`, populated from `staging`
+/// (`mke2fs -d`) when there is one.
+fn ext4_argv(
+    image: &Path,
+    label: &str,
+    uuid: &str,
+    offset: u64,
+    bytes: u64,
+    staging: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "-q",
+        "-F",
+        "-t",
+        "ext4",
+        "-b",
+        &EXT4_BLOCK_SIZE.to_string(),
+        "-L",
+        label,
+        "-U",
+        uuid,
+        "-E",
+        &format!("offset={offset},hash_seed={EXT4_HASH_SEED}"),
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    if let Some(dir) = staging {
+        args.push("-d".into());
+        args.push(dir.into());
+    }
+    args.push(image.into());
+    args.push((bytes / EXT4_BLOCK_SIZE).to_string().into());
+    args
+}
+
+/// Run mke2fs with the clock pinned. Every ext4 here carries the clock in its
+/// superblock (`s_mkfs_time`, `s_mtime`), and `-d` also stamps every directory
+/// it creates; mke2fs reads SOURCE_DATE_EPOCH for all of them.
+fn run_mke2fs(mut cmd: Command, args: &[OsString]) -> Result<(), Error> {
+    let out = cmd
         .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
-        .arg("-q")
-        .arg("-F")
-        .arg("-t")
-        .arg("ext4")
-        .arg("-b")
-        .arg(BLOCK_SIZE.to_string())
-        .arg("-L")
-        .arg(label)
-        .arg("-U")
-        .arg(ROOT_FS_UUID)
-        .arg("-E")
-        .arg(format!("offset={},hash_seed={EXT4_HASH_SEED}", layout.root_offset()))
-        .arg("-d")
-        .arg(staging)
-        .arg(image)
-        .arg(blocks.to_string())
+        .args(args)
         .output()
         .map_err(|e| spawn_err("mke2fs", e))?;
     if !out.status.success() {
@@ -1108,23 +1155,16 @@ pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Resul
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
     }
-    let res = Command::new("mkfs.erofs")
-        .arg(format!("-z{compression}"))
-        .arg(format!("-T{}", crate::mtime::ROOT_EPOCH_SECS))
-        .arg("-U")
-        .arg("00000000-0000-0000-0000-000000000000")
-        .arg("--all-root")
-        .arg(out)
-        .arg(staging)
-        .output()
-        .map_err(|e| spawn_err("mkfs.erofs", e))?;
-    if !res.status.success() {
-        return Err(Error::Tool {
-            tool: "mkfs.erofs".into(),
-            code: compose_core::exit_code(&res.status),
-            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
-        });
-    }
+    let args: [OsString; 7] = [
+        format!("-z{compression}").into(),
+        format!("-T{}", crate::mtime::ROOT_EPOCH_SECS).into(),
+        "-U".into(),
+        "00000000-0000-0000-0000-000000000000".into(),
+        "--all-root".into(),
+        out.into(),
+        staging.into(),
+    ];
+    run("mkfs.erofs", &args)?;
     Ok(std::fs::metadata(out).map_err(|e| Error::io(out, e))?.len())
 }
 
@@ -1187,30 +1227,21 @@ pub fn build_xfs_image(staging: &Path, out: &Path, bytes: u64, label: &str) -> R
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
     }
-    let res = Command::new("mkfs.xfs")
-        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
-        .arg("-q")
-        .arg("-f")
-        .arg("-m")
-        .arg(format!("uuid={XFS_FS_UUID}"))
-        .arg("-L")
-        .arg(label)
+    let args = [
+        "-q".into(),
+        "-f".into(),
+        "-m".into(),
+        format!("uuid={XFS_FS_UUID}"),
+        "-L".into(),
+        label.into(),
         // atime=0: an access time copied from the staging tree is a timestamp
         // that changes when something merely reads the tree.
-        .arg("-p")
-        .arg(format!("{},atime=0", staging.display()))
-        .arg("-d")
-        .arg(format!("file,name={},size={bytes}", out.display()))
-        .output()
-        .map_err(|e| spawn_err("mkfs.xfs", e))?;
-    if !res.status.success() {
-        return Err(Error::Tool {
-            tool: "mkfs.xfs".into(),
-            code: compose_core::exit_code(&res.status),
-            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
-        });
-    }
-    Ok(())
+        "-p".into(),
+        format!("{},atime=0", staging.display()),
+        "-d".into(),
+        format!("file,name={},size={bytes}", out.display()),
+    ];
+    run_pinned("mkfs.xfs", &args)
 }
 
 /// The subvolume names the btrfs root shape uses.
@@ -1263,34 +1294,26 @@ fn mkfs_btrfs(rootdir: &Path, out: &Path, bytes: u64, label: &str) -> Result<(),
     std::fs::File::create(out)
         .and_then(|f| f.set_len(bytes))
         .map_err(|e| Error::io(out, e))?;
-    let res = Command::new("mkfs.btrfs")
-        .arg("-q")
-        .arg("-f")
-        .arg("-U")
-        .arg(ROOT_FS_UUID)
-        .arg("--device-uuid")
-        .arg(BTRFS_DEVICE_UUID)
-        .arg("-L")
-        .arg(label)
-        .arg("-b")
-        .arg(bytes.to_string())
-        .arg("--rootdir")
-        .arg(rootdir)
-        .arg("--subvol")
-        .arg(format!("default:{BTRFS_ROOT_SUBVOL}"))
-        .arg("--subvol")
-        .arg(format!("rw:{BTRFS_HOME_SUBVOL}"))
-        .arg(out)
-        .output()
-        .map_err(|e| spawn_err("mkfs.btrfs", e))?;
-    if !res.status.success() {
-        return Err(Error::Tool {
-            tool: "mkfs.btrfs".into(),
-            code: compose_core::exit_code(&res.status),
-            stderr: String::from_utf8_lossy(&res.stderr).trim().to_string(),
-        });
-    }
-    Ok(())
+    let args: [OsString; 17] = [
+        "-q".into(),
+        "-f".into(),
+        "-U".into(),
+        ROOT_FS_UUID.into(),
+        "--device-uuid".into(),
+        BTRFS_DEVICE_UUID.into(),
+        "-L".into(),
+        label.into(),
+        "-b".into(),
+        bytes.to_string().into(),
+        "--rootdir".into(),
+        rootdir.into(),
+        "--subvol".into(),
+        format!("default:{BTRFS_ROOT_SUBVOL}").into(),
+        "--subvol".into(),
+        format!("rw:{BTRFS_HOME_SUBVOL}").into(),
+        out.into(),
+    ];
+    run("mkfs.btrfs", &args)
 }
 
 /// The staging tree, temporarily rearranged into the `@` / `@home` shape
@@ -1517,15 +1540,13 @@ pub fn place_root_image(image: &Path, layout: &GptLayout, src: &Path) -> Result<
         .map_err(|e| Error::io(image, e))?;
     to.seek(SeekFrom::Start(layout.root_offset()))
         .map_err(|e| Error::io(image, e))?;
-    let mut buf = vec![0u8; ALIGN as usize];
+    let mut buf = Vec::with_capacity(ALIGN as usize);
     loop {
-        let mut n = 0;
-        while n < buf.len() {
-            match from.read(&mut buf[n..]).map_err(|e| Error::io(src, e))? {
-                0 => break,
-                got => n += got,
-            }
-        }
+        buf.clear();
+        let n = (&mut from)
+            .take(ALIGN)
+            .read_to_end(&mut buf)
+            .map_err(|e| Error::io(src, e))?;
         if n == 0 {
             break;
         }
@@ -1556,36 +1577,18 @@ pub fn format_persist(image: &Path, layout: &GptLayout, label: &str) -> Result<(
             "format_persist on a layout with no persistence partition".into(),
         ));
     }
-    const BLOCK_SIZE: u64 = 4096;
-    let blocks = layout.persist_len() / BLOCK_SIZE;
-    let out = Command::new("mke2fs")
-        // Without this the superblock carries `now` in s_mkfs_time and
-        // s_mtime, so two composes of one closure differ by 8 bytes in a
-        // partition that is otherwise empty.
-        .env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH)
-        .arg("-q")
-        .arg("-F")
-        .arg("-t")
-        .arg("ext4")
-        .arg("-b")
-        .arg(BLOCK_SIZE.to_string())
-        .arg("-L")
-        .arg(label)
-        .arg("-U")
-        .arg("00000000-0000-0000-0000-000000000001")
-        .arg("-E")
-        .arg(format!("offset={},hash_seed={EXT4_HASH_SEED}", layout.persist_offset()))
-        .arg(image)
-        .arg(blocks.to_string())
-        .output()
-        .map_err(|e| spawn_err("mke2fs", e))?;
-    if !out.status.success() {
-        return Err(Error::Mke2fs {
-            code: compose_core::exit_code(&out.status),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
-    }
-    Ok(())
+    // Without the pinned clock run_mke2fs sets, the superblock carries `now`
+    // and two composes of one closure differ by 8 bytes in a partition that
+    // is otherwise empty.
+    let args = ext4_argv(
+        image,
+        label,
+        "00000000-0000-0000-0000-000000000001",
+        layout.persist_offset(),
+        layout.persist_len(),
+        None,
+    );
+    run_mke2fs(Command::new("mke2fs"), &args)
 }
 
 /// Publish the assembled raw image as raw bytes at `out`.
@@ -1648,7 +1651,7 @@ pub fn to_qcow2(raw: &Path, out: &Path) -> Result<(), Error> {
     )
 }
 
-pub(crate) fn run(tool: &str, args: &[String]) -> Result<(), Error> {
+pub(crate) fn run<S: AsRef<OsStr>>(tool: &str, args: &[S]) -> Result<(), Error> {
     run_cmd(Command::new(tool), tool, args)
 }
 
@@ -1664,13 +1667,13 @@ fn run_mtools(tool: &str, args: &[String]) -> Result<(), Error> {
 /// compares trees: two composes of one closure agreed on all 35,286 files and
 /// differed in the four bytes holding its write time. `--invariant` is the
 /// other half -- it is what makes mkfs.fat read the variable at all.
-fn run_pinned(tool: &str, args: &[String]) -> Result<(), Error> {
+fn run_pinned<S: AsRef<OsStr>>(tool: &str, args: &[S]) -> Result<(), Error> {
     let mut cmd = Command::new(tool);
     cmd.env("SOURCE_DATE_EPOCH", ROOT_SOURCE_DATE_EPOCH);
     run_cmd(cmd, tool, args)
 }
 
-fn run_cmd(mut cmd: Command, tool: &str, args: &[String]) -> Result<(), Error> {
+fn run_cmd<S: AsRef<OsStr>>(mut cmd: Command, tool: &str, args: &[S]) -> Result<(), Error> {
     let out = cmd
         .args(args)
         .output()
@@ -1691,6 +1694,34 @@ pub(crate) fn spawn_err(tool: &str, e: std::io::Error) -> Error {
     } else {
         Error::io(tool, e)
     }
+}
+
+/// An image whose ESP and seed are FAT volumes made by mformat, for the tests
+/// that need one on a host without mkfs.fat.
+#[cfg(test)]
+pub(crate) fn fat_test_disk(dir: &Path) -> Option<(std::path::PathBuf, GptLayout)> {
+    let l = GptLayout::new_with_seed(32 * ALIGN, 8 * ALIGN, 4 * ALIGN).unwrap();
+    let img = dir.join("d.raw");
+    create_raw(&img, &l).unwrap();
+    for (off, len) in [(l.esp_offset(), l.esp_len()), (l.seed_offset(), l.seed_len())] {
+        let made = mtools("mformat")
+            .arg("-i")
+            .arg(format!("{}@@{off}", img.display()))
+            .arg("-T")
+            .arg((len / SECTOR).to_string())
+            .arg("-h")
+            .arg("16")
+            .arg("-s")
+            .arg("32")
+            .arg("::")
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skip: mformat not present");
+            return None;
+        }
+    }
+    Some((img, l))
 }
 
 #[cfg(test)]
@@ -2179,5 +2210,457 @@ mod tests {
             !dir.path().join("r.xfs").exists(),
             "a refused build must leave no partial image"
         );
+    }
+
+    #[test]
+    fn a_fresh_uuid_is_a_random_version_4_uuid() {
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let u = random_uuid().unwrap();
+            let groups: Vec<&str> = u.split('-').collect();
+            assert_eq!(
+                groups.iter().map(|g| g.len()).collect::<Vec<_>>(),
+                [8, 4, 4, 4, 12],
+                "{u}"
+            );
+            assert!(u.chars().all(|c| c == '-' || c.is_ascii_hexdigit()), "{u}");
+            assert_eq!(&groups[2][..1], "4", "version nibble of {u}");
+            assert!("89ab".contains(&groups[3][..1]), "variant bits of {u}");
+            seen.insert(groups[2][1..2].to_string());
+            seen.insert(groups[3][1..2].to_string());
+            seen.insert(groups[3][..1].to_string());
+        }
+        assert!(seen.len() > 8, "the masked bytes keep their random bits: {seen:?}");
+    }
+
+    #[test]
+    fn a_persist_layout_holds_its_seed_to_the_same_floor() {
+        let esp = GptLayout::DEFAULT_ESP_BYTES;
+        let persist = GptLayout::MIN_PERSIST_BYTES;
+        let min = GptLayout::MIN_SEED_BYTES;
+        assert!(GptLayout::new_with_persist(4 * GIB, esp, min, GIB, persist).is_ok());
+        let r = GptLayout::new_with_persist(4 * GIB, esp, min - ALIGN, GIB, persist);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("seed")), "{r:?}");
+    }
+
+    fn small_persisted() -> GptLayout {
+        GptLayout::new_with_persist(64 * ALIGN, 16 * ALIGN, 4 * ALIGN, 8 * ALIGN, 32 * ALIGN)
+            .unwrap()
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_partition_table_argv_names_every_partition_by_sector() {
+        let argv = partition_argv(Path::new("/tmp/d.raw"), &small_persisted(), &DiskIdentity::pinned());
+        assert_eq!(
+            argv,
+            strings(&[
+                "-a", "2048",
+                "-n", "1:2048:34815", "-t", "1:EF00", "-c", "1:esp",
+                "-u", "1:55524c49-4e55-4d00-0000-000000000001",
+                "-n", "2:34816:43007", "-t", "2:0700", "-c", "2:seed",
+                "-u", "2:55524c49-4e55-4d00-0000-000000000003",
+                "-n", "3:43008:59391", "-t", "3:8304", "-c", "3:root",
+                "-u", "3:55524c49-4e55-4d00-0000-000000000002",
+                "-n", "4:59392:124927", "-t", "4:8300", "-c", "4:persist",
+                "-u", "4:55524c49-4e55-4d00-0000-000000000004",
+                "-U", "55524c49-4e55-4d00-0000-000000000000", "/tmp/d.raw",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_seedless_table_puts_the_root_second_and_fills_to_the_tail() {
+        let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
+        let argv = partition_argv(Path::new("/tmp/d.raw"), &l, &DiskIdentity::pinned());
+        assert_eq!(
+            argv,
+            strings(&[
+                "-a", "2048",
+                "-n", "1:2048:34815", "-t", "1:EF00", "-c", "1:esp",
+                "-u", "1:55524c49-4e55-4d00-0000-000000000001",
+                "-n", "2:34816:129023", "-t", "2:8304", "-c", "2:root",
+                "-u", "2:55524c49-4e55-4d00-0000-000000000002",
+                "-U", "55524c49-4e55-4d00-0000-000000000000", "/tmp/d.raw",
+            ])
+        );
+    }
+
+    #[test]
+    fn the_fat_argvs_address_their_partitions_in_sectors_and_kib() {
+        let img = Path::new("/tmp/d.raw");
+        assert_eq!(
+            esp_mkfs_argv(img, &small_persisted(), "ESP"),
+            strings(&[
+                "--invariant", "-F", "32", "-s", "8", "-n", "ESP", "-i", "55524c49",
+                "--offset=2048", "/tmp/d.raw", "16384",
+            ])
+        );
+        assert_eq!(
+            seed_mkfs_argv(img, &small_persisted(), "SEED"),
+            strings(&[
+                "--invariant", "-F", "16", "-n", "SEED", "-i", "5524c149",
+                "--offset=34816", "/tmp/d.raw", "4096",
+            ])
+        );
+    }
+
+    #[test]
+    fn a_file_target_keeps_mkfs_fat_safety_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("d.raw");
+        std::fs::write(&img, b"").unwrap();
+        assert!(fat_force(&img).is_empty());
+    }
+
+    #[test]
+    fn the_ext4_argv_counts_blocks_and_places_the_volume_at_its_offset() {
+        let os = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            ext4_argv(Path::new("/tmp/d.raw"), "root", "u-1", 3 * ALIGN, 46 * ALIGN, Some(Path::new("/s"))),
+            os(&[
+                "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "root", "-U", "u-1", "-E",
+                "offset=3145728,hash_seed=55524c49-4e55-5848-5300-000000000000",
+                "-d", "/s", "/tmp/d.raw", "11776",
+            ])
+        );
+        assert_eq!(
+            ext4_argv(Path::new("/tmp/d.raw"), "p", "u-2", 59392 * SECTOR, 32 * ALIGN, None),
+            os(&[
+                "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "p", "-U", "u-2", "-E",
+                "offset=30408704,hash_seed=55524c49-4e55-5848-5300-000000000000",
+                "/tmp/d.raw", "8192",
+            ])
+        );
+    }
+
+    #[test]
+    fn mke2fs_runs_with_the_pinned_clock_and_reports_its_own_failure() {
+        let mut ok = Command::new("sh");
+        ok.arg("-c").arg("test \"$SOURCE_DATE_EPOCH\" = 1");
+        run_mke2fs(ok, &[]).unwrap();
+        let r = run_mke2fs(Command::new("false"), &[]);
+        assert!(matches!(&r, Err(Error::Mke2fs { code: 1, .. })), "{r:?}");
+    }
+
+    #[test]
+    fn a_tool_that_fails_is_an_error_and_one_that_succeeds_is_not() {
+        run("true", &[] as &[String]).unwrap();
+        let r = run("false", &[] as &[String]);
+        assert!(matches!(&r, Err(Error::Tool { tool, code: 1, .. }) if tool == "false"), "{r:?}");
+        let r = run_mtools("false", &[]);
+        assert!(matches!(&r, Err(Error::Tool { code: 1, .. })), "{r:?}");
+        run_mtools("true", &[]).unwrap();
+        run_pinned("sh", &strings(&["-c", "test \"$SOURCE_DATE_EPOCH\" = 1"])).unwrap();
+        assert!(run_pinned("false", &[] as &[String]).is_err());
+        let r = run("compose-disk-no-such-tool", &[] as &[String]);
+        assert!(matches!(&r, Err(Error::ToolMissing(t)) if t == "compose-disk-no-such-tool"), "{r:?}");
+    }
+
+    #[test]
+    fn the_cluster_estimate_is_pinned_at_known_sizes() {
+        assert_eq!(esp_cluster_estimate(512 * ALIGN), 130_812);
+        assert_eq!(esp_cluster_estimate(257 * ALIGN), 65_659);
+        assert_eq!(esp_cluster_estimate(256 * ALIGN), 65_404);
+        assert_eq!(esp_cluster_estimate(0), 0);
+        assert_eq!(min_esp_bytes(), 257 * ALIGN);
+    }
+
+    fn esp_of(bytes: u64) -> GptLayout {
+        GptLayout {
+            total_bytes: bytes + 4 * ALIGN,
+            esp_bytes: bytes,
+            seed_bytes: 0,
+            root_bytes: None,
+            persist_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn the_cluster_check_admits_the_floor_itself_and_nothing_under_it() {
+        let at = (256 * 2048..257 * 2048)
+            .map(|s| s * SECTOR)
+            .find(|&b| esp_cluster_estimate(b) == FAT32_MIN_CLUSTERS)
+            .expect("a size that lands exactly on the floor");
+        check_esp_clusters(&esp_of(at)).unwrap();
+        let under = check_esp_clusters(&esp_of(at - 8 * SECTOR));
+        assert!(matches!(&under, Err(Error::Layout(m)) if m.contains("FAT32")), "{under:?}");
+        check_esp_clusters(&esp_of(GptLayout::DEFAULT_ESP_BYTES)).unwrap();
+        assert!(check_esp_clusters(&esp_of(16 * ALIGN)).is_err());
+    }
+
+    fn missing(dir: &Path) -> std::path::PathBuf {
+        dir.join("no-such-dir/d.raw")
+    }
+
+    fn not_layout(r: &Result<(), Error>) -> bool {
+        r.is_err() && !matches!(r, Err(Error::Layout(_)))
+    }
+
+    #[test]
+    fn every_formatter_fails_on_a_target_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = missing(dir.path());
+        let l = small_persisted();
+        let big = GptLayout::new(1024 * ALIGN, 512 * ALIGN).unwrap();
+        assert!(not_layout(&partition(&img, &l)));
+        assert!(not_layout(&partition_with(&img, &l, &DiskIdentity::pinned())));
+        assert!(not_layout(&format_esp(&img, &big, "ESP")));
+        assert!(not_layout(&format_esp_node(&img, &big, "ESP", None)));
+        assert!(not_layout(&format_seed_node(&img, "SEED", None)));
+        assert!(not_layout(&format_seed(&img, &l, "SEED")));
+        assert!(not_layout(&format_persist(&img, &l, "persist")));
+        assert!(not_layout(&build_root_ext4(&img, &l, dir.path(), "root")));
+    }
+
+    #[test]
+    fn a_formatter_refuses_a_partition_the_layout_does_not_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = missing(dir.path());
+        let plain = GptLayout::new(1024 * ALIGN, 512 * ALIGN).unwrap();
+        let r = format_seed(&img, &plain, "SEED");
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("no seed")), "{r:?}");
+        let r = format_persist(&img, &plain, "persist");
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("no persistence")), "{r:?}");
+        let small = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
+        let r = format_esp(&img, &small, "ESP");
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("FAT32")), "{r:?}");
+        let r = format_esp_node(&img, &small, "ESP", None);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("FAT32")), "{r:?}");
+    }
+
+    #[test]
+    fn an_xfs_root_exactly_at_the_floor_goes_on_to_mkfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), false);
+        let r = build_xfs_image(&staging, &missing(dir.path()), XFS_MIN_BYTES, "ur-root");
+        assert!(not_layout(&r), "{r:?}");
+    }
+
+    #[test]
+    fn the_xfs_floor_on_a_partition_node_binds_xfs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = missing(dir.path());
+        let id = DiskIdentity::pinned();
+        let small = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
+        let at = GptLayout::new(18 * ALIGN + XFS_MIN_BYTES, 16 * ALIGN).unwrap();
+        assert_eq!(at.root_len(), XFS_MIN_BYTES);
+        let fmt = |l: &GptLayout, shape| format_root_node(&node, l, shape, "r", dir.path(), &id);
+        let r = fmt(&small, RootShape::WritableXfs);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("300 MiB")), "{r:?}");
+        assert!(not_layout(&fmt(&at, RootShape::WritableXfs)));
+        assert!(not_layout(&fmt(&small, RootShape::WritableExt4)));
+        let r = fmt(&small, RootShape::ReadOnlyErofs);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("erofs")), "{r:?}");
+    }
+
+    fn have(tool: &str) -> bool {
+        let ok = Command::new(tool)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok();
+        if !ok {
+            eprintln!("skip: {tool} not present");
+        }
+        ok
+    }
+
+    fn at(path: &Path, off: u64, len: usize) -> Vec<u8> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path).unwrap();
+        f.seek(SeekFrom::Start(off)).unwrap();
+        let mut b = vec![0u8; len];
+        f.read_exact(&mut b).unwrap();
+        b
+    }
+
+    const BTRFS_MAGIC_AT: u64 = 0x10040;
+
+    #[test]
+    fn a_btrfs_image_is_built_and_the_tree_put_back() {
+        if !have("mkfs.btrfs") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), true);
+        let out = dir.path().join("r.btrfs");
+        std::fs::write(&out, b"stale").unwrap();
+        build_btrfs_image(&staging, &out, 128 * ALIGN, "ur-root").unwrap();
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), 128 * ALIGN);
+        assert_eq!(at(&out, BTRFS_MAGIC_AT, 8), b"_BHRfS_M");
+        assert!(staging.join("home").is_dir());
+        let r = build_btrfs_image(&staging, &out, 128 * ALIGN, &"x".repeat(300));
+        assert!(matches!(&r, Err(Error::Tool { tool, .. }) if tool == "mkfs.btrfs"), "{r:?}");
+    }
+
+    #[test]
+    fn a_btrfs_partition_node_gets_its_subvolume_skeleton() {
+        if !have("mkfs.btrfs") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join("node");
+        std::fs::File::create(&node).unwrap().set_len(128 * ALIGN).unwrap();
+        let l = GptLayout::new(64 * ALIGN, 16 * ALIGN).unwrap();
+        let id = DiskIdentity::pinned();
+        format_root_node(&node, &l, RootShape::WritableBtrfs, "r", dir.path(), &id).unwrap();
+        assert_eq!(at(&node, BTRFS_MAGIC_AT, 8), b"_BHRfS_M");
+        assert!(!dir.path().join("btrfs-skeleton").exists());
+    }
+
+    #[test]
+    fn an_erofs_image_reports_its_own_size() {
+        if !have("mkfs.erofs") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let staging = a_tree(dir.path(), true);
+        let out = dir.path().join("r.erofs");
+        std::fs::write(&out, b"stale").unwrap();
+        let n = build_erofs_image(&staging, &out, "lz4").unwrap();
+        assert_eq!(n, std::fs::metadata(&out).unwrap().len());
+        assert!(n > 1024);
+        assert_eq!(at(&out, 1024, 4), 0xE0F5_E1E2u32.to_le_bytes());
+        let r = build_erofs_image(&missing(dir.path()), &out, "lz4");
+        assert!(matches!(&r, Err(Error::Tool { tool, .. }) if tool == "mkfs.erofs"), "{r:?}");
+    }
+
+    #[test]
+    fn a_raw_image_is_published_as_the_same_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("d.raw");
+        let out = dir.path().join("out.raw");
+        std::fs::write(&raw, b"image").unwrap();
+        std::fs::write(&out, b"stale").unwrap();
+        to_raw(&raw, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"image");
+        to_raw(&raw, &raw).unwrap();
+        assert_eq!(std::fs::read(&raw).unwrap(), b"image");
+    }
+
+    #[test]
+    fn a_qcow2_is_converted_from_the_raw_image() {
+        if !have("qemu-img") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("d.raw");
+        let out = dir.path().join("d.qcow2");
+        std::fs::File::create(&raw).unwrap().set_len(ALIGN).unwrap();
+        std::fs::write(&out, b"stale").unwrap();
+        to_qcow2(&raw, &out).unwrap();
+        assert_eq!(at(&out, 0, 4), b"QFI\xfb");
+    }
+
+    fn root_disk(dir: &Path) -> (std::path::PathBuf, GptLayout) {
+        let l = GptLayout::new_with_persist(39 * ALIGN, ALIGN, 0, 4 * ALIGN, 32 * ALIGN).unwrap();
+        let img = dir.join("d.raw");
+        create_raw(&img, &l).unwrap();
+        (img, l)
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8 + 1).collect()
+    }
+
+    #[test]
+    fn a_root_image_lands_at_its_offset_and_its_zeros_stay_holes() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (img, l) = root_disk(dir.path());
+        let a = ALIGN as usize;
+        let mut src = pattern(a);
+        src.extend(vec![0u8; 2 * a]);
+        src.extend(pattern(a / 2));
+        let src_path = dir.path().join("root.img");
+        std::fs::write(&src_path, &src).unwrap();
+        place_root_image(&img, &l, &src_path).unwrap();
+        assert_eq!(at(&img, l.root_offset(), src.len()), src);
+        assert!(at(&img, l.root_offset() - ALIGN, a).iter().all(|&b| b == 0));
+        let tail = l.root_offset() + src.len() as u64;
+        assert!(at(&img, tail, a / 2).iter().all(|&b| b == 0));
+        let allocated = std::fs::metadata(&img).unwrap().blocks() * 512;
+        assert!(allocated < 2 * ALIGN, "{allocated} bytes allocated for 1.5 MiB of data");
+    }
+
+    #[test]
+    fn a_root_image_may_fill_its_partition_but_not_overrun_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (img, l) = root_disk(dir.path());
+        let src = dir.path().join("root.img");
+        let mut exact = vec![0u8; l.root_len() as usize];
+        *exact.last_mut().unwrap() = 7;
+        std::fs::write(&src, &exact).unwrap();
+        place_root_image(&img, &l, &src).unwrap();
+        assert_eq!(at(&img, l.persist_offset() - 1, 2), [7, 0]);
+        exact.push(9);
+        std::fs::write(&src, &exact).unwrap();
+        let r = place_root_image(&img, &l, &src);
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("does not fit")), "{r:?}");
+        assert_eq!(at(&img, l.persist_offset(), 1), [0]);
+    }
+
+
+    #[test]
+    fn esp_mkdir_is_rerunnable_and_still_fails_on_a_missing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((img, l)) = fat_test_disk(dir.path()) else { return };
+        esp_mkdir(&img, &l, &["/EFI", "/EFI/BOOT"]).unwrap();
+        esp_mkdir(&img, &l, &["/EFI", "/EFI/BOOT"]).unwrap();
+        assert!(esp_list(&img, &l).unwrap().contains("Directory for ::/EFI/BOOT"));
+        let r = esp_mkdir(&img, &l, &["/NOPE/X"]);
+        assert!(matches!(&r, Err(Error::Tool { tool, .. }) if tool == "mmd"), "{r:?}");
+    }
+
+    #[test]
+    fn copies_land_on_the_partition_they_name_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((img, l)) = fat_test_disk(dir.path()) else { return };
+        let f = dir.path().join("f");
+        std::fs::write(&f, b"x").unwrap();
+        esp_copy(&img, &l, &f, "/ONESP.TXT").unwrap();
+        seed_copy(&img, &l, &f, "/ONSEED.TXT").unwrap();
+        let esp = esp_list(&img, &l).unwrap();
+        let seed = seed_list(&img, &l).unwrap();
+        assert!(esp.contains("ONESP") && !esp.contains("ONSEED"), "{esp}");
+        assert!(seed.contains("ONSEED") && !seed.contains("ONESP"), "{seed}");
+        assert_eq!(seed_spec(&img, &l), format!("{}@@{}", img.display(), 9 * ALIGN));
+    }
+
+    #[test]
+    fn pinned_entries_carry_the_fat_epoch_rather_than_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((img, l)) = fat_test_disk(dir.path()) else { return };
+        let work = dir.path().join("work");
+        let f = dir.path().join("f");
+        std::fs::write(&f, b"x").unwrap();
+        esp_mkdir_pinned(&img, &l, &work, &["/EFI", "/EFI/BOOT"]).unwrap();
+        esp_put_pinned(&img, &l, &f, "/EFI/BOOT/A.EFI").unwrap();
+        seed_put_pinned(&img, &l, &f, "/B.TXT").unwrap();
+        let esp = esp_list(&img, &l).unwrap();
+        let seed = seed_list(&img, &l).unwrap();
+        for (listing, name) in [(&esp, "BOOT "), (&esp, "A        EFI"), (&seed, "B        TXT")] {
+            let line = listing
+                .lines()
+                .find(|s| s.starts_with(name))
+                .unwrap_or_else(|| panic!("{name} missing from {listing}"));
+            assert!(line.contains("1980-01-02"), "{line}");
+        }
+    }
+
+    #[test]
+    fn listing_a_volume_that_is_not_fat_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (img, l) = root_disk(dir.path());
+        if !have("mdir") {
+            return;
+        }
+        let r = esp_list(&img, &l);
+        assert!(matches!(&r, Err(Error::Tool { tool, .. }) if tool == "mdir"), "{r:?}");
     }
 }
