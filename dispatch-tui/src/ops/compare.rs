@@ -383,7 +383,7 @@ impl Triple {
             && self.unreadable.is_empty()
             && self.ab.verdict() == Verdict::Holds
             && self.bc.verdict() == Verdict::Holds
-            && self.ab.matched > 0
+            // Both holding means both matched the middle round's whole set.
             && self.bc.matched > 0
     }
 

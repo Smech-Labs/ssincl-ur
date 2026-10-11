@@ -684,3 +684,153 @@ fn an_identical_duplicate_coordinate_is_tolerated() {
     assert!(t.holds(), "{}", t.summary());
     assert_eq!(t.bc.duplicate, 0);
 }
+
+#[test]
+fn a_three_round_wave_selects_all_three() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.rounds, ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"]);
+    assert_eq!(
+        t.lineage[2].floors,
+        [("Buildroot-9.2".to_string(), 2)].into_iter().collect()
+    );
+}
+
+#[test]
+fn a_topology_floor_naming_another_round_breaks_an_unrecorded_chain() {
+    let d = Deployment::new();
+    let targets = || vec![Target::new("zstd", "z")];
+    for r in ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"] {
+        d.round(r, None, &targets());
+    }
+    let topo = d.topology(&[
+        ("Buildroot-9.1", None),
+        ("Buildroot-9.2", Some("Buildroot-9.1")),
+        ("Buildroot-9.3", Some("Buildroot-9.1")),
+    ]);
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.links[0], Link::Assumed);
+    match &t.links[1] {
+        Link::Broken(why) => {
+            assert!(why.contains("floored on Buildroot-9.1, not on Buildroot-9.2"), "{why}")
+        }
+        other => panic!("expected a broken link, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_extra_unparseable_manifest_is_named_as_the_reason() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let dir = d.root("Buildroot-9.3").join("pkgs/junk/bin/1.0/1/x86_64");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pkg-meta"), b"not a manifest").unwrap();
+
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.verdict(), Verdict::Holds);
+    assert!(!t.holds());
+    assert!(t.summary().ends_with("read the unparseable manifests below"), "{}", t.summary());
+}
+
+#[test]
+fn lineage_samples_up_to_25_records_spread_over_the_round() {
+    let d = Deployment::new();
+    let targets: Vec<Target> = (0..40).map(|i| Target::new(NAMES[i], "z")).collect();
+    d.round("Buildroot-9.1", Some("Buildroot-8.5"), &targets);
+    d.round("Buildroot-9.2", Some("Buildroot-9.1"), &targets);
+    d.round("Buildroot-9.3", Some("Buildroot-9.2"), &targets);
+    let topo = d.topology(&[
+        ("Buildroot-9.1", None),
+        ("Buildroot-9.2", None),
+        ("Buildroot-9.3", None),
+    ]);
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.lineage[2].sampled, 25, "{:?}", t.lineage[2]);
+}
+
+#[test]
+fn a_short_record_sha_is_not_followed_even_when_its_path_exists() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let root = d.root("Buildroot-9.3");
+    let dir = root.join("pkgs/zstd/bin/1.0/1/x86_64");
+    let stub = std::fs::read_to_string(dir.join("provenance.toml")).unwrap();
+    let digest = stub.split("sha256:").nth(1).unwrap()[..64].to_string();
+    let real = root.join("provenance").join(&digest[0..2]).join(&digest[2..4]).join(&digest);
+    let planted = root.join("provenance/ab/cd/abcd");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::copy(real, planted).unwrap();
+    std::fs::write(
+        dir.join("provenance.toml"),
+        provenance::stub_bytes("01TESTBUILDID", "sha256:abcd"),
+    )
+    .unwrap();
+
+    let t = run(&d, &topo, &[]);
+    assert_eq!(t.lineage[2].sampled, 1, "{:?}", t.lineage[2]);
+}
+
+#[test]
+fn round_progress_is_reported_every_256_and_at_the_end() {
+    let d = Deployment::new();
+    let targets: Vec<Target> = (0..300)
+        .map(|i| Target::new(Box::leak(format!("p{i:03}").into_boxed_str()), "z"))
+        .collect();
+    d.round("Buildroot-9.1", None, &targets);
+    for r in ["Buildroot-9.2", "Buildroot-9.3"] {
+        std::fs::create_dir_all(d.root(r).join("pkgs")).unwrap();
+    }
+    let topo = d.topology(&[
+        ("Buildroot-9.1", None),
+        ("Buildroot-9.2", None),
+        ("Buildroot-9.3", None),
+    ]);
+    let sel = compare::select(&d.layout(), &topo, &[]).unwrap();
+    let mut seen = Vec::new();
+    compare::run(&sel, &mut |ev| {
+        if let compare::Event::Progress { done, total } = ev {
+            seen.push((done, total));
+        }
+    })
+    .unwrap();
+    assert_eq!(seen, [(0, 300), (256, 300), (300, 300), (0, 0), (0, 0)]);
+}
+
+#[test]
+fn an_unreadable_pkgs_directory_is_a_short_read_not_an_empty_round() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let pkgs = d.root("Buildroot-9.3").join("pkgs");
+    std::fs::set_permissions(&pkgs, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let as_root = std::fs::read_dir(&pkgs).is_ok();
+    let t = run(&d, &topo, &[]);
+    std::fs::set_permissions(&pkgs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if as_root {
+        return;
+    }
+    assert_eq!(t.unreadable.len(), 1, "{:?}", t.unreadable);
+    assert!(t.unreadable[0].contains("pkgs"), "{:?}", t.unreadable);
+}
+
+#[test]
+fn a_round_named_twice_at_the_tip_is_refused() {
+    let d = Deployment::new();
+    let topo = converged(&d);
+    let picks: Vec<String> = ["9.1", "9.2", "9.2"].iter().map(|s| s.to_string()).collect();
+    let e = compare::select(&d.layout(), &topo, &picks).unwrap_err().to_string();
+    assert!(e.contains("in wave order"), "{e}");
+}
+
+#[test]
+fn a_five_round_wave_selects_its_last_three() {
+    let d = Deployment::new();
+    let names = ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3", "Buildroot-9.4", "Buildroot-9.5"];
+    for r in names {
+        d.round(r, None, &[Target::new("zstd", "z")]);
+    }
+    let topo = d.topology(&names.map(|n| (n, None)));
+    let sel = compare::select(&d.layout(), &topo, &[]).unwrap();
+    assert_eq!(sel.names(), ["Buildroot-9.3", "Buildroot-9.4", "Buildroot-9.5"]);
+}
