@@ -411,6 +411,14 @@ mod tests {
 
     const SHA: &str = "1122334455667788990011223344556677889900112233445566778899001122";
 
+    // Bounded, so a reader that never reports EOF fails the test instead of
+    // hanging it.
+    fn drain(r: &mut impl Read, len: usize) -> (Vec<u8>, std::io::Result<usize>) {
+        let mut got = Vec::new();
+        let res = r.by_ref().take(len as u64 + 16).read_to_end(&mut got);
+        (got, res)
+    }
+
     #[test]
     fn default_max_bytes_is_exactly_four_gib() {
         // Pins the documented 4 GiB cap so the constant's arithmetic
@@ -507,8 +515,8 @@ mod tests {
         let payload = b"hello pkg-fetch-blob world\n";
         let sha = hex::encode(Sha256::digest(payload));
         let mut r = VerifyingReader::new(&payload[..], sha, "test://".into(), DEFAULT_MAX_BYTES);
-        let mut got = Vec::new();
-        r.read_to_end(&mut got).unwrap();
+        let (got, res) = drain(&mut r, payload.len());
+        assert_eq!(res.unwrap(), payload.len());
         assert_eq!(got, payload);
     }
 
@@ -517,8 +525,7 @@ mod tests {
         let payload = b"hello pkg-fetch-blob world\n";
         let wrong = "00".repeat(32);
         let mut r = VerifyingReader::new(&payload[..], wrong, "test://".into(), DEFAULT_MAX_BYTES);
-        let mut got = Vec::new();
-        let err = r.read_to_end(&mut got).unwrap_err();
+        let err = drain(&mut r, payload.len()).1.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("sha256 mismatch"), "{err}");
         let again = r.read(&mut [0u8; 16]).unwrap_err();
@@ -531,8 +538,7 @@ mod tests {
         let payload = vec![0u8; 1024];
         let sha = hex::encode(Sha256::digest(&payload));
         let mut r = VerifyingReader::new(&payload[..], sha, "test://".into(), 256);
-        let mut got = Vec::new();
-        let err = r.read_to_end(&mut got).unwrap_err();
+        let err = drain(&mut r, payload.len()).1.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("max_bytes"), "{err}");
         let again = r.read(&mut [0u8; 16]).unwrap_err();
@@ -545,7 +551,7 @@ mod tests {
         let payload = b"hello";
         let sha = hex::encode(Sha256::digest(payload));
         let mut r = VerifyingReader::new(&payload[..], sha, "test://".into(), DEFAULT_MAX_BYTES);
-        r.read_to_end(&mut Vec::new()).unwrap();
+        assert_eq!(drain(&mut r, payload.len()).0, payload);
         assert_eq!(r.read(&mut [0u8; 16]).unwrap(), 0);
         assert_eq!(r.read(&mut [0u8; 16]).unwrap(), 0);
     }
