@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use test_coverage_gate::{
-    CrateVerdict, Verdict, load_config, parse_llvm_cov_report, verify_all, verify_crate,
+    CrateVerdict, Verdict, load_config, load_report, verify_all, verify_crate,
 };
 
 const USAGE: &str = "\
@@ -60,53 +60,62 @@ fn run(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
 }
 
 fn cmd_verify(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
-    let mut config: Option<PathBuf> = None;
-    let mut crate_name: Option<String> = None;
-    let mut report: Option<PathBuf> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--config" => config = iter.next().map(PathBuf::from),
-            "--crate" => crate_name = iter.next().cloned(),
-            "--report" => report = iter.next().map(PathBuf::from),
-            other => return arg_err(format!("verify: unexpected arg '{other}'")),
-        }
-    }
-    let (Some(config), Some(crate_name), Some(report)) = (config, crate_name, report) else {
-        return arg_err("verify: --config, --crate, --report all required".into());
+    let names = ["--config", "--crate", "--report"];
+    let [config, crate_name, report] = match flags("verify", args, names) {
+        Ok(v) => v,
+        Err(msg) => return arg_err(msg),
     };
-    let cfg = load_config(&config)?;
-    if !cfg.crates.contains_key(&crate_name) {
+    let config = Path::new(config);
+    let cfg = load_config(config)?;
+    if !cfg.crates.contains_key(crate_name) {
         return arg_err(format!(
             "verify: crate '{crate_name}' has no [crates.{crate_name}] entry in {}",
             config.display()
         ));
     }
-    let report_text = std::fs::read_to_string(&report)?;
-    let report = parse_llvm_cov_report(&report_text)?;
-    let verdict = verify_crate(&crate_name, &report, &cfg);
+    let report = load_report(Path::new(report))?;
+    let verdict = verify_crate(crate_name, &report, &cfg);
     print_crate(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
 }
 
 fn cmd_verify_all(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
-    let mut config: Option<PathBuf> = None;
-    let mut reports: Option<PathBuf> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--config" => config = iter.next().map(PathBuf::from),
-            "--reports" => reports = iter.next().map(PathBuf::from),
-            other => return arg_err(format!("verify-all: unexpected arg '{other}'")),
-        }
-    }
-    let (Some(config), Some(reports)) = (config, reports) else {
-        return arg_err("verify-all: --config and --reports both required".into());
+    let [config, reports] = match flags("verify-all", args, ["--config", "--reports"]) {
+        Ok(v) => v,
+        Err(msg) => return arg_err(msg),
     };
-    let cfg = load_config(&config)?;
-    let verdict = verify_all(&cfg, &reports)?;
+    let cfg = load_config(Path::new(config))?;
+    let verdict = verify_all(&cfg, Path::new(reports))?;
     print_all(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
+}
+
+fn flags<'a, const N: usize>(
+    cmd: &str,
+    args: &'a [String],
+    names: [&str; N],
+) -> Result<[&'a str; N], String> {
+    let mut values: [Option<&'a str>; N] = [None; N];
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let Some(slot) = names.iter().position(|n| n == arg) else {
+            return Err(format!("{cmd}: unexpected arg '{arg}'"));
+        };
+        match iter.next() {
+            Some(v) if !v.starts_with("--") => values[slot] = Some(v),
+            _ => return Err(format!("{cmd}: flag {arg} needs a value")),
+        }
+    }
+    let missing: Vec<&str> = names
+        .iter()
+        .zip(&values)
+        .filter(|(_, v)| v.is_none())
+        .map(|(n, _)| *n)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("{cmd}: missing required {}", missing.join(", ")));
+    }
+    Ok(values.map(|v| v.unwrap_or_default()))
 }
 
 fn print_all(verdict: &Verdict) {

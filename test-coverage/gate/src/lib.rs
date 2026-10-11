@@ -9,6 +9,7 @@
 //!
 //! - [`load_config`] -- parse `config.toml`.
 //! - [`parse_llvm_cov_report`] -- parse one llvm-cov JSON export.
+//! - [`load_report`] -- read and parse one llvm-cov JSON export file.
 //! - [`verify_crate`] -- compare one crate's report against its floor.
 //! - [`verify_all`] -- run [`verify_crate`] across every crate in the
 //!   config, reading per-crate JSON exports from a directory.
@@ -22,5 +23,5 @@ mod verify;
 pub use config::{Config, CrateThreshold, Defaults, load_config};
 pub use error::Error;
 pub use metric::Metric;
-pub use report::{CoverageReport, MetricSummary, parse_llvm_cov_report};
+pub use report::{CoverageReport, MetricSummary, load_report, parse_llvm_cov_report};
 pub use verify::{CrateVerdict, MetricResult, Verdict, verify_all, verify_crate};

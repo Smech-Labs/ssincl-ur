@@ -45,6 +45,7 @@ Crate `test-coverage-gate` (`test-coverage/gate/`):
 ```rust
 pub fn load_config(path: &Path) -> Result<Config, Error>;
 pub fn parse_llvm_cov_report(text: &str) -> Result<CoverageReport, Error>;
+pub fn load_report(path: &Path) -> Result<CoverageReport, Error>;   // Io error names the path
 pub fn verify_crate(crate_name: &str, report: &CoverageReport, config: &Config) -> CrateVerdict;
 pub fn verify_all(config: &Config, reports_dir: &Path) -> Result<Verdict, Error>;
 
@@ -67,7 +68,7 @@ test-coverage-gate verify     --config <toml> --crate <name> --report <json>
 test-coverage-gate verify-all --config <toml> --reports <dir>    # reads <dir>/<crate>.json
 ```
 
-Exit codes: 0 pass, 1 floor breach, 2 usage, 3 io / parse.
+Exit codes: 0 pass, 1 floor breach, 2 usage, 3 io / parse. Usage errors name the offending flag (`flag --config needs a value`, `missing required --report`); a flag whose next word starts with `--` has no value. IO errors name the path.
 
 Not implemented: running `cargo llvm-cov` from the gate (JSON-in, verdict-out by design), trend storage, badge emission, CI driver.
 

@@ -139,6 +139,8 @@ fn missing_report_file_exits_three() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("/nonexistent/path.json"), "stderr: {stderr}");
 }
 
 #[test]
@@ -196,4 +198,84 @@ fn verify_unknown_crate_exits_two() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("crate 'demo-typo'"), "stderr: {stderr}");
     assert!(out.stdout.is_empty());
+}
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(bin()).args(args).output().unwrap()
+}
+
+#[test]
+fn help_exits_zero_on_stdout() {
+    for flag in ["--help", "-h", "help"] {
+        let out = run(&[flag]);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(String::from_utf8(out.stdout).unwrap().contains("Usage:"));
+    }
+}
+
+#[test]
+fn unexpected_arg_exits_two() {
+    let out = run(&["verify", "--bogus", "x"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("unexpected arg '--bogus'"), "stderr: {stderr}");
+}
+
+#[test]
+fn flag_without_value_exits_two() {
+    for args in [&["verify", "--config"][..], &["verify-all", "--config", "--reports", "d"]] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("flag --config needs a value"), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn missing_flags_are_named() {
+    let out = run(&["verify-all"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("missing required --config, --reports"), "stderr: {stderr}");
+
+    let out = run(&["verify", "--crate", "demo", "--config", "c.toml"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("missing required --report"), "stderr: {stderr}");
+}
+
+#[test]
+fn malformed_config_exits_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    fs::write(&cfg, "this is not toml = = =").unwrap();
+    let out = Command::new(bin())
+        .args(["verify-all", "--config"])
+        .arg(&cfg)
+        .args(["--reports"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("malformed config"), "stderr: {stderr}");
+}
+
+#[test]
+fn malformed_report_exits_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let report = tmp.path().join("demo.json");
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    fs::write(&report, "{not json").unwrap();
+    let out = Command::new(bin())
+        .args(["verify", "--config"])
+        .arg(&cfg)
+        .args(["--crate", "demo", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("malformed coverage report"), "stderr: {stderr}");
 }
