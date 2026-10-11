@@ -23,7 +23,10 @@ fn serve_one(status: u16, body: &'static str) -> (String, std::thread::JoinHandl
     let addr = server.server_addr().to_ip().expect("ip listener");
     let url = format!("http://{addr}");
     let handle = std::thread::spawn(move || {
-        let req = server.recv().expect("one request");
+        let req = server
+            .recv_timeout(Duration::from_secs(30))
+            .expect("recv")
+            .expect("one request within 30s");
         let ua = req
             .headers()
             .iter()
