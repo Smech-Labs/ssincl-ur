@@ -12,7 +12,9 @@ use pkg_format::{
     Capability, Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader,
     PayloadRef, ProvideAttrs, RegularFile, Signature,
 };
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, Resolver};
+use pkg_resolve::{
+    Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView,
+};
 
 fn reg(path: &str) -> FileEntry {
     FileEntry::Regular(RegularFile {
@@ -123,4 +125,22 @@ fn interpreter_shipped_by_self_is_satisfied_without_a_second_package() {
 
     let got = install(&repo, "bash").expect("self-satisfied");
     assert_eq!(got, vec![sel("bash", "bin", "5.2")]);
+}
+
+#[test]
+fn removing_the_interpreter_package_is_blocked_by_its_script_user() {
+    let state = StateView::from_manifests([
+        pkg("automake", "1.17", &["/usr/bin/perl"], &["/usr/bin/aclocal"]),
+        pkg("perl", "5.40", &[], &["/usr/bin/perl"]),
+    ]);
+    let err = Resolver::from_state(&state)
+        .resolve(&[Goal::Remove(PackageId::new("perl", "bin"))])
+        .unwrap_err();
+    match err {
+        ResolutionError::DependentBlocksRemoval { being_removed, dependent, .. } => {
+            assert_eq!(being_removed, PackageId::new("perl", "bin"));
+            assert_eq!(dependent, PackageId::new("automake", "bin"));
+        }
+        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+    }
 }
