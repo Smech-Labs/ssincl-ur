@@ -138,9 +138,7 @@ fn write_entry(buf: &mut Vec<u8>, ino: u32, name: &str, mode: u32, nlink: u32, d
 }
 
 fn pad4(buf: &mut Vec<u8>) {
-    while buf.len() % 4 != 0 {
-        buf.push(0);
-    }
+    buf.resize(buf.len().next_multiple_of(4), 0);
 }
 
 #[cfg(test)]
@@ -259,5 +257,62 @@ mod tests {
         let missing = dir.path().join("nope");
         let err = build(&out, &missing).unwrap_err();
         assert!(err.to_string().contains("nope"), "error did not name the path: {err}");
+    }
+
+    #[test]
+    fn each_header_check_refuses_on_its_own() {
+        let mut none = elf_with(1);
+        none[0x38..0x3a].copy_from_slice(&0u16.to_le_bytes());
+        assert!(!interp_of(&none[..64]).unwrap(), "a bare 64-byte header is enough");
+        assert!(interp_of(&none[..63]).is_err(), "one byte short of a header");
+        let mut magic = elf_with(1);
+        magic[1] = b'X';
+        assert!(interp_of(&magic).is_err());
+        let mut class32 = elf_with(1);
+        class32[4] = 1;
+        assert!(interp_of(&class32).is_err());
+        let mut big = elf_with(1);
+        big[5] = 2;
+        assert!(interp_of(&big).is_err());
+        assert!(interp_of(&elf_with(1)[..20]).is_err());
+    }
+
+    #[test]
+    fn header_fields_are_read_as_little_endian_pairs() {
+        let mut b = elf_with(PT_INTERP);
+        b[0x11] = 0xff;
+        assert!(interp_of(&b).unwrap(), "a processor-specific e_type is not the machine");
+    }
+
+    fn parse(bytes: &[u8]) -> Vec<(u32, u32, u32, String)> {
+        let field = |at: usize, i: usize| {
+            let h = std::str::from_utf8(&bytes[at + 6 + i * 8..at + 14 + i * 8]).unwrap();
+            u32::from_str_radix(h, 16).unwrap()
+        };
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let (ino, mode, nlink, size, namesize) =
+                (field(at, 0), field(at, 1), field(at, 4), field(at, 6), field(at, 11));
+            let name = String::from_utf8_lossy(&bytes[at + 110..at + 109 + namesize as usize]);
+            out.push((ino, mode, nlink, name.into_owned()));
+            at = (at + 110 + namesize as usize).next_multiple_of(4);
+            at = (at + size as usize).next_multiple_of(4);
+        }
+        out
+    }
+
+    #[test]
+    fn entries_are_numbered_from_one_and_only_directories_have_two_links() {
+        let (_d, out) = built();
+        let entries = parse(&std::fs::read(&out).unwrap());
+        let mut want: Vec<(u32, u32, u32, String)> = DIRS
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (i as u32 + 1, 0o040755, 2, d.to_string()))
+            .collect();
+        want.push((7, 0o100755, 1, "init".into()));
+        want.push((0, 0, 1, TRAILER.into()));
+        assert_eq!(entries, want);
     }
 }
