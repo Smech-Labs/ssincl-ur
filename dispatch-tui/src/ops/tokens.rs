@@ -226,6 +226,26 @@ mod tests {
     }
 
     #[test]
+    fn a_host_name_cannot_start_with_punctuation() {
+        let dir = keys();
+        for sub in ["-host", ".host"] {
+            let e = mint(dir.path(), &req(6, sub)).unwrap_err().to_string();
+            assert!(e.contains("not a host name"), "{sub}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_approving_role_needs_both_name_and_email() {
+        for (name, email) in [("Alice", ""), ("", "alice@example.org")] {
+            let mut r = req(2, "alice");
+            r.name = name.into();
+            r.email = email.into();
+            let w = mint(keys().path(), &r).unwrap().warning;
+            assert!(w.is_some_and(|w| w.contains("no name/email")), "{name:?} {email:?}");
+        }
+    }
+
+    #[test]
     fn a_legacy_seed_is_named_in_the_warning() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("auth-dev.seed.hex"), "11".repeat(32)).unwrap();
