@@ -7,8 +7,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use pkg_sign::PrivateKey;
 use pkg_tuf::{RoleName, Root, Signer};
+use sha2::{Digest, Sha256};
 use root_ceremony::cli::{run, Opts};
 use root_ceremony::keyfile::{self, KdfParams};
+use root_ceremony::paper::{self, Sheet};
 use root_ceremony::term::Term;
 use root_ceremony::Error;
 use zeroize::Zeroizing;
@@ -31,6 +33,8 @@ struct Human {
     /// Replace the answer to this sheet prompt.
     typo: Option<(String, String)>,
     interactive: bool,
+    /// Times each prompt was asked, so a retry loop that never ends fails.
+    asked: std::collections::BTreeMap<String, usize>,
 }
 
 impl Human {
@@ -58,6 +62,11 @@ impl Term for Human {
         self.said.push_str(prompt);
         self.said.push('\n');
         let label = prompt.trim_end_matches(": ").to_string();
+        let n = self.asked.entry(label.clone()).or_default();
+        *n += 1;
+        if *n > 5 {
+            return Err(Error::Usage(format!("test: {prompt:?} asked over and over")));
+        }
         if let Some((at, text)) = &self.typo {
             if *at == label {
                 let text = text.clone();
@@ -131,6 +140,7 @@ fn init_writes_both_sticks_and_both_sheets_restore_the_same_key() {
     let (s1, s2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let h = init(&[s1.path(), s2.path()]);
     let keyid = keyid_in(&h.said);
+    assert!(!h.said.contains("one --usb only"), "{}", h.said);
     let f1 = std::fs::read(s1.path().join(keyfile::FILE_NAME)).unwrap();
     assert_eq!(f1, std::fs::read(s2.path().join(keyfile::FILE_NAME)).unwrap());
     assert!(h.said.matches("<clear>").count() >= 5, "{}", h.said);
@@ -204,6 +214,54 @@ fn init_refuses_a_bad_passphrase_from_a_script_and_reasks_a_human() {
 }
 
 #[test]
+fn a_passphrase_of_exactly_twelve_characters_is_enough() {
+    let s1 = tempfile::tempdir().unwrap();
+    let a = args(&["init", "--usb", p(s1.path())]);
+    let eleven = "\u{e9}".repeat(11);
+    let mut h = Human::answering(&[&eleven, &eleven]);
+    assert!(run(&a, &mut h, &opts()).unwrap_err().to_string().contains("shorter than 12"));
+    let twelve = "\u{e9}".repeat(12);
+    let mut h = Human::answering(&[&twelve, &twelve, "", ""]);
+    h.copy = true;
+    run(&a, &mut h, &opts()).unwrap();
+    let mut c = Human::answering(&[&twelve]);
+    run(&args(&["check", "--key", p(&s1.path().join(keyfile::FILE_NAME))]), &mut c, &opts()).unwrap();
+    assert_eq!(keyid_in(&c.said), keyid_in(&h.said));
+}
+
+#[test]
+fn a_well_formed_line_that_was_not_shown_is_caught_at_the_table() {
+    let s1 = tempfile::tempdir().unwrap();
+    let a = args(&["init", "--usb", p(s1.path())]);
+    let zeros = paper::render_line(Sheet::A, 2, &[0; 4]);
+    let mut h = Human::answering(&[PASS, PASS, ""]);
+    h.copy = true;
+    h.typo = Some(("A2".into(), zeros.split_once(": ").unwrap().1.to_string()));
+    let e = run(&a, &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("sheet A line 2 is not what was shown"), "{e}");
+    assert!(!s1.path().join(keyfile::FILE_NAME).exists());
+}
+
+#[test]
+fn a_mistyped_sheet_line_fails_a_script_and_is_asked_again_of_a_human() {
+    let stick = tempfile::tempdir().unwrap();
+    let h = init(&[stick.path()]);
+    let keyid = keyid_in(&h.said);
+    let typo = Some(("B3".to_string(), "0000 0000 00".to_string()));
+
+    let mut script = Human { sheets: h.sheets.clone(), copy: true, typo: typo.clone(), ..Human::default() };
+    let e = run(&args(&["check", "--paper"]), &mut script, &opts()).unwrap_err().to_string();
+    assert!(e.contains("sheet B line 3"), "{e}");
+    assert!(!script.said.contains("type it again"), "{}", script.said);
+
+    let mut human = Human { sheets: h.sheets.clone(), copy: true, typo, interactive: true, ..Human::default() };
+    run(&args(&["check", "--paper"]), &mut human, &opts()).unwrap();
+    assert!(human.said.contains("sheet B line 3: checksum does not match"), "{}", human.said);
+    assert!(human.said.contains("; type it again."), "{}", human.said);
+    assert_eq!(keyid_in(&human.said), keyid);
+}
+
+#[test]
 fn a_miscopied_sheet_line_is_caught_at_the_table() {
     let s1 = tempfile::tempdir().unwrap();
     let a = args(&["init", "--usb", p(s1.path())]);
@@ -246,6 +304,8 @@ fn the_v1_cutover_then_a_clerk_rotation() {
     )
     .unwrap();
     let v2 = dir.path().join("2.root.json");
+    let v1_sha = hex::encode(Sha256::digest(std::fs::read(&v1).unwrap()));
+    assert!(s.said.contains(&format!("--root    sha256 {v1_sha} (compare")), "{}", s.said);
     assert!(s.said.contains("root      "), "{}", s.said);
     assert!(s.said.contains("needs a signature from version 1's root key"), "{}", s.said);
     assert!(s.said.contains("expires 2028-09-20T14:13:20Z"), "{}", s.said);
