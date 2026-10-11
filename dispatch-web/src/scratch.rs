@@ -763,6 +763,16 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         footprints_aged_past(closures, &[closure.to_string()], Duration::ZERO)[closure].0
     }
 
+    fn no_refresh_in_flight() {
+        for _ in 0..500 {
+            if !FOOTPRINT_REFRESHING.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("a footprint refresh never finished");
+    }
+
     fn settles_at(closures: &Path, closure: &str, want: i64) {
         for _ in 0..500 {
             if aged_count(closures, closure) == want {
@@ -776,6 +786,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn an_aged_footprint_is_served_stale_and_refreshed_each_time_it_ages() {
         let _serial = REFRESH_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+        no_refresh_in_flight();
         let closure = "footprint-cache-refresh";
         let tmp = tempfile::tempdir().unwrap();
         let closures = tmp.path().join("designer").join("closures");
@@ -791,6 +802,7 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     #[test]
     fn a_refresh_in_flight_holds_off_another() {
         let _serial = REFRESH_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+        no_refresh_in_flight();
         let closure = "footprint-cache-in-flight";
         let tmp = tempfile::tempdir().unwrap();
         let closures = tmp.path().join("designer").join("closures");
