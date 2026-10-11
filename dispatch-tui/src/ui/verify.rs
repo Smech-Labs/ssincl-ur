@@ -213,10 +213,7 @@ impl Verify {
                     // The report is still on screen; it should stop offering
                     // a retraction for what is already gone.
                     if let Run::Done { report, .. } = &mut self.run {
-                        for repo in report.repos.iter_mut().filter(|x| x.name == o.repo) {
-                            repo.missing
-                                .retain(|k| retract::Nvra::from_key(k).as_ref() != Some(&o.nvra));
-                        }
+                        forget(report, &o.repo, &o.nvra);
                     }
                 }
                 Err(e) => self.push(Line::Bad(format!("{} in {}: {e}", p.build.nvra, p.repo))),
@@ -325,9 +322,7 @@ impl Verify {
 
     fn push(&mut self, l: Line) {
         self.lines.push(l);
-        if self.lines.len() > SCROLLBACK {
-            self.lines.drain(..self.lines.len() - SCROLLBACK);
-        }
+        self.lines.drain(..self.lines.len().saturating_sub(SCROLLBACK));
     }
 
     pub fn frame(&self, cols: u16, rows: u16, out: &mut String) {
@@ -373,7 +368,7 @@ impl Verify {
                     w,
                 ));
                 out.push_str(&term::line(
-                    &bar(self.progress, w.saturating_sub(term::MARGIN * 2)),
+                    &bar(self.progress, w.saturating_sub(term::MARGINS)),
                     w,
                 ));
             }
@@ -532,6 +527,13 @@ impl Verify {
     }
 }
 
+/// Drop `nvra`'s keys from `repo`'s missing list.
+fn forget(report: &mut Report, repo: &str, nvra: &retract::Nvra) {
+    for r in report.repos.iter_mut().filter(|x| x.name == repo) {
+        r.missing.retain(|k| retract::Nvra::from_key(k).as_ref() != Some(nvra));
+    }
+}
+
 fn render_finding(f: &Finding) -> String {
     format!(
         "{} [{}] {}: {}",
@@ -562,7 +564,7 @@ fn human(bytes: u64) -> String {
 
 /// One `- ` item, wrapped under its own indent.
 fn bullet(out: &mut String, text: &str, colour: &str, w: usize) {
-    let room = w.saturating_sub(term::MARGIN * 2 + 2).max(8);
+    let room = w.saturating_sub(term::MARGINS + 2).max(8);
     for (i, l) in term::wrap(text, room).into_iter().enumerate() {
         let prefix = if i == 0 {
             format!("{}-{} ", term::DIM, term::RESET)
@@ -901,7 +903,7 @@ mod tests {
         let mut v = Verify::new(layout);
         v.key(term::Key::Char('v'), &empty_api());
         assert!(v.running());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while v.running() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(10));
             v.pump();
@@ -917,5 +919,56 @@ mod tests {
         assert_eq!(human(1536), "1.5K");
         assert_eq!(human(5 * 1024 * 1024 * 1024 * 1024 * 1024), "5120.0T");
         assert_eq!(bar((0, 0), 40), "");
+    }
+
+    #[test]
+    fn x_with_nothing_missing_plans_nothing() {
+        let mut v = done(&[]);
+        v.key(term::Key::Char('x'), &empty_api());
+        assert!(!v.armed());
+        assert_eq!(text(&v), "");
+    }
+
+    #[test]
+    fn a_clean_sweep_draws_no_missing_line_no_finding_count_and_no_scroll_hint() {
+        let f = frame_of(&done(&[]), 40);
+        assert!(!f.contains("missing from disk"), "{f}");
+        assert!(f.contains("\r\n  OUTPUT "), "{f}");
+        assert!(!f.contains("FINDING"), "{f}");
+        assert!(!f.contains("more line(s) below"), "{f}");
+    }
+
+    #[test]
+    fn a_retracted_build_leaves_only_its_own_repo_missing_list() {
+        const KEPT: &str = "pkgs/openssl/lib/3.5.7/1/x86_64/pkg-meta";
+        let mut v = done(&[GONE, KEPT, "junk"]);
+        let Run::Done { report, .. } = &mut v.run else { unreachable!() };
+        let mut other = report.repos[0].clone();
+        other.name = "Sandcastle-Other".to_string();
+        report.repos.push(other);
+        forget(report, "Sandcastle-Base", &Nvra::from_key(GONE).unwrap());
+        assert_eq!(report.repos[0].missing, [KEPT, "junk"]);
+        assert_eq!(report.repos[1].missing, [GONE, KEPT, "junk"]);
+    }
+
+    #[test]
+    fn the_progress_bar_is_the_done_fraction() {
+        assert_eq!(bar((1, 4), 20), crate::style::bar(0.25, "1/4", 20));
+        assert_eq!(bar((3, 4), 20), crate::style::bar(0.75, "3/4", 20));
+    }
+
+    #[test]
+    fn a_bullet_wraps_under_its_own_indent() {
+        let mut out = String::new();
+        bullet(&mut out, "aaaa bbbb cccc", term::RED, 16);
+        let red = term::RED;
+        let reset = term::RESET;
+        let dim = term::DIM;
+        assert_eq!(
+            out,
+            format!(
+                "  {dim}-{reset} {red}aaaa bbbb{reset}{reset}\r\n    {red}cccc{reset}{reset}\r\n"
+            )
+        );
     }
 }
