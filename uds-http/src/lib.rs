@@ -17,11 +17,16 @@ pub mod cli;
 mod error;
 #[cfg(feature = "fuzz")]
 pub mod fuzz;
+mod http_util;
 mod server;
 mod sse;
 
 pub use client::{Client, DEFAULT_MAX_BODY, DEFAULT_TIMEOUT, Response};
 pub use activation::listener_from_env;
 pub use error::Error;
+pub use http_util::{
+    MAX_REQUEST_BODY, MISSING_AUTHORIZATION, Refusal, authorization, guard, pct_decode,
+    pct_decode_bytes, query_param, query_param_decoded, read_body,
+};
 pub use server::{HttpResponse, ServerHandle, serve_unix};
 pub use tiny_http;

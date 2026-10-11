@@ -4410,6 +4410,7 @@ name = "uds-http"
 version = "0.0.0"
 dependencies = [
  "deploy-env",
+ "proptest",
  "tempfile",
  "thiserror 2.0.18",
  "tiny_http",
