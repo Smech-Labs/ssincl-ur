@@ -836,3 +836,22 @@ fn a_subpkg_the_system_does_not_have_is_not_bundled() {
     // ... and nothing is removed: the system never had them to lose.
     assert!(!plan.contains("remove:"), "{plan}");
 }
+
+/// Every bundle entry is buffered before a signature is checked, so the caps
+/// follow the file: a few KiB declaring a 300 MiB entry is refused up front,
+/// not read into memory under the format's 8 GiB per-entry ceiling.
+#[test]
+fn a_bundle_declaring_far_more_than_its_size_is_refused_unread() {
+    let env = Env::new();
+    let mut header = tar::Header::new_gnu();
+    header.set_path("data/00/00/bomb").unwrap();
+    header.set_size(300 << 20);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let mut raw = header.as_bytes().to_vec();
+    raw.extend(std::iter::repeat_n(0u8, 4096));
+    let packed = zstd::encode_all(&raw[..], 3).unwrap();
+    std::fs::write(env.bundle_path(), packed).unwrap();
+    let err = failed(&env.offline_upgrade(&env.trusted()));
+    assert!(err.contains("exceeds the per-entry cap"), "{err}");
+}

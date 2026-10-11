@@ -598,9 +598,26 @@ pub(crate) fn open_verified_bundle(
         path: path.to_path_buf(),
         source,
     })?;
+    let len = f
+        .metadata()
+        .map_err(|source| Error::Io { path: path.to_path_buf(), source })?
+        .len();
     let p = verbose::phase(format!("read {}", path.display()));
+    // Everything is buffered before a signature is checked, so the caps must
+    // follow the file, not the format's 64 GiB ceiling: a few KiB of zstd
+    // otherwise expand to gigabytes of zeroes under their honest hashes. The
+    // payloads are zstd already, so an honest bundle barely expands; the
+    // margin covers its metadata.
+    let cap = len.saturating_mul(4).saturating_add(256 << 20);
+    let defaults = pkg_tar::ReadOptions::default();
+    let options = pkg_tar::ReadOptions {
+        max_entry_bytes: defaults.max_entry_bytes.min(cap),
+        max_total_bytes: defaults.max_total_bytes.min(cap),
+        ..defaults
+    };
     // Structure, digests and sizes are checked on construction.
-    let reader = pkg_tar::read_bundle(f).map_err(|e| Error::Bundle(e.to_string()))?;
+    let reader =
+        pkg_tar::read_bundle_with(f, &options).map_err(|e| Error::Bundle(e.to_string()))?;
     let closure = reader.closure();
     p.done_with(format!(
         "{} manifest(s), {} payload(s)",

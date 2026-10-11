@@ -62,3 +62,5 @@ trycmd = "0.15"
 tiny_http = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { workspace = true }
+# Hand-built hostile bundles in tests/offline.rs.
+zstd = { workspace = true }

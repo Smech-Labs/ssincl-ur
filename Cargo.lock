@@ -2871,6 +2871,7 @@ dependencies = [
  "ureq",
  "version-stamp",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
