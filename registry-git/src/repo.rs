@@ -451,10 +451,10 @@ impl Repo {
                 // "<oid> missing" -- the path-set check above reports it.
                 continue;
             };
-            if rest.len() < size {
+            let Some(body) = rest.get(..size) else {
                 break;
-            }
-            out.insert(path.clone(), rest[..size].to_vec());
+            };
+            out.insert(path.clone(), body.to_vec());
             rest = &rest[size..];
             if rest.first() == Some(&b'\n') {
                 rest = &rest[1..];
