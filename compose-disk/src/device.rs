@@ -191,7 +191,7 @@ fn content_refusals(path: &Path) -> Result<Vec<Refusal>, Error> {
 
     if total > HEAD_BYTES {
         let start = total.saturating_sub(TAIL_BYTES);
-        let tail = read_at(&mut f, path, start, total - start)?;
+        let tail = read_at(&mut f, path, start, TAIL_BYTES)?;
         for (name, offset) in tail_signatures(&tail, start) {
             out.push(Refusal::Signature { name, offset });
         }
@@ -224,17 +224,10 @@ pub fn is_block_device(path: &Path) -> bool {
 fn read_at(f: &mut File, path: &Path, offset: u64, len: u64) -> Result<Vec<u8>, Error> {
     f.seek(SeekFrom::Start(offset))
         .map_err(|e| Error::io(path, e))?;
-    let mut buf = vec![0u8; len as usize];
-    let mut got = 0usize;
-    while got < buf.len() {
-        match f.read(&mut buf[got..]) {
-            Ok(0) => break,
-            Ok(n) => got += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(Error::io(path, e)),
-        }
-    }
-    buf.truncate(got);
+    let mut buf = Vec::new();
+    f.take(len)
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::io(path, e))?;
     Ok(buf)
 }
 
@@ -307,16 +300,24 @@ fn blockdev(op: &str, node: &Path) -> Result<(), Error> {
 /// Re-read the table, falling back to `partx --update` (BLKPG, which works on
 /// a busy disk but announces only what changed). `Some` is the warning.
 fn reread(disk: &Path) -> Option<String> {
+    reread_with(disk, || blockdev("--rereadpt", disk), REREAD_BACKOFF)
+}
+
+fn reread_with(
+    disk: &Path,
+    mut rereadpt: impl FnMut() -> Result<(), Error>,
+    backoff: Duration,
+) -> Option<String> {
     let mut refused = String::new();
     for attempt in 0..REREAD_TRIES {
-        match blockdev("--rereadpt", disk) {
+        match rereadpt() {
             Ok(()) => return None,
             Err(e) => refused = e.to_string(),
         }
         if !refused.contains("busy") || attempt + 1 == REREAD_TRIES {
             break;
         }
-        std::thread::sleep(REREAD_BACKOFF);
+        std::thread::sleep(backoff);
     }
     let partx = match Command::new("partx").arg("--update").arg(disk).output() {
         Ok(o) if o.status.success() => Ok(()),
@@ -531,12 +532,10 @@ fn head_signatures(head: &[u8]) -> Vec<(&'static str, u64)> {
 fn tail_signatures(tail: &[u8], base: u64) -> Vec<(&'static str, u64)> {
     const MD: [u8; 4] = [0xfc, 0x4e, 0x2b, 0xa9];
     let mut out = Vec::new();
-    let mut at = 0usize;
-    while at + MD.len() <= tail.len() {
-        if tail[at..at + MD.len()] == MD {
-            out.push(("linux_raid", base + at as u64));
+    for (i, sector) in tail.chunks(512).enumerate() {
+        if sector.starts_with(&MD) {
+            out.push(("linux_raid", base + (i * 512) as u64));
         }
-        at += 512;
     }
     out
 }
@@ -769,5 +768,147 @@ mod tests {
             .to_string(),
             "a partition of nvme0n1, not a whole disk"
         );
+    }
+
+    fn file_of(dir: &Path, len: u64, at: &[(u64, &[u8])]) -> PathBuf {
+        use std::io::Write;
+        let p = dir.join("disk");
+        let mut f = File::create(&p).unwrap();
+        f.set_len(len).unwrap();
+        for (off, bytes) in at {
+            f.seek(SeekFrom::Start(*off)).unwrap();
+            f.write_all(bytes).unwrap();
+        }
+        p
+    }
+
+    const MD_MAGIC: &[u8] = &[0xfc, 0x4e, 0x2b, 0xa9];
+
+    #[test]
+    fn a_file_is_refused_for_its_table_and_its_signatures() {
+        let t = tempfile::tempdir().unwrap();
+        let p = file_of(t.path(), 1 << 20, &[(512, b"EFI PART"), ((1 << 20) - 512, MD_MAGIC)]);
+        assert_eq!(
+            inspect(&p).unwrap(),
+            [
+                Refusal::NotBlockDevice,
+                Refusal::PartitionTable { kind: "GPT" },
+                Refusal::Signature { name: "linux_raid", offset: (1 << 20) - 512 },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tail_is_scanned_only_past_the_head() {
+        let t = tempfile::tempdir().unwrap();
+        let p = file_of(t.path(), HEAD_BYTES, &[(HEAD_BYTES - TAIL_BYTES, MD_MAGIC)]);
+        assert_eq!(content_refusals(&p).unwrap(), []);
+        let p = file_of(t.path(), 0, &[]);
+        assert_eq!(content_refusals(&p).unwrap(), []);
+    }
+
+    #[test]
+    fn read_at_returns_what_is_there_and_stops_at_the_end() {
+        let t = tempfile::tempdir().unwrap();
+        let p = file_of(t.path(), 8, &[(0, b"abcdefgh")]);
+        let mut f = File::open(&p).unwrap();
+        assert_eq!(read_at(&mut f, &p, 2, 3).unwrap(), b"cde");
+        assert_eq!(read_at(&mut f, &p, 6, 10).unwrap(), b"gh");
+        assert_eq!(read_at(&mut f, &p, 9, 4).unwrap(), b"");
+    }
+
+    #[test]
+    fn an_md_superblock_is_found_on_sector_boundaries_only() {
+        let mut tail = zeros(4 * 512 + 2);
+        tail[512..516].copy_from_slice(MD_MAGIC);
+        tail[3 * 512..3 * 512 + 4].copy_from_slice(MD_MAGIC);
+        tail[2 * 512 + 8..2 * 512 + 12].copy_from_slice(MD_MAGIC);
+        assert_eq!(
+            tail_signatures(&tail, 1000),
+            [("linux_raid", 1512), ("linux_raid", 2536)]
+        );
+    }
+
+    fn mbr(slot: usize, sig: (u8, u8)) -> Vec<u8> {
+        let mut head = zeros(HEAD_BYTES as usize);
+        head[446 + slot * 16 + 4] = 0x83;
+        head[510] = sig.0;
+        head[511] = sig.1;
+        head
+    }
+
+    #[test]
+    fn an_mbr_needs_both_signature_bytes_and_a_used_slot() {
+        assert_eq!(partition_table(&mbr(3, (0x55, 0xaa))), Some("MBR"));
+        assert_eq!(partition_table(&mbr(1, (0x55, 0xaa))), Some("MBR"));
+        assert_eq!(partition_table(&mbr(3, (0x55, 0))), None);
+        assert_eq!(partition_table(&mbr(3, (0, 0xaa))), None);
+        assert_eq!(partition_table(&mbr(3, (0, 0))), None);
+    }
+
+    #[test]
+    fn sysfs_names_a_device_by_its_major_and_minor() {
+        assert_eq!(sysfs_dir(makedev(259, 3)), Path::new("/sys/dev/block/259:3"));
+        let t = tempfile::tempdir().unwrap();
+        let dev = t.path().join("dev");
+        std::fs::write(&dev, "259:3\n").unwrap();
+        assert_eq!(read_dev(&dev), Some(makedev(259, 3)));
+        std::fs::create_dir_all(t.path().join("holders/dm-1")).unwrap();
+        std::fs::create_dir_all(t.path().join("holders/dm-0")).unwrap();
+        assert_eq!(holders(t.path()), ["dm-0", "dm-1"]);
+        assert!(holders(&t.path().join("absent")).is_empty());
+    }
+
+    #[test]
+    fn a_regular_file_has_no_partition_nodes() {
+        let t = tempfile::tempdir().unwrap();
+        let p = file_of(t.path(), 512, &[]);
+        assert_eq!(partition_node(&p, 1).unwrap(), None);
+        assert!(blockdev("--getsize64", &t.path().join("absent")).is_err());
+    }
+
+    fn busy() -> Result<(), Error> {
+        Err(Error::Tool {
+            tool: "blockdev".into(),
+            code: 1,
+            stderr: "Device or resource busy".into(),
+        })
+    }
+
+    #[test]
+    fn a_busy_reread_is_retried_and_any_other_refusal_is_not() {
+        let t = tempfile::tempdir().unwrap();
+        let disk = t.path().join("absent");
+        let calls = std::cell::Cell::new(0);
+        let count = |r: fn() -> Result<(), Error>| {
+            calls.set(0);
+            let w = reread_with(&disk, || { calls.set(calls.get() + 1); r() }, Duration::ZERO);
+            (calls.get(), w)
+        };
+        assert_eq!(count(|| Ok(())), (1, None));
+        let (n, w) = count(busy);
+        assert_eq!(n, REREAD_TRIES);
+        let w = w.expect("a warning");
+        assert!(w.contains("busy") && w.contains(&disk.display().to_string()), "{w}");
+        assert!(w.contains("partx --update failed too"), "{w}");
+        let (n, w) = count(|| Err(Error::Layout("no such ioctl".into())));
+        assert_eq!(n, 1);
+        assert!(w.expect("a warning").contains("no such ioctl"));
+    }
+
+    #[test]
+    fn a_gpt_header_is_found_in_a_head_too_short_for_the_second_lba() {
+        let mut head = zeros(520);
+        head[512..520].copy_from_slice(b"EFI PART");
+        assert_eq!(partition_table(&head), Some("GPT"));
+    }
+
+    #[test]
+    fn a_reread_that_cannot_run_is_a_warning_naming_the_disk() {
+        let t = tempfile::tempdir().unwrap();
+        let disk = t.path().join("absent");
+        let w = reread(&disk).expect("a warning");
+        assert!(w.contains(&disk.display().to_string()), "{w}");
+        assert!(w.contains("partx --update failed too"), "{w}");
     }
 }
