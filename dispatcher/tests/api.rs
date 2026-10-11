@@ -5141,6 +5141,10 @@ async fn repro_test_run_is_published_read_back_and_completed_by_its_blob() {
     let pretty = serde_json::to_vec_pretty(&report).unwrap();
     let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, pretty).await;
     assert_eq!(status, StatusCode::OK, "an identical replay changes nothing");
+    let (_, body) = itest_get(&fx, &rtest_run_uri(ITEST_RUN_A), &viewer).await;
+    let run: autobuilder_api::ReproTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(!run.summary.complete, "the log is not uploaded yet");
+    assert!(run.artifacts_present.is_empty());
 
     let blob = format!("/api/v1/repro-tests/blobs/{}", sha256_hex(REBUILD_LOG));
     let mut forged = REBUILD_LOG.to_vec();
@@ -5159,6 +5163,11 @@ async fn repro_test_run_is_published_read_back_and_completed_by_its_blob() {
     assert_eq!(run.summary.host, "lab-1");
     assert_eq!((run.summary.counts.reproduced, run.summary.counts.diverged), (1, 1));
     assert!(run.summary.complete);
+    assert_eq!(run.artifacts_present, ["rebuild.log"]);
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ingest: autobuilder_api::ReproTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert!(ingest.missing.is_empty() && ingest.complete, "a stored blob is not missing: {ingest:?}");
 
     let req = Request::builder()
         .uri(format!("{}/artifacts/rebuild.log", rtest_run_uri(ITEST_RUN_A)))
@@ -5181,6 +5190,9 @@ async fn repro_test_run_is_published_read_back_and_completed_by_its_blob() {
     assert_eq!(builds.len(), 1);
     assert_eq!(builds[0].name, "jq");
     assert_eq!(builds[0].pairs[0].run_id, ITEST_RUN_A);
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/builds?name=cpio", &viewer).await;
+    let builds: Vec<autobuilder_api::ReproTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["cpio"]);
 
     let (_, body) = itest_get(&fx, &format!("/api/v1/repro-tests/builds/{cpio}"), &viewer).await;
     let history: Vec<autobuilder_api::ReproTestBuildResult> = serde_json::from_slice(&body).unwrap();
