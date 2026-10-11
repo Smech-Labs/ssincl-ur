@@ -137,8 +137,13 @@ struct StaticServer {
     hits: Arc<Mutex<Vec<String>>>,
     /// Bare status answers, path -> (code, one-shot).
     statuses: Arc<Mutex<std::collections::HashMap<String, (u16, bool)>>>,
+    /// The next request to a path is parked: the server reports its arrival
+    /// and answers it only once the test releases it.
+    holds: Arc<Mutex<Holds>>,
     _shutdown: mpsc::Sender<()>,
 }
+
+type Holds = std::collections::HashMap<String, (mpsc::Sender<()>, mpsc::Receiver<()>)>;
 
 impl StaticServer {
     fn new(root: PathBuf) -> Self {
@@ -156,6 +161,8 @@ impl StaticServer {
         let statuses: Arc<Mutex<std::collections::HashMap<String, (u16, bool)>>> =
             Arc::new(Mutex::new(std::collections::HashMap::new()));
         let statuses_thread = statuses.clone();
+        let holds: Arc<Mutex<Holds>> = Arc::new(Mutex::new(Holds::new()));
+        let holds_thread = holds.clone();
         let (tx, rx) = mpsc::channel::<()>();
         thread::spawn(move || loop {
             if rx.try_recv().is_ok() {
@@ -169,6 +176,18 @@ impl StaticServer {
                     }
                     let url = req.url().to_string();
                     hits_thread.lock().unwrap().push(url.clone());
+                    if let Some((arrived, release)) = holds_thread.lock().unwrap().remove(&url) {
+                        let path = root.join(url.trim_start_matches('/'));
+                        thread::spawn(move || {
+                            let _ = arrived.send(());
+                            let _ = release.recv();
+                            let _ = match std::fs::read(&path) {
+                                Ok(bytes) => req.respond(Response::from_data(bytes)),
+                                Err(_) => req.respond(Response::empty(404)),
+                            };
+                        });
+                        continue;
+                    }
                     let status = {
                         let mut map = statuses_thread.lock().unwrap();
                         match map.get(&url).copied() {
@@ -214,6 +233,7 @@ impl StaticServer {
             once,
             hits,
             statuses,
+            holds,
             _shutdown: tx,
         }
     }
@@ -237,6 +257,18 @@ impl StaticServer {
             .lock()
             .unwrap()
             .insert(url_path.to_string(), (code, once));
+    }
+
+    /// Park the next request to `url_path`: returns the receiver that fires
+    /// when it arrives and the sender that lets it be answered.
+    fn hold(&self, url_path: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        self.holds
+            .lock()
+            .unwrap()
+            .insert(url_path.to_string(), (arrived_tx, release_rx));
+        (arrived_rx, release_tx)
     }
 
     fn take_hits(&self) -> Vec<String> {
@@ -1450,6 +1482,35 @@ fn a_root_without_consistent_snapshots_reads_only_the_legacy_names() {
     assert!(hits.iter().any(|h| h == "/metadata/archive.json"), "{hits:?}");
     let hashed = format!("/metadata/{archive_sha}.archive.json");
     assert!(!hits.contains(&hashed), "{hashed} fetched: {hits:?}");
+}
+
+// Two reads racing on one client: the refresh that pins its timestamp second
+// has to follow the instant the first pinned, not the chain it verified.
+#[test]
+fn a_refresh_that_loses_the_timestamp_race_follows_the_winner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let old_bytes = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+    let old = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&old_bytes).unwrap().signed;
+    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    server.override_once("/metadata/timestamp.json", old_bytes);
+    let snapshot = old.meta["snapshot.json"].version;
+    let (arrived, release) = server.hold(&format!("/metadata/{snapshot}.snapshot.json"));
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    let (view, winner) = thread::scope(|s| {
+        let loser = s.spawn(|| client.refresh());
+        arrived.recv().unwrap();
+        let (_, winner) = client.fetch_timestamp().unwrap();
+        release.send(()).unwrap();
+        (loser.join().unwrap().expect("refresh"), winner)
+    });
+    assert!(winner.version > old.version);
+    assert_eq!(view.verified.timestamp.version, winner.version);
+    assert_eq!(view.verified.snapshot.version, winner.meta["snapshot.json"].version);
 }
 
 #[test]
