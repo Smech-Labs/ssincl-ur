@@ -53,9 +53,7 @@ pub fn build_elf64_dlopen(payloads: &[&str]) -> Vec<u8> {
         note.extend_from_slice(b"FDO\0");
         note.extend_from_slice(json.as_bytes());
         note.push(0);
-        while note.len() % 4 != 0 {
-            note.push(0);
-        }
+        note.resize(note.len().next_multiple_of(4), 0);
     }
 
     let shstr_off = 64u64;

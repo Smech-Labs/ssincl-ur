@@ -538,9 +538,21 @@ fn dlopen_notes_reads_systemd_when_installed() {
 #[cfg(feature = "fixtures")]
 #[test]
 fn dlopen_fixture_round_trips() {
-    let bytes = elf_read::fixtures::build_elf64_dlopen(&["[1]", r#"[{"soname":["libz.so.1"]}]"#]);
-    assert_eq!(
-        dlopen_notes(&bytes).unwrap(),
-        vec!["[1]".to_string(), r#"[{"soname":["libz.so.1"]}]"#.to_string()]
-    );
+    let payloads = ["[1]", "[12]", r#"[{"soname":["libz.so.1"]}]"#];
+    let bytes = elf_read::fixtures::build_elf64_dlopen(&payloads);
+    assert_eq!(dlopen_notes(&bytes).unwrap(), payloads);
+}
+
+#[cfg(feature = "fixtures")]
+#[test]
+fn dynamic_fixtures_round_trip_at_both_widths() {
+    use elf_read::fixtures::{build_elf32, build_elf64};
+    for build in [build_elf64, build_elf32] {
+        let bytes = build(Some("libfoo.so.1"), &["libc.so.6", "libm.so.6"]);
+        let info = dynamic_deps(&bytes).unwrap();
+        assert_eq!(info.soname.as_deref(), Some("libfoo.so.1"));
+        assert_eq!(info.needed, ["libc.so.6", "libm.so.6"]);
+        let bare = dynamic_deps(&build(None, &["libz.so.1"])).unwrap();
+        assert_eq!((bare.soname, bare.needed), (None, vec!["libz.so.1".to_string()]));
+    }
 }
