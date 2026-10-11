@@ -114,6 +114,12 @@ pub enum Error {
         algorithm: String,
     },
 
+    #[error("role {role} meta[{filename}] lists an empty hashes map")]
+    MetaHashesEmpty {
+        role: &'static str,
+        filename: &'static str,
+    },
+
     #[error("unsupported hash algorithm: {0}")]
     UnsupportedHashAlgorithm(String),
 

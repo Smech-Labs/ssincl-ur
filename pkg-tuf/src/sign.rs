@@ -64,6 +64,9 @@ impl Signer {
 /// `root` for that role. Returns the number of valid signatures counted (which
 /// will be >= threshold on success).
 pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Error> {
+    // Snapshot and timestamp share a shape; only `_type` tells them apart
+    // for an envelope that did not come through `Signed::parse`.
+    envelope.signed.check_type()?;
     let role_name = T::NAME;
     let entry = root.role(role_name)?;
     if entry.threshold == 0 {
@@ -107,6 +110,9 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
     // Counted by physical key, not keyid: a threshold is a number of signers.
     let mut counted: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut rejected = Vec::new();
+    // One verify per key: a key repeated with bad signatures is otherwise an
+    // Ed25519 verify per copy, as many as the file can carry.
+    let mut tried: BTreeSet<[u8; 32]> = BTreeSet::new();
 
     for sig in &envelope.signatures {
         let short = sig.keyid.get(..16).unwrap_or(&sig.keyid);
@@ -114,7 +120,7 @@ pub fn verify_role<T: Role>(root: &Root, envelope: &Signed<T>) -> Result<u32, Er
             rejected.push(format!("{short}: not a {} key", role_name.as_str()));
             continue;
         };
-        if counted.contains(pubkey.as_bytes()) {
+        if !tried.insert(*pubkey.as_bytes()) {
             continue;
         }
         let Ok(sig_bytes) = Signature::from_hex(&sig.sig) else {

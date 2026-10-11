@@ -93,6 +93,14 @@ fn check_meta_binding(
         });
     }
 
+    // Absent hashes are a version-only binding; an empty map claims a hash
+    // binding and checks nothing.
+    if entry.hashes.as_ref().is_some_and(|h| h.is_empty()) {
+        return Err(Error::MetaHashesEmpty {
+            role: parent_role,
+            filename: child_filename,
+        });
+    }
     if let Some(hash_map) = &entry.hashes
         && let Some(alg) = hashes::first_mismatch(hash_map, child_bytes)?
     {
