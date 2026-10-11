@@ -60,16 +60,6 @@ pub struct CheckResult {
     pub extra: BTreeMap<String, i64>,
 }
 
-impl CheckResult {
-    /// The probe has no check command -- nothing was run.
-    pub fn no_suite() -> CheckResult {
-        CheckResult {
-            status: CheckStatus::NoSuite,
-            ..CheckResult::default()
-        }
-    }
-}
-
 /// Turn a finished check run into a [`CheckResult`].
 ///
 /// `success`/`timed_out` come from the sandbox exit; `stdout`/`stderr`
@@ -1100,11 +1090,6 @@ make[1]: Leaving directory '/build/build/src'
 ";
         let r = classify("autotools", out, b"", true, false);
         assert_eq!(r.status, CheckStatus::ParseError);
-    }
-
-    #[test]
-    fn no_suite_helper() {
-        assert_eq!(CheckResult::no_suite().status, CheckStatus::NoSuite);
     }
 
     // ---- TAP + prove ----
