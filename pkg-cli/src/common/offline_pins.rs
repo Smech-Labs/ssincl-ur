@@ -126,13 +126,15 @@ impl PinsFile {
     }
 
     /// Each key that signed what a system runs, with the package names it
-    /// signed: what the key is trusted for on a bundle.
+    /// signed: what the key is trusted for on a bundle. A manifest whose
+    /// signature does not verify under its own key -- one a path repo or
+    /// `--no-verify` let in -- vouches for nothing.
     pub fn owners_of<'a, I>(installed: I) -> BTreeMap<String, BTreeSet<String>>
     where
         I: IntoIterator<Item = &'a pkg_format::Manifest>,
     {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for m in installed {
+        for m in installed.into_iter().filter(|m| self_signed(m)) {
             out.entry(m.signature.public_key.clone())
                 .or_default()
                 .insert(m.package.name.clone());
@@ -148,6 +150,7 @@ impl PinsFile {
     {
         installed
             .into_iter()
+            .filter(|m| self_signed(m))
             .map(|m| m.signature.public_key.clone())
             .collect()
     }
@@ -301,6 +304,19 @@ pub fn exported_epoch() -> i64 {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64)
     })
+}
+
+/// Whether `m`'s signature verifies under the key it names. Says nothing
+/// about whether that key is trusted; only that the manifest is what its
+/// signer signed.
+fn self_signed(m: &pkg_format::Manifest) -> bool {
+    let (Ok(key), Ok(sig)) = (
+        pkg_sign::decode_pubkey(&m.signature.public_key),
+        pkg_sign::Signature::from_hex(&m.signature.value),
+    ) else {
+        return false;
+    };
+    pkg_sign::verify(&key, m, &sig).is_ok()
 }
 
 #[cfg(test)]

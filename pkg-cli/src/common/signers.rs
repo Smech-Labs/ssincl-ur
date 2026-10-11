@@ -149,14 +149,25 @@ mod tests {
         }
     }
 
+    fn signed(name: &str, key: &pkg_sign::PrivateKey) -> pkg_format::Manifest {
+        let mut m = manifest(name, &pkg_sign::encode_pubkey(&key.public_key()));
+        m.signature.value = pkg_sign::sign(key, &m).to_hex();
+        m
+    }
+
+    // A manifest whose signature does not verify under its own key -- what a
+    // path repo or --no-verify let in -- must not make its key a signer.
     #[test]
     fn each_installed_key_is_learned_with_the_names_it_signed() {
         let tmp = tempfile::tempdir().unwrap();
-        let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+        let (ka, kb) = (pkg_sign::generate().1, pkg_sign::generate().1);
+        let (a, b) = (pkg_sign::encode_pubkey(&ka.public_key()), pkg_sign::encode_pubkey(&kb.public_key()));
+        let junk = "cc".repeat(32);
         let mut state = pkg_state::open(tmp.path()).unwrap();
         let mut tx = state.begin_transaction().unwrap();
-        tx.add(manifest("glibc", &a)).unwrap();
-        tx.add(manifest("hello", &b)).unwrap();
+        tx.add(signed("glibc", &ka)).unwrap();
+        tx.add(signed("hello", &kb)).unwrap();
+        tx.add(manifest("planted", &junk)).unwrap();
         tx.commit().unwrap();
         drop(state);
 
@@ -165,6 +176,7 @@ mod tests {
         let owners = installed_owners(&ctx).unwrap();
         assert_eq!(owners[&a], BTreeSet::from(["glibc".to_string()]));
         assert_eq!(owners[&b], BTreeSet::from(["hello".to_string()]));
+        assert!(!owners.contains_key(&junk));
     }
 
     /// A state that cannot be read is not an empty system: with no key given
