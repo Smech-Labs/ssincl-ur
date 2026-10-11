@@ -1295,10 +1295,11 @@ mod tests {
 
     #[test]
     fn events_newest_first_and_missing_table_is_empty() {
-        const SCHEMA2: &str = include_str!("../../upstream-watcher/migrations/0002_events.sql");
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        let conn = db(root); // 0001 only -- no events table yet
+        std::fs::create_dir_all(db_file(root).parent().unwrap()).unwrap();
+        let conn = Connection::open(db_file(root)).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
         // A pre-0002 DB reads as empty history, not an error.
         assert!(load_upstream_events(root, "acl").unwrap().unwrap().events.is_empty());
         conn.execute_batch(SCHEMA2).unwrap();
@@ -1325,9 +1326,41 @@ mod tests {
     #[test]
     fn age_buckets_to_weeks() {
         assert_eq!(age(100 + 59, 100), "59s");
+        assert_eq!(age(100 + 60, 100), "1m");
         assert_eq!(age(100 + 3600, 100), "1h");
         assert_eq!(age(100 + 86_400, 100), "1d");
         assert_eq!(age(100 + 604_800, 100), "1w");
         assert_eq!(age(100 + 3 * 604_800, 100), "3w");
+    }
+
+    #[test]
+    fn now_unix_is_the_wall_clock() {
+        assert!(now_unix() > 1_700_000_000);
+    }
+
+    #[test]
+    fn a_param_without_an_extra_is_labelled_with_the_param() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        insert(&conn, "a", "watched", "github", Some("o/r"), None, None, None, None, None, None, None);
+        insert(&conn, "b", "watched", "github", Some("o/r"), Some("tags"), None, None, None, None, None, None);
+        insert(&conn, "c", "watched", "github", None, None, None, None, None, None, None, None);
+        let rows = read_rows(&conn).unwrap();
+        let label = |n: &str| backend_label(rows.iter().find(|r| r.name == n).unwrap());
+        assert_eq!(label("a"), "github o/r");
+        assert_eq!(label("b"), "github o/r (tags)");
+        assert_eq!(label("c"), "github");
+    }
+
+    #[test]
+    fn only_the_retire_reason_and_an_unreadable_recipe_fail_a_pkgversion_read() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = db(d.path());
+        planted(&conn, d.path(), "held", "2.0", Some("curator: held"));
+        assert_eq!(published_version(&conn, "held").unwrap(), "2.0");
+        planted(&conn, d.path(), "broken", "1.0", None);
+        std::fs::remove_file(d.path().join("recipes/broken/recipe.toml")).unwrap();
+        let e = published_version(&conn, "broken").unwrap_err();
+        assert!(e.contains("cannot read") && e.ends_with("broken/recipe.toml"), "{e}");
     }
 }
