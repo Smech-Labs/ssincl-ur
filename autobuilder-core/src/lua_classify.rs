@@ -508,4 +508,33 @@ mod tests {
         let err = run_lua_classify(&script("this is not lua("), &[], &[]).unwrap_err();
         assert!(matches!(err, Error::LuaClassify { .. }));
     }
+
+    #[test]
+    fn the_memory_cap_admits_an_eight_mib_string() {
+        let src = r#"
+            local s = string.rep("x", 8 * 1024 * 1024)
+            emit_warning(tostring(#s))
+        "#;
+        let result = run_lua_classify(&script(src), &[], &[]).unwrap();
+        assert_eq!(result.warnings, vec!["overrides.lua: 8388608".to_string()]);
+    }
+
+    #[test]
+    fn subpkg_name_length_cap_is_256_bytes() {
+        assert_eq!(subpkg_name_problem(&"a".repeat(256)), None);
+        assert_eq!(subpkg_name_problem(&"a".repeat(257)), Some("longer than 256 bytes"));
+    }
+
+    #[test]
+    fn provides_alone_or_conflicts_alone_each_warn() {
+        let files = vec![regular("/usr/lib/libx.so")];
+        for deps in ["{ provides = { z = \"\" } }", "{ conflicts = { w = \"\" } }"] {
+            let src = format!(r#"emit_package("x", {{"/usr/lib/libx.so"}}, {deps})"#);
+            let result = run_lua_classify(&script(&src), &files, &[]).unwrap();
+            assert_eq!(result.warnings.len(), 1, "{deps}: {:?}", result.warnings);
+        }
+        let src = r#"emit_package("x", {"/usr/lib/libx.so"}, { requires = { y = "" } })"#;
+        let result = run_lua_classify(&script(src), &files, &[]).unwrap();
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    }
 }
