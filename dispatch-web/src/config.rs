@@ -152,6 +152,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unreadable_dispatch_toml_is_an_error_and_a_missing_one_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = Config::default();
+        assert!(matches!(apply_web_section(&mut c, d.path()), Err(Error::ConfigRead { .. })));
+        apply_web_section(&mut c, &d.path().join("absent.toml")).unwrap();
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
     fn defaults_round_trip() {
         let c = Config::default();
         let s = toml::to_string(&c).unwrap();
