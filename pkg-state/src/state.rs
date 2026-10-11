@@ -698,6 +698,66 @@ mod tests {
     }
 
     #[test]
+    fn staging_stamp_is_none_only_for_an_absent_staging_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        assert!(staging_stamp(&tmp.path().join(STAGING_DIR)).unwrap().is_none());
+        let file = tmp.path().join("file");
+        fs::write(&file, b"x").unwrap();
+        let res = staging_stamp(&file.join(STAGING_DIR));
+        assert!(matches!(res, Err(Error::Io { .. })), "ENOTDIR is not absent");
+    }
+
+    #[test]
+    fn txn_dirs_skips_a_file_named_like_a_txn() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        fs::create_dir(tmp.path().join("txn-1-0")).unwrap();
+        fs::write(tmp.path().join("txn-2-0"), b"x").unwrap();
+        fs::create_dir(tmp.path().join("other")).unwrap();
+        assert_eq!(txn_dirs(tmp.path()).unwrap(), [tmp.path().join("txn-1-0")]);
+    }
+
+    #[test]
+    fn drop_roots_tolerates_only_an_absent_roots_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let txn = root.join("txn-1-0");
+        fs::create_dir(&txn).unwrap();
+        let plan = Plan {
+            adds: vec![],
+            removes: vec![],
+            roots: Some(crate::journal::RootsPlan { existed: false }),
+        };
+        roll_back_per_plan(&txn, root, &plan).expect("no roots.toml to drop");
+        fs::write(root.join(ROOTS_FILE), b"").unwrap();
+        roll_back_per_plan(&txn, root, &plan).unwrap();
+        assert!(!root.join(ROOTS_FILE).exists());
+        fs::create_dir(root.join(ROOTS_FILE)).unwrap();
+        let err = roll_back_per_plan(&txn, root, &plan).expect_err("EISDIR is not absent");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn retire_txn_dir_stops_at_a_plan_it_cannot_remove() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let txn = tmp.path().join("txn-1-0");
+        fs::create_dir_all(txn.join(PLAN_FILE)).unwrap();
+        let err = retire_txn_dir(&txn).expect_err("EISDIR is not an absent plan");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+        assert!(txn.join(PLAN_FILE).is_dir());
+        fs::remove_dir(txn.join(PLAN_FILE)).unwrap();
+        retire_txn_dir(&txn).expect("no plan to remove");
+        assert!(!txn.exists());
+    }
+
+    #[test]
+    fn load_all_surfaces_an_unreadable_manifest() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("pkg/bin").join(MANIFEST_FILE)).unwrap();
+        let err = load_all(tmp.path()).expect_err("EISDIR is not a vanished manifest");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
     fn check_same_filesystem_surfaces_metadata_errors() {
         // The same-filesystem precondition cannot be silently skipped: if
         // either path can't be stat'd the check must error rather than
