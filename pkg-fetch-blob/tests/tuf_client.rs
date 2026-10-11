@@ -2345,3 +2345,81 @@ fn a_rotation_that_only_adds_a_key_does_not_reopen_a_replay_window() {
     let err = victim.refresh().expect_err("a replayed older set must be refused");
     assert!(err.to_string().contains("went backwards"), "{err}");
 }
+
+
+fn read_signed<T: pkg_tuf::Role>(repo: &Path, name: &str) -> pkg_tuf::Signed<T> {
+    pkg_tuf::Signed::<T>::parse(&std::fs::read(repo.join("metadata").join(name)).unwrap()).unwrap()
+}
+
+fn bind(meta: &mut pkg_tuf::MetaFile, bytes: &[u8]) {
+    meta.length = Some(bytes.len() as u64);
+    meta.hashes = Some([("sha256".to_string(), sha256_hex(bytes))].into_iter().collect());
+}
+
+/// The operator re-signs targets/snapshot/timestamp consistently (hashes
+/// re-bound), with the given expiries. Writes both versioned and legacy names.
+fn resign_consistent(
+    repo: &Path,
+    signer: &pkg_tuf::Signer,
+    snapshot_expires: Option<&str>,
+    targets_expires: Option<&str>,
+) {
+    let ts_env = read_signed::<pkg_tuf::Timestamp>(repo, "timestamp.json");
+    let snap_env = read_signed::<pkg_tuf::Snapshot>(repo, "snapshot.json");
+    let tg_env = read_signed::<pkg_tuf::Targets>(repo, "targets.json");
+    let mut tg = tg_env.signed;
+    if let Some(e) = targets_expires {
+        tg.expires = e.to_string();
+    }
+    let tg_bytes = signer.sign_role(tg.clone()).unwrap().to_json_bytes().unwrap();
+    let mut snap = snap_env.signed;
+    if let Some(e) = snapshot_expires {
+        snap.expires = e.to_string();
+    }
+    bind(snap.meta.get_mut("targets.json").unwrap(), &tg_bytes);
+    let snap_bytes = signer.sign_role(snap.clone()).unwrap().to_json_bytes().unwrap();
+    let mut ts = ts_env.signed;
+    bind(ts.meta.get_mut("snapshot.json").unwrap(), &snap_bytes);
+    let ts_bytes = signer.sign_role(ts).unwrap().to_json_bytes().unwrap();
+    let md = repo.join("metadata");
+    std::fs::write(md.join("targets.json"), &tg_bytes).unwrap();
+    std::fs::write(md.join(format!("{}.targets.json", tg.version)), &tg_bytes).unwrap();
+    std::fs::write(md.join("snapshot.json"), &snap_bytes).unwrap();
+    std::fs::write(md.join(format!("{}.snapshot.json", snap.version)), &snap_bytes).unwrap();
+    std::fs::write(md.join("timestamp.json"), &ts_bytes).unwrap();
+}
+
+
+/// A producer that re-signs only the timestamp keeps pinning a snapshot or
+/// targets that expired; check_freshness covers all four roles, not just
+/// the timestamp.
+#[test]
+fn a_fresh_timestamp_over_an_expired_snapshot_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    resign_consistent(tmp.path(), &signer, Some("2020-01-01T00:00:00Z"), None);
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let err = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .refresh()
+        .expect_err("expired snapshot must be refused");
+    assert!(format!("{err}").contains("snapshot") && format!("{err}").contains("expired"), "{err}");
+}
+
+#[test]
+fn a_fresh_chain_over_an_expired_targets_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    resign_consistent(tmp.path(), &signer, None, Some("2020-01-01T00:00:00Z"));
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+    let err = warm_capable(&server.base_url, &root_bytes, cache_dir.path())
+        .fetch_target_cached(&cache, "metadata/provisional_pins.json")
+        .expect_err("expired targets must be refused");
+    assert!(format!("{err}").contains("targets") && format!("{err}").contains("expired"), "{err}");
+}
