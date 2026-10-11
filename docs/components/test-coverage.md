@@ -52,10 +52,10 @@ pub struct Config { defaults: Defaults, crates: BTreeMap<String, CrateThreshold>
 pub struct Defaults { metrics: Vec<Metric>, fail_under: f64 }
 pub struct CrateThreshold { floor: f64 }
 pub struct CoverageReport { regions, lines, functions, branches: MetricSummary }
-pub struct MetricSummary { count: u64, covered: u64, percent: f64 }
+pub struct MetricSummary { count: u64, covered: u64 }      // percent() -> Option<f64>
 pub enum Metric { Region, Line, Function, Branch }      // as_str(), parse()
 pub struct CrateVerdict { crate_name, floor: f64, measurements: Vec<MetricResult>, passed: bool }
-pub struct MetricResult { metric: Metric, percent: f64, floor: f64, passed: bool }
+pub struct MetricResult { metric: Metric, percent: Option<f64>, floor: f64, passed: bool }
 pub struct Verdict { crates: Vec<CrateVerdict>, passed: bool }
 pub enum Error { Io, ConfigParse, ConfigInvalid, ReportParse, MissingReport }
 ```
@@ -75,6 +75,8 @@ Not implemented: running `cargo llvm-cov` from the gate (JSON-in, verdict-out by
 
 - Coverage is a *signal*, not a quality measure. Pair with `test-mutation` to make it meaningful.
 - Every metric in `defaults.metrics` must be `>=` the crate's floor; any one below fails the crate. Metrics not listed (branch, by default) are parsed but never gate.
+- A metric's percent is derived as `covered * 100 / count`; the report's own `percent` field is ignored. A metric with `count = 0` is N/A (printed `n/a`): it neither passes nor fails the crate by itself, so a crate with no functions is judged on its other enforced metrics only.
+- A report must carry `count` and `covered` for `regions`, `lines` and `functions` (llvm-cov always emits them); a missing block or `covered > count` is a parse error (exit 3). Only `branches` may be absent (older llvm-cov), which reads as `count = 0`, N/A.
 - `floor` is the enforced number; `tier` is informational only. The CLI refuses to score a crate with no `[crates.*]` entry; only the library's `verify_crate` falls back to `defaults.fail_under` for one.
 - Config is validated at load: unknown sections and keys are rejected, every floor (`[pending.*]` included) and `fail_under` must be in 0..=100 (NaN rejected), `defaults.metrics` must be non-empty, metric names (`trend_metric` included) must be known, and at least one `[crates.*]` entry must exist so the gate cannot pass vacuously.
 - `verify-all` fails closed: a `[crates.*]` entry with no `<crate>.json` in the reports directory is an error (`MissingReport`, exit 3), not a skip. `[pending.*]` entries are never checked.

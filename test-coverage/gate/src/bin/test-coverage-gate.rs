@@ -126,12 +126,14 @@ fn print_crate(v: &CrateVerdict) {
         .measurements
         .iter()
         .map(|m| {
-            format!(
-                "{}={:.2} ({})",
-                m.metric.as_str(),
-                m.percent,
-                if m.passed { "PASS" } else { "FAIL" }
-            )
+            match m.percent {
+                Some(p) => format!(
+                    "{}={p:.2} ({})",
+                    m.metric.as_str(),
+                    if m.passed { "PASS" } else { "FAIL" }
+                ),
+                None => format!("{}=n/a", m.metric.as_str()),
+            }
         })
         .collect::<Vec<_>>()
         .join("  ");

@@ -9,7 +9,13 @@ use crate::error::Error;
 pub struct MetricSummary {
     pub count: u64,
     pub covered: u64,
-    pub percent: f64,
+}
+
+impl MetricSummary {
+    /// `None` when `count` is zero: nothing to cover, so the metric is N/A.
+    pub fn percent(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.covered as f64 * 100.0 / self.count as f64)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,10 +36,23 @@ pub fn parse_llvm_cov_report(text: &str) -> Result<CoverageReport, Error> {
     };
     let t = first.totals;
     Ok(CoverageReport {
-        regions: t.regions.into(),
-        lines: t.lines.into(),
-        functions: t.functions.into(),
-        branches: t.branches.into(),
+        regions: summary(t.regions, "regions")?,
+        lines: summary(t.lines, "lines")?,
+        functions: summary(t.functions, "functions")?,
+        branches: summary(t.branches, "branches")?,
+    })
+}
+
+fn summary(r: RawMetric, name: &str) -> Result<MetricSummary, Error> {
+    if r.covered > r.count {
+        return Err(Error::ReportParse(format!(
+            "totals.{name}: covered {} exceeds count {}",
+            r.covered, r.count
+        )));
+    }
+    Ok(MetricSummary {
+        count: r.count,
+        covered: r.covered,
     })
 }
 
@@ -55,13 +74,12 @@ struct RawDatum {
     totals: RawTotals,
 }
 
+// Older llvm-cov exports have no `branches` block; the other three are
+// always present, so a missing one means a truncated or hand-edited file.
 #[derive(Deserialize)]
 struct RawTotals {
-    #[serde(default)]
     regions: RawMetric,
-    #[serde(default)]
     lines: RawMetric,
-    #[serde(default)]
     functions: RawMetric,
     #[serde(default)]
     branches: RawMetric,
@@ -69,22 +87,8 @@ struct RawTotals {
 
 #[derive(Deserialize, Default, Clone, Copy)]
 struct RawMetric {
-    #[serde(default)]
     count: u64,
-    #[serde(default)]
     covered: u64,
-    #[serde(default)]
-    percent: f64,
-}
-
-impl From<RawMetric> for MetricSummary {
-    fn from(r: RawMetric) -> Self {
-        Self {
-            count: r.count,
-            covered: r.covered,
-            percent: r.percent,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -113,8 +117,9 @@ mod tests {
         let r = parse_llvm_cov_report(SAMPLE).unwrap();
         assert_eq!(r.regions.count, 260);
         assert_eq!(r.regions.covered, 250);
-        assert!((r.regions.percent - 96.15).abs() < 1e-6);
-        assert!((r.lines.percent - 90.9).abs() < 1e-6);
+        assert!((r.regions.percent().unwrap() - 96.153846).abs() < 1e-5);
+        assert!((r.lines.percent().unwrap() - 90.909090).abs() < 1e-5);
+        assert_eq!(r.branches.percent(), None);
         assert_eq!(r.functions.covered, 45);
         assert_eq!(r.branches.count, 0);
     }
@@ -169,5 +174,57 @@ mod tests {
         let r = parse_llvm_cov_report(text).unwrap();
         assert_eq!(r.branches.count, 0);
         assert_eq!(r.branches.covered, 0);
+    }
+
+    #[test]
+    fn percent_is_derived_not_trusted() {
+        let text = r#"{"data": [{"totals": {
+            "regions":   {"count": 100, "covered": 0, "percent": 100.0},
+            "lines":     {"count": 4, "covered": 3, "percent": 100.0},
+            "functions": {"count": 0, "covered": 0, "percent": 100.0}
+        }}]}"#;
+        let r = parse_llvm_cov_report(text).unwrap();
+        assert_eq!(r.regions.percent(), Some(0.0));
+        assert_eq!(r.lines.percent(), Some(75.0));
+        assert_eq!(r.functions.percent(), None);
+    }
+
+    #[test]
+    fn rejects_missing_enforceable_block() {
+        let text = r#"{"data": [{"totals": {
+            "regions": {"count": 5, "covered": 5},
+            "lines":   {"count": 5, "covered": 5}
+        }}]}"#;
+        let err = parse_llvm_cov_report(text).unwrap_err();
+        match err {
+            Error::ReportParse(m) => assert!(m.contains("functions"), "{m}"),
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_missing_count() {
+        let text = r#"{"data": [{"totals": {
+            "regions":   {"covered": 5, "percent": 100.0},
+            "lines":     {"count": 5, "covered": 5},
+            "functions": {"count": 1, "covered": 1}
+        }}]}"#;
+        assert!(matches!(
+            parse_llvm_cov_report(text).unwrap_err(),
+            Error::ReportParse(_)
+        ));
+    }
+
+    #[test]
+    fn rejects_covered_above_count() {
+        let text = r#"{"data": [{"totals": {
+            "regions":   {"count": 5, "covered": 5},
+            "lines":     {"count": 5, "covered": 6},
+            "functions": {"count": 1, "covered": 1}
+        }}]}"#;
+        match parse_llvm_cov_report(text).unwrap_err() {
+            Error::ReportParse(m) => assert!(m.contains("totals.lines"), "{m}"),
+            other => panic!("got {other:?}"),
+        }
     }
 }

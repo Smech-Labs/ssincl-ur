@@ -8,7 +8,8 @@ use crate::report::{CoverageReport, MetricSummary, load_report};
 #[derive(Debug, Clone)]
 pub struct MetricResult {
     pub metric: Metric,
-    pub percent: f64,
+    /// `None` when the report counts zero items for the metric (N/A).
+    pub percent: Option<f64>,
     pub floor: f64,
     pub passed: bool,
 }
@@ -43,12 +44,12 @@ pub fn verify_crate(
         .metrics
         .iter()
         .map(|&m| {
-            let pct = pick_metric(report, m).percent;
+            let pct = pick_metric(report, m).percent();
             MetricResult {
                 metric: m,
                 percent: pct,
                 floor,
-                passed: pct >= floor,
+                passed: pct.is_none_or(|p| p >= floor),
             }
         })
         .collect();
@@ -122,7 +123,6 @@ mod tests {
         let m = MetricSummary {
             count: 100,
             covered: 100,
-            percent: 100.0,
         };
         CoverageReport {
             regions: m,
@@ -133,10 +133,9 @@ mod tests {
     }
 
     fn report_with(region: f64, line: f64, function: f64) -> CoverageReport {
-        let mk = |p| MetricSummary {
-            count: 100,
-            covered: (p as u64).min(100),
-            percent: p,
+        let mk = |p: f64| MetricSummary {
+            count: 1000,
+            covered: (p * 10.0).round() as u64,
         };
         CoverageReport {
             regions: mk(region),
@@ -178,6 +177,22 @@ mod tests {
         assert!(!v.passed);
         let v2 = verify_crate("not-in-config", &report_with(0.0, 90.0, 0.0), &cfg);
         assert!(v2.passed);
+    }
+
+    #[test]
+    fn zero_count_metric_is_not_applicable() {
+        let cfg = config_with("foo", 95.0);
+        let mut r = perfect_report();
+        r.functions = MetricSummary { count: 0, covered: 0 };
+        let v = verify_crate("foo", &r, &cfg);
+        assert!(v.passed);
+        let f = v.measurements.iter().find(|m| m.metric == Metric::Function).unwrap();
+        assert_eq!(f.percent, None);
+        assert!(f.passed);
+
+        // N/A never masks a real breach on another metric.
+        r.lines = MetricSummary { count: 100, covered: 94 };
+        assert!(!verify_crate("foo", &r, &cfg).passed);
     }
 
     #[test]

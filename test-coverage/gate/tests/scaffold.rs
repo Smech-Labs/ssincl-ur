@@ -18,7 +18,6 @@ fn public_api_compiles() {
     let summary = MetricSummary {
         count: 100,
         covered: 95,
-        percent: 95.0,
     };
     let report = CoverageReport {
         regions: summary,
