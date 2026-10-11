@@ -338,4 +338,22 @@ mod tests {
         let e = bake_with(&bin, t.path(), &t.path().join("w"), &spec).expect_err("no user-data");
         assert!(e.to_string().contains("user-data"), "{e}");
     }
+
+    #[test]
+    fn an_instance_setup_killed_by_a_signal_reports_no_exit_code() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = fake_instance_setup(t.path(), "kill -9 $$");
+        let r = bake_with(&bin, t.path(), &t.path().join("w"), &SeedSpec::baked("x"));
+        assert!(matches!(&r, Err(Error::Tool { code: -1, .. })), "{r:?}");
+    }
+
+    #[test]
+    fn a_seed_that_cannot_be_formatted_is_not_written() {
+        let t = tempfile::tempdir().unwrap();
+        let l = GptLayout::new_with_seed(64 * gpt::ALIGN, 16 * gpt::ALIGN, 8 * gpt::ALIGN).unwrap();
+        let raw = t.path().join("no-such-dir/d.raw");
+        let r = write_seed(&raw, &l, &t.path().join("w"), &SeedSpec::nocloud("x"));
+        assert!(r.is_err(), "{r:?}");
+        assert!(!t.path().join("w").exists());
+    }
 }
