@@ -175,20 +175,23 @@ mod tests {
                 ),
                 // sonameless / non-abi provides are ignored.
                 (Capability::package("x/lib"), ProvideAttrs::default()),
+                (Capability::soname("libplugin.so"), ProvideAttrs::default()),
             ],
             vec![
                 (Capability::soname("libbar.so.1"), String::new()),
                 (Capability::rustlib("cfg-if"), "beef".into()),
+                (Capability::soname("libplugin.so"), String::new()),
             ],
         );
         let provides = classify_provides_caps(&m);
         assert!(provides.contains(&AbiCap::soname("libfoo.so.2")));
         assert!(provides.contains(&AbiCap::rustlib("serde", "cafe")));
-        assert_eq!(provides.len(), 2, "package cap excluded");
+        assert_eq!(provides.len(), 2, "package cap and unversioned soname excluded");
 
         let requires = classify_requires_caps(&m);
         assert!(requires.contains(&AbiCap::soname("libbar.so.1")));
         assert!(requires.contains(&AbiCap::rustlib("cfg-if", "beef")));
+        assert_eq!(requires.len(), 2, "unversioned soname excluded");
     }
 
     #[test]
