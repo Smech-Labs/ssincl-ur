@@ -1141,4 +1141,39 @@ mod tests {
         seeder.fail_redo.borrow_mut().clear();
         assert!(!watch(&layers, None, &seeder, &db, tick, true, false), "clean pass");
     }
+
+    fn seeded_at(db: &Db) -> i64 {
+        db.record(&SeedRecord {
+            consumer: "gnutls",
+            provider: "nettle",
+            provider_nvr: "4.0-2",
+            soname: "soname:libhogweed.so.6",
+            closure: "base-bumps",
+            target_id: "T-gnutls",
+            release_bumped_to: Some(10),
+        })
+        .unwrap();
+        db.latest_seed("gnutls", "base-bumps").unwrap().unwrap().1
+    }
+
+    #[test]
+    fn an_unknown_seed_note_starts_at_six_hours() {
+        let db = Db::open_in_memory().unwrap();
+        let at = seeded_at(&db);
+        assert_eq!(unknown_seed_note(&db, "gnutls", "base-bumps", at + 6 * 3600 - 1).unwrap(), None);
+        let note = unknown_seed_note(&db, "gnutls", "base-bumps", at + 6 * 3600).unwrap().unwrap();
+        assert!(note.contains("seeded 6h ago") && note.contains("T-gnutls"), "{note}");
+    }
+
+    #[test]
+    fn a_stuck_note_starts_at_six_hours() {
+        let db = Db::open_in_memory().unwrap();
+        let at = seeded_at(&db);
+        let seeder = StubSeeder::new();
+        seeder.states.borrow_mut().insert("T-gnutls".into(), "blocked".into());
+        assert_eq!(stuck_note(&seeder, &db, "gnutls", "base-bumps", at + 6 * 3600 - 1).unwrap(), None);
+        assert!(seeder.inspected.borrow().is_empty(), "no lookup inside the grace window");
+        let note = stuck_note(&seeder, &db, "gnutls", "base-bumps", at + 6 * 3600).unwrap().unwrap();
+        assert!(note.starts_with("STUCK: gnutls") && note.contains("seeded 6h ago"), "{note}");
+    }
 }

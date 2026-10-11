@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use bump_watcher::seed::{Designer, RedoReceipt};
+use bump_watcher::watch::Seeder;
 use serde_json::Value;
 
 const INIT_RESPONSE: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"fake-designer-mcp","version":"0"},"capabilities":{"tools":{}}}}"#;
@@ -86,6 +87,21 @@ fn an_existing_closure_that_is_not_active_yields_a_note() {
 
     let active = per_tool(&exists, &reply(r#"{"name":"base-bumps","state":"active"}"#, false));
     assert_eq!(active.ensure_closure("base-bumps", Some("base"), "n").unwrap(), None);
+}
+
+#[test]
+fn the_seeder_seam_forwards_the_closure_note_and_target_state() {
+    let exists = reply("closure \"base-bumps\" already exists; abandon it first to recreate", true);
+    let paused = per_tool(&exists, &reply(r#"{"name":"base-bumps","state":"paused"}"#, false));
+    let seeder: &dyn Seeder = &paused;
+    let note = seeder.ensure_closure("base-bumps", Some("base"), "n").unwrap().unwrap();
+    assert!(note.contains("base-bumps is paused"), "{note}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cap = tmp.path().join("call.json");
+    let d = fake(&cap, &reply(r#"{"id":"01T","state":"blocked"}"#, false));
+    let seeder: &dyn Seeder = &d;
+    assert_eq!(seeder.target_state("01T").unwrap().as_deref(), Some("blocked"));
 }
 
 #[test]
