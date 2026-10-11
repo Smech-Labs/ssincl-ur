@@ -103,6 +103,13 @@ fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersio
     f
 }
 
+/// sha256 of a root's canonical signed body: what identifies a root version,
+/// independent of how many signatures the file happens to carry.
+pub fn root_digest(root: &Root) -> Result<String, Error> {
+    let body = pkg_tuf::canonical_json::to_bytes(root).map_err(|e| Error::InvalidRoot(e.to_string()))?;
+    Ok(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body)))
+}
+
 /// The timestamp role's threshold and sorted keyids, as a cache entry records
 /// them.
 fn timestamp_signers(root: &Root) -> String {
@@ -265,6 +272,10 @@ pub struct TufClient {
     /// `None` means no previous run to compare against -- a first contact,
     /// which cannot be a rollback of anything.
     trusted_versions: Option<TrustedVersions>,
+    /// The [`root_digest`] of the root a previous run trusted, by version. A
+    /// version floor alone lets anyone holding a retired root key fork the
+    /// chain at a version already seen: same number, different keys.
+    trusted_root_digest: Option<(u64, String)>,
     /// Where the rotation walk led; `root` stays what the operator pinned.
     rotated_root: OnceLock<Root>,
     /// `trusted_versions` rebased onto [`Self::rotated_root`]: a role whose
@@ -322,6 +333,7 @@ impl TufClient {
             agent: OnceLock::new(),
             role_cache: None,
             trusted_versions: None,
+            trusted_root_digest: None,
             rotated_root: OnceLock::new(),
             floor: OnceLock::new(),
             timestamp: OnceLock::new(),
@@ -517,6 +529,19 @@ impl TufClient {
         self
     }
 
+    /// The [`root_digest`] of the root a previous run trusted at `version`. A
+    /// walk reaching that version must find the same root there.
+    pub fn with_trusted_root_digest(mut self, version: u64, digest: String) -> Self {
+        self.trusted_root_digest = Some((version, digest));
+        self
+    }
+
+    /// The [`root_digest`] of [`Self::trusted_root`], for the caller to persist
+    /// beside [`Self::observed_versions`].
+    pub fn trusted_root_digest(&self) -> Result<String, Error> {
+        root_digest(self.trusted_root())
+    }
+
     /// The versions this client verified, for the caller to persist as the
     /// next run's floor.
     ///
@@ -650,6 +675,15 @@ impl TufClient {
                      named for the version it carries",
                     root.version
                 )));
+            }
+            if let Some((v, want)) = &self.trusted_root_digest {
+                if *v == next && root_digest(&root)? != *want {
+                    return Err(Error::TufChain(format!(
+                        "{next}.root.json is not the version {next} root this \
+                         client already trusted: the root chain was forked, \
+                         which takes a retired root key"
+                    )));
+                }
             }
             walked.push(root.clone());
             trusted = Some(root);

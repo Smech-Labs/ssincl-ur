@@ -2246,3 +2246,54 @@ fn fail_fast_keeps_the_retry_budget_once_the_repo_has_answered() {
     client.refresh().expect_err("timestamp.json is dropped");
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
+
+/// Re-walking from the anchor every run cannot tell a forked v2 from the
+/// real one by version alone, so a retired v1 root key could otherwise
+/// replace every role key on a machine that already trusted the real v2.
+#[test]
+fn a_retired_root_key_cannot_fork_a_root_already_trusted() {
+    let honest = tempfile::tempdir().unwrap();
+    let s = fresh_signer();
+    publish_one(honest.path(), &s, "libfoo", b"foo-payload");
+    let anchor = std::fs::read(honest.path().join("metadata/1.root.json")).unwrap();
+    let r2 = fresh_signer();
+    let c2 = fresh_signer();
+    write_rotated_root(honest.path(), 2, &s, &r2, &c2);
+    publish_one(honest.path(), &c2, "libbar", b"bar-payload");
+    let hs = StaticServer::new(honest.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&hs.base_url, &anchor).unwrap();
+    client.refresh().expect("honest refresh");
+    assert_eq!(client.trusted_root().version, 2);
+    let floor = client.observed_versions();
+    let digest = client.trusted_root_digest().unwrap();
+
+    let evil = tempfile::tempdir().unwrap();
+    publish_one(evil.path(), &s, "seed", b"seed");
+    let a = fresh_signer();
+    write_rotated_root(evil.path(), 2, &s, &a, &a);
+    let mut n = 0;
+    loop {
+        publish_one(evil.path(), &a, &format!("evil{n}"), b"evil-payload");
+        n += 1;
+        let ts: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(evil.path().join("metadata/timestamp.json")).unwrap(),
+        )
+        .unwrap();
+        if ts["signed"]["version"].as_u64().unwrap() > floor.timestamp + 1 {
+            break;
+        }
+    }
+    let es = StaticServer::new(evil.path().to_path_buf());
+    let fork = || {
+        TufClient::with_root_bytes(&es.base_url, &anchor)
+            .unwrap()
+            .with_trusted_versions(floor)
+    };
+    // The version floor alone is what used to let it through.
+    fork().refresh().expect("a version floor alone accepts the fork");
+    let err = fork()
+        .with_trusted_root_digest(2, digest)
+        .refresh()
+        .expect_err("a forked v2 must be refused");
+    assert!(err.to_string().contains("forked"), "{err}");
+}
