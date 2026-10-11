@@ -164,17 +164,11 @@ fn walk_executables(dir: &Path, depth: usize, visit: &mut dyn FnMut(&Path)) {
     }
 }
 
-#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_path: &Path) -> bool {
-    false
 }
 
 #[cfg(test)]
@@ -286,5 +280,33 @@ mod tests {
             std::fs::set_permissions(&p, perm).unwrap();
         }
         assert!(detect_gtest_binaries(td.path()).is_empty());
+    }
+
+    #[test]
+    fn the_walk_reaches_depth_twelve_and_stops_there() {
+        let td = tempfile::tempdir().unwrap();
+        let elf = elf_read::fixtures::build_elf64(None, &["libgtest.so.1"]);
+        let mut dir = td.path().to_path_buf();
+        for i in 0..13 {
+            dir.push(format!("d{i}"));
+        }
+        let deep = dir.join("too_deep");
+        let ok = dir.parent().unwrap().join("deepest");
+        write_mode(&deep, &elf, 0o755);
+        write_mode(&ok, &elf, 0o755);
+        assert_eq!(detect_gtest_binaries(td.path()), vec![ok]);
+    }
+
+    #[test]
+    fn only_a_gtest_runner_swaps_the_command() {
+        let td = tempfile::tempdir().unwrap();
+        let elf = elf_read::fixtures::build_elf64(None, &["libgtest.so.1"]);
+        write_mode(&td.path().join("t/unit"), &elf, 0o755);
+        let (runner, command) = resolve(Some("make"), false, td.path(), "cmake");
+        assert_eq!(runner, "make");
+        assert!(command.is_none());
+        let (runner, command) = resolve(Some("gtest"), false, td.path(), "make");
+        assert_eq!(runner, "gtest");
+        assert!(command.is_some());
     }
 }
