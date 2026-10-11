@@ -34,3 +34,17 @@ pub fn build_env() -> BuildEnv {
         rust_declared_deps: std::collections::BTreeMap::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn build_env_carries_the_documented_defaults() {
+        let env = super::build_env();
+        assert_eq!(env.arch, "x86_64");
+        assert_eq!(env.libdir, "lib");
+        assert_eq!(env.source_date_epoch, 1_700_000_000);
+        assert!(env.hardening);
+        assert!(!env.serial);
+        assert!(env.sysroot.is_none());
+    }
+}
