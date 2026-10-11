@@ -606,3 +606,27 @@ fn repo_identity_falls_back_to_the_directory_and_prefers_pins_json() {
     std::fs::write(root.join("metadata/pins.json"), br#"{"name":"Release","consumes":[]}"#).unwrap();
     assert_eq!(repo_identity(&root), ("Release".to_string(), vec![]));
 }
+
+/// A source whose metadata went back -- restored from a backup, say -- rolls
+/// versions the destination already served with other bytes. Every client
+/// that saw the first refuses the second, so the push must not flip it.
+#[test]
+fn a_flip_to_a_version_already_served_is_refused() {
+    let f = fixture();
+    publish(&f.repo, &f.signer, "zlib", "1.3");
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
+    let served = f.dst_timestamp();
+    let pushed = std::fs::read_dir(&f.mirror.state_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "pushed"))
+        .unwrap();
+    let record = std::fs::read_to_string(&pushed).unwrap();
+    assert_eq!(record.lines().nth(1), Some(chain.timestamp_version.to_string().as_str()));
+    std::fs::write(&pushed, format!("elsewhere\n{}\n", chain.timestamp_version + 5)).unwrap();
+
+    publish(&f.repo, &f.signer, "zlib", "1.3.1");
+    let err = f.mirror.run(false).unwrap_err();
+    assert!(matches!(err, MirrorError::Backwards { .. }), "{err}");
+    assert_eq!(f.dst_timestamp(), served, "the destination must keep serving what it had");
+}

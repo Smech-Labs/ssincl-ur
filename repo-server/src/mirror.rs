@@ -49,6 +49,12 @@ pub enum MirrorError {
     Verify(Vec<String>),
     #[error("{0}")]
     Order(String),
+    #[error(
+        "not flipping to timestamp v{offered}: the destination already served \
+         v{served} with different bytes, and every client that saw it refuses \
+         an older or equal-version fork (was the metadata restored from a backup?)"
+    )]
+    Backwards { served: u64, offered: u64 },
 }
 
 /// An interrupted transfer keeps what it sent here, next to the file, and the
@@ -233,13 +239,26 @@ impl Mirror {
         let ts_sha = sha256_hex(&std::fs::read(&ts_path).map_err(io(&ts_path))?);
         let pushed_path = self.state_dir.join(format!("{}.pushed", self.key()));
         let last = std::fs::read_to_string(&pushed_path).unwrap_or_default();
-        if !force && last.trim() == ts_sha && !self.deletions_due(now) {
+        // "<sha>\n<version>"; a file written before the version was kept
+        // holds the sha alone.
+        let mut lines = last.lines();
+        let last_sha = lines.next().unwrap_or_default().trim();
+        let last_version: Option<u64> = lines.next().and_then(|v| v.trim().parse().ok());
+        if !force && last_sha == ts_sha && !self.deletions_due(now) {
             self.say(began, format_args!("unchanged since the last push, nothing to do"));
             return Ok(Pushed::Unchanged);
         }
 
         let step = Instant::now();
         let chain = self.freeze(&lock)?;
+        let frozen = chain.staging.join("flip/timestamp.json");
+        let frozen_sha = sha256_hex(&std::fs::read(&frozen).map_err(io(&frozen))?);
+        if let Some(served) = last_version
+            && chain.timestamp_version <= served
+            && last_sha != frozen_sha
+        {
+            return Err(MirrorError::Backwards { served, offered: chain.timestamp_version });
+        }
         self.say(
             began,
             format_args!(
@@ -269,7 +288,8 @@ impl Mirror {
         );
 
         let flipped = sha256_hex(&std::fs::read(chain.staging.join("flip/timestamp.json")).map_err(io(&chain.staging))?);
-        repo_layout::atomic_write(&pushed_path, flipped.as_bytes()).map_err(io(&pushed_path))?;
+        let record = format!("{flipped}\n{}\n", chain.timestamp_version);
+        repo_layout::atomic_write(&pushed_path, record.as_bytes()).map_err(io(&pushed_path))?;
 
         let step = Instant::now();
         let report = self.delete(&chain, now, false)?;
