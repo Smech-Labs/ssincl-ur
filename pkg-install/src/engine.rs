@@ -1152,7 +1152,7 @@ fn resolve_in_root(rootfs: &Path, rel: &Path, follow_last: bool) -> Option<PathB
         .map(|c| c.as_os_str().to_os_string())
         .collect();
     let mut out = PathBuf::new();
-    let mut links = 0;
+    let mut links_left: u32 = 40;
     while let Some(name) = pending.pop() {
         match Path::new(&name).components().next() {
             Some(Component::ParentDir) => {
@@ -1168,10 +1168,7 @@ fn resolve_in_root(rootfs: &Path, rel: &Path, follow_last: bool) -> Option<PathB
         }
         match std::fs::symlink_metadata(rootfs.join(&candidate)) {
             Ok(m) if m.is_symlink() => {
-                links += 1;
-                if links > 40 {
-                    return None;
-                }
+                links_left = links_left.checked_sub(1)?;
                 let target = std::fs::read_link(rootfs.join(&candidate)).ok()?;
                 if target.is_absolute() {
                     out = PathBuf::new();
@@ -1580,6 +1577,79 @@ mod tests {
         assert!(!mode_acceptable(0o755, 0o4755));
         assert!(!mode_acceptable(0o755, 0o1755));
         assert!(mode_acceptable(0o4755, 0o755));
+    }
+
+    #[test]
+    fn resolve_in_root_keeps_dotdot_and_absolute_targets_inside_the_root() {
+        use super::resolve_in_root;
+        use std::os::unix::fs::symlink;
+        use std::path::{Path, PathBuf};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("usr/lib64")).unwrap();
+        symlink("../lib64", root.join("usr/lib")).unwrap();
+        symlink("/usr/lib64", root.join("lib")).unwrap();
+        symlink("../../../../etc", root.join("usr/up")).unwrap();
+        let r = |rel: &str, follow| resolve_in_root(root, Path::new(rel), follow);
+
+        assert_eq!(r("usr/../etc/x", false), Some(PathBuf::from("etc/x")));
+        assert_eq!(r("../../etc", true), Some(PathBuf::from("etc")));
+        assert_eq!(r("usr/lib/x", false), Some(PathBuf::from("lib64/x")));
+        assert_eq!(r("lib/x", false), Some(PathBuf::from("usr/lib64/x")));
+        assert_eq!(r("usr/up/x", false), Some(PathBuf::from("etc/x")));
+        assert_eq!(r("usr/lib", false), Some(PathBuf::from("usr/lib")));
+        assert_eq!(r("usr/lib", true), Some(PathBuf::from("lib64")));
+    }
+
+    #[test]
+    fn resolve_in_root_follows_forty_links_and_refuses_the_forty_first() {
+        use super::resolve_in_root;
+        use std::os::unix::fs::symlink;
+        use std::path::{Path, PathBuf};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("d")).unwrap();
+        for i in 0..41 {
+            let next = if i == 40 {
+                "d".to_string()
+            } else {
+                format!("l{}", i + 1)
+            };
+            symlink(next, root.join(format!("l{i}"))).unwrap();
+        }
+        symlink("b", root.join("a")).unwrap();
+        symlink("a", root.join("b")).unwrap();
+
+        assert_eq!(
+            resolve_in_root(root, Path::new("l1/x"), false),
+            Some(PathBuf::from("d/x"))
+        );
+        assert_eq!(resolve_in_root(root, Path::new("l0/x"), false), None);
+        assert_eq!(resolve_in_root(root, Path::new("a/x"), false), None);
+    }
+
+    #[test]
+    fn resolve_in_root_refuses_a_file_or_an_unreadable_component_midway() {
+        use super::resolve_in_root;
+        use std::path::{Path, PathBuf};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("f"), b"").unwrap();
+        let long = "n".repeat(300);
+
+        assert_eq!(resolve_in_root(root, Path::new("f/x"), false), None);
+        assert_eq!(
+            resolve_in_root(root, Path::new("f"), true),
+            Some(PathBuf::from("f"))
+        );
+        assert_eq!(
+            resolve_in_root(root, Path::new("new/x"), true),
+            Some(PathBuf::from("new/x"))
+        );
+        assert_eq!(
+            resolve_in_root(root, Path::new(&format!("{long}/x")), false),
+            None
+        );
     }
 
     #[test]
