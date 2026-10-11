@@ -130,7 +130,6 @@ pub(crate) fn route(name: &str, a: &Value) -> Result<Call, RouteError> {
         "translation_add" => post(format!("{V1}/translations"), a),
         "translation_retire" => post(format!("{V1}/translations/retire"), a),
 
-        other if UNROUTABLE.contains(&other) => Err(RouteError::NoEndpoint),
         _ => Err(RouteError::Unknown),
     }
 }
