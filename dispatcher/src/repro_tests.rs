@@ -585,25 +585,26 @@ static UNIVERSE: std::sync::Mutex<Option<Universe>> = std::sync::Mutex::new(None
 /// [`published_builds`], costed, reused for [`UNIVERSE_TTL`] per set of roots.
 /// A pin moved within the TTL is not seen until it lapses.
 pub fn cached_universe(store: &dyn crate::state::StateStore, repo_roots: &[PathBuf]) -> Vec<Published> {
-    universe_in(&UNIVERSE, UNIVERSE_TTL, store, repo_roots)
+    universe_in(&UNIVERSE, UNIVERSE_TTL, &std::time::Instant::now, store, repo_roots)
 }
 
 fn universe_in(
     cache: &std::sync::Mutex<Option<Universe>>,
     ttl: std::time::Duration,
+    now: &dyn Fn() -> std::time::Instant,
     store: &dyn crate::state::StateStore,
     repo_roots: &[PathBuf],
 ) -> Vec<Published> {
     let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, roots, builds)) = slot.as_ref()
         && roots == repo_roots
-        && at.elapsed() < ttl
+        && now().saturating_duration_since(*at) < ttl
     {
         return builds.clone();
     }
     let mut builds = published_builds(repo_roots);
     cost(store, &mut builds);
-    *slot = Some((std::time::Instant::now(), repo_roots.to_vec(), builds.clone()));
+    *slot = Some((now(), repo_roots.to_vec(), builds.clone()));
     builds
 }
 
@@ -676,19 +677,20 @@ fn median(mut known: Vec<u64>) -> u64 {
     }
 }
 
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// splitmix64: enough to spread hosts over the untested builds, and seedable
 /// so the order is testable.
 fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    };
     for i in (1..items.len()).rev() {
-        let j = (next() % (i as u64 + 1)) as usize;
+        let j = (splitmix64(&mut state) % (i as u64 + 1)) as usize;
         items.swap(i, j);
     }
 }
@@ -910,6 +912,79 @@ mod tests {
     }
 
     #[test]
+    fn the_results_root_sits_beside_the_state_dir() {
+        assert_eq!(
+            results_root_beside_state(Path::new("/var/lib/dispatcher/state")),
+            Path::new("/var/lib/dispatcher/repro-results")
+        );
+        assert_eq!(results_root_beside_state(Path::new("/")), Path::new("/repro-results"));
+    }
+
+    #[test]
+    fn times_tool_and_identity_fields_are_each_checked() {
+        let mut r = report();
+        r.finished_at = r.started_at.clone();
+        validate_report(&r, RUN).unwrap();
+        r.finished_at = "2026-10-06T09:59:59Z".into();
+        assert!(refused(&r).contains("before started_at"));
+
+        let mut r = report();
+        r.tool.name.clear();
+        assert!(refused(&r).contains("tool.name"));
+        let mut r = report();
+        r.tool.version.clear();
+        assert!(refused(&r).contains("tool.name"));
+
+        let mut r = report();
+        r.results[1].name.clear();
+        assert!(refused(&r).contains("name and version are required"));
+        let mut r = report();
+        r.results[1].version.clear();
+        assert!(refused(&r).contains("name and version are required"));
+    }
+
+    #[test]
+    fn result_and_message_limits_are_inclusive() {
+        let mut r = report();
+        let fail = result('b', ReproTestVerdict::Diverged);
+        r.results = (0..MAX_RESULTS)
+            .map(|i| ReproTestResult { record: format!("{i:064x}"), ..fail.clone() })
+            .collect();
+        validate_report(&r, RUN).unwrap();
+        r.results.push(ReproTestResult { record: sha('f'), ..fail.clone() });
+        assert!(refused(&r).contains("exceeds the limit of"));
+
+        let mut r = report();
+        r.results[1].messages = vec!["m".into(); MAX_MESSAGES_PER_CHECK];
+        validate_report(&r, RUN).unwrap();
+        r.results[1].messages.push("m".into());
+        assert!(refused(&r).contains("messages exceeds"));
+
+        let mut r = report();
+        r.results[1].messages = vec!["x".repeat(MAX_MESSAGE_BYTES)];
+        validate_report(&r, RUN).unwrap();
+        r.results[1].messages = vec!["ok".into(), "x".repeat(MAX_MESSAGE_BYTES + 1)];
+        assert!(refused(&r).contains("a message of"));
+    }
+
+    #[test]
+    fn a_pass_with_divergence_and_missing_outputs_is_refused() {
+        let mut r = report();
+        r.results[0].outputs.diverged = 1;
+        r.results[0].outputs.missing = 1;
+        assert!(refused(&r).contains("is reproduced, but"));
+    }
+
+    #[test]
+    fn every_verdict_is_counted() {
+        let mut r = report();
+        r.results.push(result('d', ReproTestVerdict::Incomplete));
+        r.results.push(result('e', ReproTestVerdict::Error));
+        let (run, _, _) = records(&r, "lab", "t", &[]);
+        assert_eq!(run.counts, ReproTestCounts { reproduced: 1, diverged: 1, incomplete: 1, error: 1 });
+    }
+
+    #[test]
     fn verdict_tokens_round_trip() {
         for v in [
             ReproTestVerdict::Reproduced,
@@ -949,6 +1024,8 @@ mod tests {
         check_published(&roots, &rec, "cpio", "2.15", 6).unwrap();
         let e = check_published(&roots, &rec, "cpio", "2.15", 7).unwrap_err();
         assert!(e.contains("is the build of cpio 2.15-6"), "{e}");
+        assert!(check_published(&roots, &rec, "cpio", "2.16", 6).is_err());
+        assert!(check_published(&roots, &rec, "pax", "2.15", 6).is_err());
         let e = check_published(&roots, &sha('d'), "cpio", "2.15", 6).unwrap_err();
         assert!(e.contains("no repo on this host publishes"), "{e}");
     }
@@ -1099,6 +1176,27 @@ mod tests {
         assert_eq!(names, ["sed", "cpio"]);
     }
 
+    #[test]
+    fn the_newest_verification_of_a_current_build_clears() {
+        let old = of("jq", 1, at('a', "h1", "2026-10-01T00:00:00Z", "R1", ReproTestVerdict::Diverged));
+        let builds = build_summaries(&[
+            old.clone(),
+            received(of("jq", 2, at('b', "h1", "2026-10-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced)), "2026-10-05T00:00:00Z"),
+            received(of("jq", 2, at('c', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)), "2026-10-04T00:00:00Z"),
+        ]);
+        let c = cleared(&builds, &current_set(&['b', 'c']));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].current.record, sha('c'), "finished later, though received earlier");
+
+        let tied = build_summaries(&[
+            old,
+            received(of("jq", 2, at('b', "h1", "2026-10-03T00:00:00Z", "R2", ReproTestVerdict::Reproduced)), "2026-10-05T00:00:00Z"),
+            received(of("jq", 2, at('c', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)), "2026-10-04T00:00:00Z"),
+        ]);
+        let c = cleared(&tied, &current_set(&['b', 'c']));
+        assert_eq!(c[0].current.record, sha('b'), "a tie keeps the first listed");
+    }
+
     fn published(record: char, cost: Option<u64>) -> Published {
         Published {
             record: sha(record),
@@ -1153,6 +1251,29 @@ mod tests {
         assert_eq!(names(&low), ["pkga"]);
         let high = pick_next(&universe, &[], &NextAsk { max_build_secs: 1_000_000, ..ask("h1", day0(), 10) }, &policy());
         assert_eq!(names(&high), ["pkga"]);
+    }
+
+    #[test]
+    fn a_build_costing_exactly_the_ceiling_is_handed_out() {
+        let universe = [published('a', Some(30)), published('b', Some(31))];
+        let next = pick_next(&universe, &[], &NextAsk { max_build_secs: 30, ..ask("h1", day0(), 10) }, &policy());
+        assert_eq!(names(&next), ["pkga"]);
+    }
+
+    #[test]
+    fn splitmix64_matches_the_reference_sequence() {
+        let mut state = 0;
+        let seq: Vec<u64> = (0..3).map(|_| splitmix64(&mut state)).collect();
+        assert_eq!(seq, [0xe220_a839_7b1d_cdaf, 0x6e78_9e6a_a1b9_65f4, 0x06c4_5d18_8009_454f]);
+    }
+
+    #[test]
+    fn a_seeded_shuffle_is_a_fixed_fisher_yates_order() {
+        for (seed, want) in [(1, [4, 3, 2, 7, 5, 6, 0, 1]), (7, [1, 4, 5, 2, 6, 0, 3, 7])] {
+            let mut items: Vec<u32> = (0..8).collect();
+            shuffle(&mut items, seed);
+            assert_eq!(items, want, "seed {seed}");
+        }
     }
 
     #[test]
@@ -1308,6 +1429,57 @@ mod tests {
     }
 
     #[test]
+    fn a_build_with_a_noarch_and_an_arch_output_shows_the_arch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("Base");
+        pin_and_stub(&base, "cpio", &sha('c'), &[("bin", "noarch"), ("bin", "x86_64")]);
+        assert_eq!(published_builds(&[base])[0].arch, "x86_64");
+    }
+
+    #[test]
+    fn a_build_is_costed_by_the_job_that_built_it() {
+        use crate::state::StateStore;
+        use autobuilder_api::{BuildMode, Job, JobId, JobKind, JobState, RegistryName, Run, RunId, RunSummary, StageRepoName, Trigger};
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        store
+            .create_run(&Run {
+                id: RunId::from("R"),
+                trigger: Trigger::Scheduled,
+                mode: BuildMode::Release,
+                kind: JobKind::Build,
+                registry: RegistryName::from("base"),
+                registry_sha: String::new(),
+                stage_repo: StageRepoName::from("Base"),
+                started_at: DAY0.into(),
+                finished_at: None,
+                summary: RunSummary { recipes_total: 1, recipes_ok: 1, recipes_fail: 0, recipes_skip: 0 },
+                recipe_path: None,
+            })
+            .unwrap();
+        store
+            .create_job(&Job {
+                id: JobId::from("job-a"),
+                run_id: RunId::from("R"),
+                recipe: "pkga".into(),
+                kind: JobKind::Build,
+                state: JobState::Succeeded,
+                started_at: None,
+                finished_at: None,
+                duration_s: Some(420),
+                artifacts: Vec::new(),
+                log_path: None,
+                failure_kind: None,
+                version: "1.0".into(),
+                release: 2,
+                check: None,
+            })
+            .unwrap();
+        let mut builds = [published('a', Some(1)), published('b', Some(1))];
+        cost(&store, &mut builds);
+        assert_eq!(builds.map(|b| b.cost_secs), [Some(420), None]);
+    }
+
+    #[test]
     fn the_universe_is_reused_for_the_same_roots_until_the_ttl_lapses() {
         let tmp = tempfile::tempdir().unwrap();
         let (base, other) = (tmp.path().join("Base"), tmp.path().join("Other"));
@@ -1316,7 +1488,7 @@ mod tests {
         let cache = std::sync::Mutex::new(None);
         let hour = std::time::Duration::from_secs(3600);
         let records = |roots: &[PathBuf], ttl| -> Vec<String> {
-            universe_in(&cache, ttl, &store, roots).into_iter().map(|b| b.record).collect()
+            universe_in(&cache, ttl, &std::time::Instant::now, &store, roots).into_iter().map(|b| b.record).collect()
         };
         let base_only = [base.clone()];
         assert_eq!(records(&base_only, hour), [sha('c')]);
@@ -1326,6 +1498,29 @@ mod tests {
         assert_eq!(records(&base_only, hour), [sha('d')]);
         pin_and_stub(&base, "cpio", &sha('e'), &[("bin", "x86_64")]);
         assert_eq!(records(&base_only, std::time::Duration::ZERO), [sha('e')], "a lapsed TTL re-walks");
+    }
+
+    #[test]
+    fn the_universe_lapses_at_exactly_the_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("Base");
+        pin_and_stub(&base, "cpio", &sha('c'), &[("bin", "x86_64")]);
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        let cache = std::sync::Mutex::new(None);
+        let ttl = std::time::Duration::from_secs(300);
+        let t0 = std::time::Instant::now();
+        let clock = std::cell::Cell::new(t0);
+        let now = || clock.get();
+        let roots = [base.clone()];
+        let records = || -> Vec<String> {
+            universe_in(&cache, ttl, &now, &store, &roots).into_iter().map(|b| b.record).collect()
+        };
+        assert_eq!(records(), [sha('c')]);
+        pin_and_stub(&base, "cpio", &sha('d'), &[("bin", "x86_64")]);
+        clock.set(t0 + ttl - std::time::Duration::from_nanos(1));
+        assert_eq!(records(), [sha('c')]);
+        clock.set(t0 + ttl);
+        assert_eq!(records(), [sha('d')]);
     }
 
     fn received(mut l: ReproTestLine, at: &str) -> ReproTestLine {
