@@ -1287,24 +1287,21 @@ fn is_env_assignment(tok: &str) -> bool {
 /// the kernel hands `env` the whole remainder as one argv. Parsing both the
 /// same way costs nothing and keeps a `-S`-less script's intent visible.
 fn env_interpreter(arg: &str) -> Option<&str> {
-    let mut toks: Vec<&str> = arg.split_whitespace().collect();
-    let mut i = 0;
+    let mut toks = arg.split_whitespace();
+    let mut inline: Option<&str> = None;
     let mut opts_done = false;
-    while i < toks.len() {
-        let tok = toks[i];
-        i += 1;
+    while let Some(tok) = inline.take().or_else(|| toks.next()) {
         if !opts_done && tok == "--" {
             opts_done = true;
         } else if !opts_done && tok.len() > 1 && tok.starts_with('-') {
             match env_option(tok) {
                 EnvOpt::Flag => {}
-                EnvOpt::TakesNext => i += 1,
+                EnvOpt::TakesNext => {
+                    toks.next();
+                }
                 // Reconsider the inline remainder in place; it is strictly
                 // shorter than the token it replaces, so this terminates.
-                EnvOpt::Inline(rest) => {
-                    i -= 1;
-                    toks[i] = rest;
-                }
+                EnvOpt::Inline(rest) => inline = Some(rest),
             }
         } else if !is_env_assignment(tok) {
             return Some(tok);
@@ -1312,6 +1309,7 @@ fn env_interpreter(arg: &str) -> Option<&str> {
     }
     None
 }
+
 
 /// Parse a shebang line body into the interpreter capability keys it
 /// requires, mirroring kernel `binfmt_script`: leading blanks stripped,
@@ -4859,6 +4857,29 @@ mod shebang_autodep_tests {
             let want = line.rsplit(' ').next().unwrap().to_string();
             assert_eq!(shebang_requires(line), vec!["/usr/bin/env".to_string(), want], "{line}");
         }
+    }
+
+    #[test]
+    fn env_attached_value_letters_are_not_reread_as_options() {
+        for line in ["/usr/bin/env -S -uSOMEVAR python3", "/usr/bin/env -S -CSRC python3"] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "python3"], "{line}");
+        }
+    }
+
+    #[test]
+    fn env_assignment_names_are_shell_identifiers() {
+        assert!(is_env_assignment("_A1=x"));
+        assert!(is_env_assignment("A="));
+        assert!(!is_env_assignment("=x"));
+        assert!(!is_env_assignment("1A=x"));
+        assert!(!is_env_assignment("A-B=x"));
+        assert!(!is_env_assignment("A"));
+    }
+
+    #[test]
+    fn env_double_dash_ends_option_parsing() {
+        assert_eq!(env_interpreter("-- -x"), Some("-x"));
+        assert_eq!(env_interpreter("-i -- -u python3"), Some("-u"));
     }
 
     #[test]
