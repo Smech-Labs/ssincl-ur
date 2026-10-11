@@ -6,7 +6,10 @@
 mod common;
 
 use common::{manifest, sel, simple};
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, StateView};
+use pkg_format::{Capability, ProvideAttrs};
+use pkg_resolve::{
+    Goal, PackageId, PackageSpec, RepoIndex, ResolutionError, Resolver, Selected, StateView,
+};
 
 // pick_candidate (==Greater): with three matching candidates inserted in
 // ascending order, the "highest wins" loop must keep upgrading `best`.
@@ -238,4 +241,152 @@ fn upgraded_old_version_leaves_final_set() {
         "{:?}",
         closure.upgrade
     );
+}
+
+fn install(name: &str) -> Goal {
+    Goal::Install(PackageSpec::any(PackageId::new(name, "bin")))
+}
+
+fn install_exact(name: &str, version: &str) -> Goal {
+    Goal::Install(PackageSpec::exact(PackageId::new(name, "bin"), version))
+}
+
+// install_goal's chosen_contains guard: a Converge that relabels the
+// installed bytes must not be undone by a later Install the relabel
+// already satisfies.
+#[test]
+fn install_after_a_relabel_converge_keeps_the_converged_label() {
+    let digest = "d".repeat(64);
+    let installed = common::build_at("foo", "bin", "1.0", 1, &digest);
+    let relabeled = common::build_at("foo", "bin", "2.0", 1, &digest);
+    let state = StateView::from_manifests([installed.clone()]);
+    let mut repo = RepoIndex::new();
+    repo.insert(relabeled.clone());
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Converge(Selected::from_manifest(&relabeled)), install("foo")])
+        .unwrap();
+    assert_eq!(
+        closure.upgrade,
+        vec![(Selected::from_manifest(&installed), Selected::from_manifest(&relabeled))]
+    );
+}
+
+// departs: a multi-installable build joining beside an installed
+// single-installable one does not replace it, so a dependent pinned to
+// the old version is still satisfied.
+#[test]
+fn a_multi_installable_build_does_not_displace_the_installed_single_one() {
+    let state = StateView::from_manifests([
+        simple("foo", "bin", "1.0"),
+        manifest("app", "bin", "1.0", &[("foo/bin", "<2.0")], &[], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("foo", "bin", "2.0", &[], &[], &[], true));
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[install_exact("foo", "2.0")])
+        .unwrap();
+    assert_eq!(closure.install, vec![sel("foo", "bin", "2.0")]);
+    assert!(closure.upgrade.is_empty(), "{:?}", closure.upgrade);
+}
+
+// refusal's chosen blocker: only a single-installable chosen build of the
+// id blocks another; a multi-installable one leaves the installed
+// provider usable.
+#[test]
+fn a_chosen_multi_installable_build_does_not_block_an_installed_provider() {
+    let state = StateView::from_manifests([manifest("foo", "bin", "1.0", &[], &["virt"], &[], false)]);
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("foo", "bin", "2.0", &[], &[], &[], true));
+    repo.insert(manifest("app", "bin", "1.0", &[("virt", "*")], &[], &[], false));
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[install_exact("foo", "2.0"), install("app")])
+        .unwrap();
+    assert_eq!(closure.install, vec![sel("app", "bin", "1.0"), sel("foo", "bin", "2.0")]);
+}
+
+// refusal: a repo build of an id being removed is no provider, even
+// though that build itself is not the removed instance.
+#[test]
+fn a_repo_build_of_a_removed_id_is_not_a_provider() {
+    let state = StateView::from_manifests([simple("x", "bin", "1.0")]);
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("x", "bin", "2.0", &[], &["virt"], &[], false));
+    repo.insert(manifest("app", "bin", "1.0", &[("virt", "*")], &[], &[], false));
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Remove(PackageId::new("x", "bin")), install("app")])
+        .unwrap_err();
+    match err {
+        ResolutionError::DependentBlocksRemoval { being_removed, dependent, .. } => {
+            assert_eq!(being_removed, PackageId::new("x", "bin"));
+            assert_eq!(dependent, PackageId::new("app", "bin"));
+        }
+        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+    }
+}
+
+// refusal_rank: a hold outranks a removal even when the removal was
+// refused first.
+#[test]
+fn a_hold_refusal_outranks_an_earlier_removal_refusal() {
+    let state = StateView::from_manifests([
+        simple("h", "bin", "1.0"),
+        manifest("x", "bin", "1.0", &[], &["virt"], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(manifest("h", "bin", "2.0", &[], &["virt"], &[], false));
+    repo.insert(manifest("app", "bin", "1.0", &[("virt", "*")], &[], &[], false));
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[
+            Goal::Hold(PackageId::new("h", "bin")),
+            Goal::Remove(PackageId::new("x", "bin")),
+            install("app"),
+        ])
+        .unwrap_err();
+    match err {
+        ResolutionError::HoldViolated { id, .. } => assert_eq!(id, PackageId::new("h", "bin")),
+        other => panic!("expected HoldViolated, got {other:?}"),
+    }
+}
+
+// refusal_rank: a removal outranks an earlier version clash, and between
+// two removals the first refused is the one reported.
+#[test]
+fn a_removal_refusal_outranks_a_clash_and_the_first_removal_wins() {
+    let state = StateView::from_manifests([
+        manifest("aaa", "bin", "1.0", &[], &["virt"], &[], false),
+        manifest("xa", "bin", "1.0", &[], &["virt"], &[], false),
+        manifest("xb", "bin", "1.0", &[], &["virt"], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(simple("aaa", "bin", "2.0"));
+    repo.insert(manifest("app", "bin", "1.0", &[("virt", "*")], &[], &[], false));
+    let err = Resolver::from_both(&repo, &state)
+        .resolve(&[
+            install_exact("aaa", "2.0"),
+            Goal::Remove(PackageId::new("xa", "bin")),
+            Goal::Remove(PackageId::new("xb", "bin")),
+            install("app"),
+        ])
+        .unwrap_err();
+    match err {
+        ResolutionError::DependentBlocksRemoval { being_removed, .. } => {
+            assert_eq!(being_removed, PackageId::new("xa", "bin"));
+        }
+        other => panic!("expected DependentBlocksRemoval, got {other:?}"),
+    }
+}
+
+// provides: a perl module provide is met by shipping the module; the
+// provider's package version is not the module's version.
+#[test]
+fn a_perl_module_require_ignores_the_provider_package_version() {
+    let mut app = simple("app", "bin", "1.0");
+    app.deps.requires.insert(Capability::perl("Foo::Bar"), ">=2.0".into());
+    let mut module = simple("perl-foo-bar", "lib", "1.0");
+    module.deps.provides.insert(Capability::perl("Foo::Bar"), ProvideAttrs::default());
+    let mut repo = RepoIndex::new();
+    repo.insert(app);
+    repo.insert(module);
+    let closure = Resolver::from_repo(&repo).resolve(&[install("app")]).unwrap();
+    assert_eq!(closure.install, vec![sel("app", "bin", "1.0"), sel("perl-foo-bar", "lib", "1.0")]);
 }
