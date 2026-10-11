@@ -305,6 +305,30 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_pack_or_unpack_still_applies() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "sqlite");
+        watched(&db, "7zip");
+        let catalog = "[sqlite]\npack = \"return v.raw\"\n\n[7zip]\nunpack = \"return v.raw\"\n";
+        import_curation(&db, catalog, Path::new("c.toml")).unwrap();
+        let sqlite = db.get("sqlite").unwrap().unwrap();
+        assert_eq!(sqlite.pack.as_deref(), Some("return v.raw"));
+        assert_eq!(sqlite.unpack, None);
+        let sevenzip = db.get("7zip").unwrap().unwrap();
+        assert_eq!(sevenzip.pack, None);
+        assert_eq!(sevenzip.unpack.as_deref(), Some("return v.raw"));
+    }
+
+    #[test]
+    fn an_enabled_row_exports_without_a_disabled_key() {
+        let db = Db::open_in_memory().unwrap();
+        watched(&db, "gnupg");
+        db.set_backend("gnupg", "anitya", Some("gnupg2"), None, None).unwrap();
+        let text = export_curation(&db).unwrap();
+        assert_eq!(text, "[gnupg]\nanitya = \"gnupg2\"\n");
+    }
+
+    #[test]
     fn import_rejects_a_syntactically_broken_pack() {
         let db = Db::open_in_memory().unwrap();
         watched(&db, "sqlite");
