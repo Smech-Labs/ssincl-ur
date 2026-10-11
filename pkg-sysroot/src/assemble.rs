@@ -992,6 +992,17 @@ mod tests {
     }
 
     #[test]
+    fn an_arch_dir_without_pkg_meta_holds_no_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let leaf = tmp.path().join("x/bin");
+        fs::create_dir_all(leaf.join("1.0/1/x86_64")).unwrap();
+        fs::create_dir_all(leaf.join("1.0/1/aarch64")).unwrap();
+        fs::write(leaf.join("1.0/1/aarch64/pkg-meta"), "").unwrap();
+        let builds = crate::layout::leaf_builds(&leaf).unwrap();
+        assert_eq!(builds.iter().map(|b| b.arch.as_str()).collect::<Vec<_>>(), ["aarch64"]);
+    }
+
+    #[test]
     fn assemble_errors_when_stage_repo_is_not_a_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("notadir");
