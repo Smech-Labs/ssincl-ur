@@ -1015,6 +1015,56 @@ mod tests {
     }
 
     #[test]
+    fn append_event_keeps_a_changed_detail_under_the_same_outcome() {
+        let db = Db::open_in_memory().unwrap();
+        db.append_event("acl", 100, "error", "HTTP 503").unwrap();
+        db.append_event("acl", 200, "error", "HTTP 404").unwrap();
+        db.append_event("acl", 300, "off-track", "HTTP 404").unwrap();
+        let acl = db.events("acl", 10).unwrap();
+        let seen: Vec<(u64, &str, &str)> =
+            acl.iter().map(|e| (e.at, e.outcome.as_str(), e.detail.as_str())).collect();
+        assert_eq!(
+            seen,
+            vec![(300, "off-track", "HTTP 404"), (200, "error", "HTTP 404"), (100, "error", "HTTP 503")]
+        );
+    }
+
+    #[test]
+    fn now_iso_is_a_utc_millisecond_stamp() {
+        let db = Db::open_in_memory().unwrap();
+        let now = db.now_iso().unwrap();
+        let shape: String = now
+            .chars()
+            .map(|c| if c.is_ascii_digit() { 'D' } else { c })
+            .collect();
+        assert_eq!(shape, "DDDD-DD-DDTDD:DD:DD.DDDZ", "{now}");
+        assert!(now.as_str() > "2026-01-01", "{now}");
+    }
+
+    #[test]
+    fn set_track_keeps_the_backend_and_marks_the_row_manual() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("gnupg")).unwrap();
+        db.set_track("gnupg", "return v.minor % 2 == 0").unwrap();
+        let row = db.get("gnupg").unwrap().unwrap();
+        assert_eq!(row.track.as_deref(), Some("return v.minor % 2 == 0"));
+        assert_eq!(row.source, RowSource::Manual);
+        assert_eq!(row.backend, "github");
+    }
+
+    #[test]
+    fn restore_retired_says_false_when_nothing_was_retired() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_if_absent(&discovered("zlib")).unwrap();
+        assert!(!db.restore_retired("zlib", WatchState::Watched, "gone").unwrap());
+        assert!(!db.restore_retired("absent", WatchState::Watched, "gone").unwrap());
+        db.disable("zlib", "gone").unwrap();
+        assert!(!db.restore_retired("zlib", WatchState::Watched, "other").unwrap());
+        assert!(db.restore_retired("zlib", WatchState::Watched, "gone").unwrap());
+        assert_eq!(db.get("zlib").unwrap().unwrap().state, WatchState::Watched);
+    }
+
+    #[test]
     fn list_watched_excludes_disabled_and_unwatchable() {
         let db = Db::open_in_memory().unwrap();
         db.insert_if_absent(&discovered("zlib")).unwrap();
