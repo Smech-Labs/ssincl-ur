@@ -316,7 +316,7 @@ impl Uds {
         role: Role,
         body: Option<&[u8]>,
     ) -> Result<T, Error> {
-        let bytes = self.raw_within(method, path, role, body, Duration::from_secs(30 * 60))?;
+        let bytes = self.raw_within(method, path, role, body, Duration::from_secs(1800))?;
         serde_json::from_slice(&bytes).map_err(|e| Error::Wire(e.to_string()))
     }
 }

@@ -1,10 +1,11 @@
 //! The Uds client against a one-shot HTTP stub on a temp-dir socket, plus the wire shapes it sends and reads.
 
-use dispatch_tui::client::{Converge, LayoutApi, MaintApi, RepoPatch, RoundOutcome, Uds};
+use dispatch_tui::client::{Converge, InFlight, LayoutApi, MaintApi, RepoPatch, RoundOutcome, Uds, Watch};
 use dispatch_tui::error::Error;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 struct Stub {
     _dir: tempfile::TempDir,
@@ -24,44 +25,68 @@ impl Stub {
 
     /// Answer one request with `status` and `body`; the handle yields the request as received.
     fn answer(&self, status: u16, body: &str) -> JoinHandle<String> {
+        let h = self.answer_each(vec![(status, body.to_string())]);
+        std::thread::spawn(move || h.join().unwrap().remove(0))
+    }
+
+    /// Answer one request per reply, in order. A request that never comes
+    /// panics the stub after a deadline rather than hanging the join.
+    fn answer_each(&self, replies: Vec<(u16, String)>) -> JoinHandle<Vec<String>> {
         let listener = UnixListener::bind(self.layout.socket("api")).unwrap();
-        let body = body.to_string();
+        listener.set_nonblocking(true).unwrap();
         std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut req = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = conn.read(&mut buf).unwrap();
-                if n == 0 {
-                    break;
-                }
-                req.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
-                let Some(end) = text.find("\r\n\r\n") else {
-                    continue;
-                };
-                let len = text[..end]
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length: "))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                if req.len() >= end + 4 + len {
-                    break;
-                }
-            }
-            write!(
-                conn,
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            String::from_utf8_lossy(&req).to_string()
+            replies
+                .into_iter()
+                .map(|(status, body)| serve(&listener, status, &body))
+                .collect()
         })
     }
 
     fn uds(&self) -> Uds {
         Uds::new(&self.layout)
     }
+}
+
+fn serve(listener: &UnixListener, status: u16, body: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut conn = loop {
+        match listener.accept() {
+            Ok((c, _)) => break c,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("no request reached the stub: {e}"),
+        }
+    };
+    conn.set_nonblocking(false).unwrap();
+    let mut req = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = conn.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        req.extend_from_slice(&buf[..n]);
+        let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+        let Some(end) = text.find("\r\n\r\n") else {
+            continue;
+        };
+        let len = text[..end]
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if req.len() >= end + 4 + len {
+            break;
+        }
+    }
+    write!(
+        conn,
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    String::from_utf8_lossy(&req).to_string()
 }
 
 const EMPTY: &str = r#"{"registries":[],"repos":[]}"#;
@@ -183,4 +208,100 @@ fn a_round_outcome_names_its_attestation_only_on_a_pass() {
     assert_eq!(fail.attestation(), None);
     let open: RoundOutcome = serde_json::from_str(r#"{"NotClosed":"x"}"#).unwrap();
     assert!(open.summary().contains("not self-hosting"));
+}
+
+#[test]
+fn watch_any_and_all_need_every_flag_considered() {
+    let one = |i: usize| {
+        let mut f = [false; 4];
+        f[i] = true;
+        Watch { upstream: f[0], cve: f[1], bump: f[2], malware: f[3] }
+    };
+    for i in 0..4 {
+        assert!(one(i).any(), "{i}");
+        assert!(!one(i).all(), "{i}");
+    }
+    let all_but = |i: usize| {
+        let mut f = [true; 4];
+        f[i] = false;
+        Watch { upstream: f[0], cve: f[1], bump: f[2], malware: f[3] }
+    };
+    for i in 0..4 {
+        assert!(!all_but(i).all(), "{i}");
+        assert!(all_but(i).any(), "{i}");
+    }
+    assert!(!Watch::default().any());
+    assert!(Watch { upstream: true, cve: true, bump: true, malware: true }.all());
+}
+
+#[test]
+fn in_flight_joins_running_and_pending_jobs_to_their_runs_repo() {
+    let s = Stub::new();
+    let h = s.answer_each(vec![
+        (200, r#"[{"id":"r1","stage_repo":"Base"},{"id":"r2","stage_repo":"Common"}]"#.into()),
+        (200, r#"[{"id":"j1","run_id":"r1","recipe":"zstd","state":"running"}]"#.into()),
+        (
+            200,
+            r#"[{"id":"j2","run_id":"r2","recipe":"xz","state":"pending"},
+                {"id":"j3","run_id":"gone","recipe":"perl","state":"pending"}]"#
+                .into(),
+        ),
+    ]);
+    let got = s.uds().in_flight().unwrap();
+    let reqs = h.join().unwrap();
+    assert!(reqs[0].starts_with("GET /api/v1/runs "), "{}", reqs[0]);
+    assert!(reqs[1].starts_with("GET /api/v1/jobs?state=running "), "{}", reqs[1]);
+    assert!(reqs[2].starts_with("GET /api/v1/jobs?state=pending "), "{}", reqs[2]);
+    let f = |job: &str, run: &str, repo: &str, recipe: &str, state: &str| InFlight {
+        job_id: job.into(),
+        run_id: run.into(),
+        repo: repo.into(),
+        recipe: recipe.into(),
+        state: state.into(),
+    };
+    assert_eq!(
+        got,
+        [
+            f("j1", "r1", "Base", "zstd", "running"),
+            f("j2", "r2", "Common", "xz", "pending"),
+            f("j3", "gone", "", "perl", "pending"),
+        ]
+    );
+}
+
+#[test]
+fn converge_status_reads_every_entry() {
+    let s = Stub::new();
+    let h = s.answer(200, r#"[{"repo":"Base","built":["a"]},{"repo":"Common"}]"#);
+    let got = s.uds().converge_status().unwrap();
+    assert!(h.join().unwrap().starts_with("GET /api/v1/converge/status "));
+    let repos: Vec<(&str, usize)> = got.iter().map(|c| (c.repo.as_str(), c.built)).collect();
+    assert_eq!(repos, [("Base", 1), ("Common", 0)]);
+}
+
+#[test]
+fn cancel_run_deletes_the_job_and_reports_a_refusal() {
+    let s = Stub::new();
+    let h = s.answer(204, "");
+    s.uds().cancel_run("j1").unwrap();
+    assert!(h.join().unwrap().starts_with("DELETE /api/v1/jobs/j1 "));
+
+    std::fs::remove_file(s.layout.socket("api")).unwrap();
+    let h = s.answer(404, "no such job");
+    assert!(matches!(s.uds().cancel_run("j1"), Err(Error::Api { status: 404, .. })));
+    h.join().unwrap();
+}
+
+#[test]
+fn a_round_is_posted_and_its_outcome_read() {
+    let s = Stub::new();
+    let h = s.answer(200, r#"{"FixedPoint":{"total":7,"attestation":"/r/a.toml"}}"#);
+    let o = s.uds().round("buildroot", "Buildroot-9.2", "Buildroot-9.3").unwrap();
+    assert_eq!(o.summary(), "fixed-point PASSED over 7 targets");
+    let req = h.join().unwrap();
+    assert!(req.starts_with("POST /api/v1/round "), "{req}");
+    assert!(
+        req.ends_with(r#"{"registry":"buildroot","stage1":"Buildroot-9.2","stage2":"Buildroot-9.3"}"#),
+        "{req}"
+    );
 }
