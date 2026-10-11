@@ -318,7 +318,8 @@ impl Compare {
             );
             out.push_str(&super::row(&line, w, sel));
         }
-        if drift.is_empty() && room > 0 {
+        // With no room the backstop below cuts this line anyway.
+        if drift.is_empty() {
             out.push_str(&term::line(
                 &format!("{}{}", term::DIM, self.drift_placeholder()),
                 w,
@@ -494,7 +495,7 @@ impl Compare {
                     w,
                 ));
                 out.push_str(&term::line(
-                    &bar(self.progress, w.saturating_sub(term::MARGIN * 2)),
+                    &bar(self.progress, w.saturating_sub(term::MARGINS)),
                     w,
                 ));
             }
@@ -666,4 +667,259 @@ fn bar((done, total): (u64, u64), width: usize) -> String {
         return String::new();
     }
     crate::style::bar(done as f64 / total as f64, &format!("{done}/{total}"), width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::compare::{Boundary, Lineage, Link, Round};
+    use crate::ui::tests::strip_ansi;
+
+    fn coord(name: &str) -> compare::Coord {
+        compare::Coord {
+            name: name.to_string(),
+            subpkg: "bin".to_string(),
+            version: "1".to_string(),
+            release: 1,
+            arch: "x86_64".to_string(),
+        }
+    }
+
+    fn boundary(first: &str, witness: &str, drift: Vec<Drift>) -> Boundary {
+        let count = |f: fn(&Drift) -> bool| drift.iter().filter(|d| f(d)).count();
+        Boundary {
+            first: first.to_string(),
+            witness: witness.to_string(),
+            total: 3 + drift.len(),
+            matched: 3,
+            content: count(|d| matches!(d, Drift::Content { .. })),
+            absent: count(|d| matches!(d, Drift::Absent(_))),
+            added: count(|d| matches!(d, Drift::Added(_))),
+            duplicate: count(|d| matches!(d, Drift::Duplicate { .. })),
+            drift,
+        }
+    }
+
+    fn triple(drift: Vec<Drift>) -> Triple {
+        Triple {
+            generation: 9,
+            rounds: ["Buildroot-9.2".into(), "Buildroot-9.3".into(), "Buildroot-9.4".into()],
+            read: [3, 3, 3],
+            unreadable: Vec::new(),
+            lineage: [Lineage::default(), Lineage::default(), Lineage::default()],
+            links: [Link::Holds, Link::Holds],
+            ab: boundary("Buildroot-9.2", "Buildroot-9.3", Vec::new()),
+            bc: boundary("Buildroot-9.3", "Buildroot-9.4", drift),
+        }
+    }
+
+    fn wave(n: u32) -> Wave {
+        Wave {
+            generation: 9,
+            rounds: (1..=n)
+                .map(|i| Round {
+                    name: format!("Buildroot-9.{i}"),
+                    number: i,
+                    root: format!("/nonexistent-dispatch-tui/9.{i}").into(),
+                    floor: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn tab(drift: Vec<Drift>) -> Compare {
+        let mut c = Compare::new(deploy_env::Layout::under(std::path::Path::new(
+            "/nonexistent-dispatch-tui",
+        )));
+        c.waves = vec![wave(5)];
+        c.offset = 1;
+        c.run = Run::Done {
+            triple: Box::new(triple(drift)),
+            elapsed: std::time::Duration::from_secs(2),
+        };
+        c
+    }
+
+    fn absent(n: usize) -> Vec<Drift> {
+        (0..n).map(|i| Drift::Absent(coord(&format!("p{i}")))).collect()
+    }
+
+    fn frame(c: &Compare, rows: u16) -> String {
+        let mut s = String::new();
+        c.frame(100, rows, &mut s);
+        strip_ansi(&s)
+    }
+
+    #[test]
+    fn the_small_helpers_say_exactly_this() {
+        assert_eq!(short_of("Buildroot-5.3"), "5.3");
+        assert_eq!(short_of("Sandcastle-Base"), "Sandcastle-Base");
+        assert_eq!(boundary_tag("Buildroot-5.2", "Buildroot-5.3"), "5.2 -> 5.3");
+        assert_eq!(count_cell(0, 4, term::RED), format!("{}0   {}", term::GREY, term::RESET));
+        assert_eq!(count_cell(12, 4, term::RED), format!("{}12  {}", term::RED, term::RESET));
+        let c = coord("z");
+        let content = Drift::Content {
+            coord: c.clone(),
+            payload: (String::new(), String::new()),
+            files_root: (String::new(), String::new()),
+            first: "/x".into(),
+            witness: "/y".into(),
+        };
+        let dup = Drift::Duplicate { coord: c.clone(), round: "r".into() };
+        assert_eq!(class_badge(&content), ("content", term::RED));
+        assert_eq!(class_badge(&dup), ("duplicate", term::RED));
+        assert_eq!(class_badge(&Drift::Added(c.clone())), ("added", term::RED));
+        assert_eq!(class_badge(&Drift::Absent(c)), ("absent", term::YELLOW));
+        assert_eq!(bar((0, 0), 20), "");
+        assert_eq!(bar((1, 4), 20), crate::style::bar(0.25, "1/4", 20));
+        assert_eq!(bar((3, 4), 20), crate::style::bar(0.75, "3/4", 20));
+    }
+
+    #[test]
+    fn lines_are_counted_and_clipped_on_row_boundaries() {
+        assert_eq!(lines_drawn("a\r\nb\r\nc"), 2);
+        let mut s = "a\r\nb\r\nc\r\n".to_string();
+        clip(&mut s, 2);
+        assert_eq!(s, "a\r\nb\r\n");
+        clip(&mut s, 5);
+        assert_eq!(s, "a\r\nb\r\n");
+        clip(&mut s, 0);
+        assert_eq!(s, "");
+    }
+
+    #[test]
+    fn the_wave_strip_brackets_exactly_the_three_compared() {
+        let c = tab(Vec::new());
+        let f = frame(&c, 60);
+        assert!(f.contains("generation 9     9.1 [9.2] [9.3] [9.4]  9.5 \r\n"), "{f}");
+    }
+
+    #[test]
+    fn a_holding_triple_says_so_in_its_heading() {
+        let f = frame(&tab(Vec::new()), 60);
+        assert!(f.contains("BOUNDARIES -- TRIPLE-DOUBLE HOLDS"), "{f}");
+        assert!(f.contains("every target matched across both boundaries"), "{f}");
+        assert!(!f.contains("could not be read"), "{f}");
+        let mut c = tab(Vec::new());
+        if let Run::Done { triple, .. } = &mut c.run {
+            triple.unreadable.push("/r/pkg-meta".into());
+        }
+        let f = frame(&c, 60);
+        assert!(f.contains("1 manifest(s) could not be read"), "{f}");
+    }
+
+    #[test]
+    fn the_selected_drift_row_is_marked_and_no_placeholder_shows_beside_drift() {
+        let mut c = tab(absent(3));
+        c.cursor = 1;
+        let f = frame(&c, 60);
+        let rows: Vec<&str> = f.lines().filter(|l| l.contains("absent ")).collect();
+        assert_eq!(rows.len(), 3, "{f}");
+        assert!(rows[1].starts_with("> "), "{f}");
+        assert!(rows[0].starts_with("  ") && rows[2].starts_with("  "), "{f}");
+        assert!(!f.contains("every target matched"), "{f}");
+    }
+
+    #[test]
+    fn down_stops_at_the_last_drift() {
+        let mut c = tab(absent(2));
+        c.key(term::Key::Down);
+        assert_eq!(c.cursor, 1);
+        c.key(term::Key::Down);
+        assert_eq!(c.cursor, 1);
+        c.key(term::Key::Up);
+        assert_eq!(c.cursor, 0);
+    }
+
+    #[test]
+    fn a_cached_detail_for_another_row_is_recomputed_and_never_drawn() {
+        let mut c = tab(absent(2));
+        c.detail = Some((5, vec!["stale".to_string()]));
+        assert!(c.detail_lines().is_empty());
+        c.localize();
+        assert_eq!(c.detail, Some((0, Vec::new())));
+    }
+
+    #[test]
+    fn six_detail_lines_fit_and_a_seventh_is_counted() {
+        let mut c = tab(absent(1));
+        let lines = |n: usize| (0..n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        c.detail = Some((0, lines(6)));
+        assert_eq!(c.detail_lines().len(), 6);
+        c.detail = Some((0, lines(7)));
+        let shown = c.detail_lines();
+        assert_eq!(shown.len(), 7);
+        assert_eq!(strip_ansi(&shown[6]), "... 1 more file change(s)");
+    }
+
+    /// (drift rows drawn, detail drawn, lines) for each terminal height.
+    fn fit(rows: u16) -> (usize, bool, usize) {
+        let mut c = tab(absent(12));
+        c.detail = Some((0, vec!["a".into(), "b".into(), "c".into()]));
+        let f = frame(&c, rows);
+        let drawn = f.lines().filter(|l| l.contains("absent ")).count();
+        (drawn, f.contains("WHAT MOVED"), f.matches("\r\n").count())
+    }
+
+    #[test]
+    fn the_drift_list_and_its_detail_share_exactly_the_rows_left() {
+        let got: Vec<_> = (10..=34).map(fit).collect();
+        let mut want = vec![(0, false, 8)];
+        want.extend((9..=13).map(|l| (0, false, l)));
+        want.extend((1..=5).map(|n| (n, false, 13 + n)));
+        want.extend((1..=12).map(|n| (n, true, 18 + n)));
+        want.extend([(12, true, 30), (12, true, 30)]);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn the_first_wave_that_can_hold_a_triple_is_opened() {
+        let d = crate::ui::compare_tab_tests::deployment(&[
+            ("Buildroot-8.1", "z", false),
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+            ("Buildroot-9.4", "z", true),
+        ]);
+        let mut c = Compare::new(deploy_env::Layout::under(d.path()));
+        c.enter();
+        let names = |c: &Compare| c.selection().unwrap().names().map(String::from);
+        assert_eq!(names(&c), ["Buildroot-9.2", "Buildroot-9.3", "Buildroot-9.4"]);
+        c.key(term::Key::Char('['));
+        assert_eq!(c.offset, 0);
+        c.key(term::Key::Char(']'));
+        assert_eq!(c.offset, 1);
+        c.key(term::Key::Char(']'));
+        assert_eq!(c.offset, 1);
+
+        let mut again = Compare::new(deploy_env::Layout::under(d.path()));
+        again.load = Some("stale".to_string());
+        again.enter();
+        assert!(again.waves.is_empty());
+        assert_eq!(again.load.as_deref(), Some("stale"));
+
+        c.key(term::Key::Char('c'));
+        assert!(c.running());
+        c.round = "held".to_string();
+        c.offset = 0;
+        c.key(term::Key::Char('c'));
+        c.key(term::Key::Char(']'));
+        assert_eq!(c.round, "held");
+        assert_eq!(c.offset, 0);
+    }
+
+    #[test]
+    fn a_round_event_counts_from_one() {
+        let mut c = tab(Vec::new());
+        let (tx, rx) = channel();
+        c.run = Run::Running {
+            rx,
+            outcome: Arc::new(Mutex::new(None)),
+            started: std::time::Instant::now(),
+        };
+        tx.send(Event::Round { name: "Buildroot-9.3".into(), index: 1, total: 3 }).unwrap();
+        c.pump();
+        assert_eq!(c.round_at, (2, 3));
+        assert_eq!(c.round, "Buildroot-9.3");
+    }
 }
