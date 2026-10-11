@@ -1999,6 +1999,41 @@ fn a_file_the_unlink_walk_cannot_remove_is_reported() {
     );
 }
 
+#[test]
+fn a_file_already_gone_is_not_an_unlink_failure() {
+    let (state_root, rootfs, proc_dir) = dirs_for_engine();
+    let content = b"old binary";
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/share/legacy/data",
+        content,
+        manifest_with_one_file("legacy", "1.0.0", "/usr/share/legacy/data", content),
+    );
+    std::fs::remove_file(rootfs.path().join("usr/share/legacy/data")).unwrap();
+    let repo = RepoIndex::new();
+    let store = MapStore::new();
+    let mut engine = pkg_install::Engine::open_with(
+        state_root.path(),
+        &repo,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let plan = engine
+        .plan(&[Goal::Remove(PackageId::new("legacy", "bin"))])
+        .unwrap();
+
+    let result = engine.apply(plan).unwrap();
+    assert_eq!(result.removed.len(), 1);
+    assert!(
+        result.unlink_failures.is_empty(),
+        "{:?}",
+        result.unlink_failures
+    );
+}
+
 /// libfoo 1 installed at `old_so` with soname `old_soname`, a retained
 /// consumer that DT_NEEDs it, and libfoo 2 shipping `new_so` with
 /// `new_soname`, published. Returns the engine dirs and v2.
