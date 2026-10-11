@@ -97,20 +97,15 @@ mod tests {
 
     fn defaults_for(metrics: Vec<Metric>) -> Defaults {
         Defaults {
-            tool: "cargo-llvm-cov".into(),
             metrics,
             fail_under: 90.0,
-            report_format: "json".into(),
-            trend_metric: Metric::Line,
         }
     }
 
     fn empty_config(metrics: Vec<Metric>) -> Config {
         Config {
             defaults: defaults_for(metrics),
-            tiers: BTreeMap::new(),
             crates: BTreeMap::new(),
-            pending: BTreeMap::new(),
         }
     }
 
@@ -118,10 +113,7 @@ mod tests {
         let mut cfg = empty_config(vec![Metric::Region, Metric::Line, Metric::Function]);
         cfg.crates.insert(
             crate_name.into(),
-            CrateThreshold {
-                tier: None,
-                floor,
-            },
+            CrateThreshold { floor },
         );
         cfg
     }
@@ -203,7 +195,7 @@ mod tests {
         let mut cfg = empty_config(vec![Metric::Line]);
         cfg.crates.insert(
             "foo".into(),
-            CrateThreshold { tier: None, floor: 95.0 },
+            CrateThreshold { floor: 95.0 },
         );
         let r = report_with(50.0, 95.0, 50.0);
         let v = verify_crate("foo", &r, &cfg);
@@ -218,7 +210,7 @@ mod tests {
         let mut cfg = empty_config(vec![Metric::Line]);
         cfg.crates.insert(
             "foo".into(),
-            CrateThreshold { tier: None, floor: 90.0 },
+            CrateThreshold { floor: 90.0 },
         );
         let err = verify_all(&cfg, dir.path()).unwrap_err();
         match err {
@@ -250,8 +242,8 @@ mod tests {
         )
         .unwrap();
         let mut cfg = empty_config(vec![Metric::Line]);
-        cfg.crates.insert("foo".into(), CrateThreshold { tier: None, floor: 90.0 });
-        cfg.crates.insert("bar".into(), CrateThreshold { tier: None, floor: 90.0 });
+        cfg.crates.insert("foo".into(), CrateThreshold { floor: 90.0 });
+        cfg.crates.insert("bar".into(), CrateThreshold { floor: 90.0 });
 
         let v = verify_all(&cfg, dir.path()).unwrap();
         assert!(!v.passed);
@@ -280,7 +272,7 @@ mod tests {
         }
         let mut cfg = empty_config(vec![Metric::Line]);
         for name in ["zeta", "alpha", "mu"] {
-            cfg.crates.insert(name.into(), CrateThreshold { tier: None, floor: 90.0 });
+            cfg.crates.insert(name.into(), CrateThreshold { floor: 90.0 });
         }
         let v = verify_all(&cfg, dir.path()).unwrap();
         assert_eq!(

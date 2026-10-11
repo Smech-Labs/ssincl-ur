@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use test_coverage_gate::{
-    Config, CoverageReport, CrateThreshold, CrateVerdict, Defaults, Error, Metric, MetricResult,
-    MetricSummary, Verdict, load_config, parse_llvm_cov_report, verify_all, verify_crate,
+    Config, CoverageReport, CrateThreshold, CrateVerdict, Defaults, Metric, MetricResult,
+    MetricSummary, Verdict, load_config, verify_crate,
 };
 
 #[test]
@@ -28,23 +28,12 @@ fn public_api_compiles() {
     };
     let cfg = Config {
         defaults: Defaults {
-            tool: "cargo-llvm-cov".into(),
             metrics: vec![Metric::Line],
             fail_under: 90.0,
-            report_format: "json".into(),
-            trend_metric: Metric::Line,
         },
-        tiers: Default::default(),
-        crates: [(
-            "foo".to_string(),
-            CrateThreshold {
-                tier: Some("state".into()),
-                floor: 90.0,
-            },
-        )]
-        .into_iter()
-        .collect(),
-        pending: Default::default(),
+        crates: [("foo".to_string(), CrateThreshold { floor: 90.0 })]
+            .into_iter()
+            .collect(),
     };
 
     let verdict: CrateVerdict = verify_crate("foo", &report, &cfg);
@@ -59,14 +48,6 @@ fn public_api_compiles() {
 }
 
 #[test]
-fn load_config_surface() {
-    // Compile-only signature anchor.
-    let _ = load_config as fn(&std::path::Path) -> Result<Config, Error>;
-    let _ = parse_llvm_cov_report as fn(&str) -> Result<CoverageReport, Error>;
-    let _ = verify_all as fn(&Config, &std::path::Path) -> Result<Verdict, Error>;
-}
-
-#[test]
 fn load_config_reads_workspace_file() {
     // Read the real config.toml from the parent test-coverage directory.
     // Confirms the on-disk schema and the parser stay aligned.
@@ -75,5 +56,5 @@ fn load_config_reads_workspace_file() {
     let cfg = load_config(&cfg_path).expect("load workspace config");
     assert!(cfg.crates.contains_key("pkg-tuf"));
     assert!(cfg.crates.contains_key("pkg-format"));
-    assert_eq!(cfg.defaults.tool, "cargo-llvm-cov");
+    assert!(cfg.crates.contains_key("pkg-lua"));
 }

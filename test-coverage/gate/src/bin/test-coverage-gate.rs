@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use test_coverage_gate::{
-    Config, CrateVerdict, Verdict, load_config, parse_llvm_cov_report, verify_all, verify_crate,
+    CrateVerdict, Verdict, load_config, parse_llvm_cov_report, verify_all, verify_crate,
 };
 
 const USAGE: &str = "\
@@ -78,7 +78,7 @@ fn cmd_verify(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
     let report_text = std::fs::read_to_string(&report)?;
     let report = parse_llvm_cov_report(&report_text)?;
     let verdict = verify_crate(&crate_name, &report, &cfg);
-    print_crate(&verdict, &cfg);
+    print_crate(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
 }
 
@@ -98,13 +98,13 @@ fn cmd_verify_all(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
     };
     let cfg = load_config(&config)?;
     let verdict = verify_all(&cfg, &reports)?;
-    print_all(&verdict, &cfg);
+    print_all(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
 }
 
-fn print_all(verdict: &Verdict, cfg: &Config) {
+fn print_all(verdict: &Verdict) {
     for c in &verdict.crates {
-        print_crate(c, cfg);
+        print_crate(c);
     }
     let n_pass = verdict.crates.iter().filter(|c| c.passed).count();
     let n_total = verdict.crates.len();
@@ -114,7 +114,7 @@ fn print_all(verdict: &Verdict, cfg: &Config) {
     );
 }
 
-fn print_crate(v: &CrateVerdict, _cfg: &Config) {
+fn print_crate(v: &CrateVerdict) {
     let summary = v
         .measurements
         .iter()

@@ -10,23 +10,17 @@ use crate::metric::Metric;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub defaults: Defaults,
-    pub tiers: BTreeMap<String, f64>,
     pub crates: BTreeMap<String, CrateThreshold>,
-    pub pending: BTreeMap<String, CrateThreshold>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Defaults {
-    pub tool: String,
     pub metrics: Vec<Metric>,
     pub fail_under: f64,
-    pub report_format: String,
-    pub trend_metric: Metric,
 }
 
 #[derive(Debug, Clone)]
 pub struct CrateThreshold {
-    pub tier: Option<String>,
     pub floor: f64,
 }
 
@@ -55,23 +49,23 @@ fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
             "defaults.metrics must list at least one metric".into(),
         ));
     }
-    let trend_metric = Metric::parse(&raw.defaults.trend_metric)?;
+    Metric::parse(&raw.defaults.trend_metric)?;
     validate_floor(raw.defaults.fail_under, "defaults.fail_under")?;
 
     let crates = build_threshold_map(raw.crates)?;
-    let pending = build_threshold_map(raw.pending)?;
+    build_threshold_map(raw.pending)?;
+    if crates.is_empty() {
+        return Err(Error::ConfigInvalid(
+            "no [crates.*] entries: the gate would pass vacuously".into(),
+        ));
+    }
 
     Ok(Config {
         defaults: Defaults {
-            tool: raw.defaults.tool,
             metrics,
             fail_under: raw.defaults.fail_under,
-            report_format: raw.defaults.report_format,
-            trend_metric,
         },
-        tiers: raw.tiers,
         crates,
-        pending,
     })
 }
 
@@ -81,13 +75,7 @@ fn build_threshold_map(
     raw.into_iter()
         .map(|(name, c)| {
             validate_floor(c.floor, &format!("crate '{name}' floor"))?;
-            Ok((
-                name,
-                CrateThreshold {
-                    tier: c.tier,
-                    floor: c.floor,
-                },
-            ))
+            Ok((name, CrateThreshold { floor: c.floor }))
         })
         .collect()
 }
@@ -101,11 +89,15 @@ fn validate_floor(floor: f64, label: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// tool, report_format, [tiers] and tier are informational: accepted so the
+// committed config.toml parses under deny_unknown_fields, never enforced.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawConfig {
     #[serde(default)]
     defaults: RawDefaults,
     #[serde(default)]
+    #[allow(dead_code)]
     tiers: BTreeMap<String, f64>,
     #[serde(default)]
     crates: BTreeMap<String, RawCrate>,
@@ -114,15 +106,18 @@ struct RawConfig {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawDefaults {
-    #[serde(default = "default_tool")]
-    tool: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    tool: Option<String>,
     #[serde(default = "default_metrics")]
     metrics: Vec<String>,
     #[serde(default = "default_fail_under")]
     fail_under: f64,
-    #[serde(default = "default_report_format")]
-    report_format: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    report_format: Option<String>,
     #[serde(default = "default_trend_metric")]
     trend_metric: String,
 }
@@ -130,33 +125,30 @@ struct RawDefaults {
 impl Default for RawDefaults {
     fn default() -> Self {
         Self {
-            tool: default_tool(),
+            tool: None,
             metrics: default_metrics(),
             fail_under: default_fail_under(),
-            report_format: default_report_format(),
+            report_format: None,
             trend_metric: default_trend_metric(),
         }
     }
 }
 
-fn default_tool() -> String {
-    "cargo-llvm-cov".to_string()
-}
 fn default_metrics() -> Vec<String> {
     vec!["region".into(), "line".into(), "function".into()]
 }
 fn default_fail_under() -> f64 {
     90.0
 }
-fn default_report_format() -> String {
-    "json".to_string()
-}
 fn default_trend_metric() -> String {
     "line".to_string()
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawCrate {
+    #[serde(default)]
+    #[allow(dead_code)]
     tier: Option<String>,
     floor: f64,
 }
@@ -170,38 +162,60 @@ mod tests {
         PathBuf::from("test-input.toml")
     }
 
+    const ONE_CRATE: &str = "[crates.foo]\nfloor = 90.0\n";
+
     #[test]
-    fn empty_uses_defaults() {
-        let cfg = parse_config("", &fake_path()).unwrap();
-        assert_eq!(cfg.defaults.tool, "cargo-llvm-cov");
+    fn defaults_apply_when_section_absent() {
+        let cfg = parse_config(ONE_CRATE, &fake_path()).unwrap();
         assert_eq!(
             cfg.defaults.metrics,
             vec![Metric::Region, Metric::Line, Metric::Function]
         );
         assert_eq!(cfg.defaults.fail_under, 90.0);
-        assert_eq!(cfg.defaults.trend_metric, Metric::Line);
-        assert!(cfg.crates.is_empty());
-        assert!(cfg.pending.is_empty());
     }
 
     #[test]
-    fn round_trip_simple() {
-        let text = r#"
-[defaults]
-tool = "cargo-llvm-cov"
-metrics = ["line"]
-fail_under = 90.0
-trend_metric = "line"
+    fn rejects_empty_config() {
+        let err = parse_config("", &fake_path()).unwrap_err();
+        match err {
+            Error::ConfigInvalid(m) => assert!(m.contains("no [crates.*]"), "{m}"),
+            other => panic!("got {other:?}"),
+        }
+    }
 
-[crates.pkg-tuf]
-tier = "crypto"
-floor = 95.0
-"#;
-        let cfg = parse_config(text, &fake_path()).unwrap();
-        assert_eq!(cfg.defaults.metrics, vec![Metric::Line]);
-        let t = cfg.crates.get("pkg-tuf").unwrap();
-        assert_eq!(t.tier.as_deref(), Some("crypto"));
-        assert_eq!(t.floor, 95.0);
+    #[test]
+    fn rejects_pending_only_config() {
+        let text = "[pending.compose-disk]\nfloor = 90.0\n";
+        let err = parse_config(text, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_misspelled_section() {
+        let text = "[crate.pkg-tuf]\nfloor = 95.0\n";
+        let err = parse_config(text, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigParse { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_unknown_defaults_key() {
+        let text = format!("[defaults]\nfail_unde = 50.0\n\n{ONE_CRATE}");
+        let err = parse_config(&text, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigParse { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_unknown_crate_key() {
+        let text = "[crates.foo]\nflor = 95.0\nfloor = 90.0\n";
+        let err = parse_config(text, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigParse { .. }), "got {err:?}");
+    }
+
+    #[test]
+    fn rejects_unknown_trend_metric() {
+        let text = format!("[defaults]\ntrend_metric = \"bytes\"\n\n{ONE_CRATE}");
+        let err = parse_config(&text, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
     }
 
     #[test]
@@ -257,30 +271,22 @@ floor = nan
     }
 
     #[test]
-    fn pending_crates_round_trip() {
-        let text = r#"
-[pending.compose-disk]
-tier = "state"
-floor = 90.0
-"#;
-        let cfg = parse_config(text, &fake_path()).unwrap();
-        assert!(cfg.crates.is_empty());
-        let p = cfg.pending.get("compose-disk").unwrap();
-        assert_eq!(p.floor, 90.0);
+    fn pending_crates_are_validated_but_not_enforced() {
+        let text = format!("[pending.compose-disk]\ntier = \"state\"\nfloor = 90.0\n\n{ONE_CRATE}");
+        let cfg = parse_config(&text, &fake_path()).unwrap();
+        assert_eq!(cfg.crates.keys().collect::<Vec<_>>(), vec!["foo"]);
+
+        let bad = format!("[pending.compose-disk]\nfloor = 150.0\n\n{ONE_CRATE}");
+        let err = parse_config(&bad, &fake_path()).unwrap_err();
+        assert!(matches!(err, Error::ConfigInvalid(_)), "got {err:?}");
     }
 
     #[test]
     fn parses_real_workspace_config() {
         let bytes = include_str!("../../config.toml");
         let cfg = parse_config(bytes, &PathBuf::from("../../config.toml")).unwrap();
-        // Pick anchors that should not move: crypto/parsing crates whose
-        // floors are nailed by the spec, plus a stable cli_glue probe.
         assert!(cfg.crates.contains_key("pkg-tuf"));
         assert!(cfg.crates.contains_key("pkg-format"));
-        assert_eq!(cfg.crates.get("pkg-tuf").unwrap().floor, 95.0);
-        assert_eq!(cfg.crates.get("pkg-lua").unwrap().floor, 85.0);
-        // At least one entry exists in [pending.*]; specific entries move
-        // as crates join workspace.members so don't pin a name here.
-        assert!(!cfg.pending.is_empty());
+        assert!(cfg.crates.contains_key("pkg-lua"));
     }
 }

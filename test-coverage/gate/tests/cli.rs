@@ -160,3 +160,20 @@ fn verify_all_missing_report_exits_three() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("missing report for crate 'demo'"));
 }
+
+#[test]
+fn verify_all_empty_config_exits_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    fs::write(&cfg, "[pending.demo]\nfloor = 90.0\n").unwrap();
+    let out = Command::new(bin())
+        .args(["verify-all", "--config"])
+        .arg(&cfg)
+        .args(["--reports"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("no [crates.*]"), "stderr: {stderr}");
+}

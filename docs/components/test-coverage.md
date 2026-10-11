@@ -26,7 +26,7 @@ test-coverage/
 
 `ci/badge.svg` is declared in `ci/schedule.toml` but not produced; `[trend] storage` is still `TBD`.
 
-`config.toml` sections: `[defaults]` (`tool`, `metrics = ["region", "line", "function"]`, `fail_under = 90.0`, `report_format`, `trend_metric = "line"`), `[tiers]` (tier name -> floor), `[crates.<name>]` (`tier`, `floor`) for crates the gate measures, and `[pending.<name>]` for pre-tiered crates the gate skips.
+`config.toml` sections: `[defaults]` (`tool`, `metrics = ["region", "line", "function"]`, `fail_under = 90.0`, `report_format`, `trend_metric = "line"`), `[tiers]` (tier name -> floor), `[crates.<name>]` (`tier`, `floor`) for crates the gate measures, and `[pending.<name>]` for pre-tiered crates the gate skips. Any other section or key is a parse error. `tool`, `report_format`, `[tiers]` and `tier` are informational: accepted, never enforced, and not exposed by the gate's API.
 
 Per-crate threshold defaults (the tiers in `config.toml`):
 
@@ -48,10 +48,9 @@ pub fn parse_llvm_cov_report(text: &str) -> Result<CoverageReport, Error>;
 pub fn verify_crate(crate_name: &str, report: &CoverageReport, config: &Config) -> CrateVerdict;
 pub fn verify_all(config: &Config, reports_dir: &Path) -> Result<Verdict, Error>;
 
-pub struct Config { defaults: Defaults, tiers: BTreeMap<String, f64>,
-                    crates: BTreeMap<String, CrateThreshold>, pending: BTreeMap<String, CrateThreshold> }
-pub struct Defaults { tool, metrics: Vec<Metric>, fail_under: f64, report_format, trend_metric: Metric }
-pub struct CrateThreshold { tier: Option<String>, floor: f64 }
+pub struct Config { defaults: Defaults, crates: BTreeMap<String, CrateThreshold> }
+pub struct Defaults { metrics: Vec<Metric>, fail_under: f64 }
+pub struct CrateThreshold { floor: f64 }
 pub struct CoverageReport { regions, lines, functions, branches: MetricSummary }
 pub struct MetricSummary { count: u64, covered: u64, percent: f64 }
 pub enum Metric { Region, Line, Function, Branch }      // as_str(), parse()
@@ -77,7 +76,7 @@ Not implemented: running `cargo llvm-cov` from the gate (JSON-in, verdict-out by
 - Coverage is a *signal*, not a quality measure. Pair with `test-mutation` to make it meaningful.
 - Every metric in `defaults.metrics` must be `>=` the crate's floor; any one below fails the crate. Metrics not listed (branch, by default) are parsed but never gate.
 - `floor` is the enforced number; `tier` is informational only. A crate with no `[crates.*]` entry falls back to `defaults.fail_under`.
-- Config is validated at load: every floor and `fail_under` must be in 0..=100 (NaN rejected), `defaults.metrics` must be non-empty, and metric names must be known.
+- Config is validated at load: unknown sections and keys are rejected, every floor (`[pending.*]` included) and `fail_under` must be in 0..=100 (NaN rejected), `defaults.metrics` must be non-empty, metric names (`trend_metric` included) must be known, and at least one `[crates.*]` entry must exist so the gate cannot pass vacuously.
 - `verify-all` fails closed: a `[crates.*]` entry with no `<crate>.json` in the reports directory is an error (`MissingReport`, exit 3), not a skip. `[pending.*]` entries are never checked.
 - The on-disk `config.toml` is parsed by the gate's own tests, so a schema change without a parser change fails the build rather than CI.
 - Per-crate enforcement in CI and trend tracking are not in force yet: no CI substrate runs the gate.
