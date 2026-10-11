@@ -201,6 +201,15 @@ impl LayerSource {
     }
 }
 
+/// The designer-mcp binary shipped alongside the executable at `exe`
+/// (`<exe-dir>/designer-mcp`), so a `cargo run` / deployed layout finds it
+/// without configuration. Overridable via the config's `designer_mcp`.
+pub fn designer_mcp_beside(exe: Option<&Path>) -> String {
+    exe.and_then(|p| p.parent().map(|d| d.join("designer-mcp")))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "designer-mcp".to_string())
+}
+
 /// Resolve `watch` config from the layout's `bump-watcher.toml`; a missing
 /// file uses built-in defaults. `designer_mcp_bin` is the fallback
 /// designer-mcp binary used when the config does not name one.
@@ -471,5 +480,13 @@ mod tests {
         std::fs::create_dir_all(layout.config_file("bump-watcher.toml")).unwrap();
         let e = resolve(&layout, "designer-mcp").err().expect("a directory is not a config file");
         assert!(e.starts_with("read ") && e.contains("bump-watcher.toml"), "{e}");
+    }
+
+    #[test]
+    fn the_default_designer_mcp_is_the_executable_sibling() {
+        let exe = Path::new("/usr/libexec/dispatcher/bump-watcher");
+        assert_eq!(designer_mcp_beside(Some(exe)), "/usr/libexec/dispatcher/designer-mcp");
+        assert_eq!(designer_mcp_beside(Some(Path::new("/"))), "designer-mcp");
+        assert_eq!(designer_mcp_beside(None), "designer-mcp");
     }
 }

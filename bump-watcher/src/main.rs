@@ -164,7 +164,8 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
     }
 
     let layout = Layout::from_root_arg(root);
-    let resolved = match config::resolve(&layout, &default_designer_mcp_bin()) {
+    let designer_mcp = config::designer_mcp_beside(std::env::current_exe().ok().as_deref());
+    let resolved = match config::resolve(&layout, &designer_mcp) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("bump-watcher watch: {e}");
@@ -203,17 +204,6 @@ fn cmd_watch(mut args: impl Iterator<Item = String>) -> ExitCode {
         dry_run,
     );
     if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
-}
-
-/// The designer-mcp binary shipped alongside this executable
-/// (`<exe-dir>/designer-mcp`), so a `cargo run` / deployed layout finds it
-/// without configuration. Overridable via the config's `designer_mcp`.
-fn default_designer_mcp_bin() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("designer-mcp")))
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "designer-mcp".to_string())
 }
 
 fn format_drift(d: &Drift) -> String {
