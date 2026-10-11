@@ -1051,6 +1051,26 @@ mod tests {
     }
 
     #[test]
+    fn link_dev_deps_links_every_distinct_staged_dep_and_gates_optional_ones() {
+        let dep = |key: &str, optional: bool| CargoDep {
+            key: key.to_string(),
+            crate_name: key.to_string(),
+            optional,
+        };
+        let deps = [dep("tempfile", false), dep("proptest", false), dep("criterion", true)];
+        let a = avail(&[("tempfile", "eeee"), ("proptest", "pppp"), ("criterion", "cccc")]);
+        let idents = |enabled: &[&str]| -> Vec<String> {
+            let enabled: BTreeSet<String> = enabled.iter().map(|s| s.to_string()).collect();
+            link_dev_deps(&deps, &a, &[], &enabled, &BTreeMap::new())
+                .into_iter()
+                .map(|d| d.local_ident)
+                .collect()
+        };
+        assert_eq!(idents(&[]), ["proptest", "tempfile"]);
+        assert_eq!(idents(&["criterion"]), ["criterion", "proptest", "tempfile"]);
+    }
+
+    #[test]
     fn golden_args_per_crate_type() {
         let a = avail(&[("serde", "aaaa"), ("cfg_if", "bbbb"), ("autocfg", "cccc"), ("my_crate", "dddd")]);
         let req = vec!["extra".to_string()];
