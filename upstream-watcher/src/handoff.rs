@@ -371,6 +371,12 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_waits_ten_minutes_for_designer_mcp() {
+        let h = McpHandoff::new(vec!["designer-mcp".into()]).unwrap();
+        assert_eq!(h.deadline, std::time::Duration::from_secs(600));
+    }
+
+    #[test]
     fn relative_recipe_dir_is_rejected_before_spawning() {
         let h = McpHandoff::new(vec!["definitely-not-a-real-binary".into()]).unwrap();
         let err = h
