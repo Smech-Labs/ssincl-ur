@@ -71,7 +71,12 @@ fn tail<R: Read + Seek>(
 ) -> std::io::Result<Replay> {
     let mut pos = len;
     let mut buf: Vec<u8> = Vec::new();
-    while tail_lines(&buf, pos, include_partial).len() < limit {
+    // Steps double from FIRST_CHUNK, so the cap or the file start is
+    // reached well within usize::BITS rounds.
+    for _ in 0..usize::BITS {
+        if tail_lines(&buf, pos, include_partial).len() >= limit {
+            break;
+        }
         let step = (buf.len().max(FIRST_CHUNK).min(max_bytes - buf.len()) as u64).min(pos);
         if step == 0 {
             break;
