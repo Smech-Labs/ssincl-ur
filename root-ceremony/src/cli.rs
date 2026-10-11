@@ -357,7 +357,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let (prev_bytes, prev) = load_root(root_path)?;
     let out_dir = match &a.out {
         Some(dir) => dir.as_path(),
-        None => root_path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")),
+        None => dir_of(root_path),
     };
     let out = out_dir.join(format!("{}.root.json", prev.version.saturating_add(1)));
     if out.exists() {
@@ -524,10 +524,14 @@ fn write_atomic(path: &Path, bytes: &[u8], may_exist: bool, mode: u32) -> Result
     result
 }
 
+fn dir_of(path: &Path) -> &Path {
+    path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
 /// Rename `from` onto `to`, refusing an existing `to` atomically unless
 /// `may_exist`, then fsync the directory.
 fn publish(from: &Path, to: &Path, may_exist: bool) -> Result<(), Error> {
-    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = dir_of(to);
     if may_exist {
         std::fs::rename(from, to).map_err(Error::io(to))?;
     } else {
@@ -606,6 +610,66 @@ mod tests {
         write_atomic(&target, b"seed", false, 0o600).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "seed");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_bare_file_name_lives_in_the_current_directory() {
+        assert_eq!(dir_of(Path::new("2.root.json")), Path::new("."));
+        assert_eq!(dir_of(Path::new("out/2.root.json")), Path::new("out"));
+        assert_eq!(dir_of(Path::new("/media/stick/root.key")), Path::new("/media/stick"));
+        assert_eq!(dir_of(Path::new("/")), Path::new("."));
+    }
+
+    #[test]
+    fn write_atomic_reports_a_missing_directory_as_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = write_atomic(&dir.path().join("gone/3.root.json"), b"new", false, 0o644).unwrap_err();
+        assert!(matches!(e, Error::Io { .. }), "{e}");
+        assert!(!e.to_string().contains("interrupted run"), "{e}");
+    }
+
+    /// A kernel without renameat2, as an old one or a seccomp profile has it.
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    fn without_renameat2<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let op = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf, k };
+                let filter = [
+                    op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+                    op(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 1, libc::SYS_renameat2 as u32),
+                    op(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32),
+                    op(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+                ];
+                let prog = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr().cast_mut() };
+                // SAFETY: the prctls bind only this thread; the filter answers the probe.
+                unsafe {
+                    assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                    assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog), 0);
+                    assert_eq!(libc::syscall(libc::SYS_renameat2, 0, 0, 0, 0, 0), -1);
+                }
+                assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOSYS));
+                f()
+            })
+            .join()
+            .unwrap()
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn without_renameat2_publish_checks_then_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "raced").unwrap();
+        let e = without_renameat2(|| publish(&from, &to, false)).unwrap_err();
+        assert!(matches!(e, Error::Refused(_)) && e.to_string().contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "raced");
+        std::fs::remove_file(&to).unwrap();
+        without_renameat2(|| publish(&from, &to, false)).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
     }
 
     #[test]
