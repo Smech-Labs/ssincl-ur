@@ -241,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_version_or_download_url_yields_nothing() {
+        for body in [
+            r#"{ "version": "", "maturity": "released", "download_url": "https://cpan.metacpan.org/x-1.36.tar.gz" }"#,
+            r#"{ "version": "1.36", "maturity": "released", "download_url": "" }"#,
+        ] {
+            let m = MockFetcher::ok(200, body);
+            assert_eq!(poll("https://fastapi.metacpan.org", "Class-Inspector", &m).unwrap(), None, "{body}");
+        }
+    }
+
+    #[test]
     fn surfaces_non_2xx_as_http_status() {
         let m = MockFetcher::ok(503, "");
         let err = poll("https://fastapi.metacpan.org", "Class-Inspector", &m).unwrap_err();
