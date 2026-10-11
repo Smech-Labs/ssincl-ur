@@ -446,4 +446,30 @@ mod tests {
         assert_eq!(layers_of(&r)[0].closure, "base-bumps"); // default <name>-bumps
         assert_eq!(layers_of(&r)[1].closure, "custom"); // explicit override
     }
+
+    #[test]
+    fn a_registry_without_default_mode_is_a_release_layer() {
+        let root = tempfile::tempdir().unwrap();
+        let topology = topology_at(root.path());
+        std::fs::create_dir_all(topology.parent().unwrap()).unwrap();
+        std::fs::write(
+            &topology,
+            "[[registries]]\nname = \"base\"\ngit_url = \"x\"\nlocal_path = \"recipes/base\"\n\n\
+             [[stage_repos]]\nname = \"bs\"\nroot = \"repo/Base\"\n\
+             trust_root_path = \"x\"\nrealizes = \"base\"\nprimary = true\n",
+        )
+        .unwrap();
+        let r = resolve(&Layout::under(root.path()), "designer-mcp").unwrap();
+        let names: Vec<_> = layers_of(&r).iter().map(|l| l.registry_name.clone()).collect();
+        assert_eq!(names, vec!["base"]);
+    }
+
+    #[test]
+    fn an_unreadable_config_file_is_an_error_not_the_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::under(root.path());
+        std::fs::create_dir_all(layout.config_file("bump-watcher.toml")).unwrap();
+        let e = resolve(&layout, "designer-mcp").err().expect("a directory is not a config file");
+        assert!(e.starts_with("read ") && e.contains("bump-watcher.toml"), "{e}");
+    }
 }
