@@ -180,7 +180,7 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Manifest>> {
         _ => return None,
     };
     let mut r = Reader { b: &body, at: 0 };
-    let n = r.u32()? as usize;
+    let n = r.count()?;
     // A count is a length prefix out of a file, so it is not trusted to size
     // an allocation; the loop grows to what is actually there.
     let mut out = Vec::new();
@@ -350,6 +350,13 @@ impl<'a> Reader<'a> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
+    // Every element takes at least a byte, so a count past what is left can
+    // only fail later; refusing it here bounds every loop by the input.
+    fn count(&mut self) -> Option<u32> {
+        let n = self.u32()?;
+        (n as usize <= self.b[self.at..].len()).then_some(n)
+    }
+
     fn string(&mut self) -> Option<String> {
         let n = self.u32()? as usize;
         std::str::from_utf8(self.take(n)?).ok().map(str::to_string)
@@ -364,7 +371,7 @@ impl<'a> Reader<'a> {
     }
 
     fn str_map(&mut self) -> Option<BTreeMap<String, String>> {
-        let n = self.u32()?;
+        let n = self.count()?;
         let mut m = BTreeMap::new();
         for _ in 0..n {
             let k = self.string()?;
@@ -380,7 +387,7 @@ impl<'a> Reader<'a> {
 
     fn constraints(&mut self) -> Option<BTreeMap<Capability, String>> {
         let mut out = BTreeMap::new();
-        for _ in 0..self.u32()? {
+        for _ in 0..self.count()? {
             let c = self.cap()?;
             out.insert(c, self.string()?);
         }
@@ -403,7 +410,7 @@ impl<'a> Reader<'a> {
 
         let requires = self.constraints()?;
         let mut provides = BTreeMap::new();
-        for _ in 0..self.u32()? {
+        for _ in 0..self.count()? {
             let c = self.cap()?;
             provides.insert(c, ProvideAttrs { abi: self.opt_string()? });
         }
@@ -424,7 +431,7 @@ impl<'a> Reader<'a> {
 
         let spdx = self.string()?;
         let mut license_files = Vec::new();
-        for _ in 0..self.u32()? {
+        for _ in 0..self.count()? {
             license_files.push(LicenseFileEntry {
                 path: self.string()?,
                 spdx: self.string()?,
@@ -439,7 +446,7 @@ impl<'a> Reader<'a> {
         };
 
         let mut files = Vec::new();
-        for _ in 0..self.u32()? {
+        for _ in 0..self.count()? {
             files.push(match self.u8()? {
                 0 => FileEntry::Regular(RegularFile {
                     path: self.string()?,
