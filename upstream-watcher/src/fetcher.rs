@@ -161,6 +161,41 @@ mod tests {
     }
 
     #[test]
+    fn the_github_token_comes_from_the_environment() {
+        if let Ok(want) = std::env::var("UW_TOKEN_PROBE") {
+            assert_eq!(format!("{:?}", github_token_from_env()), want);
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        for (github, gh, want) in [
+            (Some("tok"), Some("alt"), "Some(\"tok\")"),
+            (Some(""), Some("alt"), "Some(\"alt\")"),
+            (None, Some("alt"), "Some(\"alt\")"),
+            (Some(""), Some(""), "None"),
+            (None, None, "None"),
+        ] {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(["--exact", "fetcher::tests::the_github_token_comes_from_the_environment"])
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GH_TOKEN")
+                .env("UW_TOKEN_PROBE", want);
+            if let Some(v) = github {
+                cmd.env("GITHUB_TOKEN", v);
+            }
+            if let Some(v) = gh {
+                cmd.env("GH_TOKEN", v);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "GITHUB_TOKEN={github:?} GH_TOKEN={gh:?}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        }
+    }
+
+    #[test]
     fn with_token_constructs_either_way() {
         // Smoke: constructs without panicking; the host-scoping above
         // is the security-critical part.
