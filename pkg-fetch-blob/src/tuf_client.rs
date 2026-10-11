@@ -105,10 +105,15 @@ fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersio
     f
 }
 
-/// sha256 of a root's canonical signed body: what identifies a root version,
-/// independent of how many signatures the file happens to carry.
-pub fn root_digest(root: &Root) -> Result<String, Error> {
-    let body = pkg_tuf::canonical_json::to_bytes(root).map_err(|e| Error::InvalidRoot(e.to_string()))?;
+/// sha256 of a root file's canonical `signed` body: what identifies a root
+/// version, independent of how many signatures the file carries. Taken from
+/// the JSON as served rather than from [`Root`], so a field this crate later
+/// learns to read cannot change the digest a previous build recorded.
+pub fn root_digest(bytes: &[u8]) -> Result<String, Error> {
+    let invalid = |e: String| Error::InvalidRoot(e);
+    let doc: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+    let signed = doc.get("signed").ok_or_else(|| invalid("no signed body".into()))?;
+    let body = pkg_tuf::canonical_json::to_bytes(signed).map_err(|e| invalid(e.to_string()))?;
     Ok(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body)))
 }
 
@@ -278,6 +283,12 @@ pub struct TufClient {
     /// version floor alone lets anyone holding a retired root key fork the
     /// chain at a version already seen: same number, different keys.
     trusted_root_digest: Option<(u64, String)>,
+    /// [`root_digest`] of the anchor's bytes, when the client was built
+    /// from them.
+    anchor_digest: Option<String>,
+    /// [`root_digest`] of the newest root the walk adopted; `None` when it
+    /// adopted none. Set with [`Self::rotated_root`].
+    walked_digest: OnceLock<Option<String>>,
     /// Where the rotation walk led; `root` stays what the operator pinned.
     rotated_root: OnceLock<Root>,
     /// `trusted_versions` rebased onto [`Self::rotated_root`]: a role whose
@@ -336,6 +347,8 @@ impl TufClient {
             role_cache: None,
             trusted_versions: None,
             trusted_root_digest: None,
+            anchor_digest: None,
+            walked_digest: OnceLock::new(),
             rotated_root: OnceLock::new(),
             floor: OnceLock::new(),
             timestamp: OnceLock::new(),
@@ -347,7 +360,9 @@ impl TufClient {
     pub fn with_root_bytes(base_url: impl Into<String>, root_bytes: &[u8]) -> Result<Self, Error> {
         let root = pkg_tuf::verify_root(root_bytes, None)
             .map_err(|e| Error::InvalidRoot(e.to_string()))?;
-        Self::new(base_url, root)
+        let mut client = Self::new(base_url, root)?;
+        client.anchor_digest = Some(root_digest(root_bytes)?);
+        Ok(client)
     }
 
     /// Keep `snapshot.json` and `targets.json` in `cache` between runs, so a
@@ -541,7 +556,17 @@ impl TufClient {
     /// The [`root_digest`] of [`Self::trusted_root`], for the caller to persist
     /// beside [`Self::observed_versions`].
     pub fn trusted_root_digest(&self) -> Result<String, Error> {
-        root_digest(self.trusted_root())
+        if let Some(Some(d)) = self.walked_digest.get() {
+            return Ok(d.clone());
+        }
+        match &self.anchor_digest {
+            Some(d) => Ok(d.clone()),
+            None => {
+                let bytes = serde_json::to_vec(&serde_json::json!({ "signed": self.root }))
+                    .map_err(|e| Error::InvalidRoot(e.to_string()))?;
+                root_digest(&bytes)
+            }
+        }
     }
 
     /// The versions this client verified, for the caller to persist as the
@@ -646,6 +671,7 @@ impl TufClient {
             return Ok(());
         }
         let mut trusted: Option<Root> = None;
+        let mut trusted_digest: Option<String> = None;
         let mut walked: Vec<Root> = Vec::new();
         let mut version = self.root.version;
         loop {
@@ -678,8 +704,9 @@ impl TufClient {
                     root.version
                 )));
             }
+            let digest = root_digest(&bytes)?;
             if let Some((v, want)) = &self.trusted_root_digest {
-                if *v == next && root_digest(&root)? != *want {
+                if *v == next && digest != *want {
                     return Err(Error::TufChain(format!(
                         "{next}.root.json is not the version {next} root this \
                          client already trusted: the root chain was forked, \
@@ -689,6 +716,7 @@ impl TufClient {
             }
             walked.push(root.clone());
             trusted = Some(root);
+            trusted_digest = Some(digest);
             version = next;
         }
         // Set even when the walk found nothing, so it runs once per client.
@@ -716,6 +744,7 @@ impl TufClient {
         pkg_tuf::check_not_expired(&newest, std::time::SystemTime::now())
             .map_err(|e| Error::TufChain(e.to_string()))?;
         let _ = self.floor.set(floor);
+        let _ = self.walked_digest.set(trusted_digest);
         let _ = self.rotated_root.set(newest);
         Ok(())
     }

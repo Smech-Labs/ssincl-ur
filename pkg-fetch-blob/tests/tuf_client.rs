@@ -2423,3 +2423,32 @@ fn a_fresh_chain_over_an_expired_targets_is_refused() {
         .expect_err("expired targets must be refused");
     assert!(format!("{err}").contains("targets") && format!("{err}").contains("expired"), "{err}");
 }
+
+/// The digest names the signed body as served: a root re-served with one more
+/// cosignature is the same root, not a fork.
+#[test]
+fn a_trusted_root_reserved_with_another_signature_is_not_a_fork() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = fresh_signer();
+    publish_one(tmp.path(), &s, "libfoo", b"foo-payload");
+    let anchor = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let (r2, c2) = (fresh_signer(), fresh_signer());
+    write_rotated_root(tmp.path(), 2, &s, &r2, &c2);
+    publish_one(tmp.path(), &c2, "libbar", b"bar-payload");
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let first = TufClient::with_root_bytes(&server.base_url, &anchor).unwrap();
+    first.refresh().unwrap();
+    let floor = first.observed_versions();
+    let digest = first.trusted_root_digest().unwrap();
+
+    let path = tmp.path().join("metadata/2.root.json");
+    let env = pkg_tuf::Signed::<pkg_tuf::Root>::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let extra = fresh_signer().cosign(env).unwrap();
+    std::fs::write(&path, extra.to_json_bytes().unwrap()).unwrap();
+    let again = TufClient::with_root_bytes(&server.base_url, &anchor)
+        .unwrap()
+        .with_trusted_versions(floor)
+        .with_trusted_root_digest(2, digest.clone());
+    again.refresh().expect("the same root with one more signature");
+    assert_eq!(again.trusted_root_digest().unwrap(), digest);
+}
