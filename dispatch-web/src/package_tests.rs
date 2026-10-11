@@ -364,6 +364,28 @@ mod tests {
     }
 
     #[test]
+    fn every_count_deltas_and_failures_include_errors() {
+        let (_d, db) = orch_fixture();
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO jobs VALUES
+                     ('j07','r1','acl','2.3',1, 5,0,0,3,0,'ran','2026-06-20T00:00:00Z'),
+                     ('j08','r1','acl','2.3',2, 6,0,1,1,2,'ran','2026-06-27T00:00:00Z'),
+                     ('j09','r1','attr','1.0',1, 4,0,0,0,0,'ran','2026-06-27T00:00:00Z');",
+            )
+            .unwrap();
+        let v = load_tests_view(&db, None).unwrap();
+        assert_eq!(
+            pkg(&v, "acl").delta,
+            Some(CountsDelta { passed: 1, failed: 0, skipped: 1, errored: -2, xfailed: 2 })
+        );
+        assert_eq!(v.summary.total, 4);
+        assert_eq!(v.summary.no_suite, 1);
+        assert_eq!(v.summary.with_failures, 2);
+    }
+
+    #[test]
     fn verdict_attaches_newest_by_nvr() {
         let (_d, db) = orch_fixture();
         let (_j, journal) = journal_with_verdicts();
