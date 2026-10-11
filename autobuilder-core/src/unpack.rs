@@ -20,16 +20,16 @@ pub(crate) enum ArchiveFormat {
 /// Identify an archive by reading its first few bytes. The magic
 /// numbers are stable across container versions.
 pub(crate) fn detect_format(path: &Path) -> Result<ArchiveFormat, Error> {
-    let mut head = [0u8; 8];
-    let mut f = fs::File::open(path).map_err(|source| Error::Read {
+    let mut head = Vec::with_capacity(8);
+    let f = fs::File::open(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let n = read_full(&mut f, &mut head).map_err(|source| Error::Read {
+    f.take(8).read_to_end(&mut head).map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    detect_format_bytes(&head[..n]).ok_or_else(|| Error::UnpackUnknownFormat {
+    detect_format_bytes(&head).ok_or_else(|| Error::UnpackUnknownFormat {
         path: path.to_path_buf(),
     })
 }
@@ -50,17 +50,6 @@ fn detect_format_bytes(head: &[u8]) -> Option<ArchiveFormat> {
         | [0x50, 0x4b, 0x07, 0x08, ..] => Some(ArchiveFormat::Zip),
         _ => None,
     }
-}
-
-fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
-    let mut total = 0;
-    while total < buf.len() {
-        match r.read(&mut buf[total..])? {
-            0 => break,
-            n => total += n,
-        }
-    }
-    Ok(total)
 }
 
 /// Unpack an archive into `dest`. `dest` is created if missing.
@@ -761,6 +750,15 @@ mod tests {
         assert_eq!(c.write(b"abcd").unwrap(), 4);
         assert!(!c.exceeded());
         assert_eq!(c.into_inner(), b"abcd");
+    }
+
+    #[test]
+    fn capped_writer_flush_reaches_the_inner_writer() {
+        let mut c = CappedWriter::new(io::BufWriter::new(Vec::new()), 4);
+        c.write_all(b"ab").unwrap();
+        assert!(c.inner.get_ref().is_empty());
+        c.flush().unwrap();
+        assert_eq!(c.inner.get_ref(), b"ab");
     }
 
     #[test]
