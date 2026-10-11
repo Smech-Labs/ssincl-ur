@@ -461,35 +461,29 @@ pub fn url_path(key: &str) -> String {
 /// `.` or `..` path component, so each logical name has exactly one
 /// accepted on-disk spelling.
 pub fn decode_subpkg_path(s: &str) -> Result<String, String> {
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        let i = s.len() - rest.len();
+        rest = tail;
         match b {
             b'\\' => {
-                if i + 3 >= bytes.len() || bytes[i + 1] != b'x' {
+                let [b'x', h, l, ..] = *rest else {
                     return Err(format!("malformed escape near byte {i}"));
-                }
-                let hi = decode_hex_digit(bytes[i + 2])
+                };
+                let hi = decode_hex_digit(h)
                     .ok_or_else(|| format!("invalid hex digit at byte {}", i + 2))?;
-                let lo = decode_hex_digit(bytes[i + 3])
+                let lo = decode_hex_digit(l)
                     .ok_or_else(|| format!("invalid hex digit at byte {}", i + 3))?;
                 let byte = (hi << 4) | lo;
                 if byte == 0 || byte == b'/' || is_safe_subpkg_byte(byte) {
                     return Err(format!("non-canonical escape of 0x{byte:02x} at byte {i}"));
                 }
                 out.push(byte);
-                i += 4;
+                rest = &rest[3..];
             }
-            b'/' => {
-                out.push(b);
-                i += 1;
-            }
-            _ if is_safe_subpkg_byte(b) => {
-                out.push(b);
-                i += 1;
-            }
+            b'/' => out.push(b),
+            _ if is_safe_subpkg_byte(b) => out.push(b),
             _ => {
                 return Err(format!("unescaped byte 0x{b:02x} at {i}"));
             }
@@ -1119,6 +1113,16 @@ mod tests {
         assert!(decode_subpkg_path("hex\\xa").is_err());  // truncated
         // Unescaped unsafe byte the encoder would have escaped.
         assert!(decode_subpkg_path("raw@here").is_err());
+    }
+
+    #[test]
+    fn decode_errors_name_the_byte_offset() {
+        let err = |s: &str| decode_subpkg_path(s).unwrap_err();
+        assert_eq!(err("ab\\xa"), "malformed escape near byte 2");
+        assert_eq!(err("ab\\xZ0"), "invalid hex digit at byte 4");
+        assert_eq!(err("ab\\x0Z"), "invalid hex digit at byte 5");
+        assert_eq!(err("ab\\x61"), "non-canonical escape of 0x61 at byte 2");
+        assert_eq!(err("abc@"), "unescaped byte 0x40 at 3");
     }
 
     #[test]
