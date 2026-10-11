@@ -1431,6 +1431,78 @@ needed = [
     }
 
     #[test]
+    fn a_digit_ending_tag_prefix_is_rewritten_as_one_tag() {
+        let recipe = "[recipe]\nname = \"pcre\"\nversion = \"2\"\nrelease = 1\n\n\
+             [[source]]\nurl = \"https://h/pcre2-2.tar.gz\"\nsha256 = \"0\"\n";
+        let p = plan(recipe, Path::new("r"), "pcre2-3").unwrap().unwrap();
+        assert_eq!(p.new_url, "https://h/pcre2-3.tar.gz");
+    }
+
+    #[test]
+    fn a_bare_tag_dir_follows_a_same_major_bump() {
+        let recipe = "[recipe]\nname = \"efivar\"\nversion = \"39\"\nrelease = 1\n\n\
+             [[source]]\nurl = \"https://github.com/rhboot/efivar/archive/refs/tags/39/efivar-39.tar.gz\"\n\
+             sha256 = \"0\"\n";
+        let p = plan(recipe, Path::new("r"), "39.1").unwrap().unwrap();
+        assert_eq!(
+            p.new_url,
+            "https://github.com/rhboot/efivar/archive/refs/tags/39.1/efivar-39.1.tar.gz"
+        );
+    }
+
+    #[test]
+    fn key_of_wants_a_bare_key_before_the_equals() {
+        assert_eq!(key_of("  release = 3"), Some("release"));
+        assert_eq!(key_of("sha-256_x=\"a\""), Some("sha-256_x"));
+        assert_eq!(key_of(" = 3"), None);
+        assert_eq!(key_of("a b = 3"), None);
+        assert_eq!(key_of("\"q\" = 3"), None);
+        assert_eq!(key_of("# release = 3"), None);
+        assert_eq!(key_of("release"), None);
+    }
+
+    #[test]
+    fn replace_int_value_finds_the_digits_after_any_spacing() {
+        assert_eq!(replace_int_value("release = 3", 1).as_deref(), Some("release = 1"));
+        assert_eq!(replace_int_value("release= 3", 1).as_deref(), Some("release= 1"));
+        assert_eq!(replace_int_value("release =  12 # c", 1).as_deref(), Some("release =  1 # c"));
+        assert_eq!(replace_int_value("release=3", 10).as_deref(), Some("release=10"));
+        assert_eq!(replace_int_value("release = x", 1), None);
+    }
+
+    #[test]
+    fn verify_names_the_field_that_did_not_take() {
+        let plan = BumpPlan {
+            old_version: "1.0".into(),
+            new_version: "1.1".into(),
+            old_release: 2,
+            old_url: "https://h/x-1.0.tar.gz".into(),
+            new_url: "https://h/x-1.1.tar.gz".into(),
+            source_ordinal: 0,
+        };
+        let text = |version: &str, release: u32, url: &str, sha: &str| {
+            format!(
+                "[recipe]\nname = \"x\"\nversion = \"{version}\"\nrelease = {release}\n\n\
+                 [[source]]\nurl = \"{url}\"\nsha256 = \"{sha}\"\n"
+            )
+        };
+        let ok = text("1.1", 1, "https://h/x-1.1.tar.gz", SHA_NEW);
+        verify(&ok, Path::new("r"), &plan, SHA_NEW).unwrap();
+        for (bad, what) in [
+            (text("1.0", 1, "https://h/x-1.1.tar.gz", SHA_NEW), "version"),
+            (text("1.1", 2, "https://h/x-1.1.tar.gz", SHA_NEW), "release"),
+            (text("1.1", 1, "https://h/x-1.0.tar.gz", SHA_NEW), "url"),
+            (text("1.1", 1, "https://h/x-1.1.tar.gz", "0"), "sha256"),
+        ] {
+            let err = verify(&bad, Path::new("r"), &plan, SHA_NEW).unwrap_err();
+            assert!(
+                matches!(&err, Error::Bump { message, .. } if message == &format!("rewrite of {what} did not take")),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn per_recipe_pack_error_surfaces_as_a_bump_error() {
         let recipe = "[recipe]\nname = \"x\"\nversion = \"1.2.3\"\nrelease = 1\n\n\
              [[source]]\nurl = \"https://h/x-1.2.3.tar.gz\"\nsha256 = \"0\"\n";
