@@ -60,74 +60,80 @@ struct Framing {
     sig_start: usize,
 }
 
-/// `\n` anchors both markers to a line start. Only a multi-line string can
-/// carry a raw newline, so without one a newline followed by `[` is always a
-/// table header, never string content. The canonical writer never emits one.
-const FILES_HDR: &[u8] = b"\n[[files]]\n";
-const SIG_HDR: &[u8] = b"\n[signature]\n";
+/// Both markers are whole lines, never the first one. Only a multi-line string
+/// can carry a raw newline, so without one a line starting with `[` is always
+/// a table header, never string content. The canonical writer never emits one.
+const FILES_HDR: &[u8] = b"[[files]]\n";
+const SIG_HDR: &[u8] = b"[signature]\n";
 
 fn framing(bytes: &[u8]) -> Option<Framing> {
-    if find(bytes, 0, b"\"\"\"").is_some() || find(bytes, 0, b"'''").is_some() {
+    if find(bytes, b"\"\"\"").is_some() || find(bytes, b"'''").is_some() {
         return None;
     }
-    let files_start = find(bytes, 0, FILES_HDR)? + 1;
-    let sig_start = rfind(bytes, SIG_HDR)? + 1;
-    if sig_start <= files_start {
-        return None;
+    let mut files_start = None;
+    let mut first_other = None;
+    let mut sig_start = None;
+    for (at, line) in lines(bytes).skip(1) {
+        if line == FILES_HDR {
+            files_start.get_or_insert(at);
+        } else if files_start.is_some() && line.first() == Some(&b'[') {
+            first_other.get_or_insert(at);
+        }
+        if line == SIG_HDR {
+            sig_start = Some(at);
+        }
     }
     // Everything between the two has to be file entries and nothing else, or
     // splicing them out would drop a section the caller still needs.
-    only_files_tables(&bytes[files_start..sig_start]).then_some(Framing {
-        files_start,
+    let sig_start = sig_start.filter(|&s| first_other == Some(s))?;
+    Some(Framing {
+        files_start: files_start?,
         sig_start,
     })
 }
 
-fn only_files_tables(region: &[u8]) -> bool {
-    let mut i = 0;
-    while i < region.len() {
-        if region[i] == b'[' && (i == 0 || region[i - 1] == b'\n') {
-            if !region[i..].starts_with(b"[[files]]\n") {
-                return false;
-            }
-            i += b"[[files]]\n".len();
-        } else {
-            i += 1;
-        }
-    }
-    true
+/// Each line of `bytes`, newline included, with its offset.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
+    let mut off = 0;
+    bytes.split_inclusive(|&b| b == b'\n').map(move |line| {
+        let at = off;
+        off += line.len();
+        (at, line)
+    })
 }
 
 /// The `[[files]]` tables of `region`, one slice each, header included.
 fn entries(region: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut at = 0;
-    std::iter::from_fn(move || {
-        if at >= region.len() {
-            return None;
-        }
-        let start = at;
-        let next = find(region, start + 1, FILES_HDR).map_or(region.len(), |i| i + 1);
-        at = next;
-        Some(&region[start..next])
-    })
+    let mut start = 0;
+    lines(region)
+        .filter(|&(_, line)| line == FILES_HDR)
+        .map(|(at, _)| at)
+        .chain(std::iter::once(region.len()))
+        .map(move |end| {
+            let entry = &region[start..end];
+            start = end;
+            entry
+        })
+        .filter(|entry| !entry.is_empty())
 }
 
 /// The `path` of one entry, borrowed when it needs no unescaping.
 fn entry_path(entry: &[u8]) -> Option<Cow<'_, str>> {
-    let i = find(entry, 0, b"\npath = \"")?;
+    let i = find(entry, b"\npath = \"")?;
     let open = i + b"\npath = \"".len();
     decode_basic(&entry[open..closing_quote(entry, open)?])
 }
 
 /// Index of the `"` ending a basic string opened at `from`, skipping escapes.
 fn closing_quote(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
             b'"' => return Some(i),
             b'\n' => return None,
-            _ => i += 1,
+            _ => {}
         }
     }
     None
@@ -202,21 +208,9 @@ fn splice(bytes: &[u8], f: &Framing, keep: &[&[u8]]) -> Vec<u8> {
 
 /// Hunts the needle's first byte and compares the rest -- a `windows()` scan
 /// over a 17 MiB manifest is not free.
-fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    let mut at = from;
-    while at < hay.len() {
-        let nl = at + hay[at..].iter().position(|&b| b == needle[0])?;
-        if hay[nl..].starts_with(needle) {
-            return Some(nl);
-        }
-        at = nl + 1;
-    }
-    None
-}
-
-fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if hay.len() < needle.len() {
-        return None;
-    }
-    (0..=hay.len() - needle.len()).rfind(|&i| hay[i..].starts_with(needle))
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.iter()
+        .enumerate()
+        .find(|&(i, &b)| b == needle[0] && hay[i..].starts_with(needle))
+        .map(|(i, _)| i)
 }
