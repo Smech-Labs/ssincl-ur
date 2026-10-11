@@ -512,4 +512,18 @@ mod tests {
         );
         assert_eq!(crate::device::partition_name(disk.path(), 2), None);
     }
+
+    #[test]
+    fn a_tree_is_copied_whole_with_links_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("from"), t.path().join("to"));
+        std::fs::create_dir_all(from.join("EFI/LINUX")).unwrap();
+        std::fs::write(from.join("EFI/LINUX/k"), b"kernel").unwrap();
+        std::os::unix::fs::symlink("EFI/LINUX/k", from.join("link")).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        copy_tree(&from, &to).unwrap();
+        assert_eq!(std::fs::read(to.join("EFI/LINUX/k")).unwrap(), b"kernel");
+        let link = std::fs::symlink_metadata(to.join("link")).unwrap();
+        assert!(link.is_file(), "FAT has no links: {link:?}");
+    }
 }
