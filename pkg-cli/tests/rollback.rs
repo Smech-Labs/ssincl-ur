@@ -509,6 +509,34 @@ fn pins_d_files_are_judged_and_rewritten_by_their_rules() {
     assert!(!w.pins_d.join("hand.toml").exists(), "--all empties every file");
 }
 
+#[test]
+fn a_rollback_back_to_a_rollback_leaves_its_pins_in_force() {
+    let mut w = World::new();
+    w.publish_multi("extra-1", "extra", "1.0");
+    w.rollback(None, false).unwrap();
+    assert!(pins_file(&w.pins_d, "rollback-3.toml").contains("name = \"up\""));
+    w.converge(&["up-1", "keep-1", "extra-1"]);
+    w.rollback(Some(3), false).unwrap();
+    assert_eq!(w.history().record(5).unwrap().rollback_to, Some(3));
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("ignoring"), "{}", stderr(&out));
+    let plan = w.json(&["--json", "upgrade", "--dry-run"]);
+    assert!(upgrades(&plan).is_empty(), "{plan:#}");
+}
+
+#[test]
+fn a_transient_rollback_owns_no_pins_file() {
+    let w = World::new();
+    w.rollback(None, true).unwrap();
+    assert_eq!(w.history().record(3).unwrap().kind, "rollback");
+    std::fs::create_dir_all(&w.pins_d).unwrap();
+    std::fs::write(w.pins_d.join("rollback-3.toml"), "[[pin]]\nname = \"up\"\nversion = \"1.0\"\nrelease = 1\n")
+        .unwrap();
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(stderr(&out).contains("transaction #3 is not the rollback that wrote it"), "{}", stderr(&out));
+}
+
 /// T2: a pin outlives the repos: the pinned build gone from every repo
 /// holds the name with a warning, never removes it.
 #[test]

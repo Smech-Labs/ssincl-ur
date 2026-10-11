@@ -449,6 +449,44 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
     assert!(err.contains("no package named libhistory"), "{err}");
 }
 
+#[test]
+fn a_local_pin_resolves_a_build_only_the_archive_still_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let hist = build_item("libhistory", "/usr/share/libhistory/marker", b"h");
+    let curr = build_item("libcurrent", "/usr/share/libcurrent/marker", b"c");
+    let pins = PinSet { current: current_of(std::slice::from_ref(&curr)), ..Default::default() };
+    publish_pinned(&repo_root, &[hist.clone(), curr], pins, &fresh_signer());
+
+    let pins_d = tmp.path().join("pins.d");
+    std::fs::create_dir_all(&pins_d).unwrap();
+    std::fs::write(
+        pins_d.join("local.toml"),
+        format!("[[pin]]\nname = \"libhistory\"\nversion = \"{}\"\nrelease = {}\n", hist.version, hist.release),
+    )
+    .unwrap();
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let server = StaticServer::new(repo_root.clone());
+    let out = support::pkg_cmd()
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .arg("--pins-dir")
+        .arg(&pins_d)
+        .args(["--repo-url", &server.base_url, "--tuf-root"])
+        .arg(repo_root.join("metadata/1.root.json"))
+        .arg("--state-root")
+        .arg(&state_root)
+        .args(["install", "--dry-run", "libhistory"])
+        .output()
+        .expect("spawn pkg");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(!err.contains("no configured repo serves"), "{err}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("libhistory"));
+}
+
 /// Publish `item` exactly as given, pinned current, under `key`'s TUF roles.
 fn publish_as_is(repo_root: &Path, item: PublishItem, key: &support::RepoKey) {
     let items = [item];

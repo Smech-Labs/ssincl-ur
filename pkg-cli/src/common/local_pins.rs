@@ -352,13 +352,12 @@ pub fn describe(h: &Held) -> String {
     format!("{} held by pin at {} ({chain}) -- {}", h.name, h.pinned, h.file.display())
 }
 
-pub fn report_held(held: &[Held], json: bool) {
-    if json || held.is_empty() {
-        return;
+/// One [`describe`] line per held name, for stderr; nothing under `--json`.
+pub fn report_held(held: &[Held], json: bool) -> String {
+    if json {
+        return String::new();
     }
-    for h in held {
-        eprintln!("{}", describe(h));
-    }
+    held.iter().map(|h| describe(h) + "\n").collect()
 }
 
 /// Put the pins at the top of `chain` as one more repo, whose index holds
@@ -513,12 +512,11 @@ mod tests {
         assert_eq!(rollback_seq(Path::new("/x/rollback-x.toml")), None);
     }
 
-    #[test]
-    fn builds_at_needs_every_recorded_subpkg_at_its_digest() {
-        let m = |sub: &str, v: &str, d: char| pkg_format::Manifest {
+    fn manifest(name: &str, sub: &str, v: &str, d: char) -> Manifest {
+        pkg_format::Manifest {
             meta: Default::default(),
             package: pkg_format::PackageHeader {
-                name: "x".into(),
+                name: name.into(),
                 subpkg: sub.into(),
                 version: v.into(),
                 release: 1,
@@ -539,7 +537,12 @@ mod tests {
                 public_key: "00".repeat(32),
                 value: "00".repeat(64),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn builds_at_needs_every_recorded_subpkg_at_its_digest() {
+        let m = |sub: &str, v: &str, d: char| manifest("x", sub, v, d);
         let mut p = pin("x", "1");
         p.sha256.insert("lib".into(), "b".repeat(64));
         let all = [m("bin", "1", 'a'), m("lib", "1", 'b'), m("doc", "1", 'c'), m("bin", "2", 'a')];
@@ -548,5 +551,47 @@ mod tests {
         assert_eq!(subs, ["bin", "doc", "lib"]);
         let wrong = [m("bin", "1", 'a'), m("lib", "1", 'z')];
         assert!(builds_at(&p, wrong.iter()).is_none(), "lib at other bytes is not the pin");
+
+        let others = [manifest("y", "bin", "1", 'a'), m("doc", "2", 'c'), m("bin", "1", 'a'), m("lib", "1", 'b')];
+        let got = builds_at(&p, others.iter()).unwrap();
+        let ids: Vec<_> = got.iter().map(|m| (m.package.name.as_str(), m.package.subpkg.as_str(), m.package.version.as_str())).collect();
+        assert_eq!(ids, [("x", "bin", "1"), ("x", "lib", "1")]);
+    }
+
+    #[test]
+    fn a_pins_dir_that_is_not_a_dir_is_an_error_not_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("pins.d");
+        std::fs::write(&file, b"").unwrap();
+        assert!(matches!(load(&file, || None), Err(Error::Io { .. })));
+    }
+
+    #[test]
+    fn emptying_an_absent_file_is_a_no_op_and_a_dir_in_its_place_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "absent.toml", "t", &[]).unwrap();
+        std::fs::create_dir(tmp.path().join("d.toml")).unwrap();
+        assert!(matches!(write(tmp.path(), "d.toml", "t", &[]), Err(Error::Io { .. })));
+        assert!(tmp.path().join("d.toml").is_dir());
+    }
+
+    #[test]
+    fn held_names_are_described_with_where_the_chain_stands() {
+        let h = Held {
+            name: "up".into(),
+            pinned: "1.0-1".into(),
+            chain: Some("2.0-1".into()),
+            repo: Some("Base".into()),
+            file: "/etc/pkg/pins.d/local.toml".into(),
+        };
+        assert_eq!(describe(&h), "up held by pin at 1.0-1 (Base has 2.0-1) -- /etc/pkg/pins.d/local.toml");
+        let gone = Held { chain: None, repo: None, ..h.clone() };
+        assert_eq!(
+            describe(&gone),
+            "up held by pin at 1.0-1 (no repo pins it any more) -- /etc/pkg/pins.d/local.toml"
+        );
+        assert_eq!(report_held(&[h.clone(), gone.clone()], false), format!("{}\n{}\n", describe(&h), describe(&gone)));
+        assert_eq!(report_held(&[h], true), "");
+        assert_eq!(report_held(&[], false), "");
     }
 }

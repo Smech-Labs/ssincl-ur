@@ -34,7 +34,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         Some(state.list().map(|(id, _)| id.name.as_str()).collect()),
         crate::common::local_pins::below_full(&chain),
     );
-    crate::common::local_pins::report_held(&held_by_pin, ctx.json);
+    eprint!("{}", crate::common::local_pins::report_held(&held_by_pin, ctx.json));
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
