@@ -88,7 +88,7 @@ Not implemented: running `cargo llvm-cov` from the gate (JSON-in, verdict-out by
 ## Acceptance criteria for MVP
 
 - [x] Per-crate coverage thresholds declared (`config.toml`, 19 `[crates.*]` entries plus `[pending.*]`).
-- [x] Per-crate coverage measured and scored locally: `cargo llvm-cov -p <crate> --json --summary-only` piped into `test-coverage-gate verify`. The gate itself measures 94.2% region / 95.7% line / 95.6% function (32 tests: 22 unit, 7 CLI, 3 public-API).
+- [x] Per-crate coverage measured and scored locally: `cargo llvm-cov -p <crate> --json --summary-only` piped into `test-coverage-gate verify`. The gate itself measured 94.2% region / 95.7% line / 95.6% function at the 2026-09-30 review, before the CLI arg-path tests landed (49 tests now: 32 unit, 15 CLI, 2 public-API).
 - [ ] CI enforces per-crate thresholds. Gate logic exists; blocked on a workspace CI substrate to invoke it.
 - [ ] Coverage trend visible. `trend_metric` and `ci/schedule.toml [trend]` are declared; storage is unpicked.
 - [ ] `[crates.*]` covers every workspace member (19 of 81 today).
