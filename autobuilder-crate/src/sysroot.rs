@@ -648,6 +648,9 @@ mod tests {
         assert_eq!(read_full(&mut r, &mut buf), None);
         let mut r = Flaky(vec![Ok(b'z')]);
         assert_eq!(read_full(&mut r, &mut buf), Some(1));
+        let mut r = Flaky(vec![Ok(b'c'), Ok(b'd'), Ok(b'e')]);
+        assert_eq!(read_full(&mut r, &mut buf), Some(2), "a full buffer stops reading");
+        assert_eq!(&buf, b"cd");
     }
 
     #[test]
@@ -712,6 +715,8 @@ mod tests {
         let (td, src) = two_nix_lines();
         let staged = scan_staged_deps(td.path());
         assert_eq!(staged.candidates("nix").len(), 2, "both lines are staged");
+        assert_eq!(staged.len(), 1);
+        assert!(!staged.is_empty());
         // Unconstrained, the ranking's top -- the first sorted filename, which
         // is what every build bound before this.
         assert_eq!(staged["nix"].token, "209876a8bc3ae8fe");
