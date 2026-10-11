@@ -230,6 +230,22 @@ fn extend_from_reference_dir_empty_dir_loads_nothing() {
 }
 
 #[test]
+fn extend_from_reference_dir_skips_a_file_that_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("CC0-1.0.txt"),
+        "Unique reference license body for the vanished-file test.\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("does-not-exist", dir.path().join("Gone-1.0.txt")).unwrap();
+
+    let mut store = builtin_store();
+    assert_eq!(store.extend_from_reference_dir(dir.path()).unwrap(), 1);
+    let names: std::collections::BTreeSet<_> = store.inner().licenses().cloned().collect();
+    assert!(!names.contains("Gone-1.0"), "{names:?}");
+}
+
+#[test]
 fn extend_from_reference_dir_unreadable_file_is_an_error() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
