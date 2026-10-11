@@ -18,7 +18,8 @@ Exit codes:
     2   usage error
     3   io / parse error
 
-`verify` checks a single crate; `report` is one cargo-llvm-cov JSON export
+`verify` checks a single crate, which must have a `[crates.*]` entry;
+`report` is one cargo-llvm-cov JSON export
 (typically produced by `cargo llvm-cov -p <crate> --json --summary-only`).
 
 `verify-all` looks for `<reports-dir>/<crate>.json` for each `[crates.*]`
@@ -75,6 +76,12 @@ fn cmd_verify(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
         return arg_err("verify: --config, --crate, --report all required".into());
     };
     let cfg = load_config(&config)?;
+    if !cfg.crates.contains_key(&crate_name) {
+        return arg_err(format!(
+            "verify: crate '{crate_name}' has no [crates.{crate_name}] entry in {}",
+            config.display()
+        ));
+    }
     let report_text = std::fs::read_to_string(&report)?;
     let report = parse_llvm_cov_report(&report_text)?;
     let verdict = verify_crate(&crate_name, &report, &cfg);

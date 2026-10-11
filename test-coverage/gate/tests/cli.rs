@@ -177,3 +177,23 @@ fn verify_all_empty_config_exits_three() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("no [crates.*]"), "stderr: {stderr}");
 }
+
+#[test]
+fn verify_unknown_crate_exits_two() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config.toml");
+    let report = tmp.path().join("demo.json");
+    fs::write(&cfg, CONFIG_ONE_CRATE).unwrap();
+    fs::write(&report, REPORT_FULL).unwrap();
+    let out = Command::new(bin())
+        .args(["verify", "--config"])
+        .arg(&cfg)
+        .args(["--crate", "demo-typo", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("crate 'demo-typo'"), "stderr: {stderr}");
+    assert!(out.stdout.is_empty());
+}

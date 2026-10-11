@@ -85,7 +85,7 @@ members without one are not checked (most members today). `[pending.*]`
 holds pre-tiered crates the gate skips; most of them are already
 workspace members, and moving one to `[crates.*]` makes `verify-all`
 require its report. A single-crate `verify` of a crate with no
-`[crates.*]` entry scores it against `defaults.fail_under`.
+`[crates.*]` entry is a usage error (exit 2).
 
 ## What's not here yet
 

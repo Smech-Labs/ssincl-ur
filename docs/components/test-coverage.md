@@ -36,7 +36,7 @@ Per-crate threshold defaults (the tiers in `config.toml`):
 - CLI / glue: >=85%
 - Frontend (manifest-diff-ui, submission-ui): separate threshold (frontend tooling); tier floor is a `0.0` placeholder and both sit under `[pending.*]`
 
-`[crates.*]` currently lists 19 crates; the workspace has 81 members. Members with no `[crates.*]` entry are not measured by `verify-all`, and a single-crate `verify` scores them against `defaults.fail_under`.
+`[crates.*]` currently lists 19 crates; the workspace has 81 members. Members with no `[crates.*]` entry are not measured by `verify-all`, and a single-crate `verify` of one (a typo, or a `[pending.*]`-only crate) is a usage error (exit 2) rather than a score against `defaults.fail_under`.
 
 ## Public API surface
 
@@ -75,7 +75,7 @@ Not implemented: running `cargo llvm-cov` from the gate (JSON-in, verdict-out by
 
 - Coverage is a *signal*, not a quality measure. Pair with `test-mutation` to make it meaningful.
 - Every metric in `defaults.metrics` must be `>=` the crate's floor; any one below fails the crate. Metrics not listed (branch, by default) are parsed but never gate.
-- `floor` is the enforced number; `tier` is informational only. A crate with no `[crates.*]` entry falls back to `defaults.fail_under`.
+- `floor` is the enforced number; `tier` is informational only. The CLI refuses to score a crate with no `[crates.*]` entry; only the library's `verify_crate` falls back to `defaults.fail_under` for one.
 - Config is validated at load: unknown sections and keys are rejected, every floor (`[pending.*]` included) and `fail_under` must be in 0..=100 (NaN rejected), `defaults.metrics` must be non-empty, metric names (`trend_metric` included) must be known, and at least one `[crates.*]` entry must exist so the gate cannot pass vacuously.
 - `verify-all` fails closed: a `[crates.*]` entry with no `<crate>.json` in the reports directory is an error (`MissingReport`, exit 3), not a skip. `[pending.*]` entries are never checked.
 - The on-disk `config.toml` is parsed by the gate's own tests, so a schema change without a parser change fails the build rather than CI.
