@@ -210,6 +210,16 @@ fn a_log_ahead_of_the_store_still_gets_the_new_line() {
 }
 
 #[test]
+fn a_log_already_at_the_new_number_still_gets_the_new_line() {
+    let fx = Fixture::new(&["a"]);
+    let log = fx.rootfs.path().join(pkg_install::LOG_PATH);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "2026-01-01T00:00:00Z #1 install: 1 installed\n").unwrap();
+    fx.install("a", ApplyOptions::default()).unwrap();
+    assert_eq!(seqs(&fx.log()), ["#1", "#1"]);
+}
+
+#[test]
 fn an_unwritable_log_is_a_warning_and_the_transaction_stands() {
     let fx = Fixture::new(&["a"]);
     std::fs::create_dir_all(fx.rootfs.path().join(pkg_install::LOG_PATH)).unwrap();

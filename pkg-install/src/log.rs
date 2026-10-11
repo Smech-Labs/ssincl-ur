@@ -186,4 +186,23 @@ mod tests {
         fs::write(&path, "garbage\n").unwrap();
         assert_eq!(last_logged(&path).unwrap(), None, "unparseable is a fresh start");
     }
+
+    #[test]
+    fn a_last_line_longer_than_a_page_still_yields_its_seq() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pkg.log");
+        let mut r = record(12);
+        r.command = Some(format!("pkg install {}", "p ".repeat(4000)));
+        fs::write(&path, format!("{}{}", line(&record(11)), line(&r))).unwrap();
+        assert_eq!(last_logged(&path).unwrap(), Some(12));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_opened_is_an_error_not_a_fresh_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "").unwrap();
+        let err = last_logged(&file.join("pkg.log")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory);
+    }
 }
