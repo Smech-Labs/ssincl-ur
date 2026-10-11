@@ -86,6 +86,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_that_is_not_a_file_is_named_without_the_sudo_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        let e = first_existing(tmp.path(), &["a", "b"]).unwrap_err();
+        assert!(e.starts_with("cannot read ") && !e.contains("sudo"), "{e}");
+    }
+
+    #[test]
     fn conventional_key_is_read_and_trimmed() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("auth.pub.hex"), "  abc123\n").unwrap();
