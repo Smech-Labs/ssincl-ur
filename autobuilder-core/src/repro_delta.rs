@@ -326,15 +326,13 @@ fn line_diff(a: &str, b: &str) -> Vec<String> {
     let al: Vec<&str> = a.lines().collect();
     let bl: Vec<&str> = b.lines().collect();
 
-    let mut pre = 0;
-    while pre < al.len() && pre < bl.len() && al[pre] == bl[pre] {
-        pre += 1;
-    }
-    let mut suf = 0;
-    while suf < al.len() - pre && suf < bl.len() - pre && al[al.len() - 1 - suf] == bl[bl.len() - 1 - suf]
-    {
-        suf += 1;
-    }
+    let pre = al.iter().zip(&bl).take_while(|(x, y)| x == y).count();
+    let suf = al[pre..]
+        .iter()
+        .rev()
+        .zip(bl[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
 
     let ctx_start = pre.saturating_sub(DIFF_CONTEXT);
     let a_end = al.len() - suf;
@@ -743,5 +741,79 @@ mod tests {
         b.push("four".into()); // dropped
         let out = b.render();
         assert_eq!(out, "one\ntwo\n... 2 more line(s) truncated (cap 2)");
+    }
+
+    #[test]
+    fn content_drift_with_a_new_signature_is_not_nondeterministic_signing() {
+        let a = manifest("aa");
+        let mut b = manifest("bb");
+        b.signature.value = "ee".into();
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(!report.contains("nondeterministic signing"), "{report}");
+    }
+
+    #[test]
+    fn a_full_category_has_no_overflow_line() {
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        a.files = (0..MAX_PATHS_PER_CATEGORY).map(|i| reg(&format!("/f{i:03}"), "aa")).collect();
+        b.files = (0..MAX_PATHS_PER_CATEGORY).map(|i| reg(&format!("/f{i:03}"), "bb")).collect();
+        let report = repro_delta(&[a], &[b]).expect("divergence");
+        assert!(!report.contains("more"), "{report}");
+    }
+
+    #[test]
+    fn regular_entry_lists_only_the_drifted_field() {
+        let a = reg("/x", "aa");
+        let FileEntry::Regular(mut r) = a.clone() else { unreachable!() };
+        r.uid = 1;
+        assert_eq!(entry_fields(&a, &FileEntry::Regular(r.clone())), vec!["uid 0 -> 1".to_string()]);
+        r.uid = 0;
+        r.gid = 2;
+        assert_eq!(entry_fields(&a, &FileEntry::Regular(r)), vec!["gid 0 -> 2".to_string()]);
+    }
+
+    #[test]
+    fn symlink_entry_fields() {
+        let link = |target: &str, uid: u32, gid: u32| {
+            FileEntry::Symlink(pkg_format::SymlinkEntry {
+                path: "/l".into(),
+                target: target.into(),
+                uid,
+                gid,
+            })
+        };
+        assert_eq!(entry_fields(&link("/a", 0, 0), &link("/b", 0, 0)), vec!["target /a -> /b".to_string()]);
+        assert_eq!(entry_fields(&link("/a", 0, 0), &link("/a", 1, 0)), vec!["uid 0 -> 1".to_string()]);
+        assert_eq!(entry_fields(&link("/a", 0, 0), &link("/a", 0, 2)), vec!["gid 0 -> 2".to_string()]);
+    }
+
+    #[test]
+    fn directory_entry_fields() {
+        let dir = |mode: u32, uid: u32, gid: u32| {
+            FileEntry::Directory(pkg_format::DirectoryEntry {
+                path: "/d".into(),
+                mode,
+                uid,
+                gid,
+            })
+        };
+        assert_eq!(entry_fields(&dir(0o755, 0, 0), &dir(0o700, 0, 0)), vec!["mode 755 -> 700".to_string()]);
+        assert_eq!(entry_fields(&dir(0o755, 0, 0), &dir(0o755, 1, 0)), vec!["uid 0 -> 1".to_string()]);
+        assert_eq!(entry_fields(&dir(0o755, 0, 0), &dir(0o755, 0, 2)), vec!["gid 0 -> 2".to_string()]);
+    }
+
+    #[test]
+    fn payload_fields_list_only_the_drifted_field() {
+        let a = manifest("aa").payload;
+        let mut b = a.clone();
+        b.sha256 = "ff".into();
+        assert_eq!(payload_fields(&a, &b), vec!["sha256 00 -> ff".to_string()]);
+        let mut b = a.clone();
+        b.size = 2;
+        assert_eq!(payload_fields(&a, &b), vec!["size 1 -> 2".to_string()]);
+        let mut b = a.clone();
+        b.algorithm = "blake3".into();
+        assert_eq!(payload_fields(&a, &b), vec!["algorithm sha256 -> blake3".to_string()]);
     }
 }
