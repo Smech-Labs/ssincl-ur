@@ -390,3 +390,132 @@ fn short(name: &str) -> &str {
 fn lines_drawn(out: &str) -> usize {
     out.matches("\r\n").count()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::bless::Step;
+    use crate::ops::compare::Round;
+    use crate::ui::tests::strip_ansi;
+
+    fn wave(generation: u32, n: u32) -> Wave {
+        Wave {
+            generation,
+            rounds: (1..=n)
+                .map(|i| Round {
+                    name: format!("Buildroot-{generation}.{i}"),
+                    number: i,
+                    root: format!("/nonexistent-dispatch-tui/{i}").into(),
+                    floor: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn plan(steps: usize) -> Box<Plan> {
+        Box::new(Plan {
+            generation: 9,
+            tip: "Buildroot-9.3".to_string(),
+            triple: ["Buildroot-9.1".into(), "Buildroot-9.2".into(), "Buildroot-9.3".into()],
+            proved_over: 4,
+            outgoing: None,
+            steps: (0..steps)
+                .map(|i| Step::Repoint {
+                    repo: format!("Repo-{i}"),
+                    from: "Buildroot-8.5".to_string(),
+                })
+                .collect(),
+        })
+    }
+
+    fn tab(run: Run) -> Bless {
+        let mut b = Bless::new(deploy_env::Layout::under(std::path::Path::new(
+            "/nonexistent-dispatch-tui",
+        )));
+        b.waves = vec![wave(9, 3), wave(8, 1)];
+        b.run = run;
+        b
+    }
+
+    fn frame(b: &Bless, rows: u16) -> String {
+        let mut s = String::new();
+        b.frame(100, rows, &mut s);
+        s
+    }
+
+    #[test]
+    fn each_state_titles_its_block() {
+        let titled = |run: Run, title: &str, style: &str| {
+            let f = frame(&tab(run), 40);
+            assert!(f.contains(&term::section(title, 100, style)), "{title}: {f:?}");
+        };
+        titled(Run::Confirm(plan(2)), "confirm", term::ON_WARN);
+        titled(Run::Applied { plan: plan(2), lines: Vec::new() }, "applied", term::ON_BAR);
+        titled(Run::Failed { why: "no".into(), lines: Vec::new() }, "stopped", term::ON_DANGER);
+        titled(Run::Planned(plan(0)), "plan", term::ON_BAR);
+        titled(Run::Planned(plan(2)), "plan -- 2 step(s)", term::ON_BAR);
+    }
+
+    #[test]
+    fn a_plan_with_steps_lists_them_and_offers_bless() {
+        let b = tab(Run::Planned(plan(2)));
+        let f = strip_ansi(&frame(&b, 40));
+        assert!(f.contains("1. repoint Repo-0"), "{f}");
+        assert!(f.contains("2. repoint Repo-1"), "{f}");
+        assert!(!f.contains("already blessed"), "{f}");
+        assert!(strip_ansi(&b.keys(200)).contains("bless"));
+        let done = tab(Run::Planned(plan(0)));
+        assert!(strip_ansi(&frame(&done, 40)).contains("already blessed; nothing to do"));
+        assert!(!strip_ansi(&done.keys(200)).contains("bless"));
+    }
+
+    #[test]
+    fn the_steps_take_only_the_rows_left() {
+        let b = tab(Run::Planned(plan(30)));
+        let steps = |rows: u16| strip_ansi(&frame(&b, rows)).matches(". repoint ").count();
+        assert_eq!(steps(20), 9);
+        assert_eq!(steps(30), 19);
+        assert_eq!(steps(60), 30);
+    }
+
+    #[test]
+    fn a_busy_tab_offers_only_the_working_key() {
+        let b = tab(Run::Planning { outcome: Arc::new(Mutex::new(None)) });
+        assert_eq!(b.keys(80), super::super::keybar(&[("", "working")], 80));
+        let b = tab(Run::Applying { plan: plan(1), shown: false });
+        assert_eq!(b.keys(80), super::super::keybar(&[("", "working")], 80));
+    }
+
+    #[test]
+    fn w_cycles_the_waves_and_drops_the_plan() {
+        let mut b = tab(Run::Planned(plan(1)));
+        b.key(term::Key::Char('w'));
+        assert_eq!(b.wave, 1);
+        assert!(matches!(b.run, Run::Idle));
+        b.key(term::Key::Char('w'));
+        assert_eq!(b.wave, 0);
+        let mut none = tab(Run::Idle);
+        none.waves.clear();
+        none.key(term::Key::Char('w'));
+        assert_eq!(none.wave, 0);
+    }
+
+    #[test]
+    fn enter_opens_the_wave_that_can_hold_a_triple_and_reads_once() {
+        let d = crate::ui::bless_tab_tests::deployment("Buildroot-8.5\n");
+        let layout = deploy_env::Layout::under(d.path());
+        let dir = layout.repos().join("Buildroot-8.1").join("pkgs/zstd/bin/1.0/1/x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), crate::ui::compare_tab_tests::meta("z")).unwrap();
+        let mut b = Bless::new(layout.clone());
+        b.enter();
+        assert_eq!(b.waves.len(), 2);
+        assert_eq!(b.generation(), Some(9));
+
+        let mut again = Bless::new(layout);
+        again.load = Some("stale".to_string());
+        again.enter();
+        assert!(again.waves.is_empty());
+        assert_eq!(again.load.as_deref(), Some("stale"));
+    }
+}
