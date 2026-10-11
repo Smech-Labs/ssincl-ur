@@ -968,10 +968,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_with_divergence_and_missing_outputs_is_refused() {
+    fn a_pass_with_any_two_kinds_of_bad_output_is_refused() {
         let mut r = report();
         r.results[0].outputs.diverged = 1;
         r.results[0].outputs.missing = 1;
+        assert!(refused(&r).contains("is reproduced, but"));
+        let mut r = report();
+        r.results[0].outputs.diverged = 1;
+        r.results[0].outputs.extra = 1;
         assert!(refused(&r).contains("is reproduced, but"));
     }
 
