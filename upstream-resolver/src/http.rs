@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use autobuilder_api::{Role, TokenClaims};
+use autobuilder_api::Role;
 use dispatch_token::verify::{AuthorizationDecision, PasetoVerifier};
 use serde_json::{Value, json};
 
@@ -133,38 +133,19 @@ fn guarded(
     required: Role,
     f: impl FnOnce(&ApiState) -> HttpResponse,
 ) -> HttpResponse {
-    let bearer = match auth_header {
-        Some(b) if !b.trim().is_empty() => b,
-        _ => return HttpResponse::err(401, "missing Authorization header"),
-    };
-    let claims: TokenClaims = match state.verifier.verify(bearer) {
-        Ok(c) => c,
-        Err(e) => return HttpResponse::err(401, e.to_string()),
-    };
     // The resolver isn't registry-scoped; gate on role only.
-    match dispatch_token::verify::authorize(&claims, required, None, None) {
-        AuthorizationDecision::Granted => f(state),
-        AuthorizationDecision::Denied { reason } => HttpResponse::err(403, reason),
+    let gate = uds_http::guard(
+        auth_header,
+        |bearer| state.verifier.verify(bearer),
+        |claims| match dispatch_token::verify::authorize(claims, required, None, None) {
+            AuthorizationDecision::Granted => Ok(()),
+            AuthorizationDecision::Denied { reason } => Err(reason),
+        },
+    );
+    match gate {
+        Ok(_) => f(state),
+        Err(r) => HttpResponse::err(r.status, r.message),
     }
-}
-
-const MAX_BODY_BYTES: u64 = 1 << 20;
-
-fn read_body(reader: impl std::io::Read) -> Result<String, HttpResponse> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    reader
-        .take(MAX_BODY_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| HttpResponse::err(400, format!("could not read request body: {e}")))?;
-    if buf.len() as u64 > MAX_BODY_BYTES {
-        return Err(HttpResponse::err(
-            413,
-            format!("request body exceeds {MAX_BODY_BYTES} bytes"),
-        ));
-    }
-    String::from_utf8(buf)
-        .map_err(|e| HttpResponse::err(400, format!("request body is not valid UTF-8: {e}")))
 }
 
 /// Serve the HTTP API on a Unix socket until the process is killed.
@@ -174,14 +155,10 @@ pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::i
     let server = uds_http::serve_unix(socket_path, 4, move |request| {
         let method = request.method().as_str().to_string();
         let url = request.url().to_string();
-        let auth = request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Authorization"))
-            .map(|h| h.value.as_str().to_string());
-        let resp = match read_body(request.as_reader()) {
+        let auth = uds_http::authorization(request);
+        let resp = match uds_http::read_body(request.as_reader(), uds_http::MAX_REQUEST_BODY) {
             Ok(body) => handle_request(&state, &method, &url, auth.as_deref(), &body),
-            Err(resp) => resp,
+            Err(r) => HttpResponse::err(r.status, r.message),
         };
         uds_http::HttpResponse::json(resp.status, resp.body.to_string())
     })
@@ -203,20 +180,6 @@ mod tests {
             cfg: Config::default(),
             verifier: verifier(),
         }
-    }
-
-    #[test]
-    fn read_body_caps_size_and_rejects_bad_utf8() {
-        let ok = read_body(std::io::Cursor::new(b"{}".to_vec())).ok().unwrap();
-        assert_eq!(ok, "{}");
-        let at_cap = vec![b' '; MAX_BODY_BYTES as usize];
-        assert!(read_body(std::io::Cursor::new(at_cap)).is_ok());
-        let big = vec![b' '; 2 << 20];
-        let e = read_body(std::io::Cursor::new(big)).err().unwrap();
-        assert_eq!(e.status, 413);
-        let e = read_body(std::io::Cursor::new(vec![0xff, 0xfe])).err().unwrap();
-        assert_eq!(e.status, 400);
-        assert!(e.body["error"].as_str().unwrap().contains("UTF-8"));
     }
 
     #[test]
