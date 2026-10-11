@@ -186,6 +186,7 @@ mod tests {
         let opts = apply_options_for(Path::new("/"));
         assert!(!opts.skip_triggers);
         assert_eq!(opts.sync, pkg_install::SyncPolicy::PerFile);
+        assert_eq!(opts.context.kind, "compose");
         assert!(!opts.force);
     }
 
@@ -194,6 +195,7 @@ mod tests {
         let opts = apply_options_for(Path::new("/tmp/some-buildroot"));
         assert!(opts.skip_triggers);
         assert_eq!(opts.sync, pkg_install::SyncPolicy::Once);
+        assert_eq!(opts.context.kind, "compose");
         assert!(!opts.force);
     }
 
