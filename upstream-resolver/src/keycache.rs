@@ -543,6 +543,35 @@ mod tests {
     }
 
     #[test]
+    fn sig_is_from_accepts_either_issuer_subpacket_alone() {
+        use pgp::crypto::hash::HashAlgorithm;
+        use pgp::packet::{SignatureConfig, SignatureType, Subpacket, SubpacketData};
+        use pgp::types::PublicKeyTrait;
+
+        let (sk, _pub, fpr) = make_test_key();
+        let kid = fpr[fpr.len() - 16..].to_string();
+        let sign_with = |issuer: SubpacketData| {
+            let mut sc =
+                SignatureConfig::v4(SignatureType::Binary, sk.algorithm(), HashAlgorithm::SHA2_256);
+            sc.hashed_subpackets = vec![
+                Subpacket::regular(SubpacketData::SignatureCreationTime(
+                    std::time::SystemTime::now().into(),
+                )),
+                Subpacket::regular(issuer),
+            ];
+            sc.sign(&sk, String::new, std::io::Cursor::new(b"x")).unwrap()
+        };
+        let by_kid = sign_with(SubpacketData::Issuer(sk.key_id()));
+        let by_fpr = sign_with(SubpacketData::IssuerFingerprint(sk.fingerprint()));
+        let other_kid = "0".repeat(16);
+        let other_fpr = "0".repeat(40);
+        assert!(sig_is_from(&by_kid, &kid, &other_fpr));
+        assert!(sig_is_from(&by_fpr, &other_kid, &fpr));
+        assert!(!sig_is_from(&by_kid, &other_kid, &fpr));
+        assert!(!sig_is_from(&by_fpr, &kid, &other_fpr));
+    }
+
+    #[test]
     fn key_lookup_matches_a_16_hex_key_id_suffix() {
         // Looking up by the short key id (a suffix of the full fingerprint)
         // must match via ends_with. parse_and_match's `== || ends_with`
