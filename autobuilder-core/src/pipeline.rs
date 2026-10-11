@@ -566,15 +566,13 @@ pub fn run_with_progress(
     // manifest file table and the payload. The skeleton package is exempt:
     // its entire payload is the intentionally-empty FHS frame, which a
     // prune must never collapse.
-    if identity.name != SKELETON_PACKAGE {
-        let pruned = crate::manifest_lint::prune(&mut subpackages, &tree.overrides.exclude);
-        if !pruned.is_empty() {
-            eprintln!(
-                "autobuilder-core: pruned {} path(s): {}",
-                pruned.len(),
-                pruned.join(", ")
-            );
-        }
+    let pruned = prune_unless_skeleton(&identity.name, &mut subpackages, &tree.overrides.exclude);
+    if !pruned.is_empty() {
+        eprintln!(
+            "autobuilder-core: pruned {} path(s): {}",
+            pruned.len(),
+            pruned.join(", ")
+        );
     }
 
     // Force recipe-declared setuid/setgid bits onto the classified files
@@ -1776,6 +1774,20 @@ fn effective_skeleton(package: &str, closure: &[Manifest]) -> BTreeSet<String> {
         BTreeSet::new()
     } else {
         skeleton_dirs(closure)
+    }
+}
+
+/// [`crate::manifest_lint::prune`], except for the skeleton package, whose
+/// entire payload is the intentionally-empty FHS frame a prune would collapse.
+fn prune_unless_skeleton(
+    package: &str,
+    subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
+    excludes: &[String],
+) -> Vec<String> {
+    if package == SKELETON_PACKAGE {
+        Vec::new()
+    } else {
+        crate::manifest_lint::prune(subpackages, excludes)
     }
 }
 
@@ -3720,6 +3732,21 @@ mod classify_outputs_tests {
         let before = sp.clone();
         assert_eq!(reclassify_lua_packages(&mut sp, BTreeMap::new()), None);
         assert_eq!(sp, before);
+    }
+
+    #[test]
+    fn only_the_skeleton_package_is_exempt_from_prune() {
+        let tree = || {
+            let mut sp = BTreeMap::new();
+            sp.insert("data".to_string(), vec![reg("/usr/share/info/dir"), reg("/usr/share/info/tar.info")]);
+            sp
+        };
+        let mut skeleton = tree();
+        assert!(prune_unless_skeleton(SKELETON_PACKAGE, &mut skeleton, &[]).is_empty());
+        assert_eq!(skeleton, tree());
+        let mut other = tree();
+        assert_eq!(prune_unless_skeleton("tar", &mut other, &[]), vec!["/usr/share/info/dir"]);
+        assert_eq!(other["data"], vec![reg("/usr/share/info/tar.info")]);
     }
 
     fn write_file(staging: &std::path::Path, install: &str, bytes: &[u8]) {
