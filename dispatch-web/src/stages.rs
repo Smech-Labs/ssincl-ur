@@ -914,6 +914,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unbuilt_witness_reports_no_fixed_point_even_with_an_attestation() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo(d.path(), "Buildroot-1.4", 2);
+        write_attestation(d.path(), "Buildroot-1.5", 198, 198, 0);
+        let v = load_view(None, None, Some(d.path()), &[], None);
+        let witness = v.stages.iter().find(|l| l.repo_name == "Buildroot-1.5").unwrap();
+        assert!(!witness.present);
+        assert!(v.fixed_point.is_none());
+    }
+
+    #[test]
+    fn sibling_prefers_its_own_stream_then_any_repo_of_that_name() {
+        let names: Vec<String> = ["a/Base", "x/Common", "s/Base"].iter().map(|n| n.to_string()).collect();
+        assert_eq!(sibling(&names, "s/Common", "Base"), "s/Base");
+        assert_eq!(sibling(&names, "s/Base", "Common"), "x/Common");
+        assert_eq!(sibling(&names, "s/Base", "Seed"), "s/Seed");
+        assert_eq!(sibling(&names, "Base", "Seed"), "Seed");
+    }
+
+    #[test]
     fn no_fixed_point_when_converged_round_absent() {
         let d = tempfile::tempdir().unwrap();
         // Only early rounds built; no .5 witness yet.
