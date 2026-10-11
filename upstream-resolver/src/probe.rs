@@ -671,6 +671,16 @@ mod tests {
     }
 
     #[test]
+    fn head_from_resp_needs_both_a_success_call_and_a_2xx_3xx_status() {
+        let resp = |status| ureq::Response::new(status, "x", "").unwrap();
+        assert!(head_from_resp(&resp(200), true).exists);
+        assert!(head_from_resp(&resp(304), true).exists);
+        assert!(!head_from_resp(&resp(200), false).exists);
+        assert!(!head_from_resp(&resp(404), true).exists);
+        assert!(!head_from_resp(&resp(101), true).exists);
+    }
+
+    #[test]
     fn ureq_head_falls_back_to_get_on_405() {
         let base = spawn_server();
         let f = UreqFetcher::default();
