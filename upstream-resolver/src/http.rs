@@ -81,10 +81,9 @@ pub fn handle_request(
         return HttpResponse::ok(json!({ "status": "ok", "server": crate::mcp::SERVER_NAME }));
     }
 
-    if segs.len() < 2 || segs[0] != "upstream" || segs[1] != "v1" {
+    let ["upstream", "v1", rest @ ..] = segs.as_slice() else {
         return HttpResponse::err(404, format!("no such route: {method} {path}"));
-    }
-    let rest = &segs[2..];
+    };
 
     let body_json: Value = if body.trim().is_empty() {
         json!({})
@@ -241,8 +240,6 @@ mod tests {
 
     #[test]
     fn single_segment_path_is_404_not_panic() {
-        // `segs.len() < 2` guards the segs[1] access; `< -> ==` lets a
-        // 1-segment path fall through and index-panic.
         let tmp = tempfile::tempdir().unwrap();
         let st = state_with(FakeFetcher::new(), tmp.path());
         let r = handle_request(&st, "GET", "/upstream", None, "");
@@ -251,8 +248,6 @@ mod tests {
 
     #[test]
     fn wrong_namespace_does_not_reach_a_handler() {
-        // `|| -> &&` on the namespace guard would route "/x/v1/suggest"
-        // into the suggest handler instead of 404ing.
         let tmp = tempfile::tempdir().unwrap();
         let st = state_with(FakeFetcher::new(), tmp.path());
         let tok = token(Role::Viewer, "alice");
@@ -403,6 +398,11 @@ mod tests {
         let st = state_with(FakeFetcher::new(), tmp.path());
         let r = handle_request(&st, "POST", "/upstream/v1/nope", None, "{}");
         assert_eq!(r.status, 404);
+        for path in ["/upstream", "/upstream/v1", "/upstream/v1/", "/v1/upstream"] {
+            let r = handle_request(&st, "POST", path, None, "{}");
+            assert_eq!(r.status, 404, "{path}");
+            assert_eq!(r.body["error"], format!("no such route: POST {path}"));
+        }
     }
 
     #[test]
