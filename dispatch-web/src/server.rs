@@ -704,6 +704,10 @@ fn sandboxed(headers: &axum::http::HeaderMap) -> bool {
 /// otherwise drown the perf log once the warm path is fast.
 const SLOW_REQUEST_MS: u128 = 250;
 
+fn is_slow(elapsed_ms: u128) -> bool {
+    elapsed_ms >= SLOW_REQUEST_MS
+}
+
 async fn time_request(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let method = req.method().clone();
     let path = req
@@ -714,7 +718,7 @@ async fn time_request(req: axum::extract::Request, next: axum::middleware::Next)
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
     let elapsed = started.elapsed().as_millis();
-    if elapsed >= SLOW_REQUEST_MS {
+    if is_slow(elapsed) {
         deploy_env::perf_log(&format!(
             "dispatch-web: [req] {method} {path} -> {} {elapsed} ms",
             resp.status().as_u16(),
@@ -1324,14 +1328,6 @@ async fn serve_local_packages(
         //   3. 404 if neither is wired.
         if let Some(repo_root) = lp.repo_root.as_deref() {
             let metadata_dirs = match enumerate_repo_metadata_dirs(repo_root, q.repo.as_deref()) {
-                Ok(dirs) if dirs.is_empty() => {
-                    return json_ok(&crate::packages::PackagesView {
-                        repos_included: vec![],
-                        packages: vec![],
-                        totals: Default::default(),
-                        skipped_targets: 0,
-                    });
-                }
                 Ok(dirs) => dirs,
                 Err(reason) if reason.starts_with("not found:") => {
                     return json_error(StatusCode::NOT_FOUND, "packages", &reason);
@@ -3189,5 +3185,143 @@ mod tests {
             assert_eq!(get_local(app.addr, path).await.0, 200, "{path}");
         }
         app.shutdown().await;
+    }
+
+    #[test]
+    fn a_request_is_slow_from_the_threshold_on() {
+        assert!(!is_slow(SLOW_REQUEST_MS - 1));
+        assert!(is_slow(SLOW_REQUEST_MS));
+        assert!(is_slow(SLOW_REQUEST_MS + 1));
+    }
+
+    #[test]
+    fn the_viewer_token_is_trimmed_and_must_be_present_and_non_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("viewer.token");
+        let missing = read_viewer_token(&p).unwrap_err().to_string();
+        assert!(missing.contains("read viewer token"), "{missing}");
+        std::fs::write(&p, " \n").unwrap();
+        let empty = read_viewer_token(&p).unwrap_err().to_string();
+        assert!(empty.contains("is empty"), "{empty}");
+        std::fs::write(&p, "  v4.public.tok\n").unwrap();
+        assert_eq!(read_viewer_token(&p).unwrap(), "v4.public.tok");
+    }
+
+    #[test]
+    fn only_a_sandbox_directive_counts_as_sandboxed() {
+        let csp = |vals: &[&'static str]| {
+            let mut h = HeaderMap::new();
+            for v in vals {
+                h.append("content-security-policy", HeaderValue::from_static(v));
+            }
+            sandboxed(&h)
+        };
+        assert!(!csp(&[]));
+        assert!(!csp(&["default-src 'self'"]));
+        assert!(!csp(&["sandboxed"]));
+        assert!(!csp(&["default-src sandbox"]));
+        assert!(csp(&["sandbox"]));
+        assert!(csp(&["default-src 'none'; sandbox allow-downloads"]));
+        assert!(csp(&["default-src 'self'", "sandbox"]));
+    }
+
+    async fn framed_head(csp: Option<&'static str>, path: &str) -> String {
+        let app = Router::new()
+            .fallback(move || async move {
+                match csp {
+                    Some(v) => ([("content-security-policy", v)], "x").into_response(),
+                    None => "x".into_response(),
+                }
+            })
+            .layer(axum::middleware::from_fn(security_headers));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await });
+        let head = get_local(addr, path).await.1.to_ascii_lowercase();
+        task.abort();
+        head
+    }
+
+    #[tokio::test]
+    async fn only_a_sandboxed_image_test_artifact_may_be_framed_by_this_origin() {
+        let artifact = "/api/v1/image-tests/runs/R1/artifacts/report.html";
+        let head = framed_head(Some("sandbox"), artifact).await;
+        assert!(head.contains("x-frame-options: sameorigin"), "{head}");
+        assert!(!head.contains("script-src"), "{head}");
+        let head = framed_head(None, artifact).await;
+        assert!(head.contains("x-frame-options: deny"), "{head}");
+        assert!(head.contains("frame-ancestors 'none'"), "{head}");
+        let head = framed_head(Some("default-src 'self'"), artifact).await;
+        assert!(head.contains("x-frame-options: deny"), "{head}");
+        let head = framed_head(Some("sandbox"), "/api/v1/image-tests/runs/R1/report.html").await;
+        assert!(head.contains("x-frame-options: deny"), "{head}");
+        let head = framed_head(None, "/").await;
+        for want in [
+            "x-frame-options: deny",
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "content-security-policy: default-src 'self'",
+        ] {
+            assert!(head.contains(want), "{want}: {head}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_events_and_track_check_need_a_data_dir_and_a_watch_db() {
+        let none = LocalUpstreams { data_dir: None, verifier: None };
+        let name = || axum::extract::Path("zlib".to_string());
+        let r = serve_upstream_events(State(none.clone()), name()).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "upstreams not configured");
+        let body = || axum::Json(crate::upstreams::TrackCheckBody { track: String::new() });
+        let r = serve_upstream_track_check(State(none), name(), body()).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "no data-dir");
+        let d = tempfile::tempdir().unwrap();
+        let empty = LocalUpstreams { data_dir: arc(d.path()), verifier: None };
+        let r = serve_upstream_events(State(empty), name()).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "no watch DB");
+    }
+
+    #[tokio::test]
+    async fn a_catalog_404_says_which_of_catalog_and_key_is_absent() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("catalog");
+        std::fs::create_dir_all(&root).unwrap();
+        let key = d.path().join("owner.pub");
+        let lc = || LocalCatalog { catalog_root: arc(&root), owner_key_path: arc(&key) };
+        let r = serve_local_catalog(State(lc())).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "no catalog");
+        std::fs::write(root.join("catalog.toml"), "").unwrap();
+        let r = serve_local_catalog(State(lc())).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(r).await["error"], "no catalog owner key");
+    }
+
+    #[tokio::test]
+    async fn stages_need_only_one_of_the_catalog_and_the_repo_root() {
+        let d = tempfile::tempdir().unwrap();
+        let ls = |catalog: bool, repo: bool| LocalStages {
+            catalog_root: if catalog { arc(d.path()) } else { None },
+            owner_key_path: None,
+            repo_root: if repo { arc(d.path()) } else { None },
+            blessed_path: None,
+            topology_path: None,
+        };
+        assert_eq!(serve_local_stages(State(ls(true, false))).await.status(), StatusCode::OK);
+        assert_eq!(serve_local_stages(State(ls(false, true))).await.status(), StatusCode::OK);
+        assert_eq!(serve_local_stages(State(ls(false, false))).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_unfederated_node_reports_empty_federation_shapes() {
+        let lf = || LocalFederation { upstream_root: None, upstream_cache_root: None, topology: None };
+        let v = body_json(serve_local_federation(State(lf())).await).await;
+        assert_eq!(v["bases"], serde_json::json!([]));
+        assert!(v["cache"].is_object(), "{v}");
+        let v = body_json(serve_local_federated_repos(State(lf())).await).await;
+        assert_eq!(v, serde_json::json!({ "names": [] }));
     }
 }
