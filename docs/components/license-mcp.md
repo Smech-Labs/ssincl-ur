@@ -355,7 +355,7 @@ untouched, so `--if-empty` never mistakes a partial set for a seeded one.
 A re-seed replaces the whole directory: a text SPDX dropped goes with it.
 
 Authorization uses the shared `dispatch-token` crate (PASETO verify +
-role check). The corpus is **global**, not registry-scoped, so only the
+role check) behind `uds-http`'s `guard`. The corpus is **global**, not registry-scoped, so only the
 role is checked -- no registry/stage-repo scope target. The decision
 actor on a promote/retire is stamped from the verified token `sub`,
 never the request body.

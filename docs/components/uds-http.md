@@ -56,6 +56,24 @@ pub struct HttpResponse { pub status: u16, pub content_type: String, pub body: V
 /// and joins.
 pub struct ServerHandle;
 
+/// Request-side helpers the `*-api` handlers share (see Request
+/// helpers). Each api keeps its own response type and maps a Refusal
+/// onto it.
+pub struct Refusal { pub status: u16, pub message: String }
+pub const MISSING_AUTHORIZATION: &str;  // "missing Authorization header"
+pub const MAX_REQUEST_BODY: u64;        // 1 MiB
+pub fn guard<C, E: Display>(
+    auth_header: Option<&str>,
+    verify: impl FnOnce(&str) -> Result<C, E>,
+    permit: impl FnOnce(&C) -> Result<(), String>,
+) -> Result<C, Refusal>;
+pub fn authorization(request: &tiny_http::Request) -> Option<String>;
+pub fn read_body(reader: impl Read, cap: u64) -> Result<String, Refusal>;
+pub fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str>;
+pub fn query_param_decoded(query: &str, key: &str) -> Option<String>;
+pub fn pct_decode(raw: &str) -> Option<String>;
+pub fn pct_decode_bytes(raw: &str) -> Vec<u8>;
+
 /// The listening socket systemd passed, if any (see Activation).
 pub fn listener_from_env() -> Result<Option<UnixListener>, Error>;
 
@@ -107,6 +125,29 @@ BodyTooLarge, Status.
 - **SSE.** A line that is not valid UTF-8 decodes lossily (U+FFFD);
   only a truly empty line ends an event.
 
+## Request helpers
+
+Shared by license-api, cve-api, malware-api and upstream-resolver-api;
+each keeps its own routing and its own `{status, body}` response.
+
+- **guard.** An absent or blank (whitespace-only) Authorization value
+  is 401 `missing Authorization header` and `verify` is never called.
+  A `verify` error is 401 with its Display text; a `permit` refusal is
+  403 with its reason. `verify` sees the raw value, `Bearer ` prefix
+  included. The token verifier and role check are the caller's
+  closures, so this crate does not depend on dispatch-token.
+- **authorization.** The first `Authorization` header, name matched
+  case-insensitively.
+- **read_body.** Reads at most `cap + 1` bytes: past `cap` is 413
+  `request body exceeds <cap> bytes`, a read error is 400 `could not
+  read request body: <e>`, invalid UTF-8 is 400 `request body is not
+  valid UTF-8: <e>`. cve-api and upstream-resolver-api read at
+  MAX_REQUEST_BODY; license-api and malware-api read uncapped.
+- **Query decoding.** `query_param` takes the first exact key in a
+  query string (no `?`). `query_param_decoded` treats empty as absent
+  and percent-decodes; `+` stays a plus. A malformed or truncated
+  escape stays literal; `pct_decode` is `None` only for invalid UTF-8.
+
 ## Activation
 
 When a `.socket` unit is active, `serve_unix` adopts the socket
@@ -128,6 +169,8 @@ path reported in errors. This is what lets a socket carry the
   dispatch-cli, dispatch-tui, mcp-api-client.
 - Server and `cli`: designer-api, license-api, cve-api, malware-api,
   upstream-resolver-api.
+- Request helpers: license-api, cve-api, malware-api,
+  upstream-resolver-api. designer-api still carries its own gate.
 - `listener_from_env` only: dispatcher (its client socket).
 - Not a consumer: dispatch-web (async hyper stack stays). Its proxy
   to the tiny_http apis caps and times out the request body, since
@@ -156,6 +199,8 @@ chunk extensions and trailers, oversized body fails closed, torn and
 malformed heads, the exact N/N+1 boundary of every framing cap, SSE
 event framing including multi-line data fields, request-head
 validation, server panic isolation (handler panics -> 500 + next
-request served). Socket activation is tested against the real
+request served). The request helpers are unit-tested in-crate,
+including the read_body cap boundary, every `%XX` byte in both cases,
+and an encodeURIComponent round-trip proptest. Socket activation is tested against the real
 `systemd-socket-activate`. Fuzzing: test-fuzz harnesses
 `uds-http-response-parse` and `uds-http-sse-parse`.

@@ -227,7 +227,9 @@ the same `core::Engine` -- the dual-surface-over-one-core split
 <data-dir>` exposes `/upstream/v1/*` over a Unix socket
 (`<data-dir>/state/upstream-resolver-api.sock`), sync `tiny_http`, no
 async runtime, mirroring `designer-api`. Authorization uses the shared
-`dispatch-token` crate (PASETO verify + role). The resolver is **not
+`dispatch-token` crate (PASETO verify + role) behind `uds-http`'s
+`guard`, and request bodies go through `uds-http`'s `read_body`
+(1 MiB cap, 413 past it). The resolver is **not
 registry-scoped** -- only the role is checked; the verified token is
 required but its `sub` is not stamped anywhere (the resolver holds no
 journal state).
