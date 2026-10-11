@@ -154,7 +154,8 @@ fn strip_comment_scaffold(line: &str) -> &str {
 
     let mut s = line.trim();
     // Repeat: a line may open with several tokens ("/* * ", "# # ").
-    loop {
+    // Each pass that changes `s` shortens it, so the bound is never hit.
+    for _ in 0..=s.len() {
         let before = s;
         for lead in LEADERS {
             if let Some(rest) = s.strip_prefix(lead) {
@@ -178,9 +179,10 @@ fn strip_comment_scaffold(line: &str) -> &str {
         s = s.trim_matches(|c| c == '*' || c == '=' || c == '-' || c == '#' || c == '_');
         s = s.trim();
         if s == before {
-            return s;
+            break;
         }
     }
+    s
 }
 
 fn line_grants(line: &str) -> bool {
