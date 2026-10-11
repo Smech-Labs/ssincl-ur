@@ -430,6 +430,26 @@ release = 3
         assert_eq!(sanitize("a/b"), "a-b");
         assert_eq!(sanitize(""), "");
         assert_eq!(sanitize("..").len(), 0, "a name of only dots leaves nothing");
+        assert_eq!(sanitize("build_host-2"), "build_host-2");
+    }
+
+    #[test]
+    fn hostname_is_the_running_name_sanitized() {
+        let running = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let want = sanitize(running.trim());
+        assert!(!want.is_empty());
+        assert_eq!(hostname(), want);
+    }
+
+    #[test]
+    fn an_entry_missing_any_one_of_name_subpkg_version_is_refused() {
+        for blank in 0..3 {
+            let mut f = sample();
+            let e = &mut f.installed[0];
+            [&mut e.name, &mut e.subpkg, &mut e.version][blank].clear();
+            let msg = format!("{}", PinsFile::parse(&f.to_toml().unwrap()).unwrap_err());
+            assert!(msg.contains("incomplete entry"), "{blank}: {msg}");
+        }
     }
 
     fn manifest(name: &str, subpkg: &str, arch: &str) -> pkg_format::Manifest {
