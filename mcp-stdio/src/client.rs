@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -191,18 +191,19 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
 }
 
-/// How long a server gets to exit after its stdin closes before it is
-/// killed.
+const EXIT_POLL: Duration = Duration::from_millis(20);
+/// How many [`EXIT_POLL`]s a server gets to exit after its stdin closes
+/// before it is killed.
 #[cfg(not(test))]
-const EXIT_GRACE: Duration = Duration::from_secs(10);
+const EXIT_POLLS: u32 = 500;
 #[cfg(test)]
-const EXIT_GRACE: Duration = Duration::from_millis(300);
+const EXIT_POLLS: u32 = 50;
 
 /// A [`Client`] wired to a spawned MCP server process over its
 /// stdin/stdout. Dropping it closes the server's stdin and waits for
 /// exit -- the workspace's servers all return from their serve loop
 /// at EOF, which is the shutdown contract -- killing it after
-/// [`EXIT_GRACE`].
+/// [`EXIT_POLLS`] polls (10s).
 pub struct SpawnedClient {
     client: Option<Client<BufReader<ChildStdout>, ChildStdin>>,
     child: Arc<Mutex<Child>>,
@@ -265,15 +266,14 @@ impl Drop for SpawnedClient {
         // The watchdog stays armed through the grace: a deadline shorter than
         // it still cuts a server that answered but will not exit. Its kill
         // is a no-op once the child is reaped, so no pid can be reused.
-        let start = Instant::now();
         let lock = || self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
+        for _ in 0..EXIT_POLLS {
             // Bound first: a guard held across the sleep would block the watchdog.
             let running = matches!(lock().try_wait(), Ok(None));
-            if !running || start.elapsed() >= EXIT_GRACE {
+            if !running {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(EXIT_POLL);
         }
         if let Some((tx, handle)) = self.watchdog.take() {
             drop(tx);
@@ -290,6 +290,7 @@ impl Drop for SpawnedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use crate::{Request, error_response, serve, success_response};
 
     fn paired(
@@ -640,8 +641,23 @@ mod tests {
         let started = Instant::now();
         let sc = SpawnedClient::spawn(Command::new("sh").args(["-c", "exec sleep 100"])).unwrap();
         assert!(!sc.timed_out());
+        let child = Arc::clone(&sc.child);
         drop(sc);
         assert!(started.elapsed() < Duration::from_secs(5));
+        let status = child.lock().unwrap().try_wait().unwrap();
+        assert!(status.is_some_and(|s| s.code().is_none()), "{status:?}");
+    }
+
+    #[test]
+    fn a_server_exiting_after_eof_is_reaped_not_killed() {
+        let sc = SpawnedClient::spawn(
+            Command::new("sh").args(["-c", "cat >/dev/null; sleep 0.1; exit 3"]),
+        )
+        .unwrap();
+        let child = Arc::clone(&sc.child);
+        drop(sc);
+        let status = child.lock().unwrap().try_wait().unwrap();
+        assert_eq!(status.and_then(|s| s.code()), Some(3), "{status:?}");
     }
 
     #[test]
