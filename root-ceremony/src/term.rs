@@ -82,24 +82,28 @@ impl Tty {
         Tty { tty }
     }
 
-    /// Byte at a time, so nothing typed sits in a buffer this struct does not zero.
     fn read_line(&mut self) -> Result<Zeroizing<String>, Error> {
-        let mut line = Zeroizing::new(Vec::new());
-        let mut byte = [0u8; 1];
-        loop {
-            match self.tty.read(&mut byte).map_err(Error::Term)? {
-                0 => return Err(Error::Usage("terminal closed".into())),
-                _ if byte[0] == b'\n' => break,
-                _ => line.push(byte[0]),
-            }
-        }
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
-        let text = std::str::from_utf8(&line)
-            .map_err(|_| Error::Usage("input is not UTF-8".into()))?;
-        Ok(Zeroizing::new(text.to_string()))
+        read_line(&mut self.tty)
     }
+}
+
+/// Byte at a time, so nothing typed sits in a buffer this module does not zero.
+fn read_line(input: impl Read) -> Result<Zeroizing<String>, Error> {
+    let mut line = Zeroizing::new(Vec::new());
+    for byte in input.bytes() {
+        match byte.map_err(Error::Term)? {
+            b'\n' => {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                let text = std::str::from_utf8(&line)
+                    .map_err(|_| Error::Usage("input is not UTF-8".into()))?;
+                return Ok(Zeroizing::new(text.to_string()));
+            }
+            b => line.push(b),
+        }
+    }
+    Err(Error::Usage("terminal closed".into()))
 }
 
 /// Echo off for as long as it lives, restored on drop.
@@ -168,6 +172,7 @@ impl Term for Tty {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Seek;
 
     #[test]
     fn a_script_answers_prompts_in_order_and_records_them() {
@@ -195,20 +200,38 @@ mod tests {
         unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
     }
 
-    /// The human at the other end: waits for each prompt, then types.
-    fn typist(mut master: File, script: &'static [(&'static str, &'static [u8])]) -> std::thread::JoinHandle<String> {
+    fn echo_on(fd: &File) -> bool {
+        // SAFETY: termios is plain data and fd is an open pty.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    }
+
+    /// The human at the other end: waits for each prompt and the echo state
+    /// it expects, then types; reads the screen until the terminal closes.
+    fn typist(
+        mut master: File,
+        script: &'static [(&'static str, bool, &'static [u8])],
+    ) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let mut seen = Vec::new();
             let mut buf = [0u8; 256];
-            for (prompt, answer) in script {
+            for (prompt, echo, answer) in script {
                 while !String::from_utf8_lossy(&seen).ends_with(prompt) {
                     let n = master.read(&mut buf).unwrap();
                     seen.extend_from_slice(&buf[..n]);
                 }
+                // TCSAFLUSH drops what is typed before echo goes off.
+                for _ in 0..5000 {
+                    if echo_on(&master) == *echo {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
                 master.write_all(answer).unwrap();
             }
-            while !String::from_utf8_lossy(&seen).contains("\x1b[3J") {
-                let n = master.read(&mut buf).unwrap();
+            while let Ok(n @ 1..) = master.read(&mut buf) {
                 seen.extend_from_slice(&buf[..n]);
             }
             String::from_utf8_lossy(&seen).into_owned()
@@ -218,17 +241,42 @@ mod tests {
     #[test]
     fn a_secret_is_not_echoed_and_echo_comes_back() {
         let (master, slave) = pty();
-        let human = typist(master, &[("Passphrase: ", b"hunter2 secret\r\n"), ("Name: ", b"visible\n")]);
+        let human = typist(master, &[("Passphrase: ", false, b"hunter2 secret\r\n"), ("Name: ", true, b"visible\n")]);
         let mut t = Tty::from_file(slave);
         assert!(t.interactive());
         assert_eq!(t.ask_secret("Passphrase: ").unwrap().as_str(), "hunter2 secret");
         assert_eq!(t.ask("Name: ").unwrap().as_str(), "visible");
         t.say("hello").unwrap();
         t.clear().unwrap();
+        drop(t);
         let screen = human.join().unwrap();
         assert!(!screen.contains("hunter2"), "secret echoed: {screen:?}");
         assert!(screen.contains("visible"), "echo not restored: {screen:?}");
         assert!(screen.contains("hello"), "{screen:?}");
+        assert!(screen.ends_with("\x1b[H\x1b[2J\x1b[3J"), "{screen:?}");
+    }
+
+    #[test]
+    fn a_line_is_read_up_to_its_newline_and_no_further() {
+        let mut input = &b"one\r\ntwo\nthree"[..];
+        assert_eq!(read_line(&mut input).unwrap().as_str(), "one");
+        assert_eq!(read_line(&mut input).unwrap().as_str(), "two");
+        assert_eq!(input, b"three");
+        let e = read_line(&mut input).unwrap_err().to_string();
+        assert!(e.contains("terminal closed"), "{e}");
+        assert_eq!(read_line(&b"a\rb\r\r\n"[..]).unwrap().as_str(), "a\rb\r");
+        assert_eq!(read_line(&b"\n"[..]).unwrap().as_str(), "");
+    }
+
+    #[test]
+    fn clear_wipes_the_screen_and_its_scrollback() {
+        let mut f = tempfile::tempfile().unwrap();
+        let mut t = Tty::from_file(f.try_clone().unwrap());
+        t.clear().unwrap();
+        let mut written = String::new();
+        f.rewind().unwrap();
+        f.read_to_string(&mut written).unwrap();
+        assert_eq!(written, "\x1b[H\x1b[2J\x1b[3J");
     }
 
     #[test]
