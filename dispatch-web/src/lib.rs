@@ -18,6 +18,7 @@ mod error;
 mod federation;
 mod host_guard;
 mod images;
+mod memo;
 mod mint;
 mod package_tests;
 mod packages;

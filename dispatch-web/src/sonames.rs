@@ -104,10 +104,9 @@ pub fn cached_closure_soname_providers(closures_root: &Path, closure: &str) -> S
     }
     let value = closure_soname_providers(closures_root, closure);
     if let Ok(mut cache) = PROVIDERS_CACHE.lock() {
-        if cache.len() >= PROVIDERS_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(
+        crate::memo::insert_bounded(
+            &mut cache,
+            PROVIDERS_CACHE_MAX_ENTRIES,
             key,
             ProvidersEntry { value: value.clone(), computed_at: Instant::now() },
         );

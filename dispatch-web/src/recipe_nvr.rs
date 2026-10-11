@@ -359,10 +359,8 @@ pub fn read_recipe_vr(recipe_path: &str) -> Option<(String, u32)> {
     let nvr = load_nvr(&p).ok()?;
     let vr = (nvr.version, nvr.release);
     if let Ok(mut cache) = VR_CACHE.lock() {
-        if cache.len() >= VR_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(p, VrCacheEntry { mtime, len, vr: vr.clone() });
+        let entry = VrCacheEntry { mtime, len, vr: vr.clone() };
+        crate::memo::insert_bounded(&mut cache, VR_CACHE_MAX_ENTRIES, p, entry);
     }
     Some(vr)
 }
