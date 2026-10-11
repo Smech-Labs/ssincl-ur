@@ -508,6 +508,11 @@ mod tests {
     }
 
     #[test]
+    fn stacked_leaders_strip_to_a_fixed_point() {
+        assert_eq!(normalize_for_grouping("# ; ! Licensed under MIT"), "licensed under mit");
+    }
+
+    #[test]
     fn trailing_hash_and_underscore_rules_are_stripped() {
         assert_eq!(normalize_for_grouping("Licensed under MIT ##"), "licensed under mit");
         assert_eq!(normalize_for_grouping("Licensed under MIT __"), "licensed under mit");
