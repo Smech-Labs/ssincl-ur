@@ -155,6 +155,21 @@ stream = "Sandcastle"
     }
 
     #[test]
+    fn a_root_matches_a_repo_whose_name_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("topology.toml");
+        std::fs::write(
+            &p,
+            "[[stage_repos]]\nname = \"Renamed\"\nroot = \"/srv/repos/Old\"\n\n[[stage_repos]]\nname = \"Rootless\"\n",
+        )
+        .unwrap();
+        let declared = Declared::read(Some(&p)).unwrap();
+        assert!(declared.contains(Path::new("/srv/repos"), "Old"));
+        assert!(declared.contains(Path::new("/srv/repos"), "Rootless"));
+        assert_eq!(declared.roots.len(), 1);
+    }
+
+    #[test]
     fn a_declared_repo_is_found_by_its_root_path() {
         let root = Path::new("/var/lib/dispatcher/repos");
         assert!(declared().contains(root, "Buildroot-5.5"));
