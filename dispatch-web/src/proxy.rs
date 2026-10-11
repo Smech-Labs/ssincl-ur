@@ -232,6 +232,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_production_cap_is_sixteen_mebibytes() {
+        let (_tx, body) = http_body_util::channel::Channel::<Bytes, axum::Error>::new(1);
+        let r = bounded_handler(State(nowhere()), post(Body::new(body), Some(MAX_REQUEST_BODY + 1))).await;
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let text = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
+        assert_eq!(&text[..], b"dispatch-web: request body exceeds 16777216 bytes\n");
+    }
+
+    #[tokio::test]
     async fn an_over_cap_undeclared_body_is_refused() {
         let s = status(post(Body::from(vec![b'x'; MAX + 1]), None)).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
@@ -251,7 +260,10 @@ mod tests {
         let sock = d.path().join("api.sock");
         let l = tokio::net::UnixListener::bind(&sock).unwrap();
         let task = tokio::spawn(async move {
-            let (mut s, _) = l.accept().await.unwrap();
+            let Ok(accepted) = tokio::time::timeout(Duration::from_secs(5), l.accept()).await else {
+                return String::new();
+            };
+            let (mut s, _) = accepted.unwrap();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 1024];
             while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
