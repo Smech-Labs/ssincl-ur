@@ -588,4 +588,82 @@ mod tests {
             "no /boot means nothing to mirror"
         );
     }
+
+    #[test]
+    fn the_boot_tree_is_mirrored_onto_the_esp_and_cleared() {
+        let s = Scratch::new("mirror");
+        let Some((raw, l)) = gpt::fat_test_disk(&s.0) else { return };
+        let (staging, work) = (s.0.join("staging"), s.0.join("work"));
+        assert_eq!(copy_boot_to_esp(&raw, &l, &staging, &work).expect("no boot"), 0);
+        std::fs::create_dir_all(staging.join("boot/EFI/LINUX")).expect("mkdir");
+        std::fs::write(staging.join("boot/EFI/LINUX/K.EFI"), b"k").expect("write");
+        std::fs::write(staging.join("boot/LOADER.CNF"), b"l").expect("write");
+        assert_eq!(copy_boot_to_esp(&raw, &l, &staging, &work).expect("mirror"), 2);
+        assert_eq!(std::fs::read_dir(staging.join("boot")).expect("boot").count(), 0);
+        let listing = gpt::esp_list(&raw, &l).expect("list");
+        for name in ["Directory for ::/EFI/LINUX", "K        EFI", "LOADER   CNF"] {
+            assert!(listing.contains(name), "{name} missing from {listing}");
+        }
+    }
+
+    #[test]
+    fn a_tree_that_is_not_there_copies_nothing() {
+        let s = Scratch::new("notree");
+        let l = GptLayout::new(64 * gpt::ALIGN, 16 * gpt::ALIGN).expect("layout");
+        let n = copy_tree_to_esp(&s.0.join("d.raw"), &l, &s.0.join("absent"), &s.0.join("w"));
+        assert_eq!(n.expect("absent tree"), 0);
+    }
+
+    fn writable<'a>(raw: &'a Path, layout: &'a GptLayout, root: RootShape) -> WritableImage<'a> {
+        let dir = raw.parent().expect("parent");
+        WritableImage {
+            raw,
+            layout,
+            staging: dir,
+            work: dir,
+            bootloader: Bootloader::SystemdBoot,
+            esp_label: "ESP",
+            root_label: "ur-root",
+            root,
+        }
+    }
+
+    #[test]
+    fn assemble_raw_takes_a_writable_root_only() {
+        let s = Scratch::new("rawshape");
+        let l = GptLayout::new(1024 * gpt::ALIGN, 512 * gpt::ALIGN).expect("layout");
+        let raw = s.0.join("no-such-dir/d.raw");
+        let r = assemble_raw(&writable(&raw, &l, RootShape::ReadOnlyErofs));
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("assemble_live_raw")), "{r:?}");
+        let r = assemble_raw(&writable(&raw, &l, RootShape::WritableExt4));
+        assert!(r.is_err() && !matches!(&r, Err(Error::Layout(_))), "{r:?}");
+        let r = build_root(&writable(&raw, &l, RootShape::ReadOnlyErofs));
+        assert!(matches!(&r, Err(Error::Unimplemented(_))), "{r:?}");
+        assert!(build_root(&writable(&raw, &l, RootShape::WritableExt4)).is_err());
+    }
+
+    #[test]
+    fn a_standalone_root_is_built_and_placed_into_its_partition() {
+        if std::process::Command::new("mkfs.btrfs").arg("--version").output().is_err() {
+            eprintln!("skip: mkfs.btrfs not present");
+            return;
+        }
+        let s = Scratch::new("standalone");
+        let staging = s.0.join("staging");
+        std::fs::create_dir_all(staging.join("usr")).expect("mkdir");
+        let l = GptLayout::new(146 * gpt::ALIGN, 16 * gpt::ALIGN).expect("layout");
+        let raw = s.0.join("d.raw");
+        gpt::create_raw(&raw, &l).expect("raw");
+        let work = s.0.join("work");
+        let img = WritableImage {
+            staging: &staging,
+            work: &work,
+            ..writable(&raw, &l, RootShape::WritableBtrfs)
+        };
+        build_root(&img).expect("btrfs root");
+        let bytes = std::fs::read(&raw).expect("read");
+        let magic = (l.root_offset() + 0x10040) as usize;
+        assert_eq!(&bytes[magic..magic + 8], b"_BHRfS_M");
+        assert!(!s.0.join("work/root.fs").exists());
+    }
 }
