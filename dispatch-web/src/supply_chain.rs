@@ -707,6 +707,16 @@ mod tests {
         ProvideAttrs, Signature,
     };
 
+    #[test]
+    fn a_cas_path_needs_sixty_four_hex_digits() {
+        let store = Path::new("/s");
+        let sha = "ab".repeat(32);
+        assert_eq!(cas_path(store, &sha).unwrap(), PathBuf::from(format!("/s/ab/ab/{sha}")));
+        assert!(cas_path(store, &"zz".repeat(32)).is_err());
+        assert!(cas_path(store, "abab").is_err());
+        assert!(cas_path(store, &"ab".repeat(33)).is_err());
+    }
+
     /// Manifest has no Default (every field is load-bearing in the
     /// format), so the deps-only shape these tests care about is built
     /// out longhand once here.
