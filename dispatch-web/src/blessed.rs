@@ -129,6 +129,7 @@ mod tests {
         let v = load_view(Some(d.path()));
         assert!(v.blessed.is_empty());
         assert!(v.error.is_some(), "a directory is not a readable list");
+        assert_eq!(v.source, d.path().display().to_string());
     }
 
     #[test]
