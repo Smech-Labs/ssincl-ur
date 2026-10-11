@@ -275,7 +275,7 @@ impl Services {
 
         if let Some(detail) = self.detail() {
             s.push_str("\r\n");
-            for l in term::wrap(&detail, w.saturating_sub(term::MARGIN * 2).max(8)) {
+            for l in term::wrap(&detail, w.saturating_sub(term::MARGINS).max(8)) {
                 s.push_str(&term::line(&format!("{}{l}", term::DIM), w));
             }
         }
@@ -789,5 +789,108 @@ mod tests {
         }
         assert_eq!(state_colour(State::Failed), term::RED);
         assert_eq!(state_colour(State::Starting), "");
+    }
+
+    fn endpoint(path: &str, up: bool) -> services::Endpoint {
+        services::Endpoint {
+            home: Home::Runtime,
+            path: path.into(),
+            reachable: up,
+            error: (!up).then(|| "connection refused".to_string()),
+        }
+    }
+
+    fn socket(name: &str, ups: &[bool]) -> Socket {
+        Socket {
+            name: name.to_string(),
+            endpoints: ups
+                .iter()
+                .enumerate()
+                .map(|(i, up)| endpoint(&format!("/run/{name}{i}.sock"), *up))
+                .collect(),
+        }
+    }
+
+    fn loaded(units: &str, sockets: Vec<Socket>) -> Services {
+        let mut s = Services::new();
+        s.report = Report {
+            units: services::parse_show(units),
+            sockets,
+            ..Report::default()
+        };
+        s.loaded = true;
+        s
+    }
+
+    const RUNNING: &str = "Id=web.service\nDescription=web\nActiveState=active\nSubState=running\n\n";
+    const FAILED: &str = "Id=web.service\nDescription=web\nActiveState=failed\nSubState=failed\n\n";
+    const LATCHED: &str =
+        "Id=web.service\nDescription=web\nActiveState=failed\nSubState=failed\nConditionResult=no\n\n";
+
+    fn said(s: &Services, colour: &str, text: &str) {
+        assert_eq!(s.status_line(400), super::super::status_text(text, colour, 400));
+    }
+
+    #[test]
+    fn the_summary_names_each_trouble_on_its_own() {
+        let red = format!("{}{}", term::BOLD, term::RED);
+        said(&loaded(RUNNING, vec![socket("d", &[true])]), term::GREEN, "1 unit(s) healthy, 1 daemon(s) reachable");
+        said(&loaded(FAILED, vec![socket("d", &[true])]), &red, "1 unit(s) failed, 0 daemon(s) unreachable");
+        said(&loaded(RUNNING, vec![socket("d", &[false])]), &red, "0 unit(s) failed, 1 daemon(s) unreachable");
+        let yellow = |pending, stale, latched| {
+            format!(
+                "1 unit(s) healthy, 1 daemon(s) reachable, {pending} awaiting a restart onto the \
+                 installed build, {stale} orphaned socket file(s), {latched} latched failure(s)"
+            )
+        };
+        said(&loaded(RUNNING, vec![socket("d", &[true, false])]), term::YELLOW, &yellow(0, 1, 0));
+        said(&loaded(LATCHED, vec![socket("d", &[true])]), term::YELLOW, &yellow(0, 0, 1));
+        let mut pending = loaded(RUNNING, vec![socket("d", &[true])]);
+        pending.report.units[0].build = services::Build {
+            running: Some("0.0.1".into()),
+            installed: Some("0.0.2".into()),
+            replaced: false,
+        };
+        said(&pending, term::YELLOW, &yellow(1, 0, 0));
+    }
+
+    #[test]
+    fn the_selected_unit_or_socket_row_is_the_marked_one() {
+        let mut s = loaded(
+            "Id=a.service\nDescription=a\n\nId=b.service\nDescription=b\n\n",
+            vec![socket("sa", &[true]), socket("sb", &[false])],
+        );
+        let marked = |s: &Services| -> Vec<String> {
+            let mut f = String::new();
+            s.frame(200, 40, &mut f);
+            strip(&f)
+                .lines()
+                .filter(|l| l.starts_with("> "))
+                .map(|l| l[2..].split(' ').next().unwrap().to_string())
+                .collect()
+        };
+        s.cursor = 1;
+        assert_eq!(marked(&s), ["b"]);
+        let mut f = String::new();
+        s.frame(200, 40, &mut f);
+        let described = |d: &str| f.contains(&format!("{}{d}{}", term::DIM, " ".repeat(39)));
+        assert!(described("a") && !described("b"), "{f:?}");
+        s.cursor = 3;
+        assert_eq!(marked(&s), ["sb"]);
+    }
+
+    #[test]
+    fn a_socket_cell_says_up_or_refused() {
+        let s = loaded(RUNNING, Vec::new());
+        let up = s.socket_row(&socket("d", &[true]), false);
+        assert!(up.contains(&format!("{}up       {}", term::GREEN, term::RESET)), "{up:?}");
+        let down = s.socket_row(&socket("d", &[false]), false);
+        assert!(down.contains(&format!("{}refused  {}", term::RED, term::RESET)), "{down:?}");
+    }
+
+    #[test]
+    fn a_unit_that_never_restarted_says_nothing_about_restarts() {
+        let s = loaded(RUNNING, Vec::new());
+        assert_eq!(s.detail().as_deref(), Some("web"));
     }
 }
