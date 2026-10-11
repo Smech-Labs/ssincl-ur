@@ -109,3 +109,39 @@ fn verify_crate_signature_is_stable() {
     let _f: fn(&Schedule, &std::path::Path) -> Result<Verdict, test_mutation_gate::Error> =
         verify_all;
 }
+
+fn passes(caught: u32, missed: u32, target: u32) -> bool {
+    let schedule = Schedule {
+        crates: vec![CrateTarget {
+            id: "p".into(),
+            kill_rate_target: target,
+        }],
+    };
+    let mut outcomes = Outcomes::default();
+    outcomes.by_package.insert(
+        "p".into(),
+        Counts {
+            caught,
+            missed,
+            ..Counts::default()
+        },
+    );
+    verify_crate("p", &outcomes, &schedule).unwrap().passed
+}
+
+#[test]
+fn gate_boundary_rate_equal_to_target_passes() {
+    assert!(passes(4, 1, 80));
+    assert!(!passes(79, 21, 80));
+    assert!(passes(0, 1, 0));
+    assert!(!passes(99, 1, 100));
+    assert!(passes(1, 0, 100));
+}
+
+#[test]
+fn gate_exact_target_is_not_lost_to_float_rounding() {
+    assert!(passes(29, 71, 29));
+    assert!(passes(57, 43, 57));
+    assert!(passes(58, 42, 58));
+    assert!(!passes(28, 72, 29));
+}

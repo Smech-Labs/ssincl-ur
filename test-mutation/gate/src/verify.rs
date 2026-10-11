@@ -35,15 +35,12 @@ pub fn verify_crate(id: &str, outcomes: &Outcomes, schedule: &Schedule) -> Resul
             name: id.to_string(),
         })?;
     let kill_rate = counts.kill_rate();
-    // A run with no scored mutants does not clear the gate -- it
-    // signals the test harness produced nothing comparable, which is
-    // either a broken cargo-mutants invocation or a crate where every
-    // mutant was Unviable. Either way, the operator needs to look at
-    // it; "pass by zero" is the wrong default.
-    let passed = match kill_rate {
-        Some(rate) => rate >= target.kill_rate_target as f64,
-        None => false,
-    };
+    // Zero scored mutants never passes: "pass by zero" is the wrong
+    // default. Integer compare because caught/scored*100 in f64 lands
+    // just under an exact target (29/100 -> 28.999...).
+    let scored = u64::from(counts.scored());
+    let passed = scored > 0
+        && u64::from(counts.caught) * 100 >= u64::from(target.kill_rate_target) * scored;
     Ok(CrateVerdict {
         id: id.to_string(),
         target: target.kill_rate_target,
