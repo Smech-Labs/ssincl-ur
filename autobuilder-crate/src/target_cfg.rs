@@ -103,10 +103,10 @@ pub fn spec_matches(spec: &str, facts: &TargetFacts) -> bool {
     match spec.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')) {
         Some(inner) => {
             let toks = tokenize(inner);
-            let mut pos = 0;
-            let v = eval(&toks, &mut pos, facts, 0);
+            let mut it = toks.iter().peekable();
             // A well-formed cfg consumes all tokens; trailing junk -> no match.
-            v && pos == toks.len()
+            matches!(it.next(), Some(Tok::Ident(name)) if eval(name, &mut it, facts, 0) == Some(true))
+                && it.next().is_none()
         }
         None => spec == facts.triple,
     }
@@ -184,21 +184,20 @@ fn tokenize(s: &str) -> Vec<Tok> {
 
 const MAX_DEPTH: usize = 64;
 
-/// Evaluate one cfg expression starting at `*pos`, advancing past it.
-fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts, depth: usize) -> bool {
+type Toks<'a> = std::iter::Peekable<std::slice::Iter<'a, Tok>>;
+
+/// Evaluate the cfg expression headed by the already-consumed ident `name`.
+/// `None` is malformed input, which fails the whole spec. Every list member
+/// is consumed before it is evaluated, so the walk always moves forward.
+fn eval(name: &str, toks: &mut Toks, facts: &TargetFacts, depth: usize) -> Option<bool> {
     if depth > MAX_DEPTH {
-        return abort(toks, pos);
+        return None;
     }
-    let Some(Tok::Ident(name)) = toks.get(*pos) else {
-        return abort(toks, pos);
-    };
-    let name = name.clone();
-    *pos += 1;
-    match toks.get(*pos) {
+    match toks.peek() {
         // `all(...)` / `any(...)` / `not(...)` / unknown-fn(...)
         Some(Tok::Open) => {
-            *pos += 1;
-            let combine = match name.as_str() {
+            toks.next();
+            let combine = match name {
                 "all" => Combine::All,
                 "any" => Combine::Any,
                 "not" => Combine::Not,
@@ -207,16 +206,11 @@ fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts, depth: usize) -> boo
             let mut acc = matches!(combine, Combine::All);
             let mut first = true;
             loop {
-                match toks.get(*pos) {
-                    Some(Tok::Close) | None => {
-                        *pos += 1;
-                        break;
-                    }
-                    Some(Tok::Comma) => {
-                        *pos += 1;
-                    }
-                    _ => {
-                        let v = eval(toks, pos, facts, depth + 1);
+                match toks.next()? {
+                    Tok::Close => break,
+                    Tok::Comma => {}
+                    Tok::Ident(member) => {
+                        let v = eval(member, toks, facts, depth + 1)?;
                         match combine {
                             Combine::All => acc = acc && v,
                             Combine::Any => acc = acc || v,
@@ -225,35 +219,26 @@ fn eval(toks: &[Tok], pos: &mut usize, facts: &TargetFacts, depth: usize) -> boo
                         }
                         first = false;
                     }
+                    _ => return None,
                 }
             }
             // `not()` with no operand, or an empty list, is not a real cfg.
             if first && matches!(combine, Combine::Not) {
-                return false;
+                return Some(false);
             }
-            acc
+            Some(acc)
         }
         // `key = "value"`
         Some(Tok::Eq) => {
-            *pos += 1;
-            match toks.get(*pos) {
-                Some(Tok::Str(val)) => {
-                    *pos += 1;
-                    facts.key(&name, val)
-                }
-                _ => false,
+            toks.next();
+            match toks.next_if(|t| matches!(t, Tok::Str(_))) {
+                Some(Tok::Str(val)) => Some(facts.key(name, val)),
+                _ => Some(false),
             }
         }
         // bare ident (`unix`, `rustix_use_libc`, ...)
-        _ => facts.ident(&name),
+        _ => Some(facts.ident(name)),
     }
-}
-
-// Jump past the end so every enclosing list stops and spec_matches sees
-// unconsumed input.
-fn abort(toks: &[Tok], pos: &mut usize) -> bool {
-    *pos = toks.len() + 1;
-    false
 }
 
 enum Combine {
