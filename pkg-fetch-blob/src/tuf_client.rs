@@ -1072,10 +1072,11 @@ impl TufClient {
         let retries = if first { 0 } else { self.retries };
         let got = get_with_retry(self.agent(), url, retries, self.retry_backoff);
         match &got {
-            Err(ureq::Error::Transport(t)) if first => {
-                let _ = self.unreachable.set(t.to_string());
+            Err(ureq::Error::Transport(t)) => {
+                if first {
+                    let _ = self.unreachable.set(t.to_string());
+                }
             }
-            Err(ureq::Error::Transport(_)) => {}
             _ => {
                 let _ = self.answered.set(());
             }
