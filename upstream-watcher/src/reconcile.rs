@@ -339,8 +339,8 @@ pub fn reconcile(db: &Db, roots: &[PathBuf], now: &str) -> Result<ReconcileRepor
                 if row.rust_root != is_root {
                     db.set_rust_root(name, is_root)?;
                 }
-                if row.state == WatchState::Disabled
-                    && row.disable_reason.as_deref() == Some(RETIRE_REASON)
+                if let (WatchState::Disabled, Some(RETIRE_REASON)) =
+                    (row.state, row.disable_reason.as_deref())
                 {
                     let state = if name.starts_with("rust-") {
                         WatchState::RustManaged
@@ -884,6 +884,21 @@ mod tests {
     /// working row to no-backend on that basis would turn a transient read
     /// error into a dead upstream.
     #[test]
+    fn reinfer_moves_a_row_when_any_one_backend_field_changed() {
+        let reg = registry();
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "2026-06-17T00:00:00.000Z").unwrap();
+        for (backend, param) in [("github", "old/RHash"), ("metacpan", "rhash/RHash")] {
+            db.set_backend_auto("rhash", backend, Some(param), None).unwrap();
+            let moved = reinfer(&db, &roots(&reg)).unwrap();
+            assert_eq!(moved.len(), 1, "{backend} {param}");
+            assert_eq!(moved[0].to, "github rhash/RHash");
+            let row = db.get("rhash").unwrap().unwrap();
+            assert_eq!((row.backend.as_str(), row.backend_param.as_deref()), ("github", Some("rhash/RHash")));
+        }
+    }
+
+    #[test]
     fn reinfer_never_demotes_a_row_to_no_backend() {
         let reg = registry();
         let db = Db::open_in_memory().unwrap();
@@ -1179,6 +1194,32 @@ mod tests {
             "now",
         );
         assert_eq!(watch_entry(&row, &d).unwrap().closure, "upstream-bumps-common");
+    }
+
+    #[test]
+    fn a_recipe_resolves_to_the_registry_that_carries_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (base, common) = (tmp.path().join("base"), tmp.path().join("common"));
+        std::fs::create_dir_all(base.join("recipes/zlib")).unwrap();
+        std::fs::create_dir_all(common.join("recipes/gnupg")).unwrap();
+        let cfg = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &cfg,
+            format!(
+                "[[registries]]\nname = \"base\"\nlocal_path = \"{}\"\n\
+                 [[registries]]\nname = \"common\"\nlocal_path = \"{}\"\nclosure = \"common-x\"\n",
+                base.display(),
+                common.display()
+            ),
+        )
+        .unwrap();
+        let r = resolve_recipe_registry(&cfg, "gnupg").unwrap();
+        assert_eq!(r.name, "common");
+        assert_eq!(r.recipe_root, common);
+        assert_eq!(r.closure, "common-x");
+        assert_eq!(resolve_recipe_registry(&cfg, "zlib").unwrap().closure, "base-bumps");
+        assert!(resolve_recipe_registry(&cfg, "absent").is_none());
+        assert!(resolve_recipe_registry(&tmp.path().join("nope.toml"), "zlib").is_none());
     }
 
     #[test]
