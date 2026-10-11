@@ -290,18 +290,21 @@ impl Drop for SpawnedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
     use std::time::Instant;
+    use crate::tests::EofGuard;
     use crate::{Request, error_response, serve, success_response};
 
     fn paired(
         handle: impl FnMut(Request) -> Option<String> + Send + 'static,
-    ) -> Client<BufReader<std::io::PipeReader>, std::io::PipeWriter> {
-        let (server_rx, client_tx) = std::io::pipe().unwrap();
-        let (client_rx, server_tx) = std::io::pipe().unwrap();
+    ) -> Client<BufReader<UnixStream>, UnixStream> {
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let server_rx = BufReader::new(server.try_clone().unwrap());
         std::thread::spawn(move || {
-            let _ = serve(BufReader::new(server_rx), server_tx, handle);
+            let _ = serve(server_rx, server, handle);
         });
-        Client::new(BufReader::new(client_rx), client_tx)
+        Client::new(BufReader::new(client.try_clone().unwrap()), client)
     }
 
     #[test]
@@ -339,16 +342,11 @@ mod tests {
         // freeze the id at 1, so the captured ids stay [1, 1].
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_srv = seen.clone();
-        let (server_rx, client_tx) = std::io::pipe().unwrap();
-        let (client_rx, server_tx) = std::io::pipe().unwrap();
-        std::thread::spawn(move || {
-            let _ = serve(BufReader::new(server_rx), server_tx, move |req| {
-                let id = req.id?;
-                seen_srv.lock().unwrap().push(id.clone());
-                Some(success_response(&id, json!({})))
-            });
+        let mut c = paired(move |req| {
+            let id = req.id?;
+            seen_srv.lock().unwrap().push(id.clone());
+            Some(success_response(&id, json!({})))
         });
-        let mut c = Client::new(BufReader::new(client_rx), client_tx);
         c.request("a", json!({})).unwrap();
         c.request("b", json!({})).unwrap();
         assert_eq!(*seen.lock().unwrap(), vec![json!(1), json!(2)]);
@@ -452,8 +450,18 @@ mod tests {
 
     #[test]
     fn blank_lines_before_response_are_skipped() {
-        let mut c = Client::new(&b"\n  \n\t\n{\"id\":1,\"result\":7}\n"[..], Vec::new());
+        let input = b"\n  \n\t\n{\"id\":1,\"result\":7}\n";
+        let mut c = Client::new(EofGuard::new(&input[..]), Vec::new());
         assert_eq!(c.request("ping", json!({})).unwrap(), json!(7));
+    }
+
+    #[test]
+    fn response_without_id_or_method_is_a_protocol_error() {
+        let mut c = Client::new(EofGuard::new(&b"{\"result\":7}\n"[..]), Vec::new());
+        match c.request("ping", json!({})).unwrap_err() {
+            ClientError::Protocol { message } => assert!(message.contains("None"), "{message}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -472,7 +480,7 @@ mod tests {
 
     #[test]
     fn eof_before_response_is_eof_error() {
-        let mut c = Client::new(&b""[..], Vec::new());
+        let mut c = Client::new(EofGuard::new(&b""[..]), Vec::new());
         match c.request("ping", json!({})).unwrap_err() {
             ClientError::Eof => {}
             other => panic!("{other:?}"),
@@ -481,7 +489,7 @@ mod tests {
 
     #[test]
     fn unparseable_response_line_is_a_parse_error() {
-        let mut c = Client::new(&b"}}garbage\n"[..], Vec::new());
+        let mut c = Client::new(EofGuard::new(&b"}}garbage\n"[..]), Vec::new());
         match c.request("ping", json!({})).unwrap_err() {
             ClientError::Parse { line, .. } => assert_eq!(line, "}}garbage"),
             other => panic!("{other:?}"),
@@ -490,7 +498,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_response_line_is_a_parse_error() {
-        let mut c = Client::new(&b"\xff\xfe\n"[..], Vec::new());
+        let mut c = Client::new(EofGuard::new(&b"\xff\xfe\n"[..]), Vec::new());
         match c.request("ping", json!({})).unwrap_err() {
             ClientError::Parse { line, .. } => assert_eq!(line, "\u{fffd}\u{fffd}"),
             other => panic!("{other:?}"),
@@ -500,7 +508,7 @@ mod tests {
     #[test]
     fn overlong_response_line_is_a_protocol_error() {
         let input = vec![b'a'; crate::MAX_LINE as usize + 2];
-        let mut c = Client::new(&input[..], Vec::new());
+        let mut c = Client::new(EofGuard::new(&input[..]), Vec::new());
         match c.request("ping", json!({})).unwrap_err() {
             ClientError::Protocol { message } => assert!(message.contains("exceeds"), "{message}"),
             other => panic!("{other:?}"),
@@ -509,21 +517,16 @@ mod tests {
 
     #[test]
     fn initialize_handshake_sends_initialized_notification() {
-        let (server_rx, client_tx) = std::io::pipe().unwrap();
-        let (client_rx, server_tx) = std::io::pipe().unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_srv = seen.clone();
-        std::thread::spawn(move || {
-            let _ = serve(BufReader::new(server_rx), server_tx, move |req| {
-                seen_srv
-                    .lock()
-                    .unwrap()
-                    .push((req.method.clone(), req.id.is_some()));
-                let id = req.id?;
-                Some(success_response(&id, json!({ "serverInfo": {} })))
-            });
+        let mut c = paired(move |req| {
+            seen_srv
+                .lock()
+                .unwrap()
+                .push((req.method.clone(), req.id.is_some()));
+            let id = req.id?;
+            Some(success_response(&id, json!({ "serverInfo": {} })))
         });
-        let mut c = Client::new(BufReader::new(client_rx), client_tx);
         let v = c.initialize("test-client", "0.0.0").unwrap();
         assert!(v.get("serverInfo").is_some());
         // request a second time so the notification has definitely
@@ -606,10 +609,13 @@ mod tests {
 
     #[test]
     fn spawned_client_round_trips_and_reaps_on_drop() {
-        let mut sc = SpawnedClient::spawn(Command::new("sh").args([
-            "-c",
-            r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#,
-        ]))
+        let mut sc = SpawnedClient::spawn_with_deadline(
+            Command::new("sh").args([
+                "-c",
+                r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#,
+            ]),
+            Duration::from_secs(5),
+        )
         .unwrap();
         let v = sc.client().request("ping", json!({})).unwrap();
         assert_eq!(v["ok"], true);
@@ -667,7 +673,7 @@ mod tests {
                 "-c",
                 r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n'"#,
             ]),
-            Duration::from_secs(60),
+            Duration::from_secs(5),
         )
         .unwrap();
         assert_eq!(sc.client().request("ping", json!({})).unwrap()["ok"], true);
@@ -681,8 +687,11 @@ mod tests {
 
     #[test]
     fn child_exiting_before_responding_is_eof() {
-        let mut sc =
-            SpawnedClient::spawn(Command::new("sh").args(["-c", "read line; exit 0"])).unwrap();
+        let mut sc = SpawnedClient::spawn_with_deadline(
+            Command::new("sh").args(["-c", "read line; exit 0"]),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         match sc.client().request("ping", json!({})).unwrap_err() {
             ClientError::Eof => {}
             other => panic!("{other:?}"),
