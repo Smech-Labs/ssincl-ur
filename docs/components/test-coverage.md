@@ -44,6 +44,7 @@ Crate `test-coverage-gate` (`test-coverage/gate/`):
 
 ```rust
 pub fn load_config(path: &Path) -> Result<Config, Error>;
+pub fn parse_config(text: &str, path: &Path) -> Result<Config, Error>;  // path labels errors only
 pub fn parse_llvm_cov_report(text: &str) -> Result<CoverageReport, Error>;
 pub fn load_report(path: &Path) -> Result<CoverageReport, Error>;   // Io error names the path
 pub fn verify_crate(crate_name: &str, report: &CoverageReport, config: &Config) -> CrateVerdict;

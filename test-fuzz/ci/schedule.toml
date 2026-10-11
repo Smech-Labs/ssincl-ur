@@ -382,3 +382,23 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "root-ceremony paper::parse_line on one typed share line, sheet and line number from the first byte: whatever parses renders back to a line that parses to the same bytes."
+
+[[harness]]
+id              = "test-coverage-gate-parse-config"
+crate           = "harnesses/test-coverage-gate-parse-config"
+target          = "parse_config"
+seed_corpus     = "harnesses/test-coverage-gate-parse-config/seed_corpus/parse_config"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "test_coverage_gate::parse_config on coverage-floor TOML (UTF-8 only): an accepted config has at least one [crates.*] entry, non-empty metrics, and every floor in 0..=100."
+
+[[harness]]
+id              = "test-coverage-gate-parse-report"
+crate           = "harnesses/test-coverage-gate-parse-report"
+target          = "parse_report"
+seed_corpus     = "harnesses/test-coverage-gate-parse-report/seed_corpus/parse_report"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "test_coverage_gate::parse_llvm_cov_report on llvm-cov JSON exports (UTF-8 only): accepted metrics have covered <= count and a derived percent in 0..=100, or N/A at count 0."

@@ -1,0 +1,16 @@
+[defaults]
+tool = "cargo-llvm-cov"
+metrics = ["region", "line", "function", "branch"]
+fail_under = 85.0
+report_format = "json"
+trend_metric = "line"
+
+[tiers]
+state = 90.0
+
+[crates.alpha]
+tier = "state"
+floor = 90.0
+
+[pending.beta]
+floor = 95.0

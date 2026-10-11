@@ -32,7 +32,7 @@ pub fn load_config(path: &Path) -> Result<Config, Error> {
     parse_config(&text, path)
 }
 
-fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
+pub fn parse_config(text: &str, path: &Path) -> Result<Config, Error> {
     let raw: RawConfig = toml::from_str(text).map_err(|source| Error::ConfigParse {
         path: path.to_path_buf(),
         source,

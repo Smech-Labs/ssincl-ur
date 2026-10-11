@@ -55,6 +55,8 @@ Eight harness crates, ten bolero targets:
 | `pkg-tuf-parse-root` | `parse_root` | `pkg_tuf::Signed::<Root>::parse(&[u8])` | 5 (test-corpus) | yes |
 | `pkg-payload-open` | `open_payload` | `pkg_payload::open(cursor, &manifest).verify_only()` against a fixed 03-symlink reference manifest | 9 (test-corpus) | yes |
 | `malware-scan-source` | `scan_source_bytes`, `scan_source_path` | `autobuilder_malware::SourceScan` over file bytes / entry path + symlink target | 18 (in-harness files) | no |
+| `test-coverage-gate-parse-config` | `parse_config` | `test_coverage_gate::parse_config(&str, &Path)` (UTF-8 filtered); accepted configs have crates and in-range floors | 3 (workspace config.toml symlink + 2 in-harness files) | yes |
+| `test-coverage-gate-parse-report` | `parse_report` | `test_coverage_gate::parse_llvm_cov_report(&str)` (UTF-8 filtered); accepted metrics have covered <= count | 3 (in-harness files) | yes |
 
 Not implemented: a `pkg-tar` harness (`read_bundle` / `BundleReader`), and parse-only harnesses for `Signed<Timestamp|Snapshot|Targets>`.
 
