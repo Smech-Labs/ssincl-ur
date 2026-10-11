@@ -135,11 +135,8 @@ fn grant_key_inner(text: &str, drop_all_attribution: bool) -> String {
         return String::new();
     }
     // Line index for a byte offset: the first line whose end is past it.
-    let line_of = |offset: usize| {
-        line_end
-            .partition_point(|&e| e <= offset)
-            .min(lines.len() - 1)
-    };
+    // Both offsets fall inside `joined`, whose length is the last entry.
+    let line_of = |offset: usize| line_end.partition_point(|&e| e <= offset);
     let (first, last) = (line_of(lo), line_of(hi.saturating_sub(1)));
     let end_line = last.min(first + MAX_SPAN_LINES - 1);
     joined[lo..line_end[end_line].max(lo)].to_string()
