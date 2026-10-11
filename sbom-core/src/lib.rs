@@ -569,6 +569,15 @@ mod tests {
     }
 
     #[test]
+    fn each_subject_maps_to_its_cyclonedx_type() {
+        let comp = |kind: &str| Subject::Composition { kind: kind.into() }.cdx_type();
+        assert_eq!(Subject::InstalledSystem.cdx_type(), "operating-system");
+        assert_eq!(comp("oci"), "container");
+        assert_eq!(comp("image"), "device");
+        assert_eq!(comp("fhs"), "operating-system");
+    }
+
+    #[test]
     fn a_uuid_is_derived_not_drawn() {
         let h = "ab".repeat(32);
         assert_eq!(uuid_from_hash(&h), uuid_from_hash(&h));
