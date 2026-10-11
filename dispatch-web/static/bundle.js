@@ -347,6 +347,9 @@
           Math.min(lastPointer.y - 16, window.innerHeight - r.height - pad),
         );
         dialog.style.position = "fixed";
+        // Fixed, its max-height: 100% is the whole viewport, so a tall
+        // dialog clamped to `pad` ran off the bottom with its buttons.
+        dialog.style.maxHeight = `${window.innerHeight - 2 * pad}px`;
         dialog.style.left = `${x}px`;
         dialog.style.top = `${y}px`;
       };
@@ -1586,11 +1589,20 @@
     // assignments below, so there is no flash at the corner.
     node.style.top = "0";
     node.style.left = "0";
+    node.style.maxHeight = "";
     const box = node.getBoundingClientRect();
-    let top = r.top - box.height - gap;
-    if (top < gap) top = Math.min(r.bottom + gap, window.innerHeight - box.height - gap);
+    // Never over the button: a card taller than the viewport used to clamp
+    // to the top edge and cover it, so the click hit the card and the
+    // dialog never opened. A card that fits neither side scrolls in the
+    // larger one.
+    const above = r.top - 2 * gap;
+    const below = window.innerHeight - r.bottom - 2 * gap;
+    const up = box.height <= above || (box.height > below && above > below);
+    if (box.height > (up ? above : below)) node.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+    const height = Math.min(box.height, up ? above : below);
+    const top = up ? r.top - gap - height : r.bottom + gap;
     const left = Math.min(Math.max(gap, r.left), Math.max(gap, window.innerWidth - box.width - gap));
-    node.style.top = `${Math.max(gap, top)}px`;
+    node.style.top = `${top}px`;
     node.style.left = `${left}px`;
   }
 

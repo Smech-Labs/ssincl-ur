@@ -1854,6 +1854,8 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
    modal. Canned-reason chips fill the input -- they don't submit. */
 .modal-action { width: 34em; font-size: 1.15em; }
 .modal-action .modal-body {
+  /* Shrink inside the capped dialog and scroll, or the footer is cut off. */
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0.7em;
@@ -2009,6 +2011,7 @@ a.act:hover { border-color: var(--fg-mute); }
    message and the jump button stay in the dialog. */
 .gate-tip {
   position: fixed;
+  overflow-y: auto;
   z-index: 30; /* over the nav menu (20), under a modal (100) */
   max-width: 34em;
   display: flex;
@@ -2068,6 +2071,11 @@ a.act:hover { border-color: var(--fg-mute); }
   display: flex;
   justify-content: flex-end;
   gap: 0.4em;
+  /* The body scrolls; the decision buttons stay in reach. */
+  position: sticky;
+  bottom: 0;
+  padding: 0.4em 0;
+  background: var(--bg-panel);
 }
 
 /* License snippet-vs-reference compare modal: two equal panes, each
