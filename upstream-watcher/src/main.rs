@@ -490,35 +490,41 @@ fn submit(opts: &PollOpts) -> Result<(), Failure> {
     let mcp = McpHandoff::new(designer_cmd).map_err(runtime)?;
     let outcome =
         submit_once(&entry, &mcp, &mut |line| println!("{line}")).map_err(runtime)?;
-    report_outcome(outcome);
+    print!("{}", outcome_report(outcome));
     Ok(())
 }
 
-fn report_outcome(outcome: Outcome) {
+/// What a one-shot submit or bump prints about its outcome.
+fn outcome_report(outcome: Outcome) -> String {
+    let mut out = String::new();
+    let mut say = |line: String| {
+        out.push_str(&line);
+        out.push('\n');
+    };
     match outcome {
         Outcome::Unchanged => {
-            println!("verdict:  upstream unchanged; nothing to submit");
+            say("verdict:  upstream unchanged; nothing to submit".into());
         }
         Outcome::OffTrack { observed, track } => {
-            println!("verdict:  {observed} is off track {track}; nothing submitted");
+            say(format!("verdict:  {observed} is off track {track}; nothing submitted"));
         }
         Outcome::AlreadyCurrent { observed } => {
-            println!("verdict:  recipe.toml is already at {observed}; last_seen advanced");
+            say(format!("verdict:  recipe.toml is already at {observed}; last_seen advanced"));
         }
         Outcome::Downgrade { observed, current } => {
-            println!(
+            say(format!(
                 "verdict:  observed {observed} is OLDER than the recipe's {current}; refused\n\
                  \x20         nothing staged or submitted, last_seen unchanged. Check the\n\
                  \x20         backend's addressing: a too-loose index pattern matching an\n\
                  \x20         old series is the usual cause."
-            );
+            ));
         }
         Outcome::Submitted {
             observed,
             receipt,
             flag,
         } => {
-            println!(
+            say(format!(
                 "designer: target {} ({})",
                 receipt.target_id,
                 if receipt.deduped {
@@ -528,34 +534,35 @@ fn report_outcome(outcome: Outcome) {
                 } else {
                     "new target filed"
                 }
-            );
-            println!("          candidate {}", receipt.candidate_dir);
+            ));
+            say(format!("          candidate {}", receipt.candidate_dir));
             if let Some(ev) = flag {
-                println!("flag:     {}", ev.summary_line());
+                say(format!("flag:     {}", ev.summary_line()));
             }
-            println!("state:    last_seen advanced to {observed}");
+            say(format!("state:    last_seen advanced to {observed}"));
         }
         Outcome::RustManaged { name } => {
-            println!("verdict:  {name} is rust-managed; version derived from consumer roots via rust_plan, not bumped");
+            say(format!("verdict:  {name} is rust-managed; version derived from consumer roots via rust_plan, not bumped"));
         }
         Outcome::Planned {
             observed,
             planned,
             submitted,
         } => {
-            println!("designer: rust_plan filed {submitted}/{planned} crate(s) for {observed}");
+            say(format!("designer: rust_plan filed {submitted}/{planned} crate(s) for {observed}"));
             if submitted < planned {
-                println!(
+                say(format!(
                     "flag:     {} crate(s) collided with a version pinned by another root; surfaced, not overwritten",
                     planned - submitted
-                );
+                ));
             }
-            println!("state:    last_seen advanced to {observed}");
+            say(format!("state:    last_seen advanced to {observed}"));
         }
         Outcome::PlanSkipped { observed, reason } => {
-            println!("verdict:  {observed} plan skipped: {reason}; last_seen advanced");
+            say(format!("verdict:  {observed} plan skipped: {reason}; last_seen advanced"));
         }
     }
+    out
 }
 
 /// On-demand bump of a single recipe by name -- the backend is inferred
@@ -636,9 +643,8 @@ impl BumpOpts {
         }
         let recipe = recipe.ok_or_else(|| Failure::Usage("bump requires --recipe NAME".into()))?;
         // As in `watch`: the topology is compiled in, so it needs no flag.
-        if dispatch_config.is_none() && recipe_root.is_none() {
-            dispatch_config = Some(deploy_env::Layout::system().topology());
-        }
+        let dispatch_config = dispatch_config
+            .or_else(|| recipe_root.is_none().then(|| deploy_env::Layout::system().topology()));
         // With a --dispatch-config, resolve any missing recipe-root/closure
         // from the registry that owns the recipe (its topology `closure`,
         // default `<name>-bumps`), so the bump lands in the recipe's own
@@ -705,7 +711,7 @@ fn bump_cmd(opts: &BumpOpts) -> Result<(), Failure> {
         }),
     }
     .map_err(runtime)?;
-    report_outcome(outcome);
+    print!("{}", outcome_report(outcome));
     Ok(())
 }
 
@@ -1100,21 +1106,41 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
     let (state_root, rest) = state_root_flag(args)?;
     reject_unknown_flags(&rest, &["--state"], &["--stale"])?;
     let only = one_flag(&rest, "--state")?;
-    // --stale [DAYS]: the curation triage view -- watched rows with no
-    // successful check inside the window, worst first. A bare --stale
-    // takes STALE_DAYS.
-    let stale_days: Option<u64> = match rest.iter().position(|a| a == "--stale") {
-        None => None,
-        Some(i) => match rest.get(i + 1).and_then(|v| v.parse::<u64>().ok()) {
-            Some(d) => Some(d),
-            None => Some(STALE_DAYS),
-        },
-    };
+    let stale_days = stale_days_arg(&rest);
     let now = upstream_watcher::status::now_unix();
     let db = open_db(&state_root)?;
-    let mut rows = db.list().map_err(runtime)?;
-    let mut shown = 0;
-    // Unwatchable and disabled first -- the rows wanting a decision.
+    let rows = db.list().map_err(runtime)?;
+    let lines = list_lines(rows, only.as_deref(), stale_days, now);
+    for line in &lines {
+        println!("{line}");
+    }
+    if lines.is_empty() && stale_days.is_none() {
+        return Err(Failure::Runtime("no matching upstreams".into()));
+    }
+    Ok(())
+}
+
+/// `--stale [DAYS]`: the curation triage view -- watched rows with no
+/// successful check inside the window, worst first. A bare --stale
+/// takes STALE_DAYS.
+fn stale_days_arg(rest: &[String]) -> Option<u64> {
+    let i = rest.iter().position(|a| a == "--stale")?;
+    Some(
+        rest.get(i + 1)
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(STALE_DAYS),
+    )
+}
+
+/// The `list` table: unwatchable and disabled rows first (the ones
+/// wanting a decision), or with `stale_days` only the watched rows gone
+/// that long without a successful check, worst first.
+fn list_lines(
+    mut rows: Vec<UpstreamRow>,
+    only: Option<&str>,
+    stale_days: Option<u64>,
+    now: u64,
+) -> Vec<String> {
     let order = |s: WatchState| match s {
         WatchState::Unwatchable => 0,
         WatchState::Disabled => 1,
@@ -1131,11 +1157,10 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
     } else {
         rows.sort_by_key(|r| (order(r.state), r.name.clone()));
     }
+    let mut lines = Vec::new();
     for r in &rows {
-        if let Some(want) = &only {
-            if r.state.as_str() != want {
-                continue;
-            }
+        if only.is_some_and(|want| r.state.as_str() != want) {
+            continue;
         }
         let backend = match (&r.backend_param, &r.backend_extra) {
             (Some(p), Some(e)) => format!("{} {p} ({e})", r.backend),
@@ -1147,24 +1172,19 @@ fn list_cmd(args: &[String]) -> Result<(), Failure> {
             (_, Some(reason)) => format!("  ({reason})"),
             _ => String::new(),
         };
-        if stale_days.is_some() {
-            println!(
+        lines.push(if stale_days.is_some() {
+            format!(
                 "{:<24} last-ok {:<6} {backend}  {}",
                 r.name,
                 success_age(now, r.last_success),
                 r.detail.as_deref().unwrap_or("-"),
-            );
+            )
         } else {
-            println!("{:<24} {:<12} {backend}{extra}", r.name, r.state.as_str());
-        }
-        shown += 1;
+            format!("{:<24} {:<12} {backend}{extra}", r.name, r.state.as_str())
+        });
     }
-    if shown == 0 && stale_days.is_none() {
-        return Err(Failure::Runtime("no matching upstreams".into()));
-    }
-    Ok(())
+    lines
 }
-
 
 /// `check --recipe NAME`: poll one row's configured backend read-only
 /// and report what it actually sees.
@@ -1214,18 +1234,29 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     })?;
 
     let seen = observe(&entry.config).map_err(runtime)?;
-    if seen.is_empty() {
-        println!("\nobserved:  NOTHING -- the backend answered but reported no versions.");
-        println!("           The addressing param is wrong (an anitya package with no");
-        println!("           mapping, an index regex matching nothing), not the network.");
-        return Ok(());
+    for line in observed_report(&entry, &seen, std::path::Path::new(&row.recipe_dir)) {
+        println!("{line}");
     }
-    println!("\nobserved {} version(s):", seen.len());
+    Ok(())
+}
+
+/// What `check` says about the versions a backend reported: the list,
+/// the track verdict, the newest on-track version and the bump it would
+/// plan against the recipe in `recipe_dir`.
+fn observed_report(entry: &WatchEntry, seen: &[String], recipe_dir: &std::path::Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    if seen.is_empty() {
+        lines.push("\nobserved:  NOTHING -- the backend answered but reported no versions.".to_string());
+        lines.push("           The addressing param is wrong (an anitya package with no".to_string());
+        lines.push("           mapping, an index regex matching nothing), not the network.".to_string());
+        return lines;
+    }
+    lines.push(format!("\nobserved {} version(s):", seen.len()));
     for v in seen.iter().take(15) {
-        println!("  {v}");
+        lines.push(format!("  {v}"));
     }
     if seen.len() > 15 {
-        println!("  ... {} more", seen.len() - 15);
+        lines.push(format!("  ... {} more", seen.len() - 15));
     }
 
     // What the row would actually adopt: the newest version that passes
@@ -1233,44 +1264,40 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
     // neither "the first one" nor lexical max is the answer.
     for (name, version) in &entry.published {
         match version {
-            Ok(v) => println!("pkgversion({name:?}) = {v}"),
-            Err(e) => println!("pkgversion({name:?}): {e}"),
+            Ok(v) => lines.push(format!("pkgversion({name:?}) = {v}")),
+            Err(e) => lines.push(format!("pkgversion({name:?}): {e}")),
         }
     }
-    let (on_track, report) = track_report(&entry, &seen);
-    for line in report {
-        println!("{line}");
-    }
+    let (on_track, report) = track_report(entry, seen);
+    lines.extend(report);
     let Some(newest) = latest_of(on_track.iter().copied()) else {
-        println!("\nno on-track version to bump to");
-        return Ok(());
+        lines.push("\nno on-track version to bump to".to_string());
+        return lines;
     };
-    println!("newest on-track: {newest}");
+    lines.push(format!("newest on-track: {newest}"));
 
     if let Some(top) = latest_of(seen.iter().map(String::as_str))
         && top != newest
     {
-        println!("  (the backend's overall newest is {top}, which the track rejects)");
+        lines.push(format!("  (the backend's overall newest is {top}, which the track rejects)"));
     }
 
     // The stage that fails after a clean poll: the observed version has
     // to be substitutable into the recipe's own source url.
-    let recipe = bump::recipe_path(std::path::Path::new(&row.recipe_dir));
+    let recipe = bump::recipe_path(recipe_dir);
     match std::fs::read_to_string(&recipe) {
-        Err(e) => println!("\nrecipe:    unreadable ({e})"),
-        Ok(text) => {
-            match bump::plan(&text, &recipe, newest) {
-                Err(e) => println!("\nbump {newest}: WOULD FAIL: {e}"),
-                Ok(None) => println!("\nbump {newest}: nothing to do (recipe already at or above it)"),
-                Ok(Some(p)) => {
-                    println!("\nbump {} -> {}", p.old_version, p.new_version);
-                    println!("  url: {}", p.new_url);
-                    println!("  (not fetched -- run the url by hand to confirm it resolves)");
-                }
+        Err(e) => lines.push(format!("\nrecipe:    unreadable ({e})")),
+        Ok(text) => match bump::plan(&text, &recipe, newest) {
+            Err(e) => lines.push(format!("\nbump {newest}: WOULD FAIL: {e}")),
+            Ok(None) => lines.push(format!("\nbump {newest}: nothing to do (recipe already at or above it)")),
+            Ok(Some(p)) => {
+                lines.push(format!("\nbump {} -> {}", p.old_version, p.new_version));
+                lines.push(format!("  url: {}", p.new_url));
+                lines.push("  (not fetched -- run the url by hand to confirm it resolves)".to_string());
             }
-        }
+        },
     }
-    Ok(())
+    lines
 }
 
 fn disable_cmd(args: &[String]) -> Result<(), Failure> {
@@ -1727,5 +1754,344 @@ mod tests {
         assert!(matches!(e.config.source_kind, SourceKind::FtpIndex { .. }), "{:?}", e.config.source_kind);
         assert!(e.track.is_some(), "no curated track: the current major is pinned");
         assert_eq!(db.get("glib").unwrap().unwrap().backend, "index", "the inferred row is recorded");
+    }
+
+    fn base_registry(root: &std::path::Path, recipes: &[(&str, &str)]) {
+        let mut reg = String::from("[registry]\nname=\"base\"\n");
+        for (name, url) in recipes {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let source = if url.is_empty() {
+                String::new()
+            } else {
+                format!("\n[[source]]\nurl=\"{url}\"\nsha256=\"0\"\n")
+            };
+            std::fs::write(
+                d.join("recipe.toml"),
+                format!("[recipe]\nname=\"{name}\"\nversion=\"1.0\"\nrelease=1\n{source}"),
+            )
+            .unwrap();
+            reg.push_str(&format!("\n[[recipe]]\npath = \"{name}\"\n"));
+        }
+        std::fs::write(root.join("registry.toml"), reg).unwrap();
+    }
+
+    fn muted_topology(path: &std::path::Path, muted: &std::path::Path) {
+        std::fs::write(
+            path,
+            format!(
+                "[[registries]]\nname = \"base\"\nlocal_path = \"{}\"\n\n\
+                 [[stage_repos]]\nname = \"Base\"\nrealizes = \"base\"\nprimary = true\nwatch_upstream = false\n",
+                muted.display()
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn watch_takes_the_given_topology_or_the_given_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (muted, kept) = (tmp.path().join("muted"), tmp.path().join("kept"));
+        std::fs::create_dir_all(&muted).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        let topo = tmp.path().join("dispatch.toml");
+        muted_topology(&topo, &muted);
+        let t = topo.to_str().unwrap();
+        let o = WatchOpts::parse(&args(&["--dispatch-config", t, "--designer-mcp", "d"])).unwrap();
+        assert!(matches!(&o.roots, WatchRoots::Topology(p) if p == &topo));
+        let o = WatchOpts::parse(&args(&[
+            "--dispatch-config", t,
+            "--recipe-root", muted.to_str().unwrap(),
+            "--recipe-root", kept.to_str().unwrap(),
+            "--closure", "c",
+            "--designer-mcp", "d",
+        ]))
+        .unwrap();
+        assert!(matches!(&o.roots, WatchRoots::Fixed(r) if r == &vec![kept.clone()]));
+    }
+
+    #[test]
+    fn poll_opts_take_exactly_one_well_formed_source() {
+        let o = PollOpts::parse(&args(&["--github", "o/r", "--tree", "/t/repo"]), false).unwrap();
+        assert!(matches!(&o.source, Source::Github(r) if r == "o/r"));
+        let o = PollOpts::parse(&args(&["--anitya", "bash", "--tree", "/t/bash"]), false).unwrap();
+        assert!(matches!(&o.source, Source::Anitya { distro, package } if distro == "Fedora" && package == "bash"));
+        for bad in ["o", "o/r/x", "o//"] {
+            assert!(PollOpts::parse(&args(&["--github", bad, "--tree", "/t/r"]), false).is_err(), "{bad}");
+        }
+        for submit_only in [["--closure", "c"], ["--designer-mcp", "d"]] {
+            let mut a = args(&["--github", "o/r", "--tree", "/t/r"]);
+            a.extend(args(&submit_only));
+            assert!(matches!(PollOpts::parse(&a, false), Err(Failure::Usage(_))), "{submit_only:?}");
+        }
+        let a = args(&["--github", "o/r", "--tree", "/t/r", "--closure", "c", "--designer-mcp", "d"]);
+        assert!(PollOpts::parse(&a, true).is_ok());
+    }
+
+    #[test]
+    fn state_is_keyed_by_the_tree_dir_name() {
+        let o = PollOpts::parse(&args(&["--github", "o/r", "--tree", "/t/repo"]), false).unwrap();
+        assert_eq!(tree_name(&o).unwrap(), "repo");
+        let o = PollOpts::parse(&args(&["--github", "o/r", "--tree", "/"]), false).unwrap();
+        assert!(matches!(tree_name(&o), Err(Failure::Usage(_))));
+    }
+
+    #[test]
+    fn poll_and_submit_surface_an_unreadable_state_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("repo.toml"), "= broken").unwrap();
+        let tree = tmp.path().join("repo");
+        let base = args(&["--github", "o/r", "--tree", tree.to_str().unwrap(), "--state-root", state.to_str().unwrap()]);
+        let o = PollOpts::parse(&base, false).unwrap();
+        assert!(matches!(poll(&o), Err(Failure::Runtime(_))));
+        let mut a = base.clone();
+        a.extend(args(&["--closure", "c", "--designer-mcp", "no-such-designer-mcp"]));
+        let o = PollOpts::parse(&a, true).unwrap();
+        assert!(matches!(submit(&o), Err(Failure::Runtime(_))));
+    }
+
+    #[test]
+    fn a_partial_rust_plan_reports_its_collisions() {
+        let partial = outcome_report(Outcome::Planned { observed: "v2".into(), planned: 3, submitted: 1 });
+        assert_eq!(
+            partial,
+            "designer: rust_plan filed 1/3 crate(s) for v2\n\
+             flag:     2 crate(s) collided with a version pinned by another root; surfaced, not overwritten\n\
+             state:    last_seen advanced to v2\n"
+        );
+        let whole = outcome_report(Outcome::Planned { observed: "v2".into(), planned: 3, submitted: 3 });
+        assert_eq!(whole, "designer: rust_plan filed 3/3 crate(s) for v2\nstate:    last_seen advanced to v2\n");
+        assert_eq!(outcome_report(Outcome::Unchanged), "verdict:  upstream unchanged; nothing to submit\n");
+    }
+
+    #[test]
+    fn bump_resolves_only_what_was_not_given_from_the_topology() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("base");
+        std::fs::create_dir_all(reg.join("recipes/gnupg")).unwrap();
+        let topo = tmp.path().join("dispatch.toml");
+        std::fs::write(
+            &topo,
+            format!("[[registries]]\nname = \"base\"\nlocal_path = \"{}\"\n", reg.display()),
+        )
+        .unwrap();
+        let t = topo.to_str().unwrap();
+        let o = BumpOpts::parse(&args(&["--recipe", "gnupg", "--closure", "mine", "--dispatch-config", t])).unwrap();
+        assert_eq!((o.recipe_root.clone(), o.closure.as_str()), (reg.clone(), "mine"));
+        let o = BumpOpts::parse(&args(&["--recipe", "gnupg", "--recipe-root", "/r", "--dispatch-config", t])).unwrap();
+        assert_eq!((o.recipe_root.clone(), o.closure.as_str()), (PathBuf::from("/r"), "base-bumps"));
+        let r = BumpOpts::parse(&args(&["--recipe", "gnupg", "--recipe-root", "/r"]));
+        assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("--closure")));
+    }
+
+    #[test]
+    fn bump_records_the_row_it_ran_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opts = bump_opts(
+            tmp.path(),
+            "glib",
+            "https://download.gnome.org/sources/glib/3.46/glib-3.46.0.tar.xz",
+            &["--to-version", "3.46.0"],
+        );
+        bump_cmd(&opts).unwrap();
+        let db = open_db(tmp.path()).unwrap();
+        assert_eq!(db.get("glib").unwrap().unwrap().backend, "index");
+    }
+
+    fn watch_once(reg: &std::path::Path, state: &std::path::Path) -> Result<(), Failure> {
+        let o = WatchOpts::parse(&args(&[
+            "--recipe-root", reg.to_str().unwrap(),
+            "--closure", "c",
+            "--designer-mcp", "no-such-designer-mcp",
+            "--state-root", state.to_str().unwrap(),
+            "--once",
+        ]))
+        .unwrap();
+        watch_cmd(&o)
+    }
+
+    fn serve_listing(body: &'static str) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.server_addr().to_ip().unwrap());
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn watch_once_fails_on_a_failed_poll_and_on_nothing_to_poll() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("base");
+        base_registry(&reg, &[("filesystem", "")]);
+        let state = tmp.path().join("s1");
+        assert!(matches!(watch_once(&reg, &state), Err(Failure::Runtime(_))));
+
+        let reg = tmp.path().join("base2");
+        base_registry(&reg, &[("foo", "http://127.0.0.1:1/foo-1.0.tar.gz")]);
+        let ok_url = serve_listing("<a href=\"foo-1.0.tar.gz\">foo-1.0.tar.gz</a>");
+        for (url, ok) in [("http://127.0.0.1:1/", false), (ok_url.as_str(), true)] {
+            let state = tmp.path().join(format!("s-{ok}"));
+            let s = state.to_str().unwrap();
+            reconcile_cmd(&args(&["--recipe-root", reg.to_str().unwrap(), "--state-root", s])).unwrap();
+            assign_cmd(&args(&[
+                "--recipe", "foo", "--index", url, "--pattern", "foo-([0-9.]+)\\.tar\\.gz", "--state-root", s,
+            ]))
+            .unwrap();
+            let r = watch_once(&reg, &state);
+            assert_eq!(r.is_ok(), ok, "{url}: {r:?}");
+            let row = open_db(&state).unwrap().get("foo").unwrap().unwrap();
+            assert_eq!(row.outcome.as_deref(), Some(if ok { "already-current" } else { "error" }));
+        }
+    }
+
+    #[test]
+    fn reconcile_reinfers_only_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("base");
+        base_registry(&reg, &[("rhash", "https://github.com/rhash/RHash/archive/v1.0.tar.gz")]);
+        let state = tmp.path().join("s");
+        let a = args(&["--recipe-root", reg.to_str().unwrap(), "--state-root", state.to_str().unwrap()]);
+        reconcile_cmd(&a).unwrap();
+        open_db(&state).unwrap().set_backend_auto("rhash", "github", Some("old/RHash"), None).unwrap();
+        reconcile_cmd(&a).unwrap();
+        let param = || open_db(&state).unwrap().get("rhash").unwrap().unwrap().backend_param;
+        assert_eq!(param().as_deref(), Some("old/RHash"));
+        let mut b = a.clone();
+        b.push("--reinfer".into());
+        reconcile_cmd(&b).unwrap();
+        assert_eq!(param().as_deref(), Some("rhash/RHash"));
+    }
+
+    #[test]
+    fn import_opens_the_state_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        import_cmd(&args(&["--state-root", tmp.path().to_str().unwrap()])).unwrap();
+        assert!(tmp.path().join("upstreams.db").is_file());
+    }
+
+    #[test]
+    fn import_curation_rejects_an_unknown_flag_as_usage() {
+        let r = import_curation_cmd(&args(&["--bogus"]));
+        assert!(matches!(r, Err(Failure::Usage(m)) if m.contains("--bogus")));
+    }
+
+    #[test]
+    fn stale_takes_an_optional_day_count() {
+        assert_eq!(stale_days_arg(&args(&["--state", "watched"])), None);
+        assert_eq!(stale_days_arg(&args(&["--stale"])), Some(STALE_DAYS));
+        assert_eq!(stale_days_arg(&args(&["--stale", "7"])), Some(7));
+        assert_eq!(stale_days_arg(&args(&["--state", "watched", "--stale", "7"])), Some(7));
+        assert_eq!(stale_days_arg(&args(&["--stale", "--state", "watched"])), Some(STALE_DAYS));
+    }
+
+    fn listed(name: &str, state: WatchState, last_success: Option<u64>) -> UpstreamRow {
+        let mut r = UpstreamRow::discovered(name, format!("/r/{name}"), state, "github", None, None, "t");
+        r.last_success = last_success;
+        r
+    }
+
+    #[test]
+    fn list_orders_rows_wanting_a_decision_first() {
+        let mut gnupg = listed("gnupg", WatchState::Watched, None);
+        gnupg.backend = "anitya".into();
+        gnupg.backend_param = Some("gnupg2".into());
+        gnupg.backend_extra = Some("Fedora".into());
+        gnupg.available = Some("2.5.1".into());
+        let mut rhash = listed("rhash", WatchState::Disabled, None);
+        rhash.backend_param = Some("rhash/RHash".into());
+        rhash.disable_reason = Some("paused".into());
+        let fs = listed("filesystem", WatchState::Unwatchable, None);
+        let rows = vec![gnupg, rhash, fs];
+        let lines = list_lines(rows.clone(), None, None, 0);
+        assert_eq!(
+            lines,
+            vec![
+                format!("{:<24} {:<12} github", "filesystem", "unwatchable"),
+                format!("{:<24} {:<12} github rhash/RHash  (paused)", "rhash", "disabled"),
+                format!("{:<24} {:<12} anitya gnupg2 (Fedora)  behind: 2.5.1", "gnupg", "watched"),
+            ]
+        );
+        assert_eq!(list_lines(rows, Some("disabled"), None, 0).len(), 1);
+    }
+
+    #[test]
+    fn list_stale_shows_watched_rows_past_the_window_worst_first() {
+        let day = 86_400;
+        let now = 100 * day;
+        let rows = vec![
+            listed("fresh", WatchState::Watched, Some(now - day)),
+            listed("edge", WatchState::Watched, Some(now - 7 * day)),
+            listed("old", WatchState::Watched, Some(now - 8 * day)),
+            listed("never", WatchState::Watched, None),
+            listed("off", WatchState::Disabled, None),
+        ];
+        let lines = list_lines(rows, None, Some(7), now);
+        let names: Vec<&str> = lines.iter().map(|l| l.split_whitespace().next().unwrap()).collect();
+        assert_eq!(names, ["never", "old"]);
+        assert_eq!(lines[1], format!("{:<24} last-ok {:<6} github  -", "old", "1w"));
+    }
+
+    #[test]
+    fn an_empty_list_is_an_error_but_an_empty_stale_view_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = tmp.path().to_str().unwrap();
+        assert!(matches!(list_cmd(&args(&["--state-root", s])), Err(Failure::Runtime(_))));
+        assert!(list_cmd(&args(&["--stale", "--state-root", s])).is_ok());
+    }
+
+    #[test]
+    fn check_on_an_unknown_recipe_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = check_cmd(&args(&["--recipe", "ghost", "--state-root", tmp.path().to_str().unwrap()]));
+        assert!(matches!(r, Err(Failure::Runtime(m)) if m.contains("ghost")));
+    }
+
+    #[test]
+    fn check_lists_at_most_fifteen_versions() {
+        let e = entry_with_track("return true");
+        let mut seen: Vec<String> = (1..=15).map(|n| format!("1.{n}")).collect();
+        let lines = observed_report(&e, &seen, std::path::Path::new("/nonexistent"));
+        assert!(lines.contains(&"  1.15".to_string()), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("more")), "{lines:?}");
+        seen.push("1.16".into());
+        let lines = observed_report(&e, &seen, std::path::Path::new("/nonexistent"));
+        assert!(!lines.contains(&"  1.16".to_string()), "{lines:?}");
+        assert!(lines.contains(&"  ... 1 more".to_string()), "{lines:?}");
+    }
+
+    #[test]
+    fn check_says_when_the_track_rejects_the_overall_newest() {
+        let seen = args(&["1.0.0", "2.0.0"]);
+        let hint = |track: &str| {
+            observed_report(&entry_with_track(track), &seen, std::path::Path::new("/nonexistent"))
+                .iter()
+                .any(|l| l == "  (the backend's overall newest is 2.0.0, which the track rejects)")
+        };
+        assert!(hint("return v.major == 1"));
+        assert!(!hint("return true"));
+    }
+
+    #[test]
+    fn assign_takes_any_one_backend_and_a_lone_transform() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = tmp.path().join("base");
+        base_registry(&reg, &[("foo", "https://example.org/foo-1.0.tar.gz")]);
+        let s = tmp.path().join("s");
+        let s = s.to_str().unwrap();
+        reconcile_cmd(&args(&["--recipe-root", reg.to_str().unwrap(), "--state-root", s])).unwrap();
+        let row = || open_db(std::path::Path::new(s)).unwrap().get("foo").unwrap().unwrap();
+        assign_cmd(&args(&["--recipe", "foo", "--anitya", "foo2", "--unpack", "return v.raw", "--state-root", s])).unwrap();
+        let r = row();
+        assert_eq!((r.backend.as_str(), r.backend_param.as_deref()), ("anitya", Some("foo2")));
+        assert_eq!(r.backend_extra.as_deref(), Some("Fedora"));
+        assert_eq!((r.pack.as_deref(), r.unpack.as_deref()), (None, Some("return v.raw")));
+        assign_cmd(&args(&["--recipe", "foo", "--index", "https://example.org/", "--state-root", s])).unwrap();
+        let r = row();
+        assert_eq!((r.backend.as_str(), r.backend_param.as_deref()), ("index", Some("https://example.org/")));
     }
 }
