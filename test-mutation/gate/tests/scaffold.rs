@@ -102,12 +102,61 @@ fn kill_rate_none_when_no_scored_mutants_does_not_pass() {
     assert!(!v.passed, "no scored mutants must not pass the gate");
 }
 
+fn two_crate_schedule() -> Schedule {
+    Schedule {
+        crates: vec![
+            CrateTarget {
+                id: "a".into(),
+                kill_rate_target: 80,
+            },
+            CrateTarget {
+                id: "b".into(),
+                kill_rate_target: 80,
+            },
+        ],
+    }
+}
+
+fn write_mutants(dir: &std::path::Path, pkg: &str, summaries: &[&str]) {
+    let entries: Vec<String> = summaries
+        .iter()
+        .map(|s| format!(r#"{{"scenario":{{"Mutant":{{"package":"{pkg}"}}}},"summary":"{s}"}}"#))
+        .collect();
+    std::fs::write(
+        dir.join(format!("{pkg}.json")),
+        format!(r#"{{"outcomes":[{}]}}"#, entries.join(",")),
+    )
+    .unwrap();
+}
+
 #[test]
-fn verify_crate_signature_is_stable() {
-    let _f: fn(&str, &Outcomes, &Schedule) -> Result<CrateVerdict, test_mutation_gate::Error> =
-        verify_crate;
-    let _f: fn(&Schedule, &std::path::Path) -> Result<Verdict, test_mutation_gate::Error> =
-        verify_all;
+fn verify_all_on_an_empty_dir_fails_every_crate() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let v: Verdict = verify_all(&two_crate_schedule(), dir.path()).unwrap();
+    assert!(!v.passed);
+    let ids: Vec<&str> = v.crates.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    for c in &v.crates {
+        assert!(!c.passed);
+        assert_eq!(c.counts, Counts::default());
+        assert_eq!(c.kill_rate, None);
+        assert_eq!(c.target, 80);
+    }
+}
+
+#[test]
+fn verify_all_one_failing_crate_fails_the_whole_verdict() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_mutants(dir.path(), "a", &["CaughtMutant"; 4]);
+    write_mutants(dir.path(), "b", &["CaughtMutant", "MissedMutant"]);
+    let v = verify_all(&two_crate_schedule(), dir.path()).unwrap();
+    let passed: Vec<bool> = v.crates.iter().map(|c: &CrateVerdict| c.passed).collect();
+    assert_eq!(passed, [true, false]);
+    assert!(!v.passed);
+    assert_eq!(v.crates[1].kill_rate, Some(50.0));
+
+    write_mutants(dir.path(), "b", &["CaughtMutant"; 5]);
+    assert!(verify_all(&two_crate_schedule(), dir.path()).unwrap().passed);
 }
 
 fn passes(caught: u32, missed: u32, target: u32) -> bool {
