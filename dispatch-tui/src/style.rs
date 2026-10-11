@@ -1,8 +1,8 @@
 //! The look every urlinux console shares: colour bands, keycaps, tables.
 //!
 //! Master copy: ur-project dispatch-tui/src/style.rs. live-install and
-//! ur-test-tui carry byte-identical copies; change this one, then copy it
-//! over. The rules are in ur-project docs/design/tui-style.md.
+//! ur-test-tui carry copies, less the helpers each never draws with; change
+//! this one, then copy it over. The rules are in docs/design/tui-style.md.
 //!
 //! Std only, and every function returns lines without a terminator, so the
 //! same file serves a tool that builds a String and one that builds a Vec.

@@ -11,10 +11,16 @@ one can read the others at a glance. Three tools share the style today:
 
 ## The master copy lives in dispatch-tui
 
-`dispatch-tui/src/style.rs` is the master copy. The other two are
-byte-identical copies, not forks. A style change is made in dispatch-tui
-first, with its tests, and then copied into each of the other repositories,
-in commits that say which master commit they sync to.
+`dispatch-tui/src/style.rs` is the master copy. The other two are copies,
+not forks: each is the master, less the helpers that tool never draws with
+(and their tests), under a header that says so. A style change is made in
+dispatch-tui first, with its tests, and then copied into each of the other
+repositories, trimmed the same way again, in commits that say which master
+commit they sync to. A copy that needs a helper it left out takes it back
+from the master unchanged.
+
+Today live-install carries the whole master, and ur-test-tui leaves out
+`REVERSE`, `ON_DANGER`, `button`, `opt_cell`, `flag_cell` and `bar`.
 
 The file is copied rather than shared as a crate on purpose.
 live-install and ur-test are separate repositories, rust_plan refuses git
@@ -22,11 +28,12 @@ dependencies, and a published crate would add a release and packaging cycle
 to every change of colour. The module uses only std, so copying it costs
 nothing.
 
-To check that the copies are in sync, from a checkout of all three:
+To check that the copies are in sync, from a checkout of all three: the
+first must print nothing, the second only the header and the left-out items.
 
 ```
 cmp ur-project/dispatch-tui/src/style.rs live-install/src/tui/style.rs
-cmp ur-project/dispatch-tui/src/style.rs ur-test/ur-test-tui/src/style.rs
+diff ur-project/dispatch-tui/src/style.rs ur-test/ur-test-tui/src/style.rs
 ```
 
 Only the style is shared. Raw mode, key decoding and frame pacing stay in
