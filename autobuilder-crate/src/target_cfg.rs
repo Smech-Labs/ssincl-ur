@@ -302,6 +302,36 @@ mod tests {
     }
 
     #[test]
+    fn list_walk_over_real_specs() {
+        for spec in [
+            r#"cfg(all(target_os = "linux", not(target_env = "musl")))"#,
+            r#"cfg(any(windows, unix,))"#,
+            r#"cfg(all(unix, target_pointer_width = "64",))"#,
+            r#"cfg(not(not(unix)))"#,
+            r#"cfg(any(target_os = "macos", all(unix, not(any(windows, target_os = "wasi")))))"#,
+            "cfg(all())",
+        ] {
+            assert!(spec_matches(spec, &x86()), "{spec}");
+        }
+        for spec in [
+            r#"cfg(all(target_os = "linux", not(target_env = "gnu")))"#,
+            r#"cfg(all(unix, windows,))"#,
+            r#"cfg(not(not(windows)))"#,
+            "cfg(any())",
+            "cfg(not())",
+            "cfg(foo(unix))",
+            "cfg(foo())",
+            r#"cfg(all(unix, target_os = ))"#,
+            r#"cfg(all(unix, target_os = "linux""#,
+            "cfg(all(unix, (unix)))",
+            "cfg(any(unix, =))",
+            "cfg(not(unix) unix)",
+        ] {
+            assert!(!spec_matches(spec, &x86()), "{spec}");
+        }
+    }
+
+    #[test]
     fn explicit_triple() {
         assert!(spec_matches("x86_64-unknown-linux-gnu", &x86()));
         assert!(!spec_matches("aarch64-linux-android", &x86()));
