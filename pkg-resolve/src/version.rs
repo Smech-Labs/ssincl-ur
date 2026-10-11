@@ -128,59 +128,27 @@ pub fn vercmp(a: &str, b: &str) -> Ordering {
     if a == b {
         return Ordering::Equal;
     }
-    let mut ai = a.as_bytes();
-    let mut bi = b.as_bytes();
-
+    let mut a = segments(a);
+    let mut b = segments(b);
     loop {
-        ai = trim_separators(ai);
-        bi = trim_separators(bi);
-
-        match (ai.first(), bi.first()) {
+        let ord = match (a.next(), b.next()) {
             (None, None) => return Ordering::Equal,
-            (Some(&b'~'), Some(&b'~')) => {
-                ai = &ai[1..];
-                bi = &bi[1..];
-                continue;
-            }
-            (Some(&b'~'), _) => return Ordering::Less,
-            (_, Some(&b'~')) => return Ordering::Greater,
-            (Some(&b'^'), None) => return Ordering::Greater,
-            (None, Some(&b'^')) => return Ordering::Less,
-            (Some(&b'^'), Some(&b'^')) => {
-                ai = &ai[1..];
-                bi = &bi[1..];
-                continue;
-            }
-            (Some(&b'^'), _) => return Ordering::Less,
-            (_, Some(&b'^')) => return Ordering::Greater,
+            (Some(Segment::Tilde), Some(Segment::Tilde)) => continue,
+            (Some(Segment::Caret), Some(Segment::Caret)) => continue,
+            (Some(Segment::Tilde), _) => return Ordering::Less,
+            (_, Some(Segment::Tilde)) => return Ordering::Greater,
             (None, _) => return Ordering::Less,
             (_, None) => return Ordering::Greater,
-            _ => {}
-        }
-
-        let a_is_digit = ai[0].is_ascii_digit();
-        let b_is_digit = bi[0].is_ascii_digit();
-
-        if a_is_digit && !b_is_digit {
-            return Ordering::Greater;
-        }
-        if !a_is_digit && b_is_digit {
-            return Ordering::Less;
-        }
-
-        let (a_seg, a_rest) = take_segment(ai, a_is_digit);
-        let (b_seg, b_rest) = take_segment(bi, b_is_digit);
-
-        let ord = if a_is_digit {
-            cmp_numeric(a_seg, b_seg)
-        } else {
-            a_seg.cmp(b_seg)
+            (Some(Segment::Caret), _) => return Ordering::Less,
+            (_, Some(Segment::Caret)) => return Ordering::Greater,
+            (Some(Segment::Digits(_)), Some(Segment::Alpha(_))) => return Ordering::Greater,
+            (Some(Segment::Alpha(_)), Some(Segment::Digits(_))) => return Ordering::Less,
+            (Some(Segment::Digits(x)), Some(Segment::Digits(y))) => cmp_numeric(x, y),
+            (Some(Segment::Alpha(x)), Some(Segment::Alpha(y))) => x.cmp(y),
         };
         if ord != Ordering::Equal {
             return ord;
         }
-        ai = a_rest;
-        bi = b_rest;
     }
 }
 
@@ -197,20 +165,44 @@ pub fn parse_release(r: &str) -> u64 {
     r.parse::<u64>().unwrap_or(0)
 }
 
-fn trim_separators(s: &[u8]) -> &[u8] {
-    let mut i = 0;
-    while i < s.len() && !s[i].is_ascii_alphanumeric() && s[i] != b'~' && s[i] != b'^' {
-        i += 1;
-    }
-    &s[i..]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Digit,
+    Alpha,
+    Tilde,
+    Caret,
+    Separator,
 }
 
-fn take_segment(s: &[u8], digit: bool) -> (&[u8], &[u8]) {
-    let mut i = 0;
-    while i < s.len() && s[i].is_ascii_alphanumeric() && s[i].is_ascii_digit() == digit {
-        i += 1;
+fn class(c: u8) -> Class {
+    match c {
+        b'0'..=b'9' => Class::Digit,
+        b'a'..=b'z' | b'A'..=b'Z' => Class::Alpha,
+        b'~' => Class::Tilde,
+        b'^' => Class::Caret,
+        _ => Class::Separator,
     }
-    (&s[..i], &s[i..])
+}
+
+enum Segment<'a> {
+    Tilde,
+    Caret,
+    Digits(&'a [u8]),
+    Alpha(&'a [u8]),
+}
+
+/// Maximal digit or alpha runs, each `~` and `^` on its own; any other
+/// byte only separates.
+fn segments(v: &str) -> impl Iterator<Item = Segment<'_>> {
+    v.as_bytes()
+        .chunk_by(|&x, &y| class(x) == class(y) && matches!(class(x), Class::Digit | Class::Alpha))
+        .filter_map(|run| match class(run[0]) {
+            Class::Digit => Some(Segment::Digits(run)),
+            Class::Alpha => Some(Segment::Alpha(run)),
+            Class::Tilde => Some(Segment::Tilde),
+            Class::Caret => Some(Segment::Caret),
+            Class::Separator => None,
+        })
 }
 
 fn cmp_numeric(a: &[u8], b: &[u8]) -> Ordering {
@@ -219,11 +211,9 @@ fn cmp_numeric(a: &[u8], b: &[u8]) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
-fn strip_leading_zeros(mut s: &[u8]) -> &[u8] {
-    while s.len() > 1 && s[0] == b'0' {
-        s = &s[1..];
-    }
-    s
+fn strip_leading_zeros(s: &[u8]) -> &[u8] {
+    let zeros = s.iter().take_while(|&&c| c == b'0').count();
+    &s[zeros..]
 }
 
 #[cfg(test)]
@@ -291,6 +281,12 @@ mod tests {
     fn caret_is_post_release() {
         assert_eq!(ord("1.0", "1.0^post"), Ordering::Less);
         assert_eq!(ord("1.0^post", "1.0"), Ordering::Greater);
+    }
+
+    #[test]
+    fn a_bare_caret_is_not_a_separator() {
+        assert_eq!(ord("1.0^", "1.0"), Ordering::Greater);
+        assert_eq!(ord("1.0^1", "1.0.1"), Ordering::Less);
     }
 
     #[test]
