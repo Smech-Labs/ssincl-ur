@@ -555,3 +555,17 @@ mod cleanup_guard_tests {
         assert!(!tmp_b.exists(), "the failed rename's tmp must be cleaned");
     }
 }
+
+#[cfg(test)]
+mod unsafe_rel_tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_relative_components_are_staged() {
+        reject_unsafe_rel("pkgs/foo/bin/1.0/1/x86_64/pkg-meta").unwrap();
+        for bad in ["..", "pkgs/../../etc", "/etc/passwd", "./pkg-meta", "a\0b"] {
+            let r = reject_unsafe_rel(bad);
+            assert!(matches!(r, Err(Error::UnsafeExtractPath { .. })), "{bad:?}: {r:?}");
+        }
+    }
+}
