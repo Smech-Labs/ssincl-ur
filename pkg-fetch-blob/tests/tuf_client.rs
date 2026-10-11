@@ -2297,3 +2297,51 @@ fn a_retired_root_key_cannot_fork_a_root_already_trusted() {
         .expect_err("a forked v2 must be refused");
     assert!(err.to_string().contains("forked"), "{err}");
 }
+
+fn copy_metadata(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.join("metadata")).unwrap();
+    for e in std::fs::read_dir(from.join("metadata")).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_file() {
+            std::fs::copy(e.path(), to.join("metadata").join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// Adding a backup key keeps every old set valid under the new root, so
+/// resetting the floors on it let a mirror replay any unexpired one.
+#[test]
+fn a_rotation_that_only_adds_a_key_does_not_reopen_a_replay_window() {
+    use pkg_tuf::RoleName::{Root, Snapshot, Targets, Timestamp};
+    let tmp = tempfile::tempdir().unwrap();
+    let clerk = fresh_signer();
+    publish_one(tmp.path(), &clerk, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let captured = tempfile::tempdir().unwrap();
+    copy_metadata(tmp.path(), captured.path());
+
+    publish_one(tmp.path(), &clerk, "libbar", b"bar-payload");
+    publish_one(tmp.path(), &clerk, "libbaz", b"baz-payload");
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let first = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    first.refresh().unwrap();
+    let seen = first.observed_versions();
+
+    let backup = fresh_signer();
+    let mut body = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+    for role in [Root, Targets, Snapshot, Timestamp] {
+        pkg_tuf::enroll(&mut body, role, &clerk).unwrap();
+    }
+    for role in [Targets, Snapshot, Timestamp] {
+        pkg_tuf::enroll(&mut body, role, &backup).unwrap();
+    }
+    let root2 = serde_json::to_vec(&clerk.sign_role(body).unwrap()).unwrap();
+    std::fs::write(captured.path().join("metadata/2.root.json"), &root2).unwrap();
+
+    let mirror = StaticServer::new(captured.path().to_path_buf());
+    let victim = TufClient::with_root_bytes(&mirror.base_url, &root_bytes)
+        .unwrap()
+        .with_trusted_versions(seen);
+    let err = victim.refresh().expect_err("a replayed older set must be refused");
+    assert!(err.to_string().contains("went backwards"), "{err}");
+}

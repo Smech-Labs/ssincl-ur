@@ -84,10 +84,12 @@ pub struct TrustedVersions {
     pub targets: u64,
 }
 
-/// Drop the floors a key change between `old` and `new` invalidates.
+/// Drop the floors a key revocation between `old` and `new` invalidates. Only
+/// a revocation: a rotation that adds a key leaves every old version still
+/// valid, so resetting its floor would reopen a replay window for nothing.
 fn rebase_floor(floor: TrustedVersions, old: &Root, new: &Root) -> TrustedVersions {
     use pkg_tuf::RoleName::{Snapshot, Targets, Timestamp};
-    let changed = |role| pkg_tuf::role_keys_changed(old, new, role);
+    let changed = |role| pkg_tuf::role_keys_revoked(old, new, role);
     let mut f = floor;
     if changed(Timestamp) {
         f.timestamp = 0;
