@@ -136,7 +136,6 @@ fn project_fallback(
         .filter(|i| i.name.eq_ignore_ascii_case(package))
         .collect();
     let hit = match named.len() {
-        0 => return None,
         1 => named.into_iter().next()?,
         _ => {
             let host = source_host?;
