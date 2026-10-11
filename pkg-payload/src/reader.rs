@@ -669,7 +669,8 @@ fn extract_regular<R: Read>(
                         staged_io::sync(&f).map_err(io_at("fsync", &tmp))?;
                     }
                     drop(f);
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(r.mode))
+                    let mode = owned_mode(&tmp, r.uid, r.gid, r.mode);
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))
                         .map_err(io_at("chmod", &tmp))?;
                     guard.stage(tmp.clone(), final_path);
                     Some(tmp)
@@ -686,6 +687,21 @@ fn extract_regular<R: Read>(
             }
             Err(e)
         }
+    }
+}
+
+/// Give `path` the manifest's owner, returning the mode to apply after it:
+/// chown clears the set-id bits, so it has to come first. A non-root owner
+/// that cannot be applied (an unprivileged extract) loses its set-id bits
+/// rather than keep them on whoever ran the extract -- a setgid-tty binary
+/// must never end up setgid root.
+fn owned_mode(path: &std::path::Path, uid: u32, gid: u32, mode: u32) -> u32 {
+    if uid == 0 && gid == 0 {
+        return mode;
+    }
+    match std::os::unix::fs::chown(path, Some(uid), Some(gid)) {
+        Ok(()) => mode,
+        Err(_) => mode & !0o6000,
     }
 }
 
