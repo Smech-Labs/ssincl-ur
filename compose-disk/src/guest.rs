@@ -1809,4 +1809,25 @@ mod tests {
         assert!(body.contains("root:x:0:0"), "{body}");
         assert!(body.contains("bin:x:1:1"), "{body}");
     }
+
+    #[test]
+    fn a_read_only_root_keeps_its_own_initrd_even_when_dracut_is_asked_for() {
+        let s = initrd_section(RootShape::ReadOnlyErofs, Initrd::Dracut, Path::new("/"));
+        assert!(s.contains("\"/usr/lib/live-init/initramfs.img\""), "{s}");
+        assert!(!s.contains("dracut"), "{s}");
+    }
+
+    #[test]
+    fn a_boot_manager_killed_by_a_signal_reports_no_exit_code() {
+        if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
+            eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
+            return;
+        }
+        let s = Scratch::new("killedbm");
+        let bin = s.0.join("usr/bin/boot-manager");
+        std::fs::create_dir_all(bin.parent().unwrap()).expect("bin dir");
+        crate::write_stand_in(&bin, "#!/bin/sh\nkill -9 $$\n");
+        let r = seed_boot_entries(&s.0, &s.0, &GuestConfig::default());
+        assert!(matches!(&r, Err(Error::Tool { code: -1, .. })), "{r:?}");
+    }
 }
