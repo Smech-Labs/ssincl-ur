@@ -808,44 +808,32 @@ fn for_each_piece<'a>(
     tpl: &'a str,
     mut f: impl FnMut(Piece<'a>) -> Result<(), PolicyError>,
 ) -> Result<(), PolicyError> {
-    let b = tpl.as_bytes();
-    let mut lit = 0;
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'$' {
-            i += 1;
-            continue;
-        }
-        if lit < i {
-            f(Piece::Lit(&tpl[lit..i]))?;
-        }
-        match b.get(i + 1) {
+    let mut rest = tpl;
+    while let Some((lit, after)) = rest.split_once('$') {
+        f(Piece::Lit(lit))?;
+        rest = match after.as_bytes().first() {
             Some(b'$') => {
                 f(Piece::Lit("$"))?;
-                i += 2;
+                &after[1..]
             }
             Some(b'{') => {
-                let close = tpl[i + 2..]
+                let close = after
                     .find('}')
                     .ok_or_else(|| PolicyError::UnterminatedVar(tpl.to_string()))?;
-                f(Piece::Var(&tpl[i + 2..i + 2 + close]))?;
-                i += 2 + close + 1;
+                f(Piece::Var(&after[1..close]))?;
+                &after[close + 1..]
             }
             _ => {
-                let end = b[i + 1..]
-                    .iter()
-                    .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
-                    .map_or(b.len(), |n| i + 1 + n);
-                f(Piece::Var(&tpl[i + 1..end]))?;
-                i = end;
+                let end = after
+                    .bytes()
+                    .position(|c| !(c.is_ascii_alphanumeric() || c == b'_'))
+                    .unwrap_or(after.len());
+                f(Piece::Var(&after[..end]))?;
+                &after[end..]
             }
-        }
-        lit = i;
+        };
     }
-    if lit < b.len() {
-        f(Piece::Lit(&tpl[lit..]))?;
-    }
-    Ok(())
+    f(Piece::Lit(rest))
 }
 
 fn subst_with(
@@ -2552,5 +2540,13 @@ args = []
             arch: "x86_64".into(),
             probe_args: vec![],
         }
+    }
+
+    #[test]
+    fn builtin_rustflags_prepend_is_the_build_id_contract() {
+        assert_eq!(
+            ProbePolicy::builtin().rustflags_prepend(),
+            ["-C", "link-arg=-Wl,--build-id=sha1"]
+        );
     }
 }
