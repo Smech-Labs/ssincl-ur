@@ -826,7 +826,16 @@ mod tests {
             classify_name("00000048.snap.toml"),
             Some((48, FileKind::Snapshot))
         ));
-        for stray in ["x.toml", ".toml", "48.tmp", "-1.toml", "4 8.toml", ".snap.toml"] {
+        for stray in [
+            "x.toml",
+            ".toml",
+            "48.tmp",
+            "-1.toml",
+            "+1.toml",
+            "+1.snap.toml",
+            "4 8.toml",
+            ".snap.toml",
+        ] {
             assert!(classify_name(stray).is_none(), "{stray}");
         }
     }
@@ -904,6 +913,129 @@ mod tests {
         assert_eq!(r.packages().collect::<Vec<_>>(), ["b"]);
         assert_eq!(r.sets().collect::<Vec<_>>(), ["s"]);
         assert!(RootsEdit::default().is_empty());
+        let one = |f: fn(&mut RootsEdit)| {
+            let mut e = RootsEdit::default();
+            f(&mut e);
+            e
+        };
+        for edit in [
+            one(|e| e.replace = Some(Roots::default())),
+            one(|e| e.add_packages.push("p".into())),
+            one(|e| e.remove_packages.push("p".into())),
+            one(|e| e.add_sets.push("s".into())),
+            one(|e| e.remove_sets.push("s".into())),
+        ] {
+            assert!(!edit.is_empty(), "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn a_build_is_labelled_version_dash_release() {
+        let b = Build {
+            version: "2.25".into(),
+            release: 9,
+            arch: "x86_64".into(),
+            sha256: "ab".into(),
+            variant: None,
+        };
+        assert_eq!(b.label(), "2.25-9");
+    }
+
+    fn record(actions: &[Action], roots: RootsDelta, pinned: &[&str]) -> Record {
+        let b = Build {
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            sha256: "ab".into(),
+            variant: None,
+        };
+        Record {
+            schema: SCHEMA,
+            seq: 1,
+            time: String::new(),
+            kind: "apply".into(),
+            command: None,
+            user: None,
+            sudo_user: None,
+            rollback_to: None,
+            pins_file: None,
+            pinned: pinned.iter().map(|p| p.to_string()).collect(),
+            state_before: String::new(),
+            state_after: String::new(),
+            changes: actions
+                .iter()
+                .map(|&action| Change {
+                    action,
+                    name: "n".into(),
+                    subpkg: "bin".into(),
+                    from: Some(b.clone()),
+                    to: Some(b.clone()),
+                })
+                .collect(),
+            roots,
+        }
+    }
+
+    #[test]
+    fn a_summary_counts_each_kind_and_leaves_zeroes_out() {
+        let roots = RootsDelta {
+            added: vec!["a".into()],
+            removed: vec!["b".into(), "c".into()],
+            added_sets: vec!["s".into()],
+            removed_sets: vec!["t".into()],
+        };
+        let r = record(&[Action::Replace, Action::Install, Action::Replace], roots, &["x", "y"]);
+        assert_eq!(
+            r.summary(),
+            "1 installed, 2 replaced, 2 roots added, 3 roots removed, 2 pinned"
+        );
+        let one = RootsDelta {
+            removed_sets: vec!["t".into()],
+            ..Default::default()
+        };
+        assert_eq!(record(&[Action::Remove], one, &[]).summary(), "1 removed, 1 root removed");
+        assert_eq!(record(&[], RootsDelta::default(), &[]).summary(), "");
+    }
+
+    #[test]
+    fn who_is_the_sudo_caller_when_there_was_one() {
+        let mut r = record(&[], RootsDelta::default(), &[]);
+        assert_eq!(r.who(), None);
+        r.user = Some("root".into());
+        assert_eq!(r.who(), Some("root"));
+        r.sudo_user = Some("sofar".into());
+        assert_eq!(r.who(), Some("sofar"));
+    }
+
+    #[test]
+    fn settle_skips_only_an_absent_staged_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        settle(&tmp.path().join("gone"), tmp.path()).expect("nothing staged");
+        assert!(!tmp.path().join(HISTORY_DIR).exists());
+        let staged = tmp.path().join("staged");
+        fs::write(&staged, "").unwrap();
+        let err = settle(&staged, tmp.path()).expect_err("ENOTDIR is not an absent dir");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn read_listed_follows_a_settled_file_and_surfaces_other_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let history = tmp.path().join(HISTORY_DIR);
+        let staged = tmp.path().join("staged");
+        fs::create_dir(&history).unwrap();
+        fs::create_dir(&staged).unwrap();
+        fs::write(history.join("00000001.toml"), "schema = 1\n").unwrap();
+        let moved = read_listed::<SchemaOnly>(&staged.join("00000001.toml"), &history).unwrap();
+        assert_eq!(moved.map(|s| s.schema), Some(1), "settle moved it after the listing");
+        let pruned = read_listed::<SchemaOnly>(&history.join("00000002.toml"), &history).unwrap();
+        assert!(pruned.is_none());
+        let dir = history.join("00000003.toml");
+        fs::create_dir(&dir).unwrap();
+        let err = read_listed::<SchemaOnly>(&dir, &history)
+            .err()
+            .expect("EISDIR is not a pruned file");
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }
 
     #[test]
@@ -912,5 +1044,6 @@ mod tests {
         assert_eq!(c.kind, "install");
         assert_eq!(TxnContext::default().kind, "apply");
         assert!(c.time > 0);
+        assert!(now() > 1_700_000_000, "{}", now());
     }
 }

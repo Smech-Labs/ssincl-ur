@@ -163,6 +163,18 @@ fn snapshots_hold_the_full_state_after() {
 }
 
 #[test]
+fn a_snapshot_filed_under_another_number_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    three_transactions(root);
+    let dir = root.join("history");
+    std::fs::copy(dir.join("00000003.snap.toml"), dir.join("00000002.snap.toml")).unwrap();
+    let h = open(root).history().unwrap();
+    let err = h.snapshot(2).expect_err("snapshot #3 under #2");
+    assert!(format!("{err}").contains("00000002.snap.toml"), "{err}");
+}
+
+#[test]
 fn derived_states_equal_the_snapshots_they_replace() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -190,6 +202,8 @@ fn derived_states_equal_the_snapshots_they_replace() {
     assert!(before_first.installed.is_empty(), "undoing #1 empties the store");
     assert!(before_first.roots.is_empty());
     assert_eq!(h.state_before(3).unwrap().installed, want[1].installed);
+    assert!(h.state_before(4).is_err(), "no record #4 to undo");
+    assert!(h.state_before(0).is_err());
 }
 
 #[test]
