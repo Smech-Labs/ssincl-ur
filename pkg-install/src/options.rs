@@ -47,3 +47,12 @@ pub enum SyncPolicy {
     PerFile,
     Once,
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_before_commit_hook_debugs_as_an_opaque_placeholder() {
+        let hook = super::BeforeCommit(Box::new(|_, _| Ok(())));
+        assert_eq!(format!("{hook:?}"), "BeforeCommit(..)");
+    }
+}
