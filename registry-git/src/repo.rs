@@ -603,6 +603,11 @@ mod tests {
     }
 
     #[test]
+    fn status_z_keeps_a_one_character_path_and_drops_a_bare_status() {
+        assert_eq!(parse_status_z(b" M a\0?? \0"), vec!["a".to_string()]);
+    }
+
+    #[test]
     fn ls_tree_z_keeps_mode_and_oid_per_path() {
         let raw = b"100755 blob abc123\tbin/run\x00120000 blob def456\tlink\0";
         let got = parse_ls_tree_z(raw);
