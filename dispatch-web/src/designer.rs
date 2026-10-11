@@ -1459,6 +1459,28 @@ mod tests {
     }
 
     #[test]
+    fn load_closures_reads_the_stage_mode_flag() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE closures (id TEXT, name TEXT, state TEXT, created_at TEXT, updated_at TEXT,
+                                    reaped_at TEXT, stage_mode INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT,
+                                   topo_rank INTEGER NOT NULL DEFAULT 0,
+                                   recipe_path TEXT,
+                                   attempts_used INTEGER NOT NULL DEFAULT 0,
+                                   blocked_on TEXT,
+                                   updated_at TEXT NOT NULL DEFAULT 't0');
+             CREATE TABLE proposals (id TEXT, target_id TEXT, state TEXT, created_at TEXT);
+             INSERT INTO closures VALUES ('c1', 'a', 'active', 't0', 't0', NULL, 1);
+             INSERT INTO closures VALUES ('c2', 'b', 'active', 't0', 't0', NULL, 0);",
+        )
+        .unwrap();
+        let flags: Vec<(String, bool)> =
+            load_closures(&conn).unwrap().into_iter().map(|c| (c.name, c.stage_mode)).collect();
+        assert_eq!(flags, [("a".to_string(), true), ("b".to_string(), false)]);
+    }
+
+    #[test]
     fn load_view_aggregates_target_counts_per_closure() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("journal.sqlite");
