@@ -121,152 +121,160 @@ impl<'a> App<'a> {
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
-            let k = if self.verify.running() || self.compare.running() || self.bless.running()
-            {
+            let k = if self.busy() {
                 term::wait_key(120)?
             } else {
                 term::read_key()?
             };
             let Some(k) = k else { continue };
-            // The tokens tab is a form: digits and letters are its input, so
-            // it sees every key but Tab before the console-wide bindings do.
-            if self.tab == Tab::Tokens && k != Key::Char('\t') {
-                if self.tokens.key(k, &self.layout.keys()) == tokens::Outcome::Quit {
-                    return Ok(());
-                }
-                continue;
-            }
-            match k {
-                Key::Char('\t') => {
-                    self.tab = match self.tab {
-                        Tab::Services => Tab::Maint,
-                        Tab::Maint => Tab::Signing,
-                        Tab::Signing => Tab::Verify,
-                        Tab::Verify => Tab::Compare,
-                        Tab::Compare => Tab::Bless,
-                        Tab::Bless => Tab::Tokens,
-                        Tab::Tokens => Tab::Services,
-                    };
-                    self.enter_tab();
-                    continue;
-                }
-                Key::Char('1') => {
-                    self.tab = Tab::Services;
-                    self.enter_tab();
-                    continue;
-                }
-                Key::Char('2') => {
-                    self.tab = Tab::Maint;
-                    self.enter_tab();
-                    continue;
-                }
-                Key::Char('3') => {
-                    self.tab = Tab::Signing;
-                    continue;
-                }
-                Key::Char('4') => {
-                    self.tab = Tab::Verify;
-                    continue;
-                }
-                Key::Char('5') => {
-                    self.tab = Tab::Compare;
-                    self.enter_tab();
-                    continue;
-                }
-                Key::Char('6') => {
-                    self.tab = Tab::Bless;
-                    self.enter_tab();
-                    continue;
-                }
-                Key::Char('7') => {
-                    self.tab = Tab::Tokens;
-                    continue;
-                }
-                _ => {}
-            }
-            if self.tab == Tab::Services {
-                match k {
-                    // The dialog's own n/Esc closes it first, so a quit
-                    // keystroke can never double as an answer to it.
-                    Key::Char('q') | Key::Esc if !self.services.armed() => return Ok(()),
-                    _ => self.services.key(k, &self.layout),
-                }
-                continue;
-            }
-            if self.tab == Tab::Maint {
-                match k {
-                    // `q` and Esc leave only when no dialog is open: the
-                    // dialog's own `n`/Esc closes it first, so a quit
-                    // keystroke can never double as an answer to it.
-                    Key::Char('q') | Key::Esc if self.maint.confirm.is_none() => return Ok(()),
-                    _ => self.maint.key(k, self.api),
-                }
-                continue;
-            }
-            if self.tab == Tab::Verify {
-                match k {
-                    // The dialog's own n/Esc closes it first, so a quit
-                    // keystroke can never double as an answer to it.
-                    Key::Char('q') if !self.verify.armed() => return Ok(()),
-                    // Esc quits only when idle: mid-sweep it is far more
-                    // likely a stray escape sequence than an intent to
-                    // leave, and the run would be lost.
-                    Key::Esc if !self.verify.running() && !self.verify.armed() => {
-                        return Ok(());
-                    }
-                    _ => self.verify.key(k, self.api.as_layout()),
-                }
-                continue;
-            }
-            if self.tab == Tab::Compare {
-                match k {
-                    Key::Char('q') => return Ok(()),
-                    // Esc quits only when idle, for the same reason the
-                    // verify tab does: mid-run it is far likelier a stray
-                    // escape sequence than an intent to leave.
-                    Key::Esc if !self.compare.running() => return Ok(()),
-                    _ => self.compare.key(k),
-                }
-                continue;
-            }
-            if self.tab == Tab::Bless {
-                match k {
-                    // The dialog's own n/Esc closes it first, so a quit
-                    // keystroke can never double as consent to bless.
-                    Key::Char('q') | Key::Esc
-                        if !self.bless.running() && !self.bless.armed() =>
-                    {
-                        return Ok(());
-                    }
-                    _ => self.bless.key(k),
-                }
-                continue;
-            }
-            if self.confirm.is_some() {
-                match k {
-                    Key::Char('y') | Key::Char('Y') => self.commit(),
-                    Key::Char('n') | Key::Char('N') | Key::Esc => {
-                        self.confirm = None;
-                        self.status = Status::Note("cancelled".to_string());
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            match k {
-                Key::Char('q') | Key::Esc => return Ok(()),
-                Key::Up | Key::Char('k') => self.cursor = self.cursor.saturating_sub(1),
-                Key::Down | Key::Char('j') => {
-                    if self.cursor + 1 < self.rows.len() {
-                        self.cursor += 1;
-                    }
-                }
-                Key::Char('g') => self.refresh(),
-                Key::Char('r') => self.reload(),
-                Key::Char('p') | Key::Enter => self.stage(),
-                _ => {}
+            if self.handle(k) {
+                return Ok(());
             }
         }
+    }
+
+    fn busy(&self) -> bool {
+        self.verify.running() || self.compare.running() || self.bless.running()
+    }
+
+    /// Act on one key; true when it quits the console.
+    fn handle(&mut self, k: Key) -> bool {
+        // The tokens tab is a form: digits and letters are its input, so
+        // it sees every key but Tab before the console-wide bindings do.
+        if self.tab == Tab::Tokens && k != Key::Char('\t') {
+            return self.tokens.key(k, &self.layout.keys()) == tokens::Outcome::Quit;
+        }
+        match k {
+            Key::Char('\t') => {
+                self.tab = match self.tab {
+                    Tab::Services => Tab::Maint,
+                    Tab::Maint => Tab::Signing,
+                    Tab::Signing => Tab::Verify,
+                    Tab::Verify => Tab::Compare,
+                    Tab::Compare => Tab::Bless,
+                    Tab::Bless => Tab::Tokens,
+                    Tab::Tokens => Tab::Services,
+                };
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('1') => {
+                self.tab = Tab::Services;
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('2') => {
+                self.tab = Tab::Maint;
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('3') => {
+                self.tab = Tab::Signing;
+                return false;
+            }
+            Key::Char('4') => {
+                self.tab = Tab::Verify;
+                return false;
+            }
+            Key::Char('5') => {
+                self.tab = Tab::Compare;
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('6') => {
+                self.tab = Tab::Bless;
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('7') => {
+                self.tab = Tab::Tokens;
+                return false;
+            }
+            _ => {}
+        }
+        if self.tab == Tab::Services {
+            match k {
+                // The dialog's own n/Esc closes it first, so a quit
+                // keystroke can never double as an answer to it.
+                Key::Char('q') | Key::Esc if !self.services.armed() => return true,
+                _ => self.services.key(k, &self.layout),
+            }
+            return false;
+        }
+        if self.tab == Tab::Maint {
+            match k {
+                // `q` and Esc leave only when no dialog is open: the
+                // dialog's own `n`/Esc closes it first, so a quit
+                // keystroke can never double as an answer to it.
+                Key::Char('q') | Key::Esc if self.maint.confirm.is_none() => return true,
+                _ => self.maint.key(k, self.api),
+            }
+            return false;
+        }
+        if self.tab == Tab::Verify {
+            match k {
+                // The dialog's own n/Esc closes it first, so a quit
+                // keystroke can never double as an answer to it.
+                Key::Char('q') if !self.verify.armed() => return true,
+                // Esc quits only when idle: mid-sweep it is far more
+                // likely a stray escape sequence than an intent to
+                // leave, and the run would be lost.
+                Key::Esc if !self.verify.running() && !self.verify.armed() => {
+                    return true;
+                }
+                _ => self.verify.key(k, self.api.as_layout()),
+            }
+            return false;
+        }
+        if self.tab == Tab::Compare {
+            match k {
+                Key::Char('q') => return true,
+                // Esc quits only when idle, for the same reason the
+                // verify tab does: mid-run it is far likelier a stray
+                // escape sequence than an intent to leave.
+                Key::Esc if !self.compare.running() => return true,
+                _ => self.compare.key(k),
+            }
+            return false;
+        }
+        if self.tab == Tab::Bless {
+            match k {
+                // The dialog's own n/Esc closes it first, so a quit
+                // keystroke can never double as consent to bless.
+                Key::Char('q') | Key::Esc
+                    if !self.bless.running() && !self.bless.armed() =>
+                {
+                    return true;
+                }
+                _ => self.bless.key(k),
+            }
+            return false;
+        }
+        if self.confirm.is_some() {
+            match k {
+                Key::Char('y') | Key::Char('Y') => self.commit(),
+                Key::Char('n') | Key::Char('N') | Key::Esc => {
+                    self.confirm = None;
+                    self.status = Status::Note("cancelled".to_string());
+                }
+                _ => {}
+            }
+            return false;
+        }
+        match k {
+            Key::Char('q') | Key::Esc => return true,
+            Key::Up | Key::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            Key::Down | Key::Char('j') => {
+                if self.cursor + 1 < self.rows.len() {
+                    self.cursor += 1;
+                }
+            }
+            Key::Char('g') => self.refresh(),
+            Key::Char('r') => self.reload(),
+            Key::Char('p') | Key::Enter => self.stage(),
+            _ => {}
+        }
+        false
     }
 
     /// Load a tab's data the first time it is opened. The maintenance tab
@@ -561,7 +569,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new(dir: &Path, name: &str, keyed: bool) -> Fake {
+        pub(super) fn new(dir: &Path, name: &str, keyed: bool) -> Fake {
             Fake::from_json(&format!(
                 r#"{{"registries":[],"repos":[{{
                     "name":"{name}","root":"/repos/{name}","kind":"native",
@@ -1509,7 +1517,7 @@ mod compare_tab_tests {
     /// A deployment with a gen-9 wave. `bytes` per round decides whether that
     /// round's one target matches its neighbours; `extra` adds a second
     /// target so a round can be short of another's.
-    fn deployment(rounds: &[(&str, &str, bool)]) -> tempfile::TempDir {
+    pub(super) fn deployment(rounds: &[(&str, &str, bool)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let mut topo = String::new();
         for (name, bytes, extra) in rounds {
@@ -1933,7 +1941,7 @@ mod bless_tab_tests {
 
     /// A converged gen-9 wave laid out where `Layout::repos()` points, with
     /// the three config files the ceremony reads.
-    fn deployment(blessed: &str) -> tempfile::TempDir {
+    pub(super) fn deployment(blessed: &str) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let layout = deploy_env::Layout::under(d.path());
         std::fs::create_dir_all(layout.topology().parent().unwrap()).unwrap();
@@ -2092,5 +2100,288 @@ mod bless_tab_tests {
         assert!(p.contains("has not converged"), "{p}");
         b.key(Key::Char('b'));
         assert!(!b.armed(), "an unconverged wave must not arm");
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::services::Services;
+    use super::tests::{Fake, strip_ansi};
+    use super::*;
+    use crate::ops::services::{Report, Unit, Verb};
+    use std::path::Path;
+
+    fn one_unit(_: &deploy_env::Layout) -> Report {
+        Report {
+            units: crate::ops::services::parse_show(
+                "Id=dispatcher.service\nDescription=d\nActiveState=active\nSubState=running\n\n",
+            ),
+            ..Report::default()
+        }
+    }
+
+    fn refuse(_: Verb, _: &Unit) -> Result<(), Error> {
+        Err(Error::refused("not in a test"))
+    }
+
+    fn shell<'a>(api: &'a Fake, dir: &Path, tab: Tab) -> App<'a> {
+        let mut a = App::new(api, "/s".to_string(), deploy_env::Layout::under(dir));
+        a.services = Services::with(one_unit, refuse);
+        a.tab = tab;
+        a
+    }
+
+    fn said(a: &App) -> String {
+        match &a.status {
+            Status::Note(s) | Status::Bad(s) | Status::Good(s) => s.clone(),
+        }
+    }
+
+    #[test]
+    fn tab_and_the_digits_reach_every_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        for want in [
+            Tab::Verify,
+            Tab::Compare,
+            Tab::Bless,
+            Tab::Tokens,
+            Tab::Services,
+            Tab::Maint,
+            Tab::Signing,
+        ] {
+            assert!(!a.handle(Key::Char('\t')));
+            assert_eq!(a.tab, want);
+        }
+        for (k, want) in [
+            ('1', Tab::Services),
+            ('2', Tab::Maint),
+            ('3', Tab::Signing),
+            ('4', Tab::Verify),
+            ('5', Tab::Compare),
+            ('6', Tab::Bless),
+            ('7', Tab::Tokens),
+        ] {
+            assert!(!a.handle(Key::Char(k)));
+            assert_eq!(a.tab, want, "{k}");
+        }
+    }
+
+    #[test]
+    fn the_tokens_form_takes_every_key_but_tab_and_esc_leaves() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Tokens);
+        assert!(!a.handle(Key::Char('1')));
+        assert!(!a.handle(Key::Char('q')));
+        assert_eq!(a.tab, Tab::Tokens);
+        assert!(a.handle(Key::Esc));
+        assert!(!a.handle(Key::Char('\t')));
+        assert_eq!(a.tab, Tab::Services);
+    }
+
+    #[test]
+    fn opening_a_tab_loads_it_once() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.handle(Key::Char('1'));
+        assert_eq!(a.services.report.units.len(), 1);
+        a.handle(Key::Char('2'));
+        assert_eq!(a.maint.rows.len(), 2);
+        assert_eq!(api.converges.get(), 1);
+        a.handle(Key::Char('1'));
+        a.handle(Key::Char('2'));
+        assert_eq!(api.converges.get(), 1);
+        for (k, tab) in [('5', Tab::Compare), ('6', Tab::Bless)] {
+            let mut b = shell(&api, d.path(), tab);
+            let unopened = b.frame(100, 40);
+            b.tab = Tab::Signing;
+            b.handle(Key::Char(k));
+            assert_ne!(b.frame(100, 40), unopened, "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn services_quits_unless_a_dialog_is_open() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.handle(Key::Char('1'));
+        assert!(a.handle(Key::Char('q')));
+        assert!(a.handle(Key::Esc));
+        a.handle(Key::Char('x'));
+        assert!(a.services.armed());
+        assert!(!a.handle(Key::Char('q')));
+        assert!(!a.handle(Key::Esc));
+        assert!(!a.services.armed());
+    }
+
+    #[test]
+    fn maintenance_quits_unless_a_dialog_is_open() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.handle(Key::Char('2'));
+        assert!(a.handle(Key::Char('q')));
+        assert!(a.handle(Key::Esc));
+        a.maint.armed = true;
+        a.maint.cursor = a.maint.rows.iter().position(|r| r.name == "Buildroot-5.2").unwrap();
+        a.handle(Key::Char('x'));
+        assert!(a.maint.confirm.is_some());
+        assert!(!a.handle(Key::Char('q')));
+        assert!(a.maint.confirm.is_some());
+    }
+
+    #[test]
+    fn verify_quits_on_q_unless_armed_and_on_esc_only_when_idle() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Verify);
+        assert!(!a.busy());
+        assert!(a.handle(Key::Char('q')));
+        assert!(a.handle(Key::Esc));
+        a.verify.arm();
+        assert!(!a.handle(Key::Char('q')));
+        assert!(a.verify.armed());
+        assert!(!a.handle(Key::Esc));
+        assert!(!a.verify.armed());
+        a.handle(Key::Char('v'));
+        assert!(a.verify.running());
+        assert!(a.busy());
+        assert!(!a.handle(Key::Esc));
+        assert!(a.handle(Key::Char('q')));
+    }
+
+    #[test]
+    fn compare_quits_on_q_and_on_esc_only_when_idle() {
+        let d = super::compare_tab_tests::deployment(&[
+            ("Buildroot-9.1", "z", true),
+            ("Buildroot-9.2", "z", true),
+            ("Buildroot-9.3", "z", true),
+        ]);
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.handle(Key::Char('5'));
+        assert!(a.handle(Key::Esc));
+        a.handle(Key::Enter);
+        assert!(a.compare.running());
+        assert!(a.busy());
+        assert!(!a.handle(Key::Esc));
+        assert!(a.handle(Key::Char('q')));
+    }
+
+    #[test]
+    fn bless_quits_only_when_idle() {
+        let d = super::bless_tab_tests::deployment("Buildroot-8.5\n");
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.handle(Key::Char('6'));
+        assert!(a.handle(Key::Char('q')));
+        assert!(a.handle(Key::Esc));
+        a.handle(Key::Char('p'));
+        assert!(a.bless.running());
+        assert!(a.busy());
+        assert!(!a.handle(Key::Char('q')));
+        assert!(!a.handle(Key::Esc));
+    }
+
+    #[test]
+    fn the_signing_dialog_answers_yes_no_and_esc() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::new(d.path(), "Buildroot-5.1", false);
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.refresh();
+        assert_eq!(said(&a), "1 repo, 1 awaiting a signing key");
+        for no in [Key::Char('n'), Key::Char('N'), Key::Esc] {
+            a.handle(Key::Char('p'));
+            assert!(a.confirm.is_some());
+            assert!(!a.handle(Key::Char('q')));
+            assert!(!a.handle(no));
+            assert!(a.confirm.is_none());
+            assert_eq!(said(&a), "cancelled");
+        }
+        a.handle(Key::Enter);
+        assert!(a.confirm.is_some());
+        assert!(!a.handle(Key::Char('y')));
+        assert!(a.confirm.is_none());
+        assert!(said(&a).contains("installed and loaded"), "{}", said(&a));
+        a.handle(Key::Char('p'));
+        assert!(a.confirm.is_none());
+        assert!(a.handle(Key::Char('q')));
+        assert!(a.handle(Key::Esc));
+    }
+
+    #[test]
+    fn the_signing_list_moves_inside_its_rows_and_refreshes() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        a.refresh();
+        assert_eq!(said(&a), "2 repos, all keyed");
+        a.handle(Key::Down);
+        assert_eq!(a.cursor, 1);
+        let f = strip_ansi(&a.frame(100, 40));
+        let row = |name: &str| f.lines().find(|l| l.contains(&format!("{name} "))).unwrap().to_string();
+        assert!(row("Buildroot-5.2").starts_with("> "), "{f}");
+        assert!(row("Buildroot-5.1").starts_with("  "), "{f}");
+        a.handle(Key::Char('j'));
+        assert_eq!(a.cursor, 1);
+        a.handle(Key::Up);
+        assert_eq!(a.cursor, 0);
+        a.handle(Key::Char('j'));
+        a.handle(Key::Char('k'));
+        assert_eq!(a.cursor, 0);
+        a.status = Status::Note("stale".to_string());
+        a.handle(Key::Char('g'));
+        assert_eq!(said(&a), "2 repos, all keyed");
+        a.handle(Key::Char('r'));
+        assert_eq!(said(&a), "reload-trust ok; 2/2 repos keyed");
+    }
+
+    #[test]
+    fn each_tab_draws_its_own_body_and_marks_only_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let api = Fake::stuck_buildroot();
+        let mut a = shell(&api, d.path(), Tab::Signing);
+        assert!(!strip_ansi(&a.frame(100, 40)).contains("SWEEP"));
+        let h = a.header(100);
+        assert!(h.contains(&format!("{}{} 3 signing {}", term::BOLD, term::ON_SEL, term::RESET)));
+        assert!(h.contains(&format!("{} 4 verify {}", term::ON_BAR, term::RESET)));
+        assert_eq!(h.matches(term::ON_SEL).count(), 1, "{h:?}");
+        a.tab = Tab::Verify;
+        assert!(strip_ansi(&a.frame(100, 40)).contains("SWEEP"));
+    }
+
+    #[test]
+    fn run_draws_and_quits_on_q_from_a_pipe() {
+        const CHILD: &str = "DISPATCH_TUI_SHELL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let d = tempfile::tempdir().unwrap();
+            let api = Fake::stuck_buildroot();
+            let mut a = shell(&api, d.path(), Tab::Services);
+            println!("ran={:?}", a.run());
+            return;
+        }
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "ui::shell_tests::run_draws_and_quits_on_q_from_a_pipe",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(b"q").unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(term::CLEAR), "{text}");
+        assert!(strip_ansi(&text).contains("dispatch-tui"), "{text}");
+        assert!(text.contains("ran=Ok(())"), "{text}");
     }
 }

@@ -131,6 +131,14 @@ impl Verify {
         self.retraction.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn arm(&mut self) {
+        self.retraction = Some(Retraction {
+            plans: Vec::new(),
+            refused: Vec::new(),
+        });
+    }
+
     fn missing(&self) -> usize {
         match &self.run {
             Run::Done { report, .. } => report.missing().count(),
