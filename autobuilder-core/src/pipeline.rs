@@ -1245,13 +1245,47 @@ enum EnvOpt<'a> {
     Inline(&'a str),
 }
 
+/// GNU env's long options and whether each takes a mandatory value; the
+/// signal options take theirs only attached (`--block-signal=PIPE`).
+const ENV_LONG: &[(&str, bool)] = &[
+    ("argv0", true),
+    ("block-signal", false),
+    ("chdir", true),
+    ("debug", false),
+    ("default-signal", false),
+    ("env0-from", true),
+    ("help", false),
+    ("ignore-environment", false),
+    ("ignore-signal", false),
+    ("list-signal-handling", false),
+    ("null", false),
+    ("split-string", true),
+    ("unset", true),
+    ("version", false),
+];
+
+/// The long option `name` names: exact, else a unique prefix, as
+/// getopt_long accepts `--arg` for `--argv0`.
+fn env_long(name: &str) -> Option<(&'static str, bool)> {
+    if let Some(&hit) = ENV_LONG.iter().find(|(n, _)| *n == name) {
+        return Some(hit);
+    }
+    let mut hits = ENV_LONG.iter().filter(|(n, _)| n.starts_with(name));
+    match (hits.next(), hits.next()) {
+        (Some(&hit), None) if !name.is_empty() => Some(hit),
+        _ => None,
+    }
+}
+
 fn env_option(tok: &str) -> EnvOpt<'_> {
     if let Some(long) = tok.strip_prefix("--") {
-        if let Some(rest) = long.strip_prefix("split-string=") {
-            return EnvOpt::Inline(rest);
-        }
-        return match long {
-            "unset" | "chdir" => EnvOpt::TakesNext,
+        let (name, attached) = match long.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (long, None),
+        };
+        return match (env_long(name), attached) {
+            (Some(("split-string", _)), Some(rest)) => EnvOpt::Inline(rest),
+            (Some((_, true)), None) => EnvOpt::TakesNext,
             _ => EnvOpt::Flag,
         };
     }
@@ -1262,8 +1296,8 @@ fn env_option(tok: &str) -> EnvOpt<'_> {
         let rest = &short[i + c.len_utf8()..];
         match c {
             'S' if !rest.is_empty() => return EnvOpt::Inline(rest),
-            'u' | 'C' if rest.is_empty() => return EnvOpt::TakesNext,
-            'u' | 'C' => return EnvOpt::Flag,
+            'u' | 'C' | 'a' if rest.is_empty() => return EnvOpt::TakesNext,
+            'u' | 'C' | 'a' => return EnvOpt::Flag,
             _ => {}
         }
     }
@@ -1292,25 +1326,34 @@ fn is_env_assignment(tok: &str) -> bool {
 fn env_interpreter(arg: &str) -> Option<&str> {
     let mut toks = arg.split_whitespace();
     let mut inline: Option<&str> = None;
-    let mut opts_done = false;
-    while let Some(tok) = inline.take().or_else(|| toks.next()) {
-        if !opts_done && tok == "--" {
-            opts_done = true;
-        } else if !opts_done && tok.len() > 1 && tok.starts_with('-') {
-            match env_option(tok) {
-                EnvOpt::Flag => {}
-                EnvOpt::TakesNext => {
-                    toks.next();
-                }
-                // Reconsider the inline remainder in place; it is strictly
-                // shorter than the token it replaces, so this terminates.
-                EnvOpt::Inline(rest) => inline = Some(rest),
-            }
-        } else if !is_env_assignment(tok) {
-            return Some(tok);
+    // env's getopt string starts with `+`: options end at the first
+    // non-option, so a `-x` after `VAR=1` is the command.
+    let mut tok = loop {
+        let tok = inline.take().or_else(|| toks.next())?;
+        if tok == "--" {
+            break toks.next()?;
         }
+        if tok.len() < 2 || !tok.starts_with('-') {
+            break tok;
+        }
+        match env_option(tok) {
+            EnvOpt::Flag => {}
+            EnvOpt::TakesNext => {
+                toks.next();
+            }
+            // Reconsider the inline remainder in place; it is strictly
+            // shorter than the token it replaces, so this terminates.
+            EnvOpt::Inline(rest) => inline = Some(rest),
+        }
+    };
+    // A lone `-` right after the options means `-i`.
+    if tok == "-" {
+        tok = toks.next()?;
     }
-    None
+    while is_env_assignment(tok) {
+        tok = toks.next()?;
+    }
+    Some(tok)
 }
 
 
@@ -4871,6 +4914,34 @@ mod shebang_autodep_tests {
         ] {
             assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "python3"], "{line}");
         }
+    }
+
+    #[test]
+    fn env_parses_its_arguments_the_way_gnu_env_does() {
+        for line in [
+            "/usr/bin/env -S - python3",
+            "/usr/bin/env -S -i - python3",
+            "/usr/bin/env -S -- - python3",
+            "/usr/bin/env -S - A=1 python3",
+            "/usr/bin/env -S -a name python3",
+            "/usr/bin/env -S -ia name python3",
+            "/usr/bin/env -S -aname python3",
+            "/usr/bin/env -S --argv0 name python3",
+            "/usr/bin/env -S --argv0=name python3",
+            "/usr/bin/env -S --arg name python3",
+            "/usr/bin/env -S --uns FOO python3",
+            "/usr/bin/env -S --env0-from FILE python3",
+            "/usr/bin/env -S --block-signal python3",
+            "/usr/bin/env -S --block-signal=PIPE python3",
+            "/usr/bin/env -S --split-string=python3",
+        ] {
+            assert_eq!(shebang_requires(line), vec!["/usr/bin/env", "python3"], "{line}");
+        }
+        // Options end at the first non-option: what follows is the command.
+        assert_eq!(shebang_requires("/usr/bin/env -S A=1 -x"), vec!["/usr/bin/env", "-x"]);
+        // An ambiguous abbreviation is an unknown flag, not a value-taker.
+        assert_eq!(shebang_requires("/usr/bin/env -S --d python3"), vec!["/usr/bin/env", "python3"]);
+        assert_eq!(shebang_requires("/usr/bin/env -S -"), vec!["/usr/bin/env"]);
     }
 
     #[test]
