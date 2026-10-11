@@ -145,3 +145,11 @@ fn gate_exact_target_is_not_lost_to_float_rounding() {
     assert!(passes(58, 42, 58));
     assert!(!passes(28, 72, 29));
 }
+
+#[test]
+fn verify_all_on_an_empty_schedule_does_not_pass() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let v = verify_all(&Schedule { crates: vec![] }, dir.path()).unwrap();
+    assert!(v.crates.is_empty());
+    assert!(!v.passed, "an empty schedule gates nothing and must not pass");
+}

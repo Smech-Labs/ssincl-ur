@@ -48,7 +48,8 @@ pub struct Verdict { pub crates: Vec<CrateVerdict>, pub passed: bool }
 pub fn verify_crate(id: &str, outcomes: &Outcomes, schedule: &Schedule) -> Result<CrateVerdict, Error>;
 pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, Error>;
 
-pub enum Error { Io, ParseSchedule, ParseOutcomes, UnknownCrate, NoMutants, InvalidTarget }
+pub enum Error { Io, ParseSchedule, ParseOutcomes, UnknownCrate, NoMutants,
+                 EmptySchedule, DuplicateCrate, InvalidTarget }
 ```
 
 CLI (`test-mutation-gate`):
@@ -65,7 +66,8 @@ Exit codes: 0 all pass, 1 a crate below target (or missing outcomes), 2 usage, 3
 - Kill rate is `caught / (caught + missed) * 100`. `Unviable` and `Timeout` are excluded from the denominator (tooling artefacts, not test-quality signals).
 - A crate with zero scored mutants does not pass; "pass by zero" is never the default.
 - In `verify-all`, a missing `<id>.json` is a FAIL verdict (exit 1, reported alongside the others); a malformed one is a hard parse error (exit 3).
-- `kill_rate_target` above 100 is rejected at schedule load. Unknown schedule and `outcomes.json` fields are ignored, so new cargo-mutants or schedule fields do not break the gate.
+- Schedule load rejects a `kill_rate_target` above 100, a schedule with no `[[crate]]` entries, a crate id declared twice, and an unknown top-level key (a misspelled `[[crates]]` would otherwise read as an empty schedule). Unknown keys inside a `[[crate]]` entry and unknown `outcomes.json` fields are ignored, so new cargo-mutants or schedule fields do not break the gate.
+- An empty schedule never passes: `verify_all` over zero crates reports `passed = false`.
 - Mutation testing is expensive; intended to run on a schedule (nightly/weekly), not every PR. Not enforced: nothing runs it on a schedule yet.
 - Mutants that survive get reviewed; sometimes the answer is "add a test," sometimes "this code is dead." Findings in other crates are reported to their owners, not fixed from this lane.
 

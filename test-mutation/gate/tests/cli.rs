@@ -231,3 +231,57 @@ fn unknown_crate_in_schedule_errors_out() {
     assert_eq!(out.status.code(), Some(3), "stderr: {stderr}");
     assert!(stderr.contains("not declared in the schedule"), "stderr: {stderr}");
 }
+
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(bin_path()).args(args).output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn verify_all_with_schedule_text(text: &str) -> (Option<i32>, String, String) {
+    let mut schedule = NamedTempFile::new().unwrap();
+    schedule.write_all(text.as_bytes()).unwrap();
+    let outcomes_dir = TempDir::new().unwrap();
+    run(&[
+        "verify-all",
+        "--schedule",
+        schedule.path().to_str().unwrap(),
+        "--outcomes-dir",
+        outcomes_dir.path().to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn verify_all_empty_schedule_is_an_error() {
+    let (code, stdout, stderr) = verify_all_with_schedule_text("# nothing gated\n");
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("no [[crate]] entries"), "stderr: {stderr}");
+    assert!(!stdout.contains("PASS"), "stdout: {stdout}");
+}
+
+#[test]
+fn verify_all_misspelled_crate_table_is_an_error() {
+    let (code, stdout, stderr) =
+        verify_all_with_schedule_text("[[crates]]\nid = \"pkg-sign\"\nkill_rate_target = 80\n");
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("crates"), "stderr: {stderr}");
+}
+
+#[test]
+fn verify_all_duplicate_crate_id_is_an_error() {
+    let (code, stdout, stderr) = verify_all_with_schedule_text(
+        "[[crate]]\nid = \"pkg-sign\"\nkill_rate_target = 80\n\n[[crate]]\nid = \"pkg-sign\"\nkill_rate_target = 0\n",
+    );
+    assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("more than once"), "stderr: {stderr}");
+}
+
+#[test]
+fn committed_schedule_still_loads() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ci/schedule.toml");
+    let s = test_mutation_gate::load_schedule(std::path::Path::new(path)).unwrap();
+    assert!(!s.crates.is_empty());
+}

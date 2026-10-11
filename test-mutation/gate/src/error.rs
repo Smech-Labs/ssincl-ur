@@ -29,6 +29,12 @@ pub enum Error {
     #[error("crate '{name}' has no mutants in outcomes (cargo-mutants ran 0 testable mutants -- is the package name correct, or are all mutants Unviable?)")]
     NoMutants { name: String },
 
+    #[error("schedule {path} declares no [[crate]] entries; an empty gate passes nothing")]
+    EmptySchedule { path: PathBuf },
+
+    #[error("crate '{name}' is declared more than once in the schedule")]
+    DuplicateCrate { name: String },
+
     #[error("kill_rate_target for crate '{name}' is {value}; must be in 0..=100")]
     InvalidTarget { name: String, value: u32 },
 }

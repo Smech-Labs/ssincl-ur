@@ -6,6 +6,7 @@ use crate::error::Error;
 
 /// Parsed `ci/schedule.toml` -- the per-crate gate contract.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Schedule {
     #[serde(rename = "crate", default)]
     pub crates: Vec<CrateTarget>,
@@ -38,7 +39,16 @@ pub fn load_schedule(path: &Path) -> Result<Schedule, Error> {
         path: path.to_path_buf(),
         source: e,
     })?;
+    if schedule.crates.is_empty() {
+        return Err(Error::EmptySchedule {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut seen = std::collections::BTreeSet::new();
     for c in &schedule.crates {
+        if !seen.insert(c.id.as_str()) {
+            return Err(Error::DuplicateCrate { name: c.id.clone() });
+        }
         if c.kill_rate_target > 100 {
             return Err(Error::InvalidTarget {
                 name: c.id.clone(),

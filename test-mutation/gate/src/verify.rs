@@ -78,6 +78,6 @@ pub fn verify_all(schedule: &Schedule, outcomes_dir: &Path) -> Result<Verdict, E
         };
         crates.push(verdict);
     }
-    let passed = crates.iter().all(|c| c.passed);
+    let passed = !crates.is_empty() && crates.iter().all(|c| c.passed);
     Ok(Verdict { crates, passed })
 }
