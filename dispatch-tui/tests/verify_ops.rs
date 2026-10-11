@@ -680,3 +680,180 @@ fn a_manifest_that_differs_from_its_pin_is_a_finding() {
     assert!(d.iter().any(|x| x.contains("targets.json pins 15")), "{d:?}");
     assert!(d.iter().any(|x| x.contains(", targets.json pins ") && x.contains("sha256")), "{d:?}");
 }
+
+#[test]
+fn an_anchor_behind_the_repo_root_is_what_the_rotation_walk_is_for() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let anchor = repo.layout().pkg_trust_root("Base");
+    std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    std::fs::copy(repo.root.join("metadata/1.root.json"), &anchor).unwrap();
+
+    let next = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+    let mut r2 = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+    for role in [
+        RoleName::Root,
+        RoleName::Targets,
+        RoleName::Snapshot,
+        RoleName::Timestamp,
+    ] {
+        pkg_tuf::enroll(&mut r2, role, &next).unwrap();
+    }
+    let env = repo.signer.cosign(next.sign_role(r2).unwrap()).unwrap();
+    std::fs::write(
+        repo.root.join("metadata/2.root.json"),
+        env.to_json_bytes().unwrap(),
+    )
+    .unwrap();
+    repo.signer = next;
+    repo.roll(Vec::new());
+
+    let report = repo.verify(Options::quick());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.counts.roots, 2);
+}
+
+#[test]
+fn the_report_totals_every_repo_count() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pin = repo.publish("zstd", b"zstd binary", repo.seed);
+    let size = repo.manifest(&pin.0).payload.size;
+    repo.roll(vec![pin]);
+
+    let report = repo.verify(contents());
+    assert!(report.clean(), "{:?}", details(&report));
+    let want = verify::Counts {
+        roots: 1,
+        manifests: 1,
+        pinned: 1,
+        payloads: 1,
+        payload_bytes: size,
+        files: 1,
+    };
+    assert_eq!(report.repos[0].counts, want);
+    assert_eq!(report.counts, want);
+}
+
+#[test]
+fn manifest_progress_is_reported_every_256_and_at_the_end() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(
+        (0..300)
+            .map(|i| (format!("pkgs/p{i:03}/lib/1/1/x86_64/pkg-meta"), b"x".to_vec()))
+            .collect(),
+    );
+    let mut stage = None;
+    let mut seen = Vec::new();
+    verify::run(&repo.layout(), &Options::quick(), &mut |ev| match ev {
+        verify::Event::Stage(s) => stage = Some(s),
+        verify::Event::Progress { done, total } if stage == Some(Stage::Manifests) => {
+            seen.push((done, total))
+        }
+        _ => {}
+    })
+    .unwrap();
+    assert_eq!(seen, [(0, 300), (256, 300), (300, 300)]);
+}
+
+#[test]
+fn a_pinned_current_map_names_the_current_set() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let gone = "pkgs/zstd/lib/1.5.7/12/x86_64/pkg-meta";
+    let bytes = archive(&[gone]);
+    std::fs::write(repo.root.join(pkg_tuf::CURRENT_TARGET_KEY), &bytes).unwrap();
+    repo.roll(vec![(pkg_tuf::CURRENT_TARGET_KEY.to_string(), bytes)]);
+
+    let report = repo.verify(Options::quick());
+    assert_eq!(
+        report.missing().collect::<Vec<_>>(),
+        vec![("Base", gone)],
+        "{:?}",
+        details(&report)
+    );
+}
+
+#[test]
+fn a_current_map_that_fails_its_pin_names_nothing() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pinned = archive(&["pkgs/zstd/lib/1.5.7/12/x86_64/pkg-meta"]);
+    let swapped = archive(&["pkgs/zstd/lib/1.5.8/12/x86_64/pkg-meta"]);
+    assert_eq!(pinned.len(), swapped.len());
+    std::fs::write(repo.root.join(pkg_tuf::CURRENT_TARGET_KEY), &swapped).unwrap();
+    repo.roll(vec![(pkg_tuf::CURRENT_TARGET_KEY.to_string(), pinned)]);
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert!(d.iter().any(|x| x.contains("targets.json pins")), "{d:?}");
+    assert_eq!(report.missing().count(), 0, "{d:?}");
+}
+
+#[test]
+fn an_archive_swapped_at_the_same_length_names_nothing_missing() {
+    let repo = deployment("Sandcastle-Base");
+    repo.write_topology("Sandcastle-Base");
+    let pinned = archive(&["pkgs/openssl/lib/4.0.1/1/x86_64/pkg-meta"]);
+    let swapped = archive(&["pkgs/openssl/lib/4.0.2/1/x86_64/pkg-meta"]);
+    assert_eq!(pinned.len(), swapped.len());
+    std::fs::write(repo.root.join("metadata/archive.json"), &swapped).unwrap();
+    repo.roll(vec![("metadata/archive.json".to_string(), pinned)]);
+
+    let report = repo.verify(Options::quick());
+    assert_eq!(report.missing().count(), 0, "{:?}", details(&report));
+}
+
+#[test]
+fn an_archive_entry_that_is_not_a_pkg_meta_is_not_checked() {
+    let repo = deployment("Sandcastle-Base");
+    repo.write_topology("Sandcastle-Base");
+    let bytes = archive(&["pkgs/openssl/notes.txt", "metadata/openssl/pkg-meta"]);
+    std::fs::write(repo.root.join("metadata/archive.json"), &bytes).unwrap();
+    repo.roll(vec![("metadata/archive.json".to_string(), bytes)]);
+
+    let report = repo.verify(Options::quick());
+    assert!(report.clean(), "{:?}", details(&report));
+}
+
+#[test]
+fn a_stray_file_under_pkgs_is_not_read_as_a_manifest() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let pin = repo.publish("zstd", b"zstd binary", repo.seed);
+    repo.roll(vec![pin]);
+    std::fs::write(repo.root.join("pkgs/zstd/README"), b"not a manifest").unwrap();
+
+    let report = repo.verify(Options::full());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.repos[0].counts.manifests, 1);
+}
+
+#[test]
+fn a_hostile_repo_name_and_parse_error_are_inert_in_findings() {
+    let repo = deployment("Base");
+    let p = repo.layout().topology();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(
+        &p,
+        format!(
+            "[[stage_repos]]\nname = \"Ba\\u001b[2Jse\"\nroot = \"{}\"\nkind = \"native\"\n",
+            repo.root.display()
+        ),
+    )
+    .unwrap();
+    let key = "pkgs/zstd/bin/1/1/x86_64/pkg-meta";
+    let bytes = b"[package\n\x1b[2J = 1\n".to_vec();
+    std::fs::create_dir_all(repo.root.join(key).parent().unwrap()).unwrap();
+    std::fs::write(repo.root.join(key), &bytes).unwrap();
+    repo.roll(vec![(key.to_string(), bytes)]);
+
+    let report = repo.verify(Options::quick());
+    let d = details(&report);
+    assert!(d.iter().any(|x| x.contains("will not parse")), "{d:?}");
+    for f in report.findings() {
+        assert_eq!(f.repo, "Ba?[2Jse");
+        assert!(!f.detail.chars().any(char::is_control), "{f:?}");
+    }
+}
