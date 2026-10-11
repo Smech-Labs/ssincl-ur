@@ -84,6 +84,20 @@ struct FederationMeta {
     trust_root_sha256: String,
     timestamp_version: u64,
     synced_at: String,
+    /// The role versions and root this sync trusted, so the next one refuses
+    /// an older validly signed set replayed in place of the current one.
+    /// Absent in a marker written before it was kept: first contact.
+    #[serde(default)]
+    floor: Option<Floor>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Floor {
+    root: u64,
+    timestamp: u64,
+    snapshot: u64,
+    targets: u64,
+    root_sha256: String,
 }
 
 const FEDERATION_META: &str = ".federation-meta";
@@ -301,10 +315,26 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
             s.trust_root_path.display()
         ),
     })?;
-    let client =
+    let meta_path = s.root.join(FEDERATION_META);
+    let trust_root_sha256 = hex::encode(sha2::Sha256::digest(&root_bytes));
+    let held = std::fs::read(&meta_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<FederationMeta>(&b).ok())
+        .filter(|m| m.url == url && m.trust_root_sha256 == trust_root_sha256);
+    let mut client =
         pkg_fetch_blob::TufClient::with_root_bytes(url, &root_bytes).map_err(|e| Error::BaseSync {
             message: format!("{}: build TUF client for {url}: {e}", s.name),
         })?;
+    if let Some(f) = held.as_ref().and_then(|m| m.floor.as_ref()) {
+        client = client
+            .with_trusted_versions(pkg_fetch_blob::TrustedVersions {
+                root: f.root,
+                timestamp: f.timestamp,
+                snapshot: f.snapshot,
+                targets: f.targets,
+            })
+            .with_trusted_root_digest(f.root, f.root_sha256.clone());
+    }
     let view = client.refresh().map_err(|e| Error::BaseSync {
         message: format!("{}: verify metadata chain from {url}: {e}", s.name),
     })?;
@@ -313,7 +343,6 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     // Skip-if-unchanged: `.federation-meta` holds the upstream timestamp
     // version of the last sync that fully completed + validated (written
     // last). If it matches, nothing to do -- the cheap poll no-op.
-    let meta_path = s.root.join(FEDERATION_META);
     if !force {
         if let Ok(bytes) = std::fs::read(&meta_path) {
             if serde_json::from_slice::<FederationMeta>(&bytes)
@@ -472,11 +501,22 @@ fn sync_one(s: &StageRepoConfig, cache_root: &Path, force: bool) -> Result<RepoS
     // next poll skip. Written only after validate passes, so an interrupted
     // sync (no/old marker) always re-syncs. Also self-describes the base for
     // the topology UI.
+    let seen = client.observed_versions();
+    let root_sha256 = client.trusted_root_digest().map_err(|e| Error::BaseSync {
+        message: format!("{}: digest the trusted root: {e}", s.name),
+    })?;
     let meta = FederationMeta {
         url: url.to_string(),
-        trust_root_sha256: hex::encode(sha2::Sha256::digest(&root_bytes)),
+        trust_root_sha256,
         timestamp_version,
         synced_at: crate::clock::now_rfc3339(),
+        floor: Some(Floor {
+            root: seen.root,
+            timestamp: seen.timestamp,
+            snapshot: seen.snapshot,
+            targets: seen.targets,
+            root_sha256,
+        }),
     };
     let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| Error::BaseSync {
         message: format!("{}: encode federation meta: {e}", s.name),
@@ -771,6 +811,7 @@ mod tests {
             trust_root_sha256: "deadbeef".into(),
             timestamp_version: 42,
             synced_at: "2026-07-13T00:00:00Z".into(),
+            floor: None,
         };
         let bytes = serde_json::to_vec(&meta).unwrap();
 
@@ -1043,6 +1084,27 @@ mod tests {
         let forced = sync_all(&cfg, true).unwrap();
         assert!(!forced.repos[0].up_to_date);
         assert_eq!(forced.repos[0].manifests, 1);
+    }
+
+    /// The marker's floor is what a replayed older upstream set is checked
+    /// against: one below it fails the sync instead of rewriting the view.
+    #[test]
+    fn a_sync_refuses_an_upstream_older_than_the_last_one_it_trusted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = published_upstream(tmp.path(), true);
+        let cfg = federate(tmp.path(), &upstream);
+        sync_all(&cfg, false).unwrap();
+        let meta_path = cfg.stage_repos[0].root.join(FEDERATION_META);
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+        let ts = meta["floor"]["timestamp"].as_u64().expect("a sync records its floor");
+        assert_eq!(meta["timestamp_version"].as_u64(), Some(ts));
+        meta["floor"]["timestamp"] = (ts + 10).into();
+        std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let report = sync_all(&cfg, true).unwrap();
+        let msg = &report.failures.first().expect("a replay must fail the sync").message;
+        assert!(msg.contains("went backwards"), "{msg}");
     }
 
     #[test]
