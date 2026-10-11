@@ -1009,6 +1009,15 @@ mod tests {
     }
 
     #[test]
+    fn load_detail_shows_a_skeleton_with_either_dir_as_empty() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("Dev").join("metadata")).unwrap();
+        fs::create_dir_all(d.path().join("Edge").join("pkgs")).unwrap();
+        assert!(load_detail(d.path(), "Dev", None).unwrap().summary.pending);
+        assert!(load_detail(d.path(), "Edge", None).unwrap().summary.pending);
+    }
+
+    #[test]
     fn load_detail_rejects_an_unpublished_federated_mirror() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("Base").join("metadata")).unwrap();
