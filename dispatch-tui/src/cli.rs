@@ -675,7 +675,10 @@ fn maint_states(
 /// what an operator runs when the daemon is the thing that is down, so it
 /// must not need the daemon to answer.
 fn services_list(layout: &deploy_env::Layout, io: &mut Io) -> ExitCode {
-    let r = services::survey(layout);
+    services_report(&services::survey(layout), io)
+}
+
+fn services_report(r: &services::Report, io: &mut Io) -> ExitCode {
     if let Some(e) = &r.systemd_error {
         errln!(io, "dispatch-tui: {e}");
     }
@@ -1056,27 +1059,8 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
     };
     let hours = plan.min_age.as_secs() / 3600;
     outln!(io, "gc {} (min-age {hours}h)", plan.repo);
-    for s in &plan.stores {
-        if s.reap + s.young + s.held == 0 {
-            continue;
-        }
-        let mut kept = String::new();
-        if s.young > 0 {
-            kept += &format!("; {} younger than {hours}h kept", s.young);
-        }
-        if s.held > 0 {
-            kept += &format!(
-                "; {} held while a source they root is inside its license window \
-                 (2y copyleft, 6mo other)",
-                s.held
-            );
-        }
-        outln!(io, 
-            "  - {:<13} {} orphan(s) to delete, {}{kept}",
-            format!("{}/", s.store),
-            s.reap,
-            human(s.reap_bytes),
-        );
+    for line in plan.stores.iter().filter_map(|s| gc_store_line(s, hours)) {
+        outln!(io, "{line}");
     }
     if plan.is_empty() {
         outln!(io, "  nothing to delete");
@@ -1103,6 +1087,29 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
             ExitCode::FAILURE
         }
     }
+}
+
+fn gc_store_line(s: &gc::Store, hours: u64) -> Option<String> {
+    if s.reap + s.young + s.held == 0 {
+        return None;
+    }
+    let mut kept = String::new();
+    if s.young > 0 {
+        kept += &format!("; {} younger than {hours}h kept", s.young);
+    }
+    if s.held > 0 {
+        kept += &format!(
+            "; {} held while a source they root is inside its license window \
+             (2y copyleft, 6mo other)",
+            s.held
+        );
+    }
+    Some(format!(
+        "  - {:<13} {} orphan(s) to delete, {}{kept}",
+        format!("{}/", s.store),
+        s.reap,
+        human(s.reap_bytes),
+    ))
 }
 
 fn print_retract_plan(p: &retract::Plan, io: &mut Io) {
@@ -1154,7 +1161,81 @@ fn need_word(n: Need) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_bless_args;
+    use super::{gc_store_line, human, parse_bless_args, services_report, Io};
+    use crate::ops::{gc, services};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+
+    fn store(reap: usize, young: usize, held: usize) -> gc::Store {
+        gc::Store {
+            store: "data".into(),
+            reap,
+            reap_bytes: 2048,
+            young,
+            held,
+        }
+    }
+
+    #[test]
+    fn a_gc_store_line_names_only_what_it_keeps() {
+        assert_eq!(gc_store_line(&store(0, 0, 0), 24), None);
+        assert_eq!(
+            gc_store_line(&store(1, 0, 0), 24).unwrap(),
+            "  - data/         1 orphan(s) to delete, 2.0K"
+        );
+        assert_eq!(
+            gc_store_line(&store(0, 1, 0), 24).unwrap(),
+            "  - data/         0 orphan(s) to delete, 2.0K; 1 younger than 24h kept"
+        );
+        assert_eq!(
+            gc_store_line(&store(0, 0, 2), 24).unwrap(),
+            "  - data/         0 orphan(s) to delete, 2.0K; 2 held while a source they root \
+             is inside its license window (2y copyleft, 6mo other)"
+        );
+        assert!(gc_store_line(&store(0, 1, 1), 24).is_some());
+    }
+
+    #[test]
+    fn human_sizes_stop_at_terabytes() {
+        assert_eq!(human(0), "0.0B");
+        assert_eq!(human(1023), "1023.0B");
+        assert_eq!(human(1024), "1.0K");
+        assert_eq!(human(3 << 30), "3.0G");
+        assert_eq!(human(1 << 50), "1024.0T");
+    }
+
+    fn report(stale: bool) -> (ExitCode, String) {
+        let ep = |reachable| services::Endpoint {
+            home: services::Home::Runtime,
+            path: PathBuf::from("/run/x.sock"),
+            reachable,
+            error: None,
+        };
+        let mut endpoints = vec![ep(true)];
+        if stale {
+            endpoints.push(ep(false));
+        }
+        let r = services::Report {
+            sockets: vec![services::Socket {
+                name: "x".into(),
+                endpoints,
+            }],
+            ..Default::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = services_report(&r, &mut Io { out: &mut out, err: &mut err });
+        (code, String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn an_orphaned_socket_is_a_note_not_a_failure() {
+        let (code, err) = report(true);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(err.contains("1 orphaned socket file(s)"), "{err}");
+        let (code, err) = report(false);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(err.is_empty(), "{err}");
+    }
 
     fn args(a: &[&str]) -> Result<(u32, Option<u32>, bool), String> {
         parse_bless_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())

@@ -674,3 +674,61 @@ fn verify_reports_findings_and_fails() {
     assert!(r.out.ends_with("finding(s)\n"), "{}", r.out);
     assert!(r.err.contains(&format!("[1/1] {REPO}")), "{}", r.err);
 }
+
+#[test]
+fn detach_and_cancel_act_on_the_named_repo() {
+    let (_d, l) = empty_layout();
+    let mut api = routing();
+    api.jobs = vec![job("Sandcastle-Base", "r1"), job("Sandcastle-Common", "r7")];
+
+    let r = run(&["cancel", "Sandcastle-Common", "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert_eq!(api.calls(), ["cancel job-r7"]);
+    assert!(r.out.contains("cancelled 1 run(s) building into Sandcastle-Common"), "{}", r.out);
+
+    let api = routing();
+    let r = run(&["detach", "Sandcastle-Common", "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert_eq!(api.calls(), ["patch Sandcastle-Common force=false"]);
+    assert!(r.out.contains("stops realizing registry 'common'"), "{}", r.out);
+}
+
+#[test]
+fn compare_says_how_many_content_divergences_it_did_not_localize() {
+    let (_d, l) = empty_layout();
+    let names: Vec<String> = (0..101).map(|i| format!("p{i:03}")).collect();
+    for (r, payload) in [("Buildroot-9.1", "a"), ("Buildroot-9.2", "b"), ("Buildroot-9.3", "c")] {
+        for n in &names {
+            round(&l, r, &format!("pkgs/{n}/bin/1.0/1/x86_64"), &manifest(n, payload));
+        }
+    }
+    let r = run(&["compare", "9.1", "9.2", "9.3"], &Daemon::new(snapshot(&[])), &l);
+    assert!(!r.ok());
+    assert_eq!(r.out.matches("\nCONTENT ").count(), 200, "{}", r.out);
+    assert!(r.out.contains("\n... 2 more content divergence(s) not localized\n"), "{}", r.out);
+}
+
+#[test]
+fn compare_localizing_everything_claims_nothing_more() {
+    let (_d, l) = empty_layout();
+    for r in ["Buildroot-9.1", "Buildroot-9.2", "Buildroot-9.3"] {
+        round(&l, r, "pkgs/zstd/bin/1.0/1/x86_64", &manifest("zstd", "z"));
+    }
+    round(&l, "Buildroot-9.3", "pkgs/zstd/bin/1.0/1/x86_64", &manifest("zstd", "z2"));
+    let r = run(&["compare", "9.1", "9.2", "9.3"], &Daemon::new(snapshot(&[])), &l);
+    assert!(!r.ok());
+    assert!(r.out.contains("CONTENT zstd/bin"), "{}", r.out);
+    assert!(!r.out.contains("not localized"), "{}", r.out);
+}
+
+#[test]
+fn retract_missing_fails_when_a_missing_build_is_refused() {
+    let (_d, l, root, api) = published();
+    std::fs::remove_file(root.join("pkgs/openssl/lib/4.0.1/1/x86_64/pkg-meta")).unwrap();
+    for args in [&["retract-missing"][..], &["retract-missing", "--yes"]] {
+        let r = run(args, &api, &l);
+        assert!(!r.ok(), "{args:?}: {}", r.out);
+        assert!(r.out.contains("skip openssl-4.0.1-1.x86_64 in"), "{}", r.out);
+    }
+    assert!(root.join("pkgs/openssl/bin/4.0.1/1/x86_64/pkg-meta").exists());
+}
