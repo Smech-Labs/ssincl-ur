@@ -411,3 +411,29 @@ fn gate_hash(bytes: Option<&[u8]>) -> String {
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_outgrows_its_stat_is_refused() {
+        let status = Path::new("/proc/self/status");
+        assert_eq!(std::fs::symlink_metadata(status).unwrap().len(), 0);
+        assert_eq!(read_indexed(status, 16).unwrap(), None);
+    }
+
+    #[test]
+    fn a_missing_patch_is_skipped_and_an_unreadable_one_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let toml = b"[[patch]]\nfile = \"a.patch\"\n";
+        hash_recipe(tmp.path(), Some(toml)).unwrap();
+        let patches = tmp.path().join("patches");
+        std::fs::create_dir(&patches).unwrap();
+        std::fs::set_permissions(&patches, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = hash_recipe(tmp.path(), Some(toml));
+        std::fs::set_permissions(&patches, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(&r, Err(Error::Io { .. })), "{r:?}");
+    }
+}

@@ -106,27 +106,25 @@ impl Paths {
 fn take_paths(args: &[String]) -> Result<(Paths, Vec<String>), String> {
     let mut paths = Paths::default();
     let mut rest = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         if a == "--" {
-            rest.extend_from_slice(&args[i..]);
+            rest.push(a.clone());
+            rest.extend(it.cloned());
             break;
         }
-        let mut want = |target: &mut Option<PathBuf>| -> Result<(), String> {
-            i += 1;
-            let v = args.get(i).ok_or_else(|| format!("{a} needs a value"))?;
-            *target = Some(PathBuf::from(v));
-            Ok(())
+        let target = match a.as_str() {
+            "--db" => &mut paths.db,
+            "--repo-root" => &mut paths.repo_root,
+            "--recipes-root" => &mut paths.recipes_root,
+            "--topology" => &mut paths.topology,
+            _ => {
+                rest.push(a.clone());
+                continue;
+            }
         };
-        match a.as_str() {
-            "--db" => want(&mut paths.db)?,
-            "--repo-root" => want(&mut paths.repo_root)?,
-            "--recipes-root" => want(&mut paths.recipes_root)?,
-            "--topology" => want(&mut paths.topology)?,
-            _ => rest.push(a.clone()),
-        }
-        i += 1;
+        let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+        *target = Some(PathBuf::from(v));
     }
     Ok((paths, rest))
 }
@@ -487,4 +485,20 @@ fn repo_dirs(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
 fn fail(msg: &str) -> ExitCode {
     eprintln!("repo-search: {msg}");
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_options_take_their_value_and_leave_the_rest() {
+        let args: Vec<String> =
+            ["--db", "i.db", "q", "--topology", "t.toml", "--", "--db", "x"].map(String::from).into();
+        let (paths, rest) = take_paths(&args).unwrap();
+        assert_eq!(paths.db, Some(PathBuf::from("i.db")));
+        assert_eq!(paths.topology, Some(PathBuf::from("t.toml")));
+        assert_eq!(rest, ["q", "--", "--db", "x"]);
+        assert!(take_paths(&["--repo-root".to_string()]).err().unwrap().contains("needs a value"));
+    }
 }
