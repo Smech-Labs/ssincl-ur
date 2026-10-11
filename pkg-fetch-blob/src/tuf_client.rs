@@ -273,6 +273,9 @@ pub struct TufClient {
     /// The chain the pinned timestamp describes. Pinning the timestamp alone
     /// fails the chain check once the repo rolls; the view is the unit.
     view: OnceLock<TufView>,
+    /// [`MAX_ROOT_ROTATIONS`]; a field so a test can reach the bound with a
+    /// short chain.
+    max_root_rotations: u64,
 }
 
 /// A verified snapshot of the repo's metadata. Returned by
@@ -323,6 +326,7 @@ impl TufClient {
             floor: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
+            max_root_rotations: MAX_ROOT_ROTATIONS,
         })
     }
 
@@ -624,11 +628,11 @@ impl TufClient {
             // A repo that has rotated this many times has a bigger problem
             // than this loop, but an unbounded walk driven by a remote server
             // is not something to leave open.
-            if next.saturating_sub(self.root.version) > MAX_ROOT_ROTATIONS {
+            if next.saturating_sub(self.root.version) > self.max_root_rotations {
                 return Err(Error::TufChain(format!(
-                    "root chain from version {} exceeds {MAX_ROOT_ROTATIONS} rotations; \
+                    "root chain from version {} exceeds {} rotations; \
                      refusing to keep walking",
-                    self.root.version
+                    self.root.version, self.max_root_rotations
                 )));
             }
             let bytes = match self.fetch_metadata(&format!("{next}.root.json")) {
@@ -1135,6 +1139,14 @@ pub fn fetch_root_chain(base_url: &str) -> Result<Vec<Vec<u8>>, Error> {
 
 /// [`fetch_root_chain`] from a root already held (an anchor), which leads.
 pub fn walk_root_chain(base_url: &str, start: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
+    walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS)
+}
+
+fn walk_root_chain_within(
+    base_url: &str,
+    start: Vec<u8>,
+    max_rotations: u64,
+) -> Result<Vec<Vec<u8>>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let mut trusted = pkg_tuf::verify_root(&start, None)
         .map_err(|e| Error::TufChain(format!("starting root does not verify against itself: {e}")))?;
@@ -1146,9 +1158,9 @@ pub fn walk_root_chain(base_url: &str, start: Vec<u8>) -> Result<Vec<Vec<u8>>, E
             .version
             .checked_add(1)
             .ok_or_else(|| Error::TufChain("root version overflow".to_string()))?;
-        if next.saturating_sub(first) > MAX_ROOT_ROTATIONS {
+        if next.saturating_sub(first) > max_rotations {
             return Err(Error::TufChain(format!(
-                "root chain from version {first} exceeds {MAX_ROOT_ROTATIONS} rotations; \
+                "root chain from version {first} exceeds {max_rotations} rotations; \
                  refusing to keep walking"
             )));
         }
@@ -1323,5 +1335,81 @@ mod tests {
             client.fetch_target_entry(key, &sha512_only),
             Err(Error::TargetNoSha256 { .. })
         ));
+    }
+
+    /// Roots v1..=`newest`, all under one key, so each hop verifies.
+    fn same_key_roots(newest: u64) -> Vec<Vec<u8>> {
+        let key = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([7; 32])).unwrap();
+        (1..=newest)
+            .map(|v| {
+                let mut r = Root::new(v, "2099-01-01T00:00:00Z".to_string());
+                for role in [
+                    pkg_tuf::RoleName::Root,
+                    pkg_tuf::RoleName::Targets,
+                    pkg_tuf::RoleName::Snapshot,
+                    pkg_tuf::RoleName::Timestamp,
+                ] {
+                    pkg_tuf::enroll(&mut r, role, &key).unwrap();
+                }
+                key.sign_role(r).unwrap().to_json_bytes().unwrap()
+            })
+            .collect()
+    }
+
+    /// Serves `roots` as `metadata/<v>.root.json` and 404s anything else.
+    fn serve_roots(roots: Vec<Vec<u8>>) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let body = req
+                    .url()
+                    .strip_prefix("/metadata/")
+                    .and_then(|n| n.strip_suffix(".root.json"))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|v| roots.get(v.wrapping_sub(1)).cloned());
+                let _ = match body {
+                    Some(b) => req.respond(tiny_http::Response::from_data(b)),
+                    None => req.respond(tiny_http::Response::empty(404)),
+                };
+            }
+        });
+        base_url
+    }
+
+    #[test]
+    fn the_rotation_bound_defaults_to_max_root_rotations() {
+        assert_eq!(MAX_ROOT_ROTATIONS, 1024);
+        let roots = same_key_roots(1);
+        let client = TufClient::with_root_bytes("http://127.0.0.1:1", &roots[0]).unwrap();
+        assert_eq!(client.max_root_rotations, MAX_ROOT_ROTATIONS);
+    }
+
+    // Three rotations under a bound of three: the walk still asks for v5 and
+    // ends on its 404. One less and it stops before it can see the end.
+    #[test]
+    fn the_rotation_walk_follows_a_chain_up_to_its_bound() {
+        let roots = same_key_roots(4);
+        let base_url = serve_roots(roots.clone());
+        let walk = |max| {
+            let mut client = TufClient::with_root_bytes(&base_url, &roots[0]).unwrap();
+            client.max_root_rotations = max;
+            client.update_root().map(|()| client.trusted_root().version)
+        };
+        assert_eq!(walk(4).unwrap(), 4);
+        let err = walk(3).unwrap_err();
+        assert!(err.to_string().contains("exceeds 3 rotations"), "{err}");
+    }
+
+    #[test]
+    fn the_root_chain_walk_follows_a_chain_up_to_its_bound() {
+        let roots = same_key_roots(4);
+        let base_url = serve_roots(roots.clone());
+        assert_eq!(
+            walk_root_chain_within(&base_url, roots[0].clone(), 4).unwrap(),
+            roots
+        );
+        let err = walk_root_chain_within(&base_url, roots[0].clone(), 3).unwrap_err();
+        assert!(err.to_string().contains("exceeds 3 rotations"), "{err}");
     }
 }
