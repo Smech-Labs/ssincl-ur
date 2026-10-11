@@ -6924,3 +6924,62 @@ mod perl_platform_tests {
         assert!(!is_foreign_platform_module("Foo::VMS"));
     }
 }
+
+#[cfg(test)]
+mod build_plan_env_tests {
+    use super::*;
+    use pkg_build::{BuildPlan, NetMode};
+    use std::sync::Mutex;
+
+    struct EnvProbe(Mutex<Vec<bool>>);
+
+    impl Probe for EnvProbe {
+        fn name(&self) -> &str {
+            "env-probe"
+        }
+        fn applies(&self, _: &Path) -> bool {
+            true
+        }
+        fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+            self.0.lock().unwrap().push(env.rust_no_default_features);
+            BuildPlan {
+                source_tree: source_tree.to_path_buf(),
+                phases: Vec::new(),
+                env: Vec::new(),
+                net: NetMode::None,
+                sysroot: None,
+                work_dir: None,
+            }
+        }
+    }
+
+    fn no_default_features_seen(rust_table: &str) -> Vec<bool> {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"demo\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.invalid/x.tar.gz\"\n\
+                 sha256 = \"{}\"\n{rust_table}",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let tree = UpstreamTree::load(td.path()).unwrap();
+        let probe = EnvProbe(Mutex::new(Vec::new()));
+        let identity = PackageIdentity {
+            name: "demo".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+        };
+        collect_build_plans(&[&probe], &tree, td.path(), None, 1, &identity, String::new(), &BTreeMap::new());
+        probe.0.into_inner().unwrap()
+    }
+
+    #[test]
+    fn rust_default_features_reach_the_probe_inverted() {
+        assert_eq!(no_default_features_seen(""), vec![false]);
+        assert_eq!(no_default_features_seen("\n[rust]\ndefault_features = false\n"), vec![true]);
+    }
+}
