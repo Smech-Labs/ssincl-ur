@@ -504,6 +504,15 @@ fn load_side(root: &Path, rel: &Path) -> Result<Option<Side>, Error> {
     }
 }
 
+fn unified_diff(path: &str, old: &str, new: &str) -> String {
+    TextDiff::configure()
+        .timeout(FILE_DIFF_TIMEOUT)
+        .diff_lines(old, new)
+        .unified_diff()
+        .header(&format!("a/{path}"), &format!("b/{path}"))
+        .to_string()
+}
+
 fn compute_file(
     old_root: &Path,
     new_root: &Path,
@@ -541,12 +550,7 @@ fn compute_file(
                 (None, Some("no content change".to_string()))
             }
             (Ok(ot), Ok(nt)) => {
-                let text = TextDiff::configure()
-                    .timeout(FILE_DIFF_TIMEOUT)
-                    .diff_lines(ot, nt)
-                    .unified_diff()
-                    .header(&format!("a/{path}"), &format!("b/{path}"))
-                    .to_string();
+                let text = unified_diff(path, ot, nt);
                 if text.len() as u64 > FILE_DIFF_MAX_BYTES {
                     (
                         None,
@@ -938,8 +942,10 @@ mod tests {
             load_side(d.path(), Path::new("file/below")).is_err(),
             "ENOTDIR must propagate as an error, not a silent None"
         );
+        assert!(load_side(d.path(), Path::new("file/below/deeper")).is_err());
         // A genuinely-absent path is None, not an error.
         assert!(load_side(d.path(), Path::new("absent")).unwrap().is_none());
+        assert!(load_side(d.path(), Path::new("absent/below")).unwrap().is_none());
     }
 
     #[test]
@@ -1010,6 +1016,23 @@ mod tests {
         assert!(diff.contains("-two") && diff.contains("+TWO"), "{diff}");
     }
 
+    #[test]
+    fn compute_file_renders_a_diff_of_exactly_the_cap() {
+        let o = tempfile::tempdir().unwrap();
+        let n = tempfile::tempdir().unwrap();
+        std::fs::write(o.path().join("f"), b"").unwrap();
+        let header = unified_diff("f", "", "x\n").len() as u64 - 2;
+        let line = "x".repeat((FILE_DIFF_MAX_BYTES - header - 1) as usize) + "\n";
+        assert_eq!(unified_diff("f", "", &line).len() as u64, FILE_DIFF_MAX_BYTES);
+        std::fs::write(n.path().join("f"), &line).unwrap();
+        let f = compute(o.path(), n.path(), "f");
+        assert_eq!(f.diff.map(|d| d.len() as u64), Some(FILE_DIFF_MAX_BYTES));
+        std::fs::write(n.path().join("f"), format!("y{line}")).unwrap();
+        let f = compute(o.path(), n.path(), "f");
+        assert!(f.diff.is_none());
+        assert!(f.note.unwrap().contains("cap"));
+    }
+
     fn rename_fixture(files: &[(&str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (name, body) in files {
@@ -1075,5 +1098,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pairs, vec![("old.txt".to_string(), "tie_a.txt".to_string())]);
+    }
+
+    #[test]
+    fn detect_renames_reads_nothing_when_one_side_is_empty() {
+        let d = tempfile::tempdir().unwrap();
+        let ghosts = rename_maps(d.path(), &["ghost.txt"]);
+        let none = BTreeMap::new();
+        let ghost = ["ghost.txt".to_string()];
+        let (pairs, truncated) = detect_renames(&none, &ghosts, &[], &ghost).unwrap();
+        assert!(pairs.is_empty() && !truncated);
+        let (pairs, truncated) = detect_renames(&ghosts, &none, &ghost, &[]).unwrap();
+        assert!(pairs.is_empty() && !truncated);
+    }
+
+    #[test]
+    fn detect_renames_runs_at_exactly_the_pair_budget() {
+        let d = rename_fixture(&[("bin", "\0"), ("txt", "t\n")]);
+        let at = |name: &str, prefix: &str, n: usize| -> (BTreeMap<String, Node>, Vec<String>) {
+            let paths: Vec<String> = (0..n).map(|i| format!("{prefix}{i}")).collect();
+            let map = paths
+                .iter()
+                .map(|p| (p.clone(), Node { abs: d.path().join(name), symlink: false, size: 0 }))
+                .collect();
+            (map, paths)
+        };
+        let (old, removed) = at("bin", "r", 40);
+        let (new, added) = at("txt", "a", RENAME_PAIR_BUDGET / 40);
+        let (pairs, truncated) = detect_renames(&old, &new, &removed, &added).unwrap();
+        assert!(pairs.is_empty());
+        assert!(!truncated, "{} pairs is within the budget", removed.len() * added.len());
     }
 }
