@@ -470,10 +470,7 @@ fn newest_mtime_ms(paths: &[&Path]) -> u64 {
         if let Ok(meta) = std::fs::metadata(p) {
             if let Ok(modified) = meta.modified() {
                 if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
-                    let ms = d.as_millis() as u64;
-                    if ms > best {
-                        best = ms;
-                    }
+                    best = best.max(d.as_millis() as u64);
                 }
             }
         }
@@ -1009,6 +1006,15 @@ mod tests {
         let v = load_detail(d.path(), "Dev", None).unwrap();
         assert!(v.summary.pending);
         assert_eq!(v.summary.packages, 0);
+    }
+
+    #[test]
+    fn load_detail_rejects_an_unpublished_federated_mirror() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("Base").join("metadata")).unwrap();
+        fs::write(d.path().join("Base").join(FEDERATION_META), "{}").unwrap();
+        let err = load_detail(d.path(), "Base", None).unwrap_err();
+        assert!(err.starts_with("not found:"), "got: {err}");
     }
 
     #[test]
