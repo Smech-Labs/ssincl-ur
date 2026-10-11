@@ -52,9 +52,11 @@ pub enum MirrorError {
     #[error(
         "not flipping to timestamp v{offered}: the destination already served \
          v{served} with different bytes, and every client that saw it refuses \
-         an older or equal-version fork (was the metadata restored from a backup?)"
+         an older or equal-version fork (was the metadata restored from a backup?). \
+         If the repo was deliberately recreated under a new root, remove {} and push again",
+        record.display()
     )]
-    Backwards { served: u64, offered: u64 },
+    Backwards { served: u64, offered: u64, record: PathBuf },
 }
 
 /// An interrupted transfer keeps what it sent here, next to the file, and the
@@ -257,7 +259,11 @@ impl Mirror {
             && chain.timestamp_version <= served
             && last_sha != frozen_sha
         {
-            return Err(MirrorError::Backwards { served, offered: chain.timestamp_version });
+            return Err(MirrorError::Backwards {
+                served,
+                offered: chain.timestamp_version,
+                record: pushed_path,
+            });
         }
         self.say(
             began,
