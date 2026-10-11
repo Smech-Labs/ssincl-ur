@@ -119,6 +119,11 @@ resolver treats those instances independently:
   matches a `=<version>` package require against. Such a move leaves the
   resolver as an **upgrade pair whose two sides share a digest**, which
   is the consumer's signal to rewrite the manifest and fetch nothing.
+  A relabel is not a departure: `DependentBlocksReplacement` does not
+  fire for it, even when an installed dependent's version bound (say
+  `foo <2`) misses the new label. Nothing the dependent links or runs
+  changes, and refusing would hold every relabel hostage to a rebuild of
+  its dependents.
   The pinned artifact is looked up with `RepoIndex::exact` (digest and
   label) first, falling back to `by_digest` only for a hand-built
   `Selected` whose label no candidate carries.

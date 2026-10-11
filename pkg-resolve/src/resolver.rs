@@ -766,7 +766,8 @@ impl<'a> Session<'a> {
 
     /// An installed instance leaves the final set when it is removed, or
     /// when a different chosen build of its single-installable id replaces
-    /// it.
+    /// it. A chosen build with the same payload digest under a new label is
+    /// a relabel, and does not count.
     fn departs(&self, id: &PackageId, m: &Manifest) -> bool {
         if self.is_removed(m) {
             return true;
@@ -815,7 +816,9 @@ impl<'a> Session<'a> {
 
     /// Refuse a closure that takes away what a surviving installed package
     /// requires, whether by removing its provider or by replacing it with
-    /// a build that no longer satisfies the require.
+    /// a build that no longer satisfies the require. A same-digest relabel
+    /// is not a replacement (see `departs`): the bytes stay, so a version
+    /// bound that misses only the new label is not refused.
     fn check_dependents(&mut self) -> Result<(), ResolutionError> {
         let this = &*self;
         let departing: Vec<&'a Manifest> = this

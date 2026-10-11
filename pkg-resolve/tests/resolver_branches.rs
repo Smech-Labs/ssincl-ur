@@ -271,6 +271,28 @@ fn install_after_a_relabel_converge_keeps_the_converged_label() {
     );
 }
 
+// departs: a same-digest relabel is not a replacement, so a dependent
+// whose bound misses only the new label is not refused.
+#[test]
+fn a_relabel_does_not_trip_a_dependents_version_bound() {
+    let digest = "d".repeat(64);
+    let installed = common::build_at("foo", "bin", "1.0", 1, &digest);
+    let relabeled = common::build_at("foo", "bin", "2.0", 1, &digest);
+    let state = StateView::from_manifests([
+        installed.clone(),
+        manifest("app", "bin", "1.0", &[("foo/bin", "<2.0")], &[], &[], false),
+    ]);
+    let mut repo = RepoIndex::new();
+    repo.insert(relabeled.clone());
+    let closure = Resolver::from_both(&repo, &state)
+        .resolve(&[Goal::Converge(Selected::from_manifest(&relabeled))])
+        .unwrap();
+    assert_eq!(
+        closure.upgrade,
+        vec![(Selected::from_manifest(&installed), Selected::from_manifest(&relabeled))]
+    );
+}
+
 // departs: a multi-installable build joining beside an installed
 // single-installable one does not replace it, so a dependent pinned to
 // the old version is still satisfied.
