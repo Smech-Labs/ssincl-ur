@@ -75,55 +75,56 @@ fn segment_matches(seg: &Segment, text: &str) -> bool {
     }
 }
 
-// Two-pointer matching keeping only the last `**` restart point: linear per
-// restart instead of exponential backtracking on recipe-supplied globs.
-fn match_segments(pat: &[Segment], path: &[&str]) -> Option<Option<String>> {
-    let (mut pi, mut ti) = (0, 0);
-    let mut restart: Option<(usize, usize)> = None;
-    let mut captures: Vec<Option<&str>> = vec![None; pat.len()];
-    while ti < path.len() {
-        if pi < pat.len() && pat[pi] == Segment::DoubleStar {
-            restart = Some((pi, ti));
-            pi += 1;
-        } else if pi < pat.len() && segment_matches(&pat[pi], path[ti]) {
-            if pat[pi] == Segment::Locale {
-                captures[pi] = Some(path[ti]);
-            }
-            pi += 1;
-            ti += 1;
-        } else if let Some((spi, sti)) = restart {
-            restart = Some((spi, sti + 1));
-            pi = spi + 1;
-            ti = sti + 1;
-        } else {
-            return None;
-        }
-    }
-    if pat[pi..].iter().any(|s| *s != Segment::DoubleStar) {
+// Stars split the pattern into chunks: the first and last are anchored, each
+// middle one takes its leftmost fit. No backtracking on recipe-supplied globs.
+fn place_chunks<P, T>(
+    pat: &[P],
+    text: &[T],
+    is_star: impl Fn(&P) -> bool,
+    fits: impl Fn(&P, &T) -> bool,
+) -> Option<Vec<usize>> {
+    let fits_at = |chunk: &[P], at: usize| {
+        text.get(at..at + chunk.len())
+            .is_some_and(|t| chunk.iter().zip(t).all(|(p, t)| fits(p, t)))
+    };
+    let chunks: Vec<&[P]> = pat.split(is_star).collect();
+    let (first, rest) = chunks.split_first()?;
+    let Some((last, middle)) = rest.split_last() else {
+        return (first.len() == text.len() && fits_at(first, 0)).then(|| vec![0]);
+    };
+    if !fits_at(first, 0) {
         return None;
     }
-    Some(captures.into_iter().flatten().next_back().map(str::to_string))
+    let mut starts = vec![0];
+    let mut pos = first.len();
+    for chunk in middle {
+        let at = (pos..=text.len()).find(|&at| fits_at(chunk, at))?;
+        starts.push(at);
+        pos = at + chunk.len();
+    }
+    let at = text.len().checked_sub(last.len()).filter(|&at| at >= pos)?;
+    fits_at(last, at).then(|| {
+        starts.push(at);
+        starts
+    })
+}
+
+fn match_segments(pat: &[Segment], path: &[&str]) -> Option<Option<String>> {
+    let is_star = |s: &Segment| *s == Segment::DoubleStar;
+    let starts = place_chunks(pat, path, is_star, |s, t| segment_matches(s, t))?;
+    let capture = pat
+        .split(is_star)
+        .zip(starts)
+        .filter_map(|(chunk, at)| {
+            let j = chunk.iter().rposition(|s| *s == Segment::Locale)?;
+            Some(path[at + j].to_string())
+        })
+        .last();
+    Some(capture)
 }
 
 fn glob_segment_match(pat: &[u8], text: &[u8]) -> bool {
-    let (mut pi, mut ti) = (0, 0);
-    let mut restart: Option<(usize, usize)> = None;
-    while ti < text.len() {
-        if pi < pat.len() && pat[pi] == b'*' {
-            restart = Some((pi, ti));
-            pi += 1;
-        } else if pi < pat.len() && pat[pi] == text[ti] {
-            pi += 1;
-            ti += 1;
-        } else if let Some((spi, sti)) = restart {
-            restart = Some((spi, sti + 1));
-            pi = spi + 1;
-            ti = sti + 1;
-        } else {
-            return false;
-        }
-    }
-    pat[pi..].iter().all(|&c| c == b'*')
+    place_chunks(pat, text, |&c| c == b'*', |p, t| p == t).is_some()
 }
 
 #[cfg(test)]
