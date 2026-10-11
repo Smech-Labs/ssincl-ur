@@ -88,7 +88,7 @@ pub fn match_prepared_with_thresholds(
 /// The `limit` best `(name, score)` over every template, highest first, with no confidence floor:
 /// a reviewer shortlist, not a verdict. Ties break on the id for determinism.
 pub fn rank_prepared(store: &Store, prepared: &PreparedText, limit: usize) -> Vec<(String, f32)> {
-    if store.is_empty() || limit == 0 {
+    if limit == 0 {
         return Vec::new();
     }
     let inner = store.inner();
