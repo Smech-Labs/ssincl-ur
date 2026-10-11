@@ -1398,10 +1398,9 @@ fn promote_staging_to_rootfs(
             let target = std::fs::read_link(src).map_err(at(src))?;
             std::os::unix::fs::symlink(&target, &tmp).map_err(at(&tmp))?;
         } else {
-            let mode = std::fs::symlink_metadata(src)
-                .map_err(at(src))?
-                .permissions()
-                .mode();
+            use std::os::unix::fs::MetadataExt;
+            let md = std::fs::symlink_metadata(src).map_err(at(src))?;
+            let mut mode = md.permissions().mode();
             let mut from = std::fs::File::open(src).map_err(at(src))?;
             // create_new is O_EXCL: a symlink planted at the tmp name after the
             // remove above is refused, not written through.
@@ -1413,6 +1412,14 @@ fn promote_staging_to_rootfs(
             let copied = std::io::copy(&mut from, &mut to)
                 .and_then(|_| to.sync_all())
                 .map_err(at(&tmp));
+            // The copy is owned by whoever runs the install, not by the
+            // staged file's owner; carry it, and never keep a set-id bit on
+            // an owner it was not meant for. chown first: it clears them.
+            let carried = to.metadata().is_ok_and(|m| (m.uid(), m.gid()) == (md.uid(), md.gid()))
+                || std::os::unix::fs::fchown(&to, Some(md.uid()), Some(md.gid())).is_ok();
+            if !carried {
+                mode &= !0o6000;
+            }
             if let Err(e) = copied.and_then(|()| apply_mode(&tmp, mode)) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
