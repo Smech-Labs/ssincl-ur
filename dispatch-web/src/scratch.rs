@@ -278,10 +278,9 @@ fn partition_footprints(
 
 fn store_footprint(closure: &str, value: (i64, u64)) {
     if let Ok(mut cache) = FOOTPRINT_CACHE.lock() {
-        if cache.len() >= FOOTPRINT_CACHE_MAX_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(
+        crate::memo::insert_bounded(
+            &mut cache,
+            FOOTPRINT_CACHE_MAX_ENTRIES,
             closure.to_string(),
             FootprintEntry { value, computed_at: Instant::now() },
         );
@@ -296,6 +295,14 @@ pub fn closure_footprints(
     closures_root: &Path,
     names: &[String],
 ) -> HashMap<String, (i64, u64)> {
+    footprints_aged_past(closures_root, names, FOOTPRINT_TTL)
+}
+
+fn footprints_aged_past(
+    closures_root: &Path,
+    names: &[String],
+    ttl: Duration,
+) -> HashMap<String, (i64, u64)> {
     let Ok(cache) = FOOTPRINT_CACHE.lock() else {
         return names
             .iter()
@@ -303,7 +310,7 @@ pub fn closure_footprints(
             .collect();
     };
     let (mut ready, missing, expired) =
-        partition_footprints(&cache, names, Instant::now(), FOOTPRINT_TTL);
+        partition_footprints(&cache, names, Instant::now(), ttl);
     drop(cache);
 
     for name in missing {
@@ -312,17 +319,17 @@ pub fn closure_footprints(
         ready.insert(name, value);
     }
 
-    if !expired.is_empty() && !FOOTPRINT_REFRESHING.swap(true, Ordering::AcqRel) {
-        let root = closures_root.to_path_buf();
-        std::thread::spawn(move || {
-            let _guard = RefreshGuard;
-            for name in expired {
-                let value = closure_footprint(&root, &name);
-                store_footprint(&name, value);
-            }
-        });
+    if expired.is_empty() || FOOTPRINT_REFRESHING.swap(true, Ordering::AcqRel) {
+        return ready;
     }
-
+    let root = closures_root.to_path_buf();
+    std::thread::spawn(move || {
+        let _guard = RefreshGuard;
+        for name in expired {
+            let value = closure_footprint(&root, &name);
+            store_footprint(&name, value);
+        }
+    });
     ready
 }
 
@@ -748,6 +755,57 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         );
         let second = closure_footprints(&closures, &names);
         assert_eq!(second.get(closure), Some(&(1, 2907)));
+    }
+
+    static REFRESH_FLAG: Mutex<()> = Mutex::new(());
+
+    fn aged_count(closures: &Path, closure: &str) -> i64 {
+        footprints_aged_past(closures, &[closure.to_string()], Duration::ZERO)[closure].0
+    }
+
+    fn settles_at(closures: &Path, closure: &str, want: i64) {
+        for _ in 0..500 {
+            if aged_count(closures, closure) == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("footprint never refreshed to {want}");
+    }
+
+    #[test]
+    fn an_aged_footprint_is_served_stale_and_refreshed_each_time_it_ages() {
+        let _serial = REFRESH_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+        let closure = "footprint-cache-refresh";
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join(closure).join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        assert_eq!(aged_count(&closures, closure), 1);
+        write(&store.join("pkgs/libxcrypt/lib/4.5.2/10/x86_64/pkg-meta"), VALID_PKG_META);
+        settles_at(&closures, closure, 2);
+        write(&store.join("pkgs/zlib/lib/1.3/1/x86_64/pkg-meta"), VALID_PKG_META);
+        settles_at(&closures, closure, 3);
+    }
+
+    #[test]
+    fn a_refresh_in_flight_holds_off_another() {
+        let _serial = REFRESH_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+        let closure = "footprint-cache-in-flight";
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join(closure).join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        assert_eq!(aged_count(&closures, closure), 1);
+        FOOTPRINT_REFRESHING.store(true, Ordering::Release);
+        write(&store.join("pkgs/zlib/lib/1.3/1/x86_64/pkg-meta"), VALID_PKG_META);
+        for _ in 0..5 {
+            assert_eq!(aged_count(&closures, closure), 1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(aged_count(&closures, closure), 1);
+        drop(RefreshGuard);
+        settles_at(&closures, closure, 2);
     }
 
     #[test]
