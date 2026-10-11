@@ -34,7 +34,7 @@ pub fn cache_path(cache_root: &Path, sha256: &str) -> Result<PathBuf, Error> {
 
 /// Hash the file at `path` with sha256 and compare to `expected`.
 ///
-/// Streams the file in 64 KiB chunks so multi-GiB tarballs hash
+/// Streams the file through the hasher so multi-GiB tarballs hash
 /// without buffering. `expected` is taken verbatim; recipe.toml
 /// `[[source]].sha256` parsing already enforced lowercase-hex
 /// 64-char shape, so this function is allowed to assume it.
@@ -44,17 +44,10 @@ pub fn verify(path: &Path, expected: &str) -> Result<(), Error> {
         source,
     })?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(|source| Error::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    io::copy(&mut f, &mut hasher).map_err(|source| Error::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let actual = hex::encode(hasher.finalize());
     if actual != expected {
         return Err(Error::Sha256Mismatch {
@@ -403,8 +396,6 @@ mod tests {
 
     #[test]
     fn verify_streams_multi_chunk_files() {
-        // Larger than the 64 KiB read buffer so the streaming loop
-        // is exercised more than once.
         let tmp = tempdir().unwrap();
         let data = vec![0xa5u8; 200 * 1024];
         let p = tmp.path().join("blob");
@@ -552,6 +543,15 @@ mod tests {
             other => panic!("expected FetchTooLarge, got {other:?}"),
         }
         assert!(partials(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn fetch_accepts_a_body_of_exactly_the_cap() {
+        let tmp = tempdir().unwrap();
+        let body = [7u8; 16];
+        let url = serve(1, ok_response(&body), Duration::ZERO);
+        let p = fetch_with(&remote(&sha256_hex(&body), url), tmp.path(), 16, T).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), body);
     }
 
     #[test]
