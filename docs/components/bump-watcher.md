@@ -95,7 +95,7 @@ pub fn compute_drift(repo: &RepoAbi, floor: &RepoAbi) -> Vec<Drift>;   // sorted
 
 // watch: Layer, Reconciler::reconcile_once, Summary, Seeder, DryRunSeeder, watch()
 // seed:  Designer (spawned designer-mcp per call), RedoReceipt
-// config: resolve, Resolved, LayerSource, Discovery
+// config: resolve, Resolved, LayerSource, Discovery, designer_mcp_beside
 // db:    Db (SQLite seed ledger), SeedRecord
 ```
 
