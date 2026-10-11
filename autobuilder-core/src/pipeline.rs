@@ -222,7 +222,9 @@ fn materialize_and_select<'p>(
 
     phases.mark("fetch-unpack");
 
-    log_patch_stage(&tree.patches, PatchStage::PreProbe, "pre-probe");
+    if let Some(banner) = patch_stage_banner(&tree.patches, PatchStage::PreProbe, "pre-probe") {
+        eprintln!("{banner}");
+    }
     apply_stage(&tree.patches, PatchStage::PreProbe, &config.work_root)?;
     phases.mark("patch-preprobe");
 
@@ -317,7 +319,9 @@ pub fn run_with_progress(
     let mut phases = PhaseLog::new();
     let selected = materialize_and_select(tree, probes, config, &mut phases)?;
 
-    log_patch_stage(&tree.patches, PatchStage::Build, "build");
+    if let Some(banner) = patch_stage_banner(&tree.patches, PatchStage::Build, "build") {
+        eprintln!("{banner}");
+    }
     apply_stage(&tree.patches, PatchStage::Build, &config.work_root)?;
     phases.mark("patch-build");
 
@@ -466,7 +470,9 @@ pub fn run_with_progress(
     // recipe author can iterate on.
     check_install_nonempty(&outputs)?;
 
-    log_patch_stage(&tree.patches, PatchStage::PostBuild, "post-build");
+    if let Some(banner) = patch_stage_banner(&tree.patches, PatchStage::PostBuild, "post-build") {
+        eprintln!("{banner}");
+    }
     apply_stage(&tree.patches, PatchStage::PostBuild, &config.work_root)?;
     phases.mark("patch-postbuild");
 
@@ -3168,18 +3174,15 @@ fn render_phase_cmd(phase: &Phase) -> String {
     }
 }
 
-/// Emit a one-line banner for a patch stage when at least one patch
-/// in the series targets it. Silent when the stage has no patches,
-/// so quiet recipes stay quiet.
-fn log_patch_stage(
+/// The one-line banner for a patch stage, or `None` when no patch in the
+/// series targets it, so quiet recipes stay quiet.
+fn patch_stage_banner(
     series: &autobuilder_patch::PatchSeries,
     stage: PatchStage,
     label: &str,
-) {
+) -> Option<String> {
     let n = series.patches.iter().filter(|p| p.stage == stage).count();
-    if n > 0 {
-        eprintln!("autobuilder-core: applying {n} {label} patch(es)");
-    }
+    (n > 0).then(|| format!("autobuilder-core: applying {n} {label} patch(es)"))
 }
 
 /// A probe's `[probe_args]`, with the `[build] makefile` selection flag
@@ -6981,5 +6984,23 @@ mod build_plan_env_tests {
     fn rust_default_features_reach_the_probe_inverted() {
         assert_eq!(no_default_features_seen(""), vec![false]);
         assert_eq!(no_default_features_seen("\n[rust]\ndefault_features = false\n"), vec![true]);
+    }
+}
+
+#[cfg(test)]
+mod patch_banner_tests {
+    use super::*;
+
+    #[test]
+    fn a_patch_stage_banner_counts_only_its_own_stage() {
+        let entry = |stage| autobuilder_patch::PatchEntry { file: PathBuf::from("p.patch"), stage, strip: 1 };
+        let series = autobuilder_patch::PatchSeries {
+            patches: vec![entry(PatchStage::Build), entry(PatchStage::Build), entry(PatchStage::PreProbe)],
+        };
+        assert_eq!(
+            patch_stage_banner(&series, PatchStage::Build, "build").as_deref(),
+            Some("autobuilder-core: applying 2 build patch(es)")
+        );
+        assert_eq!(patch_stage_banner(&series, PatchStage::PostBuild, "post-build"), None);
     }
 }
