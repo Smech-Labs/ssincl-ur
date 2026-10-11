@@ -333,3 +333,134 @@ fn verify_all_file_without_the_crates_package_is_a_hard_error() {
     assert_eq!(code, Some(3), "stdout={stdout} stderr={stderr}");
     assert!(stderr.contains("no mutants"), "stderr: {stderr}");
 }
+
+fn verify_one(schedule: &str, crate_id: &str, outcomes: &str) -> (Option<i32>, String, String) {
+    run(&[
+        "verify",
+        "--schedule",
+        schedule,
+        "--crate",
+        crate_id,
+        "--outcomes",
+        outcomes,
+    ])
+}
+
+#[test]
+fn help_exits_zero_on_stdout() {
+    for flag in ["--help", "-h", "help"] {
+        let (code, stdout, _) = run(&[flag]);
+        assert_eq!(code, Some(0), "{flag}");
+        assert!(stdout.contains("Usage"), "{flag}: {stdout}");
+    }
+}
+
+#[test]
+fn unknown_subcommand_exits_two() {
+    let (code, _, stderr) = run(&["bogus"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("unknown subcommand: bogus"), "stderr: {stderr}");
+}
+
+#[test]
+fn missing_required_flags_exit_two() {
+    let (code, _, stderr) = run(&["verify", "--schedule", "s.toml", "--outcomes", "o.json"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("all required"), "stderr: {stderr}");
+    let (code, _, stderr) = run(&["verify-all", "--schedule", "s.toml"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("verify-all"), "stderr: {stderr}");
+}
+
+#[test]
+fn unexpected_flag_exits_two() {
+    let (code, _, stderr) = run(&["verify", "--bogus", "x"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("unexpected arg '--bogus'"), "stderr: {stderr}");
+    let (code, _, stderr) = run(&["verify-all", "--outcomes", "x"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("unexpected arg '--outcomes'"), "stderr: {stderr}");
+}
+
+#[test]
+fn flag_without_value_exits_two() {
+    let (code, _, stderr) = run(&["verify-all", "--outcomes-dir", "d", "--schedule"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("--schedule needs a value"), "stderr: {stderr}");
+}
+
+#[test]
+fn nonexistent_schedule_exits_three() {
+    let outcomes = write_outcomes(&[("pkg-sign", 1, 0, 0, 0)]);
+    let (code, _, stderr) = verify_one(
+        "/nonexistent/schedule.toml",
+        "pkg-sign",
+        outcomes.path().to_str().unwrap(),
+    );
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("i/o error"), "stderr: {stderr}");
+}
+
+#[test]
+fn malformed_schedule_exits_three() {
+    let mut schedule = NamedTempFile::new().unwrap();
+    schedule.write_all(b"[[crate]\nid = ").unwrap();
+    let outcomes = write_outcomes(&[("pkg-sign", 1, 0, 0, 0)]);
+    let (code, _, stderr) = verify_one(
+        schedule.path().to_str().unwrap(),
+        "pkg-sign",
+        outcomes.path().to_str().unwrap(),
+    );
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("failed to parse schedule"), "stderr: {stderr}");
+}
+
+#[test]
+fn nonexistent_outcomes_exits_three_for_verify() {
+    let schedule = write_schedule(&[("pkg-sign", 80)]);
+    let (code, _, stderr) = verify_one(
+        schedule.path().to_str().unwrap(),
+        "pkg-sign",
+        "/nonexistent/outcomes.json",
+    );
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("i/o error"), "stderr: {stderr}");
+}
+
+#[test]
+fn crate_absent_from_outcomes_exits_three_with_no_mutants() {
+    let schedule = write_schedule(&[("pkg-sign", 80), ("pkg-tar", 80)]);
+    let outcomes = write_outcomes(&[("pkg-sign", 3, 0, 0, 0)]);
+    let (code, _, stderr) = verify_one(
+        schedule.path().to_str().unwrap(),
+        "pkg-tar",
+        outcomes.path().to_str().unwrap(),
+    );
+    assert_eq!(code, Some(3));
+    assert!(stderr.contains("no mutants"), "stderr: {stderr}");
+}
+
+#[test]
+fn only_unviable_outcomes_fail_with_na_rate() {
+    let schedule = write_schedule(&[("pkg-sign", 0)]);
+    let outcomes = write_outcomes(&[("pkg-sign", 0, 0, 4, 0)]);
+    let (code, stdout, _) = verify_one(
+        schedule.path().to_str().unwrap(),
+        "pkg-sign",
+        outcomes.path().to_str().unwrap(),
+    );
+    assert_eq!(code, Some(1), "stdout: {stdout}");
+    assert!(stdout.contains("kill=n/a"), "stdout: {stdout}");
+    assert!(stdout.contains("FAIL"), "stdout: {stdout}");
+}
+
+#[test]
+fn verify_all_failure_prints_fail_verdict() {
+    let outcomes_dir = TempDir::new().unwrap();
+    let low = write_outcomes(&[("pkg-sign", 1, 9, 0, 0)]);
+    std::fs::copy(low.path(), outcomes_dir.path().join("pkg-sign.json")).unwrap();
+    let (code, stdout, _) = verify_all_in(outcomes_dir.path(), &[("pkg-sign", 80)]);
+    assert_eq!(code, Some(1), "stdout: {stdout}");
+    assert!(stdout.contains("kill=10.0%"), "stdout: {stdout}");
+    assert!(stdout.contains("verdict: FAIL (0/1 crates pass)"), "stdout: {stdout}");
+}

@@ -4,7 +4,6 @@ use serde::Deserialize;
 
 use crate::error::Error;
 
-/// Parsed `ci/schedule.toml` -- the per-crate gate contract.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
@@ -12,12 +11,7 @@ pub struct Schedule {
     pub crates: Vec<CrateTarget>,
 }
 
-/// One `[[crate]]` entry in `ci/schedule.toml`.
-///
-/// Only fields the gate runner needs for verdict computation are
-/// deserialized; `path`, `frequency`, `max_run_seconds`, `description`
-/// and `classification` are left for a CI driver that does not exist
-/// yet. Unknown fields are tolerated for forward compatibility.
+/// Other `[[crate]]` keys belong to the (unbuilt) CI driver and are ignored.
 #[derive(Debug, Deserialize)]
 pub struct CrateTarget {
     pub id: String,

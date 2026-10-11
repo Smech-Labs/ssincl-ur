@@ -1,25 +1,8 @@
-//! Mutation gate runner.
-//!
-//! Reads the per-crate kill-rate targets declared in
-//! `test-mutation/ci/schedule.toml` and a cargo-mutants `outcomes.json`
-//! export, then emits a verdict per crate. Used by CI (gating PR /
-//! push-to-main) and by humans running the gate locally; both paths
-//! consume the same library.
-//!
-//! Entry points:
-//!
-//! - [`load_schedule`] -- parse `ci/schedule.toml`.
-//! - [`parse_outcomes`] -- parse one cargo-mutants `outcomes.json`.
-//! - [`verify_crate`] -- compare one crate's outcomes against its target.
-//! - [`verify_all`] -- run [`verify_crate`] across every crate in the
-//!   schedule, reading per-crate outcomes files from a directory.
-//!
-//! Kill-rate denominator excludes `Unviable` mutants; `Timeout` counts
-//! as missed (a hung suite did not catch the mutant):
-//!
-//! ```text
-//! kill_rate = caught / (caught + missed + timeout) * 100
-//! ```
+//! Mutation gate runner: checks cargo-mutants `outcomes.json` against
+//! the kill-rate targets in `test-mutation/ci/schedule.toml`.
+//! kill_rate = caught / (caught + missed + timeout) * 100; Unviable is excluded.
+
+#![forbid(unsafe_code)]
 
 mod config;
 mod error;

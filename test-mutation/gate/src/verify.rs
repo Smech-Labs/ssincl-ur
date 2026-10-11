@@ -4,18 +4,15 @@ use crate::config::Schedule;
 use crate::error::Error;
 use crate::outcomes::{Counts, Outcomes, parse_outcomes};
 
-/// Verdict for one crate.
 #[derive(Debug, Clone)]
 pub struct CrateVerdict {
     pub id: String,
     pub target: u32,
     pub counts: Counts,
-    /// `None` when there were no scored mutants (Counts::kill_rate -> None).
     pub kill_rate: Option<f64>,
     pub passed: bool,
 }
 
-/// Verdict across every crate in a schedule.
 #[derive(Debug)]
 pub struct Verdict {
     pub crates: Vec<CrateVerdict>,

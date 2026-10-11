@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+#![forbid(unsafe_code)]
+
+use std::path::Path;
 use std::process::ExitCode;
 
 use test_mutation_gate::{
@@ -64,46 +66,51 @@ fn run(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
 }
 
 fn cmd_verify(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
-    let mut schedule: Option<PathBuf> = None;
-    let mut crate_id: Option<String> = None;
-    let mut outcomes: Option<PathBuf> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--schedule" => schedule = iter.next().map(PathBuf::from),
-            "--crate" => crate_id = iter.next().cloned(),
-            "--outcomes" => outcomes = iter.next().map(PathBuf::from),
-            other => return arg_err(format!("verify: unexpected arg '{other}'")),
-        }
-    }
-    let (Some(schedule), Some(crate_id), Some(outcomes)) = (schedule, crate_id, outcomes) else {
-        return arg_err("verify: --schedule, --crate, --outcomes all required".into());
+    let flags = match take_flags("verify", args, &["--schedule", "--crate", "--outcomes"]) {
+        Ok(f) => f,
+        Err(msg) => return arg_err(msg),
     };
-    let schedule = load_schedule(&schedule)?;
-    let outcomes = parse_outcomes(&outcomes)?;
-    let verdict = verify_crate(&crate_id, &outcomes, &schedule)?;
+    let [schedule, crate_id, outcomes] = &flags[..] else {
+        unreachable!()
+    };
+    let schedule = load_schedule(Path::new(schedule))?;
+    let outcomes = parse_outcomes(Path::new(outcomes))?;
+    let verdict = verify_crate(crate_id, &outcomes, &schedule)?;
     print_crate(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
 }
 
 fn cmd_verify_all(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
-    let mut schedule: Option<PathBuf> = None;
-    let mut outcomes_dir: Option<PathBuf> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--schedule" => schedule = iter.next().map(PathBuf::from),
-            "--outcomes-dir" => outcomes_dir = iter.next().map(PathBuf::from),
-            other => return arg_err(format!("verify-all: unexpected arg '{other}'")),
-        }
-    }
-    let (Some(schedule), Some(outcomes_dir)) = (schedule, outcomes_dir) else {
-        return arg_err("verify-all: --schedule and --outcomes-dir both required".into());
+    let flags = match take_flags("verify-all", args, &["--schedule", "--outcomes-dir"]) {
+        Ok(f) => f,
+        Err(msg) => return arg_err(msg),
     };
-    let schedule = load_schedule(&schedule)?;
-    let verdict = verify_all(&schedule, &outcomes_dir)?;
+    let [schedule, outcomes_dir] = &flags[..] else {
+        unreachable!()
+    };
+    let schedule = load_schedule(Path::new(schedule))?;
+    let verdict = verify_all(&schedule, Path::new(outcomes_dir))?;
     print_all(&verdict);
     Ok(if verdict.passed { 0 } else { 1 })
+}
+
+/// Every flag in `names` is required and takes one value; returned in `names` order.
+fn take_flags(cmd: &str, args: &[String], names: &[&str]) -> Result<Vec<String>, String> {
+    let mut values: Vec<Option<String>> = vec![None; names.len()];
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let Some(i) = names.iter().position(|n| n == arg) else {
+            return Err(format!("{cmd}: unexpected arg '{arg}'"));
+        };
+        let Some(value) = iter.next() else {
+            return Err(format!("{cmd}: {arg} needs a value"));
+        };
+        values[i] = Some(value.clone());
+    }
+    values
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("{cmd}: {} all required", names.join(", ")))
 }
 
 fn print_all(verdict: &Verdict) {

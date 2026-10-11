@@ -5,7 +5,6 @@ use serde::Deserialize;
 
 use crate::error::Error;
 
-/// Aggregated outcome counts for one crate.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
     pub caught: u32,
@@ -31,7 +30,6 @@ impl Counts {
     }
 }
 
-/// Per-crate outcome aggregates, keyed by package id.
 #[derive(Debug, Default)]
 pub struct Outcomes {
     pub by_package: BTreeMap<String, Counts>,

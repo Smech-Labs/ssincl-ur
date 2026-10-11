@@ -271,3 +271,42 @@ fn real_cargo_mutants_27_1_outcomes_parse() {
     );
     assert_eq!(c.scored(), 5);
 }
+
+#[test]
+fn schedule_find_hits_a_middle_entry() {
+    let mut f = NamedTempFile::new().unwrap();
+    for (id, t) in [("a", 10), ("b", 20), ("c", 30)] {
+        writeln!(f, "[[crate]]\nid = \"{id}\"\nkill_rate_target = {t}\n").unwrap();
+    }
+    let s = load_schedule(f.path()).unwrap();
+    assert_eq!(s.find("b").unwrap().kill_rate_target, 20);
+    assert!(s.find("d").is_none());
+}
+
+#[test]
+fn load_schedule_reports_io_and_parse_errors() {
+    let err = load_schedule(std::path::Path::new("/nonexistent/schedule.toml")).unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::Io { .. }), "{err:?}");
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(b"[[crate]]\nid = 7\n").unwrap();
+    let err = load_schedule(f.path()).unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::ParseSchedule { .. }), "{err:?}");
+}
+
+#[test]
+fn parse_outcomes_reports_io_error() {
+    let err = parse_outcomes(std::path::Path::new("/nonexistent/outcomes.json")).unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::Io { .. }), "{err:?}");
+}
+
+#[test]
+fn verify_crate_without_outcomes_for_the_crate_is_no_mutants() {
+    let schedule = Schedule {
+        crates: vec![CrateTarget {
+            id: "p".into(),
+            kill_rate_target: 80,
+        }],
+    };
+    let err = verify_crate("p", &Outcomes::default(), &schedule).unwrap_err();
+    assert!(matches!(err, test_mutation_gate::Error::NoMutants { .. }), "{err:?}");
+}
