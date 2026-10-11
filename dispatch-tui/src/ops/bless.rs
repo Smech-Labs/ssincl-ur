@@ -288,14 +288,14 @@ fn attested(witness_root: &Path, stage1: &str, stage2: &str) -> Result<bool, Err
         let get = |table: &str, key: &str| -> Option<String> {
             v.get(table)?.get(key)?.as_str().map(str::to_string)
         };
-        let fail = v
+        let passed = v
             .get("attestation")
             .and_then(|a| a.get("recipes_fail"))
             .and_then(toml::Value::as_integer)
-            .unwrap_or(-1);
+            == Some(0);
         if get("verifier", "stage1_repo").as_deref() == Some(stage1)
             && get("verifier", "stage2_repo").as_deref() == Some(stage2)
-            && fail == 0
+            && passed
         {
             return Ok(true);
         }
@@ -497,4 +497,30 @@ pub fn apply(
         });
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_api_steps_are_layout_calls() {
+        let p = PathBuf::from("/x");
+        let s = |s: &str| s.to_string();
+        let attest = Step::Attest { stage1: s("a"), stage2: s("b"), restore: None };
+        assert!(attest.is_layout());
+        assert!(Step::Repoint { repo: s("r"), from: s("a") }.is_layout());
+        assert!(!Step::Bless { path: p.clone(), tip: s("b") }.is_layout());
+        assert!(!Step::ScratchFloor { path: p.clone(), from: s("a") }.is_layout());
+        assert!(!Step::BumpFloor { path: p, from: s("a") }.is_layout());
+    }
+
+    #[test]
+    fn a_target_that_cannot_be_statted_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.toml");
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        replace_file(&path, "x\n").unwrap_err();
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    }
 }

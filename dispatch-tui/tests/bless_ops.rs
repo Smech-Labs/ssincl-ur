@@ -441,3 +441,146 @@ fn a_failed_repoint_leaves_the_daemon_configs_for_a_resume() {
         resumed.steps
     );
 }
+
+#[test]
+fn each_step_is_announced_before_it_is_applied() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let p = plan(&d, &topo);
+    let mut said = Vec::new();
+    bless::apply(&Fake::new(), &p, &mut |m| said.push(m.to_string())).expect("applies");
+    let cfg = d.layout().config_file("x").parent().unwrap().to_path_buf();
+    let expect = [
+        "attest Buildroot-9.2 -> Buildroot-9.3 (restoring Buildroot-9.2 to the topology for the call, then removing it)".to_string(),
+        format!("record Buildroot-9.3 in {}", cfg.join("blessed-bases.list").display()),
+        "repoint Sandcastle-Base off Buildroot-8.5".to_string(),
+        format!(
+            "scratch_buildroot_repo Buildroot-8.5 -> the tip, in {}",
+            cfg.join("dispatch.toml").display()
+        ),
+        format!(
+            "bump-watcher floor Buildroot-8.5 -> the tip, in {}",
+            cfg.join("bump-watcher.toml").display()
+        ),
+    ];
+    let announced: Vec<&String> = said.iter().filter(|m| !m.starts_with("  ")).collect();
+    assert_eq!(announced, expect.iter().collect::<Vec<_>>(), "{said:?}");
+    assert_eq!(p.steps.iter().map(Step::describe).collect::<Vec<_>>(), expect);
+}
+
+#[test]
+fn an_attest_for_a_round_still_in_the_topology_names_no_restore() {
+    let step = Step::Attest {
+        stage1: "Buildroot-9.2".into(),
+        stage2: "Buildroot-9.3".into(),
+        restore: None,
+    };
+    assert_eq!(step.describe(), "attest Buildroot-9.2 -> Buildroot-9.3");
+}
+
+#[test]
+fn a_plan_without_a_scratch_floor_step_needs_no_restart() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    d.config("dispatch.toml", "scratch_buildroot_repo = \"Buildroot-9.3\"\n");
+    let p = plan(&d, &topo);
+    assert!(!p.steps.is_empty());
+    assert!(!p.needs_restart(), "{:?}", p.steps);
+}
+
+#[test]
+fn absent_daemon_configs_plan_no_config_steps() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    std::fs::remove_file(d.layout().config_file("dispatch.toml")).unwrap();
+    std::fs::remove_file(d.layout().config_file("bump-watcher.toml")).unwrap();
+    let p = plan(&d, &topo);
+    assert!(
+        !p.steps
+            .iter()
+            .any(|s| matches!(s, Step::ScratchFloor { .. } | Step::BumpFloor { .. })),
+        "{:?}",
+        p.steps
+    );
+}
+
+#[test]
+fn an_unreadable_config_refuses_the_plan() {
+    for file in ["dispatch.toml", "bump-watcher.toml", "blessed-bases.list"] {
+        let d = Dep::new();
+        let topo = converged(&d);
+        let path = d.layout().config_file(file);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let e = bless::plan(&d.layout(), &topo, 9, None).unwrap_err().to_string();
+        assert!(e.contains(file), "{file}: {e}");
+    }
+}
+
+#[test]
+fn a_trailing_comment_in_the_blessed_list_is_not_the_outgoing_tip() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    d.config("blessed-bases.list", "Buildroot-8.5\n# keep 8.5 until the audit\n");
+    let p = plan(&d, &topo);
+    assert_eq!(p.outgoing.as_deref(), Some("Buildroot-8.5"));
+}
+
+#[test]
+fn a_blessed_list_without_a_final_newline_gets_the_tip_on_its_own_line() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    d.config("blessed-bases.list", "Buildroot-8.5");
+    bless::apply(&Fake::new(), &plan(&d, &topo), &mut |_| {}).expect("applies");
+    assert_eq!(d.read("blessed-bases.list"), "Buildroot-8.5\nBuildroot-9.3\n");
+}
+
+#[test]
+fn a_blessed_list_that_is_not_text_is_left_alone() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let p = plan(&d, &topo);
+    let path = d.layout().config_file("blessed-bases.list");
+    std::fs::write(&path, b"Buildroot-8.5\n\xff\n").unwrap();
+    bless::apply(&Fake::new(), &p, &mut |_| {}).unwrap_err();
+    assert_eq!(std::fs::read(&path).unwrap(), b"Buildroot-8.5\n\xff\n");
+}
+
+#[test]
+fn a_temp_path_that_cannot_be_cleared_stops_the_write() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let p = plan(&d, &topo);
+    let tmp = d.layout().config_file("blessed-bases.tmp-bless");
+    std::fs::create_dir_all(tmp.join("inner")).unwrap();
+    let e = bless::apply(&Fake::new(), &p, &mut |_| {}).unwrap_err().to_string();
+    assert!(e.contains("os error 21"), "{e}");
+}
+
+/// The lowest holding triple wins, and a stale round before it does not count.
+#[test]
+fn the_tip_is_the_first_triple_that_holds_past_a_moving_round() {
+    for (payloads, tip) in [
+        (["a", "z", "z", "z", "z"], "Buildroot-9.4"),
+        (["z", "a", "z", "z", "z"], "Buildroot-9.5"),
+    ] {
+        let d = Dep::new();
+        for (n, pl) in payloads.iter().enumerate() {
+            d.round(&format!("Buildroot-9.{}", n + 1), pl);
+        }
+        d.config("blessed-bases.list", "Buildroot-8.5\n");
+        let topo = d.topology("");
+        let p = plan(&d, &topo);
+        assert_eq!(p.tip, tip, "{payloads:?}");
+    }
+}
+
+#[test]
+fn a_forced_tip_is_honoured_or_refused() {
+    let d = Dep::new();
+    let topo = converged(&d);
+    let p = bless::plan(&d.layout(), &topo, 9, Some(3)).expect("round 3 holds");
+    assert_eq!(p.tip, "Buildroot-9.3");
+    let e = bless::plan(&d.layout(), &topo, 9, Some(7)).unwrap_err().to_string();
+    assert!(e.contains("has not converged"), "{e}");
+}
