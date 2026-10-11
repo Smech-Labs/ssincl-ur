@@ -1789,6 +1789,8 @@ mod tests {
         assert!(!out.chars().any(|c| c.is_control() && c != '\t'), "{out:?}");
         assert_eq!(out, "ok\\x{1b}]52;c;aGk=\\x{07}\\x{1b}[2Kclean\tcol\\x{9b}\\x{7f}");
         assert!(matches!(escape_controls("plain \u{e9}"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(escape_controls("no tab \x1b[2K"), "no tab \\x{1b}[2K");
+        assert!(matches!(escape_controls("a\tb"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]
