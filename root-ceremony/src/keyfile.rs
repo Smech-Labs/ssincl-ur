@@ -286,6 +286,13 @@ mod tests {
     }
 
     #[test]
+    fn the_cost_caps_themselves_are_accepted() {
+        let f = seal(&key(), b"pw", CHEAP).unwrap();
+        let at_cap = KeyFile { m_kib: MAX_M_KIB, t: MAX_T, p: MAX_P, ..f };
+        assert_eq!(KeyFile::parse(&at_cap.to_text()).unwrap(), at_cap);
+    }
+
+    #[test]
     fn kdf_parameters_argon2_refuses_are_a_key_file_error() {
         let f = seal(&key(), b"pw", CHEAP).unwrap();
         let bad = KeyFile { m_kib: 1, ..f };
