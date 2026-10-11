@@ -653,27 +653,58 @@ fn pkgconfig_provides_for(
     PkgconfigProvides::scan(&roots)
 }
 
-fn built_and_inputs<'a>(
+/// The recipe a build-dep entry names. A `name/subpkg` coordinate
+/// (`dbus/config`, `iso-codes/lang/fr`) orders on its recipe; kept whole,
+/// it matched no registry-mate and blocked its consumer forever unless a
+/// floor repo happened to have a `pkgs/<name>/<subpkg>` directory. A
+/// `pkgconfig:` capability is not a package and stays whole.
+fn dep_recipe(dep: &RecipeName) -> RecipeName {
+    let s = dep.as_str();
+    if s.starts_with("pkgconfig:") {
+        return dep.clone();
+    }
+    match s.split_once('/') {
+        Some((name, _)) => RecipeName::from(name),
+        None => dep.clone(),
+    }
+}
+
+fn recipe_deps(deps: &[RecipeName]) -> Vec<RecipeName> {
+    deps.iter().map(dep_recipe).collect()
+}
+
+/// Per-recipe build-deps with coordinates reduced to recipe names, owned
+/// so [`PlanInput`] can borrow them.
+struct RegistryDeps<'a> {
+    rows: Vec<(&'a RecipeName, Vec<RecipeName>, Vec<RecipeName>)>,
+}
+
+impl RegistryDeps<'_> {
+    fn inputs(&self) -> Vec<PlanInput<'_>> {
+        self.rows
+            .iter()
+            .map(|(name, needed, host)| PlanInput { name, build_deps: needed, host_deps: host })
+            .collect()
+    }
+}
+
+fn built_and_deps<'a>(
     registry: &'a Registry,
     stage_root: &Path,
     arch: &str,
-) -> (BTreeSet<&'a RecipeName>, Vec<PlanInput<'a>>) {
+) -> (BTreeSet<&'a RecipeName>, RegistryDeps<'a>) {
     let built: BTreeSet<&RecipeName> = registry
         .recipes
         .values()
         .filter(|r| recipe_built_at_nvr(stage_root, r.name.as_str(), &r.version, r.release, arch))
         .map(|r| &r.name)
         .collect();
-    let inputs: Vec<PlanInput<'a>> = registry
+    let rows = registry
         .recipes
         .values()
-        .map(|r| PlanInput {
-            name: &r.name,
-            build_deps: &r.build_deps_needed,
-            host_deps: &r.build_deps_host_only,
-        })
+        .map(|r| (&r.name, recipe_deps(&r.build_deps_needed), recipe_deps(&r.build_deps_host_only)))
         .collect();
-    (built, inputs)
+    (built, RegistryDeps { rows })
 }
 
 /// Adapter the driver calls: build the planner inputs + built-state
@@ -687,7 +718,8 @@ pub fn plan_registry(
     arch: &str,
     consumed_roots: &[PathBuf],
 ) -> ConvergencePlan {
-    let (built, inputs) = built_and_inputs(registry, stage_root, arch);
+    let (built, deps) = built_and_deps(registry, stage_root, arch);
+    let inputs = deps.inputs();
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     plan_with_available(
         &inputs,
@@ -776,7 +808,8 @@ pub fn convergence_status(
     backoff: &BackoffCfg,
     consumed_roots: &[PathBuf],
 ) -> ConvergenceStatus {
-    let (built, inputs) = built_and_inputs(registry, stage_root, arch);
+    let (built, deps) = built_and_deps(registry, stage_root, arch);
+    let inputs = deps.inputs();
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     let avail = |n: &RecipeName| available_in_consumed(consumed_roots, &pkgconfig, n);
     let plan = plan_with_available(&inputs, |n| built.contains(n), avail);
@@ -787,15 +820,12 @@ pub fn convergence_status(
         .blocked
         .iter()
         .map(|name| {
-            let r = &registry.recipes[name];
-            let needed = r
-                .build_deps_needed
-                .iter()
-                .filter(|d| !built.contains(d) && !avail(d));
+            let r = by_name[name];
+            let needed = r.build_deps.iter().filter(|d| !built.contains(d) && !avail(d));
             let host = r
-                .build_deps_host_only
+                .host_deps
                 .iter()
-                .filter(|d| !host_dep_satisfied(d, &r.name, &by_name, &built, &avail));
+                .filter(|d| !host_dep_satisfied(d, r.name, &by_name, &built, &avail));
             let waiting_on = needed
                 .chain(host)
                 .map(|d| d.as_str().to_string())
@@ -950,7 +980,7 @@ pub fn dep_fingerprint(
                 rec.build_deps_needed
                     .iter()
                     .chain(rec.build_deps_host_only.iter())
-                    .cloned()
+                    .map(dep_recipe)
                     .collect()
             })
             .unwrap_or_default()
@@ -2070,6 +2100,34 @@ mod tests {
         ];
         let p = plan_with_available(&inputs, |_| false, |_| true);
         assert_eq!(p.buildable, names(&["a", "b"]));
+        assert!(p.blocked.is_empty());
+    }
+
+    #[test]
+    fn dep_recipe_reduces_a_coordinate_to_its_recipe() {
+        let r = |s: &str| dep_recipe(&RecipeName::from(s)).as_str().to_string();
+        assert_eq!(r("iso-codes/lang/fr"), "iso-codes");
+        assert_eq!(r("dbus/config"), "dbus");
+        assert_eq!(r("zlib"), "zlib");
+        assert_eq!(r("pkgconfig:glib-2.0"), "pkgconfig:glib-2.0");
+    }
+
+    /// ki18n host_only = ["iso-codes/lang/fr"]: iso-codes is a built
+    /// registry-mate absent from every floor repo. Kept whole, the
+    /// coordinate matched no recipe and ki18n sat blocked forever.
+    #[test]
+    fn a_coordinate_on_a_built_registry_mate_unblocks() {
+        let iso = RecipeName::from("iso-codes");
+        let ki18n = RecipeName::from("ki18n");
+        let empty: Vec<RecipeName> = Vec::new();
+        let host = recipe_deps(&names(&["iso-codes/lang/fr"]));
+        let needed = recipe_deps(&names(&["iso-codes/dev"]));
+        let inputs = vec![
+            PlanInput { name: &iso, build_deps: &empty, host_deps: &empty },
+            PlanInput { name: &ki18n, build_deps: &needed, host_deps: &host },
+        ];
+        let p = plan_with_available(&inputs, |n| *n == iso, |_| false);
+        assert_eq!(p.buildable, names(&["ki18n"]));
         assert!(p.blocked.is_empty());
     }
 
