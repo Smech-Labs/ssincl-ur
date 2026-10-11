@@ -533,4 +533,14 @@ mod tests {
             "error should name the pointer: {err}"
         );
     }
+
+    #[test]
+    fn a_chain_counts_every_shadowed_manifest() {
+        let t = tempfile::tempdir().unwrap();
+        let (base, common) = (t.path().join("Base"), t.path().join("Common"));
+        repo(&base, &[("bash", "5.3", 1), ("expect", "5.45", 1)]);
+        repo(&common, &[("bash", "5.3", 2), ("expect", "5.45", 2)]);
+        assert_eq!(RepoChain::load(&[base.clone(), common]).unwrap().shadowed(), 2);
+        assert_eq!(RepoChain::load(&[base]).unwrap().shadowed(), 0);
+    }
 }
