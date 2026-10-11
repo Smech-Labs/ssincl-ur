@@ -219,6 +219,30 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn the_file_store_reads_back_the_lag_it_recorded() {
+        let dir = tempdir().unwrap();
+        let fs = FileStore::new(dir.path());
+        assert_eq!(fs.prior_status("repo").available, None);
+        let w = StatusWrite {
+            last_poll: 100,
+            outcome: "submitted",
+            detail: "d",
+            flagged: false,
+            consecutive_failures: 0,
+            available: Some("1.2.3"),
+            behind_since: Some(90),
+            target: Some("01TGT"),
+        };
+        fs.write_status("repo", &w).unwrap();
+        let p = fs.prior_status("repo");
+        assert_eq!(p.available.as_deref(), Some("1.2.3"));
+        assert_eq!(p.behind_since, Some(90));
+        assert_eq!(p.target.as_deref(), Some("01TGT"));
+        assert_eq!(p.base_recipe_hash, None);
+        assert!(!p.regenerate_requested);
+    }
+
+    #[test]
     fn load_returns_none_when_missing() {
         let dir = tempdir().unwrap();
         assert_eq!(load(dir.path(), "bash").unwrap(), None);
