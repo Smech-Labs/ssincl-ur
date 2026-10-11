@@ -499,8 +499,7 @@ pub fn run_with_progress(
             merge_output_files(&outputs, &arch_neutral_for(&tree.overrides.classify));
         let detected: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
         let lua_result = crate::lua_classify::run_lua_classify(script, &all_files, &detected)?;
-        if !lua_result.packages.is_empty() {
-            let moved = reclassify_lua_packages(&mut subpackages, lua_result.packages);
+        if let Some(moved) = reclassify_lua_packages(&mut subpackages, lua_result.packages) {
             eprintln!(
                 "autobuilder-core: {} reclassified {} file(s) into {} subpackage(s): {}",
                 script.name,
@@ -2835,7 +2834,10 @@ fn arch_specific_for(overrides: &ClassifyOverrides) -> ArchSpecific {
 fn reclassify_lua_packages(
     subpackages: &mut BTreeMap<String, Vec<FileEntry>>,
     lua_packages: BTreeMap<String, Vec<FileEntry>>,
-) -> usize {
+) -> Option<usize> {
+    if lua_packages.is_empty() {
+        return None;
+    }
     let mut moved = 0;
     for (name, files) in lua_packages {
         for file in files {
@@ -2851,7 +2853,7 @@ fn reclassify_lua_packages(
         }
     }
     subpackages.retain(|_, files| !files.is_empty());
-    moved
+    Some(moved)
 }
 
 /// Apply `[[permissions]]` mode overrides onto the classified staged
@@ -3690,7 +3692,7 @@ mod classify_outputs_tests {
 
         let moved = reclassify_lua_packages(&mut sp, lua_packages);
 
-        assert_eq!(moved, 2);
+        assert_eq!(moved, Some(2));
         assert_eq!(sp["lib"].len(), 1);
         assert_eq!(sp["lib"][0].path(), "/usr/lib/libunrelated.so.1");
         assert_eq!(sp["system"][0].path(), "/usr/lib/libboost_system.so.1.90.0");
@@ -3708,6 +3710,16 @@ mod classify_outputs_tests {
 
         assert!(!sp.contains_key("lib"));
         assert_eq!(sp["system"].len(), 1);
+    }
+
+    #[test]
+    fn reclassify_lua_packages_without_claims_touches_nothing() {
+        let mut sp = BTreeMap::new();
+        sp.insert("lib".to_string(), vec![reg("/usr/lib/libx.so.1")]);
+        sp.insert("empty".to_string(), Vec::new());
+        let before = sp.clone();
+        assert_eq!(reclassify_lua_packages(&mut sp, BTreeMap::new()), None);
+        assert_eq!(sp, before);
     }
 
     fn write_file(staging: &std::path::Path, install: &str, bytes: &[u8]) {
