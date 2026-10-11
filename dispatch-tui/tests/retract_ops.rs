@@ -449,3 +449,13 @@ fn a_malformed_archive_json_is_a_wire_error_not_an_empty_repo() {
         other => panic!("expected a wire error, got {other:?}"),
     }
 }
+
+#[test]
+fn an_archive_that_cannot_be_read_refuses_the_lookup() {
+    let f = fixture();
+    let archive = f.root.join("metadata/archive.json");
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::create_dir(&archive).unwrap();
+    let e = retract::lookup(&f.root, "openssl").unwrap_err().to_string();
+    assert!(e.contains("archive.json"), "{e}");
+}

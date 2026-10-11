@@ -439,3 +439,41 @@ fn hand_back(meta: &Path, since: std::time::SystemTime) {
         let _ = std::os::unix::fs::chown(e.path(), Some(dir.uid()), Some(dir.gid()));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, SystemTime};
+
+    fn other_group(mine: u32) -> Option<u32> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("Groups:"))?;
+        line.split_whitespace()
+            .filter_map(|g| g.parse().ok())
+            .find(|&g| g != mine)
+    }
+
+    #[test]
+    fn only_files_the_roll_touched_go_back_to_the_metadata_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path();
+        let mine = std::fs::metadata(meta).unwrap().gid();
+        let Some(group) = other_group(mine) else {
+            return;
+        };
+        std::os::unix::fs::chown(meta, None, Some(group)).unwrap();
+        let since = SystemTime::now() - Duration::from_secs(60);
+        std::fs::write(meta.join("targets.json"), "{}").unwrap();
+        let old = std::fs::File::create(meta.join("1.root.json")).unwrap();
+        old.set_modified(since - Duration::from_secs(3600)).unwrap();
+        drop(old);
+        std::fs::create_dir(meta.join("sub")).unwrap();
+
+        hand_back(meta, since);
+        let gid = |n: &str| std::fs::metadata(meta.join(n)).unwrap().gid();
+        assert_eq!(gid("targets.json"), group);
+        assert_eq!(gid("1.root.json"), mine);
+        assert_eq!(gid("sub"), mine);
+    }
+}
