@@ -396,6 +396,13 @@ mod tests {
     }
 
     #[test]
+    fn common_outranks_base_outranks_the_rest_alphabetically() {
+        let mut names = vec!["zeta", "base", "alpha", "common"];
+        names.sort_by_key(|n| rank(n));
+        assert_eq!(names, ["common", "base", "alpha", "zeta"]);
+    }
+
+    #[test]
     fn built_in_prefers_the_higher_precedence_registry() {
         // Both registries build bash. The chain resolves common's, so that is
         // the recipe the view links a set member to.
