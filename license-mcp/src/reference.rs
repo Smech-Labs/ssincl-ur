@@ -57,17 +57,7 @@ pub fn seed(dir: &Path, url: &str, sha256: &str) -> Result<Seeded, Error> {
         url: url.to_string(),
         reason: e.to_string(),
     })?;
-    let mut body = Vec::new();
-    resp.into_reader()
-        .take(MAX_TARBALL_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| Error::Fetch {
-            url: url.to_string(),
-            reason: e.to_string(),
-        })?;
-    if body.len() as u64 > MAX_TARBALL_BYTES {
-        return Err(too_large(url, "tarball", MAX_TARBALL_BYTES));
-    }
+    let body = read_capped(resp.into_reader(), MAX_TARBALL_BYTES, url, "tarball")?;
     seed_from_bytes(&body, sha256, dir, url)
 }
 
@@ -124,11 +114,7 @@ pub fn seed_from_tarball<R: Read>(reader: R, dir: &Path, url: &str) -> Result<us
         let Some(name) = text_name(&entry.path().map_err(fetch_err)?) else {
             continue;
         };
-        let mut body = Vec::new();
-        (&mut entry).take(MAX_TEXT_BYTES + 1).read_to_end(&mut body).map_err(fetch_err)?;
-        if body.len() as u64 > MAX_TEXT_BYTES {
-            return Err(too_large(url, &name, MAX_TEXT_BYTES));
-        }
+        let body = read_capped(&mut entry, MAX_TEXT_BYTES, url, &name)?;
         total += body.len() as u64;
         if total > MAX_TEXTS_BYTES {
             return Err(too_large(url, "texts in total", MAX_TEXTS_BYTES));
@@ -150,6 +136,19 @@ pub fn write_custom(dir: &Path) -> Result<usize, Error> {
     Ok(CUSTOM_TEXTS.len())
 }
 
+/// At most `limit` bytes of `reader`; one more is an error, not a truncation.
+fn read_capped(reader: impl Read, limit: u64, url: &str, what: &str) -> Result<Vec<u8>, Error> {
+    let mut body = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut body).map_err(|e| Error::Fetch {
+        url: url.to_string(),
+        reason: e.to_string(),
+    })?;
+    if body.len() as u64 > limit {
+        return Err(too_large(url, what, limit));
+    }
+    Ok(body)
+}
+
 fn too_large(url: &str, what: &str, limit: u64) -> Error {
     Error::ReferenceTooLarge {
         url: url.to_string(),
@@ -164,8 +163,7 @@ fn text_name(path: &Path) -> Option<String> {
         return None;
     }
     let name = path.file_name()?.to_str()?;
-    let ok = name.len() > ".txt".len()
-        && name.ends_with(".txt")
+    let ok = name.ends_with(".txt")
         && !name.starts_with('.')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+".contains(&b));
     ok.then(|| name.to_string())
@@ -243,6 +241,43 @@ mod tests {
             b.append_data(&mut h, path, *body).unwrap();
         }
         b.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn a_capped_read_takes_the_limit_and_refuses_one_byte_more() {
+        assert_eq!(read_capped(&b"abcd"[..], 4, "u", "t").unwrap(), b"abcd");
+        let e = read_capped(&b"abcde"[..], 4, "u", "t").unwrap_err();
+        assert!(matches!(e, Error::ReferenceTooLarge { limit: 4, .. }), "{e:?}");
+    }
+
+    #[test]
+    fn the_texts_together_may_fill_the_total_cap_and_no_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = vec![b'x'; MAX_TEXT_BYTES as usize];
+        let names: Vec<String> = (0..=MAX_TEXTS_BYTES / MAX_TEXT_BYTES)
+            .map(|i| format!("d/text/L{i}.txt"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), text.as_slice())).collect();
+        let (at_cap, over) = files.split_at(files.len() - 1);
+        let n = seed_from_tarball(tarball(at_cap).as_slice(), &tmp.path().join("a"), "u").unwrap();
+        assert_eq!(n as u64, MAX_TEXTS_BYTES / MAX_TEXT_BYTES);
+        let mut all = at_cap.to_vec();
+        all.push((over[0].0, b"y"));
+        let e = seed_from_tarball(tarball(&all).as_slice(), &tmp.path().join("b"), "u").unwrap_err();
+        assert!(matches!(e, Error::ReferenceTooLarge { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn a_tree_that_cannot_be_removed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let held = tmp.path().join("held");
+        std::fs::create_dir_all(held.join("in")).unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = remove_tree(&held);
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(r, Err(Error::Io { .. })), "{r:?}");
+        remove_tree(&tmp.path().join("absent")).unwrap();
     }
 
     #[test]

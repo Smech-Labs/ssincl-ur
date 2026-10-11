@@ -1708,6 +1708,41 @@ See the accompanying LICENSE file for the full text.
     }
 
     #[test]
+    fn every_migration_books_its_row_once_and_keeps_its_time() {
+        let versions = |c: &Connection| -> Vec<i64> {
+            let mut st = c.prepare("SELECT version FROM schema_version ORDER BY version").unwrap();
+            st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        let all: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        assert_eq!(versions(fresh().conn()), all);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0].1).unwrap();
+        conn.execute(
+            "INSERT INTO schema_version (version, applied_at) VALUES (?1, 'first')",
+            params![MIGRATIONS[0].0],
+        )
+        .unwrap();
+        apply_migrations(&conn).unwrap();
+        assert_eq!(versions(&conn), all);
+        let at: String = conn
+            .query_row(
+                "SELECT applied_at FROM schema_version WHERE version = ?1",
+                params![MIGRATIONS[0].0],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at, "first");
+    }
+
+    #[test]
+    fn license_terms_skip_operators_parens_and_a_trailing_plus() {
+        let terms: Vec<_> =
+            license_terms("(GPL-2.0+ OR mit) and Apache-2.0 WITH LLVM-exception").collect();
+        assert_eq!(terms, ["GPL-2.0", "mit", "Apache-2.0", "LLVM-exception"]);
+    }
+
+    #[test]
     fn reopen_does_not_re_apply_migrations() {
         // open_or_init on an in-memory DB is a fresh DB each
         // time; for the "don't re-run" check we use a file.
