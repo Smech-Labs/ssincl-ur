@@ -4,7 +4,7 @@
 mod common;
 
 use common::{assert_staging_empty, manifest, multi_installable_manifest, regular, scenario};
-use pkg_state::{Action, PackageId, Retention, TxnContext};
+use pkg_state::{Action, PackageId, Retention, RootsEdit, TxnContext};
 
 fn open(root: &std::path::Path) -> pkg_state::State {
     pkg_state::open(root).expect("open")
@@ -299,6 +299,26 @@ fn a_rollback_context_is_recorded_verbatim() {
     assert_eq!(r.pins_file.as_deref(), Some("rollback-1.toml"));
     assert_eq!(r.pinned, ["a"]);
     assert_eq!(r.sudo_user.as_deref(), Some("sofar"));
+}
+
+#[test]
+fn context_and_roots_edited_after_begin_are_committed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = open(root);
+    let mut t = s.begin_transaction().unwrap();
+    let pins = format!("rollback-{}.toml", t.seq());
+    t.context_mut().pins_file = Some(pins);
+    t.edit_roots(&RootsEdit {
+        add_sets: vec!["console".into()],
+        ..Default::default()
+    });
+    assert_eq!(t.commit().unwrap(), Some(1));
+    let h = s.history().unwrap();
+    let r = h.newest().unwrap();
+    assert_eq!(r.pins_file.as_deref(), Some("rollback-1.toml"));
+    assert_eq!(r.roots.added_sets, ["console"]);
+    assert!(open(root).roots().contains_set("console"));
 }
 
 #[test]
