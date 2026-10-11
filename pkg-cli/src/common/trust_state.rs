@@ -100,6 +100,16 @@ pub fn load(url: &str, anchor: &Anchor) -> Option<TrustedVersions> {
     })
 }
 
+/// The digest of the root this repo's floor was recorded under, keyed by its
+/// version, or `None` for a floor that predates recording one.
+pub fn root_digest(url: &str, anchor: &Anchor) -> Option<(u64, String)> {
+    let bytes = std::fs::read(path(url, anchor)?).ok()?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let version = doc.get("root")?.as_u64()?;
+    let digest = doc.get("root_sha256")?.as_str()?;
+    Some((version, digest.to_string()))
+}
+
 /// Raise this repo's floor by what a client just verified.
 ///
 /// Field-wise max against what is already on disk, for two reasons. A client
@@ -117,7 +127,13 @@ pub fn load(url: &str, anchor: &Anchor) -> Option<TrustedVersions> {
 /// dropped for the same reason.
 ///
 /// Best-effort by construction: see the module note.
-pub fn record(url: &str, anchor: &Anchor, seen: TrustedVersions, floor: Option<TrustedVersions>) {
+pub fn record(
+    url: &str,
+    anchor: &Anchor,
+    seen: TrustedVersions,
+    floor: Option<TrustedVersions>,
+    root_sha256: Option<String>,
+) {
     let Some(path) = path(url, anchor) else {
         return;
     };
@@ -136,10 +152,14 @@ pub fn record(url: &str, anchor: &Anchor, seen: TrustedVersions, floor: Option<T
         snapshot: base.snapshot.max(seen.snapshot),
         targets: base.targets.max(seen.targets),
     };
-    if merged == held && path.exists() {
+    // Only the digest of the root the floor's own version names: one recorded
+    // under an older root says nothing about the newer one.
+    let held_digest = root_digest(url, anchor).filter(|(v, _)| *v == merged.root).map(|(_, d)| d);
+    let digest = root_sha256.filter(|_| seen.root == merged.root).or(held_digest.clone());
+    if merged == held && digest == held_digest && path.exists() {
         return;
     }
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         // Carried for the operator reading the directory, not for the
         // comparison: the file name is a digest and says nothing on its own.
         "url": url,
@@ -149,6 +169,9 @@ pub fn record(url: &str, anchor: &Anchor, seen: TrustedVersions, floor: Option<T
         "snapshot": merged.snapshot,
         "targets": merged.targets,
     });
+    if let Some(d) = digest {
+        doc["root_sha256"] = serde_json::Value::String(d);
+    }
     let Ok(body) = serde_json::to_vec_pretty(&doc) else {
         return;
     };
@@ -196,7 +219,7 @@ mod tests {
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/etc/pkg/trust/Base.root.json"), b"root v1");
         assert_eq!(load("http://repo.example/Base", anchor), None);
-        record("http://repo.example/Base", anchor, versions(1, 42, 42, 40), None);
+        record("http://repo.example/Base", anchor, versions(1, 42, 42, 40), None, None);
         assert_eq!(
             load("http://repo.example/Base", anchor),
             Some(versions(1, 42, 42, 40))
@@ -216,7 +239,7 @@ mod tests {
 
         let late = std::thread::spawn(move || {
             let anchor = &Anchor::new(Path::new("/etc/pkg/trust/Base.root.json"), b"root v1");
-            record(url, anchor, versions(1, 100, 100, 100), None)
+            record(url, anchor, versions(1, 100, 100, 100), None, None)
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(load(url, anchor), None, "wrote without the lock");
@@ -245,7 +268,7 @@ mod tests {
         set_root(tmp.path());
         let url = "http://repo.example/Base";
         let at = Path::new("/etc/pkg/trust/Base.root.json");
-        record(url, &Anchor::new(at, b"root A"), versions(1, 9, 9, 9), None);
+        record(url, &Anchor::new(at, b"root A"), versions(1, 9, 9, 9), None, None);
         assert_eq!(load(url, &Anchor::new(at, b"root B")), None);
         assert_eq!(
             load(url, &Anchor::new(Path::new("/elsewhere.json"), b"root A")),
@@ -259,7 +282,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 9, 9, 9), None);
+        record("u", anchor, versions(1, 9, 9, 9), None, None);
         forget("u", anchor);
         assert_eq!(load("u", anchor), None);
     }
@@ -272,8 +295,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 42, 42, 40), None);
-        record("u", anchor, versions(1, 43, 0, 0), None);
+        record("u", anchor, versions(1, 42, 42, 40), None, None);
+        record("u", anchor, versions(1, 43, 0, 0), None, None);
         assert_eq!(load("u", anchor), Some(versions(1, 43, 42, 40)));
     }
 
@@ -285,8 +308,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 50, 50, 50), None);
-        record("u", anchor, versions(1, 49, 49, 49), None);
+        record("u", anchor, versions(1, 50, 50, 50), None, None);
+        record("u", anchor, versions(1, 49, 49, 49), None, None);
         assert_eq!(load("u", anchor), Some(versions(1, 50, 50, 50)));
     }
 
@@ -298,7 +321,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 7, 7, 7), None);
+        record("u", anchor, versions(1, 7, 7, 7), None, None);
         std::fs::write(path("u", anchor).unwrap(), b"{not json").unwrap();
         assert_eq!(load("u", anchor), None);
     }
@@ -314,7 +337,7 @@ mod tests {
         std::fs::write(&not_a_dir, b"").unwrap();
         set_root(&not_a_dir);
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 1, 1, 1), None);
+        record("u", anchor, versions(1, 1, 1, 1), None, None);
         assert_eq!(load("u", anchor), None);
     }
 
@@ -326,8 +349,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
-        record("u", anchor, versions(2, 12, 12, 41), Some(versions(1, 0, 0, 40)));
+        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None, None);
+        record("u", anchor, versions(2, 12, 12, 41), Some(versions(1, 0, 0, 40)), None);
         assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));
     }
 
@@ -339,8 +362,28 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         set_root(tmp.path());
         let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
-        record("u", anchor, versions(2, 12, 12, 41), None);
-        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None);
+        record("u", anchor, versions(2, 12, 12, 41), None, None);
+        record("u", anchor, versions(1, 1_000_000, 1_000_000, 40), None, None);
         assert_eq!(load("u", anchor), Some(versions(2, 12, 12, 41)));
+    }
+
+    // The digest names the root at the floor's own version: it moves with a
+    // rotation, survives a report that carries none, and an older root's
+    // digest never stands in for the newer one.
+    #[test]
+    fn the_root_digest_follows_the_floor_version() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let anchor = &Anchor::new(Path::new("/anchor.json"), b"root v1");
+        assert_eq!(root_digest("u", anchor), None);
+        record("u", anchor, versions(1, 5, 5, 5), None, Some("d1".into()));
+        assert_eq!(root_digest("u", anchor), Some((1, "d1".into())));
+        record("u", anchor, versions(1, 6, 6, 6), None, None);
+        assert_eq!(root_digest("u", anchor), Some((1, "d1".into())));
+        record("u", anchor, versions(2, 7, 7, 7), None, Some("d2".into()));
+        assert_eq!(root_digest("u", anchor), Some((2, "d2".into())));
+        record("u", anchor, versions(1, 9, 9, 9), None, Some("d1".into()));
+        assert_eq!(root_digest("u", anchor), Some((2, "d2".into())));
     }
 }

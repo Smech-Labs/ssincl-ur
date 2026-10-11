@@ -1100,6 +1100,9 @@ fn tuf_client(
     if let Some(floor) = trust_state::load(url, &anchor) {
         client = client.with_trusted_versions(floor);
     }
+    if let Some((version, digest)) = trust_state::root_digest(url, &anchor) {
+        client = client.with_trusted_root_digest(version, digest);
+    }
     let client = std::sync::Arc::new(client);
     map.insert(key, (client.clone(), anchor));
     Ok(client)
@@ -1127,7 +1130,8 @@ pub fn record_trusted_versions() {
         if seen == pkg_fetch_blob::TrustedVersions::default() {
             continue;
         }
-        trust_state::record(url, anchor, seen, client.effective_floor());
+        let digest = client.trusted_root_digest().ok();
+        trust_state::record(url, anchor, seen, client.effective_floor(), digest);
     }
 }
 
