@@ -296,7 +296,8 @@ mod tests {
         let one = root_key.sign_role(next).unwrap();
         let r = report(&one.to_json_bytes().unwrap(), Some(&prev), now()).unwrap();
         assert!(!r.verified);
-        assert!(r.text.contains("needs a signature from version 1's root key"), "{}", r.text);
+        assert!(r.text.contains(&format!("needs a signature from version 1's root key {}\n", short(old.keyid()))), "{}", r.text);
+        assert!(!r.text.contains("its own root key"), "{}", r.text);
         assert!(r.text.contains("SIGNED, WAITING"), "{}", r.text);
         let both = old.cosign(one).unwrap();
         let r = report(&both.to_json_bytes().unwrap(), Some(&prev), now()).unwrap();
@@ -331,10 +332,15 @@ mod tests {
         let only_old = old.sign_role(next.clone()).unwrap();
         let r = report(&only_old.to_json_bytes().unwrap(), Some(&prev), now()).unwrap();
         assert!(!r.verified);
-        assert!(r.text.contains("needs a signature from its own root key"), "{}", r.text);
+        assert!(r.text.contains(&format!("needs a signature from its own root key {}\n", short(new.keyid()))), "{}", r.text);
+        assert!(!r.text.contains("version 1's root key"), "{}", r.text);
         let none = Signed { signed: next, signatures: vec![] };
         let r = report(&none.to_json_bytes().unwrap(), None, now()).unwrap();
         assert!(r.text.contains("signed by nobody"), "{}", r.text);
+        assert!(!r.verified);
+        let r = report(&none.to_json_bytes().unwrap(), Some(&prev), now()).unwrap();
+        assert!(r.text.contains(&format!("needs a signature from version 1's root key {}\n", short(old.keyid()))), "{}", r.text);
+        assert!(r.text.contains("DOES NOT VERIFY") && !r.text.contains("WAITING"), "{}", r.text);
         assert!(!r.verified);
     }
 
@@ -380,6 +386,9 @@ mod tests {
         let rep = report(&bytes, None, now()).unwrap();
         assert!(!rep.verified);
         assert!(rep.text.contains("EXPIRED"), "{}", rep.text);
+        let rep = report(&bytes, None, UNIX_EPOCH + Duration::from_secs(1_767_225_600)).unwrap();
+        assert!(!rep.verified);
+        assert!(rep.text.contains("EXPIRED") && !rep.text.contains("expires in"), "{}", rep.text);
         let rep = report(&bytes, None, UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
         assert!(rep.verified, "{}", rep.text);
         assert!(rep.text.contains("expires in"), "{}", rep.text);
