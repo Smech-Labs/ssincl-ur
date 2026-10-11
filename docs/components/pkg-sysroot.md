@@ -90,6 +90,19 @@ pub fn expand(names: &[String], ctx: Context, repos: &[&Path],
               pins: &BTreeMap<String, (String, u32)>, soft: bool)
     -> Result<Vec<String>, Error>;
 
+/// `expand`, also returning the leaves each bare name's owning repo holds
+/// that the chosen build left out. The library prints nothing; logging
+/// `skipped` (each has a Display), and how often, is the caller's choice.
+pub fn expand_reporting(names: &[String], ctx: Context, repos: &[&Path],
+                        pins: &BTreeMap<String, (String, u32)>, soft: bool)
+    -> Result<Expansion, Error>;
+pub struct Expansion { pub specs: Vec<String>, pub skipped: Vec<Skipped> }
+pub enum Skipped {
+    Stale { name: String, subpkg: String, last: (String, u32), build: (String, u32) },
+    StaleLangs { name: String, langs: Vec<String>, last: (String, u32), build: (String, u32) },
+    Undecodable { dir: PathBuf, reason: String },
+}
+
 /// The repo walks `expand` is built on, shared with the dispatcher's
 /// candidate index: the subpackages of `name` at one build (pinned, else
 /// newest), the newest build, and the sole build (never a computed max).
@@ -143,7 +156,6 @@ pub struct InstalledPackage {
 pub enum Error {
     NotADirectory(PathBuf),
     NoStageRepos,                         // empty stage_repos list
-    StageRepoEmpty { root: PathBuf },     // never constructed today
     InvalidSpec(String),                  // no "/", or a name/subpkg segment that is not a safe path component
     ManifestMismatch { path: PathBuf, expected: String, found: String },
     PackageNotFound { name: String, subpkg: String, root: PathBuf },

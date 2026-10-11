@@ -1064,7 +1064,7 @@ mod tests {
     fn assemble_treats_absent_pkgs_dir_as_empty() {
         // A stage repo with no pkgs/ contributes no manifests, exactly
         // like an empty pkgs/ dir: resolution falls through to
-        // PackageNotFound rather than a StageRepoEmpty error.
+        // PackageNotFound.
         let tmp = tempfile::tempdir().unwrap();
         let sysroot = tmp.path().join("sysroot");
         let install = vec!["x".to_string()];

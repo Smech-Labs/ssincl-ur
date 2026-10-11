@@ -11,9 +11,6 @@ pub enum Error {
     #[error("no stage repos given")]
     NoStageRepos,
 
-    #[error("stage repo {root} has no pkgs/ subdirectory")]
-    StageRepoEmpty { root: PathBuf },
-
     #[error("invalid install spec {0:?}: name and subpkg segments must be non-empty path components")]
     InvalidSpec(String),
 
