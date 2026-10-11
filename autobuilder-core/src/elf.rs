@@ -25,17 +25,11 @@ pub fn is_arch_object(path: &Path) -> bool {
     let Ok(mut f) = std::fs::File::open(path) else {
         return false;
     };
-    let mut head = [0u8; 64];
-    let mut filled = 0;
-    while filled < head.len() {
-        match f.read(&mut head[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(_) => return false,
-        }
+    let mut head = Vec::with_capacity(64);
+    if (&mut f).take(64).read_to_end(&mut head).is_err() {
+        return false;
     }
-    let head = &head[..filled];
-    if elf_read::is_elf(head) || head.starts_with(b"!<arch>\n") {
+    if elf_read::is_elf(&head) || head.starts_with(b"!<arch>\n") {
         return true;
     }
     if head.len() < 0x40 || !head.starts_with(b"MZ") {
@@ -43,13 +37,8 @@ pub fn is_arch_object(path: &Path) -> bool {
     }
     let pe_off = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as u64;
     let mut sig = [0u8; 4];
-    match head.get(pe_off as usize..pe_off as usize + 4) {
-        Some(s) => sig.copy_from_slice(s),
-        None => {
-            if f.seek(SeekFrom::Start(pe_off)).is_err() || f.read_exact(&mut sig).is_err() {
-                return false;
-            }
-        }
+    if f.seek(SeekFrom::Start(pe_off)).is_err() || f.read_exact(&mut sig).is_err() {
+        return false;
     }
     &sig == b"PE\0\0"
 }
@@ -95,9 +84,10 @@ pub fn read_dlopen_notes(path: &Path) -> Vec<String> {
 fn read_elf_image(path: &Path, label: &str) -> Option<Vec<u8>> {
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            eprintln!("autobuilder-core: {label}: read {}: {e}", path.display());
+            if open_failure_is_logged(&e) {
+                eprintln!("autobuilder-core: {label}: read {}: {e}", path.display());
+            }
             return None;
         }
     };
@@ -122,6 +112,11 @@ fn read_elf_image(path: &Path, label: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(buf)
+}
+
+// A dangling symlink in the staging tree is expected; anything else is worth a log line.
+fn open_failure_is_logged(e: &std::io::Error) -> bool {
+    e.kind() != std::io::ErrorKind::NotFound
 }
 
 #[cfg(test)]
@@ -262,5 +257,13 @@ mod tests {
     fn arch_object_missing_file_is_false() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!is_arch_object(&dir.path().join("nope")));
+    }
+
+    #[test]
+    fn only_a_missing_file_opens_quietly() {
+        use std::io::{Error, ErrorKind};
+        assert!(!open_failure_is_logged(&Error::from(ErrorKind::NotFound)));
+        assert!(open_failure_is_logged(&Error::from(ErrorKind::PermissionDenied)));
+        assert!(open_failure_is_logged(&Error::from(ErrorKind::NotADirectory)));
     }
 }
