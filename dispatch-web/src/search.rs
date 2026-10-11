@@ -216,7 +216,7 @@ pub fn load_search_view(
             kind: key.to_string(),
             label: label.to_string(),
             count: rows.len() as u64,
-            capped: raw as usize > FOLD_CAP,
+            capped: capped(raw),
         });
         folded.push((*k, rows));
     }
@@ -277,6 +277,10 @@ pub fn load_search_view(
 
 /// The per-search timing log, beside the index at
 /// `<data-dir>/state/search-timings.log`.
+fn capped(raw: u64) -> bool {
+    raw as usize > FOLD_CAP
+}
+
 pub fn timing_log_path(db_path: &Path) -> PathBuf {
     db_path
         .parent()
@@ -713,6 +717,27 @@ mod tests {
             append_bounded(&log, "0123456789\n", 25);
         }
         assert_eq!(std::fs::metadata(&log).unwrap().len(), 33);
+    }
+
+    #[test]
+    fn the_timing_log_cap_is_sixteen_mebibytes() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("search.sqlite");
+        let log = timing_log_path(&db);
+        let f = std::fs::File::create(&log).unwrap();
+        f.set_len(2 << 20).unwrap();
+        append_timing(&db, "q", None, None, 0, 0, Duration::from_micros(1));
+        assert!(std::fs::metadata(&log).unwrap().len() > 2 << 20);
+        f.set_len(16 << 20).unwrap();
+        append_timing(&db, "q", None, None, 0, 0, Duration::from_micros(1));
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 16 << 20);
+    }
+
+    #[test]
+    fn a_kind_is_capped_only_past_the_fold_cap() {
+        assert!(!capped(FOLD_CAP as u64 - 1));
+        assert!(!capped(FOLD_CAP as u64));
+        assert!(capped(FOLD_CAP as u64 + 1));
     }
 
     #[test]
