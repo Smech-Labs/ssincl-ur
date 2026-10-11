@@ -849,6 +849,15 @@ fn full_manifest<'m>(
             got: m.payload.sha256.clone(),
         });
     }
+    // The payload digest alone lets a signed manifest for another name carry
+    // the same bytes in, with its own modes, deps and state record.
+    let named = pkg_resolve::PackageId::from_manifest(&m);
+    if named != selected.id {
+        return Err(Error::ManifestIdentityMismatch {
+            selected: selected.clone(),
+            got: named.to_string(),
+        });
+    }
     Ok(m)
 }
 

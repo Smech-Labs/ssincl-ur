@@ -78,6 +78,9 @@ pub enum Error {
     )]
     ManifestDigestMismatch { selected: Selected, got: String },
 
+    #[error("manifest source returned a manifest for {got} as {selected}")]
+    ManifestIdentityMismatch { selected: Selected, got: String },
+
     #[error(
         "{0} is not in the installed state (was it removed or rebuilt since the closure was computed?)"
     )]

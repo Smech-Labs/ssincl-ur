@@ -341,3 +341,46 @@ fn apply_asks_the_source_once_per_incoming_package() {
     assert_eq!(counting.1.get(), 1);
     assert!(rootfs.path().join("usr/bin/hello").exists());
 }
+
+struct SameDigestOtherName(Manifest);
+
+impl ManifestSource for SameDigestOtherName {
+    fn full(&self, _: &Selected) -> Option<Cow<'_, Manifest>> {
+        Some(Cow::Borrowed(&self.0))
+    }
+}
+
+// A signed manifest for another name carrying the same payload would bring
+// its own modes, deps and state record in under the selected package.
+#[test]
+fn a_same_digest_manifest_for_another_name_is_refused() {
+    let content = b"#!/bin/sh\necho hello\n";
+    let (full, payload) =
+        build_payload(manifest("hello", "/usr/bin/hello", content), "/usr/bin/hello", content);
+    let store = MapStore::new();
+    store.insert(full.payload.sha256.clone(), payload);
+    let mut impostor = full.clone();
+    impostor.package.name = "impostor".into();
+    if let FileEntry::Regular(r) = &mut impostor.files[0] {
+        r.mode = 0o4755;
+    }
+    let heads = RepoIndex::from_manifests([full.clone()]);
+    let src = SameDigestOtherName(impostor);
+    let (state_root, rootfs, proc_dir) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let mut engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &src,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+    let goal = Goal::Install(PackageSpec::any(PackageId::new("hello", "bin")));
+    let refused = engine.plan(&[goal]).and_then(|plan| engine.apply(plan));
+    assert!(
+        matches!(refused, Err(pkg_install::Error::ManifestIdentityMismatch { .. })),
+        "{refused:?}"
+    );
+    assert!(!rootfs.path().join("usr/bin/hello").exists());
+}
