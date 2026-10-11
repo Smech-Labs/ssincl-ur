@@ -718,6 +718,9 @@ build_floor(repo: Option<&str>)             -> BuildFloor          // what every
 
 // ---- decide (writes to journal + signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
+//   designer-api's decide body also takes `abi_override` (approve only,
+//   non-empty reason): it bypasses the abi-cascade, rustlib-abi and
+//   soname-drop gates and is recorded on the decision note.
 //   Over MCP, `decision` is Reject or Withdraw only. Reject moves
 //   the target back to building so designer tries again;
 //   Withdraw retires the proposal without a rebuild. Neither writes

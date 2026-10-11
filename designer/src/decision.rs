@@ -805,8 +805,21 @@ pub fn decide_proposal(
     verb: ProposalVerb,
     actor: &str,
     note: Option<&str>,
+    abi_override: Option<&str>,
     cache: &mut GatePreviewCache,
 ) -> Result<ProposalOutcome, DecisionError> {
+    // A bypass with no reason leaves nothing on the decision note to audit.
+    let abi_override = match abi_override.map(str::trim) {
+        Some("") => {
+            return Err(DecisionError::BadRequest("abi_override needs a reason".into()));
+        }
+        Some(_) if verb != ProposalVerb::Approve => {
+            return Err(DecisionError::BadRequest(
+                "abi_override applies to approve only".into(),
+            ));
+        }
+        o => o,
+    };
     match verb {
         ProposalVerb::Approve => {
             // Only the full promote ceremony may approve; a bare decide would drift from canonical.
@@ -834,12 +847,13 @@ pub fn decide_proposal(
                 Some(g) => crate::promote::PromoteCtx { gate, git: Some(g) },
                 None => crate::promote::PromoteCtx::from(gate),
             };
-            let promote = crate::promote::promote_proposal(
+            let promote = crate::promote::accept_or_flush(
                 ctx.journal,
                 &resolved.root,
                 id,
                 actor,
                 note,
+                abi_override,
                 ctx_promote,
             )
             .map_err(|e| match e {
@@ -1350,6 +1364,7 @@ mod tests {
             ProposalVerb::Withdraw,
             "sofar",
             Some("bad source"),
+            None,
             &mut Default::default(),
         )
         .unwrap();
@@ -1433,7 +1448,7 @@ mod tests {
         propose_for(&j, &gcr);
         j.advance_target_state(&shell, TargetState::Proposed).unwrap();
 
-        let out = decide_proposal(&ctx(&j), &first, ProposalVerb::Withdraw, "sofar", None, &mut Default::default())
+        let out = decide_proposal(&ctx(&j), &first, ProposalVerb::Withdraw, "sofar", None, None, &mut Default::default())
             .unwrap();
 
         assert!(out.cascade.is_none(), "nothing was dropped");
@@ -1463,7 +1478,7 @@ mod tests {
         j.advance_target_state(&gcr, TargetState::Proposed).unwrap();
         j.advance_target_state(&shell, TargetState::Proposed).unwrap();
 
-        let out = decide_proposal(&ctx(&j), &p, ProposalVerb::Reject, "sofar", None, &mut Default::default())
+        let out = decide_proposal(&ctx(&j), &p, ProposalVerb::Reject, "sofar", None, None, &mut Default::default())
             .unwrap();
 
         assert!(out.cascade.is_none());
@@ -1871,6 +1886,7 @@ mod tests {
             ProposalVerb::Approve,
             "auke",
             None,
+            None,
             &mut GatePreviewCache::default(),
         );
         match r {
@@ -1888,6 +1904,7 @@ mod tests {
             &ProposalId::from("nonexistent"),
             ProposalVerb::Approve,
             "auke",
+            None,
             None,
             &mut GatePreviewCache::default(),
         );

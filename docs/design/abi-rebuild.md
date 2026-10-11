@@ -466,7 +466,11 @@ authoritative.
      layered over it), so it holds even when the cascade never ran or could
      not seed. It walks the repos only when the candidate actually drops a
      soname.
-   - `--abi-override <reason>` deliberately strands a dropped consumer.
+   - An override deliberately strands a dropped consumer: the approve
+     request's `abi_override` reason (dispatch-web's "approve anyway" on a
+     gated approve). It bypasses `abi-cascade`, `rustlib-abi` and
+     `soname-drop` only, needs a non-empty reason, and the reason lands on
+     the decision note as `[abi-override: <reason>]`.
 
    The `Accepted`-but-not-flushed gap this cascade opens is generalised by
    [staged-promotion.md](staged-promotion.md): a closure in *stage mode*

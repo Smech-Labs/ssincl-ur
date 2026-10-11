@@ -256,9 +256,9 @@ Consumers already `Accepted` in the same closure are exempt from the gate,
 which is exactly why that order works.
 
 If the consumers genuinely should be stranded (they are being removed, or
-you are certain they are compatible), that is an `abi_override` decision --
-and note that as of 2026-07-29 **no surface wires the override**, so it is
-a maintainer conversation, not a flag you can pass.
+you are certain they are compatible), that is an `abi_override` decision:
+a curator approves through dispatch-web's "approve anyway" on the gated
+button and gives the reason, which is recorded on the decision note.
 
 ## Responding to a rustlib drift report
 
@@ -332,11 +332,6 @@ Sanity checks before applying:
 
 Check these are still true before relying on them:
 
-- **`--abi-override` is advertised but unwired.** The soname cascade
-  refusal names a flag no surface passes: `accept_or_flush` has no caller
-  outside tests, and the approve path always passes `None`. The
-  dispatch-web help text repeats the instruction, so it reads as
-  actionable when it is not.
 - **`runner::cascade_abi_rebuilds` still auto-seeds rustlib consumers**,
   unlike `bump-watcher` which was gated to soname-only. Bounded (each
   recipe seeded at most once per closure) but the same edge-triggered

@@ -1497,6 +1497,7 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         Err(e) => return e.into(),
     };
     let note = opt_str(body, "note");
+    let abi_override = opt_str(body, "abi_override");
     let id = ProposalId::from(id);
     let journal = state.journal();
     // An approve into a committing registry authors a commit, so it
@@ -1517,6 +1518,7 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         verb,
         &claims.sub,
         note.as_deref(),
+        abi_override.as_deref(),
         &mut cache,
     ) {
         Ok(o) => o,
@@ -3616,6 +3618,37 @@ mod tests {
         assert!(fault.body["error"].as_str().unwrap().contains("canonical recipes root"), "{:?}", fault.body);
         let preview = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
         assert_eq!(preview.body["gates"][0]["field"], json!("error"), "{:?}", preview.body);
+    }
+
+    #[test]
+    fn abi_override_needs_a_reason_and_an_approve() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        let decide = |body: &str| post(&st, &format!("/designer/v1/proposals/{pid}/decide"), Role::Curator, body);
+
+        let blank = decide(r#"{"decision":"approve","abi_override":"  "}"#);
+        assert_eq!(blank.status, 400, "{:?}", blank.body);
+        assert!(blank.body["error"].as_str().unwrap().contains("needs a reason"), "{:?}", blank.body);
+
+        let withdraw = decide(r#"{"decision":"withdraw","abi_override":"samba follows"}"#);
+        assert_eq!(withdraw.status, 400, "{:?}", withdraw.body);
+        assert!(withdraw.body["error"].as_str().unwrap().contains("approve only"), "{:?}", withdraw.body);
+        let p = st.journal().get_proposal(&pid).unwrap().unwrap();
+        assert_eq!(p.state, crate::model::ProposalState::Pending, "a refused override must not decide");
+    }
+
+    #[test]
+    fn abi_override_does_not_bypass_a_non_abi_gate() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        let r = post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            Role::Curator,
+            r#"{"decision":"approve","abi_override":"samba follows"}"#,
+        );
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        assert!(r.body["error"].as_str().unwrap().contains("license_scans"), "{:?}", r.body);
     }
 
     #[test]

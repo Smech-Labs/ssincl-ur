@@ -32,6 +32,7 @@ pub(super) fn tool_proposal_decide(ctx: &Context<'_>, args: &Value) -> Result<Va
         verb,
         &decided_by,
         note.as_deref(),
+        None,
         &mut Default::default(),
     )
     .map_err(|e| e.to_string())?;
