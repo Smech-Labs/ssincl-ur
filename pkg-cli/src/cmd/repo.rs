@@ -98,7 +98,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     }
 
     let configured: Vec<&repos::RepoConfig> =
-        existing.iter().filter(|d| d.config.enabled).map(|d| &d.config).collect();
+        existing.iter().filter(|d| d.config.in_chain()).map(|d| &d.config).collect();
 
     // Refuse a chain that spans two product lines. Here, not at resolve time:
     // a human is standing in front of this command and nothing is broken yet,
@@ -448,7 +448,7 @@ fn no_repo_named(ctx: &Ctx, all: &[repos::DropIn], name: &str) -> Error {
 fn dependents<'a>(all: &'a [repos::DropIn], target: &repos::DropIn) -> Vec<&'a str> {
     all.iter()
         .filter(|d| {
-            d.config.enabled
+            d.config.in_chain()
                 && d.path != target.path
                 && d.config.consumes.contains(&target.config.name)
         })
@@ -484,7 +484,7 @@ fn preflight(all: &[repos::DropIn], target: &repos::DropIn, want: bool) -> Resul
             }
             c
         })
-        .filter(|c| c.enabled)
+        .filter(|c| c.in_chain())
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     for c in &after {
@@ -514,16 +514,17 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
             .unwrap_or_default()
     };
 
-    // The enabled set is the one that has a chain; disabled repos have no
-    // position, so they are appended rather than woven in.
+    // The in-chain set is the one that has an order; disabled and
+    // provenance-only repos have no position, so they are appended rather than
+    // woven in.
     let enabled: Vec<repos::RepoConfig> =
-        all.iter().filter(|d| d.config.enabled).map(|d| d.config.clone()).collect();
+        all.iter().filter(|d| d.config.in_chain()).map(|d| d.config.clone()).collect();
     let ordered = repos::order(enabled).map_err(|e| Error::Repo(e.to_string()))?;
     let mut rows: Vec<(&repos::RepoConfig, String)> =
         ordered.iter().map(|r| (r, by_path(&r.name))).collect();
     let disabled: Vec<(&repos::RepoConfig, String)> = all
         .iter()
-        .filter(|d| !d.config.enabled)
+        .filter(|d| !d.config.in_chain())
         .map(|d| (&d.config, d.path.display().to_string()))
         .collect();
     if args.all {
@@ -542,6 +543,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
                 "name": r.name,
                 "priority": r.priority,
                 "enabled": r.enabled,
+                "provenance_only": r.provenance_only,
                 "url": r.url,
                 "path": r.path.as_ref().map(|p| p.display().to_string()),
                 "tuf_root": r.tuf_root.as_ref().map(|p| p.display().to_string()),
@@ -576,7 +578,11 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
             "{:<w$}  {:>4}  {:<7}  {}",
             r.name,
             r.priority,
-            if r.enabled { "yes" } else { "no" },
+            match (r.provenance_only, r.enabled) {
+                (true, _) => "prov",
+                (false, true) => "yes",
+                (false, false) => "no",
+            },
             source,
             w = w
         );
@@ -1042,6 +1048,18 @@ mod tests {
     #[test]
     fn a_traversing_segment_is_refused_at_the_url_too() {
         assert!(name_from_url("http://h/..").is_err());
+    }
+
+    // A provenance-only consumer has no chain edge to leave dangling.
+    #[test]
+    fn a_provenance_only_consumer_does_not_hold_its_repo() {
+        let base = drop_in("Base", 10);
+        let mut floor = drop_in("Buildroot-6.4", 0);
+        floor.config.consumes = vec!["Base".into()];
+        floor.config.provenance_only = true;
+        let all = [base.clone(), floor];
+        assert!(dependents(&all, &base).is_empty());
+        assert!(preflight(&all, &base, false).is_ok());
     }
 
     #[test]

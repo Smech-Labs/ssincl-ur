@@ -73,6 +73,14 @@ pub enum Error {
     Duplicate { name: String },
 }
 
+impl RepoConfig {
+    /// Whether this repo takes part in the chain every command except
+    /// `pkg provenance --with-extra-repo` resolves from.
+    pub fn in_chain(&self) -> bool {
+        self.enabled && !self.provenance_only
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -145,7 +153,7 @@ pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for DropIn { config, .. } in scan_dir(dir)? {
-        if !config.enabled || config.provenance_only {
+        if !config.in_chain() {
             continue;
         }
         if !seen.insert(config.name.clone()) {
