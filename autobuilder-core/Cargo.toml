@@ -36,6 +36,7 @@ elf-read = { path = "../elf-read" }
 repo-layout = { path = "../repo-layout" }
 deploy-env = { path = "../deploy-env" }
 ureq = { workspace = true }
+net-proxy = { path = "../net-proxy" }
 tar = { workspace = true }
 zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

@@ -18,6 +18,7 @@ version-stamp = { path = "../version-stamp" }
 autobuilder-api = { path = "../autobuilder-api" }
 autobuilder-deps = { path = "../autobuilder-deps" }
 autobuilder-core = { path = "../autobuilder-core" }
+net-proxy = { path = "../net-proxy" }
 pkg-build = { path = "../pkg-build" }
 dispatch-token = { path = "../dispatch-token" }
 # Omitted --config defaults to <data-root>/config/dispatch.toml, the

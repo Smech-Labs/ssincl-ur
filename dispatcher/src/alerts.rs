@@ -63,7 +63,14 @@ impl Alerter {
         let Some(url) = &self.url else {
             return;
         };
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+        let route = match net_proxy::Route::for_url(url) {
+            Ok(route) => route,
+            Err(e) => {
+                eprintln!("alerts: ntfy send to {url} failed: {e}");
+                return;
+            }
+        };
+        let agent = route.apply(ureq::AgentBuilder::new().timeout(Duration::from_secs(15))).build();
         let mut req = agent
             .post(url)
             .set("Title", &header_safe(&alert.title))
@@ -73,7 +80,7 @@ impl Alerter {
             req = req.set("Authorization", &format!("Bearer {token}"));
         }
         if let Err(e) = req.send_string(&alert.body) {
-            eprintln!("alerts: ntfy send to {url} failed: {e}");
+            eprintln!("alerts: ntfy send to {url} failed: {e}{}", route.via());
         }
     }
 }
