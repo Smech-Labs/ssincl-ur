@@ -739,13 +739,13 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
     if raw.recipe.version.is_empty() {
         return Err(Error::RecipeVersionEmpty);
     }
-    // name and version become cache, work and install path components.
-    if raw.recipe.name.starts_with('.')
-        || !raw
-            .recipe
-            .name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    // name and version become cache, work and install path components, and
+    // the name a bare TOML key (closure pins.toml), where a '.' splits it.
+    if !raw
+        .recipe
+        .name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
     {
         return Err(Error::RecipeNameInvalid {
             name: raw.recipe.name.clone(),
@@ -2375,7 +2375,7 @@ sha256 = "{SHA}"
             )
         };
         let root = std::path::Path::new("/tmp/x");
-        for name in ["../x", "a b", ".hidden", "x/y", "a\tb"] {
+        for name in ["../x", "a b", ".hidden", "x/y", "a\tb", "pkg-repo-buildroot-6.4"] {
             match parse_recipe_text(&text(name, "1.0"), root) {
                 Err(Error::RecipeNameInvalid { .. }) => {}
                 other => panic!("{name:?}: expected RecipeNameInvalid, got {other:?}"),
@@ -2387,7 +2387,7 @@ sha256 = "{SHA}"
                 other => panic!("{version:?}: expected RecipeVersionInvalid, got {other:?}"),
             }
         }
-        for (name, version) in [("libstdc++", "1.0~rc1"), ("rust-serde_json", "2:1.0+git.20260901"), ("x.y-z", "1")] {
+        for (name, version) in [("libstdc++", "1.0~rc1"), ("rust-serde_json", "2:1.0+git.20260901"), ("x_y-z", "1")] {
             parse_recipe_text(&text(name, version), root).unwrap();
         }
     }

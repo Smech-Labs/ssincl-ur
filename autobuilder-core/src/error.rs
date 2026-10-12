@@ -36,7 +36,7 @@ pub enum Error {
     #[error("recipe.toml: [recipe].version must be non-empty")]
     RecipeVersionEmpty,
 
-    #[error("recipe.toml: [recipe].name {name:?} must be [A-Za-z0-9._+-] and not start with '.'")]
+    #[error("recipe.toml: [recipe].name {name:?} must be [A-Za-z0-9_+-]")]
     RecipeNameInvalid { name: String },
 
     #[error("recipe.toml: [recipe].version {version:?} must not contain whitespace, control characters or '/'")]
