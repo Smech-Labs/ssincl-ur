@@ -2092,21 +2092,39 @@ impl Runner {
             return Ok(());
         }
 
-        eprintln!(
-            "designer run: license gate: scanning sources of {:?} (sha-set {})",
-            target.name,
-            if sha_set.is_empty() { "<empty>" } else { &sha_set },
-        );
-        let token = crate::dispatcher::resolve_token(&self.config.dispatcher_token)?;
-        let client = crate::license_scan::LicenseScanClient::new(socket, token)
-            .with_max_fetch_bytes(self.config.source_fetch_max_bytes)
-            .with_source_stores(self.source_cache_root(), self.registry_set().stage_repo_root_paths());
-        let outcome = client.scan_recipe_sources(recipe_path, &self.dirs.work)?;
+        let prior = if sha_set.is_empty() {
+            None
+        } else {
+            self.journal.reusable_license_scan(&sha_set)?
+        };
+        let (outcome, note) = if let Some(prior) = prior {
+            eprintln!(
+                "designer run: license gate: reusing {:?}'s scan {} for {:?} (sha-set {sha_set})",
+                prior.recipe_name, prior.scan_id, target.name,
+            );
+            let note = format!(
+                "pre-build daemon scan of {:?} at the same sha-set, reused",
+                prior.recipe_name,
+            );
+            (crate::license_scan::reused_outcome(recipe_path, &prior)?, note)
+        } else {
+            eprintln!(
+                "designer run: license gate: scanning sources of {:?} (sha-set {})",
+                target.name,
+                if sha_set.is_empty() { "<empty>" } else { &sha_set },
+            );
+            let token = crate::dispatcher::resolve_token(&self.config.dispatcher_token)?;
+            let client = crate::license_scan::LicenseScanClient::new(socket, token)
+                .with_max_fetch_bytes(self.config.source_fetch_max_bytes)
+                .with_source_stores(self.source_cache_root(), self.registry_set().stage_repo_root_paths());
+            let outcome = client.scan_recipe_sources(recipe_path, &self.dirs.work)?;
+            let note = format!(
+                "pre-build daemon scan: {} files, {} low-confidence, {} unknowns",
+                outcome.submitted, outcome.low_confidence, outcome.unknowns,
+            );
+            (outcome, note)
+        };
         let (status, review_reason) = crate::license_scan::verdict(&outcome);
-        let note = format!(
-            "pre-build daemon scan: {} files, {} low-confidence, {} unknowns",
-            outcome.submitted, outcome.low_confidence, outcome.unknowns,
-        );
         match self.journal.insert_license_scan(&crate::rows::NewLicenseScan {
             recipe_name: target.name.clone(),
             source_sha256s: sha_set.clone(),
@@ -5229,6 +5247,94 @@ recipe_path = "/abs/rust-serde"
 
         let step = runner.run_once().unwrap();
         assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
+    }
+
+    fn sibling_scan(sha_set: String, status: crate::model::LicenseScanStatus, reason: Option<&str>) -> crate::rows::NewLicenseScan {
+        crate::rows::NewLicenseScan {
+            recipe_name: "m4-workspace-sibling".into(),
+            source_sha256s: sha_set,
+            scan_id: "01KSIBLINGSCAN000000000000".into(),
+            aggregate: "GPL-3.0-or-later".into(),
+            unknown_unresolved: 2,
+            attached_by: "designer-run".into(),
+            note: None,
+            status,
+            review_reason: reason.map(str::to_string),
+            license_hint: None,
+        }
+    }
+
+    #[test]
+    fn license_gate_reuses_a_sibling_scan_of_the_same_sources() {
+        let tmp = tempdir().unwrap();
+        let recipe_dir = write_scannable_recipe(tmp.path());
+        let spec_body = spec_for_recipe(&recipe_dir);
+        let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+        let spec = ClosureSpec::parse(&spec_path).unwrap();
+        let socket = tmp.path().join("d.sock");
+        let _ = stub(
+            socket.clone(),
+            vec![
+                accepted_with(&sample_run("01KAB000000000000000000000")),
+                ok_with(&sample_job("running")),
+                ok_with(&sample_job_single("succeeded")),
+            ],
+        );
+        let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+        // Unreachable: only reuse lets the target dispatch.
+        runner.config.license_api_socket =
+            Some(tmp.path().join("absent.sock").to_string_lossy().into_owned());
+        let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+        runner
+            .journal
+            .insert_license_scan(&sibling_scan(
+                sha_set.clone(),
+                crate::model::LicenseScanStatus::NeedsReview,
+                Some("recipe_policy"),
+            ))
+            .unwrap();
+
+        let step = runner.run_once().unwrap();
+        assert!(matches!(step, Step::Proposed { .. }), "got {step:?}");
+        let row = runner.journal.license_scan_for("m4", &sha_set).unwrap().unwrap();
+        assert_eq!(row.scan_id, "01KSIBLINGSCAN000000000000");
+        assert_eq!(row.aggregate, "GPL-3.0-or-later");
+        assert_eq!(row.unknown_unresolved, 2);
+        // The sibling's policy block is its own; m4 has none.
+        assert_eq!(row.status, crate::model::LicenseScanStatus::Auto);
+        assert_eq!(row.review_reason, None);
+        assert_eq!(row.license_hint.as_deref(), Some("GPL-3.0-or-later"));
+        assert!(row.note.unwrap().contains("m4-workspace-sibling"));
+    }
+
+    #[test]
+    fn license_gate_rescans_rather_than_reuse_a_curated_or_ambiguous_sibling() {
+        use crate::model::LicenseScanStatus;
+        for (status, reason) in [
+            (LicenseScanStatus::NeedsReview, Some("noassertion")),
+            (LicenseScanStatus::NeedsReview, Some("low_confidence")),
+            (LicenseScanStatus::Resolved, Some("low_confidence")),
+        ] {
+            let tmp = tempdir().unwrap();
+            let recipe_dir = write_scannable_recipe(tmp.path());
+            let spec_body = spec_for_recipe(&recipe_dir);
+            let spec_path = write_spec(tmp.path(), "stage1-core", &spec_body);
+            let spec = ClosureSpec::parse(&spec_path).unwrap();
+            let socket = tmp.path().join("d.sock");
+            let _ = stub(socket.clone(), vec![]);
+            let mut runner = make_runner(tmp.path(), &spec, spec_path, &socket);
+            runner.config.license_api_socket =
+                Some(tmp.path().join("absent.sock").to_string_lossy().into_owned());
+            let sha_set = crate::promote::source_sha_set(&recipe_dir.join("recipe.toml")).unwrap();
+            runner
+                .journal
+                .insert_license_scan(&sibling_scan(sha_set.clone(), status, reason))
+                .unwrap();
+
+            let step = runner.run_once().unwrap();
+            assert!(matches!(step, Step::Failed { .. }), "{status:?}: got {step:?}");
+            assert!(runner.journal.license_scan_for("m4", &sha_set).unwrap().is_none());
+        }
     }
 
     #[test]

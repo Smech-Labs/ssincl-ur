@@ -28,7 +28,7 @@ use crate::error::Error;
 use crate::journal::Journal;
 use crate::model::{LicenseScanStatus, ProposalState};
 use crate::promote::source_sha_set;
-use crate::rows::NewLicenseScan;
+use crate::rows::{LicenseScan, NewLicenseScan};
 use crate::source_scan;
 
 /// Raw-byte budget per scan/chunk POST. Base64 inflates by ~4/3;
@@ -89,6 +89,39 @@ pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) 
     } else {
         (LicenseScanStatus::Auto, None)
     }
+}
+
+/// The parsed recipe plus the two recipe-local inputs to [`verdict`]:
+/// whether it carries a `[license_scan]` block, and its `license_hint`.
+fn recipe_inputs(recipe_dir: &Path) -> Result<(toml::Value, bool, Option<String>), Error> {
+    let recipe_toml = recipe_dir.join("recipe.toml");
+    let text = std::fs::read_to_string(&recipe_toml)?;
+    let doc: toml::Value = toml::from_str(&text)
+        .map_err(|e| Error::LicenseScan(format!("parse {}: {e}", recipe_toml.display())))?;
+    let recipe_has_policy = doc.get("license_scan").is_some();
+    let license_hint = doc
+        .get("recipe")
+        .and_then(|r| r.get("license_hint"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Ok((doc, recipe_has_policy, license_hint))
+}
+
+/// The outcome a fresh scan of `recipe_dir` would produce, rebuilt from
+/// `prior`, a reusable scan of the same sources under another name
+/// ([`Journal::reusable_license_scan`]). The scan reads only the source
+/// bytes; the recipe's own policy and hint are re-read here.
+pub fn reused_outcome(recipe_dir: &Path, prior: &LicenseScan) -> Result<ScanRunOutcome, Error> {
+    let (_, recipe_has_policy, license_hint) = recipe_inputs(recipe_dir)?;
+    Ok(ScanRunOutcome {
+        scan_id: prior.scan_id.clone(),
+        aggregate: prior.aggregate.clone(),
+        submitted: 0,
+        low_confidence: 0,
+        unknowns: usize::try_from(prior.unknown_unresolved).unwrap_or(0),
+        recipe_has_policy,
+        license_hint,
+    })
 }
 
 /// The recipe directory whose `[[source]]` sha-set is exactly
@@ -425,17 +458,7 @@ impl LicenseScanClient {
         recipe_dir: &Path,
         work_dir: &Path,
     ) -> Result<ScanRunOutcome, Error> {
-        let recipe_toml = recipe_dir.join("recipe.toml");
-        let text = std::fs::read_to_string(&recipe_toml)?;
-        let doc: toml::Value = toml::from_str(&text).map_err(|e| {
-            Error::LicenseScan(format!("parse {}: {e}", recipe_toml.display()))
-        })?;
-        let recipe_has_policy = doc.get("license_scan").is_some();
-        let license_hint = doc
-            .get("recipe")
-            .and_then(|r| r.get("license_hint"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
+        let (doc, recipe_has_policy, license_hint) = recipe_inputs(recipe_dir)?;
         let sources: Vec<&toml::Value> = doc
             .get("source")
             .and_then(|s| s.as_array())

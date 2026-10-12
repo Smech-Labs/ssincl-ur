@@ -2467,6 +2467,27 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// The newest daemon scan of `source_sha256s` under any recipe name
+    /// whose aggregate is still the scan's own, untouched by a curator
+    /// and not the product of an ambiguity a sibling must re-earn.
+    /// Recipes cut from one tarball (a workspace) share it.
+    pub fn reusable_license_scan(&self, source_sha256s: &str) -> Result<Option<LicenseScan>, Error> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {LICENSE_SCAN_COLUMNS} FROM license_scans \
+                     WHERE source_sha256s = ?1 \
+                       AND (status = 'auto' \
+                            OR (status = 'needs_review' AND review_reason = 'recipe_policy')) \
+                     ORDER BY attached_at DESC LIMIT 1"
+                ),
+                params![source_sha256s],
+                row_to_license_scan,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Every license-scan record for `recipe_name`, newest first.
     /// Stale rows (older sha-sets) are part of the audit trail.
     pub fn list_license_scans_for(
