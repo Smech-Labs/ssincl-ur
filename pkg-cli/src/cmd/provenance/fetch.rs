@@ -74,7 +74,8 @@ impl Fetcher {
     pub(super) fn fetch(&self, path: &Path) -> Result<(), FetchError> {
         let url = self.url_for(path)?;
         crate::common::verbose::log(3, format!("GET {url}"));
-        let bytes = match ureq::get(&url).call() {
+        let agent = pkg_fetch_blob::http_agent(&url).map_err(|e| FetchError::Other(e.to_string()))?;
+        let bytes = match agent.get(&url).call() {
             Ok(resp) => {
                 // A rebuild pulls source tarballs and payloads, which are the
                 // large fetches in this command; Content-Length is what turns

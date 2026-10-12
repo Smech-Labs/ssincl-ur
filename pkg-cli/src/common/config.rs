@@ -1,9 +1,10 @@
 //! `/etc/pkg.toml` -- system-wide client configuration.
 //!
 //! Top-level `confirm`, `[install] include_subpkgs` (extra subpackages added
-//! to every bare-name and set-member install) and `[license]` (the licenses
-//! this machine accepts). A missing file is an empty config, the same lenient
-//! treatment as `repos.d`.
+//! to every bare-name and set-member install), `[license]` (the licenses
+//! this machine accepts) and `[network]` (the proxy repositories are reached
+//! through). A missing file is an empty config, the same lenient treatment
+//! as `repos.d`.
 
 use std::path::Path;
 
@@ -18,6 +19,15 @@ pub struct Config {
     pub install: InstallConfig,
     pub license: LicenseConfig,
     pub history: HistoryConfig,
+    pub network: NetworkConfig,
+}
+
+/// `[network]` -- the fallback proxy for when the environment names none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NetworkConfig {
+    pub proxy: Option<String>,
+    pub no_proxy: Vec<String>,
 }
 
 /// `[history]` -- how far back `pkg rollback` can reach on this machine.
@@ -290,6 +300,16 @@ mod tests {
     #[test]
     fn confirm_rejects_bogus_level() {
         assert!(toml::from_str::<Config>("confirm = \"sometimes\"\n").is_err());
+    }
+
+    #[test]
+    fn parses_a_network_table() {
+        let c: Config =
+            toml::from_str("[network]\nproxy = \"http://p:3128\"\nno_proxy = [\"lan\"]\n").unwrap();
+        assert_eq!(c.network.proxy.as_deref(), Some("http://p:3128"));
+        assert_eq!(c.network.no_proxy, ["lan"]);
+        assert_eq!(Config::default().network, NetworkConfig::default());
+        assert!(toml::from_str::<Config>("[network]\nproxies = \"x\"\n").is_err());
     }
 
     #[test]

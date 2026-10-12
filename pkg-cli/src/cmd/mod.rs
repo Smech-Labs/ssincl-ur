@@ -193,6 +193,12 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     // clients sit several frames down, a process is one command, and one
     // command is one state root.
     crate::common::trust_state::set_root(&cli.state_root);
+    // The same reasoning for the proxy: every HTTP client is built below here.
+    pkg_fetch_blob::configure_proxy(pkg_fetch_blob::ProxyConfig {
+        proxy: config.network.proxy,
+        no_proxy: config.network.no_proxy,
+    })
+    .map_err(|e| Error::InvalidArg(format!("{}: {e}", cli.config.display())))?;
     let ctx = Ctx {
         state_root: cli.state_root,
         repo_dir: cli.repo,
