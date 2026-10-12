@@ -11,7 +11,7 @@ Each Sandcastle repo (Base and Common) has a chain of TUF root files,
 allowed to sign that repo:
 
 - **The root key** signs only the root files. It is kept offline and used
-  only at a key ceremony. One root key covers both repos.
+  only at a key ceremony. Each repo has its own.
 - **The clerk key** signs the repo metadata (`targets.json`, `snapshot.json`,
   `timestamp.json`) and every package manifest (`.pkg-meta`) published since
   the clerk took over. Each repo has its own clerk.
@@ -34,10 +34,14 @@ you.
 | --- | --- | --- |
 | Sandcastle Base | version 2, since 2026-10-03 | `5bc141cbfa3b8a9115ebfc4efa81e2e9e8d7bb34894db7b44592b0b6fe532959` |
 | Sandcastle Common | version 2, since 2026-10-03 | `dc28d9d45e9581837264b33ddf36d8899800c95af796cc3585c287560abeed42` |
+| Sandcastle Base | version 3, since 2026-10-12 | `8932a96c368bb5bef9c3ebd8045f88d3bbc29284b0fbea69fb4e1998e2516474` |
+| Sandcastle Common | version 3, since 2026-10-12 | `065a1092f2df4c0a6bd8c585d97ba6369856bf02309011bedbfb1c6e7e31a93f` |
 
-Both version 2 roots name the same offline root key, keyid
-`bf94c2341aafa084...`. When the clerks rotate (every six months), a new root
-version and its fingerprint are added here; older rows stay.
+Up to version 2 one offline root key, keyid `bf94c2341aafa084...`, covered
+both repos. Since version 3 each repo has its own: Base keeps
+`bf94c2341aafa084...`, Common moved to `6a5eed5448fc9fe1...`. When the
+clerks rotate (every six months), a new root version and its fingerprint are
+added here; older rows stay.
 
 ## Adding a repo with its fingerprint
 
@@ -45,7 +49,7 @@ On a system that does not have the repo yet:
 
 ```sh
 pkg repo add https://download.ur.foo-projects.org/repo/Sandcastle/Base \
-    --fingerprint 5bc141cbfa3b8a9115ebfc4efa81e2e9e8d7bb34894db7b44592b0b6fe532959
+    --fingerprint 8932a96c368bb5bef9c3ebd8045f88d3bbc29284b0fbea69fb4e1998e2516474
 ```
 
 `pkg` walks the repo's root chain from `1.root.json` to the newest root,
@@ -71,9 +75,9 @@ For each repo it prints three lines:
 
 ```text
 Sandcastle-Base      10  yes      https://download.ur.foo-projects.org/repo/Sandcastle/Base
-                                  anchor   root v2 sha256 5bc141cb...
-                                  seen     root v2
-                                  current  root v2 sha256 5bc141cb...
+                                  anchor   root v3 sha256 8932a96c...
+                                  seen     root v3
+                                  current  root v3 sha256 8932a96c...
 ```
 
 - **anchor**: the root file this system was installed or added with.
@@ -86,7 +90,7 @@ The `current` sha256 should match the fingerprint table above.
 Without `pkg`, the same check by hand:
 
 ```sh
-curl -s https://download.ur.foo-projects.org/repo/Sandcastle/Base/metadata/2.root.json | sha256sum
+curl -s https://download.ur.foo-projects.org/repo/Sandcastle/Base/metadata/3.root.json | sha256sum
 sha256sum /etc/pkg/sandcastle-base.root.json
 ```
 
