@@ -47,6 +47,7 @@ members = [
     "malware-mcp",
     "mcp-api-client",
     "mcp-stdio",
+    "net-proxy",
     "pkg-build",
     "pkg-cli",
     "pkg-fetch",
