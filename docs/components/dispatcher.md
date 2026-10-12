@@ -841,8 +841,9 @@ weight:
    something other than what `pkg compose` would have composed from
    the same file -- silently.
 2. It satisfies "subprocess work only" without a second mechanism.
-3. `pkg compose` already enters a user namespace as uid 0, which
-   extraction needs for `chown` and setuid bits, so the daemon needs
+3. `pkg compose` already enters a user namespace as uid 0, with the
+   `dispatch` account's subordinate ids mapped above it, which
+   extraction needs for `chown` and set-id bits, so the daemon needs
    no privilege it does not already have.
 
 The daemon therefore parses only *identity* out of a descriptor. Repos,

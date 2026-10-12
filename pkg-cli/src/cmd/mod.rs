@@ -271,6 +271,12 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
                 crate::common::userns::Entered::NewNamespace => {
                     crate::common::verbose::log(1, "entered a user namespace as uid 0");
                 }
+                crate::common::userns::Entered::RootOnly(why) => {
+                    eprintln!(
+                        "pkg: warning: composing with uid 0 alone mapped ({why}); a set-id \
+                         file owned by any other id, such as setgid-tty wall, loses its bit"
+                    );
+                }
                 // Real root is what a device install runs as, and it mounts
                 // the target while writing it. Not fatal: every mount is also
                 // undone on drop, and only a killed process would leave one.

@@ -299,6 +299,14 @@ so no `unshare -Ur` wrapper is needed. Forgetting the wrapper used not to fail:
 it produced an image whose whole `/usr` was owned by the invoking user and whose
 setuid binaries were not setuid, which looks fine until it is booted.
 
+The namespace maps the invoking user's `/etc/subuid` and `/etc/subgid` ranges
+above uid 0, through `newuidmap` and `newgidmap`, so a file owned by any other
+id keeps its owner: util-linux ships wall and write setgid tty (gid 5).
+Extraction drops a set-id bit it cannot give its owner, so without a range
+`pkg compose` maps uid 0 alone and warns that such files lose their bits.
+The erofs builders keep the staged owners for the same reason, rather than
+forcing every file to root.
+
 **Never fakeroot.** It makes `getuid()` report 0 while the process is genuinely
 unprivileged, after which `unshare(CLONE_NEWUSER)` writes an identity uid_map
 that the kernel refuses, and every prebake trigger dies at spawn with `EPERM`.

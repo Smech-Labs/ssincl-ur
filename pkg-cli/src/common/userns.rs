@@ -19,6 +19,12 @@
 //! invoke `pkg compose` before this existed. Doing it in-process removes a step
 //! nobody can infer from the error they get for skipping it: a composed image
 //! with the wrong ownership throughout, which looks fine until it is booted.
+//!
+//! uid 0 alone is not enough either. util-linux ships wall and write setgid
+//! tty, and extraction drops a set-id bit it cannot give its owner, so the
+//! caller's `/etc/subuid` and `/etc/subgid` ranges are mapped above 0 as well,
+//! through `newuidmap` and `newgidmap`, as pkg-build maps its install phase.
+//! Without a range the namespace maps uid 0 only, and says what that costs.
 
 // unshare(2) and mount(2) have no safe wrapper in the dependencies here.
 #![allow(unsafe_code)]
@@ -28,12 +34,15 @@ use std::io::Write;
 use crate::cmd::Error;
 
 /// Whether [`enter`] had to do anything, so the caller can say so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entered {
     /// Already uid 0 -- real root, or a namespace an outer `unshare` set up.
     AlreadyRoot,
-    /// A fresh user namespace, with this process mapped to uid 0 in it.
+    /// A fresh user namespace, with this process mapped to uid 0 in it and
+    /// the caller's subordinate ids above it.
     NewNamespace,
+    /// A fresh user namespace mapping uid 0 alone, and why no more.
+    RootOnly(String),
 }
 
 /// Enter a user namespace mapping the caller to uid 0, unless already uid 0.
@@ -47,15 +56,112 @@ pub fn enter() -> Result<Entered, Error> {
         return Ok(Entered::AlreadyRoot);
     }
 
-    // SAFETY: geteuid/getegid cannot fail.
-    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let ranges = match pkg_build::current_user_to_root() {
+        Ok(map) if HELPERS.iter().all(|h| std::path::Path::new(h).is_file()) => Ok(map),
+        Ok(_) => Err(format!("{} or {} is missing", HELPERS[0], HELPERS[1])),
+        Err(e) => Err(e.to_string()),
+    };
+    match ranges {
+        Ok(map) => {
+            let uid = to_argv(map.uid_ranges.iter().map(|r| (r.inside, r.outside, r.count)));
+            let gid = to_argv(map.gid_ranges.iter().map(|r| (r.inside, r.outside, r.count)));
+            enter_mapped(&uid, &gid)?;
+            Ok(Entered::NewNamespace)
+        }
+        Err(why) => {
+            enter_root_only()?;
+            Ok(Entered::RootOnly(why))
+        }
+    }
+}
 
+const HELPERS: [&str; 2] = ["/usr/bin/newuidmap", "/usr/bin/newgidmap"];
+
+fn to_argv(ranges: impl Iterator<Item = (u32, u32, u32)>) -> Vec<String> {
+    ranges
+        .flat_map(|(inside, outside, count)| [inside, outside, count])
+        .map(|n| n.to_string())
+        .collect()
+}
+
+fn unshare_user() -> Result<(), Error> {
     // SAFETY: unshare with a namespace flag has no memory effects. A non-zero
     // return means errno is set and nothing changed.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
         let e = std::io::Error::last_os_error();
         return Err(Error::Compose(explain_unshare(&e)));
     }
+    Ok(())
+}
+
+/// Map the ranges in with the setuid helpers. They write another process's
+/// map, so a forked child waits for this one to unshare and then runs them
+/// against it.
+fn enter_mapped(uid: &[String], gid: &[String]) -> Result<(), Error> {
+    let mut fds = [0; 2];
+    // SAFETY: fds is a two-element array, as pipe(2) requires.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(Error::Compose(format!(
+            "cannot create a pipe for the id map helpers: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let [rd, wr] = fds;
+    // SAFETY: getpid cannot fail.
+    let parent = unsafe { libc::getpid() }.to_string();
+    // SAFETY: the process is single-threaded (see `enter`), so the child may
+    // allocate and spawn; it leaves only through _exit.
+    let child = unsafe { libc::fork() };
+    if child < 0 {
+        return Err(Error::Compose(format!(
+            "cannot fork the id map helper: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if child == 0 {
+        // SAFETY: closing our copy of the write end, so a parent that dies
+        // before writing reads as EOF here.
+        unsafe { libc::close(wr) };
+        let mut go = [0u8; 1];
+        // SAFETY: go is one byte long.
+        let ok = unsafe { libc::read(rd, go.as_mut_ptr().cast(), 1) } == 1
+            && [(HELPERS[0], uid), (HELPERS[1], gid)].iter().all(|(tool, map)| {
+                std::process::Command::new(tool)
+                    .arg(&parent)
+                    .args(*map)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            });
+        // SAFETY: _exit skips the parent's atexit handlers and destructors.
+        unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+    }
+    // SAFETY: the read end is the child's.
+    unsafe { libc::close(rd) };
+    let entered = unshare_user();
+    if entered.is_ok() {
+        // SAFETY: one byte from a live buffer.
+        unsafe { libc::write(wr, [1u8].as_ptr().cast(), 1) };
+    }
+    // SAFETY: closing the write end wakes a child still waiting on it.
+    unsafe { libc::close(wr) };
+    let mut status = 0;
+    // SAFETY: child is our own child and status a live int.
+    unsafe { libc::waitpid(child, &mut status, 0) };
+    entered?;
+    if !(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0) {
+        return Err(Error::Compose(format!(
+            "{} or {} could not map {}'s subordinate ids (it said why above); \
+             check /etc/subuid and /etc/subgid",
+            HELPERS[0], HELPERS[1], parent
+        )));
+    }
+    Ok(())
+}
+
+fn enter_root_only() -> Result<(), Error> {
+    // SAFETY: geteuid/getegid cannot fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    unshare_user()?;
 
     // Deny setgroups before writing gid_map, in that order. An unprivileged
     // process may only write gid_map once setgroups is off -- otherwise it
@@ -64,8 +170,7 @@ pub fn enter() -> Result<Entered, Error> {
     write_proc("/proc/self/setgroups", "deny")?;
     write_proc("/proc/self/uid_map", &format!("0 {uid} 1\n"))?;
     write_proc("/proc/self/gid_map", &format!("0 {gid} 1\n"))?;
-
-    Ok(Entered::NewNamespace)
+    Ok(())
 }
 
 /// Give this process a mount namespace of its own, with nothing propagating

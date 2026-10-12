@@ -24,6 +24,6 @@ pub use run::{
 };
 pub use staging::entry_digest_bytes;
 pub use strip::{DebugsrcRequest, StripPolicy};
-pub use uid::{BUILD_GID, BUILD_UID, BUILD_USER};
+pub use uid::{BUILD_GID, BUILD_UID, BUILD_USER, current_user_to_root};
 
 pub use pkg_sandbox::{Command, NetMode, SeccompDenyAction};
