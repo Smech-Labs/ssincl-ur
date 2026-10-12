@@ -5,21 +5,8 @@ use thiserror::Error;
 pub enum Error {
     #[error("invalid base URL `{0}`: must use http:// or https://")]
     InvalidBaseUrl(String),
-    #[error("invalid proxy `{value}` in {origin}: {reason}")]
-    InvalidProxy {
-        origin: String,
-        value: String,
-        reason: &'static str,
-    },
-    #[error(
-        "{url} would go through proxy {proxy} ({origin}) with credentials, which are only \
-         sent for https:// repositories: list its host in no_proxy, or use its https:// URL"
-    )]
-    ProxyAuthNeedsHttps {
-        url: String,
-        proxy: String,
-        origin: String,
-    },
+    #[error(transparent)]
+    Proxy(#[from] net_proxy::Error),
 
     #[error("invalid sha256 `{0}`: must be 64 lowercase hex chars")]
     InvalidSha256(String),

@@ -197,6 +197,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     pkg_fetch_blob::configure_proxy(pkg_fetch_blob::ProxyConfig {
         proxy: config.network.proxy,
         no_proxy: config.network.no_proxy,
+        origin: "[network]".to_string(),
     })
     .map_err(|e| Error::InvalidArg(format!("{}: {e}", cli.config.display())))?;
     let ctx = Ctx {

@@ -46,11 +46,10 @@
 
 pub mod error;
 pub mod meta_cache;
-pub mod proxy;
 pub mod tuf_client;
 
 pub use meta_cache::{CachedTarget, MetadataCache};
-pub use proxy::{ProxyConfig, configure_proxy, http_agent};
+pub use net_proxy::{ProxyConfig, configure_proxy};
 pub use tuf_client::{
     ARCHIVE_TARGET_KEY, ArchiveView, CURRENT_TARGET_KEY, CachedFetch, TargetMapView, TargetSource,
     TrustedVersions, TufClient, parse_target_map,
@@ -93,6 +92,25 @@ pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 /// ~KB/s (a ureq pathology), so it is deliberately NOT used -- the overall
 /// `timeout()` gives stall protection at full line rate instead.
 pub const DEFAULT_OVERALL_TIMEOUT_SECS: u64 = 1800;
+
+/// A pooled agent for `url` that goes through whatever proxy applies to it,
+/// with the connect timeout and overall deadline below. For a caller that
+/// fetches repo files by path rather than through a store or client.
+pub fn http_agent(url: &str) -> Result<ureq::Agent, Error> {
+    Ok(route_agent(&net_proxy::Route::for_url(url)?))
+}
+
+/// No `timeout_read`: it throttles ureq body reads to ~KB/s. A connect
+/// timeout and the overall deadline bound a stall instead.
+pub(crate) fn route_agent(route: &net_proxy::Route) -> ureq::Agent {
+    route
+        .apply(
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+                .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS)),
+        )
+        .build()
+}
 
 /// Whether a failed GET is worth retrying: transport-level failures
 /// (connection reset, DNS, timeout) and the retryable status codes
@@ -164,14 +182,14 @@ pub struct HttpStore {
     /// GET means a handshake per GET and no keep-alive at all. A closure is
     /// many small payloads more often than a few big ones.
     agent: std::sync::OnceLock<ureq::Agent>,
-    route: proxy::Route,
+    route: net_proxy::Route,
 }
 
 impl HttpStore {
     pub fn new(base_url: impl Into<String>) -> Result<Self, Error> {
         let base_url = normalize_base_url(base_url)?;
         Ok(Self {
-            route: proxy::Route::for_url(&base_url)?,
+            route: net_proxy::Route::for_url(&base_url)?,
             base_url,
             max_bytes: DEFAULT_MAX_BYTES,
             retries: DEFAULT_RETRIES,
@@ -223,7 +241,7 @@ impl HttpStore {
     /// Shared fetch + verify: GET `url` with retry, map status errors, and wrap
     /// the body in a [`VerifyingReader`] that checks it hashes to `sha256`.
     fn open_url(&self, url: String, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
-        let agent = self.agent.get_or_init(|| self.route.agent());
+        let agent = self.agent.get_or_init(|| route_agent(&self.route));
         let body = crate::tuf_client::http_get_streaming(
             agent,
             &self.route,

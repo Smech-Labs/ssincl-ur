@@ -33,7 +33,8 @@ pub fn set_level(level: u8) {
     }
 }
 
-/// ureq and pkg-fetch-blob report where requests go through the `log` facade.
+/// ureq, net-proxy and pkg-fetch-blob report where requests go through the
+/// `log` facade.
 /// ureq's are an allowlist by message: the rest is pool and stream chatter and
 /// whole request preludes, which answer no question an operator asks.
 struct NetLog;
@@ -44,7 +45,7 @@ const UREQ_FORWARDED: &[&str] =
 impl ::log::Log for NetLog {
     fn enabled(&self, m: &::log::Metadata) -> bool {
         m.level() <= ::log::Level::Debug
-            && (m.target().starts_with("ureq") || m.target().starts_with("pkg_fetch_blob"))
+            && ["ureq", "net_proxy", "pkg_fetch_blob"].iter().any(|t| m.target().starts_with(t))
     }
 
     fn log(&self, record: &::log::Record) {

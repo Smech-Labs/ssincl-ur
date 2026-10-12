@@ -46,14 +46,14 @@ fn requests_go_through_the_configured_proxy() {
     let sha = hex::encode(Sha256::digest(&body));
     let (proxy, targets) = serve(body.clone());
 
-    configure_proxy(ProxyConfig { proxy: Some(format!("http://{proxy}")), no_proxy: vec![] })
+    configure_proxy(ProxyConfig { proxy: Some(format!("http://{proxy}")), ..Default::default() })
         .unwrap();
     let store = HttpStore::new("http://repo.example.invalid/Base").unwrap().with_retries(0);
     assert_eq!(read_all(&store, &sha).unwrap(), body);
     let target = targets.try_recv().expect("the proxy saw the request");
     assert_eq!(target, store.blob_url(&sha).unwrap(), "absolute-form request target");
 
-    configure_proxy(ProxyConfig { proxy: Some("http://127.0.0.1:1".into()), no_proxy: vec![] })
+    configure_proxy(ProxyConfig { proxy: Some("http://127.0.0.1:1".into()), ..Default::default() })
         .unwrap();
     let store = HttpStore::new("http://repo.example.invalid/Base").unwrap().with_retries(0);
     let err = read_all(&store, &sha).unwrap_err().to_string();
@@ -63,6 +63,7 @@ fn requests_go_through_the_configured_proxy() {
     configure_proxy(ProxyConfig {
         proxy: Some("http://127.0.0.1:1".into()),
         no_proxy: vec!["127.0.0.0/8".into()],
+        ..Default::default()
     })
     .unwrap();
     let store = HttpStore::new(format!("http://{direct}")).unwrap().with_retries(0);

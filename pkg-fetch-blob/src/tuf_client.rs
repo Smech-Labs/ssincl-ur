@@ -269,7 +269,7 @@ pub struct TufClient {
     /// The connection pool: one agent per GET meant a TLS handshake per
     /// metadata file. Built lazily so the `with_*` builders still apply.
     agent: OnceLock<ureq::Agent>,
-    route: crate::proxy::Route,
+    route: net_proxy::Route,
     /// Where `snapshot.json` and `targets.json` are kept between runs, when
     /// the caller wants them kept. See [`TufClient::with_metadata_cache`].
     role_cache: Option<MetadataCache>,
@@ -336,7 +336,7 @@ impl TufClient {
     pub fn new(base_url: impl Into<String>, root: Root) -> Result<Self, Error> {
         let base_url = crate::normalize_base_url(base_url)?;
         Ok(Self {
-            route: crate::proxy::Route::for_url(&base_url)?,
+            route: net_proxy::Route::for_url(&base_url)?,
             base_url,
             root,
             metadata_max_bytes: DEFAULT_METADATA_MAX_BYTES,
@@ -1129,7 +1129,7 @@ impl TufClient {
 
     /// The pooled agent for this client. See [`TufClient::agent`].
     fn agent(&self) -> &ureq::Agent {
-        self.agent.get_or_init(|| self.route.agent())
+        self.agent.get_or_init(|| crate::route_agent(&self.route))
     }
 
     fn get(&self, url: &str) -> Result<Box<dyn Read + Send>, Error> {
@@ -1189,8 +1189,8 @@ impl TufClient {
 pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let url = format!("{base}/metadata/1.root.json");
-    let route = crate::proxy::Route::for_url(&base)?;
-    let reader = http_get_streaming(&route.agent(), &route, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
+    let route = net_proxy::Route::for_url(&base)?;
+    let reader = http_get_streaming(&crate::route_agent(&route), &route, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
     read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)
 }
 
@@ -1220,8 +1220,8 @@ fn walk_root_chain_within(
         .map_err(|e| Error::TufChain(format!("starting root does not verify against itself: {e}")))?;
     let first = trusted.version;
     let mut chain = vec![start];
-    let route = crate::proxy::Route::for_url(&base)?;
-    let agent = route.agent();
+    let route = net_proxy::Route::for_url(&base)?;
+    let agent = crate::route_agent(&route);
     loop {
         let next = trusted
             .version
@@ -1277,7 +1277,7 @@ fn read_capped(reader: impl Read, url: String, limit: u64) -> Result<Vec<u8>, Er
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
 pub(crate) fn http_get_streaming(
     agent: &ureq::Agent,
-    route: &crate::proxy::Route,
+    route: &net_proxy::Route,
     url: &str,
     retries: u32,
     retry_backoff: Duration,
@@ -1288,7 +1288,7 @@ pub(crate) fn http_get_streaming(
 }
 
 fn response_reader(
-    route: &crate::proxy::Route,
+    route: &net_proxy::Route,
     url: &str,
     got: Result<ureq::Response, ureq::Error>,
 ) -> Result<Box<dyn Read + Send>, Error> {
