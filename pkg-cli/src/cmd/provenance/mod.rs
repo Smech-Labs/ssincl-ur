@@ -683,7 +683,7 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
         });
     }
 
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let mut builds: Vec<(String, Build)> = state
         .list()
         .filter(|(id, _)| id.name == target)

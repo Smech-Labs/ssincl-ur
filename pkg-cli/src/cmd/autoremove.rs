@@ -16,7 +16,7 @@ use crate::cmd::{Ctx, Error};
 use crate::common::{repo, roots::keep_names, verbose};
 
 pub fn run(ctx: &Ctx, args: AutoremoveArgs) -> Result<(), Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let roots = state.roots().clone();
     drop(state);
     sweep_with(ctx, &roots, args.dry_run, args.force)
@@ -72,7 +72,7 @@ pub fn sweep_at(
         verbose::log(3, format!("keep {n}"));
     }
 
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let view = StateView::from_manifests(state.list().map(|(_, m)| m.clone()));
     let p = verbose::phase("orphan sweep");
     let orphans = Resolver::from_state(&view)
@@ -142,7 +142,7 @@ pub fn set_drop_at(
     }
     let keep = keep_names(remaining, &chain)?;
 
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let installed: Vec<Manifest> = state.list().map(|(_, m)| m.clone()).collect();
     drop(state);
     let p = verbose::phase(format!("set drop sweep over {} member(s)", members.len()));

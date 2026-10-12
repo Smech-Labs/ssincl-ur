@@ -84,11 +84,11 @@ pub fn run_at(
         rootfs.to_path_buf(),
         proc_dir.to_path_buf(),
     )
-    .map_err(|e| Error::Install(e.to_string()))?;
+    .map_err(Error::from)?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(&goals, pkg_install::PlanOptions { force: args.force })
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     p.done_with(plan_detail(&plan));
     log_plan_items(&plan);
     crate::common::local_pins::load_quiet(ctx)?
@@ -123,7 +123,7 @@ pub fn run_at(
             plan,
             crate::common::history::apply_options("install", args.force, roots),
         )
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     p.done_with(format!(
         "{} installed, {} removed",
         result.installed.len(),

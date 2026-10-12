@@ -57,6 +57,14 @@ pub enum Error {
     Install(String),
     #[error("state: {0}")]
     State(String),
+    #[error("permission denied: {}{}", path.display(), denied_detail(source))]
+    Denied {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0} needs root")]
+    NeedsRoot(String),
     #[error("verify: {0}")]
     Verify(String),
     #[error("repair: {0}")]
@@ -100,6 +108,48 @@ pub enum Error {
         count: usize,
         versions: String,
     },
+}
+
+impl From<pkg_state::Error> for Error {
+    fn from(e: pkg_state::Error) -> Self {
+        match e {
+            pkg_state::Error::Io { path, source } | pkg_state::Error::Lock { path, source }
+                if source.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Error::Denied { path, source }
+            }
+            e => Error::State(e.to_string()),
+        }
+    }
+}
+
+impl From<pkg_install::Error> for Error {
+    fn from(e: pkg_install::Error) -> Self {
+        match e {
+            pkg_install::Error::State { source, .. } => source.into(),
+            e => Error::Install(e.to_string()),
+        }
+    }
+}
+
+impl Error {
+    /// A permission failure, wherever it came from: running as root may be the fix.
+    pub fn is_denied(&self) -> bool {
+        match self {
+            Error::Denied { .. } | Error::NeedsRoot(_) => true,
+            Error::Io { source, .. } => source.kind() == std::io::ErrorKind::PermissionDenied,
+            _ => false,
+        }
+    }
+}
+
+// Plain EACCES says nothing the "permission denied" prefix did not; a
+// constructed error (a lock file owned by someone else) does.
+fn denied_detail(source: &std::io::Error) -> String {
+    match source.raw_os_error() {
+        Some(_) => String::new(),
+        None => format!(": {source}"),
+    }
 }
 
 /// Clone so a command can derive a variant of its own invocation context --

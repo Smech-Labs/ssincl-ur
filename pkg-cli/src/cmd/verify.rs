@@ -18,7 +18,7 @@ pub(crate) struct Line {
 }
 
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let installed = crate::common::subpkg::installed_ids(&state);
     let wanted = expand_installed(&installed, &args.name).map_err(Error::Verify)?;
 

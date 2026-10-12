@@ -57,7 +57,8 @@ runs.
 
 ## run
 
-Runs rules now, against the live system rooted at `/`.
+Runs rules now, against the live system rooted at `/`. It needs root, and an
+unprivileged caller is refused before any rule runs.
 
 With `--changed`, only the rules whose watch globs match those paths run,
 exactly as a package transaction touching them would.
@@ -170,8 +171,8 @@ The `triggers` lines at the end of that run are the same reporting.
 
 # EXIT STATUS
 
-0 when every rule that ran succeeded. 1 when any of them failed. Skipped
-rules don't affect the exit status.
+0 when every rule that ran succeeded. 1 when any of them failed, or when
+`run` was refused for want of root. Skipped rules don't affect the exit status.
 
 # SEE ALSO
 

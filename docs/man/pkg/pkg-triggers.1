@@ -60,7 +60,8 @@ systemd\-sysusers
 
 .SS "run"
 .PP
-Runs rules now, against the live system rooted at \f[CR]/\f[R]\.
+Runs rules now, against the live system rooted at \f[CR]/\f[R]\. It needs root, and an
+unprivileged caller is refused before any rule runs\.
 .PP
 With \f[CR]\-\-changed\f[R], only the rules whose watch globs match those paths run,
 exactly as a package transaction touching them would\.
@@ -225,8 +226,8 @@ The \f[CR]triggers\f[R] lines at the end of that run are the same reporting\.
 
 .SH "EXIT STATUS"
 .PP
-0 when every rule that ran succeeded\. 1 when any of them failed\. Skipped
-rules don't affect the exit status\.
+0 when every rule that ran succeeded\. 1 when any of them failed, or when
+\f[CR]run\f[R] was refused for want of root\. Skipped rules don't affect the exit status\.
 
 .SH "SEE ALSO"
 .PP

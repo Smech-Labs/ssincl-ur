@@ -26,8 +26,8 @@ pub fn run(ctx: &Ctx, args: RollbackArgs) -> Result<(), Error> {
 /// directory; the binary always passes `/`.
 pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> Result<(), Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let h = state.history().map_err(|e| Error::State(e.to_string()))?;
+        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+    let h = state.history().map_err(Error::from)?;
     let newest = h
         .newest()
         .ok_or_else(|| Error::State("no transaction is recorded; there is nothing to roll back".into()))?;
@@ -47,7 +47,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         )));
     }
     // Refuses a number outside what history still reaches, naming why.
-    let target = h.state_after(to).map_err(|e| Error::State(e.to_string()))?;
+    let target = h.state_after(to).map_err(Error::from)?;
     let installed: Vec<pkg_format::Manifest> = state.list().map(|(_, m)| m.clone()).collect();
     drop(state);
 
@@ -143,7 +143,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     // fell short would otherwise commit looking like a success.
     let after = || -> Result<super::upgrade::JsonFields, Error> {
         let state =
-            pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+            pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
         let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
         if live != target.state {
             return Err(Error::Install(format!(

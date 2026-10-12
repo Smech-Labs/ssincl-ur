@@ -172,7 +172,7 @@ fn installed_scope(
 ) -> Result<(Vec<FileHit>, Vec<NameHit>), Error> {
     let p = verbose::phase("scan installed set");
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let file_hits =
         if args.file { installed_file_hits(&state, &args.query) } else { Vec::new() };
     let hits = name_and_cap_hits(state.list().map(|(_, m)| m), args, q);

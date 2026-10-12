@@ -15,7 +15,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
 
     let state: State =
-        pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let UpgradeGoals {
         goals,
         orphaned,
@@ -246,7 +246,7 @@ fn open_engine<'r, 's>(
         run.rootfs.clone(),
         run.proc_dir.clone(),
     )
-    .map_err(|e| Error::Install(e.to_string()))
+    .map_err(Error::from)
 }
 
 /// Plan a set of convergence goals and apply it: the half of an upgrade that
@@ -285,7 +285,7 @@ pub(crate) fn apply_goals_with(
     let mut plan = crate::common::verbose::timed("resolve + plan", || {
         engine
             .plan_with(&goals, pkg_install::PlanOptions { force })
-            .map_err(|e| Error::Install(e.to_string()))
+            .map_err(Error::from)
     })?;
     drop(engine);
     crate::common::verbose::log(
@@ -355,7 +355,7 @@ pub(crate) fn apply_goals_with(
     }
     let result = engine
         .apply_with(plan, options)
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     drop(engine);
     // The transaction is committed whatever the caller's check says, so its
     // result, triggers, history and reclaim all still happen; the check's

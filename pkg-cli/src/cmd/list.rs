@@ -148,7 +148,7 @@ fn gather_installed(
     owners: &BTreeMap<String, String>,
     want_graph: bool,
 ) -> Result<(Vec<Row>, Option<DepGraph>), Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let rows = state
         .list()
         .map(|(id, m)| Row {
@@ -293,7 +293,7 @@ struct Selection {
 }
 
 fn selection_roots(ctx: &Ctx) -> Result<Selection, Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let roots = state.roots();
     Ok(Selection {
         sets: roots.sets().map(str::to_string).collect(),

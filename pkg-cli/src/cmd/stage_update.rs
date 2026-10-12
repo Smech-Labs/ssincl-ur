@@ -68,7 +68,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
-        .map_err(|e| Error::State(e.to_string()))?;
+        .map_err(Error::from)?;
     let goals = super::upgrade::upgrade_goals(
         &chain,
         &state,
@@ -83,9 +83,9 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     let store = payload_store_uncached(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
     let engine = pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     verbose::timed("resolve + plan", || {
-        engine.plan(&goals).map_err(|e| Error::Install(e.to_string()))
+        engine.plan(&goals).map_err(Error::from)
     })
 }
 

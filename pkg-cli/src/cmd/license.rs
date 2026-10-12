@@ -309,7 +309,7 @@ fn select(ctx: &Ctx, args: &LicenseArgs) -> Result<(Subject, Vec<Entry>), Error>
 }
 
 fn installed_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let wanted = match spec {
         None => None,
         Some(s) => {

@@ -12,8 +12,8 @@ use crate::common::offline_pins::{self, Entry, PinsFile, SCHEMA};
 
 fn load(ctx: &Ctx) -> Result<(pkg_state::State, History), Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
-    let history = state.history().map_err(|e| Error::State(e.to_string()))?;
+        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+    let history = state.history().map_err(Error::from)?;
     Ok((state, history))
 }
 
@@ -226,7 +226,7 @@ pub fn export(ctx: &Ctx, args: HistoryExportArgs) -> Result<(), Error> {
     if h.record(args.seq).is_none() {
         return Err(no_such(args.seq, &h));
     }
-    let snap = h.state_after(args.seq).map_err(|e| Error::State(e.to_string()))?;
+    let snap = h.state_after(args.seq).map_err(Error::from)?;
     let hostname = offline_pins::hostname();
     let pins = pins_file(
         &snap,

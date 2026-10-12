@@ -35,7 +35,7 @@ pub fn run_at(
     // The root set the converge will run against once the requested drops
     // apply -- computed in memory so a dry run previews without persisting.
     let (original_roots, installed) = {
-        let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+        let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
         let installed = crate::common::subpkg::installed_ids(&state);
         (state.roots().clone(), installed)
     };
@@ -78,10 +78,10 @@ pub fn run_at(
     let edit = roots_for(&removed);
     if targets.is_empty() && !args.dry_run && !edit.is_empty() {
         let mut state =
-            pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+            pkg_state::open(&ctx.state_root).map_err(Error::from)?;
         state
             .update_roots_with(crate::common::history::context("remove"), |r| edit.apply(r))
-            .map_err(|e| Error::State(e.to_string()))?;
+            .map_err(Error::from)?;
         crate::common::history::prune(ctx);
     }
     for s in &set_names {
@@ -125,7 +125,7 @@ fn remove_packages(
     proc_dir: &std::path::Path,
     roots_for: &RootsFor<'_>,
 ) -> Result<BTreeSet<PackageId>, Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(|e| Error::State(e.to_string()))?;
+    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let manifests: Vec<(PackageId, Manifest)> = state
         .list()
         .map(|(id, m)| (PackageId::new(id.name.clone(), id.subpkg.clone()), m.clone()))
@@ -200,11 +200,11 @@ pub(crate) fn apply_removal(
         run.rootfs.to_path_buf(),
         run.proc_dir.to_path_buf(),
     )
-    .map_err(|e| Error::Install(e.to_string()))?;
+    .map_err(Error::from)?;
     let p = verbose::phase("resolve + plan");
     let plan = engine
         .plan_with(goals, pkg_install::PlanOptions { force: run.force })
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     p.done_with(super::install::plan_detail(&plan));
     super::install::log_plan_items(&plan);
     super::install::print_plan(&plan, ctx.json, crate::common::collapse::package_level(ctx.collapse)?);
@@ -232,7 +232,7 @@ pub(crate) fn apply_removal(
             plan,
             crate::common::history::apply_options(run.kind, run.force, roots),
         )
-        .map_err(|e| Error::Install(e.to_string()))?;
+        .map_err(Error::from)?;
     p.done_with(format!("{} removed", result.removed.len()));
     println!("{}", super::install::render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);

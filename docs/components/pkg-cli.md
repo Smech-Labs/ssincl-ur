@@ -288,6 +288,7 @@ Artifact builds (`compose`, `bundle create`) read the repo's current set through
 - All operations exit non-zero on failure with a clear stderr message.
 - `--json` output is stable and documented.
 - Every command runs under umask 022, whatever the caller's. Undeclared directories, the state store and a build's staging tree take the umask, so under the 077 of a careful shell a rebuild came out 700/600 where the dispatcher, which runs at 022, made 755/644, and diverged on modes alone; an install left `installed/<pkg>/` 0700 and every unprivileged `pkg list` after it failed.
+- A permission failure reads `permission denied: <path>`, and an unprivileged caller gets a `hint:` line with the command to rerun under sudo (not under `--json`).
 - Presentation flags reshape output and nothing else. `--collapse` and `-v`/`-vv`/`-vvv` change no behaviour, no exit code and no counted quantity, and neither touches `--json`.
 
 ## Test requirements

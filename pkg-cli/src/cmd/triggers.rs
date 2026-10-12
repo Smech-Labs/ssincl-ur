@@ -12,6 +12,11 @@ use crate::common::{triggers, verbose};
 /// the selection a package transaction touching them would make. With none,
 /// the whole ruleset runs (regenerate every cache, apply presets, ...).
 pub fn run(ctx: &Ctx, args: TriggersRunArgs) -> Result<(), Error> {
+    // Every rule rewrites / or restarts a unit; unprivileged, each one fails
+    // on its own and the run ends in a page of access-denied warnings.
+    if !rustix::process::geteuid().is_root() {
+        return Err(Error::NeedsRoot("running the system triggers".into()));
+    }
     let ruleset = default_ruleset();
     let (selected, changed): (Vec<&TriggerRule>, Vec<PathBuf>) = if args.changed.is_empty() {
         // Every rule fires, and the parameterized ones (which need paths
