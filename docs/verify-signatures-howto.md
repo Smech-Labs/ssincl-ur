@@ -34,8 +34,6 @@ you.
 | --- | --- | --- |
 | Sandcastle Base | version 2, since 2026-10-03 | `5bc141cbfa3b8a9115ebfc4efa81e2e9e8d7bb34894db7b44592b0b6fe532959` |
 | Sandcastle Common | version 2, since 2026-10-03 | `dc28d9d45e9581837264b33ddf36d8899800c95af796cc3585c287560abeed42` |
-| Sandcastle Base | version 1 | `0982956aea34a8131557056345b2a02abebc66c3b098a4ffe4bc97f4115e464c` |
-| Sandcastle Common | version 1 | `8fc09faea7b79c30b74d7df3ad978f153634b325c552c1c4233a115a9619cca8` |
 
 Both version 2 roots name the same offline root key, keyid
 `bf94c2341aafa084...`. When the clerks rotate (every six months), a new root
@@ -61,8 +59,7 @@ Without `--fingerprint`, `pkg repo add` warns that it is trusting the
 anchor on first use and asks before writing. `--dry-run` shows the
 fingerprint it would pin without writing anything.
 
-Requires `pkg` 0.0.61 or later. Older versions pin `1.root.json` and only
-accept its fingerprint.
+Requires `pkg` 0.0.61 or later.
 
 ## Checking a system you already have
 
@@ -84,9 +81,7 @@ Sandcastle-Base      10  yes      https://download.ur.foo-projects.org/repo/Sand
 - **current**: the repo's newest root, walked from the anchor over the
   network with every signature checked.
 
-The `current` sha256 should match the fingerprint table above. An `anchor`
-at version 1 is fine: that system walks to version 2 by signature, and
-`current` shows where it ends up.
+The `current` sha256 should match the fingerprint table above.
 
 Without `pkg`, the same check by hand:
 
@@ -95,8 +90,7 @@ curl -s https://download.ur.foo-projects.org/repo/Sandcastle/Base/metadata/2.roo
 sha256sum /etc/pkg/sandcastle-base.root.json
 ```
 
-The first must match the table. The second is the installed anchor; on
-systems installed before 2026-10-03 it is a version 1 root, which is fine.
+The first must match the table. The second is the installed anchor.
 
 ## Checking one package
 
