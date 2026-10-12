@@ -99,7 +99,7 @@ pub const ARCHIVE_TARGET_KEY: &str;            // "metadata/archive.json"
 pub use pkg_tuf::CURRENT_TARGET_KEY;
 ```
 
-`Error` variants: `InvalidBaseUrl`, `InvalidProxy`, `InvalidSha256`, `Http`, `NotFound`,
+`Error` variants: `InvalidBaseUrl`, `InvalidProxy`, `ProxyAuthNeedsHttps`, `InvalidSha256`, `Http`, `NotFound`,
 `Sha256Mismatch`, `BodyTooLarge`, `Io`, `InvalidRoot`, `TufChain`,
 `TargetMissing`, `MappedTargetMissing`, `TargetMapMalformed`,
 `TargetNoSha256`, `TargetLengthMismatch`; `into_io()` maps one onto
@@ -136,6 +136,10 @@ pub use pkg_tuf::CURRENT_TARGET_KEY;
   is built, and by each free function, so `configure_proxy` must run
   first. A transport error through a proxy names it, credentials
   stripped. The proxy is transport only: verification is unchanged.
+  Proxy credentials go only in the CONNECT for an https base: ureq 2
+  never sends them for an http one, and keeps any header we add across
+  a redirect to https, into the tunnel. So an http base routed through
+  a proxy with credentials is `ProxyAuthNeedsHttps` at resolution.
 - **Network tracing through the `log` facade.** `debug!` lines under
   target `pkg_fetch_blob`: the route each base URL resolved to (and
   where a proxy came from), each retry with its error and delay, and a

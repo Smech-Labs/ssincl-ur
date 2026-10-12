@@ -151,7 +151,13 @@ The HTTP proxy every repository request goes through, as
 Credentials go in the URL, \f[CR]http://\f[R]\f[I]user\f[R]\f[CR]:\f[R]\f[I]password\f[R]\f[CR]@\f[R]\f[I]host\f[R]\f[CR]:\f[R]\f[I]port\f[R],
 and are sent as Basic proxy authentication\. An https:// repository is
 tunnelled through the proxy with CONNECT, so the proxy can't read or
-change what's inside\. Nothing it could do would get past verification
+change what's inside\.
+.IP
+Credentials only work for https:// repositories, because they're sent
+with the CONNECT and nowhere else\. An http:// repository that would go
+through a proxy with credentials is an error up front, not a failed
+login halfway through\. Reach it directly with \f[CR]no_proxy\f[R], or use its
+https:// URL\. Nothing it could do would get past verification
 anyway: every signature and every hash is still checked against what this
 machine trusts\.
 .IP

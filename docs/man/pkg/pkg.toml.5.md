@@ -150,7 +150,13 @@ you need.
     Credentials go in the URL, `http://`*user*`:`*password*`@`*host*`:`*port*,
     and are sent as Basic proxy authentication. An https:// repository is
     tunnelled through the proxy with CONNECT, so the proxy can't read or
-    change what's inside. Nothing it could do would get past verification
+    change what's inside.
+
+    Credentials only work for https:// repositories, because they're sent
+    with the CONNECT and nowhere else. An http:// repository that would go
+    through a proxy with credentials is an error up front, not a failed
+    login halfway through. Reach it directly with `no_proxy`, or use its
+    https:// URL. Nothing it could do would get past verification
     anyway: every signature and every hash is still checked against what this
     machine trusts.
 

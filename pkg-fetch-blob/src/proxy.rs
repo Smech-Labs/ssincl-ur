@@ -119,6 +119,15 @@ fn resolve(
         log::debug!("{url}: direct (no_proxy)");
         return Ok(Route::default());
     }
+    // ureq 2 sends proxy credentials only in an https CONNECT. Adding the
+    // header ourselves would follow a redirect to https into the tunnel.
+    if parsed.scheme() == "http" && has_credentials(&value) {
+        return Err(Error::ProxyAuthNeedsHttps {
+            url: url.to_string(),
+            proxy: proxy.1,
+            origin,
+        });
+    }
     log::debug!("{url}: via proxy {} ({origin})", proxy.1);
     Ok(Route { proxy: Some(proxy) })
 }
@@ -154,6 +163,10 @@ fn parse_proxy(value: &str, origin: &str) -> Result<(ureq::Proxy, String), Error
     }
     let proxy = ureq::Proxy::new(trimmed).map_err(|_| invalid("not a proxy URL"))?;
     Ok((proxy, format!("http://{host}:{port}")))
+}
+
+fn has_credentials(value: &str) -> bool {
+    value.split_once("://").map_or(value, |(_, rest)| rest).contains('@')
 }
 
 fn redact(value: &str) -> String {
@@ -336,6 +349,26 @@ mod tests {
         let err = configure_proxy(config(Some("socks5://alice:s3cret@p:1080"), &[])).unwrap_err();
         assert!(!err.to_string().contains("s3cret"), "{err}");
         assert!(err.to_string().contains("<credentials>@p:1080"), "{err}");
+    }
+
+    #[test]
+    fn credentials_need_an_https_repository() {
+        let c = config(Some("http://alice:s3cret@proxy.corp:3128"), &[]);
+        let http = "http://ur-build.lan/Base";
+        let err = route(http, &[], &c).unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Error::ProxyAuthNeedsHttps { .. }), "{msg}");
+        assert!(msg.contains("http://proxy.corp:3128 ([network] proxy)"), "{msg}");
+        assert!(!msg.contains("s3cret"), "{msg}");
+        assert!(route(REPO, &[], &c).is_ok());
+        let bypassed = config(Some("http://alice:s3cret@proxy.corp:3128"), &["ur-build.lan"]);
+        assert_eq!(shown(http, &[], &bypassed), None);
+        assert!(shown(http, &[], &config(Some("http://proxy.corp:3128"), &[])).is_some());
+        let env = [("http_proxy", "http://a:b@p:1")];
+        assert!(matches!(
+            route(http, &env, &ProxyConfig::default()),
+            Err(Error::ProxyAuthNeedsHttps { origin, .. }) if origin == "http_proxy"
+        ));
     }
 
     #[test]
