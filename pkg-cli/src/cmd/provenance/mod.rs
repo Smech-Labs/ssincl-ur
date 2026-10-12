@@ -286,6 +286,7 @@ fn load_verified_record(root: &Path, meta_path: &Path, anchor: &Anchor) -> Resul
 }
 
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
+    let ctx = &with_extra_repos(ctx, &args.with_extra_repo)?;
     let target = resolve_target(ctx, &args.target, args.input_base.as_deref())?;
     let root = &target.root;
     let meta_path = &target.meta_path;
@@ -550,6 +551,7 @@ fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, Strin
 /// output-bound record as [`verify`], each source blob sha-verified before it
 /// is written into `--out`.
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
+    let ctx = &with_extra_repos(ctx, &args.with_extra_repo)?;
     let target = resolve_target(ctx, &args.target, None)?;
     let root = &target.root;
     let meta_path = &target.meta_path;
@@ -827,6 +829,26 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
         p.release,
         p.arch
     )))
+}
+
+/// `ctx` with each `--with-extra-repo` drop-in appended below the configured
+/// repos. Below, so a probe for the target reaches the repo that published it
+/// before an extra one carrying the same coordinates under another signer.
+fn with_extra_repos(ctx: &Ctx, files: &[PathBuf]) -> Result<Ctx, Error> {
+    let mut ctx = ctx.clone();
+    for file in files {
+        let mut cfg = crate::common::repos::read_file(file).map_err(|e| Error::InvalidArg(e.to_string()))?;
+        if ctx.configured.iter().any(|c| c.name == cfg.name) {
+            return Err(Error::InvalidArg(format!(
+                "{}: repo {} is already configured",
+                file.display(),
+                cfg.name
+            )));
+        }
+        cfg.enabled = true;
+        ctx.configured.push(cfg);
+    }
+    Ok(ctx)
 }
 
 /// The build of `name` the repo chain pins, one head per subpkg. Empty when
@@ -1399,12 +1421,12 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
+        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
         // Tamper the input payload -> reproduction-incomplete.
         std::fs::write(&dp, b"tampered").unwrap();
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None }).unwrap_err();
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
@@ -1446,7 +1468,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .expect_err("a newer schema must be refused");
         let msg = format!("{err:?}");
         // Both numbers, so the reader knows which side is behind.
@@ -1487,7 +1509,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None });
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() });
         if let Err(e) = &err {
             let m = format!("{e:?}");
             assert!(!m.contains("understands at most"), "bound must not fire here: {m}");
@@ -1525,7 +1547,7 @@ mod tests {
         .unwrap();
 
         let ctx = ctx_for(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None })
+        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .expect_err("a record carrying unsigned content must not verify");
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("does not round-trip")),
@@ -1552,6 +1574,49 @@ mod tests {
         };
         let p = root.join("Sandcastle-Base/data/ab/cd/abcd");
         assert_eq!(f.url_for(&p).ok(), Some("http://h/Sandcastle/Base/data/ab/cd/abcd".into()));
+    }
+
+    fn drop_in(dir: &Path, file: &str, body: &str) -> PathBuf {
+        let p = dir.join(file);
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    const BUILDROOT: &str = "name = \"Buildroot-6.4\"\nurl = \"http://h/Buildroot-6.4\"\n\
+                             tuf_root = \"/t/br\"\nenabled = false\n";
+
+    // Below the configured chain, and active even when the file parks it.
+    #[test]
+    fn an_extra_repo_is_added_below_the_configured_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = drop_in(tmp.path(), "common.toml", "name = \"Common\"\nurl = \"http://h/Common\"\ntuf_root = \"/t/c\"\n");
+        let mut ctx = Ctx::for_test(tmp.path());
+        ctx.configured = vec![crate::common::repos::read_file(&common).unwrap()];
+        let extra = drop_in(tmp.path(), "br.toml", BUILDROOT);
+        let got = with_extra_repos(&ctx, &[extra]).unwrap();
+        let names: Vec<&str> = got.configured.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Common", "Buildroot-6.4"]);
+        assert!(got.configured[1].enabled);
+        assert_eq!(got.configured[1].url.as_deref(), Some("http://h/Buildroot-6.4"));
+        assert_eq!(ctx.configured.len(), 1);
+    }
+
+    #[test]
+    fn an_extra_repo_may_not_shadow_a_configured_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = drop_in(tmp.path(), "br.toml", BUILDROOT);
+        let mut ctx = Ctx::for_test(tmp.path());
+        ctx.configured = vec![crate::common::repos::read_file(&extra).unwrap()];
+        let err = with_extra_repos(&ctx, &[extra]).err().unwrap();
+        assert!(matches!(&err, Error::InvalidArg(m) if m.contains("already configured")), "{err:?}");
+    }
+
+    #[test]
+    fn an_extra_repo_is_validated_like_a_drop_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = drop_in(tmp.path(), "br.toml", "name = \"Buildroot-6.4\"\nurl = \"http://h/Buildroot-6.4\"\n");
+        let err = with_extra_repos(&Ctx::for_test(tmp.path()), &[extra]).err().unwrap();
+        assert!(matches!(&err, Error::InvalidArg(m) if m.contains("br.toml") && m.contains("tuf_root")), "{err:?}");
     }
 
     /// An unknown repo name keeps the old behaviour: appended to the target's
@@ -2024,6 +2089,7 @@ mod tests {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out: out.clone(),
+                with_extra_repo: Vec::new(),
             },
         )
         .unwrap();
@@ -2039,6 +2105,7 @@ mod tests {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out,
+                with_extra_repo: Vec::new(),
             },
         )
         .unwrap_err();
@@ -2063,6 +2130,7 @@ mod tests {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out: tmp.path().join("srcout"),
+                with_extra_repo: Vec::new(),
             },
         )
         .unwrap_err();

@@ -191,6 +191,7 @@ pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // `pkg provenance rebuild bash` work: the client already knows bash's
     // installed N-V-R, and the input sysroot + recipe bundle stream from the
     // server as needed.
+    let ctx = &with_extra_repos(ctx, &args.with_extra_repo)?;
     let target = resolve_target(ctx, &args.target, args.input_base.as_deref())?;
     let root = &target.root;
     let meta_path = &target.meta_path;

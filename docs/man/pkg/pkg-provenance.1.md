@@ -61,7 +61,8 @@ next to the target's repository: the one that states that name in its signed
 pin file, or else a directory of that name. Fetched, an input comes from the
 configured repository of that name, or else from beside the target's
 repository. A repository nothing configures and that isn't served there -- the
-*Buildroot-N.R* floor a Base package was built on, say -- needs `--input-base`.
+*Buildroot-N.R* floor a Base package was built on, say -- needs
+`--with-extra-repo` or `--input-base`.
 
 ## Why trust the record?
 
@@ -203,6 +204,13 @@ store, and checked against their sha256 before they're written.
     configured repository names: *URL/<repository name>/...*. It names a
     location, not a trust root; every input is still checked against the
     signed record.
+
+`--with-extra-repo` *FILE*
+:   All three subcommands. Can be repeated. A repository drop-in, in the
+    *repos.d* format, added below the configured repositories for this one
+    command. Its `enabled` key is ignored. Use it to point at a buildroot
+    floor, or at another distribution's repositories, without configuring
+    them on this machine.
 
 ## rebuild
 

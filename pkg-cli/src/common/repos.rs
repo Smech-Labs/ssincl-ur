@@ -86,14 +86,20 @@ pub struct DropIn {
 pub fn scan_dir(dir: &Path) -> Result<Vec<DropIn>, Error> {
     let mut out = Vec::new();
     for path in toml_files(dir)? {
-        let bytes = std::fs::read_to_string(&path)
-            .map_err(|source| Error::Io { path: path.clone(), source })?;
-        let config: RepoConfig = toml::from_str(&bytes)
-            .map_err(|source| Error::Parse { path: path.clone(), source })?;
-        validate(&config, &path)?;
+        let config = read_file(&path)?;
         out.push(DropIn { path, config });
     }
     Ok(out)
+}
+
+/// One drop-in file, parsed and validated the same way [`scan_dir`] does.
+pub fn read_file(path: &Path) -> Result<RepoConfig, Error> {
+    let bytes = std::fs::read_to_string(path)
+        .map_err(|source| Error::Io { path: path.to_path_buf(), source })?;
+    let config: RepoConfig = toml::from_str(&bytes)
+        .map_err(|source| Error::Parse { path: path.to_path_buf(), source })?;
+    validate(&config, path)?;
+    Ok(config)
 }
 
 /// Render a drop-in file body. Goes through serde rather than string

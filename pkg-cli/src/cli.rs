@@ -514,6 +514,17 @@ pub struct ProvVerifyArgs {
                 Default: beside the repo serving the target."
     )]
     pub input_base: Option<String>,
+
+    #[arg(
+        long = "with-extra-repo",
+        value_name = "FILE",
+        help = "A repo drop-in (the repos.d format) to add to the configured \
+                repos for this command only, below every configured repo. \
+                Repeatable. Its enabled key is ignored. Lets a record's inputs \
+                resolve to a repo this machine does not configure, such as a \
+                Buildroot-N.R floor or another distribution's repos."
+    )]
+    pub with_extra_repo: Vec<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -543,6 +554,17 @@ pub struct ProvDownloadSourcesArgs {
                 sha256 on a name collision."
     )]
     pub out: PathBuf,
+
+    #[arg(
+        long = "with-extra-repo",
+        value_name = "FILE",
+        help = "A repo drop-in (the repos.d format) to add to the configured \
+                repos for this command only, below every configured repo. \
+                Repeatable. Its enabled key is ignored. Lets a record's inputs \
+                resolve to a repo this machine does not configure, such as a \
+                Buildroot-N.R floor or another distribution's repos."
+    )]
+    pub with_extra_repo: Vec<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -575,6 +597,17 @@ pub struct ProvRebuildArgs {
                 Default: beside the repo serving the target."
     )]
     pub input_base: Option<String>,
+
+    #[arg(
+        long = "with-extra-repo",
+        value_name = "FILE",
+        help = "A repo drop-in (the repos.d format) to add to the configured \
+                repos for this command only, below every configured repo. \
+                Repeatable. Its enabled key is ignored. Lets a record's inputs \
+                resolve to a repo this machine does not configure, such as a \
+                Buildroot-N.R floor or another distribution's repos."
+    )]
+    pub with_extra_repo: Vec<PathBuf>,
 
     #[arg(
         long,

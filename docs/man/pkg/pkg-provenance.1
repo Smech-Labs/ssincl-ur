@@ -62,7 +62,8 @@ next to the target's repository: the one that states that name in its signed
 pin file, or else a directory of that name\. Fetched, an input comes from the
 configured repository of that name, or else from beside the target's
 repository\. A repository nothing configures and that isn't served there \-\- the
-\f[I]Buildroot\-N\.R\f[R] floor a Base package was built on, say \-\- needs \f[CR]\-\-input\-base\f[R]\.
+\f[I]Buildroot\-N\.R\f[R] floor a Base package was built on, say \-\- needs
+\f[CR]\-\-with\-extra\-repo\f[R] or \f[CR]\-\-input\-base\f[R]\.
 
 .SS "Why trust the record?"
 .PP
@@ -222,6 +223,13 @@ with\. The record still has to be signed by the same key as its manifest\.
 configured repository names: \f[I]URL//\.\.\.\f[R]\. It names a
 location, not a trust root; every input is still checked against the
 signed record\.
+.TP
+\f[B]\f[CB]\-\-with\-extra\-repo\f[B] \f[BI]FILE\f[B]\f[R]
+All three subcommands\. Can be repeated\. A repository drop\-in, in the
+\f[I]repos\.d\f[R] format, added below the configured repositories for this one
+command\. Its \f[CR]enabled\f[R] key is ignored\. Use it to point at a buildroot
+floor, or at another distribution's repositories, without configuring
+them on this machine\.
 
 .SS "rebuild"
 .TP
