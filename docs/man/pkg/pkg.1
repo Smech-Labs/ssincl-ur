@@ -265,7 +265,11 @@ it produced\.
 and per\-package step detail\.
 .IP \(bu 4
 \f[CR]\-vvv\f[R]: per\-item waterfall\. Every manifest read, goal, closure member,
-blob and fetch URL\. It's a lot, on purpose\.
+blob and fetch URL\. It's a lot, on purpose\. Network lines start with
+\f[CR]net:\f[R]: whether a repository is reached directly or through a proxy
+(and which variable or file named it), every address tried, every
+request, response and retry\. A long gap between two \f[CR]connecting to\f[R]
+lines for one host is a connection attempt that timed out\.
 .RE
 .IP
 Anything past \f[CR]\-vvv\f[R] behaves as \f[CR]\-vvv\f[R]\. Verbosity never changes behaviour,

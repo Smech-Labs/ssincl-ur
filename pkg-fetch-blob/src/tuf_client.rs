@@ -1145,6 +1145,7 @@ impl TufClient {
         match &got {
             Err(ureq::Error::Transport(t)) => {
                 if first {
+                    log::debug!("{}: no answer on first contact, not retrying", self.base_url);
                     let _ = self.unreachable.set(format!("{t}{}", self.route.via()));
                 }
             }

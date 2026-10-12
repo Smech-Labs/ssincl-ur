@@ -263,7 +263,11 @@ These go before or after the subcommand, and apply to every command.
       and per-package step detail.
 
     - `-vvv`: per-item waterfall. Every manifest read, goal, closure member,
-      blob and fetch URL. It's a lot, on purpose.
+      blob and fetch URL. It's a lot, on purpose. Network lines start with
+      `net:`: whether a repository is reached directly or through a proxy
+      (and which variable or file named it), every address tried, every
+      request, response and retry. A long gap between two `connecting to`
+      lines for one host is a connection attempt that timed out.
 
     Anything past `-vvv` behaves as `-vvv`. Verbosity never changes behaviour,
     exit codes or the bytes on stdout. The full contract and a per-command map

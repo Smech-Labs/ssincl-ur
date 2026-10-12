@@ -127,6 +127,10 @@ pub(crate) fn get_with_retry(
         match agent.get(url).call() {
             Err(e) if is_transient(&e) => {
                 let delay = retry_delay(backoff, attempt);
+                log::debug!(
+                    "GET {url}: {e}; retry {attempt}/{retries} in {:.1}s",
+                    delay.as_secs_f64()
+                );
                 if !delay.is_zero() {
                     std::thread::sleep(delay);
                 }

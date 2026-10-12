@@ -103,6 +103,7 @@ fn resolve(
         .or_else(|| var(&["all_proxy", "ALL_PROXY"]))
         .or_else(|| config.proxy.clone().map(|p| (p, format!("{CONFIG_ORIGIN} proxy"))));
     let Some((value, origin)) = chosen else {
+        log::debug!("{url}: direct");
         return Ok(Route::default());
     };
     let proxy = parse_proxy(&value, &origin)?;
@@ -115,8 +116,10 @@ fn resolve(
         None => config.no_proxy.clone(),
     };
     if bypassed(&parsed, &no_proxy) {
+        log::debug!("{url}: direct (no_proxy)");
         return Ok(Route::default());
     }
+    log::debug!("{url}: via proxy {} ({origin})", proxy.1);
     Ok(Route { proxy: Some(proxy) })
 }
 

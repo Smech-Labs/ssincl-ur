@@ -136,6 +136,11 @@ pub use pkg_tuf::CURRENT_TARGET_KEY;
   is built, and by each free function, so `configure_proxy` must run
   first. A transport error through a proxy names it, credentials
   stripped. The proxy is transport only: verification is unchanged.
+- **Network tracing through the `log` facade.** `debug!` lines under
+  target `pkg_fetch_blob`: the route each base URL resolved to (and
+  where a proxy came from), each retry with its error and delay, and a
+  fail-fast client giving up. Never credentials. No logger is installed
+  here; `pkg-cli` forwards them, with ureq's connection lines, at `-vvv`.
 - **`fetch_to` is atomic per process.** It writes through
   `repo_layout::atomic_write_streamed`, so a hash mismatch removes the
   tmp file before any rename. The tmp name is pid-suffixed only: two

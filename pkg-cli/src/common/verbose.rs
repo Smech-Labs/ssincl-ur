@@ -28,6 +28,37 @@ static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 pub fn set_level(level: u8) {
     LEVEL.store(level, Ordering::Relaxed);
     let _ = START.set(Instant::now());
+    if level >= 3 && ::log::set_logger(&NetLog).is_ok() {
+        ::log::set_max_level(::log::LevelFilter::Debug);
+    }
+}
+
+/// ureq and pkg-fetch-blob report where requests go through the `log` facade.
+/// ureq's are an allowlist by message: the rest is pool and stream chatter and
+/// whole request preludes, which answer no question an operator asks.
+struct NetLog;
+
+const UREQ_FORWARDED: &[&str] =
+    &["connecting to ", "sending request ", "response ", "redirect ", "retrying request "];
+
+impl ::log::Log for NetLog {
+    fn enabled(&self, m: &::log::Metadata) -> bool {
+        m.level() <= ::log::Level::Debug
+            && (m.target().starts_with("ureq") || m.target().starts_with("pkg_fetch_blob"))
+    }
+
+    fn log(&self, record: &::log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let msg = record.args().to_string();
+        if record.target().starts_with("ureq") && !UREQ_FORWARDED.iter().any(|p| msg.starts_with(p)) {
+            return;
+        }
+        log(3, format!("net: {msg}"));
+    }
+
+    fn flush(&self) {}
 }
 
 pub(crate) fn level() -> u8 {

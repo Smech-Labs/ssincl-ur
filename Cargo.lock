@@ -2841,6 +2841,7 @@ dependencies = [
  "flate2",
  "hex",
  "libc",
+ "log",
  "pkg-build",
  "pkg-fetch-blob",
  "pkg-format",
@@ -2903,6 +2904,7 @@ name = "pkg-fetch-blob"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "log",
  "pkg-format",
  "pkg-install",
  "pkg-sign",

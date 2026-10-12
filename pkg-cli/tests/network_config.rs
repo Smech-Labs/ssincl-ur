@@ -40,6 +40,16 @@ fn config(dir: &Path, body: &str) -> std::path::PathBuf {
 }
 
 fn repo_add(dir: &Path, config: &Path, repo: &str, env: &[(&str, &str)]) -> Output {
+    repo_add_with(dir, config, repo, env, &[])
+}
+
+fn repo_add_with(
+    dir: &Path,
+    config: &Path,
+    repo: &str,
+    env: &[(&str, &str)],
+    flags: &[&str],
+) -> Output {
     let repos = dir.join("repos.d");
     std::fs::create_dir_all(&repos).unwrap();
     let mut cmd = Command::new(pkg_bin());
@@ -53,6 +63,7 @@ fn repo_add(dir: &Path, config: &Path, repo: &str, env: &[(&str, &str)]) -> Outp
         .arg(config)
         .arg("--state-root")
         .arg(dir.join("state"))
+        .args(flags)
         .args(["repo", "add", repo, "--fingerprint", &"0".repeat(64)])
         .output()
         .expect("spawn pkg")
@@ -101,4 +112,28 @@ fn an_unusable_proxy_fails_every_command_naming_the_file() {
     assert!(err.contains(&cfg.display().to_string()), "{err}");
     assert!(err.contains("only http:// proxies are supported"), "{err}");
     assert!(!err.contains("pw@"), "credentials leaked: {err}");
+}
+
+#[test]
+fn vvv_traces_the_route_and_each_connection_and_never_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _seen) = server();
+    let authed = url.replace("http://", "http://alice:s3cret@");
+    let cfg = config(dir.path(), &format!("[network]\nproxy = \"{authed}\"\n"));
+    let addr = url.trim_start_matches("http://");
+
+    let quiet = repo_add(dir.path(), &cfg, REPO, &[]);
+    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("net:"));
+
+    let out = repo_add_with(dir.path(), &cfg, REPO, &[], &["-vvv", "--no-progress"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    for want in [
+        format!("net: {REPO}: via proxy {url} ([network] proxy)"),
+        format!("net: connecting to {addr} at {addr}"),
+        format!("net: sending request GET {REPO}/metadata/1.root.json"),
+        format!("net: response 404 to GET {REPO}/metadata/1.root.json"),
+    ] {
+        assert!(err.contains(&want), "missing {want:?} in:\n{err}");
+    }
+    assert!(!err.contains("s3cret") && !err.contains("YWxpY2U6czNjcmV0"), "credentials leaked:\n{err}");
 }

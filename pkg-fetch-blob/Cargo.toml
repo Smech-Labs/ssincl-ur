@@ -20,6 +20,8 @@ serde_json = { workspace = true }
 ureq = { workspace = true }
 # Already in the graph through ureq; parses the host no_proxy matches against.
 url = "2.5"
+# Already in the graph through ureq; network tracing a CLI can forward.
+log = "0.4"
 
 [dev-dependencies]
 # tiny_http used only by tests for an in-process HTTP server.

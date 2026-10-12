@@ -43,6 +43,8 @@ libc = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 clap_complete = "4"
 ureq = { workspace = true }
+# Already in the graph through ureq; carries its connection lines to -vvv.
+log = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
