@@ -10,20 +10,17 @@ version     = "2026.10"
 # only in RAM and on the backups root-ceremony writes.
 #
 # Chain order is file order, lowest precedence first. Common shadows Base by
-# name. Each repo trusts its v1 key (packages published before the 2026-10-03
-# cutover) and its clerk (everything since).
+# name. Each repo trusts its clerk; nothing signed by a v1 key is published.
 [[repos]]
 name      = "Sandcastle-Base"
 url       = "http://ur-build.lan/Sandcastle/Base"
 tuf_root  = "/etc/pkg/sandcastle-base.root.json"
-trust_key = "9c8084eb4024ab2dc503a3d5b2098095a76fd2093df045dc20ca3073b16ef704"
 trust_key_file = "Sandcastle-Base.clerk.pub"
 
 [[repos]]
 name      = "Sandcastle-Common"
 url       = "http://ur-build.lan/Sandcastle/Common"
 tuf_root  = "/etc/pkg/sandcastle-common.root.json"
-trust_key = "543df49455f62f44255d46c11c33a07f2ee5e61bdb5217bd66b9b21c74b79bb4"
 trust_key_file = "Sandcastle-Common.clerk.pub"
 consumes  = ["Sandcastle-Base"]
 
