@@ -94,6 +94,15 @@ signed pin file, and a chain that spans two streams is warned about\.
 A \f[CR]pkg\f[R] older than this key rejects any drop\-in that carries it, because
 unknown keys are an error\. An image ships the client and its config
 together, so in practice that order takes care of itself\.
+.TP
+\f[B]\f[CB]provenance_only\f[B] \f[BI]=\f[B] \f[CB]true\f[B]|\f[CB]false\f[B]\f[R]
+Optional, default \f[CR]false\f[R]\. When \f[CR]true\f[R], pkg never loads the repository
+as part of the chain, whether it's enabled or not and even if it sits in
+\f[CR]/etc/pkg/repos\.d\f[R]\. Nothing is installed or upgraded from it\. The only
+way to use it is to name the file with \f[CR]pkg provenance \-\-with\-extra\-repo\f[R]\.
+This is for a build floor such as \f[I]Buildroot\-N\.R\f[R]: its packages are
+provenance inputs and must never end up on a machine\. A \f[CR]pkg\f[R] older than
+this key rejects a drop\-in that carries it\.
 
 .SH "URL OR PATH, NEVER BOTH"
 .PP

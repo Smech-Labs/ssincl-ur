@@ -674,6 +674,7 @@ impl CompositionToml {
                     enabled: true,
                     consumes: r.consumes.clone(),
                     stream: None,
+                    provenance_only: false,
                 },
                 walk_chain: r.trust_key.is_none() && r.trust_key_file.is_none(),
             });
@@ -795,6 +796,7 @@ mod tests {
             enabled: true,
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
             stream: None,
+            provenance_only: false,
         }
     }
 

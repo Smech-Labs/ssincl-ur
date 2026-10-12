@@ -229,7 +229,7 @@ All three subcommands\. Can be repeated\. A repository drop\-in, in the
 \f[I]repos\.d\f[R] format, added below the configured repositories for this one
 command\. Its \f[CR]enabled\f[R] key is ignored\. Use it to point at a buildroot
 floor, or at another distribution's repositories, without configuring
-them on this machine\.
+them on this machine\. A floor's drop\-in should set \f[CR]provenance_only = true\f[R] (see pkg\-repos\.d(5)), so no other command can install from it\.
 
 .SS "rebuild"
 .TP

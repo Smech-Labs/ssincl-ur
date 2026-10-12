@@ -49,6 +49,12 @@ pub struct RepoConfig {
     /// absent, so a stream-less drop-in is byte-identical to an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
+    /// Usable only through `pkg provenance --with-extra-repo`: [`load_dir`]
+    /// never returns it, enabled or not, so no install, upgrade or
+    /// `--repos-dir` chain resolves from it. For a build floor whose packages
+    /// are provenance inputs and must never land on a machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provenance_only: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -139,7 +145,7 @@ pub fn load_dir(dir: &Path) -> Result<Vec<RepoConfig>, Error> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for DropIn { config, .. } in scan_dir(dir)? {
-        if !config.enabled {
+        if !config.enabled || config.provenance_only {
             continue;
         }
         if !seen.insert(config.name.clone()) {
@@ -254,6 +260,7 @@ mod tests {
             enabled: true,
             consumes: consumes.iter().map(|s| (*s).to_string()).collect(),
             stream: None,
+            provenance_only: false,
         }
     }
 
@@ -299,6 +306,27 @@ mod tests {
             "name = \"Base\"\nurl = \"http://h/Base\"\ntuf_root = \"/t\"\nenabled = false\n",
         );
         assert!(load_dir(tmp.path()).unwrap().is_empty());
+    }
+
+    // Enabled and sitting in repos.d, it still never joins a chain.
+    #[test]
+    fn a_provenance_only_repo_is_never_loaded() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "90-br.toml",
+            "name = \"Buildroot-6.4\"\nurl = \"http://h/Buildroot-6.4\"\ntuf_root = \"/t\"\n\
+             enabled = true\nprovenance_only = true\n",
+        );
+        write(tmp.path(), "10-base.toml", &render(&remote("Base", 0, &[])).unwrap());
+        let names: Vec<String> = load_dir(tmp.path()).unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["Base"]);
+        assert!(read_file(&tmp.path().join("90-br.toml")).unwrap().provenance_only);
+    }
+
+    #[test]
+    fn an_ordinary_drop_in_renders_without_provenance_only() {
+        assert!(!render(&remote("Base", 0, &[])).unwrap().contains("provenance_only"));
     }
 
     #[test]

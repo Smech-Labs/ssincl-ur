@@ -1583,9 +1583,10 @@ mod tests {
     }
 
     const BUILDROOT: &str = "name = \"Buildroot-6.4\"\nurl = \"http://h/Buildroot-6.4\"\n\
-                             tuf_root = \"/t/br\"\nenabled = false\n";
+                             tuf_root = \"/t/br\"\nenabled = false\nprovenance_only = true\n";
 
-    // Below the configured chain, and active even when the file parks it.
+    // Below the configured chain, and active even when the file parks it or
+    // keeps it out of every other command.
     #[test]
     fn an_extra_repo_is_added_below_the_configured_ones() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1597,6 +1598,7 @@ mod tests {
         let names: Vec<&str> = got.configured.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Common", "Buildroot-6.4"]);
         assert!(got.configured[1].enabled);
+        assert!(got.configured[1].provenance_only);
         assert_eq!(got.configured[1].url.as_deref(), Some("http://h/Buildroot-6.4"));
         assert_eq!(ctx.configured.len(), 1);
     }

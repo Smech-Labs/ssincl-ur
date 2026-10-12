@@ -210,7 +210,8 @@ store, and checked against their sha256 before they're written.
     *repos.d* format, added below the configured repositories for this one
     command. Its `enabled` key is ignored. Use it to point at a buildroot
     floor, or at another distribution's repositories, without configuring
-    them on this machine.
+    them on this machine. A floor's drop-in should set `provenance_only =
+    true` (see pkg-repos.d(5)), so no other command can install from it.
 
 ## rebuild
 

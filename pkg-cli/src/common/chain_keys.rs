@@ -175,6 +175,7 @@ mod tests {
             enabled: true,
             consumes: vec![],
             stream: None,
+            provenance_only: false,
         };
         (tmp, cfg)
     }

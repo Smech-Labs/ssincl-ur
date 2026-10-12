@@ -96,6 +96,15 @@ Unknown keys are an error, not a warning.
     unknown keys are an error. An image ships the client and its config
     together, so in practice that order takes care of itself.
 
+`provenance_only` *=* `true`|`false`
+:   Optional, default `false`. When `true`, pkg never loads the repository
+    as part of the chain, whether it's enabled or not and even if it sits in
+    `/etc/pkg/repos.d`. Nothing is installed or upgraded from it. The only
+    way to use it is to name the file with `pkg provenance --with-extra-repo`.
+    This is for a build floor such as *Buildroot-N.R*: its packages are
+    provenance inputs and must never end up on a machine. A `pkg` older than
+    this key rejects a drop-in that carries it.
+
 # URL OR PATH, NEVER BOTH
 
 Setting both `url` and `path`, or neither, is refused. So is `url` without
