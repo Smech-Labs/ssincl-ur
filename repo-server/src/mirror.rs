@@ -57,6 +57,8 @@ pub enum MirrorError {
         record.display()
     )]
     Backwards { served: u64, offered: u64, record: PathBuf },
+    #[error("the run's time budget ran out before the content was all sent; the next run resumes it")]
+    OutOfTime,
 }
 
 /// An interrupted transfer keeps what it sent here, next to the file, and the
@@ -64,6 +66,14 @@ pub enum MirrorError {
 /// never comes back leaves the directory behind; the source never has one, so
 /// the delete step reaps it after `retention` like any other stray.
 const PARTIAL_DIR: &str = "--partial-dir=.rsync-partial";
+
+/// Subpackages whose payloads wait until every repo of the run has flipped.
+/// See docs/design/repo.md "Deferred debug payloads".
+const DEFERRED_SUBPKGS: &[&str] = &["debug", "debugsrc"];
+
+/// How long one run of the mirror may spend on content before it stops
+/// starting transfers and signals the ones in flight.
+pub const DEFAULT_MAX_RUNTIME: Duration = Duration::from_secs(3 * 3600);
 
 /// What the content step leaves to the metadata step or never sends.
 const EXCLUDES: &[&str] = &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"];
@@ -109,6 +119,10 @@ pub struct Mirror {
     pub retention: Duration,
     /// Parallel rsync streams for the content step; see [`DEFAULT_STREAMS`].
     pub streams: usize,
+    /// When content transfers stop: none start after it, and those in
+    /// flight are signalled and resume from their partial files next run.
+    /// `None` never stops them.
+    pub deadline: Option<Instant>,
     /// Report each step, each chunk and each retry on stdout. A push runs for
     /// hours and its trouble is in the shape of the work -- how much is
     /// missing, how it divided, which stream is still going -- so the journal
@@ -127,7 +141,21 @@ pub struct FrozenChain {
     /// `pkgs/` manifests the chain's current set names, and the `data/`
     /// payloads they reference, relative to the repo root.
     pub content: BTreeSet<String>,
+    /// `data/` payloads of the source's debug manifests, which the content
+    /// and verify steps leave to [`Mirror::send_deferred`].
+    pub deferred: BTreeSet<String>,
     staging: PathBuf,
+}
+
+/// What [`Mirror::send_deferred`] did.
+#[derive(Debug, Clone, Default)]
+pub struct DeferredReport {
+    /// Payloads that finished on this run.
+    pub sent: usize,
+    /// Payloads still owed to the destination.
+    pub owed: usize,
+    /// The run's budget ended before the owed ones were all sent.
+    pub out_of_time: bool,
 }
 
 /// What [`Mirror::run`] did.
@@ -160,6 +188,8 @@ pub struct MirrorConfig {
     pub rsh: Option<String>,
     pub retention: Option<Duration>,
     pub streams: Option<usize>,
+    /// How long one run may spend on content; 0 is no limit.
+    pub max_runtime: Option<Duration>,
     /// (repo root on this host, path under `remote`), in push order.
     pub repos: Vec<(PathBuf, String)>,
 }
@@ -168,7 +198,7 @@ impl MirrorConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
         let doc: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
         for key in doc.keys() {
-            if !["remote", "rsh", "retention_secs", "streams", "repo"].contains(&key.as_str()) {
+            if !["remote", "rsh", "retention_secs", "streams", "max_runtime_secs", "repo"].contains(&key.as_str()) {
                 return Err(format!("unknown key {key:?}"));
             }
         }
@@ -191,6 +221,11 @@ impl MirrorConfig {
             Some(toml::Value::Integer(n)) if *n >= 1 => Some(*n as usize),
             Some(_) => return Err("streams must be a positive integer".into()),
         };
+        let max_runtime = match doc.get("max_runtime_secs") {
+            None => None,
+            Some(toml::Value::Integer(n)) if *n >= 0 => Some(Duration::from_secs(*n as u64)),
+            Some(_) => return Err("max_runtime_secs must be a non-negative integer".into()),
+        };
         let mut repos = Vec::new();
         let entries = match doc.get("repo") {
             None => &Vec::new(),
@@ -210,6 +245,7 @@ impl MirrorConfig {
             rsh,
             retention,
             streams,
+            max_runtime,
             repos,
         })
     }
@@ -425,6 +461,7 @@ impl Mirror {
         // The metadata targets first, because one of them IS the current set:
         // staging them also puts current.json's bytes within reach below.
         let mut content = BTreeSet::new();
+        let mut shared = BTreeSet::new();
         let mut current_json: Option<Vec<u8>> = None;
         for (key, tf) in &verified.targets.targets {
             let want = tf.hashes.get("sha256");
@@ -459,14 +496,20 @@ impl Mirror {
                 return Err(MirrorError::Chain(format!("{key}: bad payload sha {s:?}")));
             }
             content.insert(key.clone());
-            content.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
+            let blob = format!("data/{}/{}/{s}", &s[..2], &s[2..4]);
+            if !DEFERRED_SUBPKGS.contains(&m.package.subpkg.as_str()) {
+                shared.insert(blob.clone());
+            }
+            content.insert(blob);
         }
+        let deferred = debug_payloads(&self.src).difference(&shared).cloned().collect();
         stage(&flip_dir, "timestamp.json", &ts_bytes, "timestamp.json")?;
 
         Ok(FrozenChain {
             timestamp_version: ts.version,
             write_once,
             content,
+            deferred,
             staging,
         })
     }
@@ -542,7 +585,22 @@ impl Mirror {
             &[&["-n", "-a", "-r", "--itemize-changes", CHMOD], EXCLUDES].concat(),
             &[&src, &dst],
         )?;
-        let missing = sized(&self.src, file_lines(&plan));
+        let (later, missing): (Vec<_>, Vec<_>) = sized(&self.src, file_lines(&plan))
+            .into_iter()
+            .partition(|(f, _)| chain.deferred.contains(f));
+        if !dry_run {
+            self.write_owed(&later.iter().map(|(f, _)| f.clone()).collect())?;
+        }
+        if !later.is_empty() {
+            self.say(
+                began,
+                format_args!(
+                    "deferring {} debug payload(s), {}, until every repo has flipped",
+                    later.len(),
+                    human_bytes(later.iter().map(|(_, b)| *b).sum())
+                ),
+            );
+        }
         let total: u64 = missing.iter().map(|(_, b)| *b).sum();
         let largest = missing.iter().max_by_key(|(_, b)| *b);
         self.say(
@@ -564,7 +622,7 @@ impl Mirror {
         let sent = if dry_run {
             missing.len()
         } else {
-            self.send_content(chain, &src, &dst, &missing, total, began)?
+            self.send_content(&chain.staging, &src, &dst, &missing, total, began, &Default::default())?
         };
         let at = Instant::now();
         // A hash name has no same-name delta basis: seed the bytes under the
@@ -590,15 +648,19 @@ impl Mirror {
         Ok(sent + meta)
     }
 
-    /// The content half of step 2: `missing` in chunks over parallel streams.
+    /// The content half of step 2: `missing` in chunks over parallel streams,
+    /// each chunk's list written under `lists`. Every file of a chunk that
+    /// finished is added to `done`, whatever happens to the others.
+    #[allow(clippy::too_many_arguments)]
     fn send_content(
         &self,
-        chain: &FrozenChain,
+        lists: &Path,
         src: &str,
         dst: &str,
         missing: &[(String, u64)],
         total: u64,
         began: Instant,
+        done_files: &std::sync::Mutex<BTreeSet<String>>,
     ) -> Result<usize, MirrorError> {
         let step = Instant::now();
         // Chunks of similar weight over a shared queue: a stream that
@@ -606,13 +668,14 @@ impl Mirror {
         let weight: BTreeMap<&str, u64> =
             missing.iter().map(|(f, b)| (f.as_str(), *b)).collect();
         let chunks = chunk_files(missing.to_vec(), self.streams);
+        let dir = lists;
         let mut lists = Vec::new();
-        for (i, chunk) in chunks.iter().enumerate() {
-            let list = chain.staging.join(format!("content-{i}.list"));
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            let list = dir.join(format!("content-{i}.list"));
             let body: String = chunk.iter().map(|f| format!("{f}\n")).collect();
             std::fs::write(&list, body).map_err(io(&list))?;
             let bytes: u64 = chunk.iter().filter_map(|f| weight.get(f.as_str())).sum();
-            lists.push((list.display().to_string(), chunk.len(), bytes));
+            lists.push((list.display().to_string(), chunk, bytes));
         }
         let count = lists.len();
         self.say(
@@ -647,7 +710,8 @@ impl Mirror {
                     }
                 }
             });
-            let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, files, bytes)| {
+            let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, chunk, bytes)| {
+                let files = chunk.len();
                 use std::sync::atomic::Ordering::Relaxed;
                 let running = live.fetch_add(1, Relaxed) + 1;
                 let at = Instant::now();
@@ -663,10 +727,11 @@ impl Mirror {
                     &[from.as_str()],
                 ]
                 .concat();
-                let out = self.rsync("content", &args, &[src, dst]);
+                let out = self.rsync_until("content", &args, &[src, dst]);
                 live.fetch_sub(1, Relaxed);
                 inflight.lock().expect("inflight").remove(&name);
                 let out = out?;
+                done_files.lock().expect("done").extend(chunk);
                 let n = file_lines(&out).len();
                 self.say(
                     began,
@@ -706,7 +771,11 @@ impl Mirror {
             &[&staged(&chain.staging, "write-once"), &self.dst_dir("metadata")],
         )?;
         let list = chain.staging.join("content.list");
-        let body: String = chain.content.iter().map(|p| format!("{p}\n")).collect();
+        let body: String = chain
+            .content
+            .difference(&chain.deferred)
+            .map(|p| format!("{p}\n"))
+            .collect();
         std::fs::write(&list, body).map_err(io(&list))?;
         let content = self.rsync_listing(
             "verify content",
@@ -780,11 +849,22 @@ impl Mirror {
             &args,
             &[&format!("{}/", self.src.display()), &self.dst_dir("")],
         )?;
+        // A deferred payload's partial copy is the progress of a transfer
+        // that may take many runs; it goes only once its payload does.
+        let keep: BTreeSet<String> = chain
+            .content
+            .iter()
+            .cloned()
+            .chain(chain.deferred.iter().filter_map(|p| {
+                let (dir, name) = p.rsplit_once('/')?;
+                Some(format!("{dir}/.rsync-partial/{name}"))
+            }))
+            .collect();
         let gone: BTreeSet<String> = listing
             .lines()
             .filter_map(|l| l.strip_prefix("*deleting"))
             .map(str::trim)
-            .filter(|p| !p.ends_with('/') && !chain.content.contains(*p))
+            .filter(|p| !p.ends_with('/') && !keep.contains(*p))
             .map(str::to_owned)
             .collect();
 
@@ -802,7 +882,7 @@ impl Mirror {
                 ledger.insert(p, first);
             }
         }
-        let (args, due) = deletion_args(&self.src, due, &mut ledger, &chain.content);
+        let (args, due) = deletion_args(&self.src, due, &mut ledger, &keep);
         if dry_run {
             return Ok(DeleteReport {
                 deleted: due,
@@ -833,6 +913,77 @@ impl Mirror {
         })
     }
 
+    /// Step 6: the deferred payloads the last push left owed, in chunks over
+    /// the parallel streams until they are all sent or the run's deadline
+    /// passes. A run whose source has not rolled still gets here, so the
+    /// record of what is owed lives on this host, not in a push.
+    pub fn send_deferred(&self) -> Result<DeferredReport, MirrorError> {
+        let began = Instant::now();
+        let _lock = self.lock()?;
+        let owed = self.read_owed();
+        if owed.is_empty() {
+            return Ok(DeferredReport::default());
+        }
+        // A payload the source has dropped since is no longer owed.
+        let owed: Vec<(String, u64)> = sized(&self.src, owed.into_iter().collect())
+            .into_iter()
+            .filter(|(f, _)| self.src.join(f).is_file())
+            .collect();
+        let total: u64 = owed.iter().map(|(_, b)| *b).sum();
+        self.say(
+            began,
+            format_args!("sending {} deferred payload(s), {}", owed.len(), human_bytes(total)),
+        );
+        let lists = self.state_dir.join(format!("{}.deferred.d", self.key()));
+        let _ = std::fs::remove_dir_all(&lists);
+        std::fs::create_dir_all(&lists).map_err(io(&lists))?;
+        let done = std::sync::Mutex::new(BTreeSet::new());
+        let src = format!("{}/", self.src.display());
+        let dst = self.dst_dir("");
+        let out = self.send_content(&lists, &src, &dst, &owed, total, began, &done);
+        let done = done.into_inner().expect("done");
+        let left: BTreeSet<String> = owed.into_iter().map(|(f, _)| f).filter(|f| !done.contains(f)).collect();
+        self.write_owed(&left)?;
+        let out_of_time = match out {
+            Ok(_) => false,
+            Err(MirrorError::OutOfTime) => true,
+            Err(e) => return Err(e),
+        };
+        if out_of_time {
+            self.say(
+                began,
+                format_args!("out of time: {} deferred payload(s) still owed, resuming next run", left.len()),
+            );
+        }
+        Ok(DeferredReport {
+            sent: done.len(),
+            owed: left.len(),
+            out_of_time,
+        })
+    }
+
+    fn owed_path(&self) -> PathBuf {
+        self.state_dir.join(format!("{}.deferred", self.key()))
+    }
+
+    /// The deferred payloads the destination still lacks, one path a line.
+    fn read_owed(&self) -> BTreeSet<String> {
+        std::fs::read_to_string(self.owed_path())
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn write_owed(&self, owed: &BTreeSet<String>) -> Result<(), MirrorError> {
+        std::fs::create_dir_all(&self.state_dir).map_err(io(&self.state_dir))?;
+        let path = self.owed_path();
+        let body: String = owed.iter().map(|p| format!("{p}\n")).collect();
+        repo_layout::atomic_write(&path, body.as_bytes()).map_err(io(&path))
+    }
+
     /// The destination directory `sub` under the repo, with the trailing
     /// slash rsync needs to treat it as a directory.
     fn dst_dir(&self, sub: &str) -> String {
@@ -857,7 +1008,14 @@ impl Mirror {
     /// write-once transfer, a rename, a delete of what is already gone -- so
     /// a second attempt either finishes the work or reports the same problem.
     fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
-        self.rsync_via(step, self.rsh.as_deref(), args, paths)
+        self.rsync_via(step, self.rsh.as_deref(), args, paths, None)
+    }
+
+    /// [`Self::rsync`] for a content transfer, which the run's deadline may
+    /// cut short. Nothing else is: a flip or a delete stopped halfway is the
+    /// one interruption the procedure cannot absorb.
+    fn rsync_until(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
+        self.rsync_via(step, self.rsh.as_deref(), args, paths, self.deadline)
     }
 
     /// A whole-tree dry run: incremental recursion stalls a round trip per
@@ -865,7 +1023,7 @@ impl Mirror {
     fn rsync_listing(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
         let rsh = compressed_rsh(self.rsh.as_deref(), std::env::var("RSYNC_RSH").ok().as_deref());
         let args = [&["--no-inc-recursive"], args].concat();
-        self.rsync_via(step, Some(&rsh), &args, paths)
+        self.rsync_via(step, Some(&rsh), &args, paths, None)
     }
 
     fn rsync_via(
@@ -874,11 +1032,12 @@ impl Mirror {
         rsh: Option<&str>,
         args: &[&str],
         paths: &[&str],
+        deadline: Option<Instant>,
     ) -> Result<String, MirrorError> {
         let mut attempt = 0;
         retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || {
             attempt += 1;
-            let out = rsync_once(step, rsh, args, paths);
+            let out = rsync_once(step, rsh, args, paths, deadline);
             if let Err(e) = &out {
                 if attempt < RSYNC_ATTEMPTS {
                     self.say(
@@ -897,16 +1056,21 @@ fn rsync_once(
     rsh: Option<&str>,
     args: &[&str],
     paths: &[&str],
+    deadline: Option<Instant>,
 ) -> Result<String, MirrorError> {
     let mut cmd = Command::new("rsync");
     if let Some(rsh) = rsh {
         cmd.arg("-e").arg(rsh);
     }
     cmd.args(args).args(paths);
-    let out = cmd.output().map_err(|source| MirrorError::Io {
+    let spawn_err = |source| MirrorError::Io {
         path: PathBuf::from("rsync"),
         source,
-    })?;
+    };
+    let out = match deadline {
+        None => cmd.output().map_err(spawn_err)?,
+        Some(at) => output_until(&mut cmd, at).map_err(spawn_err)?.ok_or(MirrorError::OutOfTime)?,
+    };
     if !out.status.success() {
         return Err(MirrorError::Rsync {
             step,
@@ -917,6 +1081,58 @@ fn rsync_once(
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+/// [`Command::output`], unless `deadline` passes first: then the child gets
+/// SIGTERM, which rsync answers by keeping what it sent in its partial dir,
+/// and the result is `None`. SIGKILL follows if it has not exited in
+/// [`TERM_GRACE`].
+fn output_until(cmd: &mut Command, deadline: Instant) -> std::io::Result<Option<std::process::Output>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM);
+            let grace = Instant::now() + TERM_GRACE;
+            while child.try_wait()?.is_none() {
+                if Instant::now() >= grace {
+                    let _ = child.kill();
+                    child.wait()?;
+                    break;
+                }
+                std::thread::sleep(DEADLINE_POLL);
+            }
+            break None;
+        }
+        std::thread::sleep(DEADLINE_POLL);
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    Ok(status.map(|status| std::process::Output { status, stdout, stderr }))
+}
+
+/// How often a transfer under a deadline is checked.
+const DEADLINE_POLL: Duration = Duration::from_millis(250);
+
+/// How long rsync gets to save its partial file after SIGTERM.
+const TERM_GRACE: Duration = Duration::from_secs(30);
 
 /// `rsh` with ssh compression on, when the remote shell is ssh. Falls back to
 /// what rsync itself would use: `RSYNC_RSH`, then plain ssh.
@@ -1013,6 +1229,36 @@ fn deletion_args(
         }
     }
     (args, done)
+}
+
+/// The `data/` payload of every `pkg-meta` under a [`DEFERRED_SUBPKGS`]
+/// subpackage in the tree, current or not. A manifest that will not read or
+/// parse is left out, which only means its payload is sent with the rest.
+fn debug_payloads(src: &Path) -> BTreeSet<String> {
+    fn walk(dir: &Path, out: &mut BTreeSet<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&p, out);
+            } else if p.file_name().is_some_and(|n| n == "pkg-meta") {
+                let Ok(bytes) = std::fs::read(&p) else { continue };
+                let Ok(m) = pkg_format::parse(&bytes) else { continue };
+                let s = &m.payload.sha256;
+                if is_lowercase_hex(s, 64) {
+                    out.insert(format!("data/{}/{}/{s}", &s[..2], &s[2..4]));
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    let Ok(names) = std::fs::read_dir(src.join("pkgs")) else { return out };
+    for name in names.flatten() {
+        for sub in DEFERRED_SUBPKGS {
+            walk(&name.path().join(sub), &mut out);
+        }
+    }
+    out
 }
 
 /// Pair each path rsync says it would send with its size on this host, so the
@@ -1330,6 +1576,28 @@ mod tests {
         assert!(check_push_order(&[base.clone(), common.clone()]).is_ok());
         let err = check_push_order(&[common, base]).unwrap_err();
         assert!(err.to_string().contains("Base has to be pushed first"), "{err}");
+    }
+
+    #[test]
+    fn config_takes_a_run_budget() {
+        let c = MirrorConfig::parse("remote = \"x\"\nmax_runtime_secs = 10800\n").unwrap();
+        assert_eq!(c.max_runtime, Some(Duration::from_secs(10800)));
+        assert_eq!(MirrorConfig::parse("remote = \"x\"\n").unwrap().max_runtime, None);
+        assert!(MirrorConfig::parse("remote = \"x\"\nmax_runtime_secs = -1\n").is_err());
+    }
+
+    // A transfer still running at the deadline is signalled, not waited out.
+    #[test]
+    fn output_until_stops_a_child_at_the_deadline() {
+        let at = Instant::now();
+        let out = output_until(Command::new("sleep").arg("30"), at + Duration::from_millis(300)).unwrap();
+        assert!(out.is_none());
+        assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
+        let out = output_until(Command::new("echo").arg("hi"), Instant::now() + Duration::from_secs(30))
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.stdout, b"hi\n");
+        assert!(output_until(&mut Command::new("true"), Instant::now()).unwrap().is_none());
     }
 
     #[test]

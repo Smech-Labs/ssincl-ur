@@ -83,6 +83,7 @@ fn fixture() -> Fixture {
         state_dir: tmp.path().join("state"),
         retention: RETENTION,
         streams: 4,
+        deadline: None,
         log: false,
     };
     Fixture {
@@ -393,6 +394,74 @@ fn a_stale_partial_dir_on_the_destination_is_reaped() {
     f.dst_serves_its_chain();
 }
 
+/// zlib/bin plus zlib/debug, the debug payload big enough to tell apart.
+fn publish_with_debug(f: &Fixture) -> (String, String) {
+    let dir = f.repo.root().parent().unwrap();
+    let bin = common::build_item(dir, "zlib", "bin", "1.3", b"zlib-1.3");
+    let debug = common::build_item(dir, "zlib", "debug", "1.3", &[7u8; 4096]);
+    f.repo
+        .publish_layer(&[bin, debug], Some(&pins(&[("zlib", "1.3")])), Some(&f.signer))
+        .unwrap();
+    let blob = |b: &[u8]| {
+        let s = sha256_hex(b);
+        format!("data/{}/{}/{s}", &s[..2], &s[2..4])
+    };
+    (blob(b"zlib-1.3"), blob(&[7u8; 4096]))
+}
+
+#[test]
+fn a_debug_payload_waits_for_the_deferred_pass() {
+    let f = fixture();
+    let (bin, debug) = publish_with_debug(&f);
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
+    assert!(chain.deferred.contains(&debug), "{:?}", chain.deferred);
+    assert!(!chain.deferred.contains(&bin));
+    // Flipped without it: the manifest is served, the payload is not yet.
+    assert!(f.dst.join(&bin).exists());
+    assert!(!f.dst.join(&debug).exists());
+    assert!(f.dst.join("pkgs/zlib/debug/1.3/1/x86_64/pkg-meta").exists());
+
+    let r = f.mirror.send_deferred().unwrap();
+    assert_eq!((r.sent, r.owed, r.out_of_time), (1, 0, false));
+    assert!(f.dst.join(&debug).exists());
+    f.dst_serves_its_chain();
+    assert_eq!(f.mirror.send_deferred().unwrap().sent, 0, "nothing owed twice");
+}
+
+#[test]
+fn a_spent_budget_flips_nothing_and_keeps_the_debt() {
+    let f = fixture();
+    let (_, debug) = publish_with_debug(&f);
+    let spent = Mirror {
+        deadline: Some(std::time::Instant::now()),
+        ..f.mirror.clone()
+    };
+    assert!(matches!(spent.run(false), Err(MirrorError::OutOfTime)));
+    assert!(!f.dst.join("metadata/timestamp.json").exists(), "no flip on a cut push");
+
+    flipped(f.mirror.run(false).unwrap());
+    let r = spent.send_deferred().unwrap();
+    assert_eq!((r.sent, r.owed, r.out_of_time), (0, 1, true));
+    assert!(!f.dst.join(&debug).exists());
+    assert_eq!(f.mirror.send_deferred().unwrap().sent, 1);
+}
+
+// The partial copy of a payload still owed is progress, not litter.
+#[test]
+fn a_deferred_payloads_partial_outlives_the_window() {
+    let f = fixture();
+    let (_, debug) = publish_with_debug(&f);
+    let (chain, _) = flipped(f.mirror.run(false).unwrap());
+    let (dir, name) = debug.rsplit_once('/').unwrap();
+    let partial = f.dst.join(dir).join(".rsync-partial").join(name);
+    std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+    std::fs::write(&partial, b"half").unwrap();
+    let later = SystemTime::now() + RETENTION + Duration::from_secs(1);
+    f.mirror.delete(&chain, later, false).unwrap();
+    f.mirror.delete(&chain, later + RETENTION + RETENTION, false).unwrap();
+    assert!(partial.exists());
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -454,6 +523,7 @@ fn one_stream_and_many_streams_leave_the_same_destination() {
         }
         let m = Mirror {
             streams: n,
+            deadline: None,
             ..f.mirror.clone()
         };
         flipped(m.run(false).unwrap());

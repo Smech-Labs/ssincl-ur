@@ -21,16 +21,21 @@
 //! Each step, each chunk and each retry is reported as it happens, which is
 //! what the journal shows for a push that runs for hours. --quiet leaves only
 //! the per-repo summary.
+//!
+//! Debug payloads are deferred until every repo has flipped, and content
+//! transfers stop once --max-runtime (default three hours, 0 for none) has
+//! passed; the next run resumes them from their partial files.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use repo_server::mirror::{check_push_order, repo_identity, Mirror, MirrorConfig, Pushed};
+use repo_server::mirror::{check_push_order, repo_identity, Mirror, MirrorConfig, MirrorError, Pushed};
 
 const USAGE: &str = "usage: dispatch-repo-mirror --config FILE [--force] [--dry-run]\n       \
                      dispatch-repo-mirror [--force] [--dry-run] [--rsh CMD] [--retention SECS] \
-                     [--streams N] [--state-dir DIR] [--quiet] <dest-base> <repo-root>=<dest-rel> ...\n       \
+                     [--streams N] [--max-runtime SECS] [--state-dir DIR] [--quiet] \
+                     <dest-base> <repo-root>=<dest-rel> ...\n       \
                      dispatch-repo-mirror --version";
 
 fn main() -> ExitCode {
@@ -51,6 +56,7 @@ fn run() -> Result<(), String> {
     let mut state_dir: Option<PathBuf> = None;
     let mut retention: Option<Duration> = None;
     let mut streams: Option<usize> = None;
+    let mut max_runtime: Option<Duration> = None;
     let mut quiet = false;
     let mut positional = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -70,6 +76,11 @@ fn run() -> Result<(), String> {
                     return Err("--streams must be at least 1".into());
                 }
                 streams = Some(n);
+            }
+            "--max-runtime" => {
+                let secs = value("--max-runtime")?;
+                let secs: u64 = secs.parse().map_err(|_| format!("bad --max-runtime {secs:?}"))?;
+                max_runtime = Some(Duration::from_secs(secs));
             }
             "--retention" => {
                 let secs = value("--retention")?;
@@ -97,6 +108,7 @@ fn run() -> Result<(), String> {
             rsh = rsh.or(c.rsh);
             retention = retention.or(c.retention);
             streams = streams.or(c.streams);
+            max_runtime = max_runtime.or(c.max_runtime);
             (c.remote, c.repos)
         }
         (None, Some((base, specs))) if !specs.is_empty() => {
@@ -122,6 +134,10 @@ fn run() -> Result<(), String> {
     });
     let retention = retention.unwrap_or(repo_server::METADATA_RETENTION);
     let streams = streams.unwrap_or(repo_server::mirror::DEFAULT_STREAMS);
+    let deadline = match max_runtime.unwrap_or(repo_server::mirror::DEFAULT_MAX_RUNTIME) {
+        d if d.is_zero() => None,
+        d => Some(Instant::now() + d),
+    };
     let state_dir = match state_dir {
         Some(d) => d,
         None => default_state_dir()?,
@@ -136,6 +152,7 @@ fn run() -> Result<(), String> {
             state_dir: state_dir.clone(),
             retention,
             streams,
+            deadline,
             log: !quiet,
         })
         .collect();
@@ -161,15 +178,38 @@ fn run() -> Result<(), String> {
             );
             continue;
         }
-        match m.run(force).map_err(|e| format!("{label}: {e}"))? {
-            Pushed::Unchanged => println!("{label} -> {}: unchanged since the last push", m.dst),
-            Pushed::Flipped { chain, report } => println!(
+        match m.run(force) {
+            Err(MirrorError::OutOfTime) => {
+                // The repos after this one wait too: none may flip ahead of
+                // one it consumes, and the budget is spent either way.
+                println!("{label} -> {}: out of time before the flip, resuming next run", m.dst);
+                return Ok(());
+            }
+            Err(e) => return Err(format!("{label}: {e}")),
+            Ok(Pushed::Unchanged) => println!("{label} -> {}: unchanged since the last push", m.dst),
+            Ok(Pushed::Flipped { chain, report }) => println!(
                 "{label} -> {}: now serving timestamp v{}, deleted {}, {} pending deletion",
                 m.dst,
                 chain.timestamp_version,
                 report.deleted.len(),
                 report.pending
             ),
+        }
+    }
+    if dry_run {
+        return Ok(());
+    }
+    for m in &mirrors {
+        let label = m.src.display();
+        let r = m.send_deferred().map_err(|e| format!("{label}: {e}"))?;
+        if r.sent > 0 || r.owed > 0 {
+            println!(
+                "{label} -> {}: sent {} deferred payload(s), {} still owed",
+                m.dst, r.sent, r.owed
+            );
+        }
+        if r.out_of_time {
+            break;
         }
     }
     Ok(())

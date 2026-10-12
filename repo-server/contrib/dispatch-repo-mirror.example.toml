@@ -30,6 +30,12 @@ rsh = "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o Se
 # capped well below the link. Default 4.
 # streams = 4
 
+# How long one run may spend sending content. Past it no transfer starts and
+# those in flight stop; the next run resumes them from their partial files.
+# Debug payloads go last, after every repo has flipped. 0 is no limit.
+# Default 10800 (three hours).
+# max_runtime_secs = 10800
+
 [[repo]]
 path = "/var/lib/dispatcher/repos/Sandcastle/Base"
 dest = "Sandcastle/Base"
