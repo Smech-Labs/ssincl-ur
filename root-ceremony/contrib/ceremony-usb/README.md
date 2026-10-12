@@ -73,10 +73,25 @@ The ceremony uses three more, none of them this one:
 
 | Stick | Holds |
 | --- | --- |
-| Backup A, Backup B | one FAT partition each; `root-ceremony init --usb` writes `root-key.enc` |
+| Backup A, Backup B | one FAT partition each, holding every repo's root key (below) |
 | Transfer | public files only: `N.root.json` in and out, clerk public keys |
 
 `parted` and `mkfs.vfat` are on the image to prepare them.
+
+Each repo has its own root key, so a root signed for one repo never verifies as
+the other's successor. Both live on both backup sticks, each with its own pair
+of paper sheets:
+
+| Repo | Key file on each backup stick | keyid |
+| --- | --- | --- |
+| Sandcastle-Base | `root-key.enc` | `bf94c2341aafa084` |
+| Sandcastle-Common | `Common/root-key.enc` | `6a5eed5448fc9fe1` |
+
+Up to root version 2 the Base key was the root key of both repos. Common moved
+to its own at version 3 (2026-10-12): `init --usb /mnt/a/Common --usb
+/mnt/b/Common` made the key, `sign --key /mnt/a/Common/root-key.enc
+--root-key self` signed Common's `3.root.json` with it, and `cosign` with the
+Base key and `--previous` added the handover signature.
 
 ## A clerk rotation (every six months)
 
@@ -95,13 +110,18 @@ cp /var/lib/dispatcher/repos/Sandcastle/Base/metadata/$N.root.json /mnt/transfer
 cp /var/lib/dispatcher/keys/next/Sandcastle-Base.seed.pub /mnt/transfer/Base/clerk.pub
 ```
 
-On the laptop, with a backup stick and the transfer stick mounted:
+On the laptop, with a backup stick and the transfer stick mounted, each repo
+signed with its own key from the table above (Base shown; Common uses
+`Common/root-key.enc` and `/mnt/transfer/Common/`):
 
 ```sh
 root-ceremony sign --key /mnt/a/root-key.enc --root /mnt/transfer/Base/$N.root.json \
     --clerk /mnt/transfer/Base/clerk.pub
 root-ceremony check --key /mnt/b/root-key.enc      # exercise the other stick too
 ```
+
+`sign` refuses a key that is not the repo's root key, so a mix-up stops before
+anything is written.
 
 `sign` writes `<N+1>.root.json` beside the old one and should report VERIFIES as
 the successor of version N.
