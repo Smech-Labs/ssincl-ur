@@ -40,6 +40,9 @@ pub enum Verdict {
     HeldOff { seconds_remaining: u64 },
     /// Nothing moved.
     UpToDate,
+    /// A compose of this composition is already queued or running; it
+    /// consumes whatever drift this pass would act on.
+    InFlight,
     /// The last compose against this descriptor failed, and the backoff
     /// window has not elapsed. Distinct from HeldOff: that spaces out
     /// successes, this spaces out failures.
@@ -69,6 +72,7 @@ impl Verdict {
             Verdict::ClosureChanged { .. } => "closure-changed",
             Verdict::HeldOff { .. } => "held-off",
             Verdict::UpToDate => "up-to-date",
+            Verdict::InFlight => "in-flight",
             Verdict::Backoff { .. } => "backoff",
             Verdict::Suppressed { .. } => "suppressed",
             Verdict::Unresolvable { .. } => "unresolvable",
@@ -213,6 +217,16 @@ pub fn assess(
     //
     // It is also the cheap check: a composition in backoff never pays for
     // the closure resolve below.
+    //
+    // An in-flight compose comes before even that. Its build has not
+    // published, so the drift it is fixing still reads as drift, and every
+    // package-build wake would queue another compose of the same closure.
+    let attempts = store.recent_compose_attempts(&c.dir_name, 64)?;
+    if attempts.iter().any(|a| {
+        matches!(a.state, autobuilder_api::JobState::Pending | autobuilder_api::JobState::Running)
+    }) {
+        return Ok(Verdict::InFlight);
+    }
     let failures = consecutive_failures(store, &c.dir_name, &c.descriptor_sha256)?;
     if failures.count > 0 {
         if failures.count > cfg.max_auto_retries {
@@ -545,8 +559,10 @@ mod tests {
                 check: None,
             })
             .unwrap();
-            s.update_job_state(&job_id, autobuilder_api::JobState::Running).unwrap();
-            s.update_job_state(&job_id, *state).unwrap();
+            if *state != autobuilder_api::JobState::Pending {
+                s.update_job_state(&job_id, autobuilder_api::JobState::Running).unwrap();
+                s.update_job_state(&job_id, *state).unwrap();
+            }
         }
         s
     }
@@ -662,6 +678,22 @@ mod tests {
         let r = StubResolver::ok("f1");
         assess(&cfg, &comp("container-base", "d1"), &s, &r, real_now()).unwrap();
         assert_eq!(r.calls(), 0);
+    }
+
+    /// THE SECOND FLOOD. Every package-build wake saw the drift a queued
+    /// compose was about to fix and queued another; seven generic-iso
+    /// composes of one closure ran back to back.
+    #[test]
+    fn a_queued_or_running_compose_is_not_dispatched_again() {
+        use autobuilder_api::JobState::{Pending, Running, Succeeded};
+        for state in [Pending, Running] {
+            let s = store_with_attempts(&[("d0", Succeeded, "2020-01-01T00:00:00Z"), ("d1", state, "")]);
+            let r = StubResolver::ok("f1");
+            let v = assess(&no_hold_off(), &comp("container-base", "d1"), &s, &r, real_now()).unwrap();
+            assert_eq!(v, Verdict::InFlight, "{state:?}");
+            assert!(!v.wants_dispatch());
+            assert_eq!(r.calls(), 0);
+        }
     }
 
     #[test]
