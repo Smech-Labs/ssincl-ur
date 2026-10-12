@@ -310,6 +310,9 @@ would otherwise be unavailable to them.
 
 - `name`, `version`, `release` are the recipe's identity. They appear
   verbatim on the produced pkg-meta manifests' `[package]` block.
+- `name` is `[A-Za-z0-9_+-]`: no `.`, which would split it as a bare
+  TOML key. A name that carries a version spells it with a dash
+  (`pkg-repo-buildroot-6-4`, not `pkg-repo-buildroot-6.4`).
 - `release` is an integer that increments when the recipe changes
   without an upstream version bump (same convention as RPM's Release).
 - `description` is one line of **end-user text**. It answers "what
