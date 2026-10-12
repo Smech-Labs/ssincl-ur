@@ -27,7 +27,8 @@ metadata. The two stay separate because their trust shapes differ.
 
 - **Depends on:** `pkg-tuf` (role verification), `pkg-install` (the
   `PayloadStore` trait), `repo-layout` (target keys, atomic writes),
-  `ureq`, `url`, `sha2`, `hex`, `serde_json`, `thiserror`. No unsafe code.
+  `net-proxy`, `ureq`, `log`, `sha2`, `hex`, `serde_json`, `thiserror`.
+  No unsafe code.
 - **Depended on by:** `pkg-cli` (remote installs and updates),
   `dispatcher` (federation trust-root pinning, base-repo sync and
   build-floor fetches).
@@ -81,8 +82,7 @@ pub enum TargetSource { Cache, Network }
 pub struct CachedFetch { pub bytes, pub source, pub timestamp_version }
 pub struct MetadataCache; pub struct CachedTarget;   // meta_cache, CACHE_SCHEMA = 2
 
-pub struct ProxyConfig { pub proxy: Option<String>, pub no_proxy: Vec<String> }
-pub fn configure_proxy(config: ProxyConfig) -> Result<(), Error>;
+pub use net_proxy::{ProxyConfig, configure_proxy};
 pub fn http_agent(url: &str) -> Result<ureq::Agent, Error>;    // proxied, crate timeouts
 
 pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error>;
@@ -99,7 +99,7 @@ pub const ARCHIVE_TARGET_KEY: &str;            // "metadata/archive.json"
 pub use pkg_tuf::CURRENT_TARGET_KEY;
 ```
 
-`Error` variants: `InvalidBaseUrl`, `InvalidProxy`, `ProxyAuthNeedsHttps`, `InvalidSha256`, `Http`, `NotFound`,
+`Error` variants: `InvalidBaseUrl`, `Proxy` (a `net_proxy::Error`), `InvalidSha256`, `Http`, `NotFound`,
 `Sha256Mismatch`, `BodyTooLarge`, `Io`, `InvalidRoot`, `TufChain`,
 `TargetMissing`, `MappedTargetMissing`, `TargetMapMalformed`,
 `TargetNoSha256`, `TargetLengthMismatch`; `into_io()` maps one onto
@@ -123,27 +123,16 @@ pub use pkg_tuf::CURRENT_TARGET_KEY;
   The retry budget is for a conversation that degrades mid-run; spent on
   a repo with no route, it cost a one-shot command 7s of backoff per
   request. Opt-in: a long-lived client must not stay offline for good.
-- **Proxy route resolved per base URL, environment first.** Each setting
-  is decided on its own: `https_proxy`/`HTTPS_PROXY` (https base) or
-  `http_proxy`/`HTTP_PROXY` (http base), then `all_proxy`/`ALL_PROXY`,
-  then the process-wide `configure_proxy` value; `no_proxy`/`NO_PROXY`,
-  when set, replaces the configured `no_proxy` list. An empty variable is
-  unset. `no_proxy` entries are `*`, a domain (suffix match on a label
-  boundary, leading dot optional), an IP or a CIDR range; a host name is
-  never resolved to match an address entry. Only `http://` proxies (or a
-  bare `host:port`) are accepted: anything else is `InvalidProxy`, never
-  a silent direct connection. Resolved when a `HttpStore` or `TufClient`
-  is built, and by each free function, so `configure_proxy` must run
-  first. A transport error through a proxy names it, credentials
-  stripped. The proxy is transport only: verification is unchanged.
-  Proxy credentials go only in the CONNECT for an https base: ureq 2
-  never sends them for an http one, and keeps any header we add across
-  a redirect to https, into the tunnel. So an http base routed through
-  a proxy with credentials is `ProxyAuthNeedsHttps` at resolution.
+- **Proxy route resolved per base URL by `net-proxy`.** The rules
+  (environment first, `no_proxy` matching, what is refused) are in
+  [`net-proxy.md`](net-proxy.md). A `HttpStore` or `TufClient` resolves
+  its route when built, each free function when called. A transport
+  error through a proxy names it, credentials stripped. The proxy is
+  transport only: verification is unchanged.
 - **Network tracing through the `log` facade.** `debug!` lines under
-  target `pkg_fetch_blob`: the route each base URL resolved to (and
-  where a proxy came from), each retry with its error and delay, and a
-  fail-fast client giving up. Never credentials. No logger is installed
+  target `pkg_fetch_blob` (each retry with its error and delay, and a
+  fail-fast client giving up) and `net_proxy` (the route each base URL
+  resolved to, and where a proxy came from). Never credentials. No logger is installed
   here; `pkg-cli` forwards them, with ureq's connection lines, at `-vvv`.
 - **`fetch_to` is atomic per process.** It writes through
   `repo_layout::atomic_write_streamed`, so a hash mismatch removes the

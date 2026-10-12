@@ -386,12 +386,13 @@ the caller's own token. Only widen it on a network you trust.
 # ENVIRONMENT
 
 `https_proxy`, `http_proxy`, `all_proxy`, `no_proxy`
-:   The proxy for the daemon's repository traffic, and the hosts that skip
-    it, read the way pkg(1) reads them; the uppercase spellings work too, and
-    pkg.toml(5) has the rules. Repository traffic means syncing a base or
-    federated repo, fetching the build floor, pinning a federated repo's
-    trust root, and the `pkg compose` the daemon runs, which inherits them
-    and also reads `/etc/pkg.toml` as the `dispatch` user.
+:   The proxy for the daemon's outbound HTTP, and the hosts that skip it,
+    read the way pkg(1) reads them; the uppercase spellings work too, and
+    pkg.toml(5) has the rules. That's syncing a base or federated repo,
+    fetching the build floor, pinning a federated repo's trust root,
+    downloading a build's upstream sources, the heartbeat's repository
+    probes and ntfy alerts. The `pkg compose` the daemon runs inherits
+    them, and also reads `/etc/pkg.toml` as the `dispatch` user.
 
     There's no key for a proxy in this file. Set them on the unit:
 
@@ -400,9 +401,9 @@ the caller's own token. Only widen it on a network you trust.
         Environment=https_proxy=http://proxy.corp.example:3128
         Environment=no_proxy=ur-build.lan,127.0.0.1
 
-    Not everything follows them. ntfy alerts and the heartbeat still connect
-    directly, and so do designer's upstream source fetches; see
-    `docs/components/designer.md`. Don't forget `no_proxy` for the build
+    Each service reads its own environment. designer fetches upstream
+    sources from `designer-run.service` and `designer-api.service`, so
+    they want the same drop-in. Don't forget `no_proxy` for the build
     host's own repositories, or local traffic goes the long way round.
 
 # SEE ALSO

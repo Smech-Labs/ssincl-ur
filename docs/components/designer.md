@@ -351,14 +351,17 @@ differently. A host behind a proxy needs to know which is which.
   which hands it the caller's `https_proxy`, `http_proxy` and `no_proxy`
   (either case) and no other proxy variable: an `all_proxy`-only
   caller resolves without one.
-- **The services fetch upstream sources directly.** `designer-run` and
-  `designer-api` fetch tarballs, sidecar checksums and signatures through
-  `pkg-fetch` (`src/recipe_gen.rs`), which reads no proxy setting. A unit
-  `Environment=https_proxy=...` does not change that today.
+- **The services fetch upstream sources through `pkg-fetch`.**
+  `designer-run` and `designer-api` fetch tarballs, sidecar checksums and
+  signatures (`src/recipe_gen.rs`, `src/source_scan.rs`), and `pkg-fetch`
+  honours the proxy variables through [`net-proxy`](net-proxy.md). They
+  read their own unit's environment, so a proxy goes in a drop-in on
+  `designer-run.service` and `designer-api.service`, not only on
+  `dispatcher.service`.
 
 Repository traffic (base and federated sync, the build floor, `pkg
-compose`) belongs to the dispatcher and goes through `pkg-fetch-blob`,
-which does honour the proxy variables: see dispatch.toml(5), ENVIRONMENT.
+compose`) and the build pipeline's source download belong to the
+dispatcher: see dispatch.toml(5), ENVIRONMENT.
 
 ## Attempt budget
 

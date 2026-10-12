@@ -131,7 +131,8 @@ model.
 ## Key invariants
 
 - Remote sources fetched once, hash-verified before unpack; in-tree
-  sources copied from the recipe, content-digested for identity.
+  sources copied from the recipe, content-digested for identity. The
+  download honours the proxy settings of [`net-proxy`](net-proxy.md).
 - Unpack decompresses a tar archive into an unlinked spool file created
   inside the destination directory (on the work root's filesystem, never
   RAM or `/tmp`), then walks the spool twice: once to detect a common

@@ -126,6 +126,7 @@ pub enum Error {
     InsecureRedirect { url },              // https -> http under a policy
     FileUrlNotAllowed { url },             // file:// under a policy
     BadSha256Hex(String),
+    Proxy(net_proxy::Error),               // unusable proxy setting; never retried
 }
 ```
 
@@ -144,6 +145,12 @@ between "verify properly" and "trust me, run it anyway" stays
 explicit.
 
 ## Key invariants
+
+- **Every http(s) request honours the proxy settings** of
+  [`net-proxy`](net-proxy.md): the curl-style environment, else whatever
+  the process passed to `configure_proxy`. A transport error through a
+  proxy names it. `allowed_hosts` checks the URL being fetched, never the
+  proxy, so a policy means the same thing behind one.
 
 - **Verify-before-commit.** Bytes are streamed through sha256
   into a pid-suffixed tmp sibling of `destination` (via
