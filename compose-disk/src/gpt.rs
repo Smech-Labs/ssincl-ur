@@ -1147,20 +1147,21 @@ pub const DEFAULT_ROOT_COMPRESSION: &str = "zstd,level=9";
 /// [`GptLayout::new_with_persist`] takes its result.
 ///
 /// Determinism matches compose-slice's uncompressed build: fixed timestamp,
-/// zero UUID, uid/gid normalized. Compression does not change that -- the
-/// encoder is deterministic at a given level -- but the thread count would if
-/// it affected the output, so it is left at the tool's default rather than
-/// pinned to this host's core count.
+/// zero UUID. Compression does not change that -- the encoder is
+/// deterministic at a given level -- but the thread count would if it
+/// affected the output, so it is left at the tool's default rather than
+/// pinned to this host's core count. Owners are the staging tree's, which
+/// extraction set from each manifest; `--all-root` would make a setgid-tty
+/// file setgid root.
 pub fn build_erofs_image(staging: &Path, out: &Path, compression: &str) -> Result<u64, Error> {
     if out.exists() {
         std::fs::remove_file(out).map_err(|e| Error::io(out, e))?;
     }
-    let args: [OsString; 7] = [
+    let args: [OsString; 6] = [
         format!("-z{compression}").into(),
         format!("-T{}", crate::mtime::ROOT_EPOCH_SECS).into(),
         "-U".into(),
         "00000000-0000-0000-0000-000000000000".into(),
-        "--all-root".into(),
         out.into(),
         staging.into(),
     ];
@@ -2528,6 +2529,29 @@ mod tests {
         assert_eq!(at(&out, 1024, 4), 0xE0F5_E1E2u32.to_le_bytes());
         let r = build_erofs_image(&missing(dir.path()), &out, "lz4");
         assert!(matches!(&r, Err(Error::Tool { tool, .. }) if tool == "mkfs.erofs"), "{r:?}");
+    }
+
+    #[test]
+    fn an_erofs_image_keeps_the_staged_owners() {
+        use std::os::unix::fs::MetadataExt;
+        if !have("mkfs.erofs") || !have("dump.erofs") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("s");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("f"), b"x").unwrap();
+        let md = std::fs::metadata(staging.join("f")).unwrap();
+        let out = dir.path().join("r.erofs");
+        build_erofs_image(&staging, &out, "lz4").unwrap();
+        let dump = std::process::Command::new("dump.erofs")
+            .arg("--path=/f")
+            .arg(&out)
+            .output()
+            .unwrap();
+        let dump = String::from_utf8_lossy(&dump.stdout);
+        let want = format!("Uid: {}   Gid: {}", md.uid(), md.gid());
+        assert!(dump.contains(&want), "want {want:?} in {dump}");
     }
 
     #[test]
