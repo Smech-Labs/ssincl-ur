@@ -542,7 +542,7 @@ monitoring check works unchanged\. \f[CR]100\f[R] is the only exit code outside 
 .TP
 \f[B]\f[CB]/etc/pkg\.toml\f[B]\f[R]
 System client configuration: \f[CR]confirm\f[R], \f[B][install] include_subpkgs\f[R],
-\f[B][license]\f[R] and \f[B][history]\f[R]\. See pkg\.toml(5)\.
+\f[B][license]\f[R], \f[B][history]\f[R] and \f[B][network]\f[R]\. See pkg\.toml(5)\.
 .TP
 \f[B]\f[CB]/etc/pkg/repos\.d/*\.toml\f[B]\f[R]
 Repository drop\-ins, one file per repository\. See pkg\-repos\.d(5)\.
@@ -611,6 +611,11 @@ to \f[I]\.pkg\-cache\f[R] in the current directory when there's no home either\.
 .TP
 \f[B]\f[CB]XDG_CONFIG_HOME\f[B]\f[R]
 Where the \f[CR]pkg build\f[R] key lives\. Falls back to \f[I]~/\.config\f[R]\.
+.TP
+\f[B]\f[CB]https_proxy\f[B], \f[CB]http_proxy\f[B], \f[CB]all_proxy\f[B], \f[CB]no_proxy\f[B]\f[R]
+The proxy to reach repositories through, and the hosts that skip it, read
+the way curl(1) reads them; the uppercase spellings work too\. Each one
+overrides its counterpart in the \f[B][network]\f[R] table of pkg\.toml(5)\.
 
 .SH "SEE ALSO"
 

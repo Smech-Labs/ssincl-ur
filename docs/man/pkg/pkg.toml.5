@@ -138,6 +138,66 @@ reached\. A rollback to a transaction whose snapshot was pruned is worked
 out from a later one, as long as every record in between is still there\.
 A snapshot costs about 100 KB per 700 installed subpackages\.
 
+.SH "THE [network] TABLE"
+.PP
+How pkg reaches repositories\. With no proxy set here or in the environment,
+pkg connects to every repository directly, and on most networks that's all
+you need\.
+.TP
+\f[B]\f[CB]proxy\f[B] \f[BI]=\f[B] \f[CB]"URL"\f[B]\f[R]
+The HTTP proxy every repository request goes through, as
+\f[CR]http://\f[R]\f[I]host\f[R]\f[CR]:\f[R]\f[I]port\f[R]\. Default: none\.
+.IP
+Credentials go in the URL, \f[CR]http://\f[R]\f[I]user\f[R]\f[CR]:\f[R]\f[I]password\f[R]\f[CR]@\f[R]\f[I]host\f[R]\f[CR]:\f[R]\f[I]port\f[R],
+and are sent as Basic proxy authentication\. An https:// repository is
+tunnelled through the proxy with CONNECT, so the proxy can't read or
+change what's inside\. Nothing it could do would get past verification
+anyway: every signature and every hash is still checked against what this
+machine trusts\.
+.IP
+Only \f[CR]http://\f[R] proxies are supported\. A \f[CR]socks5://\f[R] or \f[CR]https://\f[R] proxy is
+an error, never something pkg quietly ignores before connecting directly\.
+Leave out the port and it's 80, which is almost never where a proxy
+listens, so spell it out\.
+.TP
+\f[B]\f[CB]no_proxy\f[B] \f[BI]=\f[B] [\.\.\.]\f[R]
+Hosts pkg always reaches directly, never through the proxy\. Default:
+empty\. Each entry is one of:
+.RS
+.IP \(bu 4
+\f[CR]*\f[R]: every host, which turns the proxy off\.
+.IP \(bu 4
+A domain name: that host and every host under it\. \f[CR]example\.com\f[R] and
+\f[CR]\.example\.com\f[R] both cover \f[CR]mirror\.example\.com\f[R]\.
+.IP \(bu 4
+An IP address, or a CIDR range like \f[CR]10\.0\.0\.0/8\f[R]\. These match only a
+repository URL that names an address\. A host name in a URL is never
+looked up to check it against a range\.
+.RE
+
+.SS "The environment wins"
+.PP
+The usual proxy variables override this table, read the way curl(1) reads
+them: \f[CR]https_proxy\f[R] or \f[CR]HTTPS_PROXY\f[R] for an https:// repository, \f[CR]http_proxy\f[R]
+or \f[CR]HTTP_PROXY\f[R] for an http:// one, and \f[CR]all_proxy\f[R] or \f[CR]ALL_PROXY\f[R] for either
+when the specific one isn't set\. \f[CR]no_proxy\f[R] or \f[CR]NO_PROXY\f[R] replaces the list
+here, it doesn't add to it\. Each setting is decided on its own, so a
+\f[CR]NO_PROXY\f[R] in the environment still leaves the \f[CR]proxy\f[R] here in use\. A variable
+set to the empty string counts as not set\.
+.PP
+So why have this table at all? Because pkg often runs without your
+environment\. run0(1) starts it with a clean one, and sudo(8) normally does
+too, and a systemd timer never had one\. A proxy only in your shell then
+never reaches the command that needed it\.
+.PP
+To skip a configured proxy for one command:
+.RS
+.PP
+.nf
+NO_PROXY=\(aq*\(aq pkg check\-update
+.fi
+.RE
+
 .SH "EXAMPLES"
 
 .SS "A workstation that wants manual pages and headers"
@@ -232,6 +292,19 @@ keep_records = 200
 keep_snapshots = 20
 .fi
 .RE
+
+.SS "Behind a corporate proxy"
+.RS
+.PP
+.nf
+[network]
+proxy = "http://proxy\.corp\.example:3128"
+no_proxy = ["corp\.example", "10\.0\.0\.0/8"]
+.fi
+.RE
+.PP
+Repositories on the internet go through the proxy, and an internal mirror
+under \f[I]corp\.example\f[R] or on the 10/8 network is reached directly\.
 
 .SS "The default, spelled out"
 .PP

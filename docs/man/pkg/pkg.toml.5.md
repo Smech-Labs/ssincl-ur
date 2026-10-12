@@ -137,6 +137,60 @@ after each transaction. The newest record and its snapshot are always kept.
     out from a later one, as long as every record in between is still there.
     A snapshot costs about 100 KB per 700 installed subpackages.
 
+# THE \[network] TABLE
+
+How pkg reaches repositories. With no proxy set here or in the environment,
+pkg connects to every repository directly, and on most networks that's all
+you need.
+
+`proxy` *=* `"URL"`
+:   The HTTP proxy every repository request goes through, as
+    `http://`*host*`:`*port*. Default: none.
+
+    Credentials go in the URL, `http://`*user*`:`*password*`@`*host*`:`*port*,
+    and are sent as Basic proxy authentication. An https:// repository is
+    tunnelled through the proxy with CONNECT, so the proxy can't read or
+    change what's inside. Nothing it could do would get past verification
+    anyway: every signature and every hash is still checked against what this
+    machine trusts.
+
+    Only `http://` proxies are supported. A `socks5://` or `https://` proxy is
+    an error, never something pkg quietly ignores before connecting directly.
+    Leave out the port and it's 80, which is almost never where a proxy
+    listens, so spell it out.
+
+`no_proxy` *=* [...]
+:   Hosts pkg always reaches directly, never through the proxy. Default:
+    empty. Each entry is one of:
+
+    - `*`: every host, which turns the proxy off.
+
+    - A domain name: that host and every host under it. `example.com` and
+      `.example.com` both cover `mirror.example.com`.
+
+    - An IP address, or a CIDR range like `10.0.0.0/8`. These match only a
+      repository URL that names an address. A host name in a URL is never
+      looked up to check it against a range.
+
+## The environment wins
+
+The usual proxy variables override this table, read the way curl(1) reads
+them: `https_proxy` or `HTTPS_PROXY` for an https:// repository, `http_proxy`
+or `HTTP_PROXY` for an http:// one, and `all_proxy` or `ALL_PROXY` for either
+when the specific one isn't set. `no_proxy` or `NO_PROXY` replaces the list
+here, it doesn't add to it. Each setting is decided on its own, so a
+`NO_PROXY` in the environment still leaves the `proxy` here in use. A variable
+set to the empty string counts as not set.
+
+So why have this table at all? Because pkg often runs without your
+environment. run0(1) starts it with a clean one, and sudo(8) normally does
+too, and a systemd timer never had one. A proxy only in your shell then
+never reaches the command that needed it.
+
+To skip a configured proxy for one command:
+
+    NO_PROXY='*' pkg check-update
+
 # EXAMPLES
 
 ## A workstation that wants manual pages and headers
@@ -195,6 +249,15 @@ Then see what the installed set has to say about it:
     [history]
     keep_records = 200
     keep_snapshots = 20
+
+## Behind a corporate proxy
+
+    [network]
+    proxy = "http://proxy.corp.example:3128"
+    no_proxy = ["corp.example", "10.0.0.0/8"]
+
+Repositories on the internet go through the proxy, and an internal mirror
+under *corp.example* or on the 10/8 network is reached directly.
 
 ## The default, spelled out
 

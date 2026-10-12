@@ -475,7 +475,7 @@ monitoring check works unchanged. `100` is the only exit code outside 0, 1 and
 
 `/etc/pkg.toml`
 :   System client configuration: `confirm`, **[install] include_subpkgs**,
-    **[license]** and **[history]**. See pkg.toml(5).
+    **[license]**, **[history]** and **[network]**. See pkg.toml(5).
 
 `/etc/pkg/repos.d/*.toml`
 :   Repository drop-ins, one file per repository. See pkg-repos.d(5).
@@ -544,6 +544,11 @@ says. See ENVIRONMENT.
 
 `XDG_CONFIG_HOME`
 :   Where the `pkg build` key lives. Falls back to *~/.config*.
+
+`https_proxy`, `http_proxy`, `all_proxy`, `no_proxy`
+:   The proxy to reach repositories through, and the hosts that skip it, read
+    the way curl(1) reads them; the uppercase spellings work too. Each one
+    overrides its counterpart in the **[network]** table of pkg.toml(5).
 
 # SEE ALSO
 
