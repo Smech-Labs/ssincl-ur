@@ -23,6 +23,7 @@ pgp = { workspace = true }
 # The same parser ureq connects with (already in the graph through it),
 # so the allowed-hosts check reads the host ureq will actually dial.
 url = "2.5"
+net-proxy = { path = "../net-proxy" }
 
 [features]
 # Byte-slice entry points for the test-fuzz harnesses; never enabled in

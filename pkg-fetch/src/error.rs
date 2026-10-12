@@ -70,4 +70,6 @@ pub enum Error {
 
     #[error("manifest sha256 hex {0:?} could not be parsed")]
     BadSha256Hex(String),
+    #[error(transparent)]
+    Proxy(#[from] net_proxy::Error),
 }

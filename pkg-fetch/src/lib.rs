@@ -286,7 +286,8 @@ fn open_url_for_read(
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            let resp = http_get(url).call().map_err(|e| http_error(url, e))?;
+            let (req, route) = http_get(url)?;
+            let resp = req.call().map_err(|e| http_error(url, e, &route))?;
             check_final_host(url, resp.get_url(), allowed_hosts)?;
             Ok((
                 Box::new(resp.into_reader()),
@@ -750,21 +751,21 @@ fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error
 /// The stored bytes and their sha256 must be the wire bytes. ureq's gzip
 /// feature decodes any `Content-Encoding: gzip` body, so a server
 /// labelling foo.tar.gz that way would hand us the inner tar.
-fn http_get(url: &str) -> ureq::Request {
-    ureq::AgentBuilder::new()
-        .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS))
-        .build()
-        .get(url)
-        .set("Accept-Encoding", "identity")
+fn http_get(url: &str) -> Result<(ureq::Request, net_proxy::Route), Error> {
+    let route = net_proxy::Route::for_url(url)?;
+    let builder = ureq::AgentBuilder::new()
+        .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS));
+    let req = route.apply(builder).build().get(url).set("Accept-Encoding", "identity");
+    Ok((req, route))
 }
 
-fn http_error(url: &str, e: ureq::Error) -> Error {
+fn http_error(url: &str, e: ureq::Error, route: &net_proxy::Route) -> Error {
     match e {
         ureq::Error::Status(status, _) => Error::HttpStatus {
             url: url.to_string(),
             status,
         },
-        e => Error::Http(e.to_string()),
+        e => Error::Http(format!("{e}{}", route.via())),
     }
 }
 
@@ -815,13 +816,14 @@ fn try_fetch_sidecar(
     match scheme_of(url)? {
         "http" | "https" => {
             check_host(url, allowed_hosts)?;
-            match http_get(url).call() {
+            let (req, route) = http_get(url)?;
+            match req.call() {
                 Ok(resp) => {
                     check_final_host(url, resp.get_url(), allowed_hosts)?;
                     read_body(url, resp).map(Some)
                 }
                 Err(ureq::Error::Status(s, _)) if absent(s) => Ok(None),
-                Err(e) => Err(http_error(url, e)),
+                Err(e) => Err(http_error(url, e, &route)),
             }
         }
         "file" => {
