@@ -915,17 +915,7 @@ async fn compose_converge_pass(app: &AppState) -> Option<crate::compose_converge
     // Fill toward the cap rather than firing the whole drifted set: a
     // composition writes gigabytes, and two disk images at once mostly
     // contend for the same disk.
-    let in_flight = store
-        .list_jobs(&crate::state::JobFilter {
-            state: Some(autobuilder_api::JobState::Running),
-            ..Default::default()
-        })
-        .map(|jobs| {
-            jobs.iter()
-                .filter(|j| j.kind == autobuilder_api::JobKind::Compose)
-                .count()
-        })
-        .unwrap_or(0);
+    let in_flight = compose_jobs_in_flight(store.as_ref());
     let budget = compose_pass_budget(cfg.max_in_flight, in_flight)?;
 
     let now = crate::clock::now_epoch();
@@ -943,6 +933,27 @@ async fn compose_converge_pass(app: &AppState) -> Option<crate::compose_converge
     .await
     .map_err(|e| eprintln!("compose-converge: pass task failed: {e}"))
     .ok()
+}
+
+/// Compose jobs queued or running. A queued one holds a slot as surely as a
+/// running one, only later.
+fn compose_jobs_in_flight(store: &dyn StateStore) -> usize {
+    [JobState::Pending, JobState::Running]
+        .into_iter()
+        .map(|state| {
+            store
+                .list_jobs(&JobFilter {
+                    state: Some(state),
+                    ..Default::default()
+                })
+                .map(|jobs| {
+                    jobs.iter()
+                        .filter(|j| j.kind == autobuilder_api::JobKind::Compose)
+                        .count()
+                })
+                .unwrap_or(0)
+        })
+        .sum()
 }
 
 /// Compose jobs one pass may dispatch; `None` when the cap is full, and the
@@ -2324,5 +2335,44 @@ mod tests {
         assert_eq!(compose_pass_budget(2, 5), None);
         assert_eq!(compose_pass_budget(0, 0), None);
         assert_eq!(compose_pass_budget(3, 1), Some(2));
+    }
+
+    /// Counting only Running let every pass see a free slot while its last
+    /// dispatch still sat queued: three live-usb composes ran at a cap of one.
+    #[test]
+    fn a_queued_compose_holds_a_slot_and_a_build_does_not() {
+        let store = store();
+        make_run(&store, "R1", false);
+        for (id, kind, state) in [
+            ("C1", JobKind::Compose, JobState::Pending),
+            ("C2", JobKind::Compose, JobState::Running),
+            ("C3", JobKind::Compose, JobState::Succeeded),
+            ("B1", JobKind::Build, JobState::Pending),
+            ("B2", JobKind::Build, JobState::Running),
+        ] {
+            store
+                .create_job(&Job {
+                    id: JobId::from(id),
+                    run_id: RunId::from("R1"),
+                    recipe: RecipeName::from("live-usb"),
+                    kind,
+                    state: JobState::Pending,
+                    started_at: None,
+                    finished_at: None,
+                    duration_s: None,
+                    artifacts: Vec::new(),
+                    log_path: None,
+                    failure_kind: None,
+                    version: String::new(),
+                    release: 0,
+                    check: None,
+                })
+                .unwrap();
+            if state != JobState::Pending {
+                store.update_job_state(&JobId::from(id), JobState::Running).unwrap();
+                store.update_job_state(&JobId::from(id), state).unwrap();
+            }
+        }
+        assert_eq!(compose_jobs_in_flight(store.as_ref()), 2);
     }
 }
