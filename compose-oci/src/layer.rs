@@ -1,5 +1,6 @@
 //! The layer: a staged tree as one deterministic zstd-compressed tar
-//! stream, hashed as it is written. Only permission bits come from the tree.
+//! stream, hashed as it is written. Permission bits and owners come from the
+//! tree; the composing user's own ids are written as root's.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -32,9 +33,15 @@ pub(crate) struct Layer {
 
 /// What a staged path becomes in the tar stream.
 enum Staged {
-    Dir { mode: u32 },
-    File { mode: u32, src: PathBuf },
+    Dir { mode: u32, owner: Owner },
+    File { mode: u32, owner: Owner, src: PathBuf },
     Symlink { target: PathBuf },
+}
+
+#[derive(Clone, Copy)]
+struct Owner {
+    uid: u64,
+    gid: u64,
 }
 
 /// Write `staging` as a deterministic zstd tar stream at `out`, returning
@@ -89,7 +96,7 @@ pub fn write_rootfs_gz(staging: &Path, out: &Path) -> Result<(), Error> {
 }
 
 fn write_tar<W: Write>(staging: &Path, sink: W, out: &Path) -> Result<(), Error> {
-    let entries = walk(staging)?;
+    let entries = walk(staging, composer_ids()?)?;
     let mut builder = tar::Builder::new(sink);
     for (rel, staged) in &entries {
         append(&mut builder, rel, staged)?;
@@ -108,15 +115,19 @@ fn append<W: Write>(
 
     let mut header = Header::new_gnu();
     header.set_mtime(0);
-    header.set_uid(0);
-    header.set_gid(0);
+    let owner = match staged {
+        Staged::Dir { owner, .. } | Staged::File { owner, .. } => *owner,
+        Staged::Symlink { .. } => Owner { uid: 0, gid: 0 },
+    };
+    header.set_uid(owner.uid);
+    header.set_gid(owner.gid);
     header.set_username("").map_err(|e| Error::io(rel, e))?;
     header.set_groupname("").map_err(|e| Error::io(rel, e))?;
     header.set_device_major(0).map_err(|e| Error::io(rel, e))?;
     header.set_device_minor(0).map_err(|e| Error::io(rel, e))?;
 
     match staged {
-        Staged::Dir { mode } => {
+        Staged::Dir { mode, .. } => {
             header.set_entry_type(EntryType::Directory);
             header.set_mode(*mode);
             header.set_size(0);
@@ -125,7 +136,7 @@ fn append<W: Write>(
                 .append_data(&mut header, format!("{name}/"), io::empty())
                 .map_err(|e| Error::io(rel, e))
         }
-        Staged::File { mode, src } => {
+        Staged::File { mode, src, .. } => {
             let bytes = std::fs::File::open(src).map_err(|e| Error::io(src, e))?;
             let len = bytes.metadata().map_err(|e| Error::io(src, e))?.len();
             header.set_entry_type(EntryType::Regular);
@@ -146,10 +157,41 @@ fn append<W: Write>(
     }
 }
 
+/// The ids this process stages files as. Extraction gives a file its
+/// manifest owner where it can (inside `pkg compose`'s user namespace, uid 0
+/// and the subordinate ids above it); a file it could not chown is left with
+/// these, and is root's in the image.
+fn composer_ids() -> Result<Owner, Error> {
+    use std::os::unix::fs::MetadataExt;
+    let p = Path::new("/proc/self");
+    let meta = std::fs::metadata(p).map_err(|e| Error::io(p, e))?;
+    Ok(Owner {
+        uid: meta.uid().into(),
+        gid: meta.gid().into(),
+    })
+}
+
+/// A staged path's owner as the image records it. Without this a set-id file
+/// staged with its manifest's non-root owner -- util-linux's setgid-tty wall
+/// -- would ship set-id to root.
+fn owner_of(meta: &std::fs::Metadata, me: Owner) -> Owner {
+    use std::os::unix::fs::MetadataExt;
+    let id = |staged: u32, mine: u64| if u64::from(staged) == mine { 0 } else { staged.into() };
+    Owner {
+        uid: id(meta.uid(), me.uid),
+        gid: id(meta.gid(), me.gid),
+    }
+}
+
 /// Every staged path by relative path, sorted so parents precede children;
 /// device nodes, fifos and sockets are skipped.
-fn walk(root: &Path) -> Result<BTreeMap<PathBuf, Staged>, Error> {
-    fn rec(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Staged>) -> Result<(), Error> {
+fn walk(root: &Path, me: Owner) -> Result<BTreeMap<PathBuf, Staged>, Error> {
+    fn rec(
+        root: &Path,
+        dir: &Path,
+        me: Owner,
+        out: &mut BTreeMap<PathBuf, Staged>,
+    ) -> Result<(), Error> {
         let rd = std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?;
         for ent in rd {
             let ent = ent.map_err(|e| Error::io(dir, e))?;
@@ -168,14 +210,16 @@ fn walk(root: &Path) -> Result<BTreeMap<PathBuf, Staged>, Error> {
                     rel,
                     Staged::Dir {
                         mode: mode_of(&meta),
+                        owner: owner_of(&meta, me),
                     },
                 );
-                rec(root, &path, out)?;
+                rec(root, &path, me, out)?;
             } else if ft.is_file() {
                 out.insert(
                     rel,
                     Staged::File {
                         mode: mode_of(&meta),
+                        owner: owner_of(&meta, me),
                         src: path,
                     },
                 );
@@ -184,7 +228,7 @@ fn walk(root: &Path) -> Result<BTreeMap<PathBuf, Staged>, Error> {
         Ok(())
     }
     let mut out = BTreeMap::new();
-    rec(root, root, &mut out)?;
+    rec(root, root, me, &mut out)?;
     Ok(out)
 }
 
@@ -237,7 +281,7 @@ impl<W: Write> Write for HashWriter<W> {
 
 /// The `/`-rooted installed paths of everything staged, for trigger matching.
 pub(crate) fn changed_paths(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    Ok(walk(root)?
+    Ok(walk(root, Owner { uid: 0, gid: 0 })?
         .keys()
         .map(|rel| Path::new("/").join(rel))
         .collect())
@@ -299,7 +343,7 @@ mod tests {
         std::fs::write(d.path().join("usr/bin/tool"), b"x").unwrap();
         std::os::unix::fs::symlink("bin/tool", d.path().join("usr/link")).unwrap();
 
-        let got = walk(d.path()).unwrap();
+        let got = walk(d.path(), composer_ids().unwrap()).unwrap();
         let names: Vec<String> = got
             .keys()
             .map(|p| p.to_string_lossy().into_owned())
@@ -311,6 +355,22 @@ mod tests {
             Staged::File { .. }
         ));
         assert!(matches!(got[Path::new("usr/link")], Staged::Symlink { .. }));
+    }
+
+    #[test]
+    fn a_staged_owner_is_kept_unless_it_is_the_composers_own() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("wall");
+        std::fs::write(&f, b"x").unwrap();
+        let meta = std::fs::metadata(&f).unwrap();
+        let (uid, gid) = (u64::from(meta.uid()), u64::from(meta.gid()));
+
+        let mine = owner_of(&meta, Owner { uid, gid });
+        assert_eq!((mine.uid, mine.gid), (0, 0), "the composer's own ids are root's");
+
+        let theirs = owner_of(&meta, Owner { uid: uid + 1, gid: gid + 1 });
+        assert_eq!((theirs.uid, theirs.gid), (uid, gid), "another owner is carried over");
     }
 
     fn set_mode(p: &Path, mode: u32) {
