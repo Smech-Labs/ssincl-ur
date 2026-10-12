@@ -1,0 +1,17 @@
+[package]
+name = "net-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Which HTTP proxy a ureq request goes through: the curl-style https_proxy/http_proxy/all_proxy/no_proxy environment over a process-wide configured fallback, no_proxy domain/IP/CIDR matching, refusal of anything ureq 2 would misparse or could not authenticate safely, and a credential-free Debug."
+
+[lib]
+
+[dependencies]
+thiserror = { workspace = true }
+ureq = { workspace = true }
+# Both already in the graph through ureq.
+url = "2.5"
+log = "0.4"
