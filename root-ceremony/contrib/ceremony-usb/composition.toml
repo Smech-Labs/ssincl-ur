@@ -79,6 +79,11 @@ machine_id        = "ee857a21e1fbc0bed13797b8b2c0e222"
 # (autologin_console only writes a serial-getty drop-in, never run for a VT.)
 # root_password_hash = "<from openssl passwd -6>"
 dhcp              = false
+# The ISO default cmdline plus: no radios at all (the bluetooth and wifi
+# stacks never load, so nothing can pair or associate), only errors on the
+# console, a font readable on a high-DPI laptop panel, and no serial console
+# a laptop does not have.
+cmdline           = "root=live:LABEL=UR_CEREMONY ro rootfstype=erofs console=tty0 systemd.firstboot=off audit=0 loglevel=3 module_blacklist=bluetooth,btusb,cfg80211,mac80211 vconsole.font=latarcyrheb-sun32"
 seed_boot_entries = true
 boot_timeout      = 5
 boot_extra        = 0
