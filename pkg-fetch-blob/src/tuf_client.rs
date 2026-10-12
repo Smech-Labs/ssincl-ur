@@ -269,6 +269,7 @@ pub struct TufClient {
     /// The connection pool: one agent per GET meant a TLS handshake per
     /// metadata file. Built lazily so the `with_*` builders still apply.
     agent: OnceLock<ureq::Agent>,
+    route: crate::proxy::Route,
     /// Where `snapshot.json` and `targets.json` are kept between runs, when
     /// the caller wants them kept. See [`TufClient::with_metadata_cache`].
     role_cache: Option<MetadataCache>,
@@ -333,8 +334,10 @@ impl TufClient {
     /// `1.root.json` bytes (which the constructor parses + self-
     /// verifies) when that is more convenient.
     pub fn new(base_url: impl Into<String>, root: Root) -> Result<Self, Error> {
+        let base_url = crate::normalize_base_url(base_url)?;
         Ok(Self {
-            base_url: crate::normalize_base_url(base_url)?,
+            route: crate::proxy::Route::for_url(&base_url)?,
+            base_url,
             root,
             metadata_max_bytes: DEFAULT_METADATA_MAX_BYTES,
             target_max_bytes: DEFAULT_MAX_BYTES,
@@ -1126,8 +1129,7 @@ impl TufClient {
 
     /// The pooled agent for this client. See [`TufClient::agent`].
     fn agent(&self) -> &ureq::Agent {
-        self.agent
-            .get_or_init(crate::build_agent)
+        self.agent.get_or_init(|| self.route.agent())
     }
 
     fn get(&self, url: &str) -> Result<Box<dyn Read + Send>, Error> {
@@ -1143,14 +1145,14 @@ impl TufClient {
         match &got {
             Err(ureq::Error::Transport(t)) => {
                 if first {
-                    let _ = self.unreachable.set(t.to_string());
+                    let _ = self.unreachable.set(format!("{t}{}", self.route.via()));
                 }
             }
             _ => {
                 let _ = self.answered.set(());
             }
         }
-        response_reader(url, got)
+        response_reader(&self.route, url, got)
     }
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {
@@ -1186,8 +1188,8 @@ impl TufClient {
 pub fn fetch_trust_root(base_url: &str) -> Result<Vec<u8>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let url = format!("{base}/metadata/1.root.json");
-    let agent = crate::build_agent();
-    let reader = http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
+    let route = crate::proxy::Route::for_url(&base)?;
+    let reader = http_get_streaming(&route.agent(), &route, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF)?;
     read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)
 }
 
@@ -1217,7 +1219,8 @@ fn walk_root_chain_within(
         .map_err(|e| Error::TufChain(format!("starting root does not verify against itself: {e}")))?;
     let first = trusted.version;
     let mut chain = vec![start];
-    let agent = crate::build_agent();
+    let route = crate::proxy::Route::for_url(&base)?;
+    let agent = route.agent();
     loop {
         let next = trusted
             .version
@@ -1230,7 +1233,7 @@ fn walk_root_chain_within(
             )));
         }
         let url = format!("{base}/metadata/{next}.root.json");
-        let bytes = match http_get_streaming(&agent, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF) {
+        let bytes = match http_get_streaming(&agent, &route, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF) {
             Ok(reader) => read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)?,
             Err(Error::NotFound { .. }) => break,
             Err(e) => return Err(e),
@@ -1273,16 +1276,18 @@ fn read_capped(reader: impl Read, url: String, limit: u64) -> Result<Vec<u8>, Er
 /// for a metadata fetch); other non-200 maps to [`Error::Http`].
 pub(crate) fn http_get_streaming(
     agent: &ureq::Agent,
+    route: &crate::proxy::Route,
     url: &str,
     retries: u32,
     retry_backoff: Duration,
 ) -> Result<Box<dyn Read + Send>, Error> {
     // NB: no timeout_read -- it throttles ureq body reads to ~KB/s. The
     // shared agent uses a connect timeout + an overall deadline instead.
-    response_reader(url, get_with_retry(agent, url, retries, retry_backoff))
+    response_reader(route, url, get_with_retry(agent, url, retries, retry_backoff))
 }
 
 fn response_reader(
+    route: &crate::proxy::Route,
     url: &str,
     got: Result<ureq::Response, ureq::Error>,
 ) -> Result<Box<dyn Read + Send>, Error> {
@@ -1303,7 +1308,7 @@ fn response_reader(
         Err(other) => {
             return Err(Error::Http {
                 url: url.to_string(),
-                message: other.to_string(),
+                message: format!("{other}{}", route.via()),
             });
         }
     };

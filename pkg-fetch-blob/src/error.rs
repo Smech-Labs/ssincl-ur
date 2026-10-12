@@ -5,6 +5,12 @@ use thiserror::Error;
 pub enum Error {
     #[error("invalid base URL `{0}`: must use http:// or https://")]
     InvalidBaseUrl(String),
+    #[error("invalid proxy `{value}` in {origin}: {reason}")]
+    InvalidProxy {
+        origin: String,
+        value: String,
+        reason: &'static str,
+    },
 
     #[error("invalid sha256 `{0}`: must be 64 lowercase hex chars")]
     InvalidSha256(String),
