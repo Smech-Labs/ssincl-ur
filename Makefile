@@ -189,7 +189,8 @@ export UR_DUMP_CANONICAL := $(REPO)/target/debug/examples/dump_canonical
         seed-recipes seed-suggest init import-stage0 mcp install install-bin install-aux \
         enable restart shutdown build release install-manifest provision require-bins \
         web-auth-token designer-token gpg-cache-bootstrap license-corpus \
-        license-corpus-custom export dist clean-work clean
+        license-corpus-custom export dist clean-work clean \
+        version bump test tag
 
 # --- help (default) --------------------------------------------------
 
@@ -247,6 +248,13 @@ help:
 	@echo "                        ./export-<date>.tar for moving between machines/clones"
 	@echo "  make clean-work       GC stale builder work dirs (DRY_RUN=1 to preview)"
 	@echo "  make clean            cargo clean + drop .build-logs"
+	@echo
+	@echo "Release (the tag is the version; nothing is committed):"
+	@echo "  make version          the newest version tag"
+	@echo "  make bump [NEW=x.y.z] pick and check the next version (default: next patch)"
+	@echo "  make test             cargo test --workspace --locked"
+	@echo "  make tag [NEW=x.y.z]  tag HEAD with it"
+	@echo "  make dist             dist/ur-project-<tag>.tar.gz, version baked in"
 	@echo
 	@echo "Run automatically as prerequisites (rarely invoked directly):"
 	@echo "  build  stage0-key  designer-init  warmup"
@@ -1356,6 +1364,57 @@ gpg-cache-bootstrap:
 # Paths inside the tar are data-root-relative,
 # so import is `tar x -C <data-root>`.
 # Output: $(EXPORT_TAR); override with EXPORT_TAR=/path/foo.tar.
+
+# --- release: bump, test, tag ------------------------------------
+#
+# The sibling projects' sequence, but here the tag IS the version: the
+# workspace version is a placeholder (0.0.0) and version-stamp reads the tag,
+# so there is nothing to edit or commit. `bump` only picks and checks NEW.
+#
+#     make bump [NEW=x.y.z]    NEW defaults to the next patch release
+#     make test
+#     make tag  [NEW=x.y.z]
+#
+# Tags are the bare version, no `v` prefix: the packaging recipe fetches
+# <forge>/archive/<tag>.tar.gz, so the tag name is half the source URL.
+
+define release_new
+last="$$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+new="$(NEW)"
+if [ -z "$$new" ]; then
+    [ -n "$$last" ] || { echo "no version tag yet; pass NEW=<version>" >&2; exit 1; }
+    new="$${last%.*}.$$(( $${last##*.} + 1 ))"
+fi
+[[ "$$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$$ ]] \
+    || { echo "NEW=$$new is not x.y.z" >&2; exit 1; }
+if git rev-parse -q --verify "refs/tags/$$new" >/dev/null; then
+    echo "tag $$new already exists" >&2; exit 1
+fi
+if [ -n "$$last" ] && [ "$$(printf '%s\n' "$$last" "$$new" | sort -V | tail -1)" != "$$new" ]; then
+    echo "NEW=$$new is not newer than $$last" >&2; exit 1
+fi
+git diff --quiet && git diff --cached --quiet \
+    || { echo "working tree is dirty; commit first" >&2; exit 1; }
+endef
+
+version:
+	git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1
+
+bump:
+	$(release_new)
+	echo "next version: $$new"
+	echo "now: make test && make tag NEW=$$new"
+
+test:
+	cargo test --workspace --locked
+
+tag:
+	$(release_new)
+	if git tag --points-at HEAD | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$$'; then
+	    echo "HEAD is already tagged $$(git tag --points-at HEAD | head -1)" >&2; exit 1
+	fi
+	git tag -a "$$new" -m "release: $$new"
+	echo "tagged $$new; next: make dist"
 
 # --- dist: release source tarball with the version baked in ------
 #
