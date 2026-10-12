@@ -37,13 +37,13 @@ Three kinds of repo, three custody shapes. The split is by who can reach the rep
 
 | Repo | Root role | Targets, snapshot, timestamp | Expiry |
 | --- | --- | --- | --- |
-| **Public** (Sandcastle Base, Common, any repo served off the build host) | the one offline root key | that repo's online clerk key | real; see "Freshness" |
+| **Public** (Sandcastle Base, Common, any repo served off the build host) | that repo's offline root key | that repo's online clerk key | real; see "Freshness" |
 | **Internal** (stage and buildroot repos still being built, LAN only) | that repo's online key | the same key | far future |
 | **Frozen** (a finished buildroot published for federation) | a throwaway key, destroyed at freeze | the same key | far future |
 
-- **Root key** -- one Ed25519 key for every public repo. Each public repo keeps its own `N.root.json` chain, and the same key fills the root role in all of them, so there is one secret and one ceremony. It is generated and used only on a machine with no network, and kept in two physical locations, each holding one USB stick and one paper share (see "Root key backup"). It signs `N.root.json` and nothing else. `pkg-sign` reads a plain seed file; there is no hardware-token support and none is planned.
+- **Root key** -- one Ed25519 key per public repo, filling the root role of that repo's `N.root.json` chain. Up to version 2 one key served both Sandcastle repos; at version 3 Common moved to its own, so a lost or exposed key costs one repo, not both. One ceremony still signs every repo's next root. Each key is generated and used only on a machine with no network, and kept in two physical locations, each holding one USB stick and one paper share (see "Root key backup"). It signs `N.root.json` and nothing else. `pkg-sign` reads a plain seed file; there is no hardware-token support and none is planned.
 - **Clerk key** -- one per public repo, online under the gated trust-key directory (`<trust_key_dir>/<repo>.seed`, see [`topology-store.md`](topology-store.md)). It signs targets, snapshot, timestamp and the `.pkg-meta` manifests published into its repo. It is what older docs call the release target key. A stolen clerk can sign packages until it is revoked, but it cannot name another key, so recovery never needs a visit to a machine.
-- **Image key** -- the dispatcher's `images.seed`, online, signs `image.json` ([`image-store.md`](image-store.md)). It sits outside the TUF chain; publishing its fingerprint is still open.
+- **Image key** -- the dispatcher's `images.seed`, online, signs `image.json` ([`image-store.md`](image-store.md)). It sits outside the TUF chain. Its public key and keyid (`a7febba87f2fc095`, the first 8 bytes of the key's sha256) are published in [`verify-signatures-howto.md`](../verify-signatures-howto.md).
 
 ### Rotation
 
@@ -135,7 +135,7 @@ The timestamp bounds a freeze attack: a client cannot be held on metadata more t
 
 Both alert on a change into trouble, repeat while it lasts, and say so when it clears.
 
-**Current state (2026-10-03):** live. Sandcastle Base and Common cut over to root version 2 on 2026-10-03: one offline root key (keyid `bf94c2341aafa084...`) holds the root role of both, each repo signs with its own clerk, and their timestamps carry the 4-day TTL the heartbeat keeps fresh. The v1 keys were destroyed after co-signing their successors. `pkg-repo-sandcastle` 2026.09.21-2 ships the v2 anchors. Still open: frozen buildroots and `buildroots.json` are not built. Internal repos (stage, buildroot) remain single-key with a far-future expiry, as designed.
+**Current state (2026-10-03):** live. Sandcastle Base and Common cut over to root version 2 on 2026-10-03: one offline root key (keyid `bf94c2341aafa084...`) holds the root role of both, each repo signs with its own clerk, and their timestamps carry the 4-day TTL the heartbeat keeps fresh. The v1 keys were destroyed after co-signing their successors. On 2026-10-12 both moved to root version 3, which gives Common its own root key (keyid `6a5eed5448fc9fe1...`, co-signed by `bf94c2341aafa084...`); Base keeps `bf94c2341aafa084...`. `pkg-repo-sandcastle` 2026.10.12-1 ships the v3 anchors. Still open: frozen buildroots and `buildroots.json` are not built. Internal repos (stage, buildroot) remain single-key with a far-future expiry, as designed.
 
 ## Relation to TUF
 

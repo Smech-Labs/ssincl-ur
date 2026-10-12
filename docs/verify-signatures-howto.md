@@ -132,6 +132,45 @@ or, when it names none, every key the repo's root chain has enrolled to sign
 packages; air-gapped upgrades rely on them alone, since a bundle carries no live
 TUF metadata.
 
+## Checking an image
+
+Published images are signed with the image key. It sits outside TUF: it
+attests that an image is what the composer produced, and has nothing to do
+with the repos ([`design/image-store.md`](design/image-store.md)).
+
+| Key | keyid | Ed25519 public key |
+| --- | --- | --- |
+| Image key | `a7febba87f2fc095` | `d9b4efe6e849e6226cec019fd4f69292e62c1a2fe414b82d62e22cfcdc882044` |
+
+The keyid is the first 8 bytes of the SHA-256 of the public key, and the
+middle field of every `image.json.sig`.
+
+The signature covers `image.json`, which records the SHA-256 of every file
+in the build. Check the signature, then the files. OpenSSL 3 does the
+first:
+
+```sh
+B=https://download.ur.foo-projects.org/image/Sandcastle/generic-cloud/x86_64/2026.10
+curl -sO $B/image.json -sO $B/image.json.sig
+{ printf 302a300506032b6570032100
+  echo d9b4efe6e849e6226cec019fd4f69292e62c1a2fe414b82d62e22cfcdc882044
+} | xxd -r -p > image-key.der
+cut -d' ' -f3 image.json.sig | xxd -r -p > image.json.sig.bin
+openssl pkeyutl -verify -pubin -keyform DER -inkey image-key.der \
+    -rawin -in image.json -sigfile image.json.sig.bin
+```
+
+```text
+Signature Verified Successfully
+```
+
+The `302a...2100` prefix is the fixed DER header that wraps a raw Ed25519
+public key for OpenSSL. Then, in the directory holding the downloads:
+
+```sh
+jq -r '.files[] | "\(.sha256)  \(.path)"' image.json | sha256sum -c --ignore-missing
+```
+
 ## Air-gapped systems
 
 `pkg offline upgrade` trusts the keys that signed what is already installed.
