@@ -340,6 +340,26 @@ in `docs/design/rust-packaging.md`).
   an in-tree build system (meson) cannot outrank it and a regenerated
   recipe stays byte-comparable with the canonical ones.
 
+## Network access and proxies
+
+Designer reaches the network in two places, and they treat proxies
+differently. A host behind a proxy needs to know which is which.
+
+- **`rust_plan` resolves on the caller's side.** `cargo metadata` runs
+  under pkg-sandbox in the caller's process
+  ([`src/rust_plan_client.rs`](../../designer/src/rust_plan_client.rs)),
+  which hands it the caller's `https_proxy`, `http_proxy` and `no_proxy`
+  (either case) and no other proxy variable: an `all_proxy`-only
+  caller resolves without one.
+- **The services fetch upstream sources directly.** `designer-run` and
+  `designer-api` fetch tarballs, sidecar checksums and signatures through
+  `pkg-fetch` (`src/recipe_gen.rs`), which reads no proxy setting. A unit
+  `Environment=https_proxy=...` does not change that today.
+
+Repository traffic (base and federated sync, the build floor, `pkg
+compose`) belongs to the dispatcher and goes through `pkg-fetch-blob`,
+which does honour the proxy variables: see dispatch.toml(5), ENVIRONMENT.
+
 ## Attempt budget
 
 Designer's per-target attempt budget is a config knob, not a

@@ -402,9 +402,35 @@ Registries and stage repos, written by the daemon\.
 \f[B]\f[CB]/var/lib/dispatcher/keys/\f[B]\f[R]
 Signing seeds and the auth verify key\.
 
+.SH "ENVIRONMENT"
+.TP
+\f[B]\f[CB]https_proxy\f[B], \f[CB]http_proxy\f[B], \f[CB]all_proxy\f[B], \f[CB]no_proxy\f[B]\f[R]
+The proxy for the daemon's repository traffic, and the hosts that skip
+it, read the way pkg(1) reads them; the uppercase spellings work too, and
+pkg\.toml(5) has the rules\. Repository traffic means syncing a base or
+federated repo, fetching the build floor, pinning a federated repo's
+trust root, and the \f[CR]pkg compose\f[R] the daemon runs, which inherits them
+and also reads \f[CR]/etc/pkg\.toml\f[R] as the \f[CR]dispatch\f[R] user\.
+.IP
+There's no key for a proxy in this file\. Set them on the unit:
+.RS
+.PP
+.nf
+# systemctl edit dispatcher\.service
+[Service]
+Environment=https_proxy=http://proxy\.corp\.example:3128
+Environment=no_proxy=ur\-build\.lan,127\.0\.0\.1
+.fi
+.RE
+.IP
+Not everything follows them\. ntfy alerts and the heartbeat still connect
+directly, and so do designer's upstream source fetches; see
+\f[CR]docs/components/designer\.md\f[R]\. Don't forget \f[CR]no_proxy\f[R] for the build
+host's own repositories, or local traffic goes the long way round\.
+
 .SH "SEE ALSO"
 .PP
-dispatch\-web(1), pkg\-compose(1), systemd\-tmpfiles(8)
+dispatch\-web(1), pkg(1), pkg\-compose(1), pkg\.toml(5), systemd\-tmpfiles(8)
 .PP
 \f[CR]docs/components/dispatcher\.md\f[R], \f[CR]docs/components/dispatch\-web\.md\f[R],
 \f[CR]docs/design/deployment\-layout\.md\f[R], \f[CR]docs/design/trust\.md\f[R]
