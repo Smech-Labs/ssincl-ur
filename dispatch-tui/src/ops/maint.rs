@@ -27,6 +27,14 @@ pub struct RepoState {
     pub health_note: String,
 }
 
+impl RepoState {
+    /// `primary` routes nothing on a repo that realizes no registry; older
+    /// buildroot generations still carry the flag.
+    pub fn routes_primary(&self) -> bool {
+        self.primary && self.realizes.is_some()
+    }
+}
+
 /// A repo's state as dispatcher::convergence partitions it; stuck means work nothing can start, not slow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {

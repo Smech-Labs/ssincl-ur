@@ -523,3 +523,17 @@ fn the_survey_reads_each_repos_own_convergence() {
     assert_eq!(note("B"), "registry q will not load");
     assert_ne!(note("A"), "registry q will not load");
 }
+
+#[test]
+fn a_primary_flag_without_a_realized_registry_routes_nothing() {
+    let all = states(
+        &[
+            repo("Sandcastle-Base", Some("base"), true, None),
+            repo("Buildroot-6.4", None, true, None),
+            repo("Seed", None, false, None),
+        ],
+        &[],
+    );
+    let routes: Vec<bool> = all.iter().map(RepoState::routes_primary).collect();
+    assert_eq!(routes, [true, false, false]);
+}

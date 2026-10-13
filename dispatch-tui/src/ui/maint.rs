@@ -261,7 +261,7 @@ impl Maint {
                 super::opt_cell(r.realizes.as_deref(), super::W_REALIZES, sel),
                 super::opt_cell(r.floor.as_deref(), super::W_FLOOR, sel),
                 super::cell(r.health.word(), 8, health_colour(r.health), sel),
-                super::flag_cell(r.primary, "yes", "-", 4, term::GREEN, sel),
+                super::flag_cell(r.routes_primary(), "yes", "-", 4, term::GREEN, sel),
                 super::flag_cell(r.watch.any(), "on", "off", 5, term::GREEN, sel),
                 // A live job is what the converge gate cites, so it is the
                 // one cell here that changes what an action will do.
