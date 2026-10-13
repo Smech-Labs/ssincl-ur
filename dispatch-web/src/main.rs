@@ -438,6 +438,7 @@ fn layout_server(layout: &deploy_env::Layout, rest: &[String]) -> Result<Server,
         .with_local_upstreams(LocalUpstreams {
             data_dir: Some(Arc::new(data_dir.to_path_buf())),
             verifier: curation_verifier.map(Arc::new),
+            topology_path: resolved.topology_path.clone().map(Arc::new),
         })
         .with_local_search(local_search)
         .with_local_sets(local_sets)

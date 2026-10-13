@@ -58,6 +58,13 @@ pub struct StageRepo {
     pub root: String,
     #[serde(default)]
     pub trust_root_path: String,
+    /// The registry this repo realizes, and whether it is that registry's
+    /// primary realization -- the repo whose pointer is the registry's
+    /// published set.
+    #[serde(default)]
+    pub realizes: Option<String>,
+    #[serde(default)]
+    pub primary: bool,
 }
 
 /// Best-effort read. An absent, unreadable or unparseable file yields

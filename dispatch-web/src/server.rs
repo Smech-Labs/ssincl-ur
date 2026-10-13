@@ -907,7 +907,7 @@ async fn serve_upstream_track_check(
         let Some(db_path) = up.db_path() else {
             return json_error(StatusCode::NOT_FOUND, "no data-dir", "dispatch-web was launched without a data-dir");
         };
-        match check_track(&db_path, &name, &body.track) {
+        match check_track(&db_path, up.topology_path.as_deref().map(PathBuf::as_path), &name, &body.track) {
             Ok(Some(v)) => json_ok(&v),
             Ok(None) => json_error(StatusCode::NOT_FOUND, "not found", &format!("no upstream named {name:?}")),
             Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "track", &e),
@@ -2348,7 +2348,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_upstreams_without_data_dir_is_404() {
-        let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None, verifier: None })).await;
+        let r = serve_local_upstreams(State(LocalUpstreams { data_dir: None, verifier: None, topology_path: None })).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 
@@ -2668,6 +2668,7 @@ mod tests {
             verifier: verifier.then(|| {
                 Arc::new(dispatch_token::verify::PasetoVerifier::from_hex_key(CURATE_PUB).unwrap())
             }),
+            topology_path: None,
         }
     }
 
@@ -3268,7 +3269,7 @@ mod tests {
 
     #[tokio::test]
     async fn upstream_events_and_track_check_need_a_data_dir_and_a_watch_db() {
-        let none = LocalUpstreams { data_dir: None, verifier: None };
+        let none = LocalUpstreams { data_dir: None, verifier: None, topology_path: None };
         let name = || axum::extract::Path("zlib".to_string());
         let r = serve_upstream_events(State(none.clone()), name()).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
@@ -3278,7 +3279,7 @@ mod tests {
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(body_json(r).await["error"], "no data-dir");
         let d = tempfile::tempdir().unwrap();
-        let empty = LocalUpstreams { data_dir: arc(d.path()), verifier: None };
+        let empty = LocalUpstreams { data_dir: arc(d.path()), verifier: None, topology_path: None };
         let r = serve_upstream_events(State(empty), name()).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(body_json(r).await["error"], "no watch DB");

@@ -31,6 +31,9 @@ use crate::designer::open_read_only;
 pub struct LocalUpstreams {
     pub data_dir: Option<Arc<PathBuf>>,
     pub verifier: Option<Arc<PasetoVerifier>>,
+    /// The daemon's topology.toml, which names the repo whose published
+    /// pointer answers a track's `pkgversion`.
+    pub topology_path: Option<Arc<PathBuf>>,
 }
 
 impl LocalUpstreams {
@@ -231,7 +234,12 @@ pub struct TrackSample {
 
 /// Evaluate a draft track for `name` without storing it. `Ok(None)` when
 /// no such row (-> 404).
-pub fn check_track(db_path: &Path, name: &str, src: &str) -> Result<Option<TrackCheck>, String> {
+pub fn check_track(
+    db_path: &Path,
+    topology: Option<&Path>,
+    name: &str,
+    src: &str,
+) -> Result<Option<TrackCheck>, String> {
     let conn = open_ro(db_path)?;
     let row = conn
         .query_row(
@@ -257,7 +265,7 @@ pub fn check_track(db_path: &Path, name: &str, src: &str) -> Result<Option<Track
     let published: std::collections::BTreeMap<String, Result<String, String>> = track
         .references()
         .iter()
-        .map(|n| (n.clone(), published_version(&conn, n)))
+        .map(|n| (n.clone(), published_version(&conn, n, topology)))
         .collect();
     let refs = published
         .iter()
@@ -294,9 +302,14 @@ pub fn check_track(db_path: &Path, name: &str, src: &str) -> Result<Option<Track
     }))
 }
 
+/// Where a published repo records its current pointer. Mirrors
+/// `repo_server::PROVISIONAL_PINS_FILE`.
+const PUBLISHED_PINS_FILE: &str = "metadata/provisional_pins.json";
+
 /// The watcher's `reconcile::published_version`, read the same way: the
-/// recipe's canonical version through its watch-DB row.
-fn published_version(conn: &Connection, name: &str) -> Result<String, String> {
+/// version in `metadata/provisional_pins.json` of the primary repo realizing
+/// the registry the recipe's watch-DB row lives in.
+fn published_version(conn: &Connection, name: &str, topology: Option<&Path>) -> Result<String, String> {
     const RETIRE_REASON: &str = "auto-retired: recipe not in any registry";
     let row = conn
         .query_row(
@@ -306,14 +319,32 @@ fn published_version(conn: &Connection, name: &str) -> Result<String, String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    match row {
-        None => Err("no recipe of that name in any registry".into()),
-        Some((_, Some(reason))) if reason == RETIRE_REASON => Err("the recipe left every registry".into()),
-        Some((dir, _)) => match current_version(&dir) {
-            v if v == "-" => Err(format!("cannot read {dir}/recipe.toml")),
-            v => Ok(v),
-        },
-    }
+    let dir = match row {
+        None => return Err("no recipe of that name in any registry".into()),
+        Some((_, Some(reason))) if reason == RETIRE_REASON => return Err("the recipe left every registry".into()),
+        Some((dir, _)) => dir,
+    };
+    let topology = topology.ok_or("no dispatcher topology to find its published repo")?;
+    let topo = crate::topology::read(Some(topology));
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = canon(Path::new(&dir));
+    let registry = topo
+        .registries
+        .iter()
+        .filter(|r| !r.local_path.is_empty() && dir.starts_with(canon(Path::new(&r.local_path))))
+        .max_by_key(|r| Path::new(&r.local_path).components().count())
+        .ok_or("its registry is not in the dispatcher topology")?;
+    let repo = topo
+        .stage_repos
+        .iter()
+        .find(|s| s.primary && s.realizes.as_deref() == Some(registry.name.as_str()))
+        .ok_or_else(|| format!("registry {:?} has no primary repo", registry.name))?;
+    let root = topology.parent().unwrap_or(Path::new("/")).join(&repo.root);
+    std::fs::read(root.join(PUBLISHED_PINS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|d| Some(d.get("pins")?.get(name)?.get("version")?.as_str()?.to_string()))
+        .ok_or_else(|| format!("not published in {}", root.display()))
 }
 
 fn open_ro(db_path: &Path) -> Result<Connection, String> {
@@ -1125,10 +1156,35 @@ mod tests {
             .unwrap();
     }
 
+    // A topology under `root` whose `test` registry is `root` itself,
+    // realized by a primary repo that has published each `(name, version)`.
+    fn published(root: &Path, pins: &[(&str, &str)]) -> PathBuf {
+        let topology = root.join("topology.toml");
+        std::fs::write(
+            &topology,
+            format!(
+                "[[registries]]\nname = \"test\"\nlocal_path = \"{}\"\n\n\
+                 [[stage_repos]]\nname = \"Test\"\nroot = \"repos/Test\"\nrealizes = \"test\"\nprimary = true\n",
+                root.display()
+            ),
+        )
+        .unwrap();
+        let pins: serde_json::Map<String, serde_json::Value> = pins
+            .iter()
+            .map(|(n, v)| (n.to_string(), serde_json::json!({"version": v, "release": 1})))
+            .collect();
+        let meta = root.join("repos/Test/metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("provisional_pins.json"), serde_json::json!({"pins": pins}).to_string()).unwrap();
+        topology
+    }
+
     #[test]
     fn check_track_runs_a_draft_against_the_row_and_its_pkgversion_reads() {
         let d = tempfile::tempdir().unwrap();
         let conn = db(d.path());
+        let topo = published(d.path(), &[("llvm", "21.1.8")]);
+        let topo = Some(topo.as_path());
         planted(&conn, d.path(), "llvm", "21.1.8", None);
         planted(&conn, d.path(), "spirv", "21.1.11", None);
         planted(&conn, d.path(), "gone", "1.0", Some("auto-retired: recipe not in any registry"));
@@ -1139,7 +1195,7 @@ mod tests {
         .unwrap();
         let path = db_file(d.path());
 
-        let c = check_track(&path, "spirv", "return v.major == pkgversion(\"llvm\").major").unwrap().unwrap();
+        let c = check_track(&path, topo, "spirv", "return v.major == pkgversion(\"llvm\").major").unwrap().unwrap();
         assert_eq!(c.error, None);
         assert_eq!(c.refs, vec![TrackRef { name: "llvm".into(), version: Some("21.1.8".into()), error: None }]);
         let verdicts: Vec<_> = c.samples.iter().map(|s| (s.label.as_str(), s.version.as_str(), s.on_track)).collect();
@@ -1148,16 +1204,16 @@ mod tests {
             vec![("current", "21.1.11", Some(true)), ("last seen", "v23.1.2", Some(false)), ("available", "23.1.2", Some(false))]
         );
 
-        let c = check_track(&path, "spirv", "return pkgversion('gone').major == 1 or pkgversion('nosuch')").unwrap().unwrap();
+        let c = check_track(&path, topo, "spirv", "return pkgversion('gone').major == 1 or pkgversion('nosuch')").unwrap().unwrap();
         assert_eq!(c.refs[0].error.as_deref(), Some("the recipe left every registry"));
         assert_eq!(c.refs[1].error.as_deref(), Some("no recipe of that name in any registry"));
         assert!(c.samples.iter().all(|s| s.on_track.is_none() && s.error.as_deref().unwrap().contains("left every registry")));
 
-        let c = check_track(&path, "spirv", "return v.major ==").unwrap().unwrap();
+        let c = check_track(&path, topo, "spirv", "return v.major ==").unwrap().unwrap();
         assert!(c.error.is_some() && c.samples.is_empty());
-        let c = check_track(&path, "spirv", "return pkgversion(x).major == 1").unwrap().unwrap();
+        let c = check_track(&path, topo, "spirv", "return pkgversion(x).major == 1").unwrap().unwrap();
         assert!(c.error.unwrap().contains("literal recipe name"));
-        assert_eq!(check_track(&path, "nosuch", "return true").unwrap(), None);
+        assert_eq!(check_track(&path, topo, "nosuch", "return true").unwrap(), None);
     }
 
     #[test]
@@ -1353,14 +1409,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_retire_reason_and_an_unreadable_recipe_fail_a_pkgversion_read() {
+    fn pkgversion_reads_the_published_pointer_not_the_recipe() {
         let d = tempfile::tempdir().unwrap();
         let conn = db(d.path());
-        planted(&conn, d.path(), "held", "2.0", Some("curator: held"));
-        assert_eq!(published_version(&conn, "held").unwrap(), "2.0");
-        planted(&conn, d.path(), "broken", "1.0", None);
-        std::fs::remove_file(d.path().join("recipes/broken/recipe.toml")).unwrap();
-        let e = published_version(&conn, "broken").unwrap_err();
-        assert!(e.contains("cannot read") && e.ends_with("broken/recipe.toml"), "{e}");
+        let topo = published(d.path(), &[("held", "2.0")]);
+        let topo = Some(topo.as_path());
+        planted(&conn, d.path(), "held", "3.0", Some("curator: held"));
+        assert_eq!(published_version(&conn, "held", topo).unwrap(), "2.0");
+        planted(&conn, d.path(), "fresh", "1.0", None);
+        let e = published_version(&conn, "fresh", topo).unwrap_err();
+        assert!(e.starts_with("not published in ") && e.ends_with("repos/Test"), "{e}");
+        assert_eq!(
+            published_version(&conn, "held", None).unwrap_err(),
+            "no dispatcher topology to find its published repo"
+        );
+        let other = tempfile::tempdir().unwrap();
+        let elsewhere = published(other.path(), &[("held", "2.0")]);
+        assert_eq!(
+            published_version(&conn, "held", Some(&elsewhere)).unwrap_err(),
+            "its registry is not in the dispatcher topology"
+        );
     }
 }
