@@ -845,6 +845,7 @@ async fn compose_converge_loop(app: AppState) {
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut rx = app.events.subscribe();
+    let mut last_logged: Vec<String> = Vec::new();
     loop {
         tokio::select! {
             _ = interval.tick() => {}
@@ -878,25 +879,37 @@ async fn compose_converge_loop(app: AppState) {
 
         // Log a dispatch, and also a pass that held something off or could
         // not resolve something -- a loop quietly sitting on a suppressed
-        // composition otherwise looks identical to "all done".
+        // composition otherwise looks identical to "all done". A pass that
+        // only repeats the previous one stays quiet: every build completion
+        // wakes this loop.
+        let mut lines = Vec::new();
         if !report.dispatched.is_empty()
             || report.held_off > 0
             || report.suppressed > 0
             || report.unresolvable > 0
         {
-            eprintln!(
+            lines.push(format!(
                 "compose-converge: dispatched {} composition(s) ({} held off, {} suppressed, \
                  {} unresolvable)",
                 report.dispatched.len(),
                 report.held_off,
                 report.suppressed,
                 report.unresolvable
-            );
+            ));
             for a in report.assessed.iter() {
                 if let crate::compose_converge::Verdict::Unresolvable { error } = &a.verdict {
-                    eprintln!("compose-converge: {} unresolvable: {error}", a.composition);
+                    lines.push(format!(
+                        "compose-converge: {} unresolvable: {error}",
+                        a.composition
+                    ));
                 }
             }
+        }
+        if !report.dispatched.is_empty() || lines != last_logged {
+            for l in &lines {
+                eprintln!("{l}");
+            }
+            last_logged = lines;
         }
     }
 }
