@@ -9102,8 +9102,8 @@
   // Package-level semantic contents diff (the headline): subpackage
   // set delta + a unified, path-sorted file table. Status glyph + a
   // single "change" column listing only the attributes that differ
-  // (type/mode/owner/subpkg/symlink-target); size/sha churn never
-  // appears.
+  // (type/mode/owner/subpkg/symlink-target); size/sha churn alone
+  // never makes a row.
   // ls-style permission string from a pkg-meta kind + octal mode.
   // Symlinks carry no stored mode (always lrwxrwxrwx); directories get
   // a leading "d"; setuid/setgid/sticky render s/S, t/T in the exec
@@ -9183,8 +9183,8 @@
       return wrap;
     }
     // One printf-style monospace line per row, whole line coloured by
-    // sign: "<+/-> [subpkg]<pad20> <perms10> <uid:gid> <path>". No
-    // columns -- the fields are space-aligned in a single <pre>.
+    // sign: "<+/-> [subpkg]<pad20> <perms10> <uid:gid> <size10> <path>".
+    // No columns -- the fields are space-aligned in a single <pre>.
     const pre = h("pre", { class: "cd-lines" });
     for (const r of rows) {
       const sub = `[${r.subpkg}]`.padEnd(20);
@@ -9192,7 +9192,8 @@
       // 0:0 and 23123:23123 keep the colon (and the path) in column.
       const own = `${String(r.uid).padStart(8)}:${String(r.gid).padEnd(8)}`;
       const path = r.target ? `${r.path} -> ${r.target}` : r.path;
-      const line = `${r.sign} ${sub} ${lsPerms(r.kind, r.mode)} ${own} ${path}\n`;
+      const size = String(r.size == null ? "-" : r.size).padStart(10);
+      const line = `${r.sign} ${sub} ${lsPerms(r.kind, r.mode)} ${own} ${size}  ${path}\n`;
       pre.appendChild(h("span", { class: r.sign === "+" ? "cd-add" : "cd-del" }, line));
     }
     wrap.appendChild(pre);
