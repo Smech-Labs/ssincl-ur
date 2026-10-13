@@ -161,6 +161,8 @@ struct WatchOpts {
     poll_interval: Duration,
     reconcile_interval: Duration,
     once: bool,
+    /// The topology a track's `pkgversion` reads published versions through.
+    topology: PathBuf,
 }
 
 impl WatchOpts {
@@ -263,6 +265,7 @@ impl WatchOpts {
             .filter(|d| !d.is_empty())
             .ok_or_else(|| Failure::Usage("watch requires --designer-mcp 'CMD'".into()))?;
         let state_root = state_root.unwrap_or_else(default_state_root);
+        let topology = dispatch_config.unwrap_or_else(|| deploy_env::Layout::system().topology());
         Ok(Self {
             roots,
             closure: closure.unwrap_or_default(),
@@ -272,6 +275,7 @@ impl WatchOpts {
             poll_interval,
             reconcile_interval,
             once,
+            topology,
         })
     }
 }
@@ -593,6 +597,8 @@ struct BumpOpts {
     /// latest (cve-watcher hands the CVE-fixed version). Still subject
     /// to the track guard; refuses to downgrade.
     to_version: Option<String>,
+    /// The topology a track's `pkgversion` reads published versions through.
+    topology: PathBuf,
 }
 
 impl BumpOpts {
@@ -674,6 +680,7 @@ impl BumpOpts {
             return Err(Failure::Usage("--designer-mcp command is empty".into()));
         }
         let state_root = state_root.unwrap_or_else(default_state_root);
+        let topology = dispatch_config.unwrap_or_else(|| deploy_env::Layout::system().topology());
         Ok(Self {
             recipe_root,
             recipe,
@@ -686,6 +693,7 @@ impl BumpOpts {
             track,
             allow_major,
             to_version,
+            topology,
         })
     }
 }
@@ -734,6 +742,7 @@ fn bump_entry(opts: &BumpOpts, db: &Db) -> Result<WatchEntry, Failure> {
         registry_closures: Default::default(),
         poll_interval: Duration::from_secs(0),
         work_root: opts.state_root.clone(),
+        topology: Some(opts.topology.clone()),
     };
     let row = UpstreamRow { recipe_dir: recipe_dir.display().to_string(), ..row };
     let mut entry = watch_entry_in(db, &row, &defaults).map_err(runtime)?;
@@ -821,6 +830,7 @@ fn watch_cmd(opts: &WatchOpts) -> Result<(), Failure> {
         registry_closures: opts.registry_closures.clone(),
         poll_interval: opts.poll_interval,
         work_root: opts.state_root.clone(),
+        topology: Some(opts.topology.clone()),
     };
     let mut emit = |line: &str| println!("{line}");
     if opts.once {
@@ -1226,6 +1236,7 @@ fn check_cmd(args: &[String]) -> Result<(), Failure> {
         registry_closures: Default::default(),
         poll_interval: Duration::from_secs(21_600),
         work_root: state_root.join("work"),
+        topology: Some(deploy_env::Layout::system().topology()),
     };
     // A row whose stored config does not even build into an entry is
     // already the answer: the backend addressing is malformed.

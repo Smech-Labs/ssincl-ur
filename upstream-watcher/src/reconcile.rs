@@ -84,6 +84,8 @@ struct RegLite {
 #[derive(serde::Deserialize)]
 struct SrLite {
     #[serde(default)]
+    root: PathBuf,
+    #[serde(default)]
     realizes: Option<String>,
     #[serde(default)]
     primary: bool,
@@ -534,6 +536,10 @@ pub struct ServiceDefaults {
     pub poll_interval: Duration,
     /// Working-dir root for staged candidates (the old `state_root`).
     pub work_root: std::path::PathBuf,
+    /// The dispatcher topology, which names the repo whose published
+    /// pointer answers a track's `pkgversion`. `None` leaves every
+    /// `pkgversion` unresolved.
+    pub topology: Option<std::path::PathBuf>,
 }
 
 impl ServiceDefaults {
@@ -644,23 +650,48 @@ pub fn watch_entry_in(db: &Db, row: &UpstreamRow, defaults: &ServiceDefaults) ->
         entry.published = track
             .references()
             .iter()
-            .map(|name| (name.clone(), published_version(db, name)))
+            .map(|name| (name.clone(), published_version(db, name, defaults.topology.as_deref())))
             .collect();
     }
     Ok(entry)
 }
 
-/// The `[recipe].version` of `name`'s canonical recipe.toml, located
-/// through its watch-DB row (every registry recipe has one, watched or not).
-pub fn published_version(db: &Db, name: &str) -> Result<String, String> {
-    match db.get(name) {
-        Err(e) => Err(e.to_string()),
-        Ok(None) => Err("no recipe of that name in any registry".to_string()),
+/// Where a published repo records its current pointer. Mirrors
+/// `repo_server::PROVISIONAL_PINS_FILE`.
+const PUBLISHED_PINS_FILE: &str = "metadata/provisional_pins.json";
+
+/// The version the dispatcher last published for `name`: the entry in
+/// `metadata/provisional_pins.json` of the primary repo realizing the
+/// registry its watch-DB row lives in. Never the recipe.toml -- a promoted
+/// recipe whose build has not landed is still current at what shipped.
+pub fn published_version(db: &Db, name: &str, topology: Option<&Path>) -> Result<String, String> {
+    let recipe_dir = match db.get(name) {
+        Err(e) => return Err(e.to_string()),
+        Ok(None) => return Err("no recipe of that name in any registry".to_string()),
         Ok(Some(r)) if r.disable_reason.as_deref() == Some(RETIRE_REASON) => {
-            Err("the recipe left every registry".to_string())
+            return Err("the recipe left every registry".to_string());
         }
-        Ok(Some(r)) => crate::bump::current_version(Path::new(&r.recipe_dir)).map_err(|e| e.to_string()),
-    }
+        Ok(Some(r)) => PathBuf::from(r.recipe_dir),
+    };
+    let topology = topology.ok_or("no dispatcher topology to find its published repo")?;
+    let d = load_topo(topology).ok_or_else(|| format!("cannot read {}", topology.display()))?;
+    let dir = canon(&recipe_dir);
+    let registry = d
+        .registries
+        .iter()
+        .filter(|r| !r.local_path.as_os_str().is_empty() && dir.starts_with(canon(&r.local_path)))
+        .max_by_key(|r| r.local_path.components().count())
+        .ok_or("its registry is not in the dispatcher topology")?;
+    let repo = primary_realizer(&d, &registry.name)
+        .ok_or_else(|| format!("registry {:?} has no primary repo", registry.name))?;
+    let root = topology.parent().unwrap_or(Path::new("/")).join(&repo.root);
+    published_in(&root, name).ok_or_else(|| format!("not published in {}", root.display()))
+}
+
+fn published_in(repo_root: &Path, name: &str) -> Option<String> {
+    let bytes = std::fs::read(repo_root.join(PUBLISHED_PINS_FILE)).ok()?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    Some(doc.get("pins")?.get(name)?.get("version")?.as_str()?.to_string())
 }
 
 /// Auto-derive an index `version_regex` from the recipe's current
@@ -761,17 +792,47 @@ mod tests {
             registry_closures: std::collections::BTreeMap::new(),
             poll_interval: Duration::from_secs(21600),
             work_root: std::path::PathBuf::from("/var/lib/uw"),
+            topology: None,
         }
+    }
+
+    // A topology whose `test` registry is `reg`, realized by a primary repo
+    // that has published each `(name, version)`.
+    fn published(reg: &tempfile::TempDir, pins: &[(&str, &str)]) -> tempfile::TempDir {
+        let state = tempdir().unwrap();
+        std::fs::write(
+            state.path().join("topology.toml"),
+            format!(
+                "[[registries]]\nname = \"test\"\nlocal_path = \"{}\"\n\n\
+                 [[stage_repos]]\nname = \"Test\"\nroot = \"repos/Test\"\nrealizes = \"test\"\nprimary = true\n",
+                reg.path().display()
+            ),
+        )
+        .unwrap();
+        let pins: serde_json::Map<String, serde_json::Value> = pins
+            .iter()
+            .map(|(n, v)| (n.to_string(), serde_json::json!({"version": v, "release": 1})))
+            .collect();
+        let meta = state.path().join("repos/Test/metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("provisional_pins.json"), serde_json::json!({"pins": pins}).to_string()).unwrap();
+        state
+    }
+
+    fn defaults_in(state: &tempfile::TempDir) -> ServiceDefaults {
+        ServiceDefaults { topology: Some(state.path().join("topology.toml")), ..defaults() }
     }
 
     #[test]
     fn watch_entry_in_resolves_the_published_versions_a_track_reads() {
         let reg = registry();
+        let state = published(&reg, &[("rhash", "1.4.6"), ("gnupg", "2.4.9")]);
+        let defaults = defaults_in(&state);
         let db = Db::open_in_memory().unwrap();
         reconcile(&db, &roots(&reg), "2026-10-02T00:00:00.000Z").unwrap();
         let track = "return v.major == pkgversion('rhash').major and pkgversion 'nosuch' ~= nil";
         db.set_backend("gnupg", "anitya", Some("gnupg"), Some("Fedora"), Some(track)).unwrap();
-        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();
+        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults).unwrap();
         assert_eq!(e.published["rhash"], Ok("1.4.6".to_string()));
         assert_eq!(e.published["nosuch"], Err("no recipe of that name in any registry".to_string()));
         let err = e.on_track("1.9").unwrap_err().to_string();
@@ -779,16 +840,36 @@ mod tests {
         assert!(err.ends_with(" on 1.9: pkgversion(\"nosuch\"): no recipe of that name in any registry"), "{err}");
 
         db.set_backend("gnupg", "anitya", Some("gnupg"), Some("Fedora"), Some("return v.major == pkgversion('rhash').major")).unwrap();
-        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults()).unwrap();
+        let e = watch_entry_in(&db, &db.get("gnupg").unwrap().unwrap(), &defaults).unwrap();
         assert!(e.on_track("1.9.0").unwrap());
         assert!(!e.on_track("2.0.0").unwrap());
-        assert!(watch_entry_in(&db, &db.get("rhash").unwrap().unwrap(), &defaults()).unwrap().published.is_empty());
+        assert!(watch_entry_in(&db, &db.get("rhash").unwrap().unwrap(), &defaults).unwrap().published.is_empty());
 
+        let topo = defaults.topology.as_deref();
+        let e = published_version(&db, "filesystem", topo).unwrap_err();
+        assert!(e.starts_with("not published in "), "{e}");
+        assert_eq!(
+            published_version(&db, "rhash", None),
+            Err("no dispatcher topology to find its published repo".to_string())
+        );
         write_registry(reg.path(), &["gnupg", "filesystem"]);
         reconcile(&db, &roots(&reg), "2026-10-02T00:01:00.000Z").unwrap();
-        assert_eq!(published_version(&db, "rhash"), Err("the recipe left every registry".to_string()));
-        std::fs::write(reg.path().join("filesystem/recipe.toml"), "not toml [").unwrap();
-        assert!(published_version(&db, "filesystem").is_err());
+        assert_eq!(published_version(&db, "rhash", topo), Err("the recipe left every registry".to_string()));
+    }
+
+    #[test]
+    fn a_promoted_but_unpublished_version_is_not_what_pkgversion_reads() {
+        let reg = registry();
+        let state = published(&reg, &[("rhash", "1.4.6")]);
+        let db = Db::open_in_memory().unwrap();
+        reconcile(&db, &roots(&reg), "2026-10-02T00:00:00.000Z").unwrap();
+        std::fs::write(
+            reg.path().join("rhash/recipe.toml"),
+            std::fs::read_to_string(reg.path().join("rhash/recipe.toml")).unwrap().replace("1.4.6", "2.0.0"),
+        )
+        .unwrap();
+        let topo = state.path().join("topology.toml");
+        assert_eq!(published_version(&db, "rhash", Some(&topo)), Ok("1.4.6".to_string()));
     }
 
     #[test]
@@ -1121,6 +1202,7 @@ mod tests {
             registry_closures: map,
             poll_interval: Duration::from_secs(1),
             work_root: std::path::PathBuf::from("/w"),
+            topology: None,
         };
         // common recipe -> the common closure.
         assert_eq!(
@@ -1183,6 +1265,7 @@ mod tests {
             registry_closures: map,
             poll_interval: Duration::from_secs(1),
             work_root: std::path::PathBuf::from("/w"),
+            topology: None,
         };
         let row = UpstreamRow::discovered(
             "rust-sha2",

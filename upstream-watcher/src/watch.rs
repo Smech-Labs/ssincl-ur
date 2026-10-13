@@ -2657,6 +2657,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             work_root: dir.path().join("state"),
             poll_interval: Duration::from_secs(60),
             registry_closures: Default::default(),
+            topology: None,
         };
         let (entries, rejected) = watched_entries(&db, &defaults).unwrap();
         assert_eq!(entries.len(), 1);
@@ -3554,6 +3555,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
             registry_closures: std::collections::BTreeMap::new(),
             poll_interval: Duration::from_secs(3600),
             work_root: PathBuf::from("/var/lib/uw"),
+            topology: None,
         }
     }
 
