@@ -202,7 +202,7 @@ pub enum Command {
     ListSets(ListSetsArgs),
     #[command(about = "Print details of an installed package", alias = "show")]
     Query(QueryArgs),
-    #[command(about = "Verify the on-disk state of an installed package", alias = "check")]
+    #[command(about = "Verify the on-disk state of installed packages", alias = "check")]
     Verify(VerifyArgs),
     #[command(about = "Restore an installed package's drifted files from its payload")]
     Repair(RepairArgs),
@@ -1073,8 +1073,16 @@ pub struct ListSetsArgs {
 
 #[derive(Args, Debug)]
 pub struct VerifyArgs {
-    #[arg(required = true)]
-    pub name: String,
+    #[arg(
+        required_unless_present = "all",
+        conflicts_with = "all",
+        help = "Package (`name` or `name/subpkg`) or set (`+name`) to verify. \
+                A set verifies each of its members that is installed."
+    )]
+    pub names: Vec<String>,
+
+    #[arg(long, help = "Verify every installed package.")]
+    pub all: bool,
 
     #[arg(
         long,

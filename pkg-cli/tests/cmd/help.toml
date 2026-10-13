@@ -17,7 +17,7 @@ Commands:
   list          List installed packages, or every known package with --all
   list-sets     List installed package sets, or every set in the chain with --all
   query         Print details of an installed package
-  verify        Verify the on-disk state of an installed package
+  verify        Verify the on-disk state of installed packages
   repair        Restore an installed package's drifted files from its payload
   info          Print details of a manifest file
   license       Report what the installed set, or one package, is licensed under, and print the license text it ships

@@ -591,3 +591,28 @@ fn autoremove_refuses_when_no_roots_recorded() {
     assert_eq!(v["kind"], "autoremove");
     assert!(v["removed"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn verify_of_a_set_checks_its_installed_members_and_notes_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    publish_pinned_pair(&repo);
+    write_sets(&repo, &[("demo", &["libfoo", "libbar", "ghost"]), ("absent", &["libbar"])]);
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
+    let (r, s) = (repo.to_str().unwrap(), state.to_str().unwrap());
+
+    // The fixture's file is absent under --root, so this fails; what is
+    // checked is which subpkgs it selected.
+    let out = run(&["--json", "--repo", r, "--state-root", s, "verify", "+demo", "--root", r]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["packages"][0]["package"], "libfoo/bin");
+    assert_eq!(v["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v["skipped"],
+        serde_json::json!(["+demo: libbar is not installed", "+demo: ghost is held (no repo carries it)"])
+    );
+
+    let out = run(&["--repo", r, "--state-root", s, "verify", "+absent"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("+absent: none of its members is installed"));
+}

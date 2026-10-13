@@ -2,13 +2,15 @@
 
 .SH "NAME"
 .PP
-pkg\-verify \- verify the on\-disk state of an installed package
+pkg\-verify \- verify the on\-disk state of installed packages
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg verify\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+\f[CR]pkg verify\f[R] [\f[I]options\f[R]] \f[I]name\f[R]\.\.\.
 .PP
-\f[CR]pkg check\f[R] [\f[I]options\f[R]] \f[I]name\f[R]
+\f[CR]pkg verify\f[R] [\f[I]options\f[R]] \f[CR]\-\-all\f[R]
+.PP
+\f[CR]pkg check\f[R] [\f[I]options\f[R]] \f[I]name\f[R]\.\.\.
 
 .SH "DESCRIPTION"
 .PP
@@ -22,8 +24,20 @@ That's what this does\. Every installed manifest lists every file its package
 shipped, with its type, size, permission bits and sha256\. \f[CR]pkg verify\f[R] walks
 that list and compares each entry against what's actually on disk\.
 .PP
-\f[I]name\f[R] is a bare name, which verifies every installed subpackage of it, or
-\f[I]name\f[R]/\f[I]subpkg\f[R] for just one\.
+Each \f[I]name\f[R] is a bare name, which verifies every installed subpackage of it,
+\f[I]name\f[R]/\f[I]subpkg\f[R] for just one, or \f[CR]+\f[R]\f[I]set\f[R]\. \f[CR]\-\-all\f[R] verifies everything
+installed\.
+
+.SS "Verifying a set"
+.PP
+A set is verified by its members, not by the set itself: \f[CR]pkg verify +build\-sys\f[R] checks every installed member of \f[CR]+build\-sys\f[R], nested sets
+included, the way \f[CR]pkg install\f[R] would expand it\. A member that isn't
+installed, or that no repo carries, is skipped with a note on stderr\. It's
+not a failure, because verify checks what's on disk, not what should be\. A
+set none of whose members is installed is an error\.
+.PP
+Expanding a set reads the repo chain, which a plain name never does\. What's
+verified is the members the set names, not the packages they depend on\.
 
 .SS "What gets checked"
 .PP
@@ -64,8 +78,12 @@ The filesystem root that the package's absolute paths are checked under\.
 Defaults to \f[CR]/\f[R], the live system\. Point it at a staged tree or a mounted
 image to verify it offline\.
 .TP
+\f[B]\f[CB]\-\-all\f[B]\f[R]
+Verify every installed package\. Takes no \f[I]name\f[R]\.
+.TP
 \f[B]\f[CB]\-\-quiet\f[B]\f[R]
-Only report the files that fail\. The \f[CR]ok\f[R] lines are left out\.
+Only report the files that fail\. The \f[CR]ok\f[R] lines, and the header of a
+package with nothing failing, are left out\.
 .PP
 All global options apply; see pkg(1)\.
 
@@ -117,6 +135,19 @@ run \(aqpkg repair gzip\(aq to restore them from the package
 .fi
 .RE
 .PP
+When more than one package failed, it names each one:
+.RS
+.PP
+.nf
+error: verify: 5 of 63727 files failed verification;
+run \(aqpkg repair <name>\(aq to restore them from the package,
+for each of: nginx sudo
+.fi
+.RE
+.PP
+A package whose only failures are \f[CR]io\f[R] isn't named, since repair won't help
+there\.
+.PP
 When every failure was unreadable:
 .RS
 .PP
@@ -133,6 +164,7 @@ error: verify: 3 of 47 files could not be read (permission?); re\-run as root
   "ok": false,
   "checked": 47,
   "failed": 2,
+  "skipped": [],
   "packages": [ { "package": "gzip/bin",
                   "problems": [ "FAIL  sha256 /usr/bin/zcat", \.\.\. ] } ]
 }
@@ -140,7 +172,8 @@ error: verify: 3 of 47 files could not be read (permission?); re\-run as root
 .RE
 .PP
 Here \f[CR]ok\f[R] is the verification result, not whether the command ran\. Only
-failing lines go in \f[CR]problems\f[R]\.
+failing lines go in \f[CR]problems\f[R]\. \f[CR]skipped\f[R] carries the set members that
+weren't verified, one note each, the same lines stderr gets\.
 
 .SH "EXAMPLES"
 
@@ -154,25 +187,35 @@ pkg verify gzip/bin
 .fi
 .RE
 
-.SS "Everything installed"
-.PP
-There's no \f[CR]\-\-all\f[R]\. The installed list is one command away:
+.SS "Several at once"
 .RS
 .PP
 .nf
-pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
-  | while read \-r p; do pkg verify "$p" \-\-quiet || true; done
+pkg verify gzip coreutils openssh/bin \-\-quiet
+.fi
+.RE
+
+.SS "A set"
+.RS
+.PP
+.nf
+pkg verify +build\-sys \-\-quiet
+.fi
+.RE
+
+.SS "Everything installed"
+.RS
+.PP
+.nf
+pkg verify \-\-all \-\-quiet
 .fi
 .RE
 .PP
-Or just the failures:
+Just the packages that failed:
 .RS
 .PP
 .nf
-pkg \-\-json list | jq \-r \(aq\.packages[]\.name\(aq | sort \-u \e
-  | while read \-r p; do
-      pkg verify "$p" \-\-quiet 2>/dev/null | grep FAIL
-    done
+pkg \-\-json verify \-\-all | jq \-r \(aq\.packages[] | select(\.problems != []) | \.package\(aq
 .fi
 .RE
 
@@ -246,8 +289,8 @@ pkg \-vvv verify coreutils 2>&1 | grep FAIL
 
 .SH "EXIT STATUS"
 .PP
-0 when every file verified\. 1 when any file failed, or when the name isn't
-installed\.
+0 when every file verified\. 1 when any file failed, when a name isn't
+installed, or when no member of a named set is\.
 
 .SH "SEE ALSO"
 .PP

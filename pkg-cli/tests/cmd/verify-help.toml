@@ -2,15 +2,18 @@ bin.name = "pkg"
 args = ["verify", "--help"]
 status.code = 0
 stdout = """
-Verify the on-disk state of an installed package
+Verify the on-disk state of installed packages
 
-Usage: pkg verify [OPTIONS] <NAME>
+Usage: pkg verify [OPTIONS] [NAMES]...
 
 Arguments:
-  <NAME>
-          
+  [NAMES]...
+          Package (`name` or `name/subpkg`) or set (`+name`) to verify. A set verifies each of its members that is installed.
 
 Options:
+      --all
+          Verify every installed package.
+
       --json
           Emit JSON output instead of human text
 
@@ -18,9 +21,6 @@ Options:
           Filesystem root the package's absolute paths are checked against. Defaults to `/` (the live system); point it at a staged tree or mounted image to verify off-line.
           
           [default: /]
-
-      --quiet
-          Report only files that fail verification; omit the OK lines.
 
   -y, --yes
           Assume yes: skip the confirmation prompt for system-modifying operations. The prompt is governed by the top-level `confirm` setting in /etc/pkg.toml (none | dangerous | destructive | all; default destructive). --yes is also how a script or --json run proceeds non-interactively, since a prompt cannot be answered without a terminal.
@@ -33,6 +33,9 @@ Options:
           - main:  Runtime subpackages collapse into one row per package name
           - sets:  Rows an installed set names collapse into one `+set` row
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
+
+      --quiet
+          Report only files that fail verification; omit the OK lines.
 
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.

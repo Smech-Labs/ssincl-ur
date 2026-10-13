@@ -493,6 +493,43 @@ fn repair_reports_json_and_a_payload_it_cannot_fetch() {
 }
 
 #[test]
+fn verify_all_checks_every_package_and_names_the_ones_to_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state_root = tmp.path().join("state");
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(&state_root).unwrap();
+    for name in ["clean", "drift"] {
+        let path = format!("/usr/share/{name}/marker");
+        let disk = root.join(&path[1..]);
+        std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        std::fs::write(&disk, if name == "drift" { &b"x"[..] } else { b"" }).unwrap();
+        let mut m = fixture_manifest(name, "1.0.0");
+        m.files = vec![pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+            path,
+            mode: 0o644,
+            sha256: EMPTY_SHA256.into(),
+            size: 0,
+            uid: 0,
+            gid: 0,
+            build_id: None,
+        })];
+        install_one(&state_root, &m);
+    }
+    let (sr, rt) = (state_root.to_str().unwrap(), root.to_str().unwrap());
+
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "--all", "--quiet"]);
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout, "drift/bin\n  FAIL  size /usr/share/drift/marker\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("1 of 2 files failed") && stderr.contains("'pkg repair drift'"), "{stderr}");
+
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "clean", "drift"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ok    f /usr/share/clean/marker"));
+    assert!(!run(&["verify", "--state-root", sr, "--all", "clean"]).status.success());
+}
+
+#[test]
 fn verify_reports_not_installed_name() {
     let tmp = tempfile::tempdir().unwrap();
     let state_root = tmp.path().join("state");

@@ -3,13 +3,15 @@
 
 # NAME
 
-pkg-verify - verify the on-disk state of an installed package
+pkg-verify - verify the on-disk state of installed packages
 
 # SYNOPSIS
 
-`pkg verify` [*options*] *name*
+`pkg verify` [*options*] *name*...
 
-`pkg check` [*options*] *name*
+`pkg verify` [*options*] `--all`
+
+`pkg check` [*options*] *name*...
 
 # DESCRIPTION
 
@@ -23,8 +25,21 @@ That's what this does. Every installed manifest lists every file its package
 shipped, with its type, size, permission bits and sha256. `pkg verify` walks
 that list and compares each entry against what's actually on disk.
 
-*name* is a bare name, which verifies every installed subpackage of it, or
-*name*/*subpkg* for just one.
+Each *name* is a bare name, which verifies every installed subpackage of it,
+*name*/*subpkg* for just one, or `+`*set*. `--all` verifies everything
+installed.
+
+## Verifying a set
+
+A set is verified by its members, not by the set itself: `pkg verify
++build-sys` checks every installed member of `+build-sys`, nested sets
+included, the way `pkg install` would expand it. A member that isn't
+installed, or that no repo carries, is skipped with a note on stderr. It's
+not a failure, because verify checks what's on disk, not what should be. A
+set none of whose members is installed is an error.
+
+Expanding a set reads the repo chain, which a plain name never does. What's
+verified is the members the set names, not the packages they depend on.
 
 ## What gets checked
 
@@ -61,8 +76,12 @@ help.
     Defaults to `/`, the live system. Point it at a staged tree or a mounted
     image to verify it offline.
 
+`--all`
+:   Verify every installed package. Takes no *name*.
+
 `--quiet`
-:   Only report the files that fail. The `ok` lines are left out.
+:   Only report the files that fail. The `ok` lines, and the header of a
+    package with nothing failing, are left out.
 
 All global options apply; see pkg(1).
 
@@ -106,6 +125,15 @@ next:
     error: verify: 2 of 47 files failed verification;
     run 'pkg repair gzip' to restore them from the package
 
+When more than one package failed, it names each one:
+
+    error: verify: 5 of 63727 files failed verification;
+    run 'pkg repair <name>' to restore them from the package,
+    for each of: nginx sudo
+
+A package whose only failures are `io` isn't named, since repair won't help
+there.
+
 When every failure was unreadable:
 
     error: verify: 3 of 47 files could not be read (permission?); re-run as root
@@ -116,12 +144,14 @@ When every failure was unreadable:
       "ok": false,
       "checked": 47,
       "failed": 2,
+      "skipped": [],
       "packages": [ { "package": "gzip/bin",
                       "problems": [ "FAIL  sha256 /usr/bin/zcat", ... ] } ]
     }
 
 Here `ok` is the verification result, not whether the command ran. Only
-failing lines go in `problems`.
+failing lines go in `problems`. `skipped` carries the set members that
+weren't verified, one note each, the same lines stderr gets.
 
 # EXAMPLES
 
@@ -131,19 +161,21 @@ failing lines go in `problems`.
     pkg verify gzip --quiet
     pkg verify gzip/bin
 
+## Several at once
+
+    pkg verify gzip coreutils openssh/bin --quiet
+
+## A set
+
+    pkg verify +build-sys --quiet
+
 ## Everything installed
 
-There's no `--all`. The installed list is one command away:
+    pkg verify --all --quiet
 
-    pkg --json list | jq -r '.packages[].name' | sort -u \
-      | while read -r p; do pkg verify "$p" --quiet || true; done
+Just the packages that failed:
 
-Or just the failures:
-
-    pkg --json list | jq -r '.packages[].name' | sort -u \
-      | while read -r p; do
-          pkg verify "$p" --quiet 2>/dev/null | grep FAIL
-        done
+    pkg --json verify --all | jq -r '.packages[] | select(.problems != []) | .package'
 
 ## A mounted image
 
@@ -187,8 +219,8 @@ That's what config files are for. So filter those out first:
 
 # EXIT STATUS
 
-0 when every file verified. 1 when any file failed, or when the name isn't
-installed.
+0 when every file verified. 1 when any file failed, when a name isn't
+installed, or when no member of a named set is.
 
 # SEE ALSO
 

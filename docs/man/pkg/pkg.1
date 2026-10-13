@@ -153,8 +153,8 @@ Emit a software bill of materials for the installed set, in SPDX or
 CycloneDX\.
 .TP
 \f[B]pkg\-verify(1)\f[R]
-Check the files of an installed package on disk against its manifest\.
-Alias: \f[CR]check\f[R]\.
+Check the files of installed packages, a set, or everything installed,
+on disk against their manifests\. Alias: \f[CR]check\f[R]\.
 .TP
 \f[B]pkg\-list\-sets(1)\f[R]
 List installed sets, or every set in the chain\.
@@ -432,6 +432,7 @@ pkg query gzip \-\-requires \-\-provides
 .RS
 .PP
 .nf
+pkg verify \-\-all \-\-quiet
 pkg verify coreutils \-\-quiet
 pkg repair coreutils \-\-dry\-run
 pkg repair coreutils

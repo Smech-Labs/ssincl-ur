@@ -1,11 +1,13 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use pkg_format::FileEntry;
+use pkg_resolve::PackageId;
 use sha2::{Digest, Sha256};
 
 use crate::cli::VerifyArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{subpkg::expand_installed, verbose};
+use crate::common::{sets::expand_set_specs, subpkg::expand_installed, verbose};
 
 /// One per-file verdict line. `ok` files are suppressed under `--quiet`.
 /// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
@@ -20,15 +22,23 @@ pub(crate) struct Line {
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
     let installed = crate::common::subpkg::installed_ids(&state);
-    let wanted = expand_installed(&installed, &args.name).map_err(Error::Verify)?;
+    let (wanted, skipped) = if args.all {
+        (installed.clone(), Vec::new())
+    } else {
+        select(ctx, &installed, &args.names)?
+    };
+    for s in &skipped {
+        eprintln!("note: {s}");
+    }
 
     let mut records = Vec::new();
     let mut total = 0usize;
     let mut failed = 0usize;
     let mut unreadable = 0usize;
+    let mut to_repair: Vec<String> = Vec::new();
     let p = verbose::phase(format!("verify {} subpkg(s)", wanted.len()));
     for (id, m) in state.list() {
-        if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
+        if !wanted.contains(&PackageId::new(&id.name, &id.subpkg)) {
             continue;
         }
         verbose::log(2, format!("verify {}/{}: {} file(s)", id.name, id.subpkg, m.files.len()));
@@ -38,6 +48,9 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             let line = check(&args.root, f);
             if !line.ok {
                 failed += 1;
+                if !line.io && !to_repair.contains(&id.name) {
+                    to_repair.push(id.name.clone());
+                }
             }
             if line.io {
                 unreadable += 1;
@@ -54,6 +67,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             "ok": failed == 0,
             "checked": total,
             "failed": failed,
+            "skipped": skipped,
             "packages": records.iter().map(|(name, lines)| serde_json::json!({
                 "package": name,
                 "problems": lines.iter().filter(|l| !l.ok)
@@ -63,6 +77,11 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
         for (name, lines) in &records {
+            // A clean package under --quiet is not worth a header line: under
+            // --all that would be a list of everything installed.
+            if args.quiet && lines.iter().all(|l| l.ok) {
+                continue;
+            }
             println!("{name}");
             for l in lines {
                 if args.quiet && l.ok {
@@ -81,9 +100,55 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
         )))
     } else {
         Err(Error::Verify(format!(
-            "{failed} of {total} files failed verification; run 'pkg repair {}' to restore them from the package",
-            args.name
+            "{failed} of {total} files failed verification; {}",
+            repair_hint(&to_repair)
         )))
+    }
+}
+
+/// The installed subpkgs `names` select, plus a note per set member that
+/// selects nothing. A plain name that is not installed is an error, as is a
+/// set none of whose members is installed.
+fn select(
+    ctx: &Ctx,
+    installed: &BTreeSet<PackageId>,
+    names: &[String],
+) -> Result<(BTreeSet<PackageId>, Vec<String>), Error> {
+    let mut wanted = BTreeSet::new();
+    let mut skipped = Vec::new();
+    for name in names {
+        let Some(set) = crate::common::sets::set_ref(name)? else {
+            wanted.extend(expand_installed(installed, name).map_err(Error::Verify)?);
+            continue;
+        };
+        let exp = expand_set_specs(ctx, std::slice::from_ref(name))?;
+        let mut hit = false;
+        for m in &exp.specs {
+            match expand_installed(installed, m) {
+                Ok(ids) => {
+                    hit = true;
+                    wanted.extend(ids);
+                }
+                Err(_) => skipped.push(format!("+{set}: {m} is not installed")),
+            }
+        }
+        for m in &exp.held {
+            skipped.push(format!("+{set}: {m} is held (no repo carries it)"));
+        }
+        if !hit {
+            return Err(Error::Verify(format!("+{set}: none of its members is installed")));
+        }
+    }
+    Ok((wanted, skipped))
+}
+
+fn repair_hint(names: &[String]) -> String {
+    match names {
+        [one] => format!("run 'pkg repair {one}' to restore them from the package"),
+        many => format!(
+            "run 'pkg repair <name>' to restore them from the package, for each of: {}",
+            many.join(" ")
+        ),
     }
 }
 

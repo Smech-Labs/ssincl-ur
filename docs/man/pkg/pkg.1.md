@@ -154,8 +154,8 @@ pkg-sbom(1)
     CycloneDX.
 
 pkg-verify(1)
-:   Check the files of an installed package on disk against its manifest.
-    Alias: `check`.
+:   Check the files of installed packages, a set, or everything installed,
+    on disk against their manifests. Alias: `check`.
 
 pkg-list-sets(1)
 :   List installed sets, or every set in the chain.
@@ -395,6 +395,7 @@ Ask cheaply, download on your own schedule, apply in a window:
 
 ## Checking that a machine hasn't drifted
 
+    pkg verify --all --quiet
     pkg verify coreutils --quiet
     pkg repair coreutils --dry-run
     pkg repair coreutils
