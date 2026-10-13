@@ -122,7 +122,7 @@ pub fn run(
         return ExitCode::FAILURE;
     }
     match cmd.as_str() {
-        "status" => status(api.as_layout(), io),
+        "status" => status(api.as_layout(), layout, io),
         "reload" => reload(api.as_layout(), io),
         "verify" => verify(layout, rest, io),
         "retract" => retract_cmd(api.as_layout(), layout, rest, io),
@@ -182,7 +182,7 @@ pub fn run(
     }
 }
 
-fn status(api: &dyn LayoutApi, io: &mut Io) -> ExitCode {
+fn status(api: &dyn LayoutApi, layout: &deploy_env::Layout, io: &mut Io) -> ExitCode {
     let snap = match api.snapshot() {
         Ok(s) => s,
         Err(e) => {
@@ -205,11 +205,7 @@ fn status(api: &dyn LayoutApi, io: &mut Io) -> ExitCode {
             r.realizes.as_deref().unwrap_or("-"),
             r.floor.as_deref().unwrap_or("-"),
             need_word(r.need()),
-            if r.trust_root_present {
-                "ok"
-            } else {
-                "missing"
-            }
+            r.anchor(layout).word(r.federated).0
         );
     }
     ExitCode::SUCCESS

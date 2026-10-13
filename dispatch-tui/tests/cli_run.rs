@@ -219,9 +219,15 @@ fn version_help_and_unknown_verbs() {
 #[test]
 fn status_prints_one_row_per_repo_sorted_and_fails_when_the_daemon_is_down() {
     let (_d, l) = empty_layout();
+    let anchor = l.pkg_trust_root("Alpha");
+    std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    std::fs::write(&anchor, r#"{"signed":{"version":3},"signatures":[]}"#).unwrap();
+    let mirror = repo_json("Mirror", None, None, r#""has_signing_key":false,"trust_root_present":false"#)
+        .replace(r#""kind":"native","#, r#""kind":"federated","url":"https://peer/r","#);
     let api = Daemon::new(snapshot(&[
         repo_json("Zeta", None, None, r#""has_signing_key":false,"trust_root_present":false"#),
         repo_json("Alpha", Some("base"), Some("Buildroot-8.5"), keyed()),
+        mirror,
     ]));
     let r = run(&["status"], &api, &l);
     assert!(r.ok(), "{}", r.err);
@@ -229,9 +235,12 @@ fn status_prints_one_row_per_repo_sorted_and_fails_when_the_daemon_is_down() {
     assert!(lines[0].starts_with("REPO") && lines[0].ends_with("ANCHOR"), "{}", r.out);
     assert!(lines[1].starts_with("Alpha") && lines[1].contains("base"), "{}", r.out);
     assert!(lines[1].contains("Buildroot-8.5") && lines[1].contains("ready"), "{}", r.out);
-    assert!(lines[1].ends_with(" ok"), "{}", r.out);
-    assert!(lines[2].starts_with("Zeta") && lines[2].ends_with("missing"), "{}", r.out);
-    assert!(lines[2].contains(" -  "), "{}", r.out);
+    // A native repo reads its clients' /etc/pkg anchor, not the daemon's
+    // trust_root_present, and only a mirror's missing anchor is a fault.
+    assert!(lines[1].ends_with(" v3"), "{}", r.out);
+    assert!(lines[2].starts_with("Mirror") && lines[2].ends_with("missing"), "{}", r.out);
+    assert!(lines[3].starts_with("Zeta") && lines[3].ends_with(" none"), "{}", r.out);
+    assert!(lines[3].contains(" -  "), "{}", r.out);
 
     let down = Daemon {
         down: true,

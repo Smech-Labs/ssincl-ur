@@ -55,6 +55,48 @@ impl RepoTrust {
     }
 }
 
+/// The root a repo's clients are pinned to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    pub path: PathBuf,
+    pub present: bool,
+    /// `signed.version` of the file, when this process can read it.
+    pub version: Option<u64>,
+}
+
+impl Anchor {
+    /// The ANCHOR cell's word and whether its absence is a fault. Only a
+    /// mirror needs one to work; a native internal repo has no client anchor.
+    pub fn word(&self, federated: bool) -> (String, bool) {
+        match (self.present, self.version) {
+            (true, Some(v)) => (format!("v{v}"), false),
+            (true, None) => ("ok".to_string(), false),
+            (false, _) if federated => ("missing".to_string(), true),
+            (false, _) => ("none".to_string(), false),
+        }
+    }
+}
+
+impl RepoTrust {
+    /// A mirror is anchored at the topology's pinned file, which is all the
+    /// daemon reads `trust_root_path` for; a native repo's clients at
+    /// `/etc/pkg/<name>.root.json`, as `verify` checks it.
+    pub fn anchor(&self, layout: &deploy_env::Layout) -> Anchor {
+        let (path, present) = if self.federated {
+            (self.trust_root_path.clone(), self.trust_root_present)
+        } else {
+            let p = layout.pkg_trust_root(&self.name);
+            let present = p.exists();
+            (p, present)
+        };
+        let version = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["signed"]["version"].as_u64());
+        Anchor { path, present, version }
+    }
+}
+
 pub fn survey(snap: &Snapshot) -> Vec<RepoTrust> {
     snap.repos
         .iter()

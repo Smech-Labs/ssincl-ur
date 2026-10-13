@@ -412,10 +412,15 @@ impl<'a> App<'a> {
                 opt_cell(r.realizes.as_deref(), W_REALIZES, sel),
                 opt_cell(r.floor.as_deref(), W_FLOOR, sel),
                 cell(word, 9, colour, sel),
-                if r.trust_root_present {
-                    cell("ok", 7, term::GREEN, sel)
-                } else {
-                    cell("missing", 7, term::RED, sel)
+                {
+                    let anchor = r.anchor(&self.layout);
+                    let (a, fault) = anchor.word(r.federated);
+                    let colour = match (anchor.present, fault) {
+                        (true, _) => term::GREEN,
+                        (false, true) => term::RED,
+                        (false, false) => term::GREY,
+                    };
+                    cell(&a, 7, colour, sel)
                 },
             );
             s.push_str(&row(&line, w, sel));
@@ -464,7 +469,7 @@ impl<'a> App<'a> {
                     "{}anchor{}  {}",
                     term::DIM,
                     term::RESET,
-                    r.trust_root_path.display()
+                    r.anchor(&self.layout).path.display()
                 ),
             ] {
                 s.push_str(&term::line(&l, w));
