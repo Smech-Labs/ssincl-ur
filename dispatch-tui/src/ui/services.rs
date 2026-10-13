@@ -13,7 +13,7 @@ pub struct Services {
     loaded: bool,
     /// A stop or restart waiting on y/n. Start has no dialog: bringing up
     /// a unit that is down interrupts nothing.
-    confirm: Option<(Verb, Unit)>,
+    confirm: Option<(Verb, Vec<Unit>)>,
     /// The last action's result. Shown in place of the health summary until
     /// the next refresh, because it is the only thing saying what happened.
     outcome: Option<Result<String, String>>,
@@ -81,12 +81,12 @@ impl Services {
     }
 
     pub fn key(&mut self, k: Key, layout: &deploy_env::Layout) {
-        if let Some((verb, unit)) = &self.confirm {
+        if let Some((verb, targets)) = &self.confirm {
             match k {
                 Key::Char('y') | Key::Char('Y') => {
-                    let (verb, unit) = (*verb, unit.clone());
+                    let (verb, targets) = (*verb, targets.clone());
                     self.confirm = None;
-                    self.act(verb, &unit, layout);
+                    self.act(verb, &targets, layout);
                 }
                 Key::Char('n') | Key::Char('N') | Key::Esc => {
                     self.confirm = None;
@@ -109,8 +109,26 @@ impl Services {
             Key::Char('s') => self.stage(Verb::Start, layout),
             Key::Char('x') => self.stage(Verb::Stop, layout),
             Key::Char('r') => self.stage(Verb::Restart, layout),
+            Key::Char('R') => self.stage_restart_all(),
             _ => {}
         }
+    }
+
+    /// Running daemons only: restart starts an idle unit, and a timer's
+    /// service is a job its timer owns.
+    fn stage_restart_all(&mut self) {
+        let running: Vec<Unit> = self
+            .report
+            .units
+            .iter()
+            .filter(|u| u.state() == State::Running && !u.timer_driven())
+            .cloned()
+            .collect();
+        if running.is_empty() {
+            self.outcome = Some(Err("no running unit to restart".to_string()));
+            return;
+        }
+        self.confirm = Some((Verb::Restart, running));
     }
 
     fn stage(&mut self, verb: Verb, layout: &deploy_env::Layout) {
@@ -119,8 +137,8 @@ impl Services {
             return;
         };
         match verb {
-            Verb::Start => self.act(verb, &unit, layout),
-            Verb::Stop | Verb::Restart => self.confirm = Some((verb, unit)),
+            Verb::Start => self.act(verb, &[unit], layout),
+            Verb::Stop | Verb::Restart => self.confirm = Some((verb, vec![unit])),
         }
     }
 
@@ -136,16 +154,28 @@ impl Services {
 
     /// The job is queued, not waited on, so success here means systemd
     /// accepted it; the reloaded row is what shows it taking effect.
-    fn act(&mut self, verb: Verb, unit: &Unit, layout: &deploy_env::Layout) {
-        let result = (self.control)(verb, unit);
+    fn act(&mut self, verb: Verb, targets: &[Unit], layout: &deploy_env::Layout) {
+        let errors: Vec<String> = targets
+            .iter()
+            .filter_map(|u| (self.control)(verb, u).err().map(|e| e.to_string()))
+            .collect();
         self.reload(layout);
-        self.outcome = Some(match result {
-            Ok(()) => Ok(format!(
+        let queued = targets.len() - errors.len();
+        self.outcome = Some(if errors.is_empty() {
+            Ok(format!(
                 "{} queued for {} -- g to refresh as it settles",
                 verb.word(),
-                unit.id
-            )),
-            Err(e) => Err(e.to_string()),
+                names(targets)
+            ))
+        } else if queued == 0 {
+            Err(errors.join("; "))
+        } else {
+            Err(format!(
+                "{} queued for {queued} of {}; {}",
+                verb.word(),
+                targets.len(),
+                errors.join("; ")
+            ))
         });
     }
 
@@ -159,6 +189,7 @@ impl Services {
                 ("s", "start"),
                 ("x", "stop"),
                 ("r", "restart"),
+                ("R", "restart all"),
                 ("g", "refresh"),
                 ("tab", "next tab"),
                 ("q", "quit"),
@@ -280,11 +311,11 @@ impl Services {
             }
         }
 
-        if let Some((verb, unit)) = &self.confirm {
+        if let Some((verb, targets)) = &self.confirm {
             s.push_str("\r\n");
             s.push_str(&term::section("confirm", w, term::ON_WARN));
             s.push_str(&term::line(
-                &format!("{}{} {}?{}", term::BOLD, verb.word(), unit.id, term::RESET),
+                &format!("{}{} {}?{}", term::BOLD, verb.word(), names(targets), term::RESET),
                 w,
             ));
         }
@@ -431,6 +462,17 @@ impl Services {
     }
 }
 
+fn names(units: &[Unit]) -> String {
+    match units {
+        [one] => one.id.clone(),
+        many => format!(
+            "all {} running units ({})",
+            many.len(),
+            many.iter().map(Unit::short).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
 /// What the version column cannot say on its own: which build is installed
 /// when it differs, and why a running version is missing.
 fn build_note(u: &Unit) -> Option<String> {
@@ -547,6 +589,62 @@ mod tests {
         assert!(frame.contains("restart dispatcher.service?"), "{frame}");
         s.key(Key::Char('y'), &l);
         assert_eq!(calls(), ["restart dispatcher.service"]);
+    }
+
+    fn three_running(_: &deploy_env::Layout) -> Report {
+        Report {
+            units: services::parse_show(
+                "Id=dispatcher.service\nDescription=d\nActiveState=active\nSubState=running\n\n\
+                 Id=dispatch-web.service\nDescription=w\nActiveState=inactive\nSubState=dead\n\n\
+                 Id=designer.service\nDescription=s\nActiveState=active\nSubState=running\n\
+                 TriggeredBy=designer.socket\n\n\
+                 Id=gc.service\nDescription=g\nActiveState=active\nSubState=running\n\
+                 TriggeredBy=gc.timer\n\n\
+                 Id=gc.timer\nDescription=t\nActiveState=active\nSubState=waiting\n",
+            ),
+            ..Report::default()
+        }
+    }
+
+    #[test]
+    fn restart_all_takes_only_the_running_units_after_a_yes() {
+        let l = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(three_running, record);
+        s.enter(&l);
+        calls();
+        s.key(Key::Char('R'), &l);
+        assert!(s.armed());
+        let mut frame = String::new();
+        s.frame(160, 40, &mut frame);
+        assert!(
+            frame.contains("restart all 2 running units (dispatcher, designer)?"),
+            "{frame}"
+        );
+        assert!(calls().is_empty());
+        s.key(Key::Char('y'), &l);
+        assert_eq!(calls(), ["restart dispatcher.service", "restart designer.service"]);
+        assert!(s.status_line(200).contains("restart queued for all 2 running units"));
+    }
+
+    #[test]
+    fn restart_all_with_nothing_running_says_so() {
+        let (mut s, l) = tab(record);
+        s.report.units[0].active = "inactive".to_string();
+        s.key(Key::Char('R'), &l);
+        assert!(!s.armed());
+        assert!(s.status_line(200).contains("no running unit to restart"));
+    }
+
+    #[test]
+    fn restart_all_reports_the_units_that_refused() {
+        let l = deploy_env::Layout::under(std::path::Path::new("/nonexistent"));
+        let mut s = Services::with(three_running, deny);
+        s.enter(&l);
+        s.key(Key::Char('R'), &l);
+        s.key(Key::Char('y'), &l);
+        let line = s.status_line(400);
+        assert!(line.contains("restart dispatcher.service:"), "{line}");
+        assert!(line.contains("restart designer.service:"), "{line}");
     }
 
     fn one_stale(_: &deploy_env::Layout) -> Report {

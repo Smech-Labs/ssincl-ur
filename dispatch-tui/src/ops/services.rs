@@ -11,7 +11,7 @@ const MARKER: &str = "Ur Project";
 
 const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
                           ActiveEnterTimestampMonotonic,MainPID,NRestarts,Result,\
-                          ConditionResult,Type,UnitFileState,ExecStart,User,Group";
+                          ConditionResult,Type,UnitFileState,ExecStart,User,Group,TriggeredBy";
 
 /// Binaries this workspace builds that answer `--version` and exit at once.
 /// Nothing else is executed to learn its version: a binary that ignores the
@@ -48,6 +48,8 @@ pub struct Unit {
     /// The unit's `User=` / `Group=`; a version query runs as them.
     pub user: String,
     pub group: String,
+    /// Space-separated units that activate this one, e.g. `gc.timer`.
+    pub triggered_by: String,
     /// Filled by [`survey`], not by parsing: it runs binaries.
     pub build: Build,
 }
@@ -170,6 +172,11 @@ impl Unit {
             ("deactivating", _) => State::Stopping,
             _ => State::Unknown,
         }
+    }
+
+    /// A service a timer fires: a job, not a daemon.
+    pub fn timer_driven(&self) -> bool {
+        self.triggered_by.split_whitespace().any(|t| t.ends_with(".timer"))
     }
 
     /// Failed, but its last start was skipped on a Condition: it will never recur, so it is not painted red.
@@ -430,6 +437,7 @@ fn build(block: &[(&str, &str)]) -> Option<Unit> {
         exec_path: exec_path(&get("ExecStart")).to_string(),
         user: get("User"),
         group: get("Group"),
+        triggered_by: get("TriggeredBy"),
         build: Build::default(),
     })
 }
