@@ -204,7 +204,11 @@ one binary:
   `GET /local/trust`
   reads the rest of the TUF metadata in the same directory
   (root + snapshot + timestamp + targets) and projects versions
-  / expiry / role threshold + keyids / the key set.
+  / expiry / role threshold + keyids / the key set; `?repo=<name>`
+  picks a repo by its `/local/repos` name instead of the default.
+  `GET /local/trust/keys` projects the newest root of every
+  published repo, since public repos each hold their own root key;
+  the trust tab sets them side by side and lists each key's users.
   `GET /local/diskfree` statvfs's the data-dir filesystem and
   projects `{path, free_bytes, total_bytes}`; `free_bytes` is the
   unprivileged-usable figure (`f_bavail`, excluding the root
