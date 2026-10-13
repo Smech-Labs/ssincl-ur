@@ -98,7 +98,7 @@ fn depmod_kernels(matched: &[&Path]) -> Option<Vec<ParamInvocation>> {
     )
 }
 
-const UNIT_DIR: &str = "/usr/lib/systemd/system";
+pub(crate) const UNIT_DIR: &str = "/usr/lib/systemd/system";
 
 /// Unit types a vendor preset can act on. `.device` and `.scope` are
 /// excluded because they are never installable: the kernel and the
@@ -114,6 +114,39 @@ const UNIT_SUFFIXES: &[&str] = &[
     ".target",
     ".slice",
 ];
+
+/// The names a unit file's `[Install] Alias=` claims, in order. An empty
+/// assignment resets the list, as in systemd. A name with a specifier, a
+/// `/` or a leading `.` or `-` is dropped: it is not a slot to look up.
+pub(crate) fn install_aliases(unit_file: &str) -> Vec<String> {
+    let mut in_install = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in unit_file.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_install = line == "[Install]";
+            continue;
+        }
+        let Some(value) = line.strip_prefix("Alias=").filter(|_| in_install) else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            out.clear();
+        }
+        out.extend(
+            value
+                .split_whitespace()
+                .filter(|a| !a.contains(['%', '/']) && !a.starts_with(['.', '-']))
+                .map(str::to_owned),
+        );
+    }
+    out
+}
+
+/// A template (`getty@.service`) enables per instance, so its alias is not
+/// one slot.
+pub(crate) fn is_template(unit: &str) -> bool {
+    unit.rsplit_once('.').is_some_and(|(stem, _)| stem.ends_with('@'))
+}
 
 /// One fire per changed directory under `/usr/share/icons` that carries an
 /// `index.theme`: the tool exits 1 on one without (vim's `locolor`), and
@@ -616,6 +649,28 @@ mod tests {
         let matched: Vec<&Path> = vec![&a, &b];
         let inv = derive("systemctl-preset", &matched, no_root()).unwrap();
         assert_eq!(inv[0].extra_args.len(), 1);
+    }
+
+    #[test]
+    fn install_aliases_reads_only_the_install_section() {
+        let unit = "[Unit]\nAlias=not-here.service\n\n[Install]\n\
+                    Alias=display-manager.service  dm.service\n# Alias=commented.service\n\
+                    WantedBy=graphical.target\n[Service]\nAlias=nor-here.service\n";
+        assert_eq!(install_aliases(unit), vec!["display-manager.service", "dm.service"]);
+    }
+
+    #[test]
+    fn an_empty_alias_resets_and_unsafe_names_are_dropped() {
+        let unit = "[Install]\nAlias=a.service\nAlias=\nAlias=b.service %i.service ../x.service .h.service -o.service\n";
+        assert_eq!(install_aliases(unit), vec!["b.service"]);
+        assert!(install_aliases("[Install]\nWantedBy=multi-user.target\n").is_empty());
+    }
+
+    #[test]
+    fn templates_are_named_by_a_trailing_at() {
+        assert!(is_template("getty@.service"));
+        assert!(!is_template("getty@tty1.service"));
+        assert!(!is_template("gdm.service"));
     }
 
     fn fonts_stage(tag: &str, dirs: &[&str]) -> PathBuf {

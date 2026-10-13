@@ -9,6 +9,7 @@
 //! A parameterized rule fires once per argument set `resolver` derives, and
 //! each result is named `rule(path)`.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -242,6 +243,25 @@ impl Runner {
                 None => resolver::derive(&rule.name, &matched, &self.root).map(|_| Vec::new()),
                 d => d,
             };
+            let derived = match derived {
+                Some(invocations) if rule.name == "systemctl-preset" => {
+                    let (invocations, held) = self.free_alias_slots(invocations);
+                    let any_held = !held.is_empty();
+                    for (unit, why) in held {
+                        out.push(result(
+                            format!("{}({unit})", rule.name),
+                            static_argv(rule),
+                            ExecStatus::Skipped(why),
+                            start,
+                        ));
+                    }
+                    if any_held && invocations.is_empty() {
+                        continue;
+                    }
+                    Some(invocations)
+                }
+                d => d,
+            };
             match derived {
                 Some(invocations) if invocations.is_empty() => out.push(result(
                     rule.name.clone(),
@@ -260,6 +280,73 @@ impl Runner {
             }
         }
         out
+    }
+
+    /// Drop each named unit whose `Alias=` slot another unit holds, with why:
+    /// `systemctl preset` exits 1 on it (triggers.md, "An `Alias=` is a slot
+    /// one unit holds"). Names are sorted, so a tie goes to the first.
+    fn free_alias_slots(
+        &self,
+        invocations: Vec<ParamInvocation>,
+    ) -> (Vec<ParamInvocation>, Vec<(String, String)>) {
+        let mut claimed: BTreeMap<String, String> = BTreeMap::new();
+        let mut held = Vec::new();
+        let kept = invocations
+            .into_iter()
+            .filter_map(|inv| {
+                let extra_args: Vec<ExtraArg> = inv
+                    .extra_args
+                    .into_iter()
+                    .filter(|arg| {
+                        let ExtraArg::Literal(unit) = arg else { return true };
+                        let Some((alias, holder)) = self.alias_holder(unit, &mut claimed) else {
+                            return true;
+                        };
+                        held.push((unit.clone(), format!("{alias} is held by {holder}; {unit} left as it is")));
+                        false
+                    })
+                    .collect();
+                (!extra_args.is_empty()).then_some(ParamInvocation { extra_args })
+            })
+            .collect();
+        (kept, held)
+    }
+
+    /// The first alias `unit` claims that something else holds, and what
+    /// holds it; else `None`, and the unit's aliases are claimed for the batch.
+    fn alias_holder(&self, unit: &str, claimed: &mut BTreeMap<String, String>) -> Option<(String, String)> {
+        if resolver::is_template(unit) {
+            return None;
+        }
+        // A unit named by an alias symlink in /usr reads as its target.
+        let (file, exists) = self.resolve(&Path::new(resolver::UNIT_DIR).join(unit)).ok()?;
+        if !exists {
+            return None;
+        }
+        let real = file.file_name()?.to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(self.staged(&file)).ok()?;
+        let aliases = resolver::install_aliases(&text);
+        for alias in &aliases {
+            let slot = Path::new("/etc/systemd/system").join(alias);
+            let holder = match std::fs::read_link(self.staged(&slot)) {
+                Ok(target) if target == Path::new("/dev/null") => Some("a mask".to_string()),
+                Ok(target) => target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| *n != unit && *n != real),
+                Err(_) if std::fs::symlink_metadata(self.staged(&slot)).is_ok() => {
+                    Some(format!("a file at {}", slot.display()))
+                }
+                Err(_) => claimed.get(alias).filter(|c| *c != unit).cloned(),
+            };
+            if let Some(holder) = holder {
+                return Some((alias.clone(), holder));
+            }
+        }
+        for alias in aliases {
+            claimed.entry(alias).or_insert_with(|| unit.to_string());
+        }
+        None
     }
 
     /// Prebake always; Online only at `/`, since an alternate root is a staged
@@ -1432,6 +1519,115 @@ mod tests {
         let out = online.run(&[&rule]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].status, ExecStatus::Success);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    fn dm_stage(tag: &str) -> PathBuf {
+        let stage = stage_dir(tag);
+        let units = stage.join("usr/lib/systemd/system");
+        std::fs::create_dir_all(&units).unwrap();
+        for dm in ["gdm", "lightdm", "sddm"] {
+            std::fs::write(
+                units.join(format!("{dm}.service")),
+                "[Service]\nExecStart=/x\n[Install]\nAlias=display-manager.service\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(units.join("sshd.service"), "[Install]\nWantedBy=multi-user.target\n").unwrap();
+        std::fs::create_dir_all(stage.join("etc/systemd/system")).unwrap();
+        stage
+    }
+
+    fn preset(stage: &Path, units: &[&str]) -> Vec<TriggerResult> {
+        let ruleset = triggers_core::default_ruleset();
+        let rule = ruleset.iter().find(|r| r.name == "systemctl-preset").unwrap();
+        let changed: Vec<PathBuf> = units
+            .iter()
+            .map(|u| PathBuf::from(format!("/usr/lib/systemd/system/{u}")))
+            .collect();
+        open(RunMode::Prebake, stage).run_with_changes(&[rule], &changed)
+    }
+
+    fn summary(out: &[TriggerResult]) -> Vec<(String, String)> {
+        out.iter()
+            .map(|r| {
+                let detail = match &r.status {
+                    ExecStatus::Skipped(why) if r.rule_name != "systemctl-preset" => why.clone(),
+                    _ => r.argv[3..].join(" "),
+                };
+                (r.rule_name.clone(), detail)
+            })
+            .collect()
+    }
+
+    // The stage has no systemctl, so the call itself skips; its argv is
+    // what would have run.
+    #[test]
+    fn a_unit_whose_alias_another_unit_holds_is_left_out_and_reported() {
+        let stage = dm_stage("alias-held");
+        std::os::unix::fs::symlink(
+            "/usr/lib/systemd/system/gdm.service",
+            stage.join("etc/systemd/system/display-manager.service"),
+        )
+        .unwrap();
+        assert_eq!(
+            summary(&preset(&stage, &["sddm.service", "sshd.service"])),
+            vec![
+                (
+                    "systemctl-preset(sddm.service)".to_string(),
+                    "display-manager.service is held by gdm.service; sddm.service left as it is".to_string()
+                ),
+                ("systemctl-preset".to_string(), "sshd.service".to_string()),
+            ]
+        );
+        // The holder itself is presented as usual: the slot is its own.
+        assert_eq!(
+            summary(&preset(&stage, &["gdm.service"])),
+            vec![("systemctl-preset".to_string(), "gdm.service".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn units_tying_for_a_free_alias_go_to_the_first_by_name() {
+        let stage = dm_stage("alias-tie");
+        let out = preset(&stage, &["sddm.service", "lightdm.service", "gdm.service"]);
+        assert_eq!(
+            summary(&out),
+            vec![
+                (
+                    "systemctl-preset(lightdm.service)".to_string(),
+                    "display-manager.service is held by gdm.service; lightdm.service left as it is".to_string()
+                ),
+                (
+                    "systemctl-preset(sddm.service)".to_string(),
+                    "display-manager.service is held by gdm.service; sddm.service left as it is".to_string()
+                ),
+                ("systemctl-preset".to_string(), "gdm.service".to_string()),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_masked_or_file_held_alias_holds_and_an_all_held_batch_never_runs() {
+        let stage = dm_stage("alias-mask");
+        let slot = stage.join("etc/systemd/system/display-manager.service");
+        std::os::unix::fs::symlink("/dev/null", &slot).unwrap();
+        assert_eq!(
+            summary(&preset(&stage, &["sddm.service"])),
+            vec![(
+                "systemctl-preset(sddm.service)".to_string(),
+                "display-manager.service is held by a mask; sddm.service left as it is".to_string()
+            )]
+        );
+        std::fs::remove_file(&slot).unwrap();
+        std::fs::write(&slot, "").unwrap();
+        assert_eq!(
+            summary(&preset(&stage, &["sddm.service"]))[0].1,
+            "display-manager.service is held by a file at /etc/systemd/system/display-manager.service; \
+             sddm.service left as it is"
+        );
         let _ = std::fs::remove_dir_all(&stage);
     }
 
