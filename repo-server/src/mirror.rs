@@ -691,23 +691,30 @@ impl Mirror {
         // What each stream is on, so the heartbeat can say why a push that
         // looks stalled is not: one chunk holding one very large payload is
         // hours of work and says nothing until it finishes.
-        let inflight: std::sync::Mutex<BTreeMap<String, (Instant, usize, u64)>> =
-            std::sync::Mutex::new(BTreeMap::new());
+        let inflight: std::sync::Mutex<BTreeMap<String, Inflight>> = std::sync::Mutex::new(BTreeMap::new());
         let stop = std::sync::atomic::AtomicBool::new(false);
         let sent = std::thread::scope(|s| {
             s.spawn(|| {
                 use std::sync::atomic::Ordering::Relaxed;
                 let mut last = Instant::now();
+                let mut prev: BTreeMap<String, u64> = BTreeMap::new();
                 while !stop.load(Relaxed) {
                     std::thread::sleep(Duration::from_millis(250));
                     if last.elapsed() < HEARTBEAT {
                         continue;
                     }
+                    let window = last.elapsed();
                     last = Instant::now();
-                    let held = inflight.lock().expect("inflight").clone();
-                    if let Some(line) = inflight_summary(&held, done.load(Relaxed), count) {
+                    let held: BTreeMap<String, Chunk> = inflight
+                        .lock()
+                        .expect("inflight")
+                        .iter()
+                        .map(|(k, c)| (k.clone(), c.snapshot()))
+                        .collect();
+                    if let Some(line) = inflight_summary(&held, &prev, window, done.load(Relaxed), count) {
                         self.say(began, format_args!("{line}"));
                     }
+                    prev = held.into_iter().map(|(k, c)| (k, c.sent)).collect();
                 }
             });
             let sent = drain_queue(lists, self.streams, STREAM_STAGGER, |(list, chunk, bytes)| {
@@ -716,18 +723,19 @@ impl Mirror {
                 let running = live.fetch_add(1, Relaxed) + 1;
                 let at = Instant::now();
                 let name = list.rsplit('/').next().unwrap_or(&list).to_string();
-                inflight
-                    .lock()
-                    .expect("inflight")
-                    .insert(name.clone(), (at, files, bytes));
+                let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                inflight.lock().expect("inflight").insert(
+                    name.clone(),
+                    Inflight { since: at, files, bytes, sent: progress.clone() },
+                );
                 let from = format!("--files-from={list}");
                 let args = [
-                    &["-a", "--mkpath", "--itemize-changes", PARTIAL_DIR, CHMOD],
+                    &["-a", "--mkpath", "--itemize-changes", "--info=progress2", PARTIAL_DIR, CHMOD],
                     EXCLUDES,
                     &[from.as_str()],
                 ]
                 .concat();
-                let out = self.rsync_until("content", &args, &[src, dst]);
+                let out = self.rsync_until("content", &args, &[src, dst], &progress);
                 live.fetch_sub(1, Relaxed);
                 inflight.lock().expect("inflight").remove(&name);
                 let out = out?;
@@ -1008,14 +1016,20 @@ impl Mirror {
     /// write-once transfer, a rename, a delete of what is already gone -- so
     /// a second attempt either finishes the work or reports the same problem.
     fn rsync(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
-        self.rsync_via(step, self.rsh.as_deref(), args, paths, None)
+        self.rsync_via(step, self.rsh.as_deref(), args, paths, None, None)
     }
 
     /// [`Self::rsync`] for a content transfer, which the run's deadline may
     /// cut short. Nothing else is: a flip or a delete stopped halfway is the
     /// one interruption the procedure cannot absorb.
-    fn rsync_until(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
-        self.rsync_via(step, self.rsh.as_deref(), args, paths, self.deadline)
+    fn rsync_until(
+        &self,
+        step: &'static str,
+        args: &[&str],
+        paths: &[&str],
+        progress: &std::sync::atomic::AtomicU64,
+    ) -> Result<String, MirrorError> {
+        self.rsync_via(step, self.rsh.as_deref(), args, paths, self.deadline, Some(progress))
     }
 
     /// A whole-tree dry run: incremental recursion stalls a round trip per
@@ -1023,7 +1037,7 @@ impl Mirror {
     fn rsync_listing(&self, step: &'static str, args: &[&str], paths: &[&str]) -> Result<String, MirrorError> {
         let rsh = compressed_rsh(self.rsh.as_deref(), std::env::var("RSYNC_RSH").ok().as_deref());
         let args = [&["--no-inc-recursive"], args].concat();
-        self.rsync_via(step, Some(&rsh), &args, paths, None)
+        self.rsync_via(step, Some(&rsh), &args, paths, None, None)
     }
 
     fn rsync_via(
@@ -1033,11 +1047,12 @@ impl Mirror {
         args: &[&str],
         paths: &[&str],
         deadline: Option<Instant>,
+        progress: Option<&std::sync::atomic::AtomicU64>,
     ) -> Result<String, MirrorError> {
         let mut attempt = 0;
         retrying(RSYNC_ATTEMPTS, RSYNC_BACKOFF, || {
             attempt += 1;
-            let out = rsync_once(step, rsh, args, paths, deadline);
+            let out = rsync_once(step, rsh, args, paths, deadline, progress);
             if let Err(e) = &out {
                 if attempt < RSYNC_ATTEMPTS {
                     self.say(
@@ -1057,6 +1072,7 @@ fn rsync_once(
     args: &[&str],
     paths: &[&str],
     deadline: Option<Instant>,
+    progress: Option<&std::sync::atomic::AtomicU64>,
 ) -> Result<String, MirrorError> {
     let mut cmd = Command::new("rsync");
     if let Some(rsh) = rsh {
@@ -1067,9 +1083,11 @@ fn rsync_once(
         path: PathBuf::from("rsync"),
         source,
     };
-    let out = match deadline {
-        None => cmd.output().map_err(spawn_err)?,
-        Some(at) => output_until(&mut cmd, at).map_err(spawn_err)?.ok_or(MirrorError::OutOfTime)?,
+    let out = match (deadline, progress) {
+        (None, None) => cmd.output().map_err(spawn_err)?,
+        _ => output_until(&mut cmd, deadline, progress)
+            .map_err(spawn_err)?
+            .ok_or(MirrorError::OutOfTime)?,
     };
     if !out.status.success() {
         return Err(MirrorError::Rsync {
@@ -1085,47 +1103,115 @@ fn rsync_once(
 /// [`Command::output`], unless `deadline` passes first: then the child gets
 /// SIGTERM, which rsync answers by keeping what it sent in its partial dir,
 /// and the result is `None`. SIGKILL follows if it has not exited in
-/// [`TERM_GRACE`].
-fn output_until(cmd: &mut Command, deadline: Instant) -> std::io::Result<Option<std::process::Output>> {
+/// [`TERM_GRACE`]. rsync's `--info=progress2` lines go to `progress` as they
+/// arrive rather than into the captured stdout.
+fn output_until(
+    cmd: &mut Command,
+    deadline: Option<Instant>,
+    progress: Option<&std::sync::atomic::AtomicU64>,
+) -> std::io::Result<Option<std::process::Output>> {
     use std::io::Read;
     use std::process::Stdio;
-    if Instant::now() >= deadline {
+    let passed = || deadline.is_some_and(|d| Instant::now() >= d);
+    if passed() {
         return Ok(None);
     }
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+    let out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    std::thread::scope(|s| {
+        let stdout = s.spawn(move || read_reporting(out_pipe, progress));
+        let stderr = s.spawn(move || {
             let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
+            if let Some(p) = err_pipe.as_mut() {
                 let _ = p.read_to_end(&mut buf);
             }
             buf
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            let _ = rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM);
-            let grace = Instant::now() + TERM_GRACE;
-            while child.try_wait()?.is_none() {
-                if Instant::now() >= grace {
-                    let _ = child.kill();
-                    child.wait()?;
-                    break;
-                }
-                std::thread::sleep(DEADLINE_POLL);
+        });
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
             }
-            break None;
+            if passed() {
+                let _ = rustix::process::kill_process(
+                    rustix::process::Pid::from_child(&child),
+                    rustix::process::Signal::TERM,
+                );
+                let grace = Instant::now() + TERM_GRACE;
+                while child.try_wait()?.is_none() {
+                    if Instant::now() >= grace {
+                        let _ = child.kill();
+                        child.wait()?;
+                        break;
+                    }
+                    std::thread::sleep(DEADLINE_POLL);
+                }
+                break None;
+            }
+            std::thread::sleep(DEADLINE_POLL);
+        };
+        let stdout = stdout.join().unwrap_or_default();
+        let stderr = stderr.join().unwrap_or_default();
+        Ok(status.map(|status| std::process::Output { status, stdout, stderr }))
+    })
+}
+
+/// Read a child's stdout to the end, split at `\r` as well as `\n`: each
+/// progress line rsync redraws goes to `progress`, and everything else is
+/// kept, one line each.
+fn read_reporting(
+    pipe: Option<std::process::ChildStdout>,
+    progress: Option<&std::sync::atomic::AtomicU64>,
+) -> Vec<u8> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    let Some(mut pipe) = pipe else { return out };
+    let mut line = Vec::new();
+    let mut buf = [0u8; 8192];
+    let take = |line: &mut Vec<u8>, out: &mut Vec<u8>| {
+        if line.is_empty() {
+            return;
         }
-        std::thread::sleep(DEADLINE_POLL);
+        match progress_bytes(&String::from_utf8_lossy(line)) {
+            Some(n) => {
+                if let Some(p) = progress {
+                    p.store(n, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            None => {
+                out.extend_from_slice(line);
+                out.push(b'\n');
+            }
+        }
+        line.clear();
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    Ok(status.map(|status| std::process::Output { status, stdout, stderr }))
+    while let Ok(n) = pipe.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\r' || b == b'\n' {
+                take(&mut line, &mut out);
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    take(&mut line, &mut out);
+    out
+}
+
+/// The byte count of an rsync `--info=progress2` line
+/// (`  1,234,567  12%  2.50MB/s  0:10:00 (xfr#1, to-chk=0/1)`).
+fn progress_bytes(line: &str) -> Option<u64> {
+    let mut t = line.split_whitespace();
+    let bytes = t.next()?;
+    let pct = t.next()?.strip_suffix('%')?;
+    pct.parse::<u32>().ok()?;
+    if bytes.is_empty() || !bytes.bytes().all(|c| c.is_ascii_digit() || c == b',') {
+        return None;
+    }
+    bytes.replace(',', "").parse().ok()
 }
 
 /// How often a transfer under a deadline is checked.
@@ -1452,17 +1538,63 @@ pub fn repo_identity(root: &Path) -> (String, Vec<String>) {
 /// The heartbeat line: how many chunks are still going, and the one that has
 /// been going longest. `None` when nothing is in flight.
 fn inflight_summary(
-    held: &BTreeMap<String, (Instant, usize, u64)>,
+    held: &BTreeMap<String, Chunk>,
+    prev: &BTreeMap<String, u64>,
+    window: Duration,
     done: usize,
     total: usize,
 ) -> Option<String> {
-    let (name, (since, files, bytes)) = held.iter().max_by_key(|(_, (at, _, _))| at.elapsed())?;
+    let (name, c) = held.iter().max_by_key(|(_, c)| c.since.elapsed())?;
+    // What each chunk moved since the last heartbeat; a chunk that started
+    // after it counts from zero.
+    let moved = |k: &String, c: &Chunk| c.sent.saturating_sub(prev.get(k).copied().unwrap_or(0));
+    let all: u64 = held.iter().map(|(k, c)| moved(k, c)).sum();
+    let streams = if held.len() > 1 {
+        format!(", {} over all {} streams", human_rate(all, window), held.len())
+    } else {
+        String::new()
+    };
     Some(format!(
-        "still sending {} chunk(s); longest {name} ({files} file(s), {}) for {} [{done}/{total} chunks done]",
+        "still sending {} chunk(s); longest {name} ({} file(s), {}) for {}: {} sent ({}%), {} over the last {}{streams} [{done}/{total} chunks done]",
         held.len(),
-        human_bytes(*bytes),
-        human(since.elapsed()),
+        c.files,
+        human_bytes(c.bytes),
+        human(c.since.elapsed()),
+        human_bytes(c.sent),
+        (c.sent.saturating_mul(100) / c.bytes.max(1)).min(100),
+        human_rate(moved(name, c), window),
+        human(window),
     ))
+}
+
+/// A chunk a stream is sending: when it started, what it holds, and how many
+/// bytes rsync reports through so far. Matched data from a partial file
+/// counts as sent, so a resumed payload jumps ahead at first.
+struct Inflight {
+    since: Instant,
+    files: usize,
+    bytes: u64,
+    sent: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Inflight {
+    fn snapshot(&self) -> Chunk {
+        Chunk {
+            since: self.since,
+            files: self.files,
+            bytes: self.bytes,
+            sent: self.sent.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+/// [`Inflight`] read at one heartbeat.
+#[derive(Debug, Clone)]
+struct Chunk {
+    since: Instant,
+    files: usize,
+    bytes: u64,
+    sent: u64,
 }
 
 /// `1h02m`, `3m12s`, `4.2s`: two units, largest first, for a log line.
@@ -1590,14 +1722,27 @@ mod tests {
     #[test]
     fn output_until_stops_a_child_at_the_deadline() {
         let at = Instant::now();
-        let out = output_until(Command::new("sleep").arg("30"), at + Duration::from_millis(300)).unwrap();
+        let out = output_until(Command::new("sleep").arg("30"), Some(at + Duration::from_millis(300)), None).unwrap();
         assert!(out.is_none());
         assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
-        let out = output_until(Command::new("echo").arg("hi"), Instant::now() + Duration::from_secs(30))
+        let out = output_until(Command::new("echo").arg("hi"), Some(Instant::now() + Duration::from_secs(30)), None)
             .unwrap()
             .unwrap();
         assert_eq!(out.stdout, b"hi\n");
-        assert!(output_until(&mut Command::new("true"), Instant::now()).unwrap().is_none());
+        assert!(output_until(&mut Command::new("true"), Some(Instant::now()), None).unwrap().is_none());
+    }
+
+    // Redrawn progress lines feed the counter; itemized lines stay output.
+    #[test]
+    fn output_until_routes_progress_away_from_stdout() {
+        let progress = std::sync::atomic::AtomicU64::new(0);
+        let script = "printf '>f+++++++++ data/aa/bb/x\\n  1,000  50%%  1kB/s  0:00:01\\r  2,000 100%%  1kB/s  0:00:02 (xfr#1, to-chk=0/1)\\n'";
+        let out = output_until(Command::new("sh").args(["-c", script]), None, Some(&progress))
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.load(std::sync::atomic::Ordering::Relaxed), 2000);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), ">f+++++++++ data/aa/bb/x\n");
+        assert_eq!(file_lines(&String::from_utf8_lossy(&out.stdout)), vec!["data/aa/bb/x"]);
     }
 
     #[test]
@@ -1718,17 +1863,44 @@ mod tests {
     // rather than a hang.
     #[test]
     fn the_heartbeat_names_the_longest_running_chunk() {
+        let window = Duration::from_secs(300);
         let mut held = BTreeMap::new();
-        assert_eq!(inflight_summary(&held, 0, 10), None, "nothing in flight, nothing to say");
+        let prev = BTreeMap::new();
+        assert_eq!(inflight_summary(&held, &prev, window, 0, 10), None, "nothing in flight, nothing to say");
 
         let old = Instant::now() - Duration::from_secs(45_600);
-        held.insert("content-0.list".to_string(), (old, 1, 9 << 30));
-        held.insert("content-9.list".to_string(), (Instant::now(), 272, 21 << 20));
-        let line = inflight_summary(&held, 1023, 1024).unwrap();
+        let chunk = |since, files, bytes, sent| Chunk { since, files, bytes, sent };
+        held.insert("content-0.list".to_string(), chunk(old, 1, 9 << 30, 3 << 30));
+        held.insert("content-9.list".to_string(), chunk(Instant::now(), 272, 21 << 20, 0));
+        let line = inflight_summary(&held, &prev, window, 1023, 1024).unwrap();
         assert!(line.contains("still sending 2 chunk(s)"), "{line}");
         assert!(line.contains("longest content-0.list (1 file(s), 9.0 GiB)"), "{line}");
         assert!(line.contains("for 12h40m"), "{line}");
+        assert!(line.contains("3.0 GiB sent (33%)"), "{line}");
         assert!(line.contains("[1023/1024 chunks done]"), "{line}");
+    }
+
+    // The rate is what moved since the last heartbeat, not since the start.
+    #[test]
+    fn the_heartbeat_rate_covers_its_own_window() {
+        let window = Duration::from_secs(300);
+        let since = Instant::now() - Duration::from_secs(3600);
+        let mut held = BTreeMap::new();
+        held.insert("content-0.list".to_string(), Chunk { since, files: 1, bytes: 21 << 30, sent: 1_000_000_000 });
+        let mut prev = BTreeMap::new();
+        prev.insert("content-0.list".to_string(), 906_250_000);
+        let line = inflight_summary(&held, &prev, window, 0, 1).unwrap();
+        // 93.75 MB in 300 s is 2.5 Mbit/s.
+        assert!(line.contains(&format!("{} over the last 5m00s", human_rate(93_750_000, window))), "{line}");
+        assert!(!line.contains("over all"), "{line}");
+    }
+
+    #[test]
+    fn progress_lines_are_read_and_others_kept() {
+        assert_eq!(progress_bytes("      1,234,567  12%    2.50MB/s    0:10:00 (xfr#1, to-chk=0/1)"), Some(1_234_567));
+        assert_eq!(progress_bytes("          0   0%    0.00kB/s    0:00:00"), Some(0));
+        assert_eq!(progress_bytes(">f+++++++++ data/aa/bb/x"), None);
+        assert_eq!(progress_bytes("sent 12 bytes  received 34 bytes"), None);
     }
 
     #[test]
