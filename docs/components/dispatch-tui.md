@@ -44,6 +44,7 @@ console; otherwise:
 | `status` | every repo's trust posture |
 | `provision <repo>` | mint a signing seed, install it in the gated key dir, reload trust |
 | `reload` | `reload-trust` only, for a seed already on disk |
+| `install-root <repo> <file>` | send a ceremony-signed `N.root.json` to `install-root`, after checking it extends the repo's chain by one version |
 | `services` | every unit's state and every socket's reachability |
 | `maint` | every repo's routing and what is building into it |
 | `detach`, `delete-repo`, `cancel`, `quiesce`, `resume` `<repo>` | emergency maintenance (below) |
