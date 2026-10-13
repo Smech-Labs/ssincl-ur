@@ -702,6 +702,10 @@ mod tests {
             *self.snap.borrow_mut() = snap.clone();
             Ok(snap)
         }
+
+        fn install_root(&self, _: &str, _: &[u8]) -> Result<crate::client::RootInstalled, Error> {
+            unreachable!("the console has no install-root action")
+        }
     }
 
     impl MaintApi for Fake {

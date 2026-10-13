@@ -305,3 +305,17 @@ fn a_round_is_posted_and_its_outcome_read() {
         "{req}"
     );
 }
+
+#[test]
+fn install_root_posts_the_root_bytes_verbatim_and_reads_the_answer() {
+    let s = Stub::new();
+    let h = s.answer(
+        200,
+        r#"{"repo":"Base","version":4,"sha256":"aa","expires":"2028-10-13T00:00:00Z","public":true}"#,
+    );
+    let r = s.uds().install_root("Base", br#"{"signed":{}}"#).unwrap();
+    assert_eq!((r.repo.as_str(), r.version, r.public), ("Base", 4, true));
+    let req = h.join().unwrap();
+    assert!(req.starts_with("POST /api/v1/layout/repos/Base/install-root HTTP/1.1\r\n"), "{req}");
+    assert!(req.ends_with("\r\n\r\n{\"signed\":{}}"), "{req}");
+}

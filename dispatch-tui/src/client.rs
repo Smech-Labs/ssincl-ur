@@ -221,6 +221,20 @@ pub trait LayoutApi {
     /// `POST /api/v1/layout/reload-trust` -- re-read the gated key directory
     /// into the live topology. Returns the resulting snapshot.
     fn reload_trust(&self) -> Result<Snapshot, Error>;
+
+    /// `POST /api/v1/layout/repos/{name}/install-root` -- hand the daemon a
+    /// ceremony-signed root, which it re-signs the repo under.
+    fn install_root(&self, repo: &str, root: &[u8]) -> Result<RootInstalled, Error>;
+}
+
+/// The daemon's answer to an install-root.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct RootInstalled {
+    pub repo: String,
+    pub version: u64,
+    pub sha256: String,
+    pub expires: String,
+    pub public: bool,
 }
 
 /// Talks to the daemon over its Unix socket, minting a short-lived token per
@@ -372,6 +386,15 @@ impl LayoutApi for Uds {
             "/api/v1/layout/reload-trust",
             Role::Admin,
             Some(b""),
+        )
+    }
+
+    fn install_root(&self, repo: &str, root: &[u8]) -> Result<RootInstalled, Error> {
+        self.call(
+            "POST",
+            &format!("/api/v1/layout/repos/{repo}/install-root"),
+            Role::Admin,
+            Some(root),
         )
     }
 }

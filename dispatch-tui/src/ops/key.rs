@@ -182,7 +182,9 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
                 "{repo} already has a signing key loaded. Rotating a live key \
                  is a different ceremony -- it has to enroll the new key in \
                  the repo's root before the old one stops being trusted, or \
-                 every client breaks."
+                 every client breaks: install the new seed (install -m 600, \
+                 then `dispatch-tui reload`), then `dispatch-tui install-root \
+                 {repo} <N>.root.json` with the ceremony-signed root."
             )));
         }
         Need::Ungated => {
@@ -300,6 +302,89 @@ pub fn apply(plan: &Plan, api: &dyn LayoutApi) -> Result<Outcome, Error> {
         public_key: pkg_sign::encode_pubkey(&public),
         loaded,
     })
+}
+
+/// A ceremony-signed root that passed preflight and has not been sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootPlan {
+    pub repo: String,
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+    /// The repo's newest root now.
+    pub from: u64,
+    pub version: u64,
+    pub expires: String,
+    pub root_keyids: Vec<String>,
+    /// targets, snapshot and timestamp: the keys the clerk signs with.
+    pub clerk_keyids: Vec<String>,
+}
+
+/// The checks the daemon would refuse on, run first so the operator reads
+/// the reason before anything is sent: the root must extend this repo's own
+/// chain by exactly one version, signed by the keys its newest root names.
+pub fn install_root_plan(
+    topo: &crate::ops::topology::Topology,
+    snap: &Snapshot,
+    repo: &str,
+    bytes: Vec<u8>,
+) -> Result<RootPlan, Error> {
+    let Some(t) = survey(snap).into_iter().find(|t| t.name == repo) else {
+        return Err(Error::refused(format!("{repo} is not in the topology.")));
+    };
+    match t.need() {
+        Need::Mirror => {
+            return Err(Error::refused(format!(
+                "{repo} is a federated mirror; its roots are its publisher's to sign."
+            )));
+        }
+        Need::Seed => {
+            return Err(Error::refused(format!("{repo} is the imported seed; it has no root chain to extend.")));
+        }
+        Need::Ready => {}
+        _ => {
+            return Err(Error::refused(format!(
+                "{repo} has no signing key loaded, and the daemon re-signs the repo under \
+                 the new root with it. Provision or reload the key first."
+            )));
+        }
+    }
+    let Some(dir) = topo.get(repo).map(|r| r.root.join("metadata")) else {
+        return Err(Error::refused(format!("{repo} is not in topology.toml on this host.")));
+    };
+    let newest = repo_server::latest_trusted_root(&dir)?;
+    let new = pkg_tuf::verify_root(&bytes, Some(&newest)).map_err(|e| {
+        Error::refused(format!("that root does not extend {repo}'s chain at v{}: {e}", newest.version))
+    })?;
+    if new.version != newest.version + 1 {
+        return Err(Error::refused(format!(
+            "that root is version {}; {repo} is at v{}, so the next is v{}.",
+            new.version,
+            newest.version,
+            newest.version + 1
+        )));
+    }
+    let keyids = |role| new.role(role).map(|r| r.keyids.clone()).unwrap_or_default();
+    let mut clerk: Vec<String> = [pkg_tuf::RoleName::Targets, pkg_tuf::RoleName::Snapshot, pkg_tuf::RoleName::Timestamp]
+        .into_iter()
+        .flat_map(keyids)
+        .collect();
+    clerk.sort();
+    clerk.dedup();
+    Ok(RootPlan {
+        repo: repo.to_string(),
+        sha256: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
+        bytes,
+        from: newest.version,
+        version: new.version,
+        expires: new.expires.clone(),
+        root_keyids: keyids(pkg_tuf::RoleName::Root),
+        clerk_keyids: clerk,
+    })
+}
+
+/// Send the root. The daemon re-checks everything; its refusal is final.
+pub fn install_root(plan: &RootPlan, api: &dyn LayoutApi) -> Result<crate::client::RootInstalled, Error> {
+    api.install_root(&plan.repo, &plan.bytes)
 }
 
 /// `reload-trust` on its own, for a seed already on disk.

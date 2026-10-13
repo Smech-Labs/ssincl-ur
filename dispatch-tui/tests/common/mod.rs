@@ -129,6 +129,9 @@ impl LayoutApi for Fake {
     fn reload_trust(&self) -> Result<Snapshot, Error> {
         unreachable!("no maint or bless path reloads trust")
     }
+    fn install_root(&self, _: &str, _: &[u8]) -> Result<dispatch_tui::client::RootInstalled, Error> {
+        unreachable!("no maint or bless path installs a root")
+    }
 }
 
 impl MaintApi for Fake {

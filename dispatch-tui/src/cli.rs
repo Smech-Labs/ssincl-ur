@@ -39,6 +39,11 @@ usage: dispatch-tui [--root PATH] [<command>]
   status                every repo's trust posture
   provision <repo>      mint and install a signing key, then reload trust
   reload                reload-trust only, for a seed already on disk
+  install-root <repo> <file>
+                        hand the daemon a ceremony-signed N.root.json, which
+                        it re-signs the repo under. Checks the root extends
+                        the repo's chain by one version, prints what it
+                        enrolls and stops unless --yes.
   services              every unit's state and every socket's reachability
   maint                 every repo's routing and what is building into it
   detach <repo>         clear realizes + floor + primary in one patch
@@ -126,6 +131,7 @@ pub fn run(
         "reload" => reload(api.as_layout(), io),
         "verify" => verify(layout, rest, io),
         "retract" => retract_cmd(api.as_layout(), layout, rest, io),
+        "install-root" => install_root_cmd(api.as_layout(), layout, rest, io),
         "retract-missing" => retract_missing(api.as_layout(), layout, rest, io),
         "gc" => gc_cmd(layout, rest, io),
         "compare" => compare_rounds(layout, rest, io),
@@ -843,6 +849,54 @@ fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, f: &Flags, io: &mut
             errln!(io, "dispatch-tui: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn install_root_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
+    let fail = |io: &mut Io, m: String| {
+        errln!(io, "dispatch-tui: {m}");
+        ExitCode::FAILURE
+    };
+    let f = match parse_flags("install-root", rest, &["--yes"], &[]) {
+        Ok(f) => f,
+        Err(e) => return fail(io, e),
+    };
+    let [repo, file] = f.positional.as_slice() else {
+        return fail(io, "install-root needs <repo> <file>".to_string());
+    };
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) => return fail(io, format!("{file}: {e}")),
+    };
+    let plan = match topology::read(layout)
+        .and_then(|topo| api.snapshot().and_then(|snap| key::install_root_plan(&topo, &snap, repo, bytes)))
+    {
+        Ok(p) => p,
+        Err(e) => return fail(io, e.to_string()),
+    };
+    outln!(io, "install-root {}: v{} -> v{}", plan.repo, plan.from, plan.version);
+    outln!(io, "  sha256   {}", plan.sha256);
+    outln!(io, "  expires  {}", plan.expires);
+    outln!(io, "  root     {}", plan.root_keyids.join(", "));
+    outln!(io, "  clerk    {}", plan.clerk_keyids.join(", "));
+    if !f.has("--yes") {
+        outln!(io, "\nnothing done. add --yes to run it.");
+        return ExitCode::SUCCESS;
+    }
+    match key::install_root(&plan, api) {
+        Ok(r) => {
+            outln!(
+                io,
+                "installed {} v{} (sha256 {}), expires {}{}",
+                r.repo,
+                r.version,
+                r.sha256,
+                r.expires,
+                if r.public { ", public" } else { "" }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(io, e.to_string()),
     }
 }
 

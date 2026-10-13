@@ -51,6 +51,10 @@ impl LayoutApi for Fake {
         }
         Ok(snap)
     }
+
+    fn install_root(&self, _: &str, _: &[u8]) -> Result<dispatch_tui::client::RootInstalled, Error> {
+        unreachable!("provisioning never installs a root")
+    }
 }
 
 /// One local repo, unkeyed, whose seed belongs in `dir`.

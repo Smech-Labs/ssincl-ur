@@ -71,6 +71,18 @@ impl LayoutApi for Daemon {
         }
         Ok(snap)
     }
+
+    fn install_root(&self, repo: &str, root: &[u8]) -> Result<dispatch_tui::client::RootInstalled, Error> {
+        self.call("install-root", format!("install-root {repo}"))?;
+        let r = pkg_tuf::verify_root(root, None).expect("the plan sent a valid root");
+        Ok(dispatch_tui::client::RootInstalled {
+            repo: repo.to_string(),
+            version: r.version,
+            sha256: "ab".repeat(32),
+            expires: r.expires,
+            public: false,
+        })
+    }
 }
 
 impl MaintApi for Daemon {
@@ -740,4 +752,53 @@ fn retract_missing_fails_when_a_missing_build_is_refused() {
         assert!(r.out.contains("skip openssl-4.0.1-1.x86_64 in"), "{}", r.out);
     }
     assert!(root.join("pkgs/openssl/bin/4.0.1/1/x86_64/pkg-meta").exists());
+}
+
+fn root_signed_by(version: u64, root_key: &pkg_tuf::Signer, clerk: &pkg_tuf::Signer, signers: &[&pkg_tuf::Signer]) -> Vec<u8> {
+    let mut r = pkg_tuf::Root::new(version, "2027-10-13T00:00:00Z".to_string());
+    pkg_tuf::enroll(&mut r, pkg_tuf::RoleName::Root, root_key).unwrap();
+    for role in [pkg_tuf::RoleName::Targets, pkg_tuf::RoleName::Snapshot, pkg_tuf::RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, clerk).unwrap();
+    }
+    let mut signed = signers[0].sign_role(r).unwrap();
+    for s in &signers[1..] {
+        signed = s.cosign(signed).unwrap();
+    }
+    signed.to_json_bytes().unwrap()
+}
+
+#[test]
+fn install_root_checks_the_chain_prints_the_plan_and_sends_only_with_yes() {
+    let (d, l) = empty_layout();
+    let key = || pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+    let (old, offline, clerk) = (key(), key(), key());
+    let meta = d.path().join("repos/Alpha/metadata");
+    std::fs::create_dir_all(&meta).unwrap();
+    std::fs::write(meta.join("1.root.json"), root_signed_by(1, &old, &old, &[&old])).unwrap();
+    std::fs::write(
+        l.topology(),
+        format!("[[stage_repos]]\nname = \"Alpha\"\nroot = \"{}\"\n", d.path().join("repos/Alpha").display()),
+    )
+    .unwrap();
+    let next = d.path().join("2.root.json");
+    std::fs::write(&next, root_signed_by(2, &offline, &clerk, &[&old, &offline])).unwrap();
+    let skip = d.path().join("3.root.json");
+    std::fs::write(&skip, root_signed_by(3, &offline, &clerk, &[&old, &offline])).unwrap();
+    let api = Daemon::new(snapshot(&[repo_json("Alpha", Some("base"), None, keyed())]));
+    let next = next.to_str().unwrap();
+
+    let r = run(&["install-root", "Alpha", next], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.starts_with("install-root Alpha: v1 -> v2"), "{}", r.out);
+    assert!(r.out.contains(offline.keyid()) && r.out.contains(clerk.keyid()), "{}", r.out);
+    assert!(r.out.contains("nothing done"), "{}", r.out);
+    assert!(api.calls().is_empty());
+
+    let r = run(&["install-root", "Alpha", skip.to_str().unwrap()], &api, &l);
+    assert!(!r.ok() && r.err.contains("does not extend"), "{}", r.err);
+
+    let r = run(&["install-root", "Alpha", next, "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.contains("installed Alpha v2"), "{}", r.out);
+    assert_eq!(api.calls(), ["install-root Alpha"]);
 }
