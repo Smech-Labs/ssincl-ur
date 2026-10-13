@@ -832,7 +832,7 @@ pub struct AutoremoveArgs {
 
 #[derive(Args, Debug)]
 pub struct UpgradeArgs {
-    #[arg(help = "Optional package names to limit the upgrade to")]
+    #[arg(help = "Optional package names (or `+set`s, for their installed members) to limit the upgrade to")]
     pub names: Vec<String>,
     #[arg(long, help = "Compute plan only; do not apply")]
     pub dry_run: bool,
@@ -911,7 +911,7 @@ pub struct CheckUpdateArgs {
 
 #[derive(Args, Debug)]
 pub struct StageUpdateArgs {
-    #[arg(help = "Optional package names to limit the staging to")]
+    #[arg(help = "Optional package names (or `+set`s, for their installed members) to limit the staging to")]
     pub names: Vec<String>,
     #[arg(
         long,

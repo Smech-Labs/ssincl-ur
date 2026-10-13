@@ -616,3 +616,26 @@ fn verify_of_a_set_checks_its_installed_members_and_notes_the_rest() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("+absent: none of its members is installed"));
 }
+
+#[test]
+fn upgrade_of_a_set_converges_its_installed_members_and_notes_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    publish_pinned_pair(&repo);
+    write_sets(&repo, &[("demo", &["libfoo", "libbar", "ghost"]), ("absent", &["libbar"])]);
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0")]);
+    let (r, s) = (repo.to_str().unwrap(), state.to_str().unwrap());
+
+    let out = run(&["--json", "--repo", r, "--state-root", s, "upgrade", "--dry-run", "+demo"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["skipped"],
+        serde_json::json!(["+demo: libbar is not installed", "+demo: ghost is held (no repo carries it)"])
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("libbar\""), "{v}");
+
+    let out = run(&["--repo", r, "--state-root", s, "upgrade", "--dry-run", "+absent"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("+absent: none of its members is installed"));
+}

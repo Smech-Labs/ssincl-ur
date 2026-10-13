@@ -27,7 +27,8 @@ them is none of those. If one command did both, a timer would quietly eat disk
 and bandwidth on a metered link. So you opt into the expensive half yourself.
 
 Without *name*s, the whole upgrade plan is staged. Naming packages limits
-staging to them.
+staging to them; a `+`*set* name stands for its installed members, as in
+pkg-upgrade(1).
 
 ## Where does it go?
 

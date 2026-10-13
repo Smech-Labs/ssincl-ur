@@ -26,6 +26,11 @@ With names, only those are converged, and they have to be installed already\.
 A scoped \f[CR]upgrade\f[R] never installs a fresh name\. A bare name means the whole
 package, not one subpackage of it that \f[CR]pkg\f[R] guessed at\.
 .PP
+A \f[CR]+\f[R]\f[I]set\f[R] name converges each installed member of the set, nested sets
+included\. A member that isn't installed, or that no repository carries, is
+skipped with a note on stderr; \f[CR]pkg install +\f[R]\f[I]set\f[R] is what adds it\. A set
+none of whose members is installed is an error\.
+.PP
 With \f[CR]\-\-to\f[R], the target is one published build instead of the chain's pins;
 see \f[B]CONVERGING ONTO A BUILD\f[R]\.
 .PP

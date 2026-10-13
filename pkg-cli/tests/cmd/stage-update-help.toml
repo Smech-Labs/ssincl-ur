@@ -8,7 +8,7 @@ Usage: pkg stage-update [OPTIONS] [NAMES]...
 
 Arguments:
   [NAMES]...
-          Optional package names to limit the staging to
+          Optional package names (or `+set`s, for their installed members) to limit the staging to
 
 Options:
       --json

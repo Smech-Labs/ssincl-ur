@@ -8,7 +8,7 @@ Usage: pkg upgrade [OPTIONS] [NAMES]...
 
 Arguments:
   [NAMES]...
-          Optional package names to limit the upgrade to
+          Optional package names (or `+set`s, for their installed members) to limit the upgrade to
 
 Options:
       --dry-run

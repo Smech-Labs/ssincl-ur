@@ -20,6 +20,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         goals,
         orphaned,
         held_roots,
+        skipped,
     } = upgrade_goals(
         &chain,
         &state,
@@ -27,6 +28,9 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         &ctx.include_subpkgs,
         "upgrade only converges installed packages",
     )?;
+    for s in &skipped {
+        eprintln!("note: {s}");
+    }
     report_orphaned(&orphaned, ctx.json);
     report_held_roots(&held_roots, ctx.json);
     let held_by_pin = crate::common::local_pins::held(
@@ -49,6 +53,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         orphaned.iter().map(|id| id.to_string()).collect::<Vec<_>>().into(),
     );
     plan_fields.insert("held_roots".into(), held_roots.clone().into());
+    plan_fields.insert("skipped".into(), skipped.into());
     apply_goals_with(
         ctx,
         &repo_idx,
@@ -394,6 +399,8 @@ pub(crate) struct UpgradeGoals {
     pub goals: Vec<Goal>,
     pub orphaned: Vec<PackageId>,
     pub held_roots: Vec<String>,
+    /// One note per member of a named `+set` that is not converged.
+    pub skipped: Vec<String>,
 }
 
 /// Build `pkg upgrade`'s goal list. `names` scopes it to installed packages
@@ -407,6 +414,7 @@ pub(crate) fn upgrade_goals(
     refusal: &str,
 ) -> Result<UpgradeGoals, Error> {
     let installed = crate::common::subpkg::installed_ids(state);
+    let mut skipped = Vec::new();
     // Bare upgrade converges every installed package; a scoped upgrade
     // converges the named ones, which must already be installed (upgrade
     // touches installed packages only -- it never installs a fresh name).
@@ -416,12 +424,22 @@ pub(crate) fn upgrade_goals(
         // A bare name means the package, not one guessed subpkg of it.
         // Defaulting to <name>/bin refused linux-kernel-stable, whose
         // installed subpkgs are boot, data and mod.
+        let refuse = |e: String| Error::Resolve(format!("{e}; {refusal}"));
         let mut ids: Vec<PackageId> = Vec::new();
         for arg in names {
-            ids.extend(
-                expand_installed(&installed, arg)
-                    .map_err(|e| Error::Resolve(format!("{e}; {refusal}")))?,
-            );
+            let Some(set) = crate::common::sets::set_ref(arg)? else {
+                ids.extend(expand_installed(&installed, arg).map_err(refuse)?);
+                continue;
+            };
+            let exp = crate::common::sets::expand_against_chain(chain, std::slice::from_ref(arg))?;
+            let (hits, notes) =
+                crate::common::sets::installed_members(&installed, set, &exp).map_err(refuse)?;
+            for id in hits {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            skipped.extend(notes);
         }
         ids
     };
@@ -470,6 +488,7 @@ pub(crate) fn upgrade_goals(
         goals,
         orphaned,
         held_roots,
+        skipped,
     })
 }
 

@@ -27,6 +27,11 @@ With names, only those are converged, and they have to be installed already.
 A scoped `upgrade` never installs a fresh name. A bare name means the whole
 package, not one subpackage of it that `pkg` guessed at.
 
+A `+`*set* name converges each installed member of the set, nested sets
+included. A member that isn't installed, or that no repository carries, is
+skipped with a note on stderr; `pkg install +`*set* is what adds it. A set
+none of whose members is installed is an error.
+
 With `--to`, the target is one published build instead of the chain's pins;
 see **CONVERGING ONTO A BUILD**.
 

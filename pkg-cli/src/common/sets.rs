@@ -9,8 +9,13 @@
 //! Set algebra is version-blind; this module hands bare package names back to
 //! the existing spec pipeline, which is where versions enter.
 
+use std::collections::BTreeSet;
+
+use pkg_resolve::PackageId;
+
 use crate::cmd::{Ctx, Error};
 use crate::common::chain::RepoChain;
+use crate::common::subpkg::expand_installed;
 
 /// The set name `spec` references, or None for a package spec. A set is
 /// chain-wide, so an @repo qualifier on one is a grammar error.
@@ -95,6 +100,31 @@ fn member_resolves(chain: &RepoChain, member: &str) -> bool {
         (name, None) => chain.winner(name).is_some(),
         (name, Some(subpkg)) => chain.subpkgs_of(name).iter().any(|id| id.subpkg == subpkg),
     }
+}
+
+/// The installed subpkgs `+set`'s expansion selects, plus a note per member
+/// that selects nothing, for the commands that act on installed packages
+/// only. A set none of whose members is installed is an error.
+pub fn installed_members(
+    installed: &BTreeSet<PackageId>,
+    set: &str,
+    exp: &SetExpansion,
+) -> Result<(Vec<PackageId>, Vec<String>), String> {
+    let mut ids = Vec::new();
+    let mut skipped = Vec::new();
+    for m in &exp.specs {
+        match expand_installed(installed, m) {
+            Ok(hits) => ids.extend(hits),
+            Err(_) => skipped.push(format!("+{set}: {m} is not installed")),
+        }
+    }
+    for m in &exp.held {
+        skipped.push(format!("+{set}: {m} is held (no repo carries it)"));
+    }
+    if ids.is_empty() {
+        return Err(format!("+{set}: none of its members is installed"));
+    }
+    Ok((ids, skipped))
 }
 
 #[cfg(test)]

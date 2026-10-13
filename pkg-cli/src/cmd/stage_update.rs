@@ -69,14 +69,16 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state = pkg_state::open_readonly(&ctx.state_root)
         .map_err(Error::from)?;
-    let goals = super::upgrade::upgrade_goals(
+    let super::upgrade::UpgradeGoals { goals, skipped, .. } = super::upgrade::upgrade_goals(
         &chain,
         &state,
         &args.names,
         &ctx.include_subpkgs,
         "stage-update only stages upgrades of installed packages",
-    )?
-    .goals;
+    )?;
+    for s in &skipped {
+        eprintln!("note: {s}");
+    }
     let repo_idx = chain.shadowed_index();
     // Staging must not read the staged cache, or a blob already present would
     // look like it needs no fetch for the wrong reason.

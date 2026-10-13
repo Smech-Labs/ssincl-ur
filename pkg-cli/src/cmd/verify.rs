@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 use crate::cli::VerifyArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{sets::expand_set_specs, subpkg::expand_installed, verbose};
+use crate::common::sets::{expand_set_specs, installed_members};
+use crate::common::{subpkg::expand_installed, verbose};
 
 /// One per-file verdict line. `ok` files are suppressed under `--quiet`.
 /// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
@@ -122,22 +123,9 @@ fn select(
             continue;
         };
         let exp = expand_set_specs(ctx, std::slice::from_ref(name))?;
-        let mut hit = false;
-        for m in &exp.specs {
-            match expand_installed(installed, m) {
-                Ok(ids) => {
-                    hit = true;
-                    wanted.extend(ids);
-                }
-                Err(_) => skipped.push(format!("+{set}: {m} is not installed")),
-            }
-        }
-        for m in &exp.held {
-            skipped.push(format!("+{set}: {m} is held (no repo carries it)"));
-        }
-        if !hit {
-            return Err(Error::Verify(format!("+{set}: none of its members is installed")));
-        }
+        let (ids, notes) = installed_members(installed, set, &exp).map_err(Error::Verify)?;
+        wanted.extend(ids);
+        skipped.extend(notes);
     }
     Ok((wanted, skipped))
 }
