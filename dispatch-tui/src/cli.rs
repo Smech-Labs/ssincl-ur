@@ -1206,6 +1206,7 @@ fn need_word(n: Need) -> &'static str {
         Need::Unloaded => "unloaded",
         Need::Mirror => "mirror",
         Need::Seed => "seed",
+        Need::Sealed => "sealed",
         Need::Ungated => "ungated",
     }
 }

@@ -347,3 +347,26 @@ fn the_seed_is_refused_because_bootstrap_assets_signs_it() {
     assert!(msg.contains("bootstrap-assets"), "{msg}");
     assert!(!d.path().join("Seed.seed").exists());
 }
+
+#[test]
+fn a_published_repo_whose_seed_was_removed_is_sealed_not_unkeyed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("repos/Buildroot-1.5");
+    let json = local(d.path(), "Buildroot-1.5").replace(
+        r#""root":"/repos/Buildroot-1.5""#,
+        &format!(r#""root":"{}""#, root.display()),
+    );
+    let api = Fake::new(json);
+    assert_eq!(key::survey(&api.snapshot().unwrap())[0].need(), Need::Unkeyed);
+
+    std::fs::create_dir_all(root.join("metadata")).unwrap();
+    std::fs::write(root.join("metadata/1.root.json"), "{}").unwrap();
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Sealed);
+    let msg = key::plan(&snap, "Buildroot-1.5").unwrap_err().to_string();
+    assert!(msg.contains("sealed") && msg.contains("not be enrolled"), "{msg}");
+    assert!(!d.path().join("Buildroot-1.5.seed").exists());
+
+    std::fs::write(d.path().join("Buildroot-1.5.seed"), "x").unwrap();
+    assert_eq!(key::survey(&api.snapshot().unwrap())[0].need(), Need::Unloaded);
+}

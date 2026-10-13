@@ -23,6 +23,8 @@ pub struct Repo {
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
+    pub root: Option<PathBuf>,
+    #[serde(default)]
     pub realizes: Option<String>,
     #[serde(default)]
     pub primary: bool,

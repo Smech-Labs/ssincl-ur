@@ -13,6 +13,9 @@ pub struct RepoTrust {
     pub federated: bool,
     /// The imported Seed, signed by bootstrap-assets' own key.
     pub seed: bool,
+    /// `metadata/1.root.json` exists: the repo has a chain whose keys a
+    /// fresh seed would not be enrolled in.
+    pub rooted: bool,
     pub has_signing_key: bool,
     pub seed_path: Option<PathBuf>,
     /// A seed file is on disk. Together with `has_signing_key` this
@@ -38,6 +41,8 @@ pub enum Need {
     Mirror,
     /// The Seed repo, keyed from bootstrap-assets/keys/ (buildroot.md).
     Seed,
+    /// Published, then its seed removed: deliberately keyless for good.
+    Sealed,
     /// The deployment gates no key directory, so this tool has no path to
     /// write to.
     Ungated,
@@ -57,6 +62,7 @@ impl RepoTrust {
         match &self.seed_path {
             None => Need::Ungated,
             Some(_) if self.seed_on_disk => Need::Unloaded,
+            Some(_) if self.rooted => Need::Sealed,
             Some(_) => Need::Unkeyed,
         }
     }
@@ -113,6 +119,7 @@ pub fn survey(snap: &Snapshot) -> Vec<RepoTrust> {
                 name: r.name.clone(),
                 federated: r.federated(),
                 seed: r.kind == "seed",
+                rooted: r.root.as_ref().is_some_and(|p| p.join("metadata/1.root.json").exists()),
                 has_signing_key: r.trust.has_signing_key,
                 seed_on_disk: seed_path.as_deref().is_some_and(Path::exists),
                 seed_path,
@@ -175,6 +182,15 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
                 "{repo} is the imported seed. Its packages are signed by the \
                  bootstrap-assets key (bootstrap-assets/keys/) when they are \
                  converted; a key minted here would sign nothing in it."
+            )));
+        }
+        Need::Sealed => {
+            return Err(Error::refused(format!(
+                "{repo} has published a root and its seed is gone, so it is sealed. \
+                 A new key would not be enrolled in that root, and the daemon \
+                 refuses every publish signed by it. Re-opening a sealed repo \
+                 takes a root signed by its old root key (install-root), which \
+                 no longer exists."
             )));
         }
         Need::Ready => {
@@ -339,6 +355,11 @@ pub fn install_root_plan(
         }
         Need::Seed => {
             return Err(Error::refused(format!("{repo} is the imported seed; it has no root chain to extend.")));
+        }
+        Need::Sealed => {
+            return Err(Error::refused(format!(
+                "{repo} is sealed: no key here could re-sign it under a new root."
+            )));
         }
         Need::Ready => {}
         _ => {
