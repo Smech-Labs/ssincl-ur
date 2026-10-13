@@ -53,6 +53,7 @@ Default subpackages emitted by the autobuilder:
 | `man` | `/usr/share/man/**` |
 | `info` | `/usr/share/info/**` |
 | `lang/<L>` | `/usr/share/locale/<L>/**` per-locale translations |
+| `locale/<name>` | optional, by classify override: one compiled locale, `/usr/lib/locale/<name>.utf8/**` (glibc) |
 | `debug` | `/usr/lib/debug/**` (separated debug data, see [`debuginfo.md`](debuginfo.md)) |
 | `debugsrc` | `/usr/src/debug/**` (DWARF-referenced sources, see [`debuginfo.md`](debuginfo.md)) |
 | `data` | The default: anything not classified elsewhere |
@@ -127,6 +128,15 @@ lighter shell and not carry bash at all.
 `data` is *not* the place for any of these, even though unclassified script
 content otherwise lands there: `bin` implicitly Requires `data` (above), so the
 interpreter dependency would come straight back transitively.
+
+### Compiled locales
+
+glibc compiles each UTF-8 locale into its own `locale/<name>` subpackage
+(`glibc/locale/de_DE`, `glibc/locale/sr_RS-latin` for `sr_RS.utf8@latin`),
+about 3 MB each and 930 MB for all of them. A bare name never installs
+`locale`: every set and composition names bare `glibc`, so without the rule
+each one would carry every locale. An image asks for the ones it wants
+(`glibc/locale/en_US`), and the `+locale-*` sets group them by region.
 
 Each subpackage's `arch` is detected from its file contents, not inherited from the package-level arch. A subpackage with no arch-specific binary content (`doc`, `man`, `lang/<L>`, pure data) is emitted as `noarch`. See [`arch.md`](arch.md) for the detection rule.
 
