@@ -25,8 +25,8 @@ use pkg_resolve::{PackageId, RepoIndex};
 
 use crate::error::Error;
 
-/// Subpkg classes a bare name never takes; they are asked for by name. Why server and the
-/// interpreter classes are here: docs/design/naming.md.
+/// Subpkg classes a bare name never takes; they are asked for by name. Why server, locale and
+/// the interpreter classes are here: docs/design/naming.md.
 pub const NON_RUNTIME: &[&str] = &[
     "debug",
     "debugsrc",
@@ -38,6 +38,7 @@ pub const NON_RUNTIME: &[&str] = &[
     "dev",
     "staticdev",
     "server",
+    "locale",
     "python",
     "perl",
     "bash",
@@ -142,6 +143,14 @@ mod tests {
     #[test]
     fn server_is_not_taken_by_a_bare_name() {
         assert!(!is_runtime("server"));
+    }
+
+    /// Every set names bare glibc; taking each compiled locale with it is 930 MB.
+    #[test]
+    fn compiled_locales_are_not_taken_by_a_bare_name() {
+        assert!(!is_runtime("locale/en_US"));
+        assert!(!is_runtime("locale/sr_RS-latin"));
+        assert!(is_runtime("locales"));
     }
 
     /// A nested subpkg name is judged by its first component, so a variant of
