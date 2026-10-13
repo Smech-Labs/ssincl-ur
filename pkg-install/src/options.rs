@@ -38,13 +38,16 @@ impl std::fmt::Debug for BeforeCommit {
     }
 }
 
-/// `PerFile` fsyncs each extracted file as it lands. `Once` syncs the target
-/// filesystem once, before the metadata commit, for a tree nothing observes
-/// until apply returns, where a journal flush per file dominated wall time.
+/// Neither policy fsyncs per file: on a rotating disk that dominated an
+/// install's wall time. Both sync the target filesystem, and any mount a
+/// promote crossed, before the metadata commit. `Barrier` also syncs the
+/// staged tree before the first rename, so no live path is replaced by a file
+/// whose bytes are not on disk; `Once` skips it, for a tree nothing observes
+/// until apply returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SyncPolicy {
     #[default]
-    PerFile,
+    Barrier,
     Once,
 }
 

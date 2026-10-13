@@ -143,15 +143,20 @@ pub struct ApplyOptions {
     /// leave this false.
     pub skip_triggers: bool,
 
-    /// When extracted payload bytes are made durable. `PerFile` fsyncs
-    /// every file as it lands. `Once` skips per-file fsync and issues a
-    /// single `syncfs(2)` on the target root after promotion, before
-    /// the metadata commit -- one journal flush instead of one per file.
-    /// Intended consumer: composition into a tree nothing observes
-    /// until the transaction returns (buildroot, image staging). Online
-    /// installs leave the default. A file promoted across a mount
-    /// boundary is still fsynced on its own, since `syncfs` on the
-    /// target root does not reach another filesystem.
+    /// When extracted payload bytes are made durable. Neither policy
+    /// fsyncs per file -- on a rotating disk that was one journal commit
+    /// and cache flush per file, and dominated an install's wall time.
+    /// `Barrier` (the default) issues a `syncfs(2)` on the staged tree
+    /// before the first promote rename, so no live path is replaced by a
+    /// file whose bytes are not yet on disk, and another on the target
+    /// root after promotion, before the metadata commit, so nothing is
+    /// declared installed whose rename could still be lost. `Once` keeps
+    /// only the second, for composition into a tree nothing observes
+    /// until the transaction returns (buildroot, image staging). Both
+    /// also sync, once each, every other filesystem a promote crossed
+    /// into (the ESP on `/boot`): `syncfs` on the target root does not
+    /// reach it, and the copy there is renamed into place after its own
+    /// fsync.
     pub sync: SyncPolicy,
 
     /// Who and what this transaction is, for its history record and its
@@ -185,7 +190,7 @@ pub const LOG_PATH: &str = "var/log/pkg.log";
 #[derive(Default)]
 pub enum SyncPolicy {
     #[default]
-    PerFile,
+    Barrier,
     Once,
 }
 

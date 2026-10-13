@@ -268,10 +268,6 @@ impl<'r, 's> Engine<'r, 's> {
             source,
         })?;
 
-        let fsync = match opts.sync {
-            crate::SyncPolicy::PerFile => pkg_payload::Fsync::Each,
-            crate::SyncPolicy::Once => pkg_payload::Fsync::Skip,
-        };
         for fetch in &plan.fetches {
             let manifest = match incoming.iter().find(|(sel, _)| **sel == fetch.selected) {
                 Some((_, m)) => std::borrow::Cow::Borrowed(&**m),
@@ -286,11 +282,17 @@ impl<'r, 's> Engine<'r, 's> {
                 })?;
             let mut payload = pkg_payload::open(reader, &manifest);
             payload
-                .extract_to_with(&staging, fsync)
+                .extract_to_with(&staging, pkg_payload::Fsync::Skip)
                 .map_err(|source| Error::Payload {
                     selected: fetch.selected.clone(),
                     source,
                 })?;
+        }
+
+        // The promote renames over live paths; every staged byte has to be
+        // on disk first, or a crash can leave a replaced library empty.
+        if opts.sync == crate::SyncPolicy::Barrier {
+            sync_filesystem(&staging)?;
         }
 
         // A refusal here leaves rootfs as it was: nothing has moved yet.
@@ -310,18 +312,11 @@ impl<'r, 's> Engine<'r, 's> {
                 _ => None,
             })
             .collect();
-        promote_staging_to_rootfs(&staging, &self.rootfs, &displaced, &listed_dirs)?;
+        let crossed = promote_staging_to_rootfs(&staging, &self.rootfs, &displaced, &listed_dirs)?;
 
-        if opts.sync == crate::SyncPolicy::Once {
-            // Covers every file and rename above, so it must precede the
-            // metadata commit that declares them installed.
-            let sync = |source| Error::Sync {
-                path: self.rootfs.clone(),
-                source,
-            };
-            let root = std::fs::File::open(&self.rootfs).map_err(sync)?;
-            rustix::fs::syncfs(&root).map_err(|e| sync(e.into()))?;
-        }
+        // Covers every rename above, so it must precede the metadata commit
+        // that declares them installed.
+        sync_promoted(&self.rootfs, &crossed)?;
 
         maybe_crash_at("after-extract-before-commit");
 
@@ -1074,6 +1069,48 @@ fn lock_rootfs(rootfs: &Path) -> Result<std::fs::File, Error> {
     Ok(dir)
 }
 
+/// `syncfs(2)` on the filesystem holding `path`: every dirty page, inode and
+/// rename on it reaches the disk in one flush.
+fn sync_filesystem(path: &Path) -> Result<(), Error> {
+    let sync = |source| Error::Sync {
+        path: path.to_path_buf(),
+        source,
+    };
+    let fs = std::fs::File::open(path).map_err(sync)?;
+    #[cfg(test)]
+    SYNCED.with(|s| s.borrow_mut().push(path.to_path_buf()));
+    rustix::fs::syncfs(&fs).map_err(|e| sync(e.into()))
+}
+
+// Paths `sync_filesystem` was handed on this thread, so a test can see
+// which filesystems a step flushed: a sync is otherwise unobservable.
+#[cfg(test)]
+thread_local! {
+    static SYNCED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Make the promote durable: rootfs, then once per other filesystem a
+/// cross-device promote renamed into. `syncfs` on rootfs does not reach the
+/// ESP on `/boot`, where `promote_across_devices` synced the copied bytes
+/// but not the rename that put them at their final path.
+fn sync_promoted(rootfs: &Path, crossed: &BTreeSet<PathBuf>) -> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |path: &Path| {
+        std::fs::metadata(path).map(|m| m.dev()).map_err(|source| Error::Sync {
+            path: path.to_path_buf(),
+            source,
+        })
+    };
+    sync_filesystem(rootfs)?;
+    let mut synced = BTreeSet::from([dev(rootfs)?]);
+    for dir in crossed {
+        if synced.insert(dev(dir)?) {
+            sync_filesystem(dir)?;
+        }
+    }
+    Ok(())
+}
+
 /// Wipes the staging directory on Drop, so an early return from the extract
 /// or promote phases leaves rootfs in its pre-apply shape rather than
 /// littered with half-extracted files. A successful promote has already
@@ -1344,18 +1381,21 @@ fn accept_refused_mode(path: &Path, mode: u32) -> Result<(), Error> {
 /// prefix. A path on a mount below rootfs (the ESP on `/boot`) goes through
 /// `promote_across_devices`. A path in `displaced` changes type and is
 /// swapped in with RENAME_EXCHANGE; where the filesystem cannot exchange, the
-/// old entry is cleared first and the path is briefly absent.
+/// old entry is cleared first and the path is briefly absent. Returns the
+/// destination directories a cross-device promote renamed into, for
+/// `sync_promoted`.
 fn promote_staging_to_rootfs(
     staging: &Path,
     rootfs: &Path,
     displaced: &BTreeSet<PathBuf>,
     listed_dirs: &HashMap<&str, u32>,
-) -> Result<(), Error> {
-    promote_dir(staging, rootfs, staging, displaced, listed_dirs)?;
+) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut crossed = BTreeSet::new();
+    promote_dir(staging, rootfs, staging, displaced, listed_dirs, &mut crossed)?;
     // The walk removes every staging directory after draining it; a
     // final remove_dir on the now-empty root catches the top.
     let _ = std::fs::remove_dir(staging);
-    return Ok(());
+    return Ok(crossed);
 
     fn at(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
         move |source| Error::Promote {
@@ -1467,6 +1507,7 @@ fn promote_staging_to_rootfs(
         current: &Path,
         displaced: &BTreeSet<PathBuf>,
         listed_dirs: &HashMap<&str, u32>,
+        crossed: &mut BTreeSet<PathBuf>,
     ) -> Result<(), Error> {
         use std::os::unix::fs::PermissionsExt;
         // Sorted for a deterministic promote order: parents-before-children
@@ -1523,6 +1564,7 @@ fn promote_staging_to_rootfs(
                     &staging_path,
                     displaced,
                     listed_dirs,
+                    crossed,
                 )?;
                 // Drained: remove the staging dir so the final cleanup
                 // doesn't have to walk again.
@@ -1542,6 +1584,9 @@ fn promote_staging_to_rootfs(
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                         promote_across_devices(&staging_path, &rootfs_path, &ft)?;
+                        if let Some(parent) = rootfs_path.parent() {
+                            crossed.insert(parent.to_path_buf());
+                        }
                     }
                     Err(source) => {
                         return Err(Error::Promote {
@@ -1684,7 +1729,7 @@ mod tests {
     ) -> Result<(), super::Error> {
         let displaced = displaced.iter().map(|p| rootfs.join(p)).collect();
         let listed = listed.iter().copied().collect();
-        super::promote_staging_to_rootfs(staging, rootfs, &displaced, &listed)
+        super::promote_staging_to_rootfs(staging, rootfs, &displaced, &listed).map(drop)
     }
 
     fn mode_of(path: &std::path::Path) -> u32 {
@@ -1839,5 +1884,37 @@ mod tests {
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    fn synced_by(step: impl FnOnce()) -> Vec<std::path::PathBuf> {
+        super::SYNCED.with(|s| s.borrow_mut().clear());
+        step();
+        super::SYNCED.with(|s| s.take())
+    }
+
+    #[test]
+    fn a_promote_that_stayed_on_rootfs_syncs_rootfs_once() {
+        let rootfs = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(rootfs.path().join("usr/bin")).unwrap();
+        // A crossed dir on rootfs's own filesystem adds nothing.
+        let crossed = [rootfs.path().join("usr/bin")].into();
+        let synced = synced_by(|| super::sync_promoted(rootfs.path(), &crossed).unwrap());
+        assert_eq!(synced, [rootfs.path()]);
+    }
+
+    #[test]
+    fn each_other_filesystem_a_promote_crossed_into_is_synced_once() {
+        // /proc stands in for the ESP: always mounted, never the tempdir's
+        // filesystem, and syncfs on it succeeds.
+        let rootfs = tempfile::tempdir().unwrap();
+        let other = std::path::PathBuf::from("/proc");
+        let crossed = [other.clone(), other.join("self")].into();
+        let synced = synced_by(|| super::sync_promoted(rootfs.path(), &crossed).unwrap());
+        assert_eq!(synced, [rootfs.path().to_path_buf(), other]);
+    }
+
+    #[test]
+    fn online_installs_default_to_a_barrier_before_the_promote() {
+        assert_eq!(crate::SyncPolicy::default(), crate::SyncPolicy::Barrier);
     }
 }

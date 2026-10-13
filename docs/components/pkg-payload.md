@@ -48,7 +48,7 @@ pub enum Error { /* Io, IoAt { op, path, source }, path, correspondence, size/ha
 
 A `PayloadReader` is single-use: a second extract or verify returns `Error::Io`. A filesystem operation that fails on a known path is `Error::IoAt`, naming the operation and the path; stream-level failures (zstd, tar framing) stay `Error::Io`.
 
-`Fsync::Skip` is for callers that make the whole tree durable at once afterwards (pkg-install's once-per-root sync) or that extract into ephemeral scratch (build sysroots). `SymlinkDirConflict::KeepDir` drops a manifest symlink whose destination is already a real directory (usrmerge skew in a build sysroot); every other entry point uses `Fail`.
+`Fsync::Skip` is for callers that make the whole tree durable at once afterwards (pkg-install's `syncfs` before and after the promote) or that extract into ephemeral scratch (build sysroots). `SymlinkDirConflict::KeepDir` drops a manifest symlink whose destination is already a real directory (usrmerge skew in a build sysroot); every other entry point uses `Fail`.
 
 ## Key invariants
 

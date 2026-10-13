@@ -139,13 +139,13 @@ impl<'r, 's> Composer for FhsComposer<'r, 's> {
     }
 }
 
-// Nothing observes an offline tree until finalize returns, so one sync is as durable as per-file.
+// Nothing observes an offline tree until finalize returns, so it needs no barrier before the promote.
 pub(crate) fn apply_options_for(target_root: &Path) -> pkg_install::ApplyOptions {
     let online = target_root == Path::new("/");
     pkg_install::ApplyOptions {
         skip_triggers: !online,
         sync: if online {
-            pkg_install::SyncPolicy::PerFile
+            pkg_install::SyncPolicy::Barrier
         } else {
             pkg_install::SyncPolicy::Once
         },
@@ -182,10 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn online_apply_options_run_triggers_and_sync_per_file() {
+    fn online_apply_options_run_triggers_and_sync_behind_a_barrier() {
         let opts = apply_options_for(Path::new("/"));
         assert!(!opts.skip_triggers);
-        assert_eq!(opts.sync, pkg_install::SyncPolicy::PerFile);
+        assert_eq!(opts.sync, pkg_install::SyncPolicy::Barrier);
         assert_eq!(opts.context.kind, "compose");
         assert!(!opts.force);
     }

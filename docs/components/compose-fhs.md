@@ -54,7 +54,7 @@ pkg-install's apply is one atomic transaction and does not split into compose-co
 - Triggers run only when `target_root == "/"`. `finalize` passes `ApplyOptions { skip_triggers: !is_online() }`; a staged tree gets no trigger dispatch at all, and online installs run them on the live system after the transaction commits.
 - Online installs plan through `Engine::plan_from_closure`, which runs pkg-install's GC blocker scan (running processes, loaded modules). Staged trees use the no-GC `Plan::from_closure`.
 - Only an online install scans the host's `/proc`. A staged tree hands the engine `<target_root>/.compose-fhs-no-proc-scan-sentinel`, a path that is never created, so host processes cannot leak into needs-restart or blocker results for the artifact.
-- Durability: online installs sync per file (`SyncPolicy::PerFile`); a staged tree is not observed until `finalize` returns, so it syncs once after promotion (`SyncPolicy::Once`).
+- Durability: online installs sync the staged tree before the promote and the root after it (`SyncPolicy::Barrier`); a staged tree is not observed until `finalize` returns, so it syncs only after promotion (`SyncPolicy::Once`).
 - A staged tree is byte-identical to any other materialization of the same closure modulo path prefix -- the property hermetic builds rely on.
 - Atomicity and trigger-failure semantics are pkg-install's: trigger failures come back as advisory results on the transaction, not errors.
 
