@@ -116,7 +116,9 @@ bless planning) runs on a worker thread so the keyboard stays live.
   `Description=` prefix `Ur Project`, not a list; for each, systemd state
   and a real connect to its socket are reported separately, and a
   version is read only from a fixed list of workspace binaries known to
-  answer `--version`. Start, stop and restart go through `systemctl`; the
+  answer `--version`. Start, stop and restart go through `systemctl`;
+  restart-all takes only running services no timer triggers, so it never
+  starts an idle unit or fires a job. The
   shipped polkit rule (`contrib/polkit-1/rules.d/50-dispatch-tui.rules`)
   lets the `dispatch` user do exactly that for the stack's own units.
 - **Tokens (`ops/tokens.rs`).** Mints a long-lived API token (default
