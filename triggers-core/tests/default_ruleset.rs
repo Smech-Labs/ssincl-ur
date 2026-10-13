@@ -12,8 +12,8 @@ fn by_name<'a>(r: &'a [TriggerRule], n: &str) -> &'a TriggerRule {
 #[test]
 fn ruleset_has_expected_count() {
     let r = default_ruleset();
-    // 22 rules per docs/design/triggers.md.
-    assert_eq!(r.len(), 22);
+    // 23 rules per docs/design/triggers.md.
+    assert_eq!(r.len(), 23);
 }
 
 // Args are the static prefix only; triggers-runner appends per-match operands.
@@ -24,6 +24,7 @@ const TABLE: &[(&str, &[&str], &str, &[&str])] = &[
     ("boot-manager-update", &["/usr/lib/kernels/**"], "/usr/bin/systemctl", &["start", "boot-manager-update.service"]),
     ("systemd-sysusers", &["/usr/lib/sysusers.d/**"], "/usr/bin/systemd-sysusers", &[]),
     ("systemd-tmpfiles", &["/usr/lib/tmpfiles.d/**"], "/usr/bin/systemd-tmpfiles", &["--create"]),
+    ("systemd-hwdb-update", &["/usr/lib/udev/hwdb.d/**"], "/usr/bin/systemd-hwdb", &["update", "--usr"]),
     ("gdk-pixbuf-query-loaders", &["/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/**"], "/usr/bin/gdk-pixbuf-query-loaders", &["--update-cache"]),
     ("gtk-update-icon-cache", &["/usr/share/icons/**"], "/usr/bin/gtk-update-icon-cache", &[]),
     ("update-desktop-database", &["/usr/share/applications/**"], "/usr/bin/update-desktop-database", &[]),
@@ -380,4 +381,27 @@ fn mkfontdir_indexes_x11_font_directories_it_may_write() {
     assert!(m.matches_path(&PathBuf::from("/usr/share/fonts/X11/misc/cursor.pcf.gz")));
     assert!(!m.matches_path(&PathBuf::from("/usr/share/fonts/dejavu/DejaVuSans.ttf")));
     assert_eq!(m.sandbox.write_paths, vec!["/usr/share/fonts/X11".to_string()]);
+}
+
+// udevd is ordered after systemd's boot-time rebuild, which runs only while
+// /usr/lib/udev/hwdb.bin is missing. The watch covers the sources, not the
+// compiled file beside them, and the compiled file is the only write.
+#[test]
+fn the_hwdb_is_compiled_into_usr_where_the_boot_rebuild_looks() {
+    use std::path::PathBuf;
+    let r = default_ruleset();
+    let h = by_name(&r, "systemd-hwdb-update");
+
+    assert!(h.matches_path(&PathBuf::from("/usr/lib/udev/hwdb.d/60-keyboard.hwdb")));
+    assert!(h.matches_path(&PathBuf::from("/usr/lib/udev/hwdb.d/65-libwacom.hwdb")));
+    assert!(!h.matches_path(&PathBuf::from("/usr/lib/udev/hwdb.bin")));
+    assert!(!h.matches_path(&PathBuf::from("/usr/lib/udev/rules.d/60-evdev.rules")));
+
+    // --usr, not the tool's default /etc/udev/hwdb.bin: an /etc copy is one
+    // of the conditions that makes systemd rebuild at boot anyway.
+    assert_eq!(h.command.args, vec!["update".to_string(), "--usr".to_string()]);
+    assert_eq!(h.sandbox.write_paths, vec!["/usr/lib/udev/hwdb.bin".to_string()]);
+    // The tool also compiles an administrator's sources from /etc.
+    assert!(h.sandbox.read_paths.iter().any(|p| p == "/etc/udev/hwdb.d"));
+    assert!(triggers_core::ghost_paths().contains(&"/usr/lib/udev/hwdb.bin"));
 }

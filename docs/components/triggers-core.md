@@ -75,7 +75,7 @@ sets only), loading or parsing an external ruleset, and ruleset signing.
 
 ## Default ruleset
 
-22 rules. See [`design/triggers.md`](../design/triggers.md) for the full table and rationale.
+23 rules. See [`design/triggers.md`](../design/triggers.md) for the full table and rationale.
 
 - `/usr/lib/systemd/systemd` -> `systemctl daemon-reexec` (priority `First`)
 - `/usr/lib*/lib*.so*` -> `ldconfig`
@@ -83,6 +83,7 @@ sets only), loading or parsing an external ruleset, and ruleset signing.
 - `/usr/lib/kernels/**` -> `systemctl start boot-manager-update.service`
 - `/usr/lib/sysusers.d/**` -> `systemd-sysusers`
 - `/usr/lib/tmpfiles.d/**` -> `systemd-tmpfiles --create`
+- `/usr/lib/udev/hwdb.d/**` -> `systemd-hwdb update --usr`
 - `/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/**` -> `gdk-pixbuf-query-loaders --update-cache`
 - `/usr/share/icons/**` -> `gtk-update-icon-cache`
 - `/usr/share/applications/**` -> `update-desktop-database`

@@ -19,6 +19,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
+/usr/lib/udev/hwdb.d/**                   -> systemd-hwdb update --usr
 /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/** -> gdk-pixbuf-query-loaders --update-cache
 /usr/share/icons/**                       -> gtk-update-icon-cache <theme>
 /usr/share/applications/**                -> update-desktop-database
@@ -134,6 +135,29 @@ is the same disposition `systemctl daemon-reload` already has, for the same
 reason: a tool that addresses live machine state has nothing to say to a tree
 that has never booted. Revisit once we have looked at what our shipped
 `tmpfiles.d` actually contains.
+
+### The hardware database
+
+udev resolves device properties -- keymaps, input quirks, vendor and model
+names -- from `hwdb.bin`, a compiled form of the `.hwdb` sources under
+`/usr/lib/udev/hwdb.d/`. Nothing compiled it at install or compose time, so
+systemd's own `systemd-hwdb-update.service` did it at boot, whenever no
+`/usr/lib/udev/hwdb.bin` existed and `ConditionNeedsUpdate=/etc` held.
+`systemd-udevd` is ordered after that unit, so no device link appears until
+the rebuild finishes. A composed image paid for it on its first boot. A live
+ISO, whose `/etc` is new at every boot, paid on every one and kept the 13 MB
+result in RAM; on a slow medium the rebuild held udevd back long enough that
+instance-setup missed a seed attached as a second drive (generic-iso 2026.10).
+
+`systemd-hwdb update --usr` writes `/usr/lib/udev/hwdb.bin`, and the boot
+unit's condition then skips it. One pass compiles every source -- 0.16s for
+systemd's set -- and identical sources give byte-identical output, so the
+reproducibility gate holds. Building the file once in the systemd package
+instead would miss every other package's sources (upstream libwacom, upower
+and libmtp ship them), and with the file present nothing at boot would
+rebuild it. Like `loaders.cache`, it is a ghost path no package may ship. The
+runner grants the file's directory, which the tool needs for its temp file
+and rename.
 
 ### CA trust
 

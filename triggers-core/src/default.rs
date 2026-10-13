@@ -63,6 +63,15 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/tmpfiles.d"],
             &["/etc", "/var"],
         ),
+        // triggers.md, "The hardware database".
+        rule(
+            "systemd-hwdb-update",
+            &["/usr/lib/udev/hwdb.d/**"],
+            "/usr/bin/systemd-hwdb",
+            &["update", "--usr"],
+            &["/usr/lib/udev/hwdb.d", "/etc/udev/hwdb.d"],
+            &["/usr/lib/udev/hwdb.bin"],
+        ),
         // 2.10.0 is the loader module ABI, not the package version.
         rule(
             "gdk-pixbuf-query-loaders",
