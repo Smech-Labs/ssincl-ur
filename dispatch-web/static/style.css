@@ -2421,6 +2421,8 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
 }
 .repo-retired td { opacity: 0.6; }
 .repo-retired-note { margin-bottom: 0.8em; }
+.catalog-note { color: var(--fg-mute); margin: 0.4em 0 0.8em; }
+.catalog-note.catalog-drift { color: var(--warn); }
 
 /* Proposal / attempt review diff (proposal_diff via designer-api) */
 .attempt-diff { margin: 0.4em 0 1em; }

@@ -5880,9 +5880,12 @@
         return root;
       }
       const cat = res.data;
-      const blessed = await fetchBlessed();
+      const [blessed, layout] = await Promise.all([
+        fetchBlessed(),
+        api("/api/v1/layout").catch(() => null),
+      ]);
       clear(slot);
-      slot.appendChild(renderCatalog(cat, blessed));
+      slot.appendChild(renderCatalog(cat, blessed, layout));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -5890,8 +5893,24 @@
     return root;
   }
 
-  function renderCatalog(c, blessed) {
+  // The catalog is signed once and sits still; routing moved to the live
+  // topology and roots rotate past it, so every place it disagrees with the
+  // layout is marked rather than shown as current.
+  function renderCatalog(c, blessed, layout) {
     const wrap = h("div", { class: "catalog-detail" });
+    const live = layout ? new Map(layout.repos.map((r) => [r.name, r])) : null;
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "catalog-note" },
+        `catalog.toml revision ${c.revision}, signed ${c.generated_at}: the static definition. ` +
+          "Routing (realizes, primary, floors) lives in the topology -- see the ",
+        h("a", { href: "#/topology?tab=graph" }, "graph"),
+        " -- and each repo's current root is on the ",
+        h("a", { href: "#/topology?tab=trust" }, "trust"),
+        " tab.",
+      ),
+    );
     wrap.appendChild(
       h(
         "table",
@@ -5932,7 +5951,7 @@
               "tr",
               null,
               h("th", null, "name"),
-              h("th", null, "trust root"),
+              h("th", { title: "the root this catalog revision pinned; rotation has moved past it where the repo's root version is higher" }, "root at signing"),
               h("th", null, "sha256"),
               h("th", null, "keep runs"),
               h("th", null, "keep days"),
@@ -5944,13 +5963,16 @@
             c.stage_repos.map((s) =>
               h(
                 "tr",
-                null,
+                live && !live.has(s.name) ? { class: "repo-retired" } : null,
                 h(
                   "td",
                   null,
                   h("span", { class: "id-repo" }, s.name),
                   blessed && blessed.set.has(s.name)
                     ? blessedBadge(s.name, blessed.current)
+                    : null,
+                  live && !live.has(s.name)
+                    ? h("span", { class: "fg-mute", title: "declared here, absent from the live topology" }, " (not in topology)")
                     : null,
                 ),
                 h("td", null, s.tuf_root_path),
@@ -5966,6 +5988,20 @@
           ),
         ),
       );
+    }
+
+    if (live) {
+      const declared = new Set([...c.stage_repos, ...c.release_repos].map((r) => r.name));
+      const extra = [...live.keys()].filter((n) => !declared.has(n));
+      if (extra.length) {
+        wrap.appendChild(
+          h(
+            "p",
+            { class: "catalog-note catalog-drift" },
+            `in the topology but not in this catalog revision: ${extra.join(", ")}`,
+          ),
+        );
+      }
     }
 
     wrap.appendChild(h("h2", null, "release repos"));
@@ -6028,25 +6064,43 @@
               h("th", null, "git url"),
               h("th", null, "ref"),
               h("th", null, "shape"),
-              h("th", null, "publishes to"),
+              h("th", { title: "publishes_to as signed; the topology's realizer is what routes" }, "publishes to (catalog)"),
+              h("th", null, "realized by (topology)"),
               h("th", null, "stage max"),
             ),
           ),
           h(
             "tbody",
             null,
-            c.recipe_registries.map((r) =>
-              h(
+            c.recipe_registries.map((r) => {
+              const realizers = layout
+                ? layout.repos.filter((x) => x.realizes === r.name).map((x) => x.name)
+                : null;
+              const stale = realizers && !realizers.includes(r.publishes_to);
+              return h(
                 "tr",
                 null,
                 h("td", null, h("span", { class: "id-registry" }, r.name)),
                 h("td", { class: "url" }, r.git_url),
                 h("td", null, r.git_ref),
                 h("td", null, r.shape),
-                h("td", null, h("span", { class: "id-repo" }, r.publishes_to)),
+                h(
+                  "td",
+                  stale ? { class: "fg-mute", title: "superseded by the topology" } : null,
+                  h("span", { class: "id-repo" }, r.publishes_to),
+                ),
+                h(
+                  "td",
+                  null,
+                  realizers === null
+                    ? "--"
+                    : realizers.length
+                      ? realizers.join(", ")
+                      : h("span", { class: "fg-mute", title: "no repo realizes this registry; builds land in their run's target repo" }, "(none)"),
+                ),
                 h("td", null, r.stage_max),
-              ),
-            ),
+              );
+            }),
           ),
         ),
       );
