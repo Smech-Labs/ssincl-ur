@@ -39,7 +39,7 @@ pub struct ReposView {
     pub skipped: Vec<String>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct RepoSummaryView {
     pub name: String,
     pub metadata_dir: String,
@@ -63,6 +63,14 @@ pub struct RepoSummaryView {
     /// wrong. Always false when there is no topology to compare against.
     #[serde(default)]
     pub retired: bool,
+    /// The newest `<N>.root.json`, and the timestamp role, which carries
+    /// the short TTL that actually lapses; `tuf_*` describe targets.json.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_version: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_expires: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -204,6 +212,7 @@ pub fn load_view(
                     versions: 0,
                     pending: true,
                     retired,
+                    ..Default::default()
                 });
             } else {
                 skipped.push(name);
@@ -265,7 +274,7 @@ pub fn load_detail(
             subpackages: 0,
             versions: 0,
             pending: true,
-            retired: false,
+            ..Default::default()
         }
     } else {
         summarise_repo(name, &metadata_dir, &targets_path)?
@@ -497,6 +506,9 @@ fn summarise_repo(
         }
     }
     let (packages, subpackages, versions) = tally(&targets);
+    let timestamp = std::fs::read(metadata_dir.join("timestamp.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<TargetsFile>(&b).ok());
     Ok(RepoSummaryView {
         name: name.to_string(),
         metadata_dir: metadata_dir.display().to_string(),
@@ -508,6 +520,9 @@ fn summarise_repo(
         pending: false,
         // Set by the caller: only it holds the topology.
         retired: false,
+        root_version: crate::trust::latest_root_version(metadata_dir),
+        timestamp_version: timestamp.as_ref().map(|t| t.signed.version),
+        timestamp_expires: timestamp.map(|t| t.signed.expires),
     })
 }
 
@@ -556,8 +571,7 @@ fn summarise_mirror(name: &str, root: &Path) -> RepoSummaryView {
         packages,
         subpackages,
         versions,
-        pending: false,
-        retired: false,
+        ..Default::default()
     }
 }
 
@@ -769,6 +783,29 @@ mod tests {
         // m4 contributes three subpackages: main, lang/bg, lang/cs.
         assert_eq!(gnm.subpackages, 3);
         assert_eq!(gnm.versions, 3);
+    }
+
+    #[test]
+    fn summary_carries_the_root_and_timestamp_beside_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_repo(tmp.path(), "Base", TARGETS_HELLO);
+        let meta = tmp.path().join("Base/metadata");
+        let v = load_view(tmp.path(), None).unwrap();
+        assert_eq!(v.repos[0].root_version, None);
+        assert_eq!(v.repos[0].timestamp_expires, None);
+        for n in [2, 10] {
+            fs::write(meta.join(format!("{n}.root.json")), "{}").unwrap();
+        }
+        fs::write(
+            meta.join("timestamp.json"),
+            r#"{"signed":{"version":40,"expires":"2026-10-17T00:00:00Z"},"signatures":[]}"#,
+        )
+        .unwrap();
+        let r = &load_view(tmp.path(), None).unwrap().repos[0];
+        assert_eq!((r.tuf_version, r.tuf_expires.as_str()), (3, "2099-01-01T00:00:00Z"));
+        assert_eq!(r.root_version, Some(10));
+        assert_eq!(r.timestamp_version, Some(40));
+        assert_eq!(r.timestamp_expires.as_deref(), Some("2026-10-17T00:00:00Z"));
     }
 
     #[test]

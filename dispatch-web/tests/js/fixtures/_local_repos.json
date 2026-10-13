@@ -13,7 +13,10 @@
     "subpackages": 1832,
     "versions": 1832,
     "pending": false,
-    "retired": false
+    "retired": false,
+    "root_version": 1,
+    "timestamp_version": 248,
+    "timestamp_expires": "2026-10-17T20:18:05Z"
    },
    {
     "name": "Buildroot-2.5",

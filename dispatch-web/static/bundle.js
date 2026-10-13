@@ -11891,7 +11891,7 @@
             rowForRole("root", t.root.filename, t.root.version, t.root.expires, t.root.signature_count),
             rowForRole("snapshot", t.snapshot.filename, t.snapshot.version, t.snapshot.expires, t.snapshot.signature_count),
             rowForRole("targets", t.targets.filename, t.targets.version, t.targets.expires, t.targets.signature_count),
-            rowForRole("timestamp", t.timestamp.filename, t.timestamp.version, t.timestamp.expires, t.timestamp.signature_count),
+            rowForRole("timestamp", t.timestamp.filename, t.timestamp.version, t.timestamp.expires, t.timestamp.signature_count, 1),
           ],
         ),
       ),
@@ -12036,10 +12036,10 @@
     );
   }
 
-  function rowForRole(name, filename, version, expires, sigs) {
+  function rowForRole(name, filename, version, expires, sigs, soonDays) {
     return h(
       "tr",
-      { class: rowExpiryClass(expires) },
+      { class: rowExpiryClass(expires, soonDays) },
       h("td", null, name),
       h("td", null, filename),
       h("td", null, String(version)),
@@ -12060,13 +12060,15 @@
     return `${days} days`;
   }
 
-  function rowExpiryClass(iso) {
+  // The timestamp lives on a 4-day TTL the heartbeat refreshes, so a
+  // 30-day warning would flag it forever; under a day means it stalled.
+  function rowExpiryClass(iso, soonDays = 30) {
     if (!iso) return null;
     const t = Date.parse(iso);
     if (Number.isNaN(t)) return null;
     const days = (t - Date.now()) / (1000 * 60 * 60 * 24);
     if (days < 0) return "expired";
-    if (days < 30) return "expiring-soon";
+    if (days < soonDays) return "expiring-soon";
     return null;
   }
 
@@ -12309,8 +12311,9 @@
             "tr",
             null,
             h("th", null, "repo"),
-            h("th", null, "tuf v"),
-            h("th", null, "expires"),
+            h("th", { title: "newest N.root.json" }, "root"),
+            h("th", { title: "timestamp.json version; targets.json version in the tooltip" }, "tuf v"),
+            h("th", { title: "timestamp.json, the role with the short TTL" }, "expires"),
             h("th", null, "packages"),
             h("th", null, "subpkgs"),
             h("th", null, "versions"),
@@ -12337,12 +12340,21 @@
                     ),
                 r.retired ? retiredBadge() : null,
               ),
-              h("td", null, r.pending ? "--" : String(r.tuf_version)),
+              h("td", null, r.root_version != null ? String(r.root_version) : "--"),
               h(
                 "td",
-                { class: "expires" },
-                r.pending ? h("span", { class: "fg-mute" }, "pending") : r.tuf_expires,
+                { title: r.pending ? "" : `targets.json v${r.tuf_version}, expires ${r.tuf_expires}` },
+                r.pending ? "--" : String(r.timestamp_version != null ? r.timestamp_version : r.tuf_version),
               ),
+              r.pending
+                ? h("td", { class: "expires" }, h("span", { class: "fg-mute" }, "pending"))
+                : r.timestamp_expires
+                  ? h(
+                      "td",
+                      { class: `expires ${rowExpiryClass(r.timestamp_expires, 1) || ""}`, title: r.timestamp_expires },
+                      fmtExpiryDelta(r.timestamp_expires),
+                    )
+                  : h("td", { class: "expires" }, r.tuf_expires),
               h("td", null, String(r.packages)),
               h("td", null, String(r.subpackages)),
               h("td", null, String(r.versions)),

@@ -323,6 +323,12 @@ fn load_child(metadata_dir: &Path, filename: &str) -> Result<ChildRoleView, Stri
     })
 }
 
+/// The highest `<N>` of a `<N>.root.json` in `metadata_dir`.
+pub(crate) fn latest_root_version(metadata_dir: &Path) -> Option<u64> {
+    let (name, _) = find_latest_root(metadata_dir).ok()?;
+    name.strip_suffix(".root.json")?.parse().ok()
+}
+
 /// Scan for `<N>.root.json`, return (filename, full path) for the
 /// highest N. With `consistent_snapshot = true` only root carries
 /// a version prefix; if none are present, fall back to plain

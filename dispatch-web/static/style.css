@@ -1724,6 +1724,8 @@ table.trust-roles tr.expiring-soon td { background: #fffaf0; color: var(--runnin
 .trust-keys table { margin-bottom: 0.8em; }
 table.trust-roles td.muted { color: var(--fg-mute); }
 table.trust-roles td.warn { color: var(--warn); }
+table.repos td.expired { color: var(--fail); }
+table.repos td.expiring-soon { color: var(--running); }
 
 /* Packages view */
 .packages-detail table { margin-bottom: 0.8em; }
