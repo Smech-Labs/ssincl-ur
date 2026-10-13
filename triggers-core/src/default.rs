@@ -68,9 +68,9 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             "systemd-hwdb-update",
             &["/usr/lib/udev/hwdb.d/**"],
             "/usr/bin/systemd-hwdb",
-            &["update", "--usr"],
+            &["update"],
             &["/usr/lib/udev/hwdb.d", "/etc/udev/hwdb.d"],
-            &["/usr/lib/udev/hwdb.bin"],
+            &["/var/cache/udev/hwdb.bin"],
         ),
         // 2.10.0 is the loader module ABI, not the package version.
         rule(

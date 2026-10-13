@@ -19,7 +19,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
-/usr/lib/udev/hwdb.d/**                   -> systemd-hwdb update --usr
+/usr/lib/udev/hwdb.d/**                   -> systemd-hwdb update
 /usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/** -> gdk-pixbuf-query-loaders --update-cache
 /usr/share/icons/**                       -> gtk-update-icon-cache <theme>
 /usr/share/applications/**                -> update-desktop-database
@@ -151,15 +151,23 @@ ISO, whose `/etc` is new at every boot, paid on every one and kept the 13 MB
 result in RAM; on a slow medium the rebuild held udevd back long enough that
 instance-setup missed a seed attached as a second drive (generic-iso 2026.10).
 
-`systemd-hwdb update --usr` writes `/usr/lib/udev/hwdb.bin`, and the boot
-unit's condition then skips it. One pass compiles every source -- 0.16s for
-systemd's set -- and identical sources give byte-identical output, so the
-reproducibility gate holds. Building the file once in the systemd package
-instead would miss every other package's sources (upstream libwacom, upower
-and libmtp ship them), and with the file present nothing at boot would
-rebuild it. Like `loaders.cache`, it is a ghost path no package may ship. The
-runner grants the file's directory, which the tool needs for its temp file
-and rename.
+The compiled file is generated, never shipped, so it does not belong in
+`/usr`, where every file has an owning package. Our systemd carries a
+patch (0002 in its recipe) that moves it to `/var/cache/udev/hwdb.bin`:
+the default output of `systemd-hwdb update`, the path sd-hwdb and udevd
+read after the `/etc` overrides, and the only condition left on the boot
+unit, which now rebuilds a missing cache and nothing else. Upstream
+also reruns it whenever `ConditionNeedsUpdate=/etc` holds, which on a
+live medium is every boot; this trigger is what keeps the cache current
+instead. One pass compiles every source -- 0.16s for systemd's set -- and
+identical sources give byte-identical output, so the reproducibility gate
+holds. Building the file once in the systemd package instead would miss
+every other package's sources (upstream libwacom, upower and libmtp ship
+them), and with the file present nothing at boot would rebuild it. Like
+`loaders.cache`, it is a ghost path no package may ship. The cache assumes
+`/var` is on the root filesystem: a separate `/var` is mounted after udev
+has handled the devices it sits on. The runner grants the file's directory,
+which the tool needs for its temp file and rename.
 
 ### CA trust
 
