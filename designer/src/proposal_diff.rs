@@ -235,6 +235,9 @@ pub struct ContentsRow {
     pub mode: Option<u32>,
     pub uid: u32,
     pub gid: u32,
+    /// Byte size; `None` for symlinks and directories.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     pub path: String,
     /// Symlink target; `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -898,6 +901,7 @@ fn file_row(sign: &'static str, path: &str, subpkg: &str, e: &pkg_format::FileEn
         mode: entry_mode(e),
         uid,
         gid,
+        size: entry_size(e),
         path: path.to_string(),
         target: entry_target(e).map(str::to_string),
     }
@@ -941,6 +945,13 @@ fn entry_mode(e: &pkg_format::FileEntry) -> Option<u32> {
         pkg_format::FileEntry::Regular(r) => Some(r.mode),
         pkg_format::FileEntry::Directory(d) => Some(d.mode),
         pkg_format::FileEntry::Symlink(_) => None,
+    }
+}
+
+fn entry_size(e: &pkg_format::FileEntry) -> Option<u64> {
+    match e {
+        pkg_format::FileEntry::Regular(r) => Some(r.size),
+        _ => None,
     }
 }
 
@@ -1686,6 +1697,7 @@ mod tests {
         assert_eq!(m4[0].mode, Some(0o755));
         assert_eq!(m4[1].sign, "+");
         assert_eq!(m4[1].mode, Some(0o4755));
+        assert_eq!((m4[0].size, m4[1].size), (Some(100), Some(200)));
         // new / removed: single line each.
         let new = rows_at("/usr/bin/new");
         assert_eq!(new.len(), 1);
