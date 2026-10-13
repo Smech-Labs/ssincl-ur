@@ -3,6 +3,7 @@
  "status": 200,
  "json": {
   "metadata_dir": "/var/lib/dispatcher/repos/Sandcastle/Base/metadata",
+  "repo": "Sandcastle/Base",
   "root": {
    "filename": "2.root.json",
    "spec_version": "1.0.30",

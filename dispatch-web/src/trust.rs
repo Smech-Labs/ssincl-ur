@@ -15,6 +15,11 @@
 //! = true`, so root is published as `<N>.root.json` (one file per
 //! version). The reader picks the highest `<N>` and surfaces that
 //! one; older versions are not enumerated.
+//!
+//! `?repo=<name>` picks the repo; without it the default stage repo is
+//! served. `GET /local/trust/keys` projects every published repo's newest
+//! root side by side, because public repos no longer share a root key
+//! (`docs/design/trust.md`, root version 3).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,11 +45,64 @@ impl LocalTrust {
         }
         crate::data_dir::default_stage_metadata_dir(self.repo_root.as_deref()?)
     }
+
+    /// The metadata dir of the repo `name` names, as `/local/repos` lists
+    /// it. Errors starting `not found:` map to 404.
+    pub fn resolve_repo(&self, name: &str) -> Result<PathBuf, String> {
+        let Some(root) = self.repo_root.as_deref() else {
+            return Err("not found: no repo root to pick a repo from".into());
+        };
+        if !crate::repos::is_valid_repo_name(name) {
+            return Err(format!("not found: invalid repo name '{name}'"));
+        }
+        let meta = root.join(name).join("metadata");
+        if !meta.join("targets.json").is_file() {
+            return Err(format!("not found: '{name}' has published no TUF metadata"));
+        }
+        Ok(meta)
+    }
+
+    /// The repo name of a resolved metadata dir, `None` for a pin outside
+    /// the repo root.
+    pub fn repo_name(&self, metadata_dir: &Path) -> Option<String> {
+        let rel = metadata_dir.parent()?.strip_prefix(self.repo_root.as_deref()?).ok()?;
+        rel.to_str().map(str::to_string)
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct KeysView {
+    pub repos: Vec<RepoKeys>,
+}
+
+/// One repo's newest root, or why it could not be read.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RepoKeys {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Every repo under `repo_root` that has published TUF metadata. A
+/// skeleton or a federated mirror signs nothing here and is left out.
+pub fn load_keys(repo_root: &Path) -> Result<KeysView, String> {
+    let repos = crate::repos::repo_dirs(repo_root)?
+        .into_iter()
+        .filter(|(_, dir)| dir.join("metadata/targets.json").is_file())
+        .map(|(name, dir)| match load_root(&dir.join("metadata")) {
+            Ok(root) => RepoKeys { name, root: Some(root), error: None },
+            Err(e) => RepoKeys { name, root: None, error: Some(e) },
+        })
+        .collect();
+    Ok(KeysView { repos })
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct TrustView {
     pub metadata_dir: String,
+    pub repo: Option<String>,
     pub root: RootView,
     pub snapshot: ChildRoleView,
     pub timestamp: ChildRoleView,
@@ -185,6 +243,7 @@ pub fn load_view(metadata_dir: &Path) -> Result<TrustView, String> {
     let targets = load_child(metadata_dir, "targets.json")?;
     Ok(TrustView {
         metadata_dir: metadata_dir.display().to_string(),
+        repo: None,
         root,
         snapshot,
         timestamp,
@@ -507,6 +566,66 @@ mod tests {
         std::fs::remove_file(tmp.path().join("snapshot.json")).unwrap();
         let err = load_view(tmp.path()).unwrap_err();
         assert!(err.contains("snapshot.json"), "got: {err}");
+    }
+
+    fn published(root: &Path, name: &str) -> PathBuf {
+        let meta = root.join(name).join("metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        write_dev_tree(&meta);
+        meta
+    }
+
+    #[test]
+    fn resolve_repo_takes_a_streamed_name_and_refuses_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let meta = published(tmp.path(), "Sandcastle/Common");
+        std::fs::create_dir_all(tmp.path().join("Seed/metadata")).unwrap();
+        let lt = LocalTrust { metadata_dir: None, repo_root: Some(Arc::new(tmp.path().into())) };
+        assert_eq!(lt.resolve_repo("Sandcastle/Common").unwrap(), meta);
+        assert_eq!(lt.repo_name(&meta).as_deref(), Some("Sandcastle/Common"));
+        for bad in ["Seed", "Sandcastle/Base", "../etc", "a/b/c"] {
+            let err = lt.resolve_repo(bad).unwrap_err();
+            assert!(err.starts_with("not found:"), "{bad}: {err}");
+        }
+        assert!(LocalTrust::default().resolve_repo("Base").unwrap_err().starts_with("not found:"));
+    }
+
+    #[test]
+    fn a_pin_outside_the_repo_root_has_no_repo_name() {
+        let lt = LocalTrust { metadata_dir: None, repo_root: Some(Arc::new("/srv/repos".into())) };
+        assert_eq!(lt.repo_name(Path::new("/elsewhere/Base/metadata")), None);
+        assert_eq!(LocalTrust::default().repo_name(Path::new("/srv/repos/Base/metadata")), None);
+    }
+
+    #[test]
+    fn load_keys_lists_each_published_root_and_why_one_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        published(tmp.path(), "Sandcastle/Base");
+        let common = published(tmp.path(), "Sandcastle/Common");
+        let root = std::fs::read_to_string(common.join("1.root.json")).unwrap();
+        std::fs::write(common.join("2.root.json"), root.replace("abc123", "def456")).unwrap();
+        let broken = published(tmp.path(), "Buildroot-6.4");
+        std::fs::remove_file(broken.join("1.root.json")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("Seed/metadata")).unwrap();
+
+        let v = load_keys(tmp.path()).unwrap();
+        let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Buildroot-6.4", "Sandcastle/Base", "Sandcastle/Common"]);
+        assert!(v.repos[0].root.is_none());
+        assert!(v.repos[0].error.as_deref().unwrap().contains("no <N>.root.json"));
+        let keyids = |i: usize| {
+            let r = v.repos[i].root.as_ref().unwrap();
+            (r.version, r.roles[0].keyids.clone())
+        };
+        assert_eq!(keyids(1), (1, vec!["abc123".to_string()]));
+        assert_eq!(keyids(2), (1, vec!["def456".to_string()]));
+        assert_eq!(v.repos[2].root.as_ref().unwrap().filename, "2.root.json");
+    }
+
+    #[test]
+    fn load_keys_errors_on_a_missing_repo_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(load_keys(&tmp.path().join("gone")).unwrap_err().starts_with("read_dir "));
     }
 
     #[test]

@@ -1721,6 +1721,9 @@ table.trust-roles td.keyids {
 }
 table.trust-roles tr.expired td { background: #fff5f5; color: var(--fail); }
 table.trust-roles tr.expiring-soon td { background: #fffaf0; color: var(--running); }
+.trust-keys table { margin-bottom: 0.8em; }
+table.trust-roles td.muted { color: var(--fg-mute); }
+table.trust-roles td.warn { color: var(--warn); }
 
 /* Packages view */
 .packages-detail table { margin-bottom: 0.8em; }

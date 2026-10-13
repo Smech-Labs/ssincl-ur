@@ -11725,29 +11725,133 @@
 
   // -- View: trust (local TUF metadata read) -------------------------
 
-  async function viewTrust() {
+  async function viewTrust(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Trust"));
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
+    const want = query && query.get("repo");
     try {
-      const res = await localGet("/local/trust");
+      const [keys, res] = await Promise.all([
+        localOrNull("/local/trust/keys"),
+        localGet(want ? `/local/trust?repo=${encodeURIComponent(want)}` : "/local/trust"),
+      ]);
+      clear(slot);
+      if (keys && keys.repos.length) slot.appendChild(renderTrustKeys(keys.repos, res.ok ? res.data.repo : want));
       if (!res.ok) {
-        clear(slot);
         slot.appendChild(res.status === 404
           ? h("p", { class: "empty" }, `no local trust: ${res.reason}`)
           : h("div", { class: "err" }, `trust read failed: ${res.reason}`));
         return root;
       }
-      const t = res.data;
-      clear(slot);
-      slot.appendChild(renderTrust(t));
+      if (res.data.repo) slot.appendChild(h("h2", null, res.data.repo));
+      slot.appendChild(renderTrust(res.data));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
     }
     return root;
+  }
+
+  // Public repos stopped sharing a root key at root version 3, so every
+  // repo's newest root goes side by side, and each key lists who uses it.
+  function renderTrustKeys(repos, current) {
+    const users = new Map();
+    for (const r of repos) {
+      for (const role of (r.root && r.root.roles) || []) {
+        for (const k of role.keyids || []) {
+          if (!users.has(k)) users.set(k, []);
+          users.get(k).push(`${r.name} ${role.name}`);
+        }
+      }
+    }
+    const keyCell = (role) => {
+      if (!role) return h("td", { class: "muted" }, "--");
+      const ids = role.keyids || [];
+      return h(
+        "td",
+        { class: "sha", title: ids.join("\n") },
+        `${ids.map((k) => k.slice(0, 12)).join(", ") || "--"}${ids.length > 1 ? ` (${role.threshold}/${ids.length})` : ""}`,
+      );
+    };
+    const repoLink = (name) =>
+      name === current
+        ? h("strong", null, name)
+        : h("a", { href: `#/topology?tab=trust&repo=${encodeURIComponent(name)}` }, name);
+    const roleOf = (r, name) => r.root && (r.root.roles || []).find((x) => x.name === name);
+    const clerks = (r) => {
+      const ks = ["targets", "snapshot", "timestamp"].map((n) => ((roleOf(r, n) || {}).keyids || []).join(","));
+      return ks.every((k) => k === ks[0]) ? null : "role keys differ";
+    };
+    const wrap = h("div", { class: "trust-keys" });
+    wrap.appendChild(h("h2", null, `root keys by repo (${repos.length})`));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "trust-roles" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "repo"),
+            h("th", null, "root"),
+            h("th", null, "expires"),
+            h("th", null, "root key"),
+            h("th", null, "targets key"),
+            h("th", null, "snapshot / timestamp"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          repos.map((r) =>
+            r.root
+              ? h(
+                  "tr",
+                  { class: rowExpiryClass(r.root.expires) },
+                  h("td", null, repoLink(r.name)),
+                  h("td", null, r.root.filename),
+                  h("td", null, fmtExpiryDelta(r.root.expires)),
+                  keyCell(roleOf(r, "root")),
+                  keyCell(roleOf(r, "targets")),
+                  clerks(r) ? h("td", { class: "warn" }, clerks(r)) : h("td", { class: "muted" }, "same as targets"),
+                )
+              : h(
+                  "tr",
+                  null,
+                  h("td", null, repoLink(r.name)),
+                  h("td", { colspan: "5", class: "err" }, r.error || "unreadable"),
+                ),
+          ),
+        ),
+      ),
+    );
+    wrap.appendChild(h("h3", null, `distinct keys (${users.size})`));
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "trust-roles" },
+        h("thead", null, h("tr", null, h("th", null, "keyid"), h("th", null, "used by"))),
+        h(
+          "tbody",
+          null,
+          [...users.entries()]
+            .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+            .map(([k, who]) =>
+              h(
+                "tr",
+                null,
+                h("td", { class: "sha", title: k }, k.slice(0, 12)),
+                h("td", null, who.join(", ")),
+              ),
+            ),
+        ),
+      ),
+    );
+    return wrap;
   }
 
   function renderTrust(t) {
@@ -16060,7 +16164,7 @@
       } else if (parts[0] === "stages") {
         view = await viewStages();
       } else if (parts[0] === "trust") {
-        view = await viewTrust();
+        view = await viewTrust(query);
       } else if (parts[0] === "topology") {
         view = await viewTopology(query);
       } else if (parts[0] === "upstreams") {
@@ -18484,7 +18588,7 @@
         ),
       ),
     );
-    const body = await active[2]();
+    const body = await active[2](query);
     return h("section", { class: "topology" }, bar, body);
   }
 

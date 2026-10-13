@@ -53,7 +53,7 @@ use crate::sets::{LocalSets, load_view as load_sets_view};
 use crate::federation::{LocalFederation, load_view as load_federation_view};
 use crate::blessed::{LocalBlessed, load_view as load_blessed_view};
 use crate::stages::{LocalStages, load_view as load_stages_view};
-use crate::trust::{LocalTrust, load_view as load_trust_view};
+use crate::trust::{LocalTrust, load_keys as load_trust_keys, load_view as load_trust_view};
 
 /// The read-side state of every `/local/*` route, set by the `with_local_*` builders.
 #[derive(Default)]
@@ -531,6 +531,7 @@ fn router(
         .with_state(local_federation);
     let local_tst = Router::new()
         .route("/local/trust", get(serve_local_trust))
+        .route("/local/trust/keys", get(serve_local_trust_keys))
         .with_state(local_trust);
     let local_rep = Router::new()
         .route("/local/repos", get(serve_local_repos))
@@ -2066,25 +2067,62 @@ async fn serve_local_runs(State(lr): State<LocalRepos>) -> Response {
     .await
 }
 
-async fn serve_local_trust(State(lt): State<LocalTrust>) -> Response {
+#[derive(Debug, Deserialize)]
+struct TrustQuery {
+    repo: Option<String>,
+}
+
+async fn serve_local_trust(
+    State(lt): State<LocalTrust>,
+    Query(q): Query<TrustQuery>,
+) -> Response {
     blocking("trust", move || {
-        let Some(metadata_dir) = lt.resolve() else {
-            let root = lt
-                .repo_root
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(no repo root)".into());
+        let metadata_dir = match q.repo.as_deref() {
+            Some(name) => match lt.resolve_repo(name) {
+                Ok(dir) => dir,
+                Err(reason) => return json_error(StatusCode::NOT_FOUND, "trust", &reason),
+            },
+            None => match lt.resolve() {
+                Some(dir) => dir,
+                None => {
+                    let root = lt
+                        .repo_root
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "(no repo root)".into());
+                    return json_error(
+                        StatusCode::NOT_FOUND,
+                        "local trust not configured",
+                        &format!(
+                            "no stage repo under {root} has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)"
+                        ),
+                    );
+                }
+            },
+        };
+        match load_trust_view(&metadata_dir) {
+            Ok(mut v) => {
+                v.repo = lt.repo_name(&metadata_dir);
+                json_ok(&v)
+            }
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
+        }
+    })
+    .await
+}
+
+async fn serve_local_trust_keys(State(lt): State<LocalTrust>) -> Response {
+    blocking("trust-keys", move || {
+        let Some(repo_root) = lt.repo_root.as_deref() else {
             return json_error(
                 StatusCode::NOT_FOUND,
                 "local trust not configured",
-                &format!(
-                    "no stage repo under {root} has published TUF metadata yet, and no --stage-repo override was given (has anything been built and promoted?)"
-                ),
+                "dispatch-web was launched without a data-dir, so there are no repos to compare",
             );
         };
-        match load_trust_view(&metadata_dir) {
+        match load_trust_keys(repo_root) {
             Ok(v) => json_ok(&v),
-            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust", &reason),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "trust-keys", &reason),
         }
     })
     .await
@@ -2907,16 +2945,56 @@ mod tests {
     async fn local_trust_404_names_the_configured_repo_root() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("custom-repos");
-        let r = serve_local_trust(State(LocalTrust {
-            metadata_dir: None,
-            repo_root: Some(Arc::new(root.clone())),
-        }))
+        let r = serve_local_trust(
+            State(LocalTrust { metadata_dir: None, repo_root: Some(Arc::new(root.clone())) }),
+            Query(TrustQuery { repo: None }),
+        )
         .await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         let v = body_json(r).await;
         let reason = v["reason"].as_str().unwrap();
         assert!(reason.contains(root.to_str().unwrap()), "{reason}");
         assert!(!reason.contains("/var/lib/dispatcher/repo/"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn local_trust_serves_the_named_repo_and_404s_an_unknown_one() {
+        let d = tempfile::tempdir().unwrap();
+        write_repo_with_package(d.path(), "Sandcastle/Base");
+        write_repo_with_package(d.path(), "Sandcastle/Common");
+        std::fs::write(
+            d.path().join("Sandcastle/Common/metadata/1.root.json"),
+            r#"{"signed":{"version":1,"roles":{"root":{"threshold":1,"keyids":["cc"]}},"keys":{}},"signatures":[]}"#,
+        )
+        .unwrap();
+        for f in ["snapshot.json", "timestamp.json"] {
+            std::fs::write(
+                d.path().join("Sandcastle/Common/metadata").join(f),
+                r#"{"signed":{"version":1},"signatures":[]}"#,
+            )
+            .unwrap();
+        }
+        let lt = LocalTrust { metadata_dir: None, repo_root: arc(d.path()) };
+        let r = serve_local_trust(
+            State(lt.clone()),
+            Query(TrustQuery { repo: Some("Sandcastle/Common".into()) }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert_eq!(v["repo"], "Sandcastle/Common");
+        assert_eq!(v["root"]["roles"][0]["keyids"][0], "cc");
+
+        let r = serve_local_trust(State(lt.clone()), Query(TrustQuery { repo: Some("Nope".into()) })).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+        let r = serve_local_trust_keys(State(lt)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert_eq!(v["repos"][0]["name"], "Sandcastle/Base");
+        assert!(v["repos"][0]["error"].as_str().unwrap().contains("no <N>.root.json"));
+        assert_eq!(v["repos"][1]["root"]["roles"][0]["keyids"][0], "cc");
+        assert_eq!(serve_local_trust_keys(State(LocalTrust::default())).await.status(), StatusCode::NOT_FOUND);
     }
 
     fn write_repo_with_package(root: &Path, name: &str) {
@@ -3172,6 +3250,7 @@ mod tests {
             "/local/scratch",
             "/local/stages",
             "/local/trust",
+            "/local/trust/keys",
             "/local/diskfree",
             "/local/upstreams",
             "/local/search?q=x",

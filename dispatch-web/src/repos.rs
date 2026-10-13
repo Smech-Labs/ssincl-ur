@@ -309,7 +309,7 @@ fn is_retired(
 ///
 /// `scratch/` is a sibling of the repos with no TUF metadata; it is served by
 /// `/local/scratch` and skipped at both depths.
-fn repo_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+pub(crate) fn repo_dirs(repo_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     fn is_repo(p: &Path) -> bool {
         p.join("metadata").is_dir() || p.join("pkgs").is_dir()
     }
@@ -387,7 +387,7 @@ pub fn load_runs_view(repo_root: &Path) -> Result<RunsView, String> {
 /// before -- a two-segment name is two safe components, never an escape
 /// hatch. At most two: the layout has one grouping level, and accepting more
 /// would let a caller walk arbitrarily deep under the repos root.
-fn is_valid_repo_name(name: &str) -> bool {
+pub(crate) fn is_valid_repo_name(name: &str) -> bool {
     let mut parts = name.split('/');
     let ok = parts
         .next()

@@ -1,0 +1,122 @@
+{
+ "path": "/local/trust/keys",
+ "status": 200,
+ "json": {
+  "repos": [
+   {
+    "name": "Buildroot-6.4",
+    "error": "no <N>.root.json or root.json under /var/lib/dispatcher/repos/Buildroot-6.4/metadata"
+   },
+   {
+    "name": "Sandcastle/Base",
+    "root": {
+     "filename": "3.root.json",
+     "spec_version": "1.0.30",
+     "version": 3,
+     "expires": "2028-10-11T07:08:57Z",
+     "consistent_snapshot": true,
+     "signature_count": 1,
+     "roles": [
+      {
+       "name": "root",
+       "threshold": 1,
+       "keyids": [
+        "bf94c2341aafa0846752ea0a165bc07f24c5203b8bd02d62507f7fa7cb634935"
+       ]
+      },
+      {
+       "name": "snapshot",
+       "threshold": 1,
+       "keyids": [
+        "a465f4b69fa58b8728472823b97b9951ae7ed7dcf4f6439b93c3200f5e6d8066"
+       ]
+      },
+      {
+       "name": "targets",
+       "threshold": 1,
+       "keyids": [
+        "a465f4b69fa58b8728472823b97b9951ae7ed7dcf4f6439b93c3200f5e6d8066"
+       ]
+      },
+      {
+       "name": "timestamp",
+       "threshold": 1,
+       "keyids": [
+        "a465f4b69fa58b8728472823b97b9951ae7ed7dcf4f6439b93c3200f5e6d8066"
+       ]
+      }
+     ],
+     "keys": [
+      {
+       "keyid": "a465f4b69fa58b8728472823b97b9951ae7ed7dcf4f6439b93c3200f5e6d8066",
+       "keytype": "ed25519",
+       "scheme": "ed25519",
+       "public_prefix": "36558dbbdc9ca7cf7b98b0a2..."
+      },
+      {
+       "keyid": "bf94c2341aafa0846752ea0a165bc07f24c5203b8bd02d62507f7fa7cb634935",
+       "keytype": "ed25519",
+       "scheme": "ed25519",
+       "public_prefix": "31acab9647d276c5c0182cf8..."
+      }
+     ]
+    }
+   },
+   {
+    "name": "Sandcastle/Common",
+    "root": {
+     "filename": "3.root.json",
+     "spec_version": "1.0.30",
+     "version": 3,
+     "expires": "2028-10-11T07:06:29Z",
+     "consistent_snapshot": true,
+     "signature_count": 2,
+     "roles": [
+      {
+       "name": "root",
+       "threshold": 1,
+       "keyids": [
+        "6a5eed5448fc9fe1924276996a915332116072295de0710faaefda585fa79571"
+       ]
+      },
+      {
+       "name": "snapshot",
+       "threshold": 1,
+       "keyids": [
+        "ae716cb376d4a4c0b84b3840bbecb89bf23d3725aef28a9eac46a2cf7b7870d0"
+       ]
+      },
+      {
+       "name": "targets",
+       "threshold": 1,
+       "keyids": [
+        "ae716cb376d4a4c0b84b3840bbecb89bf23d3725aef28a9eac46a2cf7b7870d0"
+       ]
+      },
+      {
+       "name": "timestamp",
+       "threshold": 1,
+       "keyids": [
+        "ae716cb376d4a4c0b84b3840bbecb89bf23d3725aef28a9eac46a2cf7b7870d0"
+       ]
+      }
+     ],
+     "keys": [
+      {
+       "keyid": "6a5eed5448fc9fe1924276996a915332116072295de0710faaefda585fa79571",
+       "keytype": "ed25519",
+       "scheme": "ed25519",
+       "public_prefix": "533f50c17c96f6ad477947e3..."
+      },
+      {
+       "keyid": "ae716cb376d4a4c0b84b3840bbecb89bf23d3725aef28a9eac46a2cf7b7870d0",
+       "keytype": "ed25519",
+       "scheme": "ed25519",
+       "public_prefix": "6ba4ca26d3aec2e6265ca592..."
+      }
+     ]
+    }
+   }
+  ]
+ }
+}
