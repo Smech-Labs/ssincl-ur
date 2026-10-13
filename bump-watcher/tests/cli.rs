@@ -193,6 +193,12 @@ fn watch_once_dry_run_reports_would_seed_without_designer_and_exits_0() {
         .unwrap();
     }
     let repo = layout.repos().join("Base");
+    std::fs::create_dir_all(repo.join("metadata")).unwrap();
+    std::fs::write(
+        repo.join("metadata/provisional_pins.json"),
+        r#"{"pins":{"nettle":{"version":"4.0","release":2},"gnutls":{"version":"3.8.13","release":9}}}"#,
+    )
+    .unwrap();
     write_pkg(&repo, &manifest("nettle", "lib", "4.0", 2, &["libhogweed.so.7"], &[]));
     write_pkg(&repo, &manifest("gnutls", "bin", "3.8.13", 9, &[], &["libhogweed.so.6"]));
     let cfg = layout.config_file("bump-watcher.toml");

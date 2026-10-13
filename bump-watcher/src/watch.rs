@@ -14,7 +14,7 @@ use crate::Pins;
 use crate::config::LayerSource;
 use crate::db::{Db, SeedRecord};
 use crate::seed::{Designer, RedoReceipt};
-use crate::{Drift, DriftKind, RepoAbi, compute_drift, registry_pins};
+use crate::{Drift, DriftKind, RepoAbi, compute_drift, published_pins, read_registry_names};
 
 /// The designer seam. `Designer` is the real client; tests supply a stub.
 pub trait Seeder {
@@ -136,12 +136,14 @@ fn drift_cause(d: &Drift) -> String {
 /// each layer owns its own registry-scoped closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
-    /// Canonical registry root (registry.toml + recipes/) -- pins source.
+    /// Canonical registry root (registry.toml + recipes/) -- which recipes
+    /// this layer owns.
     pub registry_root: PathBuf,
     /// Registry name passed to designer-mcp redo/closure_create (must match
     /// the server's configured registry).
     pub registry_name: String,
-    /// This layer's published repo (provider sonames, priority by order).
+    /// This layer's published repo: its pointer is the pin set, its pkgs/ the
+    /// provider sonames (priority by order).
     pub repo: PathBuf,
     /// Closure this layer's seeded rebuilds are filed into.
     pub closure: String,
@@ -218,16 +220,21 @@ impl Reconciler {
         db: &Db,
         dry_run: bool,
     ) -> Result<Summary, String> {
-        // Merged winner set across every layer's registry pointers; the
-        // first layer that owns a recipe wins, and owns its seeding (which
-        // registry to clone from, which closure to land in).
+        // Merged winner set across every layer's published pointer; the
+        // first layer whose registry owns a recipe wins, and owns its seeding
+        // (which registry to clone from, which closure to land in). A
+        // registered recipe its repo has never published has no winner.
         let mut pins = Pins::new();
         let mut owner: BTreeMap<String, usize> = BTreeMap::new();
         for (i, layer) in self.layers.iter().enumerate() {
-            for (name, nvr) in registry_pins(&layer.registry_root) {
-                if let std::collections::btree_map::Entry::Vacant(slot) = pins.entry(name.clone()) {
-                    owner.insert(name, i);
-                    slot.insert(nvr);
+            let mut published = published_pins(&layer.repo);
+            for name in read_registry_names(&layer.registry_root.join("registry.toml")) {
+                if owner.contains_key(&name) {
+                    continue;
+                }
+                owner.insert(name.clone(), i);
+                if let Some(nvr) = published.remove(&name) {
+                    pins.insert(name, nvr);
                 }
             }
         }
@@ -493,6 +500,19 @@ mod tests {
         }
     }
 
+    // Record `name` at `version-release` in the repo's published pointer, as
+    // a dispatcher publish would.
+    fn publish_pin(repo: &std::path::Path, name: &str, version: &str, release: u32) {
+        let path = repo.join(crate::PUBLISHED_PINS_FILE);
+        let mut doc: serde_json::Value = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| serde_json::json!({"pins": {}}));
+        doc["pins"][name] = serde_json::json!({"version": version, "release": release});
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+
     // A registry + repo whose winners carry BOTH a soname drift
     // (nettle bumped libhogweed.so.6 -> .7, stranding gnutls) and a rustlib
     // drift (rust-serde rebuilt to a new metadata hash, stranding
@@ -521,6 +541,7 @@ mod tests {
                 format!("[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"),
             )
             .unwrap();
+            publish_pin(repo.path(), name, version, release);
         };
         write_recipe("nettle", "4.0", 2);
         write_recipe("gnutls", "3.8.13", 9);
@@ -630,6 +651,7 @@ mod tests {
                 format!("[recipe]\nname = \"{name}\"\nversion = \"{version}\"\nrelease = {release}\n"),
             )
             .unwrap();
+            publish_pin(repo.path(), name, version, release);
         };
         write_recipe("nettle", "4.0", 2);
         write_recipe("gnutls", "3.8.13", 9);
@@ -706,6 +728,37 @@ mod tests {
     }
 
     #[test]
+    fn a_promoted_but_unbuilt_recipe_stays_at_its_published_nvr() {
+        let (reg, _repo, recon) = fixture();
+        std::fs::write(
+            reg.path().join("recipes/nettle/recipe.toml"),
+            "[recipe]\nname = \"nettle\"\nversion = \"4.1\"\nrelease = 1\n",
+        )
+        .unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        let s = recon.reconcile_once(&seeder, &db, true).unwrap();
+        assert_eq!(s.winners, 2, "{:?}", s.notes);
+        assert_eq!(s.stale, 1, "{:?}", s.notes);
+        assert!(!s.notes.iter().any(|n| n.contains("absent from chain")), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn a_registered_but_unpublished_recipe_has_no_winner() {
+        let (_reg, repo, recon) = fixture();
+        std::fs::write(
+            repo.path().join(crate::PUBLISHED_PINS_FILE),
+            r#"{"pins":{"nettle":{"version":"4.0","release":2}}}"#,
+        )
+        .unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        let s = recon.reconcile_once(&seeder, &db, true).unwrap();
+        assert_eq!(s.winners, 1, "{:?}", s.notes);
+        assert_eq!(s.stale, 0);
+    }
+
+    #[test]
     fn rustlib_drift_is_reported_never_seeded() {
         let (_reg, _repo, recon) = mixed_fixture();
         let db = Db::open_in_memory().unwrap();
@@ -772,7 +825,9 @@ mod tests {
         let common_reg = tempfile::tempdir().unwrap();
         let common_repo = tempfile::tempdir().unwrap();
 
-        let write_registry = |root: &std::path::Path, names: &[(&str, &str, u32)]| {
+        let write_registry = |root: &std::path::Path,
+                              repo: &std::path::Path,
+                              names: &[(&str, &str, u32)]| {
             std::fs::write(
                 root.join("registry.toml"),
                 names
@@ -791,11 +846,13 @@ mod tests {
                     ),
                 )
                 .unwrap();
+                publish_pin(repo, name, version, *release);
             }
         };
-        write_registry(base_reg.path(), &[("perl", "5.44.0", 3)]);
+        write_registry(base_reg.path(), base_repo.path(), &[("perl", "5.44.0", 3)]);
         write_registry(
             common_reg.path(),
+            common_repo.path(),
             &[("perl-XML-Parser", "2.59", 3), ("perl-Parse-Yapp", "1.21", 2)],
         );
 
@@ -1056,6 +1113,7 @@ mod tests {
         let reg = recon.layers[1].registry_root.join("registry.toml");
         let text = std::fs::read_to_string(&reg).unwrap();
         std::fs::write(&reg, format!("{text}[[recipe]]\npath = \"recipes/perl-Yapp-Two\"\n")).unwrap();
+        publish_pin(&recon.layers[1].repo, "perl-Yapp-Two", "1.0", 1);
         let src = recon.layers[1].repo.join("pkgs/perl-Parse-Yapp/data/1.21/2/noarch/pkg-meta");
         let meta = std::fs::read_to_string(&src).unwrap();
         let meta = meta.replace("perl-Parse-Yapp", "perl-Yapp-Two").replace("1.21", "1.0");

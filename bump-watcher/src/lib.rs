@@ -71,28 +71,38 @@ pub fn parse_pins(text: &str) -> Result<(Pins, Vec<String>), String> {
     Ok((pins, dropped))
 }
 
-/// Base registry pointers: one current N-V-R per registered recipe, read
-/// straight from the canonical registry (`<registry_root>/registry.toml` +
-/// each `recipes/<name>/recipe.toml`). This is the promoted-baseline winner
-/// set -- designer's own "base registry pointer" logic -- and is the
-/// preferred pins source over a live closure's `pins.toml`, which also
-/// carries that closure's in-flight overrides. Reverts are respected: a
-/// recipe.toml reverted to an older version yields that version as the
-/// pointer.
-pub fn registry_pins(registry_root: &Path) -> Pins {
-    let mut pins = Pins::new();
-    for name in read_registry_names(&registry_root.join("registry.toml")) {
-        let recipe_toml = registry_root.join("recipes").join(&name).join("recipe.toml");
-        if let Some(nvr) = read_recipe_nvr(&recipe_toml) {
-            pins.insert(name, nvr);
-        }
+/// Where a published repo records its current pointer. Mirrors
+/// `repo_server::PROVISIONAL_PINS_FILE`.
+pub const PUBLISHED_PINS_FILE: &str = "metadata/provisional_pins.json";
+
+/// The pointer the dispatcher last published into a repo: one N-V-R per
+/// name, from `<repo>/metadata/provisional_pins.json`. This, not a
+/// registry's recipe.toml, is the published winner set -- a promoted recipe
+/// whose build has not landed is still current at its previous N-V-R.
+/// Absent or unreadable -> empty.
+pub fn published_pins(repo_root: &Path) -> Pins {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        version: String,
+        release: u32,
     }
-    pins
+    #[derive(serde::Deserialize)]
+    struct PinsFile {
+        #[serde(default)]
+        pins: BTreeMap<String, Entry>,
+    }
+    let Ok(bytes) = std::fs::read(repo_root.join(PUBLISHED_PINS_FILE)) else {
+        return Pins::new();
+    };
+    let Ok(doc) = serde_json::from_slice::<PinsFile>(&bytes) else {
+        return Pins::new();
+    };
+    doc.pins.into_iter().map(|(n, e)| (n, (e.version, e.release))).collect()
 }
 
 /// Registered recipe names from a `registry.toml` (`[[recipe]] path =
 /// "recipes/<name>"`). Mirrors designer's read_registered_recipe_names.
-fn read_registry_names(registry_toml: &Path) -> Vec<String> {
+pub(crate) fn read_registry_names(registry_toml: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(registry_toml) else {
         return Vec::new();
     };
@@ -108,17 +118,6 @@ fn read_registry_names(registry_toml: &Path) -> Vec<String> {
         .filter(|n| !n.is_empty() && !n.contains('/'))
         .map(str::to_string)
         .collect()
-}
-
-/// `(version, release)` from a recipe's `[recipe]` table. Mirrors designer's
-/// recipe_nvr. `None` when the file is unreadable or the fields are missing.
-fn read_recipe_nvr(recipe_toml: &Path) -> Option<(String, u32)> {
-    let text = std::fs::read_to_string(recipe_toml).ok()?;
-    let doc: toml::Value = toml::from_str(&text).ok()?;
-    let recipe = doc.get("recipe")?.as_table()?;
-    let version = recipe.get("version")?.as_str()?.to_string();
-    let release = u32::try_from(recipe.get("release")?.as_integer()?).ok()?;
-    Some((version, release))
 }
 
 impl RepoAbi {
@@ -661,5 +660,35 @@ mod tests {
             .map(|d| d.recipe.as_str())
             .collect();
         assert_eq!(stale, vec!["app", "gnutls"]);
+    }
+
+    #[test]
+    fn registry_names_keep_only_single_component_recipe_paths() {
+        let reg = tempfile::tempdir().unwrap();
+        let toml = reg.path().join("registry.toml");
+        std::fs::write(
+            &toml,
+            "[[recipe]]\npath = \"recipes/zlib\"\n[[recipe]]\npath = \"recipes/a/b\"\n\
+             [[recipe]]\npath = \"recipes/\"\n[[recipe]]\npath = \"other/x\"\n",
+        )
+        .unwrap();
+        assert_eq!(read_registry_names(&toml), vec!["zlib"]);
+    }
+
+    #[test]
+    fn published_pins_read_the_repo_pointer_and_tolerate_its_absence() {
+        let repo = tempfile::tempdir().unwrap();
+        assert!(published_pins(repo.path()).is_empty());
+        std::fs::create_dir_all(repo.path().join("metadata")).unwrap();
+        std::fs::write(repo.path().join(PUBLISHED_PINS_FILE), "not json").unwrap();
+        assert!(published_pins(repo.path()).is_empty());
+        std::fs::write(
+            repo.path().join(PUBLISHED_PINS_FILE),
+            r#"{"name":"Base","consumes":[],"pins":{"zlib":{"version":"1.3.1","release":5}}}"#,
+        )
+        .unwrap();
+        let p = published_pins(repo.path());
+        assert_eq!(p.keys().collect::<Vec<_>>(), vec!["zlib"]);
+        assert_eq!(p["zlib"], ("1.3.1".to_string(), 5));
     }
 }
