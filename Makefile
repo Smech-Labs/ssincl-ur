@@ -253,7 +253,7 @@ help:
 	@echo "  make version          the newest version tag"
 	@echo "  make bump [NEW=x.y.z] pick and check the next version (default: next patch)"
 	@echo "  make test             cargo test --workspace --locked"
-	@echo "  make tag [NEW=x.y.z]  tag HEAD with it"
+	@echo "  make tag              tag HEAD with the version bump picked"
 	@echo "  make dist             dist/ur-project-<tag>.tar.gz, version baked in"
 	@echo
 	@echo "Run automatically as prerequisites (rarely invoked directly):"
@@ -1369,18 +1369,21 @@ gpg-cache-bootstrap:
 #
 # The sibling projects' sequence, but here the tag IS the version: the
 # workspace version is a placeholder (0.0.0) and version-stamp reads the tag,
-# so there is nothing to edit or commit. `bump` only picks and checks NEW.
+# so there is nothing to edit or commit. `bump` only picks and checks NEW,
+# and remembers it in .git/release-next for `tag` to use.
 #
 #     make bump [NEW=x.y.z]    NEW defaults to the next patch release
 #     make test
-#     make tag  [NEW=x.y.z]
+#     make tag                 NEW= still overrides
 #
 # Tags are the bare version, no `v` prefix: the packaging recipe fetches
 # <forge>/archive/<tag>.tar.gz, so the tag name is half the source URL.
 
 define release_new
 last="$$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)"
+next="$$(git rev-parse --git-path release-next)"
 new="$(NEW)"
+[ -n "$$new" ] || [ "$(1)" != tag ] || new="$$(cat "$$next" 2>/dev/null || true)"
 if [ -z "$$new" ]; then
     [ -n "$$last" ] || { echo "no version tag yet; pass NEW=<version>" >&2; exit 1; }
     new="$${last%.*}.$$(( $${last##*.} + 1 ))"
@@ -1401,19 +1404,21 @@ version:
 	git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1
 
 bump:
-	$(release_new)
+	$(call release_new,bump)
+	echo "$$new" > "$$next"
 	echo "next version: $$new"
-	echo "now: make test && make tag NEW=$$new"
+	echo "now: make test && make tag"
 
 test:
 	cargo test --workspace --locked
 
 tag:
-	$(release_new)
+	$(call release_new,tag)
 	if git tag --points-at HEAD | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$$'; then
 	    echo "HEAD is already tagged $$(git tag --points-at HEAD | head -1)" >&2; exit 1
 	fi
 	git tag -a "$$new" -m "release: $$new"
+	rm -f "$$next"
 	echo "tagged $$new; next: make dist"
 
 # --- dist: release source tarball with the version baked in ------
