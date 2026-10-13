@@ -332,3 +332,14 @@ fn a_seed_that_cannot_be_written_or_handed_over_leaves_nothing_behind() {
     assert!(key::apply(&plan, &api).is_err());
     assert_eq!(api.reloads.get(), 0);
 }
+
+#[test]
+fn the_seed_is_refused_because_bootstrap_assets_signs_it() {
+    let d = tempfile::tempdir().unwrap();
+    let api = Fake::new(local(d.path(), "Seed").replace(r#""kind":"native""#, r#""kind":"seed""#));
+    let snap = api.snapshot().unwrap();
+    assert_eq!(key::survey(&snap)[0].need(), Need::Seed);
+    let msg = key::plan(&snap, "Seed").unwrap_err().to_string();
+    assert!(msg.contains("bootstrap-assets"), "{msg}");
+    assert!(!d.path().join("Seed.seed").exists());
+}

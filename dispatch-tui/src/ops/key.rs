@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub struct RepoTrust {
     pub name: String,
     pub federated: bool,
+    /// The imported Seed, signed by bootstrap-assets' own key.
+    pub seed: bool,
     pub has_signing_key: bool,
     pub seed_path: Option<PathBuf>,
     /// A seed file is on disk. Together with `has_signing_key` this
@@ -34,6 +36,8 @@ pub enum Need {
     Unloaded,
     /// A mirror. Never carries a key; nothing to do.
     Mirror,
+    /// The Seed repo, keyed from bootstrap-assets/keys/ (buildroot.md).
+    Seed,
     /// The deployment gates no key directory, so this tool has no path to
     /// write to.
     Ungated,
@@ -43,6 +47,9 @@ impl RepoTrust {
     pub fn need(&self) -> Need {
         if self.federated {
             return Need::Mirror;
+        }
+        if self.seed {
+            return Need::Seed;
         }
         if self.has_signing_key {
             return Need::Ready;
@@ -105,6 +112,7 @@ pub fn survey(snap: &Snapshot) -> Vec<RepoTrust> {
             RepoTrust {
                 name: r.name.clone(),
                 federated: r.federated(),
+                seed: r.kind == "seed",
                 has_signing_key: r.trust.has_signing_key,
                 seed_on_disk: seed_path.as_deref().is_some_and(Path::exists),
                 seed_path,
@@ -160,6 +168,13 @@ pub fn plan(snap: &Snapshot, repo: &str) -> Result<Plan, Error> {
                  never hold a signing key; the daemon skips mirrors when it \
                  overlays the key directory, so the seed would sit there inert \
                  and this repo would still not publish."
+            )));
+        }
+        Need::Seed => {
+            return Err(Error::refused(format!(
+                "{repo} is the imported seed. Its packages are signed by the \
+                 bootstrap-assets key (bootstrap-assets/keys/) when they are \
+                 converted; a key minted here would sign nothing in it."
             )));
         }
         Need::Ready => {

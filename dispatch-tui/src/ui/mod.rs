@@ -548,6 +548,7 @@ fn badge(n: Need) -> (&'static str, &'static str) {
         // Neither is a problem and neither is actionable, so both take the
         // same grey as any other not-applicable cell.
         Need::Mirror => ("mirror", term::GREY),
+        Need::Seed => ("seed", term::GREY),
         Need::Ungated => ("ungated", term::GREY),
     }
 }

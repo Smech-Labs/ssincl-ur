@@ -1151,6 +1151,7 @@ fn need_word(n: Need) -> &'static str {
         Need::Unkeyed => "unkeyed",
         Need::Unloaded => "unloaded",
         Need::Mirror => "mirror",
+        Need::Seed => "seed",
         Need::Ungated => "ungated",
     }
 }

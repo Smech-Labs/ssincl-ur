@@ -19,6 +19,9 @@ pub struct Repo {
     /// carry a signing key.
     #[serde(default)]
     pub url: Option<String>,
+    /// `native`, `federated` or `seed`.
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub realizes: Option<String>,
     #[serde(default)]
