@@ -285,7 +285,9 @@ fn verify_repo(
             repo.name, root.version, counts.roots
         ),
     );
-    check_anchor(layout, repo, &meta, &root, &mut findings);
+    if let Some(n) = check_anchor(layout, repo, &meta, &root, &mut findings) {
+        note(on, n);
+    }
     flush!();
 
     if !opts.runs(Stage::Chain) {
@@ -484,21 +486,37 @@ fn verify_root_chain(
 
 /// The external reference point: what this machine's clients were told to
 /// trust. A local repo's anchor is `/etc/pkg/<name>.root.json`; a federated
-/// mirror's is the operator-pinned file the topology names.
+/// mirror's is the operator-pinned file the topology names. A mirror with
+/// none is a finding; a native repo with none is said, since nothing outside
+/// its own chain then vouches for it.
 fn check_anchor(
     layout: &deploy_env::Layout,
     repo: &topology::Repo,
     meta: &Path,
     newest: &pkg_tuf::Root,
     findings: &mut Vec<Finding>,
-) {
+) -> Option<String> {
     let anchor = if repo.url.is_some() {
         repo.trust_root_path.clone()
     } else {
         Some(layout.pkg_trust_root(&repo.name))
     };
-    let Some(anchor) = anchor.filter(|p| p.exists()) else {
-        return;
+    let Some(anchor) = anchor.clone().filter(|p| p.exists()) else {
+        let at = anchor.map_or("(no trust_root_path)".to_string(), |p| p.display().to_string());
+        if repo.url.is_some() {
+            findings.push(Finding {
+                repo: repo.name.clone(),
+                stage: Stage::Anchor,
+                subject: at,
+                detail: "this mirror has no pinned trust anchor, so nothing verifies what it syncs"
+                    .to_string(),
+            });
+            return None;
+        }
+        return Some(format!(
+            "{}: no client anchor at {at}; the chain verifies only against itself",
+            repo.name
+        ));
     };
     let bytes = match std::fs::read(&anchor) {
         Ok(b) => b,
@@ -509,7 +527,7 @@ fn check_anchor(
                 subject: anchor.display().to_string(),
                 detail: format!("the installed trust anchor is unreadable: {e}"),
             });
-            return;
+            return None;
         }
     };
     let Ok(pinned) = pkg_tuf::verify_root(&bytes, None) else {
@@ -519,7 +537,7 @@ fn check_anchor(
             subject: anchor.display().to_string(),
             detail: "the installed trust anchor is not a valid self-signed root".to_string(),
         });
-        return;
+        return None;
     };
     if pinned.version > newest.version {
         findings.push(Finding {
@@ -532,7 +550,7 @@ fn check_anchor(
                 pinned.version, newest.version
             ),
         });
-        return;
+        return None;
     }
     // An older anchor is fine -- that is what the rotation walk is for --
     // but it has to actually be the file this repo would serve at that
@@ -563,6 +581,7 @@ fn check_anchor(
             ),
         }),
     }
+    None
 }
 
 fn verify_chain(

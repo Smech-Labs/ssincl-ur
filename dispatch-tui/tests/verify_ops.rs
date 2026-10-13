@@ -857,3 +857,41 @@ fn a_hostile_repo_name_and_parse_error_are_inert_in_findings() {
         assert!(!f.detail.chars().any(char::is_control), "{f:?}");
     }
 }
+
+#[test]
+fn a_native_repo_without_a_client_anchor_is_said_but_not_a_finding() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    let mut notes = Vec::new();
+    let report = verify::run(&repo.layout(), &Options::quick(), &mut |e| {
+        if let verify::Event::Note(n) = e {
+            notes.push(n);
+        }
+    })
+    .unwrap();
+    assert!(report.clean(), "{:?}", report.repos[0].findings);
+    assert!(
+        notes.iter().any(|n| n.starts_with("Base: no client anchor at ") && n.contains("base.root.json")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_mirror_without_its_pinned_anchor_is_a_finding() {
+    let mut repo = deployment("Mirror");
+    let p = repo.layout().topology();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(
+        &p,
+        format!(
+            "[[stage_repos]]\nname = \"Mirror\"\nroot = \"{}\"\nurl = \"https://peer/r\"\n\
+             trust_root_path = \"/nonexistent\"\nkind = \"federated\"\n",
+            repo.root.display()
+        ),
+    )
+    .unwrap();
+    let report = repo.verify(Options::quick());
+    let d: Vec<&str> = report.repos[0].findings.iter().map(|f| f.detail.as_str()).collect();
+    assert!(d.iter().any(|x| x.contains("no pinned trust anchor")), "{d:?}");
+}
