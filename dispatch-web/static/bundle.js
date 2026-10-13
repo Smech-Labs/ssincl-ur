@@ -17323,7 +17323,7 @@
         { class: "topo-badges" },
         fed
           ? h("span", { class: "topo-badge federated", title: `federated: synced from ${r.url}` }, "federated")
-          : r.primary
+          : r.primary && r.realizes
           ? h("span", { class: "topo-badge primary" }, "primary")
           : null,
         r.scratch_floor
@@ -17960,7 +17960,13 @@
               ),
               insRow(
                 "primary",
-                r.primary
+                r.primary && !r.realizes
+                  ? h(
+                      "span",
+                      { class: "topo-ins-ro", title: "primary only means something on a realizer" },
+                      "stale flag: realizes nothing",
+                    )
+                  : r.primary
                   ? h("span", { class: "topo-ins-ro" }, "sole primary realizer")
                   : topoPending[stageId("p", r.name, "__primary")]
                   ? h("span", { class: "topo-ins-ro pending" }, "staged as primary")
