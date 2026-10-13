@@ -73,7 +73,7 @@ const DEFERRED_SUBPKGS: &[&str] = &["debug", "debugsrc"];
 
 /// How long one run of the mirror may spend on content before it stops
 /// starting transfers and signals the ones in flight.
-pub const DEFAULT_MAX_RUNTIME: Duration = Duration::from_secs(3 * 3600);
+pub const DEFAULT_MAX_RUNTIME: Duration = Duration::from_secs(2 * 3600);
 
 /// What the content step leaves to the metadata step or never sends.
 const EXCLUDES: &[&str] = &["--exclude=/metadata/", "--exclude=/.repo.lock", "--exclude=*.tmp.[0-9]*"];

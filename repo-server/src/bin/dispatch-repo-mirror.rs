@@ -23,7 +23,7 @@
 //! the per-repo summary.
 //!
 //! Debug payloads are deferred until every repo has flipped, and content
-//! transfers stop once --max-runtime (default three hours, 0 for none) has
+//! transfers stop once --max-runtime (default two hours, 0 for none) has
 //! passed; the next run resumes them from their partial files.
 
 use std::path::PathBuf;
