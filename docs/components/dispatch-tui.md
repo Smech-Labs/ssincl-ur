@@ -10,10 +10,14 @@ API deliberately cannot perform, or that must stay answerable when the
 daemon is the thing in doubt: signing-key provisioning into the gated
 trust key directory, cryptographic verification of the repo trees, the
 bootstrap triple-double comparison, blessing a converged generation,
-retracting and garbage-collecting builds, emergency repo maintenance past
-the converge gate, unit and socket status, and minting API tokens. Every
-ceremony is reachable both from the interactive console and as a
-non-interactive verb, so none is UI-only.
+retracting and garbage-collecting builds, rolling a package back to an
+earlier build, emergency repo maintenance past the converge gate, unit
+and socket status, and minting API tokens. Every ceremony but rollback is
+reachable both from the interactive console and as a non-interactive
+verb. Rollback is console-only on purpose: it is chosen from what the
+repo and the registry history actually hold, and a typed
+`<v>-<r> <arch>` is exactly how half a build got retracted and a
+package left with no pin.
 
 Nothing names a path: `deploy_env::Layout` (with `--root PATH` to
 re-root it) resolves the deployment, and the daemon's layout API names
@@ -26,7 +30,8 @@ the gated files. The look is shared with the other urlinux consoles; see
   `autobuilder-api`, `pkg-sign` (seed generation), `pkg-tuf` and
   `pkg-format` (reading repo metadata and manifests), `fixed-point` (the
   comparison rule), `pkg-payload` (`verify_only` for per-file hashes),
-  `repo-server` (retract and gc under the repo lock), `version-stamp`;
+  `repo-server` (retract and gc under the repo lock), `registry-git`
+  (the rollback commit), `version-stamp`;
   `rustix` for termios, poll, window size and process-group kill, and
   `libc` only for getpwnam/getgrnam. No terminal toolkit: the binary runs as
   root against key material, so its dependency graph stays inside the
@@ -63,8 +68,8 @@ dropping it, and a valued flag reads `--tip 5` or `--tip=5`. A verb that
 fails or whose check does not hold exits non-zero (`compare` unless the
 triple-double holds).
 
-The console has seven tabs, `1`-`7` or Tab to switch: Services, Maint,
-Signing, Verify, Compare, Bless, Tokens. Long work (verify, compare,
+The console has eight tabs, `1`-`8` or Tab to switch: Services, Maint,
+Signing, Verify, Compare, Bless, Tokens, Rollback. Long work (verify, compare,
 bless planning) runs on a worker thread so the keyboard stays live.
 
 ## Ceremonies
@@ -107,6 +112,28 @@ bless planning) runs on a worker thread so the keyboard stays live.
   Retract preflights that the repo's gated seed is a key its root
   enrolls; `retract-missing` refuses a build with any subpackage still on
   disk. gc's plan comes from `validate()`, the walk gc itself makes.
+- **Rollback (`ops/rollback.rs`, tab 8).** Takes a package in a
+  registry's primary repo back to an earlier build, as one action: pick
+  the repo, the package, then the build to return to from the builds the
+  repo still archives. The build being dropped is the one the repo pins,
+  or the registry's when the pin is already gone. The plan is refused
+  unless the target is complete -- every subpackage archived and on disk,
+  on every arch the dropped build was published for -- and the registry's
+  history holds a commit whose `recipes/<name>/recipe.toml` reads the
+  target's `<version>-<release>`. The plan names the client impact: the
+  subpackages an upgrade will remove (the dropped build has them, the
+  target does not) and add. Applying runs three steps in this order, each
+  skipped when already done so a re-run resumes:
+  1. the [rollback commit](../design/registry-git.md#rollback-commits)
+     restoring `recipes/<name>` from that commit;
+  2. `dispatch reconcile-pins`, run as the repo's metadata owner, then
+     `provisional_pins.json` read back: the name must now pin the target,
+     or the rollback stops there;
+  3. the dropped build retracted on every arch, noarch included, by the
+     same `retract_package_nvra` as `retract` (`x` keeps it archived).
+  The pin moves before anything is retracted, so no client ever reads a
+  pin naming a half-retracted build. Designer's journal is not touched:
+  the dropped build's acceptance stands until the recipe is bumped again.
 - **Maintenance (`ops/maint.rs`).** `detach` clears `realizes`,
   `primary` and the floor in one patch; `delete-repo` removes the repo;
   `cancel` cancels every run building into it; `quiesce` / `resume` turn
@@ -142,8 +169,8 @@ bless planning) runs on a worker thread so the keyboard stays live.
 ## Testing
 
 Integration tests per ceremony in `tests/` (`key_ops`, `verify_ops`,
-`compare_ops`, `bless_ops`, `retract_ops`, `gc_ops`, `maint_ops`,
-`services_ops`) run against temporary repo trees and fake `LayoutApi` /
+`compare_ops`, `bless_ops`, `retract_ops`, `rollback_ops`, `gc_ops`,
+`maint_ops`, `services_ops`) run against temporary repo trees and fake `LayoutApi` /
 `MaintApi` implementations; `client_uds` drives `Uds` over a real socket;
 `services_systemctl` runs the shell-outs against a stub `systemctl`, and
 `services_ops` fails when the polkit unit list drifts from the units the

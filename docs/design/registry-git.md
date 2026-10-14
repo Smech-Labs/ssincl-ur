@@ -139,6 +139,35 @@ accumulated hand edits cannot take a promotion until they are committed
 or reverted. That is deliberate. The alternative is a commit that
 silently carries someone else's work under an approver's name.
 
+## Rollback commits
+
+An operator who takes a published build back (dispatch-tui's rollback
+tab) commits the recipe it returns to. The commit restores
+`recipes/<name>` exactly as an earlier commit recorded it, and nothing
+else: never a `git revert` of the promotion, because a promotion
+commit routinely carries a whole batch and reverting it would take
+every other member back too.
+
+The content comes out of history, not the working tree: the caller
+reads the tree an earlier commit recorded under the recipe, writes it
+over the recipe directory, and commits that through the same private
+index, guards and `verify_tree` read-back as a promotion. The same
+refusals apply, the dirty pathspec included.
+
+Subject is `<recipe>: roll back to <version>-<release>`. Trailers:
+
+| Trailer | Value |
+| --- | --- |
+| `Recipe` | the recipe name |
+| `Version` | the `<version>-<release>` restored |
+| `Rolled-Back-From` | the `<version>-<release>` the registry held before |
+| `Restored-From` | the commit whose tree was restored |
+| `Repo` | the stage repo the rollback was for |
+
+**Author is the operator** running the console (the sudo user when
+there is one), **committer is `dispatch-tui`**, and the date is the
+clock: no journal decision stands behind it to replay.
+
 ## What this is not
 
 - **Not a push.** The commit lands on the checked-out branch of a local
@@ -147,6 +176,7 @@ silently carries someone else's work under an approver's name.
   is the checked-out branch, and it never restores a working tree: git
   cannot restore untracked content a promotion overwrote, so file-level
   undo stays with designer's rollback ledger.
-- **Not an un-promote.** There is no verb that takes a canonical write
-  back. Reverting a commit is a commit, and needs the same human gate
-  the promotion had.
+- **Not an un-promote.** Designer has no verb that takes a canonical
+  write back. Reverting is a commit, and needs the same human gate the
+  promotion had: that is the operator's [rollback
+  commit](#rollback-commits), not anything designer does.

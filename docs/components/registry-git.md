@@ -58,7 +58,18 @@ impl Repo {
 
     /// Working-tree files under `rels`, as a git tree stores them.
     pub fn snapshot(&self, rels: &[&Path]) -> Result<Vec<FileEntry>, Error>;
+
+    /// Commits on HEAD's history that touched `rel`, newest first.
+    pub fn history(&self, rel: &Path) -> Result<Vec<Sha>, Error>;
+
+    /// Every file commit `sha` records under `rel`. Read-only: writing
+    /// it back is the caller's (a rollback commit's) job.
+    pub fn files_at(&self, sha: &Sha, rel: &Path) -> Result<Vec<TreeFile>, Error>;
 }
+
+pub struct TreeFile { pub path: PathBuf /* registry-relative */,
+                      pub mode: String /* 100644 | 100755 | 120000 */,
+                      pub bytes: Vec<u8> /* a symlink's target */ }
 
 pub struct Message { pub subject: String, pub body: Vec<String>,
                      pub trailers: Vec<(String, String)> }
@@ -80,7 +91,8 @@ work with the same call.
   `checkout`, `reset`, `restore`, or `stash`. A registry checkout
   carries untracked content that no commit holds, so a git-level
   restore destroys work. History undo is `undo_ref`; file undo is the
-  caller's rollback record.
+  caller's rollback record. `history` and `files_at` read old trees
+  out so a caller can do that write itself.
 - **Never push, fetch, or switch branches.** One ref moves: the one
   already checked out.
 - **Never stage through the repository's index.** Every commit is built
