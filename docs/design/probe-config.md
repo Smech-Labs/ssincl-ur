@@ -175,11 +175,10 @@ ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
 # ALWAYS on for inject_floor probes, like baseline.
 [env.contract.x86_64]
 cflags = ["-fcf-protection=full"]
-# The gate for the flag above: ld reports an input object with no CET
-# property, so the AND-merge is visible at the link that performs it.
-# warning, not error -- gmp is SHSTK-only by decision and Rust and Go
-# objects carry none at all. See toolchain-flags.md.
-ldflags = ["-Wl,-z,cet-report=warning"]
+# No ldflags: -Wl,-z,cet-report belongs after the link, not on it. A
+# package that links a CET-free object with --fatal-warnings turns the
+# report into a failed link, and this tier cannot be opted out of.
+# See toolchain-flags.md.
 
 # hardening = the security floor. On for inject_floor probes UNLESS the
 # recipe sets [build] hardening = false (the bootstrap toolchain escape

@@ -176,30 +176,40 @@ aarch64 inherits the rule unchanged when it lands:
 `GNU_PROPERTY_AARCH64_FEATURE_1_AND` and AND-merges identically, so it
 belongs in `[env.contract.aarch64]`, not in the hardening block.
 
-#### The link contract needs a gate
+#### The link contract needs a gate, but not on the link line
 
 That failure mode is invisible without one. `-fcf-protection=full` is
 on the command line, the build is green, and the property is absent
 from the output; nothing in the pipeline reads the emitted note, so the
 only evidence is a binary nobody inspects.
 
-`-Wl,-z,cet-report=<level>` makes `ld` report an input object that
-carries no CET property, which puts the warning at the link that
-performs the AND-merge. It belongs in `[env.contract.<arch>]`,
-alongside the flag it guards, and it is on the link half, so it reaches
-`inject_link` probes as well as `inject_floor` ones.
+`-Wl,-z,cet-report=<level>` looks like the answer: `ld` reports an
+input object carrying no CET property, which puts the diagnostic at the
+link that performs the AND-merge. **It was tried in
+`[env.contract.x86_64].ldflags` on 2026-10-13 and reverted on
+2026-10-14.** It cannot live in the floor, for a reason that is not
+about CET at all: it is a *report*, and a package that compiles a
+deliberately CET-free translation unit and links it with
+`-Wl,--fatal-warnings` turns that report into a failed link.
 
-It starts at `warning`, not `error`. gmp marks its x86_64 asm
-SHSTK-only by decision, and Rust and Go objects carry no property at
-all -- Go emits no `.note.gnu.property` of any kind, and rustc has no
-stable `-Zcf-protection` -- so `error` would fail every one of those
-links the moment it landed. `warning` converts a silent
-distribution-wide regression into log output at no risk to the build.
-`error` becomes available once those two are resolved, not before.
+systemd is the archetype rather than an edge case. `src/boot/meson.build`
+builds sd-boot and sd-stub with `-fcf-protection=none`, because EFI
+firmware cannot use CET, and links them with `-Wl,--fatal-warnings`. At
+`=warning` the floor killed the bootloader build; at `=error` it would
+have killed it louder. And `[env.contract]` is by design the one tier a
+recipe may not relax, so there was no recipe-side escape -- the tier
+that correctly refuses to be opted out of is the wrong place for a flag
+that needs per-link exemptions.
 
-The scope follows from the probe set rather than from a rule: `cargo`
-and `go` do not opt into the link floor, so the report cannot fire
-where neither toolchain could satisfy it anyway.
+The gate belongs **after** the link: an assertion in
+`autobuilder-core::elf` that the emitted ELF carries IBT+SHSTK. That
+checks the outcome instead of the inputs, so a deliberately exempt
+object is only interesting when it actually costs the output its
+property, and no other package's linker flags can escalate it. It needs
+`elf-read` to expose `e_type` and the `.note.gnu.property` contents,
+which it does not today (`dynamic_deps`, `build_id`, `class`, `is_elf`
+only), so it is a separate piece of work rather than a one-line floor
+edit.
 
 #### PIE is a driver decision, not a flag
 

@@ -1784,21 +1784,16 @@ command = "/usr/bin/make"
     }
 
     #[test]
-    fn the_cet_gate_rides_the_contract_tier_and_stays_at_warning() {
-        // -fcf-protection=full with the property absent from the output
-        // is a green build, so the report is the only thing that
-        // notices. error would fail every Rust and Go link and every
-        // consumer of gmp's SHSTK-only asm.
+    fn the_floor_carries_no_cet_report_gate() {
+        // cet-report is a report, and a package that links a
+        // deliberately CET-free object with -Wl,--fatal-warnings turns
+        // it into a failed link -- systemd's sd-boot does exactly that
+        // (-fcf-protection=none plus --fatal-warnings), and this tier
+        // is the one a recipe may not relax. The gate belongs in a
+        // post-link ELF assertion instead.
         let env = make_env(&base_env());
         let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
-        assert!(
-            ldflags.contains("-Wl,-z,cet-report=warning"),
-            "ldflags: {ldflags}"
-        );
-        assert!(
-            !ldflags.contains("cet-report=error"),
-            "ldflags: {ldflags}"
-        );
+        assert!(!ldflags.contains("cet-report"), "ldflags: {ldflags}");
     }
 
     #[test]
@@ -1811,8 +1806,7 @@ command = "/usr/bin/make"
         let ldflags = lookup(&env, "LDFLAGS").expect("build-id survives the hardening opt-out");
         assert_eq!(
             ldflags,
-            "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs \
-             -Wl,-z,cet-report=warning",
+            "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs",
             "env: {env:?}"
         );
     }
@@ -1830,8 +1824,7 @@ command = "/usr/bin/make"
         let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
         assert_eq!(
             ldflags,
-            "-Wl,--build-id=sha1 -L/opt/lib -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs \
-             -Wl,-z,cet-report=warning -Wl,-z,relro -Wl,-z,now",
+            "-Wl,--build-id=sha1 -L/opt/lib -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now",
             "env: {env:?}"
         );
     }

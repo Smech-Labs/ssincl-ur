@@ -98,7 +98,7 @@ fn build_plan_injects_build_id_sha1_into_ldflags_by_default() {
         .iter()
         .find(|(k, _)| k == "LDFLAGS")
         .expect("LDFLAGS must be set");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,cet-report=warning -Wl,-z,relro -Wl,-z,now");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now");
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn build_plan_user_ldflags_are_appended_to_probe_default() {
         .iter()
         .find(|(k, _)| k == "LDFLAGS")
         .expect("LDFLAGS must be set");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,now -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,cet-report=warning -Wl,-z,relro -Wl,-z,now");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,-z,now -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now");
     let n = p.env.iter().filter(|(k, _)| k == "LDFLAGS").count();
     assert_eq!(n, 1);
 }
@@ -173,7 +173,7 @@ fn build_plan_hardening_opt_out_drops_security_keeps_baseline() {
     assert!(cflags.1.contains("-fcf-protection=full"));
     assert!(!cflags.1.contains("-fstack-protector-strong"));
     let ldflags = p.env.iter().find(|(k, _)| k == "LDFLAGS").expect("LDFLAGS");
-    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,cet-report=warning");
+    assert_eq!(ldflags.1, "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs");
 }
 
 #[test]

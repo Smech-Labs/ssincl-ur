@@ -121,15 +121,20 @@ ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
 # aarch64 adds -mbranch-protection=standard here, same reason.
 [env.contract.x86_64]
 cflags = ["-fcf-protection=full"]
-# The gate for the flag above. -fcf-protection=full on the command line
-# with the property absent from the output is a green build, which is
-# how CET stayed a no-op distribution-wide while every log looked
-# right; nothing in the pipeline reads the emitted note. ld does, and
-# reports an input object carrying none, so the AND-merge becomes
-# visible at the link that performs it. warning and not error: gmp
-# marks its asm SHSTK-only by decision and Rust and Go objects carry no
-# property at all, so error would fail those links at once.
-ldflags = ["-Wl,-z,cet-report=warning"]
+# No ldflags here on purpose. -Wl,-z,cet-report=<level> looks like the
+# gate this tier wants -- -fcf-protection=full with the property absent
+# from the output is otherwise a green build -- but it cannot live in
+# the floor. It is a *report*, and a package that compiles a
+# deliberately CET-free translation unit and links it with
+# -Wl,--fatal-warnings turns the report into a failed link. systemd is
+# the archetype: src/boot/meson.build builds sd-boot with
+# -fcf-protection=none (EFI firmware cannot use CET) and links it with
+# --fatal-warnings, so cet-report=warning killed the bootloader build
+# on 2026-10-14. A recipe cannot opt out either, by this tier's own
+# design. The gate belongs after the link instead, as an assertion in
+# autobuilder-core::elf that the emitted ELF carries IBT+SHSTK: it
+# checks the outcome rather than the inputs, and no other package's
+# linker flags can escalate it. See toolchain-flags.md.
 
 # hardening = the security floor. Applied to inject_floor probes UNLESS
 # the recipe sets [build] hardening = false (the bootstrap toolchain
