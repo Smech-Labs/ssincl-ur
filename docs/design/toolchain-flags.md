@@ -152,12 +152,19 @@ are linked into every executable in the distribution, so a
 *package*-scoped opt-out on glibc silently becomes a
 *distribution*-scoped one.
 
-Measured on 2026-09-10: no binary in the distribution carries IBT or
-SHSTK. `grep` built 2026-09-06 on the current floor has a property note
-with ISA fields and no CET. The cause is that chain and nothing else --
-gcc's own `crtbegin.o` does carry IBT+SHSTK, so the toolchain is
-willing; glibc's crt files, built under `[build] hardening = false`,
-are not.
+Measured on 2026-09-10: no binary in the distribution carried IBT or
+SHSTK. `grep` built 2026-09-06 on the then-current floor had a property
+note with ISA fields and no CET. The cause was that chain and nothing
+else -- gcc's own `crtbegin.o` does carry IBT+SHSTK, so the toolchain
+was willing; glibc's crt files, built under `[build] hardening = false`,
+were not.
+
+Resolved by the contract block, confirmed 2026-10-13: published glibc
+2.44-8 carries `x86 feature: IBT, SHSTK` in `libc.so.6` and in
+`Scrt1.o`, `crt1.o` and `crti.o`, and a consumer inherits it --
+`util-linux` 2.42.4-4 `/usr/bin/ldattach` is a PIE with IBT+SHSTK and
+`ISA needed: x86-64-v2`. The chain is intact. What remains is that most
+of the distribution has not been rebuilt since the floor landed.
 
 So `-fcf-protection=full` is **always applied**, on the same footing as
 `-march`, and is not reachable by `[build] hardening = false`.
@@ -168,6 +175,31 @@ aarch64 inherits the rule unchanged when it lands:
 `-mbranch-protection=standard` emits
 `GNU_PROPERTY_AARCH64_FEATURE_1_AND` and AND-merges identically, so it
 belongs in `[env.contract.aarch64]`, not in the hardening block.
+
+#### The link contract needs a gate
+
+That failure mode is invisible without one. `-fcf-protection=full` is
+on the command line, the build is green, and the property is absent
+from the output; nothing in the pipeline reads the emitted note, so the
+only evidence is a binary nobody inspects.
+
+`-Wl,-z,cet-report=<level>` makes `ld` report an input object that
+carries no CET property, which puts the warning at the link that
+performs the AND-merge. It belongs in `[env.contract.<arch>]`,
+alongside the flag it guards, and it is on the link half, so it reaches
+`inject_link` probes as well as `inject_floor` ones.
+
+It starts at `warning`, not `error`. gmp marks its x86_64 asm
+SHSTK-only by decision, and Rust and Go objects carry no property at
+all -- Go emits no `.note.gnu.property` of any kind, and rustc has no
+stable `-Zcf-protection` -- so `error` would fail every one of those
+links the moment it landed. `warning` converts a silent
+distribution-wide regression into log output at no risk to the build.
+`error` becomes available once those two are resolved, not before.
+
+The scope follows from the probe set rather than from a rule: `cargo`
+and `go` do not opt into the link floor, so the report cannot fire
+where neither toolchain could satisfy it anyway.
 
 #### PIE is a driver decision, not a flag
 

@@ -1784,6 +1784,24 @@ command = "/usr/bin/make"
     }
 
     #[test]
+    fn the_cet_gate_rides_the_contract_tier_and_stays_at_warning() {
+        // -fcf-protection=full with the property absent from the output
+        // is a green build, so the report is the only thing that
+        // notices. error would fail every Rust and Go link and every
+        // consumer of gmp's SHSTK-only asm.
+        let env = make_env(&base_env());
+        let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
+        assert!(
+            ldflags.contains("-Wl,-z,cet-report=warning"),
+            "ldflags: {ldflags}"
+        );
+        assert!(
+            !ldflags.contains("cet-report=error"),
+            "ldflags: {ldflags}"
+        );
+    }
+
+    #[test]
     fn make_probe_link_floor_omits_hardening_on_opt_out() {
         // `[build] hardening = false` drops relro/now, but the build-id
         // is a reproducibility concern, not a security one, so it stays.
@@ -1793,7 +1811,8 @@ command = "/usr/bin/make"
         let ldflags = lookup(&env, "LDFLAGS").expect("build-id survives the hardening opt-out");
         assert_eq!(
             ldflags,
-            "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs",
+            "-Wl,--build-id=sha1 -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs \
+             -Wl,-z,cet-report=warning",
             "env: {env:?}"
         );
     }
@@ -1811,7 +1830,8 @@ command = "/usr/bin/make"
         let ldflags = lookup(&env, "LDFLAGS").expect("LDFLAGS present");
         assert_eq!(
             ldflags,
-            "-Wl,--build-id=sha1 -L/opt/lib -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs -Wl,-z,relro -Wl,-z,now",
+            "-Wl,--build-id=sha1 -L/opt/lib -Wl,--hash-style=gnu -Wl,-z,pack-relative-relocs \
+             -Wl,-z,cet-report=warning -Wl,-z,relro -Wl,-z,now",
             "env: {env:?}"
         );
     }

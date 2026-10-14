@@ -121,6 +121,15 @@ ldflags = ["-Wl,--hash-style=gnu", "-Wl,-z,pack-relative-relocs"]
 # aarch64 adds -mbranch-protection=standard here, same reason.
 [env.contract.x86_64]
 cflags = ["-fcf-protection=full"]
+# The gate for the flag above. -fcf-protection=full on the command line
+# with the property absent from the output is a green build, which is
+# how CET stayed a no-op distribution-wide while every log looked
+# right; nothing in the pipeline reads the emitted note. ld does, and
+# reports an input object carrying none, so the AND-merge becomes
+# visible at the link that performs it. warning and not error: gmp
+# marks its asm SHSTK-only by decision and Rust and Go objects carry no
+# property at all, so error would fail those links at once.
+ldflags = ["-Wl,-z,cet-report=warning"]
 
 # hardening = the security floor. Applied to inject_floor probes UNLESS
 # the recipe sets [build] hardening = false (the bootstrap toolchain
