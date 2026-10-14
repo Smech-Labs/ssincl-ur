@@ -16,10 +16,23 @@ pub struct Repo {
     /// exactly what this field links together.
     #[serde(default)]
     pub buildroot_repo: Option<String>,
+    #[serde(default)]
+    pub realizes: Option<String>,
+    /// The one realizing repo whose `provisional_pins.json` the registry drives.
+    #[serde(default)]
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Registry {
+    pub name: String,
+    pub local_path: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Topology {
+    #[serde(default)]
+    pub registries: Vec<Registry>,
     #[serde(default)]
     pub stage_repos: Vec<Repo>,
 }
@@ -27,6 +40,13 @@ pub struct Topology {
 impl Topology {
     pub fn get(&self, name: &str) -> Option<&Repo> {
         self.stage_repos.iter().find(|r| r.name == name)
+    }
+
+    /// The registry `repo` is the primary realization of: the only pairing
+    /// in which the registry decides what the repo pins.
+    pub fn primary_registry(&self, repo: &Repo) -> Option<&Registry> {
+        let reg = repo.realizes.as_deref().filter(|_| repo.primary)?;
+        self.registries.iter().find(|r| r.name == reg)
     }
 }
 

@@ -32,6 +32,8 @@ fixed-point = { path = "../fixed-point" }
 pkg-payload = { path = "../pkg-payload" }
 # Retract and gc under the dispatcher's own repo lock, not a second writer.
 repo-server = { path = "../repo-server" }
+# The rollback commit, through the same guarded private index promotions use.
+registry-git = { path = "../registry-git" }
 sha2 = { workspace = true }
 toml = { workspace = true }
 version-stamp = { path = "../version-stamp" }
@@ -41,7 +43,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 # No terminal toolkit (runs as root); libc only for getpwnam/getgrnam and O_NOFOLLOW.
 libc = { workspace = true }
-rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"] }
+rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios", "thread"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

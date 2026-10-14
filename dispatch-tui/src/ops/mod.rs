@@ -4,6 +4,7 @@ pub mod gc;
 pub mod key;
 pub mod maint;
 pub mod retract;
+pub mod rollback;
 pub mod services;
 pub mod tokens;
 pub mod topology;

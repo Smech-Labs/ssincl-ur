@@ -31,6 +31,9 @@ pub enum Error {
     #[error("repo-server: {0}")]
     Repo(#[from] repo_server::Error),
 
+    #[error("registry: {0}")]
+    Registry(#[from] registry_git::Error),
+
     /// A preflight check said no. Carries the operator-facing reason and,
     /// where one exists, the thing to do instead.
     #[error("{reason}")]

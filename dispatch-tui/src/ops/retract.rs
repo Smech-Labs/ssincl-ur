@@ -119,7 +119,7 @@ pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
         .collect())
 }
 
-fn pkg_meta_keys(path: &Path, at: &[&str]) -> Result<BTreeSet<String>, Error> {
+pub(crate) fn pkg_meta_keys(path: &Path, at: &[&str]) -> Result<BTreeSet<String>, Error> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
