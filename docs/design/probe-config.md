@@ -46,7 +46,7 @@ The flags fall into four buckets, and all four argue for one file:
 | Bucket | Examples | Problem when hardcoded |
 |---|---|---|
 | FHS install paths | `--prefix=/usr`, `--sysconfdir=/etc`, `--localstatedir=/var`, `--libdir` | Triplicated across autotools/cmake/meson in three syntaxes; a layout change touches N crates |
-| Reproducibility | `-ffile-prefix-map`, `-frandom-seed=0`, `-Wl,--build-id=sha1`, `AR=ar -D`/`RANLIB=ranlib -D` | Injected inconsistently -- only autotools sets the CFLAGS/LDFLAGS pair; each language probe invents its own env |
+| Reproducibility | `-fmacro-prefix-map`, `-frandom-seed=0`, `-Wl,--build-id=sha1`, `AR=ar -D`/`RANLIB=ranlib -D` | Injected inconsistently -- only autotools sets the CFLAGS/LDFLAGS pair; each language probe invents its own env |
 | Hermeticity | `--offline`, `--no-audit`, `--ignore-scripts`, `--no-daemon`, `--no-build-isolation` | Per-probe, but identical intent; no single audit point for "is the build network-free" |
 | Tuning | `-j4`, `-g -O2` | Bare literals; no distribution-wide knob |
 
@@ -147,7 +147,7 @@ GOAMD64 = "v2"
 # default tail but keeps the prepend). VALUES governed by
 # toolchain-flags.md. See "Environment layering".
 [env.repro]
-cflags_prepend  = ["-ffile-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_prepend  = ["-fmacro-prefix-map=$src=.", "-frandom-seed=0"]
 cflags_default  = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 
@@ -366,11 +366,15 @@ args    = ["$jobs_flag", "AR=ar -D", "RANLIB=ranlib -D", "$probe_args"]
 
 [probe.make.install]
 command = "/usr/bin/make"
-# $probe_args_vars: the VAR=value subset of recipe probe_args (see
-# "Reserved runtime variables"). DESTDIR after, so a stray DESTDIR= in
-# probe_args can't shadow staging (last make assignment wins).
-args = ["AR=ar -D", "RANLIB=ranlib -D", "$probe_args_vars",
-        "DESTDIR=$staging", "install"]
+# $probe_args_files first: the makefile-selection flag, so `make
+# install` runs the same makefile the build phase did -- without it a
+# [build] makefile = "Makefile.custom" package builds from its driver
+# and installs from upstream's Makefile. $probe_args_vars: the
+# VAR=value subset of recipe probe_args (see "Reserved runtime
+# variables"). DESTDIR after, so a stray DESTDIR= in probe_args can't
+# shadow staging (last make assignment wins).
+args = ["$probe_args_files", "AR=ar -D", "RANLIB=ranlib -D",
+        "$probe_args_vars", "DESTDIR=$staging", "install"]
 ```
 
 ```toml
@@ -492,12 +496,13 @@ A small, deliberately non-Turing-complete substitution. Lives in
 
 ### Splat tokens
 
-Four tokens expand to *zero or more* arguments rather than one word:
+Five tokens expand to *zero or more* arguments rather than one word:
 
 | Token | Expands to |
 |---|---|
 | `$probe_args` | every entry of the recipe's `[probe_args].<this-probe>`, each its own shell word |
 | `$probe_args_vars` | the `VAR=value`-shaped subset of `$probe_args` (no leading `-`, contains `=`) -- the make-install propagation rule, now data |
+| `$probe_args_files` | the makefile-selection subset of `$probe_args` (`-f`/`--file`/`--makefile`, separate or joined or `=`-joined) -- the install phase re-extracts what `[build] makefile` prepended, so build and install run the same makefile |
 | `$jobs_flag` | `-j<jobs>` when not serial, nothing when serial (autotools/make) |
 | `$jobs_serial` | `-j 1` (two words) only when serial, nothing otherwise (meson: ninja is parallel by default, constrained only under serial) |
 

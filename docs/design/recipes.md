@@ -492,9 +492,16 @@ source = ["dev"]
 bin = ["data", "other-pkg/lib"]
 
 [probes]
-# Probe names to skip even when their applies() predicate is true on
-# this tree; the next-highest applying probe wins. Names matching no
-# applying probe are silently ignored.
+# preferred: force this probe to win even when a higher-precedence one
+#   also applies. It must still apply: if it does not, or it is listed
+#   in `disabled` below, the build is a hard error rather than a
+#   fallback to precedence -- a silent fallback would defeat the point,
+#   which is usually to dodge a green-but-wrong default. An empty
+#   string is rejected at parse time.
+# disabled: probe names to skip even when their applies() predicate is
+#   true on this tree; the next-highest applying probe wins. Names
+#   matching no applying probe are silently ignored.
+preferred = "make"
 disabled = ["autotools"]
 
 [probe_args]
