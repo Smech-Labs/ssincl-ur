@@ -11433,6 +11433,134 @@
   const CONTENTS_ENTRY_RE =
     /^(\[[^\]]*\] {2})([dlcbps-][rwxsStT-]{9})( )(\d+:\d+)( +)(\d+|-)( {2})(.+)$/;
   const CONTENTS_HEADER_RE = /^\[[^\]]*\] {2}(\S+) \S+\.\S+ {2}\(\d+ files/;
+  // The header's "  requires:  a, b, c" relation lines.
+  const CONTENTS_REL_RE = /^( {2}(?:requires|provides|conflicts): +)(.*)$/;
+  const DEP_ENTRY_RE = /^([a-z][a-z0-9_-]*):(\S+)(.*)$/;
+  const DEP_NAMESPACES = new Set(["soname", "package", "interp", "pkgconfig", "perl", "perlapi", "rustlib"]);
+
+  // One relation line, one capability per line, aligned under the first.
+  // Each capability is colored by namespace and links to where it leads:
+  // a require or conflict to its provider (resolved later by
+  // resolveDepProviders), a provide to whoever requires it.
+  function renderDepRelation(label, list) {
+    const span = h("span", { class: "c-rel" });
+    span.appendChild(h("span", { class: "c-meta" }, label));
+    const entries = list.split(", ");
+    const indent = "\n" + " ".repeat(label.length);
+    const provides = label.trim() === "provides:";
+    entries.forEach((entry, i) => {
+      if (i) span.appendChild(document.createTextNode(indent));
+      const m = DEP_ENTRY_RE.exec(entry);
+      if (!m) {
+        span.appendChild(h("span", { class: "c-meta" }, entry));
+        return;
+      }
+      const [, ns, name, constraint] = m;
+      const cap = renderDepCap(ns, name, provides);
+      span.appendChild(cap);
+      if (constraint) span.appendChild(h("span", { class: "c-meta" }, constraint));
+      if (cap.dataset.depNs && ns !== "package") {
+        span.appendChild(h("span", { class: "dep-provider", "data-for": `${ns}:${name}` }));
+      }
+    });
+    return span;
+  }
+
+  function renderDepCap(ns, name, provides) {
+    const cls = `dep dep-${DEP_NAMESPACES.has(ns) ? ns : "other"}`;
+    const text = h("span", null, h("span", { class: "dep-ns" }, `${ns}:`), name);
+    if (provides) {
+      return h("a", {
+        class: cls,
+        href: searchHash({ q: name, kind: "requires" }),
+        title: `who requires ${ns}:${name}`,
+      }, text);
+    }
+    if (ns === "package") {
+      const slash = name.indexOf("/");
+      const pkg = slash === -1 ? name : name.slice(0, slash);
+      return h("a", {
+        class: cls,
+        href: searchHash({ q: pkg, kind: "package" }),
+        "data-dep-ns": ns,
+        "data-dep-name": name,
+      }, text);
+    }
+    // interp: is satisfied by a shipped file, and file search is not exact
+    // enough to name the owner, so it stays a search link.
+    const kind = ns === "interp" ? "file" : "provides";
+    const a = h("a", { class: cls, href: searchHash({ q: name, kind }) }, text);
+    if (kind === "file") return a;
+    a.dataset.depNs = ns;
+    a.dataset.depName = name;
+    return a;
+  }
+
+  // Requires resolve through the search index, cached across modal opens.
+  // A prefix hit for a longer name must not pass for the provider, so only
+  // exact (namespace, name) matches count; the pinned build wins, else the
+  // newest. Unresolved entries keep their search link.
+  const depProviderCache = new Map();
+  function lookupDepProviders(ns, name) {
+    const key = `${ns}:${name}`;
+    if (depProviderCache.has(key)) return depProviderCache.get(key);
+    const pkg = ns === "package" ? name.split("/")[0] : null;
+    const p = new URLSearchParams();
+    p.set("q", pkg || name);
+    p.set("kind", pkg ? "package" : "provides");
+    p.set("limit", "50");
+    const pr = fetchSearch(p.toString()).then((res) => {
+      if (!res.ok) return [];
+      const hits = (res.data.groups || []).flatMap((g) => g.hits || []);
+      const exact = pkg
+        ? hits.filter((x) => x.package === pkg)
+        : hits.filter((x) => x.namespace === ns && x.text === name);
+      const best = new Map();
+      for (const x of exact) {
+        const cur = best.get(x.package);
+        if (!cur || (x.pinned && !cur.pinned)) best.set(x.package, x);
+      }
+      return [...best.values()];
+    });
+    depProviderCache.set(key, pr);
+    return pr;
+  }
+
+  async function resolveDepProviders(root) {
+    const links = [...root.querySelectorAll("a[data-dep-ns]")];
+    let next = 0;
+    const worker = async () => {
+      while (next < links.length) {
+        const a = links[next++];
+        const ns = a.dataset.depNs;
+        const name = a.dataset.depName;
+        const found = await lookupDepProviders(ns, name);
+        if (!found.length) continue;
+        if (ns === "package") {
+          const x = found[0];
+          const sub = name.includes("/") ? name.slice(name.indexOf("/") + 1) : null;
+          a.href = nvrHref(x.package, x.version, x.release, x.repo, sub);
+          a.title = `${x.package}-${x.version}-${x.release} in ${x.repo}`;
+          continue;
+        }
+        let slot = a.nextSibling;
+        while (slot && !(slot.dataset && slot.dataset.for === `${ns}:${name}`)) slot = slot.nextSibling;
+        if (!slot) continue;
+        slot.appendChild(h("span", { class: "c-meta" }, "  <- "));
+        found.forEach((x, i) => {
+          if (i) slot.appendChild(document.createTextNode(" "));
+          const sub = (x.subpkgs || [])[0];
+          slot.appendChild(h("a", {
+            class: found.length > 1 ? "dep-prov dep-prov-multi" : "dep-prov",
+            href: nvrHref(x.package, x.version, x.release, x.repo, sub),
+            title: `${x.package}-${x.version}-${x.release} in ${x.repo}` +
+              (found.length > 1 ? " (more than one package provides this)" : ""),
+          }, sub ? `${x.package}/${sub}` : x.package));
+        });
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+  }
 
   // The 10-char mode word: muted baseline, with per-char highlights for
   // the type char and the risk bits (setuid/setgid, group/world write).
@@ -11515,7 +11643,12 @@
       const m = CONTENTS_ENTRY_RE.exec(line);
       if (!m) {
         const hdr = CONTENTS_HEADER_RE.exec(line);
-        if (hdr) {
+        const rel = CONTENTS_REL_RE.exec(line);
+        if (rel) {
+          flushPlain();
+          frag.appendChild(renderDepRelation(rel[1], rel[2]));
+          plain = "\n";
+        } else if (hdr) {
           pkg = hdr[1];
           flushPlain();
           frag.appendChild(h("span", { class: "c-hdr" }, line));
@@ -11653,6 +11786,7 @@
         .then((text) => {
           clear(modal.body);
           modal.body.appendChild(contentsFragment(text, name));
+          resolveDepProviders(modal.body);
         })
         .catch((e) => {
           modal.body.textContent = `(contents fetch failed: ${e})`;

@@ -1852,6 +1852,22 @@ a.modal-close:hover { background: rgba(0, 0, 0, 0.08); color: var(--fg); }
 .fa-sz1 { color: var(--warn); }
 .fa-sz10 { color: #d2570f; font-weight: 600; }
 .fa-sz100 { color: var(--fail); font-weight: 600; }
+/* Header relations (requires / provides / conflicts), one capability per
+   line, hued by namespace in the file palette's families: soname the lib
+   purple, pkgconfig the dev orange, interp the script green. */
+.contents-body a.dep, .contents-body a.dep-prov { text-decoration: none; }
+.contents-body a.dep:hover, .contents-body a.dep-prov:hover { text-decoration: underline; }
+.dep .dep-ns { opacity: 0.65; }
+.dep-soname { color: #6f42c1; }
+.dep-package { color: #1d4ed8; }
+.dep-interp { color: #4f8a10; }
+.dep-pkgconfig { color: #bc4c00; }
+.dep-perl { color: #0a8f7b; }
+.dep-perlapi { color: #7a4d05; }
+.dep-rustlib { color: #b7410e; }
+.dep-other { color: var(--fg); }
+.dep-prov { color: var(--fg); }
+.dep-prov-multi { color: var(--warn); font-weight: 600; }
 
 /* Action dialogs: modal replacements for window.prompt / confirm /
    alert (token paste, abandon / retire / reject reasons, mutation
