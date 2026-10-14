@@ -37,7 +37,7 @@ mod plumbing;
 mod repo;
 
 pub use message::{Message, parse_trailers};
-pub use repo::{Head, Repo};
+pub use repo::{Head, Repo, TreeFile};
 
 /// A commit or tree object id, as git printed it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -929,3 +929,77 @@ fn verify_frames_empty_binary_and_large_blobs_by_size() {
     let err = repo.verify_tree(&sha, &paths).unwrap_err();
     assert!(err.to_string().contains("b-binary"), "{err}");
 }
+
+#[test]
+fn history_lists_the_commits_that_touched_a_recipe_newest_first() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let paths = [Path::new("recipes/zlib")];
+    let mut shas = Vec::new();
+    for v in ["1.3.1", "1.3.2"] {
+        let head = repo.preflight(&paths, &[]).unwrap();
+        promote(&root, "zlib", v);
+        shas.push(
+            repo.commit(&paths, &msg(&format!("zlib: {v}-1")), &approver(), &service(), &when(), &head)
+                .unwrap(),
+        );
+    }
+    let curl = [Path::new("recipes/curl")];
+    let head = repo.preflight(&curl, &[]).unwrap();
+    promote(&root, "curl", "8.19.0");
+    repo.commit(&curl, &msg("curl: 8.19.0-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let got = repo.history(Path::new("recipes/zlib")).unwrap();
+    assert_eq!(got.len(), 3, "two promotions and the seed");
+    assert_eq!(got[0], shas[1]);
+    assert_eq!(got[1], shas[0]);
+    assert!(repo.history(Path::new("recipes/nothing")).unwrap().is_empty());
+    assert!(repo.history(Path::new("../escape")).is_err());
+}
+
+#[test]
+fn files_at_reads_an_old_tree_back_without_touching_the_working_tree() {
+    let (_tmp, root) = fixture();
+    let repo = Repo::discover(&root).unwrap().unwrap();
+    let seed = repo.history(Path::new("recipes/zlib")).unwrap()[0].clone();
+    let paths = [Path::new("recipes/zlib")];
+    let head = repo.preflight(&paths, &[]).unwrap();
+    promote(&root, "zlib", "1.3.2");
+    write(&root, "recipes/zlib/patches/0001-fix.patch", "--- a\n+++ b\n");
+    repo.commit(&paths, &msg("zlib: 1.3.2-1"), &approver(), &service(), &when(), &head)
+        .unwrap();
+
+    let old = repo.files_at(&seed, Path::new("recipes/zlib")).unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].path, Path::new("recipes/zlib/recipe.toml"));
+    assert_eq!(old[0].mode, "100644");
+    assert_eq!(old[0].bytes, b"name = \"zlib\"\nversion = \"1.3.0\"\n");
+    assert!(
+        std::fs::read_to_string(root.join("recipes/zlib/recipe.toml"))
+            .unwrap()
+            .contains("1.3.2"),
+        "reading history leaves the working tree alone"
+    );
+    let now = repo.files_at(&repo.head().unwrap().sha, Path::new("recipes/zlib")).unwrap();
+    assert_eq!(now.len(), 2);
+    assert!(repo.files_at(&seed, Path::new("recipes/curl")).unwrap().is_empty());
+}
+
+#[test]
+fn files_at_strips_the_registry_prefix_when_registries_share_a_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("all");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    write(&top, "base/recipes/zlib/recipe.toml", "v1\n");
+    write(&top, "common/recipes/zlib/recipe.toml", "other\n");
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "seed"]);
+    let repo = Repo::discover(&top.join("base")).unwrap().unwrap();
+    let sha = repo.history(Path::new("recipes/zlib")).unwrap()[0].clone();
+    let files = repo.files_at(&sha, Path::new("recipes/zlib")).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, Path::new("recipes/zlib/recipe.toml"));
+    assert_eq!(files[0].bytes, b"v1\n");
+}

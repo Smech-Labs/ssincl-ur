@@ -34,6 +34,17 @@ pub(crate) struct FileEntry {
     pub(crate) bytes: Vec<u8>,
 }
 
+/// One file as a commit records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeFile {
+    /// Registry-root-relative.
+    pub path: PathBuf,
+    /// `100644`, `100755` or `120000`.
+    pub mode: String,
+    /// File content, or for a symlink its target.
+    pub bytes: Vec<u8>,
+}
+
 type TrailerList = Vec<(String, String)>;
 
 const MODE_FILE: &str = "100644";
@@ -420,6 +431,39 @@ impl Repo {
             }
         }
         Ok(())
+    }
+
+    /// Commits on HEAD's history that touched `rel`, newest first.
+    pub fn history(&self, rel: &Path) -> Result<Vec<Sha>, Error> {
+        let path = path_str(&self.repo_rel(rel)?);
+        let run = self.git.run(&["rev-list", "HEAD", "--", &path], &[], None)?;
+        Ok(run.text().lines().map(|l| Sha(l.to_string())).collect())
+    }
+
+    /// Every file commit `sha` records under `rel`, registry-relative.
+    pub fn files_at(&self, sha: &Sha, rel: &Path) -> Result<Vec<TreeFile>, Error> {
+        let path = path_str(&self.repo_rel(rel)?);
+        let listed = self
+            .git
+            .run(&["ls-tree", "-r", "-z", sha.checked()?, "--", &path], &[], None)?;
+        let in_tree = parse_ls_tree_z(&listed.stdout);
+        let paths: Vec<String> = in_tree.keys().cloned().collect();
+        let mut blobs = self.read_blobs(sha, &paths)?;
+        in_tree
+            .into_iter()
+            .map(|(p, (mode, _))| {
+                let bytes = blobs.remove(&p).ok_or_else(|| Error::Verify {
+                    sha: sha.clone(),
+                    path: p.clone(),
+                    reason: "listed in the tree but no blob read back".into(),
+                })?;
+                let path = Path::new(&p)
+                    .strip_prefix(&self.prefix)
+                    .map_err(|_| Error::PathEscapes(PathBuf::from(&p)))?
+                    .to_path_buf();
+                Ok(TreeFile { path, mode, bytes })
+            })
+            .collect()
     }
 
     fn read_blobs(
