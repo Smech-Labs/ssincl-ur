@@ -3,6 +3,7 @@
 pub mod bless;
 pub mod compare;
 pub mod maint;
+pub mod rollback;
 pub mod services;
 pub mod tokens;
 pub mod verify;
@@ -23,6 +24,7 @@ enum Tab {
     Compare,
     Bless,
     Tokens,
+    Rollback,
 }
 
 pub struct App<'a> {
@@ -34,6 +36,7 @@ pub struct App<'a> {
     maint: maint::Maint,
     services: services::Services,
     tokens: tokens::Tokens,
+    rollback: rollback::Rollback,
     layout: deploy_env::Layout,
     socket: String,
     rows: Vec<RepoTrust>,
@@ -73,6 +76,7 @@ impl<'a> App<'a> {
             maint: maint::Maint::new(),
             services: services::Services::new(),
             tokens: tokens::Tokens::new(),
+            rollback: rollback::Rollback::new(layout.clone()),
             layout,
             socket,
             rows: Vec::new(),
@@ -118,6 +122,7 @@ impl<'a> App<'a> {
             self.verify.pump();
             self.compare.pump();
             self.bless.pump(self.api);
+            self.rollback.pump();
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
@@ -134,7 +139,10 @@ impl<'a> App<'a> {
     }
 
     fn busy(&self) -> bool {
-        self.verify.running() || self.compare.running() || self.bless.running()
+        self.verify.running()
+            || self.compare.running()
+            || self.bless.running()
+            || self.rollback.running()
     }
 
     /// Act on one key; true when it quits the console.
@@ -143,6 +151,10 @@ impl<'a> App<'a> {
         // it sees every key but Tab before the console-wide bindings do.
         if self.tab == Tab::Tokens && k != Key::Char('\t') {
             return self.tokens.key(k, &self.layout.keys()) == tokens::Outcome::Quit;
+        }
+        if self.tab == Tab::Rollback && self.rollback.typing() && k != Key::Char('\t') {
+            self.rollback.key(k, self.api.as_layout());
+            return false;
         }
         match k {
             Key::Char('\t') => {
@@ -153,7 +165,8 @@ impl<'a> App<'a> {
                     Tab::Verify => Tab::Compare,
                     Tab::Compare => Tab::Bless,
                     Tab::Bless => Tab::Tokens,
-                    Tab::Tokens => Tab::Services,
+                    Tab::Tokens => Tab::Rollback,
+                    Tab::Rollback => Tab::Services,
                 };
                 self.enter_tab();
                 return false;
@@ -188,6 +201,11 @@ impl<'a> App<'a> {
             }
             Key::Char('7') => {
                 self.tab = Tab::Tokens;
+                return false;
+            }
+            Key::Char('8') => {
+                self.tab = Tab::Rollback;
+                self.enter_tab();
                 return false;
             }
             _ => {}
@@ -234,6 +252,15 @@ impl<'a> App<'a> {
                 // escape sequence than an intent to leave.
                 Key::Esc if !self.compare.running() => return true,
                 _ => self.compare.key(k),
+            }
+            return false;
+        }
+        if self.tab == Tab::Rollback {
+            match k {
+                // The dialog's own n/Esc closes it first, so a quit
+                // keystroke can never double as consent to roll back.
+                Key::Char('q') if !self.rollback.running() && !self.rollback.armed() => return true,
+                _ => self.rollback.key(k, self.api.as_layout()),
             }
             return false;
         }
@@ -286,6 +313,7 @@ impl<'a> App<'a> {
             Tab::Services => self.services.enter(&self.layout),
             Tab::Compare => self.compare.enter(),
             Tab::Bless => self.bless.enter(),
+            Tab::Rollback => self.rollback.enter(),
             _ => {}
         }
     }
@@ -368,6 +396,11 @@ impl<'a> App<'a> {
         if self.tab == Tab::Bless {
             self.bless.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.bless.keys(w)));
+            return s;
+        }
+        if self.tab == Tab::Rollback {
+            self.rollback.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.rollback.keys(w)));
             return s;
         }
         if self.tab == Tab::Tokens {
@@ -509,6 +542,7 @@ impl<'a> App<'a> {
             (Tab::Compare, "5 compare"),
             (Tab::Bless, "6 bless"),
             (Tab::Tokens, "7 tokens"),
+            (Tab::Rollback, "8 rollback"),
         ]
         .into_iter()
         .map(|(tab, name)| (name, self.tab == tab))
@@ -2158,6 +2192,7 @@ mod shell_tests {
             Tab::Compare,
             Tab::Bless,
             Tab::Tokens,
+            Tab::Rollback,
             Tab::Services,
             Tab::Maint,
             Tab::Signing,
@@ -2172,6 +2207,8 @@ mod shell_tests {
             ('4', Tab::Verify),
             ('5', Tab::Compare),
             ('6', Tab::Bless),
+            ('8', Tab::Rollback),
+            // Last: the tokens form takes the digits as input.
             ('7', Tab::Tokens),
         ] {
             assert!(!a.handle(Key::Char(k)));
@@ -2189,7 +2226,7 @@ mod shell_tests {
         assert_eq!(a.tab, Tab::Tokens);
         assert!(a.handle(Key::Esc));
         assert!(!a.handle(Key::Char('\t')));
-        assert_eq!(a.tab, Tab::Services);
+        assert_eq!(a.tab, Tab::Rollback);
     }
 
     #[test]
