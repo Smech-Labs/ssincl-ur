@@ -2335,6 +2335,8 @@ button.act.gated.ok {
   cursor: help;
 }
 button.act.gated:hover { border-color: var(--border); }
+/* Gates still being checked: neither verdict yet. */
+button.act.gated.gate-pending { cursor: progress; }
 
 /* Convergence view */
 .health {

@@ -1403,7 +1403,14 @@
   // (GET /designer/v1/proposal-gates), never from re-deriving the gates
   // here: a preview that disagrees with the accept is worse than none,
   // because it greys the wrong rows and green-lights the ones that fail.
+  //
+  // `null` while a refresh is in flight: the views no longer wait for it
+  // (on a big staged closure the sweep is seconds), so a button drawn in
+  // that window is a placeholder that `whenGatesKnown` swaps for the real
+  // one -- neither a grey nor a green can be drawn on an unknown.
   let proposalGates = new Map();
+  let proposalGatesLoad = Promise.resolve();
+  let proposalGatesSeq = 0;
 
   // What the soname-abi explanation needs to turn the soname a refusal
   // names into the closure member that ships it: closure -> soname ->
@@ -1426,21 +1433,34 @@
   // without the route. Unknown must render as "not known to be blocked":
   // a wrong grey blocks work that would have succeeded, while a missing
   // grey costs one click and the error that was already there.
-  async function refreshProposalGates(closureName, designerRes) {
+  function refreshProposalGates(closureName, designerRes) {
     const q = closureName ? `?closure=${encodeURIComponent(closureName)}` : "";
-    try {
-      const r = await apiGet(`/designer/v1/proposal-gates${q}`);
-      const m = new Map();
-      for (const g of (r && r.gates) || []) m.set(g.proposal_id, g);
-      proposalGates = m;
-    } catch (_e) {
-      proposalGates = new Map();
-    }
+    const seq = ++proposalGatesSeq;
+    proposalGates = null;
     // Armed, not loaded. See `ensureGateContext`.
     gateContextLoad = null;
     gateContextRes = designerRes || null;
     designerNames = new Map();
     sonameProviders = new Map();
+    proposalGatesLoad = (async () => {
+      let m = new Map();
+      try {
+        const r = await apiGet(`/designer/v1/proposal-gates${q}`);
+        for (const g of (r && r.gates) || []) m.set(g.proposal_id, g);
+      } catch (_e) {
+        m = new Map();
+      }
+      // A newer refresh owns the map; this answer is for a page left behind.
+      if (seq === proposalGatesSeq) proposalGates = m;
+    })();
+    return proposalGatesLoad;
+  }
+
+  // Run `fn` once the in-flight refresh (and any that superseded it) has
+  // landed.
+  function whenGatesKnown(fn) {
+    const wait = proposalGatesLoad;
+    wait.then(() => (proposalGates ? fn() : whenGatesKnown(fn)));
   }
 
   // The context is loaded only when a gated button is actually drawn.
@@ -1471,7 +1491,7 @@
     const { names, closureOf } = await designerIndex(designerRes);
     designerNames = names;
     const want = new Set();
-    for (const g of proposalGates.values()) {
+    for (const g of (proposalGates || new Map()).values()) {
       const c = closureOf.get(g.target_id);
       if (c) want.add(c);
     }
@@ -1698,14 +1718,12 @@
   // `afterDecide` is handed the decision that landed.
   function proposalDecideButtons(proposalId, afterDecide, titles) {
     const t = titles || {};
-    const gate = proposalGates.get(proposalId) || null;
     const decide = (body) =>
       apiPost(`/designer/v1/proposals/${encodeURIComponent(proposalId)}/decide`, body);
     const after = (d) => afterDecide && (() => afterDecide(d));
-    return [
-      // withdraw and reject stay live: neither writes to the canonical
-      // tree, so a gated candidate is still one an operator may drop.
-      gate
+    const approve = () => {
+      const gate = proposalGates.get(proposalId) || null;
+      return gate
         ? gatedBtn(
             "approve",
             "ok",
@@ -1713,7 +1731,26 @@
             (reason) => decide({ decision: "approve", abi_override: reason }),
             after("approve"),
           )
-        : decideBtn("approve", "ok", () => decide({ decision: "approve" }), after("approve"), t.approve),
+        : decideBtn("approve", "ok", () => decide({ decision: "approve" }), after("approve"), t.approve);
+    };
+    let approveEl;
+    if (proposalGates) {
+      approveEl = approve();
+    } else {
+      approveEl = h(
+        "button",
+        { class: "act ok gated gate-pending", "aria-disabled": "true", title: "checking promotion gates..." },
+        "approve",
+      );
+      const placeholder = approveEl;
+      whenGatesKnown(() => {
+        if (placeholder.parentNode) placeholder.replaceWith(approve());
+      });
+    }
+    return [
+      // withdraw and reject stay live: neither writes to the canonical
+      // tree, so a gated candidate is still one an operator may drop.
+      approveEl,
       decideBtn("withdraw", "mid", () => decide({ decision: "withdraw" }), after("withdraw"), t.withdraw),
       decideBtn("reject", "no", async () => {
         const v = await modalForm({
@@ -7824,7 +7861,7 @@
     slot.appendChild(renderLoading());
     // Unfiltered: this page's pending-proposal table spans every closure.
     const dz = fetchDesigner();
-    await refreshProposalGates(null, dz);
+    refreshProposalGates(null, dz);
     await loadDesignerInto(slot, renderDesigner, dz);
     return root;
   }
@@ -7874,7 +7911,8 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
     const dzp = fetchDesigner();
-    const [dz] = await Promise.all([dzp, refreshProposalGates(name, dzp)]);
+    refreshProposalGates(name, dzp);
+    const dz = await dzp;
     clear(slot);
     if (!dz.ok) {
       slot.appendChild(
@@ -9701,7 +9739,7 @@
       // Same gate answer the closure list greyed its button on, so the
       // detail page an operator clicks through to does not disagree with
       // the row they clicked.
-      reads.push(refreshProposalGates(d.closure_name));
+      refreshProposalGates(d.closure_name);
       // The target repo's baseline package-check counts -- the build a
       // promotion would replace. The dispatcher keys it by the canonical
       // N-V-R (+ registry, == repo 1:1). Proxied + viewer-gated; degrades
@@ -9722,7 +9760,8 @@
           (e) => { testing.error = String((e && e.message) || e); },
         ));
       }
-      // The four reads are independent; each settles its own slot.
+      // The reads are independent; each settles its own slot. The gate
+      // refresh is not among them: its approve fills itself in.
       await Promise.all(reads);
       clear(slot);
       // In-place contents modal for the build-outputs subpackages. The
