@@ -69,7 +69,7 @@ pub struct ApiState {
     /// `proposal-gates` before it renders, so without this each page paid for
     /// a fresh walk of every stage repo in the stack. Entries are dropped as
     /// soon as their repos move; see [`crate::decision::GatePreviewCache`].
-    pub gate_cache: Mutex<crate::decision::GatePreviewCache>,
+    pub gate_cache: Mutex<GateState>,
     /// This instance's commit identity: the committer every promotion
     /// commit carries. The author comes from the approver's token, per
     /// request. `Config::git.committer()` fills it.
@@ -84,6 +84,23 @@ pub struct ApiState {
     /// good view.
     pub registry_refresh: Option<RegistryRefresh>,
     pub registry_cache: Mutex<Option<(Instant, Arc<RegistryView>)>>,
+}
+
+/// The gate-preview cache and the last `proposal-gates` answer, under one
+/// lock so a decide can void the answer it outdated.
+#[derive(Default)]
+pub struct GateState {
+    pub cache: crate::decision::GatePreviewCache,
+    last_sweep: Option<LastSweep>,
+}
+
+/// Served to a request that queued behind the sweep that made it: that
+/// sweep was already running when the request arrived, so a fresh one
+/// would only repeat it, seconds later, while the next caller queues too.
+struct LastSweep {
+    closure: Option<String>,
+    finished: Instant,
+    body: Value,
 }
 
 /// Everything designer-api derives from the live registry set, as one
@@ -154,10 +171,11 @@ impl ApiState {
     }
 
     /// The shared gate-preview cache, recovering from a poisoned lock on the
-    /// same terms as [`Self::journal`]. Always taken *after* the journal --
+    /// same terms as [`Self::journal`]. Always taken *before* the journal --
     /// `proposal_gates` and `proposal_decide` are the only holders of both,
-    /// and both take them in that order.
-    fn gate_cache(&self) -> std::sync::MutexGuard<'_, crate::decision::GatePreviewCache> {
+    /// and a sweep holds this one for seconds without the journal, so a
+    /// decide must not sit on the journal while it waits for it.
+    fn gate_cache(&self) -> std::sync::MutexGuard<'_, GateState> {
         self.gate_cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1209,7 +1227,31 @@ fn closure_abandon(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
 /// rather than to the closure. Abandoned closures are skipped entirely
 /// and are not counted in `checked`.
 fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpResponse {
-    let journal = state.journal();
+    let asked = Instant::now();
+    let mut gate_state = state.gate_cache();
+    if let Some(last) = &gate_state.last_sweep {
+        if last.closure.as_deref() == closure_filter && last.finished >= asked {
+            return HttpResponse::ok(last.body.clone());
+        }
+    }
+    // A sweep is seconds on a big staged closure; on the shared connection
+    // it held every other designer-api request for all of them.
+    let path = state.journal().path().map(Path::to_path_buf);
+    let reader;
+    let shared;
+    let journal: &Journal = match path {
+        Some(p) => match Journal::open_read_only(&p) {
+            Ok(j) => {
+                reader = j;
+                &reader
+            }
+            Err(e) => return HttpResponse::err(500, format!("open journal read-only: {e}")),
+        },
+        None => {
+            shared = state.journal();
+            &shared
+        }
+    };
     let pending = match journal.list_proposals_by_state(crate::model::ProposalState::Pending) {
         Ok(p) => p,
         Err(e) => return HttpResponse::err(500, format!("list pending proposals: {e}")),
@@ -1225,11 +1267,11 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
         },
         None => None,
     };
-    let ctx = state.decision_ctx(&journal);
+    let ctx = state.decision_ctx(journal);
     // One stage-repo walk for the whole sweep rather than one per proposal,
     // and none at all when the repos have not moved since the last sweep;
     // see GatePreviewCache.
-    let mut cache = state.gate_cache();
+    let cache = &mut gate_state.cache;
     cache.revalidate();
     // Closure state per id, resolved once. Every pending proposal needs it
     // (the abandoned skip below), and a closure holds many of them.
@@ -1269,7 +1311,7 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
             }
         }
         checked += 1;
-        match crate::decision::preview_proposal_gates(&ctx, &p.id, &mut cache) {
+        match crate::decision::preview_proposal_gates(&ctx, &p.id, cache) {
             Ok(None) => {}
             Ok(Some(r)) => gates.push(json!({
                 "proposal_id": p.id,
@@ -1286,11 +1328,17 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
             })),
         }
     }
-    HttpResponse::ok(json!({
+    let body = json!({
         "checked": checked,
         "blocked": gates.len(),
         "gates": gates,
-    }))
+    });
+    gate_state.last_sweep = Some(LastSweep {
+        closure: closure_filter.map(str::to_string),
+        finished: Instant::now(),
+        body: body.clone(),
+    });
+    HttpResponse::ok(body)
 }
 
 /// `GET /designer/v1/closures/<name>/rustlib-drift` -- every `rustlib:`
@@ -1499,6 +1547,9 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
     let note = opt_str(body, "note");
     let abi_override = opt_str(body, "abi_override");
     let id = ProposalId::from(id);
+    // Gate cache first, then the journal; see `ApiState::gate_cache`.
+    let mut gate_state = state.gate_cache();
+    gate_state.last_sweep = None;
     let journal = state.journal();
     // An approve into a committing registry authors a commit, so it
     // needs the human behind the token before anything is written.
@@ -1509,9 +1560,6 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
             return refusal;
         }
     }
-    // Journal first, then the gate cache -- the order `proposal_gates` takes
-    // them in, and the only two holders of both.
-    let mut cache = state.gate_cache();
     let out = match decision::decide_proposal(
         &state.decision_ctx_as(&journal, claims),
         &id,
@@ -1519,7 +1567,7 @@ fn proposal_decide(state: &ApiState, claims: &TokenClaims, id: &str, body: &Valu
         &claims.sub,
         note.as_deref(),
         abi_override.as_deref(),
-        &mut cache,
+        &mut gate_state.cache,
     ) {
         Ok(o) => o,
         Err(e) => return e.into(),
@@ -3686,7 +3734,7 @@ mod tests {
     fn approve_amortizes_its_stage_repo_walk_like_the_preview() {
         let st = state_with_canonical("dev");
         let (_tid, pid) = seed_pending_proposal(&st, "foo");
-        assert_eq!(st.gate_cache().cached_stacks(), 0, "nothing walked yet");
+        assert_eq!(st.gate_cache().cache.cached_stacks(), 0, "nothing walked yet");
 
         // Refused at the license gate -- which runs after the walk, so the
         // refusal is beside the point here.
@@ -3698,10 +3746,55 @@ mod tests {
         );
         assert_ne!(decide.status, 200, "{:?}", decide.body);
         assert_eq!(
-            st.gate_cache().cached_stacks(),
+            st.gate_cache().cache.cached_stacks(),
             1,
             "a private walk would leave the shared cache empty and make the next approve pay again"
         );
+    }
+
+    /// Three tabs opening the designer page used to run three 4 s sweeps back
+    /// to back; the second and third now take the answer of the one they
+    /// queued behind.
+    #[test]
+    fn proposal_gates_reuses_the_sweep_it_queued_behind() {
+        let st = state_with_canonical("dev");
+        seed_pending_proposal(&st, "foo");
+        let marker = json!({ "checked": 0, "blocked": 0, "gates": [], "marker": true });
+        std::thread::scope(|s| {
+            let mut held = st.gate_cache();
+            let queued = s.spawn(|| get(&st, "/designer/v1/proposal-gates", Role::Viewer));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            held.last_sweep = Some(LastSweep {
+                closure: None,
+                finished: Instant::now(),
+                body: marker.clone(),
+            });
+            drop(held);
+            assert_eq!(queued.join().unwrap().body, marker);
+        });
+        let fresh = get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert_eq!(fresh.body["checked"], json!(1), "a later request must sweep again");
+        let other = get(
+            &st,
+            "/designer/v1/proposal-gates?closure=web-edit-foo",
+            Role::Viewer,
+        );
+        assert_eq!(other.body["checked"], json!(1));
+    }
+
+    #[test]
+    fn a_decide_voids_the_last_sweep() {
+        let st = state_with_canonical("dev");
+        let (_tid, pid) = seed_pending_proposal(&st, "foo");
+        get(&st, "/designer/v1/proposal-gates", Role::Viewer);
+        assert!(st.gate_cache().last_sweep.is_some());
+        post(
+            &st,
+            &format!("/designer/v1/proposals/{pid}/decide"),
+            Role::Curator,
+            r#"{"decision":"withdraw"}"#,
+        );
+        assert!(st.gate_cache().last_sweep.is_none());
     }
 
     #[test]

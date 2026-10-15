@@ -103,6 +103,18 @@ impl Journal {
         Ok(Self { conn, path: Some(path.to_path_buf()) })
     }
 
+    /// A second, read-only handle on an existing journal, for a long read that must not hold
+    /// the writer connection's mutex. No migrations: the writer owns the schema.
+    pub fn open_read_only(path: &Path) -> Result<Self, Error> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.pragma_update(None, "query_only", true)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { conn, path: Some(path.to_path_buf()) })
+    }
+
     /// Immediate, so a read-then-write waits out the busy timeout instead of failing BUSY_SNAPSHOT.
     pub(crate) fn write_tx(&self) -> Result<rusqlite::Transaction<'_>, Error> {
         Ok(rusqlite::Transaction::new_unchecked(
