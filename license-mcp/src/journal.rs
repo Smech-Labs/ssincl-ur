@@ -39,7 +39,7 @@ use crate::store_match::TemplateStore;
 /// if it is older. A journal newer than this constant is refused
 /// untouched ([`Error::JournalTooNew`]) -- the binary never
 /// downgrade-modifies it. Bump in lockstep with each new migration file.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -61,6 +61,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, include_str!("../migrations/0008_unknown_group_key.sql")),
     (9, include_str!("../migrations/0009_unknown_retriage.sql")),
     (10, include_str!("../migrations/0010_opinions.sql")),
+    (
+        11,
+        include_str!("../migrations/0011_unknown_snippet_prefix.sql"),
+    ),
 ];
 
 /// Snapshot returned by [`Journal::materialize_store`].
@@ -1146,7 +1150,8 @@ impl Journal {
         let now = now_rfc3339(&self.conn)?;
         let n = self.conn.execute(
             "UPDATE unknowns SET resolved_at = ?1 \
-             WHERE snippet = ?2 AND resolved_at IS NULL",
+             WHERE substr(snippet, 1, 256) = substr(?2, 1, 256) \
+               AND snippet = ?2 AND resolved_at IS NULL",
             params![&now, snippet],
         )?;
         Ok(n)
@@ -2298,6 +2303,35 @@ See the accompanying LICENSE file for the full text.
         assert_eq!(id3, id1);
         assert!(j.load_excluded_set().unwrap().contains(snip));
         assert_eq!(j.list_excluded(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exclude_clears_by_whole_snippet_through_the_prefix_index() {
+        let j = fresh();
+        let scan_id = j.insert_scan(&sample_new_scan()).unwrap();
+        let head = "x".repeat(300);
+        let a = j.insert_unknown(&scan_id, "a", &format!("{head} tail a"), None, None).unwrap();
+        let b = j.insert_unknown(&scan_id, "b", &format!("{head} tail b"), None, None).unwrap();
+        j.exclude_unknown(&a, "sofar").unwrap();
+        assert!(j.get_unknown(&a).unwrap().unwrap().resolved_at.is_some());
+        assert!(j.get_unknown(&b).unwrap().unwrap().resolved_at.is_none());
+
+        let plan: Vec<String> = j
+            .conn()
+            .prepare(
+                "EXPLAIN QUERY PLAN UPDATE unknowns SET resolved_at = ?1 \
+                 WHERE substr(snippet, 1, 256) = substr(?2, 1, 256) \
+                   AND snippet = ?2 AND resolved_at IS NULL",
+            )
+            .unwrap()
+            .query_map(params!["t", "s"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("idx_unknowns_snippet_prefix")),
+            "{plan:?}"
+        );
     }
 
     #[test]
