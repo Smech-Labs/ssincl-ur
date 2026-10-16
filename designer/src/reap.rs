@@ -167,15 +167,17 @@ pub fn reap_closure(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Re
         prune_empty_dir(&dirs.candidates.join(&t.name));
     }
 
-    let store = dirs.closure_store(&closure.name);
-    if store.is_dir() {
-        let size = path_size(&store);
-        match std::fs::remove_dir_all(&store) {
-            Ok(()) => bytes_freed += size,
-            Err(e) => failed.push(format!("{}: {e}", store.display())),
+    // An image is a snapshot of the store, so it goes when the store does.
+    for tree in [dirs.closure_store(&closure.name), dirs.closure_images(&closure.name)] {
+        if tree.is_dir() {
+            let size = path_size(&tree);
+            match std::fs::remove_dir_all(&tree) {
+                Ok(()) => bytes_freed += size,
+                Err(e) => failed.push(format!("{}: {e}", tree.display())),
+            }
         }
-        prune_empty_dir(&dirs.closures.join(&closure.name));
     }
+    prune_empty_dir(&dirs.closures.join(&closure.name));
 
     if !failed.is_empty() {
         return Err(Error::ConfigInvalid {
@@ -1122,5 +1124,21 @@ mod tests {
 
         reap_closure(&fx.dirs, &fx.journal, "stage1").unwrap();
         assert!(!store.exists(), "terminal reap drops the closure store");
+    }
+
+    /// An image is a snapshot of the store, and an `images/` left behind
+    /// would also keep `closures/<name>` alive after the store went.
+    #[test]
+    fn terminal_reap_removes_the_closure_images_too() {
+        let fx = fixture();
+        seed_with_artifacts(&fx, "stage1", 10);
+        let build = fx.dirs.closure_images("stage1").join("live-usb/builds/01JOB");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("live-usb.img"), b"img").unwrap();
+        terminal(&fx, "stage1");
+
+        reap_closure(&fx.dirs, &fx.journal, "stage1").unwrap();
+        assert!(!fx.dirs.closure_images("stage1").exists());
+        assert!(!fx.dirs.closures.join("stage1").exists());
     }
 }

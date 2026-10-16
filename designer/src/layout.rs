@@ -59,6 +59,13 @@ impl DataDirs {
         self.closures.join(closure_name).join("store")
     }
 
+    /// Per-closure image store: `closures/<name>/images/`, the store's
+    /// sibling, where the dispatcher publishes a closure compose. Reaped
+    /// with the closure. See docs/design/image-store.md "Closure images".
+    pub fn closure_images(&self, closure_name: &str) -> PathBuf {
+        self.closures.join(closure_name).join("images")
+    }
+
     /// All subdirectories that must exist after `init`. The journal
     /// file is created separately by `Journal::open_or_init`.
     pub fn required_dirs(&self) -> [&Path; 5] {

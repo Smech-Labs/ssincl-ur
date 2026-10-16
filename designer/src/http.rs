@@ -84,7 +84,13 @@ pub struct ApiState {
     /// good view.
     pub registry_refresh: Option<RegistryRefresh>,
     pub registry_cache: Mutex<Option<(Instant, Arc<RegistryView>)>>,
+    /// Queues a compose on the dispatcher: composition name and request in,
+    /// run id out. `None` refuses `closures/<name>/compose`.
+    pub compose_submit: Option<ComposeSubmit>,
 }
+
+pub type ComposeSubmit =
+    Arc<dyn Fn(&str, &autobuilder_api::ComposeRequest) -> Result<String, String> + Send + Sync>;
 
 /// The gate-preview cache and the last `proposal-gates` answer, under one
 /// lock so a decide can void the answer it outdated.
@@ -528,6 +534,11 @@ pub fn handle_request(
         ("POST", ["closures", name, "reap"]) => {
             guarded(state, auth_header, Role::Submitter, |claims, st| {
                 in_closure(st, claims, name, || closure_reap(st, name))
+            })
+        }
+        ("POST", ["closures", name, "compose"]) => {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_compose(st, name, &body_json))
             })
         }
         ("POST", ["closures", name, "stage-mode"]) => {
@@ -1433,6 +1444,60 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
             }))
         }
         Err(e) => refused_or_failed(e),
+    }
+}
+
+/// Compose a stock composition over the closure's store
+/// (docs/design/image-store.md, "Closure images"). Designer owns the
+/// closure, so it is the one that refuses a reaped or storeless closure and
+/// names the stage repo its builds are signed for.
+fn closure_compose(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let Some(submit) = state.compose_submit.clone() else {
+        return HttpResponse::err(503, "closure compose unavailable: no dispatcher configured");
+    };
+    let Some(dirs) = state.data_dirs.clone() else {
+        return HttpResponse::err(503, "closure compose unavailable: no data dir configured");
+    };
+    let Some(composition) = body.get("composition").and_then(Value::as_str) else {
+        return HttpResponse::err(400, "body needs a \"composition\" name");
+    };
+    if let Err(r) = path_segment("composition", composition) {
+        return r;
+    }
+    let closure = match state.journal().closure_by_name(name) {
+        Ok(Some(c)) => c,
+        Ok(None) => return HttpResponse::err(404, format!("closure {name:?} not found")),
+        Err(e) => return HttpResponse::err(500, e.to_string()),
+    };
+    if closure.reaped_at.is_some() {
+        return HttpResponse::err(409, format!("closure {name:?} is reaped; its store is gone"));
+    }
+    let store = dirs.closure_store(name);
+    if !store.is_dir() {
+        return HttpResponse::err(
+            409,
+            format!("closure {name:?} has no store yet: nothing in it has built"),
+        );
+    }
+    let regs = state.registries();
+    let Some(stage_repo) = regs.registry_set.stage_repo_for(closure.registry.as_deref()) else {
+        return HttpResponse::err(
+            409,
+            format!("closure {name:?}: its registry has no stage repo in the dispatcher topology"),
+        );
+    };
+    let req = autobuilder_api::ComposeRequest {
+        closure: Some(name.to_string()),
+        closure_store: Some(store.display().to_string()),
+        stage_repo: Some(autobuilder_api::StageRepoName::from(stage_repo)),
+    };
+    match submit(composition, &req) {
+        Ok(run_id) => HttpResponse::ok(json!({
+            "run_id": run_id,
+            "composition": composition,
+            "images": dirs.closure_images(name).display().to_string(),
+        })),
+        Err(e) => HttpResponse::err(502, format!("dispatcher refused the compose: {e}")),
     }
 }
 
@@ -2703,6 +2768,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
+            compose_submit: None,
         }
     }
 
@@ -2989,6 +3055,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
+            compose_submit: None,
         }
     }
 
@@ -3002,6 +3069,84 @@ mod tests {
     fn post(st: &ApiState, path: &str, role: Role, body: &str) -> HttpResponse {
         let tok = token(role, "c", Scope::unrestricted());
         handle_request(st, "POST", path, Some(&format!("Bearer {tok}")), body)
+    }
+
+    type Seen = Arc<Mutex<Vec<(String, autobuilder_api::ComposeRequest)>>>;
+
+    /// A state whose default registry `dev` publishes into `Common`, with a
+    /// compose submitter that records what it was asked and answers `reply`.
+    fn compose_state(reply: Result<&'static str, &'static str>) -> (ApiState, Seen) {
+        let mut st = state_with_dirs(Some("dev"));
+        st.registry_view.registry_set = crate::config::RegistrySet::single("dev", "/r/dev")
+            .with_stage_repo("dev", "Common", "/r/Common");
+        let seen: Seen = Arc::default();
+        let log = seen.clone();
+        st.compose_submit = Some(Arc::new(move |c: &str, r: &autobuilder_api::ComposeRequest| {
+            log.lock().unwrap().push((c.to_string(), r.clone()));
+            reply.map(str::to_string).map_err(str::to_string)
+        }));
+        (st, seen)
+    }
+
+    const COMPOSE: &str = "/designer/v1/closures/gnome/compose";
+
+    #[test]
+    fn a_closure_compose_hands_the_dispatcher_the_store_and_signing_repo() {
+        let (st, seen) = compose_state(Ok("01RUN"));
+        seed_closure_row(&st, "gnome");
+        let store = st.data_dirs.as_ref().unwrap().closure_store("gnome");
+        std::fs::create_dir_all(&store).unwrap();
+
+        let r = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body["run_id"], "01RUN");
+        let seen = seen.lock().unwrap();
+        let (composition, req) = &seen[0];
+        assert_eq!(composition, "live-usb");
+        assert_eq!(req.closure.as_deref(), Some("gnome"));
+        assert_eq!(req.closure_store.as_deref(), Some(store.display().to_string().as_str()));
+        assert_eq!(req.stage_repo.as_ref().map(|s| s.as_str()), Some("Common"));
+    }
+
+    #[test]
+    fn a_closure_compose_refuses_what_it_could_not_compose() {
+        let (st, seen) = compose_state(Ok("01RUN"));
+        let viewer = post(&st, COMPOSE, Role::Viewer, r#"{"composition":"live-usb"}"#);
+        assert_eq!(viewer.status, 403);
+        let missing = post(&st, COMPOSE, Role::Submitter, r#"{"composition":"live-usb"}"#);
+        assert_eq!(missing.status, 404, "{}", missing.body);
+        let missing = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(missing.status, 404, "{}", missing.body);
+
+        seed_closure_row(&st, "gnome");
+        let unowned = post(&st, COMPOSE, Role::Submitter, r#"{"composition":"live-usb"}"#);
+        assert_eq!(unowned.status, 403, "a submitter composes only closures it created");
+        for body in ["{}", r#"{"composition":"../etc"}"#] {
+            assert_eq!(post(&st, COMPOSE, Role::Curator, body).status, 400, "{body}");
+        }
+        let storeless = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(storeless.status, 409, "{}", storeless.body);
+
+        std::fs::create_dir_all(st.data_dirs.as_ref().unwrap().closure_store("gnome")).unwrap();
+        st.journal().mark_closure_reaped("gnome").unwrap();
+        let reaped = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(reaped.status, 409, "{}", reaped.body);
+        assert!(seen.lock().unwrap().is_empty(), "nothing refused may reach the dispatcher");
+    }
+
+    #[test]
+    fn a_dispatcher_refusal_surfaces_as_a_bad_gateway() {
+        let (st, _) = compose_state(Err("no composition named live-usb"));
+        seed_closure_row(&st, "gnome");
+        std::fs::create_dir_all(st.data_dirs.as_ref().unwrap().closure_store("gnome")).unwrap();
+        let r = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(r.status, 502);
+        assert!(r.body.to_string().contains("no composition named live-usb"), "{}", r.body);
+
+        let mut unwired = state_with_dirs(Some("dev"));
+        unwired.compose_submit = None;
+        let r = post(&unwired, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
+        assert_eq!(r.status, 503);
     }
 
     #[test]
@@ -4264,6 +4409,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
+            compose_submit: None,
         }
     }
 

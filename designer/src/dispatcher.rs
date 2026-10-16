@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autobuilder_api::{
-    BuildMode, Job, JobId, JobState, JobSubmitRequest, Run, RunId,
+    BuildMode, ComposeRequest, Job, JobId, JobState, JobSubmitRequest, Run, RunId,
     SourceAttestationInput, SourceDiffFile, SourceDiffStat, StageRepoName,
 };
 use serde::Deserialize;
@@ -230,6 +230,24 @@ impl DispatcherClient {
         }
         let run: Run = serde_json::from_slice(&bytes)?;
         Ok(run)
+    }
+
+    /// Queue a compose of `composition`; with the closure fields of `req`
+    /// set it is a closure compose (docs/design/image-store.md, "Closure
+    /// images"). Returns the run id.
+    pub fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<RunId, Error> {
+        #[derive(Deserialize)]
+        struct Queued {
+            run_id: String,
+        }
+        let body = serde_json::to_vec(req)?;
+        let path = format!("/api/v1/compositions/{}/compose", url_encode(composition));
+        let (status, bytes) = self.post(&path, &body)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        let q: Queued = serde_json::from_slice(&bytes)?;
+        Ok(RunId::from(q.run_id.as_str()))
     }
 
     /// List jobs in a run. For a scratch dispatch this is typically
@@ -648,6 +666,26 @@ mod tests {
         assert!(s.contains("content-type: application/json\r\n"));
         assert!(s.contains("\"recipe_path\":\"/abs/recipe\""));
         assert!(s.contains("\"stage_repo\":\"stage-dev\""));
+    }
+
+    #[test]
+    fn compose_posts_the_closure_body_and_returns_the_run() {
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let rx = stub(socket.clone(), vec![accepted_with(r#"{"run_id":"01RUN"}"#)]);
+        let client = DispatcherClient::new(&socket, "tok");
+        let req = ComposeRequest {
+            closure: Some("gnome".into()),
+            closure_store: Some("/d/closures/gnome/store".into()),
+            stage_repo: Some(StageRepoName::from("Common")),
+        };
+        let run = client.compose("live-usb", &req).unwrap();
+        assert_eq!(run.as_str(), "01RUN");
+        let sent = rx.recv().unwrap();
+        let s = std::str::from_utf8(&sent).unwrap();
+        assert!(s.starts_with("POST /api/v1/compositions/live-usb/compose HTTP/1.1\r\n"), "{s}");
+        assert!(s.contains("\"closure_store\":\"/d/closures/gnome/store\""), "{s}");
+        assert!(s.contains("\"stage_repo\":\"Common\""), "{s}");
     }
 
     #[test]
