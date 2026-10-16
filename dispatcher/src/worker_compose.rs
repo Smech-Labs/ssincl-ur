@@ -618,11 +618,23 @@ pub fn overlay_descriptor(
             ));
         }
     };
+    // The copy sits elsewhere, so every path the composer resolves against
+    // the descriptor's directory is pinned to the original one: a
+    // `trust_key_file = "../Base.keys"` must still find the keys.
+    for r in repos.iter_mut().filter_map(toml::Value::as_table_mut) {
+        for key in ["tuf_root", "path", "trust_key_file"] {
+            absolutize(r, key, src);
+        }
+    }
     let mut entry = toml::Table::new();
     entry.insert("name".into(), "closure".into());
     entry.insert("path".into(), overlay.store.display().to_string().into());
     entry.insert("trust_key".into(), overlay.trust_key.clone().into());
     repos.push(toml::Value::Table(entry));
+
+    if let Some(seed) = doc.get_mut("seed").and_then(toml::Value::as_table_mut) {
+        absolutize(seed, "path", src);
+    }
 
     let path = dest.join("composition.toml");
     let body = toml::to_string(&doc).map_err(|e| bad(format!("serialize: {e}")))?;
@@ -632,6 +644,14 @@ pub fn overlay_descriptor(
     out.path = path;
     out.repos.push(overlay.repo_ref());
     Ok(out)
+}
+
+fn absolutize(table: &mut toml::Table, key: &str, base: &Path) {
+    if let Some(toml::Value::String(p)) = table.get_mut(key) {
+        if Path::new(p.as_str()).is_relative() {
+            *p = base.join(p.as_str()).display().to_string();
+        }
+    }
 }
 
 /// Regular files and directories only, dot-entries skipped -- the same set
@@ -1552,6 +1572,26 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         assert_eq!(c.repos.last().unwrap().name, "closure");
         assert!(tmp.path().join("copy/seed/user-data").is_file());
         assert!(!tmp.path().join("copy/.swp").exists());
+    }
+
+    /// Real descriptors keep their keys beside the compositions
+    /// (`trust_key_file = "../Base.keys"`); the copy lives elsewhere.
+    #[test]
+    fn overlay_pins_descriptor_relative_paths_to_the_original_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!(
+            "{DISK}\n[seed]\npath = \"seed\"\n\n[[repos]]\nname = \"Base\"\nurl = \"http://h/Base\"\n\
+             tuf_root = \"/etc/pkg/base.root.json\"\ntrust_key_file = \"../Base.keys\"\n\n\
+             [[repos]]\nname = \"Local\"\npath = \"repo\"\n"
+        );
+        let (_, doc) = overlaid(tmp.path(), &body).unwrap();
+        let orig = tmp.path().join("compositions/live-usb");
+        let repos = doc["repos"].as_array().unwrap();
+        let base = repos[0].as_table().unwrap();
+        assert_eq!(base["trust_key_file"].as_str(), Some(orig.join("../Base.keys").to_str().unwrap()));
+        assert_eq!(base["tuf_root"].as_str(), Some("/etc/pkg/base.root.json"));
+        assert_eq!(repos[1].as_table().unwrap()["path"].as_str(), Some(orig.join("repo").to_str().unwrap()));
+        assert_eq!(doc["seed"]["path"].as_str(), Some(orig.join("seed").to_str().unwrap()));
     }
 
     #[test]
