@@ -447,7 +447,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_images",
                 "description":
-                    "List a closure's composed images, per composition newest first: build_id, finished_at, artifact, total_bytes, composition_sha256, closure fingerprint, which build `latest` names, plus per-composition and total bytes. Read-only; an empty list means nothing was composed (or it was all GC'd).",
+                    "List a closure's composed images, per composition newest first: build_id, finished_at, artifact, total_bytes, composition_sha256, closure fingerprint, which build `latest` names, plus per-composition and total bytes. When designer has `closure_images_url` set, each build also carries its HTTP `url` and each composition its `index_url`. Read-only; an empty list means nothing was composed (or it was all GC'd).",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "name": { "type": "string" } },
@@ -458,7 +458,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_image_inspect",
                 "description":
-                    "One closure image: its image.json manifest (type, arch, run_id, timestamps, composed_by, the repos it was composed from including the closure overlay, the full resolved package closure, per-file sha256), whether `latest` names it, its signature line, and the on-disk build dir and artifact path. Read-only.",
+                    "One closure image: its image.json manifest (type, arch, run_id, timestamps, composed_by, the repos it was composed from including the closure overlay, the full resolved package closure, per-file sha256), whether `latest` names it, its signature line, and the on-disk build dir and artifact path. When designer has `closure_images_url` set, `downloads` lists every file's HTTP url with its sha256 and size, plus image.json and image.json.sig: download with curl (`-C -` resumes) and check each file against its sha256. The bytes never travel over MCP. Read-only.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
