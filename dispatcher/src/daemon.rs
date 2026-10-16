@@ -322,6 +322,7 @@ impl Daemon {
                 self.app_state.store.clone(),
                 self.config.state_dir.clone(),
                 self.config.work_root(),
+                self.config.test_results_root(),
                 self.config.gc.clone(),
             ));
             tokio::spawn(repro_results_reap_loop(
@@ -488,6 +489,7 @@ async fn gc_sweep_loop(
     store: Arc<dyn crate::state::StateStore>,
     state_dir: PathBuf,
     work_root: PathBuf,
+    test_results_root: PathBuf,
     gc: GcConfig,
 ) {
     let period = std::time::Duration::from_secs(gc.sweep_interval_secs.max(1));
@@ -499,7 +501,13 @@ async fn gc_sweep_loop(
         let state_dir = state_dir.clone();
         let work_root = work_root.clone();
         let gc = gc.clone();
+        let blobs = crate::image_tests::BlobStore::new(&test_results_root);
         let outcome = tokio::task::spawn_blocking(move || {
+            match crate::image_tests::prune_closure_results(&*store, &blobs) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("image-tests: forgot the results of {n} reaped closure build(s)"),
+                Err(e) => eprintln!("image-tests: closure result prune failed: {e}"),
+            }
             crate::gc::run_sweep(&*store, &state_dir, &work_root, &gc, now_utc())
         })
         .await;

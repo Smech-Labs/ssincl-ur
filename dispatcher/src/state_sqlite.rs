@@ -379,6 +379,10 @@ const MIGRATIONS: &[&str] = &[
     // A closure compose's package patch, verbatim; NULL for every other run.
     // See docs/components/dispatcher.md.
     "ALTER TABLE runs ADD COLUMN closure_patch TEXT;",
+    // v26: the closure an image test run's build was found under, NULL for
+    // the main store (docs/design/image-testing.md, "Closure images"). Every
+    // run recorded before this was against the main store.
+    "ALTER TABLE image_test_runs ADD COLUMN closure TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -725,7 +729,7 @@ fn row_to_audit(row: &Row<'_>) -> rusqlite::Result<AuditEntry> {
 /// [`image_test_run_row`].
 const IMAGE_TEST_RUN_COLUMNS: &str = "run_id, host, composition, build_id, environment, \
      environment_kind, started_at, finished_at, received_at, signature_verified, pass_count, \
-     fail_count, skip_count, error_count, report_sha256";
+     fail_count, skip_count, error_count, report_sha256, closure";
 
 fn unknown_token(col: usize, what: &str, value: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -756,6 +760,7 @@ fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunR
             error: row.get(13)?,
         },
         report_sha256: row.get(14)?,
+        closure: row.get(15)?,
     })
 }
 
@@ -1650,8 +1655,8 @@ impl StateStore for SqliteStateStore {
             "INSERT INTO image_test_runs
                 (run_id, host, composition, build_id, environment, environment_kind,
                  started_at, finished_at, received_at, signature_verified,
-                 pass_count, fail_count, skip_count, error_count, report_sha256, report)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 pass_count, fail_count, skip_count, error_count, report_sha256, report, closure)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 run.run_id,
                 run.host,
@@ -1669,6 +1674,7 @@ impl StateStore for SqliteStateStore {
                 run.counts.error,
                 run.report_sha256,
                 report_json,
+                run.closure,
             ],
         )?;
         for c in checks {
@@ -1733,15 +1739,25 @@ impl StateStore for SqliteStateStore {
              WHERE (?1 IS NULL OR composition = ?1)
                AND (?2 IS NULL OR build_id = ?2)
                AND (?3 IS NULL OR host = ?3)
+               AND (?5 = 'any'
+                    OR (?5 = 'main' AND closure IS NULL)
+                    OR (?5 = 'closure' AND closure = ?6))
              ORDER BY finished_at DESC, run_id DESC
              LIMIT ?4"
         ))?;
+        let (scope, closure) = match &filter.closure {
+            crate::state::ClosureScope::Any => ("any", None),
+            crate::state::ClosureScope::MainStore => ("main", None),
+            crate::state::ClosureScope::Closure(c) => ("closure", Some(c.as_str())),
+        };
         let rows = stmt.query_map(
             params![
                 filter.composition,
                 filter.build_id,
                 filter.host,
-                filter.limit as i64
+                filter.limit as i64,
+                scope,
+                closure
             ],
             image_test_run_row,
         )?;
@@ -1856,6 +1872,29 @@ impl StateStore for SqliteStateStore {
         }
         tx.commit()?;
         Ok(orphaned)
+    }
+
+    fn image_test_closure_builds(&self) -> Result<Vec<(String, String)>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT composition, build_id FROM image_test_runs
+             WHERE closure IS NOT NULL ORDER BY build_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn closure_compose_stores(&self) -> Result<Vec<String>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT closure_store FROM runs
+             WHERE registry = ?1 AND closure_store IS NOT NULL ORDER BY closure_store",
+        )?;
+        let rows = stmt.query_map(
+            params![crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY],
+            |r| r.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
     // -- Reproducibility test results. docs/design/repro-testing.md. --
@@ -3132,6 +3171,7 @@ mod v19_tests {
             host: host.into(),
             composition: "generic-cloud".into(),
             build_id: build_id.into(),
+            closure: None,
             environment: "vm".into(),
             environment_kind: autobuilder_api::ImageTestEnvironmentKind::Hardware,
             started_at: "2026-09-13T09:00:00Z".into(),
@@ -3243,6 +3283,35 @@ mod v19_tests {
         assert!(store.image_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
         assert!(store.image_test_run("R2").unwrap().is_some());
         assert!(store.forget_image_test_build("generic-cloud", "b1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_test_runs_filter_by_closure_scope() {
+        use crate::state::{ClosureScope, ImageTestRunFilter};
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, build, closure) in [("R1", "b1", None), ("R2", "b2", Some("gnome")), ("R3", "b3", Some("kde"))] {
+            let (mut run, checks, artifacts) = itest_rows(id, "lab-1", build, "2026-09-13T10:00:00Z", &[]);
+            run.closure = closure.map(str::to_string);
+            store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+        }
+        let ids = |closure: ClosureScope| {
+            let mut ids: Vec<String> = store
+                .image_test_runs(&ImageTestRunFilter { closure, limit: 10, ..Default::default() })
+                .unwrap()
+                .into_iter()
+                .map(|r| r.run_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(ClosureScope::Any), ["R1", "R2", "R3"]);
+        assert_eq!(ids(ClosureScope::MainStore), ["R1"]);
+        assert_eq!(ids(ClosureScope::Closure("gnome".into())), ["R2"]);
+        assert_eq!(store.image_test_run("R2").unwrap().unwrap().closure.as_deref(), Some("gnome"));
+        assert_eq!(
+            store.image_test_closure_builds().unwrap(),
+            [("generic-cloud".to_string(), "b2".to_string()), ("generic-cloud".to_string(), "b3".to_string())]
+        );
     }
 
     fn rtest_rows(

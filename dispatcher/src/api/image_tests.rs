@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use autobuilder_api::{
     ERR_BAD_REQUEST, ERR_CONFLICT, ERR_INTERNAL, ERR_NOT_FOUND, ImageTestBuildSummary,
-    ImageTestBuildView, ImageTestIngestResponse, ImageTestReport, ImageTestRun,
-    ImageTestRunSummary, JobId, JobKind, Role, TokenClaims,
+    ImageTestBuildView, ImageTestClosureImages, ImageTestIngestResponse, ImageTestReport,
+    ImageTestRun, ImageTestRunSummary, Role, TokenClaims,
 };
 use axum::{
     Json, Router,
@@ -20,8 +20,8 @@ use axum::{
 use serde::Deserialize;
 
 use super::{ApiErr, AppState, audit_action, require_role};
-use crate::image_tests::{self, BlobError, BlobStore};
-use crate::state::{ImageTestInsert, ImageTestRunFilter, ImageTestRunRecord};
+use crate::image_tests::{self, BlobError, BlobStore, BuildLocation};
+use crate::state::{ClosureScope, ImageTestInsert, ImageTestRunFilter, ImageTestRunRecord};
 
 /// Enough runs for any build list a retention window leaves behind.
 const AGGREGATE_RUN_CAP: usize = 10_000;
@@ -45,6 +45,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/image-tests/builds/{composition}/{build_id}",
             get(get_build),
         )
+        .route("/api/v1/image-tests/closure-images", get(get_closure_images))
 }
 
 pub(super) fn not_found(message: impl Into<String>) -> ApiErr {
@@ -56,7 +57,7 @@ pub(super) fn internal(message: impl Into<String>) -> ApiErr {
 }
 
 /// Results sit beside the image store; a host without one holds none.
-fn blob_store(app: &AppState) -> Option<BlobStore> {
+pub(super) fn blob_store(app: &AppState) -> Option<BlobStore> {
     let images = app.images_root.as_deref()?;
     Some(BlobStore::new(&image_tests::results_root_beside(images)))
 }
@@ -88,10 +89,10 @@ async fn put_run(
     let (Some(images_root), Some(blobs)) = (app.images_root.clone(), blob_store(&app)) else {
         return Err(not_found("this host has no image store"));
     };
-    check_build(&app, images_root, &report).await?;
+    let closure = check_build(&app, images_root, &report).await?;
 
     let (run, checks, artifacts) =
-        image_tests::records(&report, &claims.sub, &image_tests::utc_now());
+        image_tests::records(&report, &claims.sub, closure.as_deref(), &image_tests::utc_now());
     let report_json = serde_json::to_string(&report)
         .map_err(|e| internal(format!("serialize report: {e}")))?;
     let status = match app
@@ -124,40 +125,56 @@ async fn put_run(
     ))
 }
 
-/// The build must be in the image store, and the files the host names must be
-/// that build's. A reaped build is told apart from one that never existed by
+/// The build must be published, in the main store or under a closure, and
+/// the files the host names must be that build's. Answers the closure it was
+/// found under. A reaped build is told apart from one that never existed by
 /// its compose job, whose row outlives the build directory.
 async fn check_build(
     app: &AppState,
     images_root: PathBuf,
     report: &ImageTestReport,
-) -> Result<(), ApiErr> {
+) -> Result<Option<String>, ApiErr> {
     let composition = report.image.composition.clone();
     let build_id = report.image.build_id.clone();
-    let manifest = images_root
-        .join(&composition)
-        .join(crate::publisher_images::BUILDS_DIR)
-        .join(&build_id)
-        .join(crate::publisher_images::MANIFEST_FILE);
-    if !manifest.is_file() {
-        let composed_here = app
-            .store
-            .get_job(&JobId::from(build_id.as_str()))
-            .ok()
-            .flatten()
-            .is_some_and(|j| j.kind == JobKind::Compose && j.recipe.as_str() == composition);
-        return Err(if composed_here {
-            ApiErr::new(
+    let store = app.store.clone();
+    let (c, b) = (composition.clone(), build_id.clone());
+    let location = tokio::task::spawn_blocking(move || {
+        image_tests::locate_build(store.as_ref(), Some(&images_root), &c, &b)
+    })
+    .await
+    .map_err(|e| internal(format!("locate build: {e}")))??;
+    let (images_root, closure) = match location {
+        BuildLocation::Found { images_root, closure } => (images_root, closure),
+        BuildLocation::Gone => {
+            return Err(ApiErr::new(
                 StatusCode::GONE,
                 ERR_NOT_FOUND,
                 format!(
                     "build {composition}/{build_id} has been reaped; its results would be \
                      deleted with it"
                 ),
-            )
-        } else {
-            not_found(format!("no build {composition}/{build_id} in the image store"))
-        });
+            ));
+        }
+        BuildLocation::Unknown => {
+            return Err(not_found(format!(
+                "no build {composition}/{build_id} in the image store or any closure's"
+            )));
+        }
+    };
+    if let Some(claimed) = &report.image.closure
+        && Some(claimed) != closure.as_ref()
+    {
+        return Err(ApiErr::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ERR_BAD_REQUEST,
+            format!(
+                "image.closure is '{claimed}', but build {composition}/{build_id} is {}",
+                closure.as_deref().map_or_else(
+                    || "in the main image store".to_string(),
+                    |c| format!("under closure '{c}'")
+                )
+            ),
+        ));
     }
 
     let publisher = crate::publisher_images::ImagePublisher::new(images_root);
@@ -167,7 +184,8 @@ async fn check_build(
     .await
     .map_err(|e| internal(format!("read manifest: {e}")))??;
     image_tests::files_match_manifest(&report.image.files, &manifest.files)
-        .map_err(|m| ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, ERR_BAD_REQUEST, m))
+        .map_err(|m| ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, ERR_BAD_REQUEST, m))?;
+    Ok(closure)
 }
 
 /// PUT /api/v1/image-tests/blobs/{sha256}
@@ -276,6 +294,7 @@ struct RunsQuery {
     composition: Option<String>,
     build_id: Option<String>,
     host: Option<String>,
+    closure: Option<String>,
     limit: Option<usize>,
 }
 
@@ -290,6 +309,7 @@ async fn list_runs(
         composition: q.composition,
         build_id: q.build_id,
         host: q.host,
+        closure: q.closure.map_or(ClosureScope::Any, ClosureScope::Closure),
         limit: q.limit.unwrap_or(100).clamp(1, 1000),
     })?;
     summaries(&app, &runs).map(Json)
@@ -407,6 +427,7 @@ fn file_body(mut file: tokio::fs::File) -> Body {
 #[derive(Debug, Default, Deserialize)]
 struct BuildsQuery {
     composition: Option<String>,
+    closure: Option<String>,
     limit: Option<usize>,
 }
 
@@ -417,8 +438,10 @@ async fn list_builds(
     Query(q): Query<BuildsQuery>,
 ) -> Result<Json<Vec<ImageTestBuildSummary>>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
+    // A closure's experiments are not the composition's history.
     let runs = app.store.image_test_runs(&ImageTestRunFilter {
         composition: q.composition,
+        closure: q.closure.map_or(ClosureScope::MainStore, ClosureScope::Closure),
         limit: AGGREGATE_RUN_CAP,
         ..Default::default()
     })?;
@@ -445,5 +468,33 @@ async fn get_build(
     for run in &newest {
         checks.insert(run.run_id.clone(), app.store.image_test_checks(&run.run_id)?);
     }
-    Ok(Json(image_tests::build_view(&composition, &build_id, newest, &checks)))
+    let closure = match newest.iter().find_map(|r| r.closure.clone()) {
+        Some(c) => Some(c),
+        None if newest.is_empty() => {
+            match image_tests::locate_build(app.store.as_ref(), None, &composition, &build_id)? {
+                BuildLocation::Found { closure, .. } => closure,
+                _ => None,
+            }
+        }
+        None => None,
+    };
+    Ok(Json(image_tests::build_view(&composition, &build_id, closure, newest, &checks)))
+}
+
+/// A test host's own token, or a viewer's.
+fn require_tester_or_viewer(app: &AppState, headers: &HeaderMap) -> Result<TokenClaims, ApiErr> {
+    require_role(app, headers, Role::Viewer).or_else(|e| require_tester(app, headers).map_err(|_| e))
+}
+
+/// GET /api/v1/image-tests/closure-images
+async fn get_closure_images(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ImageTestClosureImages>, ApiErr> {
+    require_tester_or_viewer(&app, &headers)?;
+    let store = app.store.clone();
+    let out = tokio::task::spawn_blocking(move || image_tests::closure_images(store.as_ref()))
+        .await
+        .map_err(|e| internal(format!("list closure images: {e}")))??;
+    Ok(Json(out))
 }

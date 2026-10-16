@@ -90,6 +90,9 @@ pub struct ImageTestRunRecord {
     pub host: String,
     pub composition: String,
     pub build_id: String,
+    /// Where ingest found the build: a closure's name, or `None` for the
+    /// main store. Never taken from the report.
+    pub closure: Option<String>,
     pub environment: String,
     pub environment_kind: autobuilder_api::ImageTestEnvironmentKind,
     pub started_at: String,
@@ -120,11 +123,21 @@ pub struct ImageTestArtifactRow {
     pub media_type: String,
 }
 
+/// Which store's builds an image test read covers.
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub enum ClosureScope {
+    #[default]
+    Any,
+    MainStore,
+    Closure(String),
+}
+
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct ImageTestRunFilter {
     pub composition: Option<String>,
     pub build_id: Option<String>,
     pub host: Option<String>,
+    pub closure: ClosureScope,
     pub limit: usize,
 }
 
@@ -496,6 +509,15 @@ pub trait StateStore: Send + Sync {
     ) -> Result<Vec<String>, Error> {
         Ok(Vec::new())
     }
+    /// `(composition, build_id)` of every build with results recorded under
+    /// a closure.
+    fn image_test_closure_builds(&self) -> Result<Vec<(String, String)>, Error> {
+        Ok(Vec::new())
+    }
+    /// Every distinct closure store a closure compose run recorded.
+    fn closure_compose_stores(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
 
     // -- Reproducibility test results (docs/design/repro-testing.md).
     // Defaulted like the image test ones. --
@@ -782,6 +804,7 @@ mod tests {
             host: "h".into(),
             composition: "c".into(),
             build_id: "b".into(),
+            closure: None,
             environment: "vm".into(),
             environment_kind: autobuilder_api::ImageTestEnvironmentKind::Hardware,
             started_at: "t".into(),
@@ -793,6 +816,8 @@ mod tests {
         };
         assert!(matches!(s.insert_image_test_run(&record, "{}", &[], &[]), Err(Error::NotImplemented)));
         assert!(s.image_test_runs(&ImageTestRunFilter::default()).unwrap().is_empty());
+        assert!(s.image_test_closure_builds().unwrap().is_empty());
+        assert!(s.closure_compose_stores().unwrap().is_empty());
         s.append_layout_audit(&LayoutAuditEntry {
             rev: 1,
             at: "t".into(),

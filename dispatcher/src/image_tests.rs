@@ -6,13 +6,15 @@ use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
     IMAGE_TEST_REPORT_SCHEMA, ImageTestArtifact, ImageTestBuildSummary, ImageTestBuildView,
-    ImageTestCheckRow, ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
-    ImageTestRunSummary, ImageTestStatus,
+    ImageTestCheckRow, ImageTestClosure, ImageTestClosureComposition, ImageTestClosureImages,
+    ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
+    ImageTestRunSummary, ImageTestStatus, JobId, JobKind,
 };
 use sha2::{Digest, Sha256};
 
-use crate::publisher_images::ArtifactFile;
-use crate::state::{ImageTestArtifactRow, ImageTestCheckRecord, ImageTestRunRecord};
+use crate::publisher_images::{ArtifactFile, ImagePublisher};
+use crate::scheduler::ClosureOverlay;
+use crate::state::{ImageTestArtifactRow, ImageTestCheckRecord, ImageTestRunRecord, StateStore};
 
 pub const MAX_REPORT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CHECKS: usize = 2000;
@@ -175,6 +177,9 @@ pub fn validate_report(r: &ImageTestReport, path_run_id: &str) -> Result<(), Str
     if !is_name_segment(&image.build_id) {
         return Err(format!("image.build_id '{}' is not a valid build id", image.build_id));
     }
+    if let Some(c) = image.closure.as_deref().filter(|c| !is_name_segment(c)) {
+        return Err(format!("image.closure '{c}' is not a valid closure name"));
+    }
     if image.files.is_empty() {
         return Err("image.files is empty: name the files that were tested".into());
     }
@@ -336,10 +341,12 @@ pub fn report_digest(r: &ImageTestReport) -> String {
     hex::encode(Sha256::digest(serde_json::to_vec(r).unwrap_or_default()))
 }
 
-/// The rows one validated report becomes. `host` is the token's `sub`.
+/// The rows one validated report becomes. `host` is the token's `sub`;
+/// `closure` is where ingest found the build.
 pub fn records(
     r: &ImageTestReport,
     host: &str,
+    closure: Option<&str>,
     received_at: &str,
 ) -> (ImageTestRunRecord, Vec<ImageTestCheckRecord>, Vec<ImageTestArtifactRow>) {
     let run = ImageTestRunRecord {
@@ -347,6 +354,7 @@ pub fn records(
         host: host.to_string(),
         composition: r.image.composition.clone(),
         build_id: r.image.build_id.clone(),
+        closure: closure.map(str::to_string),
         environment: r.environment.name.clone(),
         environment_kind: r.environment.kind,
         started_at: normalized(&r.started_at),
@@ -390,6 +398,7 @@ pub fn summary(rec: &ImageTestRunRecord, complete: bool) -> ImageTestRunSummary 
         host: rec.host.clone(),
         composition: rec.composition.clone(),
         build_id: rec.build_id.clone(),
+        closure: rec.closure.clone(),
         environment: rec.environment.clone(),
         environment_kind: rec.environment_kind,
         started_at: rec.started_at.clone(),
@@ -432,6 +441,7 @@ pub fn build_summaries(runs: Vec<ImageTestRunSummary>) -> Vec<ImageTestBuildSumm
     let mut out: Vec<ImageTestBuildSummary> = by_build
         .into_iter()
         .map(|((composition, build_id), runs)| {
+            let closure = runs.iter().find_map(|r| r.closure.clone());
             let latest_report_at = runs
                 .iter()
                 .map(|r| r.received_at.as_str())
@@ -445,6 +455,7 @@ pub fn build_summaries(runs: Vec<ImageTestRunSummary>) -> Vec<ImageTestBuildSumm
             ImageTestBuildSummary {
                 composition,
                 build_id,
+                closure,
                 reporting: newest.len() as u32,
                 passing: count(|r| r.passed),
                 failing: count(|r| !r.passed),
@@ -467,6 +478,7 @@ pub fn build_summaries(runs: Vec<ImageTestRunSummary>) -> Vec<ImageTestBuildSumm
 pub fn build_view(
     composition: &str,
     build_id: &str,
+    closure: Option<String>,
     runs: Vec<ImageTestRunSummary>,
     checks: &HashMap<String, Vec<ImageTestCheckRecord>>,
 ) -> ImageTestBuildView {
@@ -490,9 +502,166 @@ pub fn build_view(
     ImageTestBuildView {
         composition: composition.to_string(),
         build_id: build_id.to_string(),
+        closure,
         runs,
         checks: rows,
     }
+}
+
+/// A closure's name: the directory holding its store, which is also the
+/// segment its images are served under.
+pub fn closure_name(store: &Path) -> Option<String> {
+    let name = store.parent()?.file_name()?.to_str()?;
+    is_name_segment(name).then(|| name.to_string())
+}
+
+/// Where a reported build is, found by its build id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildLocation {
+    /// `image.json` is on disk under `images_root`; `closure` is `None` for
+    /// the main store.
+    Found {
+        images_root: PathBuf,
+        closure: Option<String>,
+    },
+    /// Its compose job exists, its directory does not.
+    Gone,
+    Unknown,
+}
+
+/// The build's compose job says where it was published: the `images/`
+/// sibling of the closure store its run recorded, or else the main store.
+/// The report has no say.
+pub fn locate_build(
+    store: &dyn StateStore,
+    main_images: Option<&Path>,
+    composition: &str,
+    build_id: &str,
+) -> Result<BuildLocation, crate::Error> {
+    let job = store
+        .get_job(&JobId::from(build_id))?
+        .filter(|j| j.kind == JobKind::Compose && j.recipe.as_str() == composition);
+    let mut closure_store = None;
+    if let Some(job) = &job {
+        let closure_run = store.get_run(&job.run_id)?.is_some_and(|r| {
+            r.registry.as_str() == crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY
+        });
+        if closure_run {
+            closure_store = store.run_closure_store(&job.run_id)?.map(PathBuf::from);
+        }
+    }
+    let (root, closure) = match &closure_store {
+        Some(s) => match closure_name(s) {
+            Some(name) => (Some(ClosureOverlay::images_root(s)), Some(name)),
+            None => return Ok(BuildLocation::Unknown),
+        },
+        None => (main_images.map(Path::to_path_buf), None),
+    };
+    if let Some(root) = root {
+        let manifest = root
+            .join(composition)
+            .join(crate::publisher_images::BUILDS_DIR)
+            .join(build_id)
+            .join(crate::publisher_images::MANIFEST_FILE);
+        if manifest.is_file() {
+            return Ok(BuildLocation::Found {
+                images_root: root,
+                closure,
+            });
+        }
+    }
+    Ok(if job.is_some() {
+        BuildLocation::Gone
+    } else {
+        BuildLocation::Unknown
+    })
+}
+
+/// Delete the results of builds that no longer exist, then unlink the blobs
+/// nothing references. Returns how many builds had results.
+pub fn forget_builds(
+    store: &dyn StateStore,
+    blobs: Option<&BlobStore>,
+    builds: &[(String, String)],
+) -> Result<usize, crate::Error> {
+    for (composition, build_id) in builds {
+        for sha in store.forget_image_test_build(composition, build_id)? {
+            if let Some(Err(e)) = blobs.map(|b| b.remove(&sha)) {
+                eprintln!("image-tests: unlink test artifact {sha}: {e}");
+            }
+        }
+    }
+    Ok(builds.len())
+}
+
+/// Designer can delete a closure's directory without the dispatcher, so the
+/// results of a closure build are kept only while it can still be located.
+pub fn prune_closure_results(store: &dyn StateStore, blobs: &BlobStore) -> Result<usize, crate::Error> {
+    let mut gone = Vec::new();
+    for (composition, build_id) in store.image_test_closure_builds()? {
+        let found = matches!(
+            locate_build(store, None, &composition, &build_id)?,
+            BuildLocation::Found { closure: Some(_), .. }
+        );
+        if !found {
+            gone.push((composition, build_id));
+        }
+    }
+    forget_builds(store, Some(blobs), &gone)
+}
+
+/// Every closure with images on disk and each composition's `latest`,
+/// newest first, from the closure stores closure composes recorded.
+pub fn closure_images(store: &dyn StateStore) -> Result<ImageTestClosureImages, crate::Error> {
+    let mut closures: BTreeMap<String, Vec<ImageTestClosureComposition>> = BTreeMap::new();
+    for closure_store in store.closure_compose_stores()? {
+        let closure_store = PathBuf::from(closure_store);
+        let Some(name) = closure_name(&closure_store) else { continue };
+        if closures.contains_key(&name) {
+            continue;
+        }
+        let publisher = ImagePublisher::new(ClosureOverlay::images_root(&closure_store));
+        let mut comps: Vec<ImageTestClosureComposition> = publisher
+            .compositions()
+            .into_iter()
+            .filter_map(|c| {
+                let latest = publisher.latest_build(&c)?;
+                publisher.read_manifest(&c, &latest).ok()?;
+                let patched = read_index(&publisher, &c)
+                    .builds
+                    .iter()
+                    .any(|b| b.build_id == latest && b.patched);
+                Some(ImageTestClosureComposition { name: c, latest, patched })
+            })
+            .collect();
+        if comps.is_empty() {
+            continue;
+        }
+        comps.sort_by(|a, b| b.latest.cmp(&a.latest).then_with(|| a.name.cmp(&b.name)));
+        closures.insert(name, comps);
+    }
+    let mut out: Vec<ImageTestClosure> = closures
+        .into_iter()
+        .map(|(name, compositions)| ImageTestClosure { name, compositions })
+        .collect();
+    out.sort_by(|a, b| {
+        b.compositions[0]
+            .latest
+            .cmp(&a.compositions[0].latest)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(ImageTestClosureImages { closures: out })
+}
+
+fn read_index(publisher: &ImagePublisher, composition: &str) -> crate::publisher_images::Index {
+    std::fs::read(
+        publisher
+            .composition_dir(composition)
+            .join(crate::publisher_images::INDEX_FILE),
+    )
+    .ok()
+    .and_then(|b| serde_json::from_slice(&b).ok())
+    .unwrap_or_default()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -626,6 +795,7 @@ mod tests {
             image: ImageTestImage {
                 composition: "generic-cloud".into(),
                 build_id: "01K4ZNDBMQSQN1EGQHRK0P23Q0".into(),
+                closure: None,
                 signature_verified: true,
                 files: vec![ImageTestFile {
                     path: "generic-cloud.qcow2".into(),
@@ -769,6 +939,181 @@ mod tests {
     }
 
     #[test]
+    fn a_report_without_a_closure_keeps_its_digest() {
+        let r = report();
+        assert!(!serde_json::to_string(&r).unwrap().contains("closure"));
+        let mut named = r.clone();
+        named.image.closure = Some("gnome".into());
+        validate_report(&named, RUN).unwrap();
+        assert_ne!(report_digest(&r), report_digest(&named), "a replay that adds it is a change");
+        named.image.closure = Some("../gnome".into());
+        assert!(refused(&named).contains("image.closure"));
+    }
+
+    #[test]
+    fn a_closure_is_named_for_the_directory_holding_its_store() {
+        assert_eq!(
+            closure_name(Path::new("/var/lib/dispatcher/designer/closures/gnome-51/store")).as_deref(),
+            Some("gnome-51")
+        );
+        assert_eq!(closure_name(Path::new("/store")), None);
+    }
+
+    fn closure_compose(store: &crate::state_sqlite::SqliteStateStore, build_id: &str, closure_store: &Path) {
+        use autobuilder_api::{BuildMode, Job, JobState, Run, RunSummary, Trigger};
+        let run = Run {
+            id: format!("r-{build_id}").as_str().into(),
+            trigger: Trigger::Scheduled,
+            mode: BuildMode::Release,
+            kind: JobKind::Compose,
+            registry: crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY.into(),
+            registry_sha: "aa".into(),
+            stage_repo: "Common".into(),
+            started_at: "2026-09-12T00:00:00Z".into(),
+            finished_at: None,
+            summary: RunSummary { recipes_total: 1, recipes_ok: 1, recipes_fail: 0, recipes_skip: 0 },
+            recipe_path: None,
+        };
+        let job = Job {
+            id: build_id.into(),
+            run_id: run.id.clone(),
+            recipe: "live-usb".into(),
+            kind: JobKind::Compose,
+            state: JobState::Succeeded,
+            started_at: None,
+            finished_at: None,
+            duration_s: None,
+            artifacts: Vec::new(),
+            log_path: None,
+            failure_kind: None,
+            version: String::new(),
+            release: 0,
+            check: None,
+        };
+        store
+            .create_run_with_jobs(&run, &[job], Some(closure_store.to_str().unwrap()), None)
+            .unwrap();
+    }
+
+    fn publish(closure_store: &Path, build_id: &str, latest: bool) {
+        let comp = closure_store.with_file_name("images").join("live-usb");
+        let dir = comp.join("builds").join(build_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("image.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1, "composition": "live-usb", "type": "disk", "build_id": build_id,
+                "run_id": "r", "started_at": "t", "finished_at": "t", "composition_sha256": "aa",
+                "closure": [], "artifact": "a", "files": [], "total_bytes": 0,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        if latest {
+            let _ = std::fs::remove_file(comp.join("latest"));
+            std::os::unix::fs::symlink(format!("builds/{build_id}"), comp.join("latest")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reaped_closure_builds_results_are_pruned_by_the_sweep() {
+        use crate::state::ImageTestInsert;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        let blobs = BlobStore::new(&tmp.path().join("test-results"));
+        let closures = tmp.path().join("closures");
+        let (kept, reaped) = ("01K4ZNDBMQSQN1EGQHRK0P23Q1", "01K4ZNDBMQSQN1EGQHRK0P23Q2");
+        for (i, (closure, build)) in [("gnome", kept), ("kde", reaped)].into_iter().enumerate() {
+            let cstore = closures.join(closure).join("store");
+            std::fs::create_dir_all(&cstore).unwrap();
+            closure_compose(&store, build, &cstore);
+            publish(&cstore, build, true);
+            let mut r = report();
+            r.run_id = format!("01K4ZQ3VZ8K6H3T1Y0B7C4D5E{i}");
+            r.image.composition = "live-usb".into();
+            r.image.build_id = build.into();
+            r.artifacts[0].sha256 = sha_of(closure.as_bytes());
+            assert_eq!(
+                locate_build(&store, None, "live-usb", build).unwrap(),
+                BuildLocation::Found {
+                    images_root: cstore.with_file_name("images"),
+                    closure: Some(closure.to_string())
+                }
+            );
+            let (run, checks, artifacts) = records(&r, "lab-1", Some(closure), "t");
+            assert_eq!(
+                store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap(),
+                ImageTestInsert::Inserted
+            );
+            std::fs::create_dir_all(blobs.path(&artifacts[0].sha256).parent().unwrap()).unwrap();
+            std::fs::write(blobs.path(&artifacts[0].sha256), b"x").unwrap();
+        }
+
+        assert_eq!(prune_closure_results(&store, &blobs).unwrap(), 0, "both builds are on disk");
+        std::fs::remove_dir_all(closures.join("kde")).unwrap();
+        assert_eq!(locate_build(&store, None, "live-usb", reaped).unwrap(), BuildLocation::Gone);
+        assert_eq!(prune_closure_results(&store, &blobs).unwrap(), 1);
+        assert_eq!(
+            store.image_test_closure_builds().unwrap(),
+            [("live-usb".to_string(), kept.to_string())]
+        );
+        assert!(!blobs.contains(&sha_of(b"kde")));
+        assert!(blobs.contains(&sha_of(b"gnome")));
+        assert_eq!(
+            locate_build(&store, None, "live-usb", "01K4ZNDBMQSQN1EGQHRK0P23Q9").unwrap(),
+            BuildLocation::Unknown
+        );
+    }
+
+    #[test]
+    fn closure_images_list_each_compositions_latest_newest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        let closures = tmp.path().join("closures");
+        let at = |c: &str| closures.join(c).join("store");
+        for (closure, build, latest) in [
+            ("gnome", "01K4ZNDBMQSQN1EGQHRK0P23Q1", true),
+            ("gnome", "01K4ZNDBMQSQN1EGQHRK0P23Q3", false),
+            ("kde", "01K4ZNDBMQSQN1EGQHRK0P23Q2", true),
+            ("empty", "01K4ZNDBMQSQN1EGQHRK0P23Q4", false),
+        ] {
+            std::fs::create_dir_all(at(closure)).unwrap();
+            closure_compose(&store, build, &at(closure));
+            if closure != "empty" {
+                publish(&at(closure), build, latest);
+            }
+        }
+        std::fs::create_dir_all(at("reaped")).unwrap();
+        closure_compose(&store, "01K4ZNDBMQSQN1EGQHRK0P23Q5", &at("reaped"));
+        std::fs::remove_dir_all(closures.join("reaped")).unwrap();
+        let comp = at("kde").with_file_name("images").join("live-usb");
+        std::fs::write(
+            comp.join("index.json"),
+            br#"{"builds":[{"build_id":"01K4ZNDBMQSQN1EGQHRK0P23Q2","finished_at":"t","artifact":"a","total_bytes":0,"closure_fingerprint":"f","composition_sha256":"c","latest":true,"patched":true}]}"#,
+        )
+        .unwrap();
+
+        let got = closure_images(&store).unwrap();
+        let flat: Vec<(&str, &str, &str, bool)> = got
+            .closures
+            .iter()
+            .flat_map(|c| {
+                c.compositions
+                    .iter()
+                    .map(move |p| (c.name.as_str(), p.name.as_str(), p.latest.as_str(), p.patched))
+            })
+            .collect();
+        assert_eq!(
+            flat,
+            vec![
+                ("kde", "live-usb", "01K4ZNDBMQSQN1EGQHRK0P23Q2", true),
+                ("gnome", "live-usb", "01K4ZNDBMQSQN1EGQHRK0P23Q1", false),
+            ],
+            "latest, not the newest build; no closure without images"
+        );
+    }
+
+    #[test]
     fn counts_and_verdict_come_from_the_checks() {
         let r = report();
         let c = counts(&r);
@@ -813,7 +1158,8 @@ mod tests {
         let mut r = report();
         r.started_at = "2026-09-13T12:00:00.250+02:00".into();
         r.finished_at = "2026-09-13T12:01:02.9+02:00".into();
-        let (run, checks, artifacts) = records(&r, "lab-1", "2026-09-13T10:05:00Z");
+        let (run, checks, artifacts) = records(&r, "lab-1", Some("gnome"), "2026-09-13T10:05:00Z");
+        assert_eq!(run.closure.as_deref(), Some("gnome"));
         assert_eq!(run.started_at, "2026-09-13T10:00:00Z");
         assert_eq!(run.finished_at, "2026-09-13T10:01:02Z");
         assert_eq!(run.host, "lab-1");
@@ -827,6 +1173,7 @@ mod tests {
             host: host.into(),
             composition: "generic-cloud".into(),
             build_id: "b1".into(),
+            closure: None,
             environment: env.into(),
             environment_kind: ImageTestEnvironmentKind::Vm,
             started_at: finished.into(),
@@ -909,7 +1256,7 @@ mod tests {
             "R2".to_string(),
             vec![rec("R2", 0, "boot.a", ImageTestStatus::Pass), rec("R2", 1, "screen.c", ImageTestStatus::Skip)],
         );
-        let view = build_view("generic-cloud", "b1", runs, &checks);
+        let view = build_view("generic-cloud", "b1", None, runs, &checks);
         assert_eq!(view.runs.iter().map(|r| r.host.as_str()).collect::<Vec<_>>(), vec!["lab-1", "lab-2"]);
         let row = |id: &str| view.checks.iter().find(|c| c.id == id).unwrap().statuses.clone();
         assert_eq!(row("boot.a"), vec![Some(ImageTestStatus::Pass), Some(ImageTestStatus::Pass)]);

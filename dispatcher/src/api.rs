@@ -3363,6 +3363,16 @@ async fn closure_images_gc(
         .await
         .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
         .map_err(ApiErr::from)?;
+    // Test results live exactly as long as the build they describe.
+    let builds: Vec<(String, String)> = removed
+        .iter()
+        .map(|r| (r.composition.clone(), r.build_id.clone()))
+        .collect();
+    crate::image_tests::forget_builds(
+        app.store.as_ref(),
+        image_tests::blob_store(&app).as_ref(),
+        &builds,
+    )?;
     audit_action(&app, &claims, "closure-images-gc", &target);
     Ok(Json(autobuilder_api::ClosureImagesGcResponse { removed }))
 }

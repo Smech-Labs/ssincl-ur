@@ -4715,18 +4715,17 @@ const ITEST_DISK: &[u8] = b"not really a disk image";
 const SERIAL_LOG: &[u8] = b"[    0.000000] Linux version 7.1\nReached target multi-user.target\n";
 
 fn publish_itest_build(fx: &Fixture) {
-    let dir = fx
-        .state_dir
-        .parent()
-        .unwrap()
-        .join("images/generic-cloud/builds")
-        .join(ITEST_BUILD);
+    write_itest_manifest(&fx.state_dir.parent().unwrap().join("images"), ITEST_BUILD);
+}
+
+fn write_itest_manifest(images: &Path, build_id: &str) {
+    let dir = images.join("generic-cloud/builds").join(build_id);
     fs::create_dir_all(&dir).unwrap();
     let manifest = serde_json::json!({
         "schema": 1,
         "composition": "generic-cloud",
         "type": "disk",
-        "build_id": ITEST_BUILD,
+        "build_id": build_id,
         "run_id": "r-compose",
         "started_at": "2026-09-13T09:00:00Z",
         "finished_at": "2026-09-13T09:10:00Z",
@@ -5062,6 +5061,202 @@ async fn image_test_build_view_counts_hosts_not_runs() {
     let listed: Vec<autobuilder_api::ImageTestRunSummary> = serde_json::from_slice(&body).unwrap();
     let ids: Vec<&str> = listed.iter().map(|r| r.run_id.as_str()).collect();
     assert_eq!(ids, vec![ITEST_RUN_B, ITEST_RUN_A]);
+}
+
+const ITEST_CLOSURE_BUILD: &str = "01K4ZNDBMQSQN1EGQHRK0P23Q5";
+
+fn itest_closure_store(fx: &Fixture) -> std::path::PathBuf {
+    fx.state_dir.parent().unwrap().join("designer/closures/gnome/store")
+}
+
+/// A closure compose's run and job, as dispatch records them: the job id is
+/// the build id, and the run carries the closure store.
+fn record_closure_compose(fx: &Fixture, build_id: &str) {
+    let store = itest_closure_store(fx);
+    fs::create_dir_all(&store).unwrap();
+    let run = Run {
+        id: format!("r-{build_id}").as_str().into(),
+        trigger: Trigger::Scheduled,
+        mode: BuildMode::Release,
+        kind: JobKind::Compose,
+        registry: "_closure-composition".into(),
+        registry_sha: "aa".into(),
+        stage_repo: "test-stage".into(),
+        started_at: "2026-09-12T00:00:00Z".into(),
+        finished_at: Some("2026-09-12T00:10:00Z".into()),
+        summary: RunSummary { recipes_total: 1, recipes_ok: 1, recipes_fail: 0, recipes_skip: 0 },
+        recipe_path: None,
+    };
+    let job = Job {
+        id: build_id.into(),
+        run_id: run.id.clone(),
+        recipe: "generic-cloud".into(),
+        kind: JobKind::Compose,
+        state: JobState::Succeeded,
+        started_at: Some("2026-09-12T00:00:00Z".into()),
+        finished_at: Some("2026-09-12T00:10:00Z".into()),
+        duration_s: Some(600),
+        artifacts: Vec::new(),
+        log_path: None,
+        failure_kind: None,
+        version: String::new(),
+        release: 0,
+        check: None,
+    };
+    fx.state
+        .create_run_with_jobs(&run, &[job], Some(store.to_str().unwrap()), None)
+        .unwrap();
+}
+
+/// Publish a closure build the way the publisher leaves it: the build,
+/// `latest` at it, and an index row marking it patched.
+fn publish_closure_build(fx: &Fixture, build_id: &str) {
+    let images = itest_closure_store(fx).with_file_name("images");
+    write_itest_manifest(&images, build_id);
+    let comp = images.join("generic-cloud");
+    let _ = fs::remove_file(comp.join("latest"));
+    std::os::unix::fs::symlink(format!("builds/{build_id}"), comp.join("latest")).unwrap();
+    let index = serde_json::json!({
+        "schema": 1,
+        "composition": "generic-cloud",
+        "builds": [{
+            "build_id": build_id, "finished_at": "2026-09-13T09:10:00Z", "artifact": "generic-cloud.qcow2",
+            "total_bytes": ITEST_DISK.len(), "closure_fingerprint": "f", "composition_sha256": "aa",
+            "latest": true, "patched": true,
+        }],
+    });
+    fs::write(comp.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn image_test_closure_build_is_found_by_its_id_and_kept_apart() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
+    publish_closure_build(&fx, ITEST_CLOSURE_BUILD);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+
+    let report = itest_report(ITEST_RUN_A, ITEST_CLOSURE_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::OK, "an identical replay changes nothing");
+
+    let mut named = itest_report(ITEST_RUN_B, ITEST_CLOSURE_BUILD, "fail", "2026-09-13T10:02:00Z");
+    named["image"]["closure"] = serde_json::json!("gnome");
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_B), &lab1, json_bytes(&named)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+
+    let mut wrong = itest_report(ITEST_RUN_C, ITEST_CLOSURE_BUILD, "pass", "2026-09-13T10:03:00Z");
+    wrong["image"]["closure"] = serde_json::json!("kde");
+    let (status, body) = itest_put(&fx, &run_uri(ITEST_RUN_C), &lab1, json_bytes(&wrong)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", String::from_utf8_lossy(&body));
+    let mut main_as_closure = itest_report(ITEST_RUN_C, ITEST_BUILD, "pass", "2026-09-13T10:03:00Z");
+    main_as_closure["image"]["closure"] = serde_json::json!("gnome");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_C), &lab1, json_bytes(&main_as_closure)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a main-store build is under no closure");
+    let main = itest_report(ITEST_RUN_C, ITEST_BUILD, "pass", "2026-09-13T10:03:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_C), &lab1, json_bytes(&main)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut unknown = itest_report("01K4ZQ3VZ8K6H3T1Y0B7C4D5E9", "01K4ZNDBMQSQN1EGQHRK0P23Q9", "pass", "2026-09-13T10:03:00Z");
+    unknown["image"]["closure"] = serde_json::json!("gnome");
+    let (status, _) =
+        itest_put(&fx, &run_uri("01K4ZQ3VZ8K6H3T1Y0B7C4D5E9"), &lab1, json_bytes(&unknown)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert_eq!(run.summary.closure.as_deref(), Some("gnome"), "recorded from where it was found");
+
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/builds?composition=generic-cloud", &viewer).await;
+    let builds: Vec<autobuilder_api::ImageTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    let ids: Vec<(&str, Option<&str>)> =
+        builds.iter().map(|b| (b.build_id.as_str(), b.closure.as_deref())).collect();
+    assert_eq!(ids, vec![(ITEST_BUILD, None)], "a closure's builds stay out of the composition's history");
+    let (_, body) =
+        itest_get(&fx, "/api/v1/image-tests/builds?composition=generic-cloud&closure=gnome", &viewer).await;
+    let builds: Vec<autobuilder_api::ImageTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.len(), 1);
+    assert_eq!((builds[0].build_id.as_str(), builds[0].closure.as_deref()), (ITEST_CLOSURE_BUILD, Some("gnome")));
+    assert_eq!((builds[0].reporting, builds[0].failing), (1, 1), "lab-1's newer run counts");
+
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/runs?closure=gnome", &viewer).await;
+    let runs: Vec<autobuilder_api::ImageTestRunSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runs.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), vec![ITEST_RUN_B, ITEST_RUN_A]);
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/runs", &viewer).await;
+    let runs: Vec<autobuilder_api::ImageTestRunSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runs.len(), 3, "without closure=, every store");
+
+    let uri = format!("/api/v1/image-tests/builds/generic-cloud/{ITEST_CLOSURE_BUILD}");
+    let (_, body) = itest_get(&fx, &uri, &viewer).await;
+    let view: autobuilder_api::ImageTestBuildView = serde_json::from_slice(&body).unwrap();
+    assert_eq!(view.closure.as_deref(), Some("gnome"));
+    let (_, body) = itest_get(&fx, &format!("/api/v1/image-tests/builds/generic-cloud/{ITEST_BUILD}"), &viewer).await;
+    let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(view["closure"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn image_test_closure_images_are_discoverable_by_a_test_host() {
+    let fx = build_fixture();
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let (status, body) = itest_get(&fx, "/api/v1/image-tests/closure-images", &lab1).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), serde_json::json!({ "closures": [] }));
+
+    record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
+    publish_closure_build(&fx, ITEST_CLOSURE_BUILD);
+    for token in [&lab1, &mint_token(Role::Viewer)] {
+        let (status, body) = itest_get(&fx, "/api/v1/image-tests/closure-images", token).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "closures": [ { "name": "gnome", "compositions": [
+                { "name": "generic-cloud", "latest": ITEST_CLOSURE_BUILD, "patched": true } ] } ] })
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_test_results_go_with_a_closure_build() {
+    let fx = build_fixture();
+    record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
+    publish_closure_build(&fx, ITEST_CLOSURE_BUILD);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = itest_report(ITEST_RUN_A, ITEST_CLOSURE_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = itest_put(&fx, &blob_uri(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let sha = sha256_hex(SERIAL_LOG);
+    let blob = fx.state_dir.parent().unwrap().join("test-results/blobs").join(&sha[..2]).join(&sha);
+    assert!(blob.is_file());
+
+    let gc = serde_json::json!({
+        "closure_store": itest_closure_store(&fx),
+        "composition": "generic-cloud",
+        "build_id": ITEST_CLOSURE_BUILD,
+    });
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/closure-images/gc")
+        .header(header::AUTHORIZATION, format!("Bearer {}", mint_token(Role::Operator)))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json_bytes(&gc)))
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+    let (status, _) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the run went with its build");
+    assert!(!blob.exists(), "and the blob nothing else cites");
+
+    let retest = itest_report(ITEST_RUN_B, ITEST_CLOSURE_BUILD, "pass", "2026-09-13T11:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_B), &lab1, json_bytes(&retest)).await;
+    assert_eq!(status, StatusCode::GONE, "its compose job outlives the build");
 }
 
 // -- Reproducibility test results (docs/design/repro-testing.md) --------
@@ -5665,6 +5860,7 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("PUT", "/api/v1/image-tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
     ("GET", "/api/v1/image-tests/builds", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/image-tests/builds/c/b", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/image-tests/closure-images", None, Role::Tester, Role::Signer),
     ("GET", "/api/v1/repro-tests/runs", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/runs/r1", None, Role::Viewer, Role::Signer),
     ("PUT", "/api/v1/repro-tests/runs/r1", Some("{}"), Role::Tester, Role::Viewer),
