@@ -17,6 +17,18 @@ fn nvr_cmp(a: &Manifest, b: &Manifest) -> std::cmp::Ordering {
     )
 }
 
+/// Id, then N-V-R, then digest: an order no input list can perturb, for
+/// walks whose first hit names a refusal. State keeps a multi-installable
+/// id's instances in insert order.
+fn canonical_order(ms: &mut [&Manifest]) {
+    ms.sort_by(|a, b| {
+        (&a.package.name, &a.package.subpkg)
+            .cmp(&(&b.package.name, &b.package.subpkg))
+            .then_with(|| nvr_cmp(a, b))
+            .then_with(|| a.payload.sha256.cmp(&b.payload.sha256))
+    });
+}
+
 /// Highest by [`nvr_cmp`], earliest-seen winning an exact tie (one N-V-R
 /// published by several repos in a consume stack).
 fn highest<'m>(it: impl Iterator<Item = &'m Manifest>) -> Option<&'m Manifest> {
@@ -761,6 +773,7 @@ impl<'a> Session<'a> {
                 out.push(m);
             }
         }
+        canonical_order(&mut out);
         out
     }
 
@@ -821,12 +834,13 @@ impl<'a> Session<'a> {
     /// bound that misses only the new label is not refused.
     fn check_dependents(&mut self) -> Result<(), ResolutionError> {
         let this = &*self;
-        let departing: Vec<&'a Manifest> = this
+        let mut departing: Vec<&'a Manifest> = this
             .state
             .into_iter()
             .flat_map(StateView::buckets)
             .flat_map(|(id, installed)| installed.iter().filter(move |m| this.departs(id, m)))
             .collect();
+        canonical_order(&mut departing);
         if departing.is_empty() {
             return Ok(());
         }
