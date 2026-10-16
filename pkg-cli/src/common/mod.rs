@@ -1381,7 +1381,7 @@ fn builds_of(
     if names.is_empty() {
         return Ok(out);
     }
-    for (label, src) in ordered_repo_srcs_cached(ctx, None)? {
+    for (label, src) in ordered_repo_srcs_cached(ctx, Some(&listing_cache()))? {
         match &src {
             RepoSrc::Remote { url, root } => {
                 out.extend(archived_of(&label, url, root, names, facet)?)

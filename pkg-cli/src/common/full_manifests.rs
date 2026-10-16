@@ -41,7 +41,7 @@ impl<'a> FullManifests<'a> {
     /// `heads` is the index resolution ran against -- it supplies the arch,
     /// which `Selected` does not carry but the canonical repo path needs.
     pub fn new(ctx: &Ctx, heads: &'a RepoIndex) -> Result<Self, Error> {
-        let srcs = ordered_repo_srcs_cached(ctx, None)?;
+        let srcs = ordered_repo_srcs_cached(ctx, Some(&super::listing_cache()))?;
         Ok(Self {
             heads,
             keys: srcs.iter().map(|_| OnceLock::new()).collect(),

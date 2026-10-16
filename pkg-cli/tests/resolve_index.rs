@@ -1077,3 +1077,20 @@ fn a_warm_target_cache_rides_out_a_broken_index() {
         "a warm cache still went to the network"
     );
 }
+
+/// The chain build reads each repo's pin file, and `FullManifests` reads it
+/// again for the consume edge. The second read is a verified cache hit.
+#[test]
+fn an_install_fetches_the_pin_file_at_most_once() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("pins-once");
+    for (round, want) in [("cold", 1), ("warm", 0)] {
+        f.next_command();
+        f.server.take_hits();
+        run_pkg(&f, &["install", "--dry-run", "alpha"]);
+        let hits = f.server.take_hits();
+        let pins = hits.iter().filter(|h| h.ends_with(".provisional_pins.json")).count();
+        assert_eq!(pins, want, "{round}: {hits:?}");
+    }
+}
