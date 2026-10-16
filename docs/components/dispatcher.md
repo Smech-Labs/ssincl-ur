@@ -877,6 +877,13 @@ through the same `ImagePublisher` rooted at `images_root`, with the same
 run carries the sentinel registry `_closure-composition`, which the drift
 sweep's in-flight count and wake filter ignore.
 
+`POST /api/v1/closure-images/gc` (Operator) is retention over one such
+store, `{closure_store, composition?, build_id?, keep?}`: a `build_id`
+removes that build, `latest` included (the link moves to the newest build
+left, and a composition with none left goes whole); otherwise each
+composition keeps `keep` builds, `0` removing it entirely and no `keep`
+meaning `[compose] keep_builds`. It answers the builds removed.
+
 The cost is version skew between the daemon and the `pkg` on `PATH`.
 That is why `image.json` records the composing binary's version string:
 a skewed artifact stays identifiable after the fact. `Config.pkg_binary`

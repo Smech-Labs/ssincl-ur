@@ -450,11 +450,8 @@ impl LocalScheduler {
         let bad = |why: String| Error::ConfigInvalid {
             message: format!("closure compose for {}: {why}", o.closure),
         };
-        if !o.store.is_absolute() || o.store.file_name().is_none_or(|n| n != "store") {
-            return Err(bad(format!(
-                "store {} must be an absolute path ending in /store",
-                o.store.display()
-            )));
+        if let Some(why) = ClosureOverlay::store_shape_error(&o.store) {
+            return Err(bad(why));
         }
         if !o.store.is_dir() {
             return Err(bad(format!("store {} is not a directory", o.store.display())));

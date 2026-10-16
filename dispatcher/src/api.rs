@@ -151,6 +151,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/v1/compositions", get(list_compositions))
         .route("/api/v1/compositions/{name}", get(get_composition))
         .route("/api/v1/compositions/{name}/compose", post(compose_now))
+        .route("/api/v1/closure-images/gc", post(closure_images_gc))
         .route("/api/v1/registries", get(list_registries))
         .route(
             "/api/v1/registries/{name}/recipes",
@@ -1325,6 +1326,43 @@ async fn source_diff_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closure_images_gc_keeps_n_or_removes_whole_compositions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("closures/gnome/store");
+        let images = tmp.path().join("closures/gnome/images");
+        for (comp, ids) in [("live-usb", ["j-1", "j-2"]), ("generic-iso", ["j-3", "j-4"])] {
+            for id in ids {
+                let b = images.join(comp).join("builds").join(id);
+                std::fs::create_dir_all(&b).unwrap();
+                let m = serde_json::json!({
+                    "schema": 1, "composition": comp, "type": "disk", "build_id": id,
+                    "run_id": "r", "started_at": "t", "finished_at": format!("2026-10-16T0{}:00:00Z", &id[2..]),
+                    "composition_sha256": "x", "artifact": "a", "files": [], "total_bytes": 0,
+                    "repos": [], "closure": [],
+                });
+                std::fs::write(b.join("image.json"), m.to_string()).unwrap();
+            }
+        }
+        let req = |composition: Option<&str>, build_id: Option<&str>| autobuilder_api::ClosureImagesGcRequest {
+            closure_store: store.display().to_string(),
+            composition: composition.map(str::to_string),
+            build_id: build_id.map(str::to_string),
+            keep: None,
+        };
+        let ids = |v: Vec<autobuilder_api::RemovedImage>| {
+            v.into_iter().map(|r| format!("{}/{}", r.composition, r.build_id)).collect::<Vec<_>>()
+        };
+
+        let one = closure_images_remove(&req(Some("live-usb"), Some("j-1")), &store, 5).unwrap();
+        assert_eq!(ids(one), ["live-usb/j-1"]);
+        let kept = closure_images_remove(&req(None, None), &store, 1).unwrap();
+        assert_eq!(ids(kept), ["generic-iso/j-3"]);
+        let all = closure_images_remove(&req(None, None), &store, 0).unwrap();
+        assert_eq!(ids(all), ["generic-iso/j-4", "live-usb/j-2"]);
+        assert!(std::fs::read_dir(&images).unwrap().next().is_none());
+    }
 
     #[test]
     fn a_compose_body_is_empty_or_a_whole_closure_overlay() {
@@ -3284,6 +3322,77 @@ async fn compose_now(
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "run_id": run_id.as_str() })),
     ))
+}
+
+/// POST /api/v1/closure-images/gc -- retention over one closure's image
+/// store. The dispatcher wrote the store, so it is the one that removes from
+/// it: `latest` and `index.json` stay consistent with what is left.
+async fn closure_images_gc(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<autobuilder_api::ClosureImagesGcRequest>,
+) -> Result<Json<autobuilder_api::ClosureImagesGcResponse>, ApiErr> {
+    let claims = require_role(&app, &headers, Role::Operator)?;
+    let store = std::path::PathBuf::from(&req.closure_store);
+    if let Some(why) = crate::scheduler::ClosureOverlay::store_shape_error(&store) {
+        return Err(ApiErr::bad_request(why));
+    }
+    for part in [&req.composition, &req.build_id].into_iter().flatten() {
+        if !repo_layout::is_safe_path_component(part) {
+            return Err(ApiErr::bad_request(format!("{part:?} is not a single path segment")));
+        }
+    }
+    if req.build_id.is_some() && req.composition.is_none() {
+        return Err(ApiErr::bad_request("build_id needs its composition".to_string()));
+    }
+    let keep = req.keep.map_or(app.compose.keep_builds, |k| k as usize);
+    let target = format!(
+        "closure-images {} {}",
+        req.closure_store,
+        req.composition.as_deref().unwrap_or("*")
+    );
+    let removed = tokio::task::spawn_blocking(move || closure_images_remove(&req, &store, keep))
+        .await
+        .map_err(|e| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, ERR_INTERNAL, e.to_string()))?
+        .map_err(ApiErr::from)?;
+    audit_action(&app, &claims, "closure-images-gc", &target);
+    Ok(Json(autobuilder_api::ClosureImagesGcResponse { removed }))
+}
+
+fn closure_images_remove(
+    req: &autobuilder_api::ClosureImagesGcRequest,
+    store: &std::path::Path,
+    keep: usize,
+) -> Result<Vec<autobuilder_api::RemovedImage>, crate::Error> {
+    let publisher = crate::publisher_images::ImagePublisher::new(
+        crate::scheduler::ClosureOverlay::images_root(store),
+    );
+    let removed = |composition: &str, ids: Vec<String>| {
+        ids.into_iter()
+            .map(|build_id| autobuilder_api::RemovedImage {
+                composition: composition.to_string(),
+                build_id,
+            })
+            .collect::<Vec<_>>()
+    };
+    if let (Some(c), Some(id)) = (&req.composition, &req.build_id) {
+        let gone = publisher.remove_build(c, id)?;
+        return Ok(removed(c, gone.then(|| id.clone()).into_iter().collect()));
+    }
+    let comps = match &req.composition {
+        Some(c) => vec![c.clone()],
+        None => publisher.compositions(),
+    };
+    let mut out = Vec::new();
+    for c in comps {
+        let ids = if keep == 0 {
+            publisher.remove_composition(&c)?
+        } else {
+            publisher.reap(&c, keep)?
+        };
+        out.extend(removed(&c, ids));
+    }
+    Ok(out)
 }
 
 /// The optional [`autobuilder_api::ComposeRequest`] body: empty (or `{}`)

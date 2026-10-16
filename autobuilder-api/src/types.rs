@@ -443,6 +443,36 @@ pub struct ComposeRequest {
     pub stage_repo: Option<StageRepoName>,
 }
 
+/// Body of `POST /api/v1/closure-images/gc`: retention over one closure's
+/// image store, the sibling `images/` of `closure_store`.
+///
+/// `build_id` (with `composition`) removes that one build, `latest`
+/// included. Otherwise `keep` builds per composition survive (all
+/// compositions, or just `composition`); `keep = 0` removes them whole, and
+/// no `keep` applies the dispatcher's own `[compose] keep_builds`.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ClosureImagesGcRequest {
+    pub closure_store: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<u32>,
+}
+
+/// One build a closure-images GC removed.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemovedImage {
+    pub composition: String,
+    pub build_id: String,
+}
+
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ClosureImagesGcResponse {
+    pub removed: Vec<RemovedImage>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySummary {
     pub name: RegistryName,

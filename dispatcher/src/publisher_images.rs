@@ -458,6 +458,57 @@ impl ImagePublisher {
     /// `latest` is never reaped, even when it falls outside the window: a
     /// composition whose recent builds all failed keeps serving its last
     /// good image. Returns the build ids removed.
+    /// Every composition with a directory in this store, sorted.
+    pub fn compositions(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Remove one build, `latest` included: the link moves to the newest
+    /// build left, and a composition with none left goes entirely. `false`
+    /// when there was no such build.
+    pub fn remove_build(&self, composition: &str, build_id: &str) -> Result<bool, Error> {
+        let dir = self.composition_dir(composition).join(BUILDS_DIR).join(build_id);
+        if std::fs::symlink_metadata(&dir).is_err() {
+            return Ok(false);
+        }
+        remove_any(&dir)?;
+        let comp_dir = self.composition_dir(composition);
+        match self.scan_builds(composition).first() {
+            None => remove_any(&comp_dir)?,
+            Some(newest) => {
+                let live = self
+                    .latest_build(composition)
+                    .is_some_and(|l| comp_dir.join(BUILDS_DIR).join(l).is_dir());
+                if !live {
+                    swap_latest(&comp_dir, &newest.build_id)?;
+                }
+                self.rewrite_index(composition)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Remove a composition's whole subtree; the builds it held, newest
+    /// first.
+    pub fn remove_composition(&self, composition: &str) -> Result<Vec<String>, Error> {
+        let ids = self.scan_builds(composition).into_iter().map(|m| m.build_id).collect();
+        let dir = self.composition_dir(composition);
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            remove_any(&dir)?;
+        }
+        Ok(ids)
+    }
+
     pub fn reap(&self, composition: &str, keep: usize) -> Result<Vec<String>, Error> {
         let keep = keep.max(1);
         let builds = self.scan_builds(composition);
@@ -944,6 +995,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(idx.builds.len(), 2);
+    }
+
+    fn three_builds(tmp: &Path) -> ImagePublisher {
+        let pubr = ImagePublisher::new(tmp.join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        for (id, t) in [
+            ("j-1", "2026-09-06T01:00:00Z"),
+            ("j-2", "2026-09-06T02:00:00Z"),
+            ("j-3", "2026-09-06T03:00:00Z"),
+        ] {
+            let a = staged(tmp, "generic-cloud.qcow2", id.as_bytes());
+            pubr.publish(req(&c, id, a, t), &signer()).unwrap();
+        }
+        pubr
+    }
+
+    fn indexed(pubr: &ImagePublisher) -> Vec<(String, bool)> {
+        let idx: Index = serde_json::from_slice(
+            &std::fs::read(pubr.composition_dir("generic-cloud").join(INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        idx.builds.into_iter().map(|b| (b.build_id, b.latest)).collect()
+    }
+
+    #[test]
+    fn removing_latest_moves_it_to_the_newest_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = three_builds(tmp.path());
+
+        assert!(pubr.remove_build("generic-cloud", "j-3").unwrap());
+        assert_eq!(pubr.latest_build("generic-cloud").as_deref(), Some("j-2"));
+        assert_eq!(indexed(&pubr), [("j-2".into(), true), ("j-1".into(), false)]);
+
+        assert!(pubr.remove_build("generic-cloud", "j-1").unwrap());
+        assert_eq!(indexed(&pubr), [("j-2".into(), true)]);
+        assert!(!pubr.remove_build("generic-cloud", "j-9").unwrap(), "no such build");
+    }
+
+    #[test]
+    fn removing_the_last_build_removes_the_composition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = three_builds(tmp.path());
+        for id in ["j-1", "j-2", "j-3"] {
+            pubr.remove_build("generic-cloud", id).unwrap();
+        }
+        assert!(!pubr.composition_dir("generic-cloud").exists());
+        assert!(pubr.compositions().is_empty());
+    }
+
+    #[test]
+    fn remove_composition_names_every_build_it_took() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = three_builds(tmp.path());
+        std::fs::create_dir_all(tmp.path().join("images/.staging-j-4")).unwrap();
+        assert_eq!(pubr.compositions(), ["generic-cloud"]);
+        assert_eq!(pubr.remove_composition("generic-cloud").unwrap(), ["j-3", "j-2", "j-1"]);
+        assert!(!pubr.composition_dir("generic-cloud").exists());
+        assert!(pubr.remove_composition("generic-cloud").unwrap().is_empty());
     }
 
     #[test]

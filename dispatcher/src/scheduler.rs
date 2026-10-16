@@ -92,6 +92,14 @@ impl ClosureOverlay {
     pub fn images_root(store: &std::path::Path) -> PathBuf {
         store.with_file_name("images")
     }
+
+    /// Why `store` cannot be a closure store: it must be absolute and named
+    /// `store`, since its sibling is where images are written and removed.
+    pub fn store_shape_error(store: &std::path::Path) -> Option<String> {
+        (!store.is_absolute() || store.file_name().is_none_or(|n| n != "store")).then(|| {
+            format!("store {} must be an absolute path ending in /store", store.display())
+        })
+    }
 }
 
 /// Scheduler trait. The concrete implementation persists a [`Run`] and

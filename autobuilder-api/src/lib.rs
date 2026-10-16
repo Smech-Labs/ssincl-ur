@@ -36,7 +36,8 @@ pub use paths::{
     registry_refresh, source_diff_file, source_diff_stat,
 };
 pub use types::{
-    ArtifactRef, AuditEntry, BuildMode, CheckCounts, ComposeRequest, CompositionDetail,
+    ArtifactRef, AuditEntry, BuildMode, CheckCounts, ClosureImagesGcRequest,
+    ClosureImagesGcResponse, ComposeRequest, CompositionDetail,
     CompositionSummary, IMAGE_TEST_REPORT_SCHEMA, ImageBuildSummary, ImageTestArtifact,
     ImageTestBuildSummary,
     ImageTestBuildView, ImageTestCheck, ImageTestCheckRow, ImageTestCounts, ImageTestEnvironment,
@@ -44,6 +45,7 @@ pub use types::{
     ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool, Job,
     JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest, RecipeDetail, RecipeFile,
     RecipeName, RecipeSummary, REPRO_TEST_REPORT_SCHEMA, RegistryName, RegistrySummary,
+    RemovedImage,
     ReproTestBuildResult, ReproTestBuildSummary, ReproTestCleared, ReproTestCounts,
     ReproTestIngestResponse, ReproTestNext, ReproTestNextBuild, ReproTestNextReason, ReproTestOutputs,
     ReproTestRejected,

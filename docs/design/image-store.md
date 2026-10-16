@@ -297,7 +297,11 @@ store overlaid on the repos the descriptor names.
   build: the sweep that rebuilds a composition when its closure moves must
   not mistake an unpromoted closure for the repo state.
 - **Retention.** The same per-composition count as the main store, applied
-  under the closure's `images/`. Reaping the closure deletes `images/` with
+  under the closure's `images/` after each closure compose. Beyond that a
+  closure's images are removed on request -- one build, all but N, or all
+  of them -- through the dispatcher, which wrote them and so keeps
+  `latest` and `index.json` consistent; designer refuses the request for a
+  closure it does not know. Reaping the closure deletes `images/` with
   `store/`; accepting a member does not, since an image is a snapshot of the
   store as it was, not a view of it.
 
