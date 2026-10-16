@@ -7414,11 +7414,13 @@
 
   // One call per composition fills the tests column of its build table. A
   // failed read leaves the column blank rather than claiming "untested".
-  async function fillImageTestCells(composition, cells) {
+  // Without `closure` the dispatcher answers main-store builds only.
+  async function fillImageTestCells(composition, cells, closure) {
+    const scope = closure ? `&closure=${encodeURIComponent(closure)}` : "";
     let builds;
     try {
       builds = await api(
-        `/api/v1/image-tests/builds?composition=${encodeURIComponent(composition)}&limit=500`,
+        `/api/v1/image-tests/builds?composition=${encodeURIComponent(composition)}${scope}&limit=500`,
       );
     } catch (_e) {
       return;
@@ -8157,14 +8159,16 @@
       );
       const shown = [...new Set(newest.map(([c]) => c))];
       for (const comp of shown) {
+        const testCells = new Map();
         slot.appendChild(h("h3", null, h("span", { class: "id-composition" }, comp)));
         slot.appendChild(
           imageBuildsTable(
             newest.filter(([c]) => c === comp).map(([, b]) => b),
-            new Map(),
+            testCells,
             (b) => `#/closures/${enc}/images/${encodeURIComponent(comp)}/${encodeURIComponent(b.build_id)}`,
           ),
         );
+        fillImageTestCells(comp, testCells, name);
       }
     });
     return slot;
