@@ -70,6 +70,9 @@ pub struct BuildView {
     /// store's write order makes unreachable through `latest`, but a
     /// half-written build directory can still be listed.
     pub signed: bool,
+    /// Composed with a closure compose's package patch
+    /// (docs/design/image-store.md, "A package patch").
+    pub patched: bool,
 }
 
 /// One build in full: its manifest, as published.
@@ -110,6 +113,8 @@ struct IndexEntry {
     closure_fingerprint: String,
     #[serde(default)]
     composition_sha256: String,
+    #[serde(default)]
+    patched: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,6 +129,8 @@ struct Manifest {
     total_bytes: u64,
     #[serde(default)]
     composition_sha256: String,
+    #[serde(default)]
+    patch: Option<String>,
 }
 
 const BUILDS_DIR: &str = "builds";
@@ -203,6 +210,7 @@ fn load_composition(root: &Path, name: &str) -> CompositionImages {
                 total_bytes: e.total_bytes,
                 closure_fingerprint: e.closure_fingerprint,
                 composition_sha256: e.composition_sha256,
+                patched: e.patched,
             });
         }
     }
@@ -256,6 +264,7 @@ fn scan_manifests(dir: &Path, latest: Option<&str>) -> Vec<BuildView> {
                 // carries.
                 closure_fingerprint: String::new(),
                 composition_sha256: m.composition_sha256,
+                patched: m.patch.is_some(),
             })
         })
         .collect()
@@ -443,6 +452,31 @@ mod tests {
         let ids: Vec<&str> = v.compositions[0].builds.iter().map(|b| b.build_id.as_str()).collect();
         assert_eq!(ids, ["j-2", "j-1"]);
         assert!(v.compositions[0].builds[0].latest);
+    }
+
+    /// A patched build says so from the index row, and from its manifest
+    /// when there is no index.
+    #[test]
+    fn a_patched_build_is_marked_with_or_without_an_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_build(root, "live-usb", "j-1", "2026-09-06T01:00:00Z", true);
+        write_build(root, "live-usb", "j-2", "2026-09-06T02:00:00Z", true);
+        let m = root.join("live-usb/builds/j-2").join(MANIFEST_FILE);
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&m).unwrap()).unwrap();
+        v["patch"] = serde_json::json!("[packages.append]\nneeded = [\"htop\"]\n");
+        std::fs::write(&m, serde_json::to_vec(&v).unwrap()).unwrap();
+        let patched = |root: &Path| -> Vec<bool> {
+            load_view(root).unwrap().compositions[0].builds.iter().map(|b| b.patched).collect()
+        };
+        assert_eq!(patched(root), [true, false]);
+
+        write_index(root, "live-usb", &[("j-2", "2026-09-06T02:00:00Z"), ("j-1", "2026-09-06T01:00:00Z")]);
+        let idx = root.join("live-usb").join(INDEX_FILE);
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&idx).unwrap()).unwrap();
+        v["builds"][0]["patched"] = serde_json::json!(true);
+        std::fs::write(&idx, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(patched(root), [true, false]);
     }
 
     /// A publish stages under `.staging-<job>` in this directory. Listing it

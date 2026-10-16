@@ -6848,6 +6848,9 @@
               "td",
               null,
               b.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
+              b.patched
+                ? h("span", { class: "cstate-drift", title: "composed with a package patch" }, " patched")
+                : null,
               // The store's write order makes an unsigned build
               // unreachable through `latest`, so one on disk means a
               // publish crashed. Say so rather than hide it.
@@ -6907,6 +6910,7 @@
           metaRow("artifact", m.artifact || "--"),
           metaRow("size", fmtBytes(m.total_bytes || 0)),
           metaRow("descriptor sha256", m.composition_sha256 || "--"),
+          m.patch ? metaRow("patched", "yes -- the descriptor was composed with the patch below") : null,
           // The daemon does not link the compose backends, so daemon and
           // composer can skew. This is how a skewed artifact stays
           // identifiable after the fact.
@@ -6919,6 +6923,11 @@
         ),
       ),
     );
+
+    if (m.patch) {
+      slot.appendChild(h("h2", null, "package patch"));
+      slot.appendChild(h("pre", { class: "toml" }, m.patch));
+    }
 
     const repos = m.repos || [];
     if (repos.length) {
@@ -8095,12 +8104,31 @@
               [x.type, x.arch, x.description].filter(Boolean).join(" -- "),
             ]),
           },
+          {
+            // docs/design/image-store.md, "A package patch". Checked by the
+            // dispatcher against the descriptor before any job exists.
+            key: "patch",
+            label: "package patch (optional TOML)",
+            hint: h("div", { class: "field-hint" },
+              "[packages.remove] and [packages.append], each with needed / excluded. " +
+              "Removals first; a removal must be literally in the descriptor's list, " +
+              "an append must be new. Blank composes the composition as written."),
+            kind: "textarea",
+            mono: true,
+            rows: 8,
+            canned: [
+              {
+                node: "skeleton",
+                text: '[packages.remove]\nneeded = []\n\n[packages.append]\nneeded = []\nexcluded = []\n',
+              },
+            ],
+          },
         ],
       });
       if (!v) return false;
-      const body = await apiPost(`/designer/v1/closures/${encodeURIComponent(name)}/compose`, {
-        composition: v.composition,
-      });
+      const req = { composition: v.composition };
+      if (v.patch && v.patch.trim()) req.patch = v.patch;
+      const body = await apiPost(`/designer/v1/closures/${encodeURIComponent(name)}/compose`, req);
       window.location.hash = `#/builds/${encodeURIComponent(body.run_id)}`;
       return false;
     });
