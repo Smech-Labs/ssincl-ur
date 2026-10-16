@@ -423,7 +423,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "composition_list",
                 "description":
-                    "List every composition the dispatcher can compose (its compositions store), as the dispatcher reports each: name, kind (disk, oci, slice, ...), arch, version, description, descriptor sha256, last stock build, drift, or the error that makes it unreadable. These are the names closure_compose takes; an `fhs` composition or one carrying `error` cannot be composed.",
+                    "List every composition the dispatcher can compose (its compositions store), as the dispatcher reports each: name, type (disk, oci, slice, ...), arch, version, description, descriptor sha256, last stock build, drift, or the error that makes it unreadable. These are the names closure_compose takes; an `fhs` composition or one carrying `error` cannot be composed.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {},

@@ -8050,7 +8050,7 @@
       }
       const all = await api("/api/v1/compositions");
       // fhs composes onto a live / and publishes nothing, so it is no image.
-      const usable = (all || []).filter((x) => !x.error && x.kind !== "fhs");
+      const usable = (all || []).filter((x) => !x.error && x.type !== "fhs");
       if (!usable.length) {
         await modalInfo("nothing to compose", "the dispatcher lists no usable composition");
         return false;
@@ -8066,7 +8066,7 @@
             options: usable.map((x) => [
               x.name,
               x.name,
-              [x.kind, x.arch, x.description].filter(Boolean).join(" -- "),
+              [x.type, x.arch, x.description].filter(Boolean).join(" -- "),
             ]),
           },
         ],
