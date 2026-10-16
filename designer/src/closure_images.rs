@@ -194,6 +194,10 @@ pub fn list(dirs: &DataDirs, journal: &Journal, name: &str, url: Option<&str>) -
 /// where the artifact is on disk, and -- with a `url` -- what to fetch:
 /// every file the manifest lists with its sha256, then `image.json` and its
 /// signature to verify them against.
+///
+/// The manifest's package closure is hundreds of rows, too many for a tool
+/// answer, so unless `full` it is replaced by its count and `packages`
+/// narrows it to the named ones.
 pub fn inspect(
     dirs: &DataDirs,
     journal: &Journal,
@@ -201,6 +205,7 @@ pub fn inspect(
     composition: &str,
     build_id: &str,
     url: Option<&str>,
+    view: &ClosureView,
 ) -> Result<Value, Refusal> {
     closure(journal, name)?;
     segment("composition", composition)?;
@@ -211,6 +216,16 @@ pub fn inspect(
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .ok_or_else(|| refuse(404, format!("no build {composition}/{build_id} in closure {name:?}")))?;
+    let mut manifest = manifest;
+    let closure = manifest["closure"].as_array().cloned().unwrap_or_default();
+    if !view.full {
+        let picked: Vec<Value> = closure
+            .iter()
+            .filter(|c| c["name"].as_str().is_some_and(|n| view.packages.iter().any(|p| p == n)))
+            .cloned()
+            .collect();
+        manifest["closure"] = json!(picked);
+    }
     let signature = std::fs::read_to_string(dir.join("image.json.sig"))
         .ok()
         .map(|s| s.trim().to_string());
@@ -246,8 +261,34 @@ pub fn inspect(
         "signature": signature,
         "dir": dir.display().to_string(),
         "artifact_path": manifest["artifact"].as_str().map(|a| dir.join(a).display().to_string()),
+        "closure_packages": closure.len(),
+        "closure_full": view.full,
         "manifest": manifest,
     }))
+}
+
+/// How much of an image's package closure [`inspect`] returns.
+#[derive(Debug, Default, Clone)]
+pub struct ClosureView {
+    /// Every entry, as `image.json` holds it.
+    pub full: bool,
+    /// Otherwise only these package names.
+    pub packages: Vec<String>,
+}
+
+impl ClosureView {
+    /// `packages` as a comma-separated list, the shape a query string and
+    /// a tool argument share.
+    pub fn new(full: bool, packages: Option<&str>) -> Self {
+        let packages = packages
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        ClosureView { full, packages }
+    }
 }
 
 /// Remove closure images through the dispatcher: one build (`latest`
@@ -451,22 +492,43 @@ mod tests {
     fn inspect_returns_the_manifest_and_where_the_artifact_is() {
         let (_t, dirs, j) = fixture();
         write_build(&dirs, "live-usb", "j-1", 10);
-        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", None).unwrap();
+        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", None, &ClosureView::default()).unwrap();
         assert_eq!(v["manifest"]["build_id"], "j-1");
         assert_eq!(v["signed"], false);
         assert_eq!(v["downloads"], Value::Null);
         assert!(v["artifact_path"].as_str().unwrap().ends_with("live-usb/builds/j-1/live-usb.img"));
-        assert_eq!(inspect(&dirs, &j, "gnome", "live-usb", "j-9", None).unwrap_err().status, 404);
-        assert_eq!(inspect(&dirs, &j, "gnome", "..", "j-1", None).unwrap_err().status, 400);
+        assert_eq!(inspect(&dirs, &j, "gnome", "live-usb", "j-9", None, &ClosureView::default()).unwrap_err().status, 404);
+        assert_eq!(inspect(&dirs, &j, "gnome", "..", "j-1", None, &ClosureView::default()).unwrap_err().status, 400);
 
         let b = dirs.closure_images("gnome").join("live-usb/builds/j-1/image.json");
         std::fs::write(&b, json!({ "files": [{ "path": "live-usb.img", "sha256": "aa", "size": 10 }] }).to_string())
             .unwrap();
-        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", Some("http://h/ci")).unwrap();
+        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", Some("http://h/ci"), &ClosureView::default()).unwrap();
         let base = "http://h/ci/gnome/live-usb/builds/j-1/";
         assert_eq!(v["url"], base);
         assert_eq!(v["downloads"][0], json!({ "path": "live-usb.img", "url": format!("{base}live-usb.img"), "sha256": "aa", "size": 10 }));
         assert_eq!(v["downloads"][2]["url"], format!("{base}image.json.sig"));
+    }
+
+    #[test]
+    fn inspect_trims_the_package_closure_unless_asked() {
+        let (_t, dirs, j) = fixture();
+        write_build(&dirs, "live-usb", "j-1", 10);
+        let b = dirs.closure_images("gnome").join("live-usb/builds/j-1/image.json");
+        let closure: Vec<Value> = ["glibc", "gnome-shell", "mutter"]
+            .iter()
+            .map(|n| json!({ "name": n, "subpkg": "bin", "version": "1", "release": 1 }))
+            .collect();
+        std::fs::write(&b, json!({ "closure": closure }).to_string()).unwrap();
+        let at = |view: ClosureView| inspect(&dirs, &j, "gnome", "live-usb", "j-1", None, &view).unwrap();
+
+        let bare = at(ClosureView::default());
+        assert_eq!(bare["closure_packages"], 3);
+        assert_eq!(bare["manifest"]["closure"], json!([]));
+        let some = at(ClosureView::new(false, Some("mutter, gnome-shell")));
+        let names: Vec<&str> = some["manifest"]["closure"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["gnome-shell", "mutter"]);
+        assert_eq!(at(ClosureView::new(true, None))["manifest"]["closure"].as_array().unwrap().len(), 3);
     }
 
     #[test]

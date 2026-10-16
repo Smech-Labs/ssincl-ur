@@ -222,10 +222,11 @@ pub(crate) const TOOLS: &[Tool] = &[
         call: tool_closure_image_inspect,
         route: Some(|a| {
             get(format!(
-                "{V1}/closures/{}/images/{}/{}",
+                "{V1}/closures/{}/images/{}/{}{}",
                 enc(&req(a, "name")?),
                 enc(&req(a, "composition")?),
-                enc(&req(a, "build_id")?)
+                enc(&req(a, "build_id")?),
+                query(a, &["full", "packages"])
             ))
         }),
     },

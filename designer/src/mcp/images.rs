@@ -58,6 +58,10 @@ pub(crate) fn tool_closure_image_inspect(ctx: &Context<'_>, a: &Value) -> Result
         arg(a, "composition")?,
         arg(a, "build_id")?,
         ctx.closure_images_url.as_deref(),
+        &closure_images::ClosureView::new(
+            a.get("full").and_then(Value::as_bool).unwrap_or(false),
+            a.get("packages").and_then(Value::as_str),
+        ),
     ))
 }
 

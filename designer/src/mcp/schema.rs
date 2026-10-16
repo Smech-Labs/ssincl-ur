@@ -458,13 +458,15 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_image_inspect",
                 "description":
-                    "One closure image: its image.json manifest (type, arch, run_id, timestamps, composed_by, the repos it was composed from including the closure overlay, the full resolved package closure, per-file sha256), whether `latest` names it, its signature line, and the on-disk build dir and artifact path. When designer has `closure_images_url` set, `downloads` lists every file's HTTP url with its sha256 and size, plus image.json and image.json.sig: download with curl (`-C -` resumes) and check each file against its sha256. The bytes never travel over MCP. Read-only.",
+                    "One closure image: its image.json manifest (type, arch, run_id, timestamps, composed_by, the repos it was composed from including the closure overlay, per-file sha256), the package closure's size as `closure_packages`, whether `latest` names it, its signature line, and the on-disk build dir and artifact path. When designer has `closure_images_url` set, `downloads` lists every file's HTTP url with its sha256 and size, plus image.json and image.json.sig: download with curl (`-C -` resumes) and check each file against its sha256. The bytes never travel over MCP. The package closure (hundreds of rows) is left out of manifest.closure unless asked: `packages` (comma-separated names) returns just those rows -- e.g. \"gnome-shell,mutter\" to confirm the closure's builds made it in -- and `full: true` returns all of them. Read-only.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "the closure" },
                         "composition": { "type": "string" },
-                        "build_id": { "type": "string" }
+                        "build_id": { "type": "string" },
+                        "packages": { "type": "string", "description": "comma-separated package names to return from the closure" },
+                        "full": { "type": "boolean", "description": "return the whole package closure" }
                     },
                     "required": ["name", "composition", "build_id"],
                     "additionalProperties": false

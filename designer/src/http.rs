@@ -384,6 +384,10 @@ pub fn handle_request(
             });
         }
         if let ["designer", "v1", "closures", name, "images", composition, build] = segs.as_slice() {
+            let view = crate::closure_images::ClosureView::new(
+                query_param(path, "full").as_deref() == Some("true"),
+                query_param(path, "packages").as_deref(),
+            );
             return guarded(state, auth_header, Role::Viewer, |_c, st| match image_dirs(st) {
                 Ok(dirs) => closure_images_answer(crate::closure_images::inspect(
                     &dirs,
@@ -392,6 +396,7 @@ pub fn handle_request(
                     composition,
                     build,
                     st.closure_images_url.as_deref(),
+                    &view,
                 )),
                 Err(r) => r,
             });
