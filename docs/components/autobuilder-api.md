@@ -61,6 +61,8 @@ Types delivered beyond what this section spells out: `RecipeSummary`,
 (`CompositionSummary`, `CompositionDetail`, `ImageBuildSummary`), and
 the image-test types (`ImageTestReport` and its parts, the
 `ImageTestRun*` / `ImageTestBuild*` views, `ImageTestIngestResponse`,
+the closure-images discovery `ImageTestClosureImages` /
+`ImageTestClosure` / `ImageTestClosureComposition`,
 `IMAGE_TEST_REPORT_SCHEMA`).
 
 ### Wire types (DTOs)

@@ -715,15 +715,16 @@ now core, not future work:
   (`static/editor.js`, built from `editor/` via esbuild; lazy-loaded on
   the editor routes). See [`submission-ui.md`](submission-ui.md).
 - **Image test results.** The build tables on the images and composition
-  pages carry a tests column headlined "passes on N of M", or "fails on N
+  pages, and the closure page's images table, carry a tests column headlined "passes on N of M", or "fails on N
   of M" once any run fails, over (host, environment) pairs. Clicking it
   opens a modal with one button per run and that run's HTML report framed
   below. The frame loads the artifact by URL
   with an empty `sandbox` attribute and the SPA never reads or writes its
   document, so the server's bare sandbox CSP is what the report runs under.
   There is no separate test-results view: the harness's report is the
-  detail, and `#/image-tests` redirects to `#/images`. Reads the
-  dispatcher's `/api/v1/image-tests`; see
+  detail, and `#/image-tests` redirects to `#/images`. The closure page
+  reads its closure's aggregates (`closure=<name>`); the others read the
+  main store's. Reads the dispatcher's `/api/v1/image-tests`; see
   [`image-testing.md`](../design/image-testing.md).
 - **Reproducibility.** `#/reproducibility`, under supply-chain: how many
   package builds test hosts have rebuilt from their provenance records and

@@ -22,7 +22,9 @@ dropped:
 
 - **The build.** `<composition>/<build-id>`, the identity the image store
   assigns. Not the composition's `version`, not "latest": a result about
-  "latest" means nothing once `latest` moves.
+  "latest" means nothing once `latest` moves. The build may be in the main
+  store or be a closure image (see [Closure images](#closure-images)); the
+  build id names it either way.
 - **The host.** The machine that ran the test. It is the `sub` of the token
   the result was published with, never a field in the payload, so one host
   cannot publish as another.
@@ -57,7 +59,9 @@ Each host holds its own PASETO token with the **`tester`** role
 dispatch token-mint --role tester --sub <host> --exp-secs <n>
 ```
 
-- `tester` grants the ingest endpoints below and nothing else. It is
+- `tester` grants the ingest endpoints below and one read, the
+  closure-images discovery ([Closure images](#closure-images)), and
+  nothing else. It is
   orthogonal, like `signer`: it does not imply `viewer`, and `admin` does
   not imply it. A test host's credential should be useless for anything but
   reporting, and a human's token is not a host.
@@ -98,10 +102,10 @@ repeats both.
 | `200 OK` | The same host already published an identical report under this id. Nothing changed. |
 | `400 Bad Request` | The body does not parse, violates the schema, or exceeds a limit. |
 | `403 Forbidden` | The token is not `tester`, or its `sub` is not a valid host name. |
-| `404 Not Found` | No such composition or build was ever published. |
+| `404 Not Found` | No such composition or build was ever published, in the main store or under any closure. |
 | `409 Conflict` | This id exists with different content, or belongs to another host. A run is immutable; a re-test is a new run id. |
-| `410 Gone` | The build existed but retention has reaped it. Its results would be deleted with it. |
-| `422 Unprocessable Entity` | The report's `image.files` do not match the build's `image.json`: the host tested something other than what it names. |
+| `410 Gone` | The build's compose job exists but its build directory does not: retention reaped it, a closure-images GC removed it, or designer reaped the whole closure. Its results would be deleted with it. |
+| `422 Unprocessable Entity` | The report's `image.files` do not match the build's `image.json`, or `image.closure` names a closure other than the one the build was found under: the host tested something other than what it names. |
 
 Both `200` and `201` return:
 
@@ -140,6 +144,7 @@ upload never becomes a blob.
   "image": {
     "composition": "generic-cloud",
     "build_id": "01M1ZNDBMQSQN1EGQHRK0P23Q0",
+    "closure": "sofar-gnome51-20261015",
     "signature_verified": true,
     "files": [
       { "path": "generic-cloud.qcow2", "sha256": "<64 hex>", "size": 495568896 }
@@ -191,7 +196,8 @@ upload never becomes a blob.
 | `schema` | `1`. Any other value is refused, so a future shape is an explicit bump rather than a silent misread. |
 | `run_id` | ULID, equal to the path. |
 | `started_at`, `finished_at` | RFC3339; `finished_at` not before `started_at`. |
-| `image.composition`, `image.build_id` | Must name a build in the image store. |
+| `image.composition`, `image.build_id` | Must name a published build, in the main store or a closure's `images/`. |
+| `image.closure` | Optional. The closure whose image store the harness fetched the build from, or absent for the main store. When present it must equal the closure the dispatcher found the build under (`422` otherwise, including when the build is in the main store); when absent nothing is asserted. Where the run is recorded is never taken from this field. |
 | `image.signature_verified` | Whether the harness verified `image.json.sig` against the image key before testing. Recorded and shown, not enforced: an unverified run is flagged in every view. |
 | `image.files` | The files the harness tested, as `image.json` lists them. Every entry must match the manifest's path, sha256 and size. A harness that tested a subset (an OCI config blob only) lists that subset. |
 | `tool` | `name` and `version` are required; `details` is a free string map for tool-chain versions. |
@@ -212,6 +218,11 @@ upload never becomes a blob.
 
 Counts and the run verdict are **not** in the report. The dispatcher derives
 them from `checks`, so a report cannot disagree with itself.
+
+`image.closure` is left out of the serialized report when absent, so the
+digest a replay is compared against is the same as before the field
+existed. When present it is part of the report like any other field: a
+replay that adds or drops it is a different report, and `409`.
 
 ### Limits
 
@@ -246,6 +257,68 @@ That protection rests on the header, which every current browser honors. A
 browser that ignored it would run a report's script on this origin, which is
 why the list stays closed -- one more type is a decision, not a default.
 
+## Closure images
+
+A closure image ([`image-store.md`](image-store.md), "Closure images") is
+a build like any other: its build id is its compose job id, and it is
+published under `<closures-root>/<closure>/images/<composition>/builds/<build-id>/`
+in the main store's layout. A harness tests it and reports it exactly as
+it does a main-store build.
+
+**Locating the build.** The dispatcher finds a reported build by its build
+id, wherever it was published. It reads the compose job with that id: if
+the job composed `image.composition` and its run recorded a closure store
+(`runs.closure_store`, set for a `_closure-composition` run), the build is
+looked for in that store's sibling `images/`; otherwise in the main store.
+The closure's name is the name of the directory holding the store -- the
+same segment the static server serves it under. Where the build was found
+is what the run records: the closure's name, or none for the main store.
+The payload never decides it; `image.closure` is only checked against it.
+
+- The build directory's `image.json` exists: accepted, and `image.files`
+  is checked against it as for the main store.
+- The compose job exists but the directory does not: `410`. For a closure
+  build that is retention under the closure's `images/`, a
+  closure-images GC, or designer reaping the closure.
+- No such compose job, and no such build in the main store: `404`.
+
+**Discovery.** A test host learns which closure images exist from
+
+```
+GET /api/v1/image-tests/closure-images
+```
+
+readable with `tester` (a host's own token) or `viewer`. It answers every
+closure that still has images on disk, and for each composition the build
+its `latest` symlink points at:
+
+```json
+{ "closures": [ { "name": "sofar-gnome51-20261015",
+                  "compositions": [ { "name": "live-usb",
+                                      "latest": "01M51K5A6FQFW5BGAM8DAJP8N0",
+                                      "patched": false } ] } ] }
+```
+
+- The source of truth is the dispatcher's own record of closure composes:
+  every distinct closure store a `_closure-composition` run recorded,
+  read on disk at its sibling `images/`. The dispatcher wrote every one of
+  those trees and is configured with no closures root of its own, so this
+  is the complete set; a closure designer has reaped is simply no longer
+  on disk.
+- `latest` is the target of `<composition>/latest`; `patched` is that
+  build's row in the composition's `index.json`. A composition with no
+  resolvable `latest`, and a closure with no such composition, are left
+  out.
+- Closures are ordered newest first by their newest `latest`, and
+  compositions within one the same way. Build ids are job ULIDs, so that
+  is compose order.
+
+The host then fetches `index.json`, `image.json` and the artifact from
+`<closure-images-url>/<closure>/<composition>/...` (on the build host,
+`http://ur-build.lan/closure-images/<closure>/`) exactly as it does from
+the main store's base URL, and may report `image.closure` to have the
+dispatcher confirm it.
+
 ## Storage
 
 ```
@@ -262,7 +335,8 @@ viewer token for a browser, as for every other read.
 The records live in `orchestrator.db`:
 
 - `image_test_runs` -- one row per run: the run id, host, composition,
-  build id, environment name, kind, description and profile, tool, the
+  build id, the closure the build was found under (`NULL` for the main
+  store), environment name, kind, description and profile, tool, the
   timestamps, `signature_verified`, the derived counts and verdict, when it
   was received, the digest of the canonical report used for replay
   comparison, and the report itself.
@@ -279,24 +353,40 @@ deletes that build's runs, checks and artifact rows, then unlinks every blob
 no remaining run references. `latest` is never reaped, so its results never
 are either.
 
+A closure image's results follow the same rule. Every path that removes a
+closure build removes its results in the same step: the retention after a
+closure compose (the per-composition count under that closure's
+`images/`), and `POST /api/v1/closure-images/gc`, which deletes the runs,
+checks and artifact rows of every build it removed and then the blobs
+nothing references. Designer can also delete a closure's whole directory
+without the dispatcher (reaping the closure), so the dispatcher's periodic
+GC sweep additionally prunes the results of every closure build whose
+build directory no longer exists, or whose compose job no longer says
+where it was.
+
 Reaping by build keeps one clock for one lifecycle. A separate result
 retention would either delete the results of an image still being served,
 or keep results about an image nobody can fetch any more.
 
 ## Reading
 
-All require `viewer`.
+All require `viewer`, except the closure-images discovery above, which a
+`tester` token may also read.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/v1/image-tests/builds?composition=&limit=` | Per build, newest first: how many `(host, environment)` triples reported, how many pass, how many fail, how many runs are incomplete or unverified, and the newest report time. |
-| `GET /api/v1/image-tests/builds/{composition}/{build_id}` | The build view: every triple's newest run, and one row per check id with each triple's status in it. |
-| `GET /api/v1/image-tests/runs?composition=&build_id=&host=&limit=` | Run summaries, newest first. |
+| `GET /api/v1/image-tests/builds?composition=&closure=&limit=` | Per build, newest first: how many `(host, environment)` triples reported, how many pass, how many fail, how many runs are incomplete or unverified, and the newest report time. Main-store builds only, unless `closure=` names a closure, in which case that closure's builds only: a closure's experiments never show up in a composition's own history. |
+| `GET /api/v1/image-tests/builds/{composition}/{build_id}` | The build view: every triple's newest run, and one row per check id with each triple's status in it. Build ids are unique across stores, so no closure is needed to name one. |
+| `GET /api/v1/image-tests/runs?composition=&build_id=&host=&closure=&limit=` | Run summaries, newest first. Without `closure=`, runs of every store; with it, that closure's only. |
 | `GET /api/v1/image-tests/runs/{run_id}` | The full run: report, host, derived counts and verdict, completeness, and which artifacts are present. |
 | `GET /api/v1/image-tests/runs/{run_id}/artifacts/{name}` | The artifact's bytes under its declared media type. |
 
+Run summaries, build summaries and the build view all carry `closure`:
+the closure's name, or `null` for the main store.
+
 dispatch-web shows each build's "passes on N of M" (or "fails on N of M")
-headline in the images and composition pages' build tables. Clicking it
+headline in the images and composition pages' build tables, and in the
+closure page's images table, which reads its closure's aggregates. Clicking it
 opens a modal that frames
 the HTML report of each of the build's runs, one at a time, by artifact URL.
 The harness's report is the detail view; dispatch-web renders no check
@@ -349,7 +439,9 @@ The contract, for `ur-test` or anything else that publishes:
    `dispatch token-mint --role tester --sub <host>`.
 2. Test a build named by its build id, and record that id -- not `latest`.
    A host that updates in place names the build it converged to, per the
-   section above.
+   section above. A closure image is found through
+   `GET /api/v1/image-tests/closure-images` and fetched from its closure's
+   static base URL; the report may name its closure in `image.closure`.
 3. Verify `image.json.sig` before testing and report whether it did.
 4. Name each configuration it tests with a stable `environment.name`, and
    describe it in `environment.profile` with what was actually used.

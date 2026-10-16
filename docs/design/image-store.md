@@ -342,6 +342,13 @@ store overlaid on the repos the descriptor names.
   closure it does not know. Reaping the closure deletes `images/` with
   `store/`; accepting a member does not, since an image is a snapshot of the
   store as it was, not a view of it.
+- **Tested like the main store.** A test host finds a closure's images
+  through the dispatcher (`GET /api/v1/image-tests/closure-images`) and
+  reports on one by its build id; the dispatcher locates the build through
+  its compose job and records which closure it is under. Every removal
+  above deletes the removed builds' test results with them, and the
+  dispatcher's GC sweep prunes the results of builds a closure reap took
+  away. See [`image-testing.md`](image-testing.md), "Closure images".
 
 ## What is deliberately not here
 

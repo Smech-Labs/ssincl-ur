@@ -26,7 +26,7 @@ What's shipped (in-tree, end-to-end-tested):
   - Layout [Admin to mutate]: `GET /layout`, `GET /layout/audit`, `POST /layout/batch`, `POST /layout/reload-trust`, `POST /layout/registries`, `PATCH`/`DELETE /layout/registries/{name}`, `POST /layout/registries/{name}/primary`, `POST /layout/scratch-floor`, `POST /layout/repos`, `PATCH`/`DELETE /layout/repos/{name}`, `POST /layout/repos/{name}/trust-root` (federated repo only; URL and anchor path come from the repo's own config, never the body: walks `<url>/metadata/1.root.json` forward hop by hop to the newest root, each hop one version newer and signed by the previous root's root keys, and pins the NEWEST root verbatim at `trust_root_path`, never `1.root.json`. Body `{expect_sha256?}`: absent previews the newest root (version, expires, root key ids, threshold, sha256) plus `chain: [{version, sha256}]` for every root walked and writes nothing; present must equal, trimmed and case-insensitive, the sha256 of ANY root in the chain -- matching version k authenticates k and every later hop is signed by the one before, so a fingerprint published before a rotation still pins -- and the response names `matched_version`. A fingerprint matching no root is a 409 naming the newest root's version and sha256; a hop that does not verify is a 409 for preview and pin alike; a `1.root.json` that does not verify against itself previews with `self_consistent: false` and is never pinned. None of these writes anything. Audited as `trust-root-pin`, target `repo/<name>@v<newest>:sha256:<newest sha>`), `POST /layout/repos/{name}/install-root` (body: a ceremony-signed `N.root.json`, 64 KiB at most; see `docs/design/trust.md`, "Installing a root"). See `docs/design/topology-store.md`.
   - Compositions: `GET /compositions`, `GET /compositions/{name}`, `POST /compositions/{name}/compose` [Operator; ignores the hold-off and is audited].
   - Source diffs: `GET /source-diff/stat`, `GET /source-diff/file`.
-  - Image tests: `GET /image-tests/runs`, `GET`/`PUT /image-tests/runs/{run_id}`, `GET /image-tests/runs/{run_id}/artifacts/{name}`, `PUT /image-tests/blobs/{sha256}` [tester], `GET /image-tests/builds`, `GET /image-tests/builds/{composition}/{build_id}`. See "Image test results".
+  - Image tests: `GET /image-tests/runs`, `GET`/`PUT /image-tests/runs/{run_id}`, `GET /image-tests/runs/{run_id}/artifacts/{name}`, `PUT /image-tests/blobs/{sha256}` [tester], `GET /image-tests/builds`, `GET /image-tests/builds/{composition}/{build_id}`, `GET /image-tests/closure-images` [tester or viewer]. See "Image test results".
   - Reproducibility tests: `GET /repro-tests/runs`, `GET`/`PUT /repro-tests/runs/{run_id}`, `GET /repro-tests/runs/{run_id}/artifacts/{name}`, `PUT /repro-tests/blobs/{sha256}` [tester], `GET /repro-tests/summary`, `GET /repro-tests/builds`, `GET /repro-tests/builds/{record}`, `GET /repro-tests/next` [tester]. See "Reproducibility test results".
   - `GET /audit` [Viewer in v0].
 - **Audit log** -- `audit_append` called on every successful privileged action (dispatch, cancel, converge, round, registry refresh, layout change, trust-root pin, root install, compose, image-test publish) with stable per-token fingerprint; the federation poll appends `upstream-fetch` rows as the synthetic `daemon` subject.
@@ -899,7 +899,9 @@ store, `{closure_store, composition?, build_id?, keep?}`: a `build_id`
 removes that build, `latest` included (the link moves to the newest build
 left, and a composition with none left goes whole); otherwise each
 composition keeps `keep` builds, `0` removing it entirely and no `keep`
-meaning `[compose] keep_builds`. It answers the builds removed.
+meaning `[compose] keep_builds`. It answers the builds removed, and
+deletes their image test results (runs, checks, artifact rows, then
+unreferenced blobs) as compose retention does.
 
 The cost is version skew between the daemon and the `pkg` on `PATH`.
 That is why `image.json` records the composing binary's version string:
@@ -919,8 +921,16 @@ lacks. Both need the `tester` role, whose token `sub` is the host. Runs,
 checks and artifact rows live in `orchestrator.db`; artifact bytes live
 content-addressed under `<state_dir>/../test-results/blobs/`, never
 web-served. When `publisher_images` reaps a build, the same step deletes
-its results and unlinks blobs nothing else references. Wire contract,
-limits and views: [`image-testing.md`](../design/image-testing.md).
+its results and unlinks blobs nothing else references. A closure image is
+reported on the same way: ingest finds the build by its compose job, in the
+main store or the `images/` sibling of the run's `closure_store`, and
+records the closure's name in `image_test_runs.closure` (`NULL` for the
+main store). The GC sweep prunes results of closure builds whose directory
+is gone, since designer can reap a closure without the dispatcher.
+`GET /api/v1/image-tests/closure-images` lists each closure's `latest`
+builds for test hosts, from the closure stores its closure-compose runs
+recorded. Wire contract, limits and views:
+[`image-testing.md`](../design/image-testing.md).
 
 ### Reproducibility test results
 
