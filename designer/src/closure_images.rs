@@ -127,6 +127,7 @@ pub fn compose(
         closure: Some(name.to_string()),
         closure_store: Some(store.display().to_string()),
         stage_repo: Some(StageRepoName::from(stage_repo)),
+        patch: None,
     };
     let run_id = svc
         .compose(composition, &req)

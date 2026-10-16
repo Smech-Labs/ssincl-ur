@@ -225,7 +225,13 @@ pub trait StateStore: Send + Sync {
         run: &Run,
         jobs: &[Job],
         closure_store: Option<&str>,
+        closure_patch: Option<&str>,
     ) -> Result<(), Error> {
+        if closure_patch.is_some() {
+            return Err(Error::ConfigInvalid {
+                message: "this state store cannot record a closure patch".to_string(),
+            });
+        }
         self.create_run(run)?;
         if let Some(store) = closure_store {
             self.set_run_closure_store(&run.id, store)?;
@@ -340,6 +346,10 @@ pub trait StateStore: Send + Sync {
     /// dispatcher-internal column. Default `Ok(None)` so stub stores
     /// need not implement it.
     fn run_closure_store(&self, _id: &RunId) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// A closure compose's package patch text, or `None`.
+    fn run_closure_patch(&self, _id: &RunId) -> Result<Option<String>, Error> {
         Ok(None)
     }
     /// Set the per-closure store path for a run. Default no-op so stub
@@ -702,13 +712,13 @@ mod tests {
     #[test]
     fn default_create_run_with_jobs_writes_the_run_and_every_job() {
         let s = thin();
-        s.create_run_with_jobs(&run("R"), &[job("J1", "R", JobState::Pending), job("J2", "R", JobState::Pending)], Some("store"))
+        s.create_run_with_jobs(&run("R"), &[job("J1", "R", JobState::Pending), job("J2", "R", JobState::Pending)], Some("store"), None)
             .unwrap();
         assert!(s.get_run(&RunId::from("R")).unwrap().is_some());
         assert!(s.get_job(&JobId::from("J1")).unwrap().is_some());
         assert!(s.get_job(&JobId::from("J2")).unwrap().is_some());
 
-        let err = s.create_run_with_jobs(&run("R"), &[], None).unwrap_err();
+        let err = s.create_run_with_jobs(&run("R"), &[], None, None).unwrap_err();
         assert!(!matches!(err, Error::NotImplemented), "{err:?}");
     }
 

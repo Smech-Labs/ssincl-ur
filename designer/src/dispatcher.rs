@@ -702,6 +702,7 @@ mod tests {
             closure: Some("gnome".into()),
             closure_store: Some("/d/closures/gnome/store".into()),
             stage_repo: Some(StageRepoName::from("Common")),
+            patch: None,
         };
         let run = client.compose("live-usb", &req).unwrap();
         assert_eq!(run.as_str(), "01RUN");

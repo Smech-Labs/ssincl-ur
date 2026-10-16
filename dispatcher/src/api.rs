@@ -1373,7 +1373,15 @@ mod tests {
         assert_eq!(o.closure, "gnome");
         assert_eq!(o.store, std::path::PathBuf::from("/d/closures/gnome/store"));
         assert_eq!(o.stage_repo.as_str(), "Common");
-        for half in [&br#"{"closure":"gnome"}"#[..], br#"{"closure_store":"/s","stage_repo":"C"}"#, b"[1]"] {
+        assert_eq!(o.patch, None);
+        let patched = br#"{"closure":"gnome","closure_store":"/s/store","stage_repo":"C","patch":"[packages.append]"}"#;
+        assert_eq!(closure_overlay(patched).unwrap().unwrap().patch.as_deref(), Some("[packages.append]"));
+        for half in [
+            &br#"{"closure":"gnome"}"#[..],
+            br#"{"closure_store":"/s","stage_repo":"C"}"#,
+            br#"{"patch":"[packages.append]"}"#,
+            b"[1]",
+        ] {
             assert!(closure_overlay(half).is_err(), "{}", String::from_utf8_lossy(half));
         }
     }
@@ -3405,11 +3413,15 @@ fn closure_overlay(body: &[u8]) -> Result<Option<crate::scheduler::ClosureOverla
     let req: autobuilder_api::ComposeRequest = serde_json::from_slice(body)
         .map_err(|e| ApiErr::bad_request(format!("compose body: {e}")))?;
     match (req.closure, req.closure_store, req.stage_repo) {
+        (None, None, None) if req.patch.is_some() => Err(ApiErr::bad_request(
+            "a package patch applies to a closure compose only".to_string(),
+        )),
         (None, None, None) => Ok(None),
         (Some(closure), Some(store), Some(stage_repo)) => Ok(Some(crate::scheduler::ClosureOverlay {
             closure,
             store: std::path::PathBuf::from(store),
             stage_repo,
+            patch: req.patch,
         })),
         _ => Err(ApiErr::bad_request(
             "a closure compose needs closure, closure_store and stage_repo together".to_string(),

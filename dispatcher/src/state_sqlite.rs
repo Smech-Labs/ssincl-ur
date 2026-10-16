@@ -376,6 +376,9 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX idx_repro_test_artifacts_sha256 ON repro_test_artifacts(sha256);
      ",
+    // A closure compose's package patch, verbatim; NULL for every other run.
+    // See docs/components/dispatcher.md.
+    "ALTER TABLE runs ADD COLUMN closure_patch TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -938,6 +941,7 @@ impl StateStore for SqliteStateStore {
         run: &Run,
         jobs: &[Job],
         closure_store: Option<&str>,
+        closure_patch: Option<&str>,
     ) -> Result<(), Error> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
@@ -946,6 +950,12 @@ impl StateStore for SqliteStateStore {
             tx.execute(
                 "UPDATE runs SET closure_store = ?1 WHERE id = ?2",
                 params![store, run.id.as_str()],
+            )?;
+        }
+        if let Some(patch) = closure_patch {
+            tx.execute(
+                "UPDATE runs SET closure_patch = ?1 WHERE id = ?2",
+                params![patch, run.id.as_str()],
             )?;
         }
         for job in jobs {
@@ -960,6 +970,19 @@ impl StateStore for SqliteStateStore {
         let v: Option<String> = conn
             .query_row(
                 "SELECT closure_store FROM runs WHERE id = ?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(v)
+    }
+
+    fn run_closure_patch(&self, id: &RunId) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        let v: Option<String> = conn
+            .query_row(
+                "SELECT closure_patch FROM runs WHERE id = ?1",
                 params![id.as_str()],
                 |row| row.get(0),
             )

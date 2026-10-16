@@ -173,13 +173,14 @@ impl LocalScheduler {
         run: &Run,
         job: &Job,
         closure_store: Option<&str>,
+        closure_patch: Option<&str>,
         attestations: &[SourceAttestationInput],
     ) -> Result<RunId, Error> {
         for att in attestations {
             self.state.upsert_source_attestation(att)?;
         }
         self.state
-            .create_run_with_jobs(run, std::slice::from_ref(job), closure_store)?;
+            .create_run_with_jobs(run, std::slice::from_ref(job), closure_store, closure_patch)?;
         Ok(run.id.clone())
     }
 }
@@ -245,7 +246,7 @@ impl LocalScheduler {
             release: nvr.release,
             check: None,
         };
-        self.persist(&run, &job, None, attestations)
+        self.persist(&run, &job, None, None, attestations)
     }
 
     /// Mint a single-job run for the recipe dir at `recipe_path`; `_scratch`
@@ -335,7 +336,7 @@ impl LocalScheduler {
             check: None,
         };
         let closure_store = closure_store.map(|p| p.display().to_string());
-        self.persist(&run, &job, closure_store.as_deref(), attestations)
+        self.persist(&run, &job, closure_store.as_deref(), None, attestations)
     }
 }
 
@@ -375,6 +376,11 @@ impl LocalScheduler {
         let found = scan
             .get(&composition)
             .ok_or_else(|| Error::CompositionUnknown(composition.clone()))?;
+
+        let patch = match &overlay {
+            Some(o) => check_patch(o, &found.path)?,
+            None => None,
+        };
 
         if !found.kind.publishes_artifact() {
             return Err(Error::CompositionInvalid {
@@ -440,8 +446,8 @@ impl LocalScheduler {
             release: 0,
             check: None,
         };
-        let store = overlay.map(|o| o.store.display().to_string());
-        self.persist(&run, &job, store.as_deref(), attestations)
+        let store = overlay.as_ref().map(|o| o.store.display().to_string());
+        self.persist(&run, &job, store.as_deref(), patch.as_deref(), attestations)
     }
 
     /// Refuse a closure overlay the worker could not compose, here rather
@@ -462,6 +468,24 @@ impl LocalScheduler {
         }
         Ok(())
     }
+}
+
+/// A closure compose's patch, dry-applied to the descriptor on disk so a
+/// bad one is refused before a job exists. `None` when it changes nothing.
+fn check_patch(o: &ClosureOverlay, descriptor: &std::path::Path) -> Result<Option<String>, Error> {
+    let Some(text) = &o.patch else { return Ok(None) };
+    let bad = |why: String| Error::ConfigInvalid {
+        message: format!("closure compose for {}: {why}", o.closure),
+    };
+    let Some(patch) = crate::compose_patch::PackagePatch::parse(text).map_err(bad)? else {
+        return Ok(None);
+    };
+    let body = std::fs::read_to_string(descriptor)
+        .map_err(|e| bad(format!("read {}: {e}", descriptor.display())))?;
+    let mut doc: toml::Table =
+        toml::from_str(&body).map_err(|e| bad(format!("parse {}: {e}", descriptor.display())))?;
+    patch.apply(&mut doc).map_err(bad)?;
+    Ok(Some(text.clone()))
 }
 
 /// `runs.registry` for a compose run. Mirrors `_scratch`.
@@ -656,6 +680,7 @@ mod tests {
             closure: "gnome".into(),
             store,
             stage_repo: StageRepoName::from("Common"),
+            patch: None,
         }
     }
 
@@ -677,6 +702,34 @@ mod tests {
             store.run_closure_store(&run_id).unwrap(),
             Some(o.store.display().to_string())
         );
+    }
+
+    #[test]
+    fn a_closure_compose_records_a_patch_that_applies_and_refuses_one_that_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!("{OCI_DESCRIPTOR}[packages]\nneeded = [\"bash\"]\n");
+        write_descriptor(&tmp.path().join("compositions"), "container-base", &body);
+        let (sched, store) = closure_scheduler(tmp.path());
+        let with = |patch: &str| ClosureOverlay {
+            patch: Some(patch.to_string()),
+            ..closure_overlay(tmp.path())
+        };
+        let dispatch = |o| sched.dispatch_composition("container-base".into(), Some(o), BuildMode::Release, trigger(), &[]);
+
+        let good = "[packages.append]\nneeded = [\"htop\"]\n";
+        let id = dispatch(with(good)).expect("dispatch");
+        assert_eq!(store.run_closure_patch(&id).unwrap().as_deref(), Some(good));
+
+        let id = dispatch(with("# nothing\n")).expect("dispatch");
+        assert_eq!(store.run_closure_patch(&id).unwrap(), None, "a no-op patch is not recorded");
+
+        for (patch, want) in [
+            ("[packages.remove]\nneeded = [\"zsh\"]\n", "zsh is not in [packages].needed"),
+            ("[[repos]]\nname = \"x\"\n", "unknown field"),
+        ] {
+            let err = dispatch(with(patch)).unwrap_err();
+            assert!(format!("{err}").contains(want), "{err} lacks {want}");
+        }
     }
 
     #[test]

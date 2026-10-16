@@ -101,6 +101,10 @@ pub struct ImageManifest {
     // -- inputs --
     #[serde(default)]
     pub repos: Vec<RepoRef>,
+    /// A closure compose's package patch, verbatim: the descriptor
+    /// `composition_sha256` names was composed with these changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
     pub closure: Vec<ClosureEntry>,
 
     // -- outputs --
@@ -121,6 +125,8 @@ pub struct IndexEntry {
     pub closure_fingerprint: String,
     pub composition_sha256: String,
     pub latest: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub patched: bool,
 }
 
 /// `index.json`: every build of one composition, newest first.
@@ -160,6 +166,8 @@ pub struct PublishRequest<'a> {
     /// Empty when the composer was too old to write them; an image publishes
     /// either way.
     pub staged_reports: Vec<PathBuf>,
+    /// The package patch the descriptor was composed with, if any.
+    pub patch: Option<String>,
 }
 
 /// What the publisher wrote.
@@ -305,6 +313,7 @@ impl ImagePublisher {
             composition_sha256: c.descriptor_sha256.clone(),
             composed_by: req.composed_by.clone(),
             repos: c.repos.clone(),
+            patch: req.patch.clone(),
             closure: req.closure.clone(),
             artifact: artifact_name.clone(),
             files,
@@ -405,6 +414,7 @@ impl ImagePublisher {
                 .into_iter()
                 .map(|m| IndexEntry {
                     latest: latest.as_deref() == Some(m.build_id.as_str()),
+                    patched: m.patch.is_some(),
                     closure_fingerprint: closure_fingerprint(&m.closure),
                     build_id: m.build_id,
                     finished_at: m.finished_at,
@@ -782,6 +792,7 @@ mod tests {
             closure: closure(),
             staged_artifact: artifact,
             staged_reports: Vec::new(),
+            patch: None,
         }
     }
 
@@ -826,6 +837,31 @@ mod tests {
         let body = std::fs::read(out.build_dir.join(MANIFEST_FILE)).unwrap();
         let parsed: ImageManifest = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed.files, out.manifest.files);
+    }
+
+    #[test]
+    fn a_patched_build_says_so_in_its_manifest_and_index_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("live-usb", Kind::Disk);
+        let a = staged(tmp.path(), "live-usb.img", b"plain");
+        pubr.publish(req(&c, "j-1", a, "2026-09-06T01:00:00Z"), &signer()).unwrap();
+        let a = staged(tmp.path(), "live-usb.img", b"patched");
+        let mut r = req(&c, "j-2", a, "2026-09-06T02:00:00Z");
+        r.patch = Some("[packages.append]\nneeded = [\"htop\"]\n".into());
+        pubr.publish(r, &signer()).unwrap();
+
+        let m = pubr.read_manifest("live-usb", "j-2").unwrap();
+        assert_eq!(m.patch.as_deref(), Some("[packages.append]\nneeded = [\"htop\"]\n"));
+        assert_eq!(pubr.read_manifest("live-usb", "j-1").unwrap().patch, None);
+        let index: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(tmp.path().join("images/live-usb").join(INDEX_FILE)).unwrap(),
+        )
+        .unwrap();
+        let rows = index["builds"].as_array().unwrap();
+        assert_eq!(rows[0]["build_id"], "j-2");
+        assert_eq!(rows[0]["patched"], true);
+        assert!(rows[1].get("patched").is_none(), "an unpatched row stays as it was");
     }
 
     /// A composer too old for the flags writes none, and the image publishes

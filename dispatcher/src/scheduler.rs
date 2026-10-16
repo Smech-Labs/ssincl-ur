@@ -79,12 +79,15 @@ pub enum DispatchKind {
 /// The closure half of a closure compose (docs/design/image-store.md,
 /// "Closure images"). `store` is absolute on the daemon host and is named
 /// `store`; its sibling `images/` is where the build publishes. `stage_repo`
-/// is the repo whose seed signed the closure's builds.
+/// is the repo whose seed signed the closure's builds. `patch` is the
+/// package patch's TOML text ([`crate::compose_patch`]).
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClosureOverlay {
     pub closure: String,
     pub store: PathBuf,
     pub stage_repo: StageRepoName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 impl ClosureOverlay {

@@ -628,6 +628,7 @@ mod tests {
                         closure: "gnome".into(),
                         store: store_dir,
                         stage_repo: autobuilder_api::StageRepoName::from("Common"),
+                        patch: None,
                     }),
                 },
                 mode: autobuilder_api::BuildMode::Release,

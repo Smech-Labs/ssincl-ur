@@ -89,7 +89,9 @@ fn run_compose(
         let path = store.run_closure_store(&run.id)?.ok_or_else(|| Error::ConfigInvalid {
             message: format!("closure compose run {} records no closure store", run.id.as_str()),
         })?;
-        Some(crate::worker_compose::Overlay::for_run(cfg, run, PathBuf::from(path))?)
+        let mut o = crate::worker_compose::Overlay::for_run(cfg, run, PathBuf::from(path))?;
+        o.patch = store.run_closure_patch(&run.id)?;
+        Some(o)
     } else {
         None
     };

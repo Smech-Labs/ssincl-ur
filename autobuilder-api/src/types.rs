@@ -441,6 +441,9 @@ pub struct ComposeRequest {
     /// The stage repo whose seed signed the store's builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage_repo: Option<StageRepoName>,
+    /// A package patch's TOML text; closure composes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 /// Body of `POST /api/v1/closure-images/gc`: retention over one closure's

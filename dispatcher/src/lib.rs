@@ -35,6 +35,7 @@ mod buildroot_config;
 mod clock;
 mod closed_check;
 mod compose_converge;
+pub mod compose_patch;
 mod compositions;
 mod config;
 mod converge_gate;

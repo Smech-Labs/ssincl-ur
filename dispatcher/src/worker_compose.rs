@@ -550,6 +550,9 @@ pub struct Overlay {
     pub store: PathBuf,
     pub images_root: PathBuf,
     pub trust_key: String,
+    /// The package patch's TOML text, applied to the copy and recorded in
+    /// `image.json`.
+    pub patch: Option<String>,
 }
 
 impl Overlay {
@@ -575,6 +578,7 @@ impl Overlay {
             images_root: crate::scheduler::ClosureOverlay::images_root(&store),
             store,
             trust_key: hex::encode(key.public_key().as_bytes()),
+            patch: None,
         })
     }
 
@@ -591,7 +595,8 @@ impl Overlay {
 }
 
 /// Copy the descriptor directory of `c` to `dest` with the overlay entry
-/// appended to its `repos` array, last so it outranks every other entry.
+/// appended to its `repos` array, last so it outranks every other entry,
+/// and the overlay's package patch applied to `[packages]`.
 /// The array is edited as a TOML value; its other entries are never read.
 pub fn overlay_descriptor(
     c: &CompositionRef,
@@ -635,6 +640,14 @@ pub fn overlay_descriptor(
 
     if let Some(seed) = doc.get_mut("seed").and_then(toml::Value::as_table_mut) {
         absolutize(seed, "path", src);
+    }
+
+    // Applied again rather than trusted from dispatch: the descriptor may
+    // have changed since the route dry-applied it.
+    if let Some(text) = &overlay.patch {
+        if let Some(patch) = crate::compose_patch::PackagePatch::parse(text).map_err(&bad)? {
+            patch.apply(&mut doc).map_err(|e| bad(format!("package patch: {e}")))?;
+        }
     }
 
     let path = dest.join("composition.toml");
@@ -771,6 +784,7 @@ pub fn run_compose_job(
                 closure,
                 staged_artifact: composed.artifact,
                 staged_reports: composed.reports,
+                patch: overlay.and_then(|o| o.patch.clone()),
             },
             signer,
         )
@@ -1558,14 +1572,22 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
             images_root: crate::scheduler::ClosureOverlay::images_root(&store),
             store,
             trust_key: "ab".repeat(32),
+            patch: None,
         }
     }
 
     fn overlaid(tmp: &Path, body: &str) -> Result<(CompositionRef, toml::Table), Error> {
+        overlaid_with(tmp, body, None)
+    }
+
+    fn overlaid_with(tmp: &Path, body: &str, patch: Option<&str>) -> Result<(CompositionRef, toml::Table), Error> {
         write_composition(tmp, "live-usb", body);
         let scan = crate::compositions::scan(&tmp.join("compositions"));
         let c = scan.get("live-usb").expect("descriptor parses").clone();
-        let o = overlay(tmp);
+        let o = Overlay {
+            patch: patch.map(str::to_string),
+            ..overlay(tmp)
+        };
         let out = overlay_descriptor(&c, &o, &o.store, &tmp.join("copy"))?;
         let doc = toml::from_str(&std::fs::read_to_string(&out.path).unwrap()).unwrap();
         Ok((out, doc))
@@ -1629,6 +1651,23 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         assert_eq!(repos[1].as_str(), Some("Common"));
         assert_eq!(last_repo(&doc)["name"].as_str(), Some("closure"));
         assert!(crate::compositions::names_a_repo(&c.path), "named repos must still need the topology");
+    }
+
+    #[test]
+    fn overlay_applies_the_package_patch_to_the_copy_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!("repos = [\"Common\"]\n{DISK}\n[packages]\nneeded = [\"kernel\", \"gnome-software\"]\n");
+        let patch = "[packages.remove]\nneeded = [\"gnome-software\"]\n[packages.append]\nneeded = [\"gnome-weather\"]\n";
+        let (_, doc) = overlaid_with(tmp.path(), &body, Some(patch)).unwrap();
+        let needed: Vec<_> = doc["packages"]["needed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(needed, ["kernel", "gnome-weather"]);
+        assert_eq!(last_repo(&doc)["name"].as_str(), Some("closure"));
+        let orig = std::fs::read_to_string(tmp.path().join("compositions/live-usb/composition.toml")).unwrap();
+        assert!(orig.contains("gnome-software"));
+
+        let stale = "[packages.remove]\nneeded = [\"gnome-tour\"]\n";
+        let err = overlaid_with(tmp.path(), &body, Some(stale)).unwrap_err();
+        assert!(format!("{err}").contains("gnome-tour is not in [packages].needed"), "{err}");
     }
 
     #[test]
