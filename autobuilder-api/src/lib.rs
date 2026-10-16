@@ -36,8 +36,9 @@ pub use paths::{
     registry_refresh, source_diff_file, source_diff_stat,
 };
 pub use types::{
-    ArtifactRef, AuditEntry, BuildMode, CheckCounts, CompositionDetail, CompositionSummary,
-    IMAGE_TEST_REPORT_SCHEMA, ImageBuildSummary, ImageTestArtifact, ImageTestBuildSummary,
+    ArtifactRef, AuditEntry, BuildMode, CheckCounts, ComposeRequest, CompositionDetail,
+    CompositionSummary, IMAGE_TEST_REPORT_SCHEMA, ImageBuildSummary, ImageTestArtifact,
+    ImageTestBuildSummary,
     ImageTestBuildView, ImageTestCheck, ImageTestCheckRow, ImageTestCounts, ImageTestEnvironment,
     ImageTestEnvironmentKind, ImageTestFile, ImageTestImage, ImageTestIngestResponse,
     ImageTestReport, ImageTestRun, ImageTestRunSummary, ImageTestStatus, ImageTestTool, Job,

@@ -864,9 +864,9 @@ share one directory and a topology change never rewrites files a running
 The second exception is a closure compose
 ([`design/image-store.md`](../design/image-store.md), "Closure images").
 `POST /api/v1/compositions/{name}/compose` takes an optional body
-`{closure, closure_store, images_root, stage_repo}`; designer-api is the
-caller, and every path is absolute on the daemon host and must lie under
-the designer data root. The worker copies the descriptor directory into
+`{closure, closure_store, stage_repo}` (all three or none); designer-api is
+the caller. `closure_store` is absolute on the daemon host and ends in
+`/store`, and the build publishes into its sibling `images/`. The worker copies the descriptor directory into
 staging and appends one entry to its `repos` array -- `{name = "closure",
 path = <closure_store>, trust_key = <public key of stage_repo's seed>}`,
 as an inline table so a list of named repos takes it too -- and composes

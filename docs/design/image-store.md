@@ -271,9 +271,9 @@ store overlaid on the repos the descriptor names.
 - **Requested through designer.** The closure view's "compose image" asks
   designer-api (`POST /designer/v1/closures/{name}/compose
   {"composition": ...}`, Curator), which refuses a closure it does not
-  know or has reaped, and passes the dispatcher the store, the images root
-  and the stage repo the closure's builds are signed for. The dispatcher
-  never derives designer's layout itself.
+  know or has reaped, and passes the dispatcher the store and the stage repo
+  the closure's builds are signed for. The dispatcher knows only that
+  `images/` is the store's sibling, never designer's wider layout.
 - **Same layout, same publisher.** Below `images/` the tree is an image
   store in every respect -- write order, `image.json`, signature, `latest`,
   `index.json` -- so every reader of the main store (dispatch-web, ur-test)

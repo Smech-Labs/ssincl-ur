@@ -1326,6 +1326,20 @@ async fn source_diff_file(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_compose_body_is_empty_or_a_whole_closure_overlay() {
+        assert_eq!(closure_overlay(b"").unwrap(), None);
+        assert_eq!(closure_overlay(b" {} ").unwrap(), None);
+        let full = br#"{"closure":"gnome","closure_store":"/d/closures/gnome/store","stage_repo":"Common"}"#;
+        let o = closure_overlay(full).unwrap().unwrap();
+        assert_eq!(o.closure, "gnome");
+        assert_eq!(o.store, std::path::PathBuf::from("/d/closures/gnome/store"));
+        assert_eq!(o.stage_repo.as_str(), "Common");
+        for half in [&br#"{"closure":"gnome"}"#[..], br#"{"closure_store":"/s","stage_repo":"C"}"#, b"[1]"] {
+            assert!(closure_overlay(half).is_err(), "{}", String::from_utf8_lossy(half));
+        }
+    }
+
     #[tokio::test]
     async fn live_tail_streams_appended_lines_from_the_offset() {
         use std::io::Write as _;
@@ -3230,6 +3244,7 @@ async fn compose_now(
     State(app): State<AppState>,
     headers: HeaderMap,
     Path(name): Path<String>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiErr> {
     // Role only, no scope check. A token's scopes name a registry or a
     // stage repo, and a composition is neither -- it belongs to no registry
@@ -3239,12 +3254,18 @@ async fn compose_now(
     // constraint while enforcing nothing.
     let claims = require_role(&app, &headers, Role::Operator)?;
     compositions_root(&app)?;
+    let overlay = closure_overlay(&body)?;
+    let audit_target = match &overlay {
+        Some(o) => format!("composition/{name} closure/{}", o.closure),
+        None => format!("composition/{name}"),
+    };
 
     let run_id = app
         .scheduler
         .dispatch_run(crate::scheduler::DispatchRequest {
             kind: crate::scheduler::DispatchKind::Composition {
                 composition: name.clone(),
+                overlay,
             },
             mode: autobuilder_api::BuildMode::Release,
             trigger: Trigger::Manual {
@@ -3254,7 +3275,7 @@ async fn compose_now(
         })
         .map_err(ApiErr::from)?;
 
-    audit_action(&app, &claims, "composition-compose", &format!("composition/{name}"));
+    audit_action(&app, &claims, "composition-compose", &audit_target);
 
     // Dispatch only persists the rows; without this the compose sits Pending forever.
     app.executor.spawn_run(run_id.clone(), "composition-compose");
@@ -3263,6 +3284,28 @@ async fn compose_now(
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "run_id": run_id.as_str() })),
     ))
+}
+
+/// The optional [`autobuilder_api::ComposeRequest`] body: empty (or `{}`)
+/// is a stock compose, all three fields a closure compose, anything between
+/// a 400 rather than a guess at which was meant.
+fn closure_overlay(body: &[u8]) -> Result<Option<crate::scheduler::ClosureOverlay>, ApiErr> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    let req: autobuilder_api::ComposeRequest = serde_json::from_slice(body)
+        .map_err(|e| ApiErr::bad_request(format!("compose body: {e}")))?;
+    match (req.closure, req.closure_store, req.stage_repo) {
+        (None, None, None) => Ok(None),
+        (Some(closure), Some(store), Some(stage_repo)) => Ok(Some(crate::scheduler::ClosureOverlay {
+            closure,
+            store: std::path::PathBuf::from(store),
+            stage_repo,
+        })),
+        _ => Err(ApiErr::bad_request(
+            "a closure compose needs closure, closure_store and stage_repo together".to_string(),
+        )),
+    }
 }
 
 async fn list_registries(

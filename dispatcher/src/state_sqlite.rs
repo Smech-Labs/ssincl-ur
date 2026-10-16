@@ -1545,11 +1545,14 @@ impl StateStore for SqliteStateStore {
         let conn = self.lock_conn()?;
         // The descriptor hash lives on the run; the composition name and the
         // outcome live on the job. Job ids are ULIDs, so id DESC is newest
-        // first without needing a timestamp that may be NULL.
+        // first without needing a timestamp that may be NULL. A closure
+        // compose is not an attempt at the composition: its failure must not
+        // back the sweep off, nor its queue hold the sweep as in-flight.
         let mut stmt = conn.prepare(
             "SELECT j.id, j.recipe, r.registry_sha, j.state, j.finished_at
              FROM jobs j JOIN runs r ON r.id = j.run_id
              WHERE j.kind = 'compose' AND j.recipe = ?1
+               AND r.registry != '_closure-composition'
              ORDER BY j.id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![composition, limit as i64], |row| {

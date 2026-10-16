@@ -64,8 +64,34 @@ pub enum DispatchKind {
     /// stays on `DispatchRequest` rather than growing a per-kind request
     /// type for one unused value.
     ///
+    /// With `overlay` set it is a closure compose: the closure's store is
+    /// overlaid on the descriptor's repos and the build publishes under the
+    /// closure's `images/`, outside the drift sweep.
+    ///
     /// See docs/design/images.md and docs/design/image-store.md.
-    Composition { composition: String },
+    Composition {
+        composition: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        overlay: Option<ClosureOverlay>,
+    },
+}
+
+/// The closure half of a closure compose (docs/design/image-store.md,
+/// "Closure images"). `store` is absolute on the daemon host and is named
+/// `store`; its sibling `images/` is where the build publishes. `stage_repo`
+/// is the repo whose seed signed the closure's builds.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ClosureOverlay {
+    pub closure: String,
+    pub store: PathBuf,
+    pub stage_repo: StageRepoName,
+}
+
+impl ClosureOverlay {
+    /// The image store a closure compose publishes into.
+    pub fn images_root(store: &std::path::Path) -> PathBuf {
+        store.with_file_name("images")
+    }
 }
 
 /// Scheduler trait. The concrete implementation persists a [`Run`] and

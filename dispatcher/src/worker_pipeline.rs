@@ -80,35 +80,56 @@ fn run_compose(
     })?;
     let signer = crate::signing_hot::HotSigningService::new().with_image_seed(seed);
 
-    let published = crate::worker_compose::run_compose_job(cfg, job, run, &signer)?;
-
     let store = SqliteStateStore::open(&cfg.state_dir)?;
-    store.record_composition_build(&crate::state::CompositionBuild {
-        build_id: published.manifest.build_id.clone(),
-        composition: published.manifest.composition.clone(),
-        run_id: published.manifest.run_id.clone(),
-        descriptor_sha256: published.manifest.composition_sha256.clone(),
-        closure_fingerprint: published.closure_fingerprint.clone(),
-        published_at: published.manifest.finished_at.clone(),
-        artifact_sha256: published
-            .manifest
-            .files
-            .first()
-            .map(|f| f.sha256.clone())
-            .unwrap_or_default(),
-    })?;
+    // A closure compose (docs/design/image-store.md, "Closure images")
+    // publishes under the closure's images/ and is never the composition's
+    // recorded build: the drift sweep reads that row as the repo state.
+    let closure = crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY;
+    let overlay = if run.registry.as_str() == closure {
+        let path = store.run_closure_store(&run.id)?.ok_or_else(|| Error::ConfigInvalid {
+            message: format!("closure compose run {} records no closure store", run.id.as_str()),
+        })?;
+        Some(crate::worker_compose::Overlay::for_run(cfg, run, PathBuf::from(path))?)
+    } else {
+        None
+    };
+
+    let published =
+        crate::worker_compose::run_compose_job(cfg, job, run, &signer, overlay.as_ref())?;
+    let images_root = overlay
+        .as_ref()
+        .map_or_else(|| cfg.images_root(), |o| o.images_root.clone());
+
+    if overlay.is_none() {
+        store.record_composition_build(&crate::state::CompositionBuild {
+            build_id: published.manifest.build_id.clone(),
+            composition: published.manifest.composition.clone(),
+            run_id: published.manifest.run_id.clone(),
+            descriptor_sha256: published.manifest.composition_sha256.clone(),
+            closure_fingerprint: published.closure_fingerprint.clone(),
+            published_at: published.manifest.finished_at.clone(),
+            artifact_sha256: published
+                .manifest
+                .files
+                .first()
+                .map(|f| f.sha256.clone())
+                .unwrap_or_default(),
+        })?;
+    }
 
     // Retention runs here rather than in the periodic GC sweep: the moment
     // a new build lands is when the old one stops being needed, and a disk
     // image is large enough that waiting for a timer is a real cost.
-    let reaped = crate::publisher_images::ImagePublisher::new(cfg.images_root())
+    let reaped = crate::publisher_images::ImagePublisher::new(images_root)
         .reap(&published.manifest.composition, cfg.compose.keep_builds)?;
     // The index must not outlive what it indexes: a row pointing at a
     // reaped build directory would have the drift check comparing against
     // an image nobody can fetch.
     let results = crate::image_tests::BlobStore::new(&cfg.test_results_root());
     for id in &reaped {
-        store.forget_composition_build(id)?;
+        if overlay.is_none() {
+            store.forget_composition_build(id)?;
+        }
         // Test results live exactly as long as the build they describe.
         for sha in store.forget_image_test_build(&published.manifest.composition, id)? {
             if let Err(e) = results.remove(&sha) {

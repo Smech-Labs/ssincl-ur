@@ -542,12 +542,128 @@ fn report_files(artifact: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The closure half of a closure compose, resolved for the worker: where
+/// the store is, where the build publishes, and the key its packages verify
+/// under. See docs/design/image-store.md, "Closure images".
+#[derive(Debug, Clone)]
+pub struct Overlay {
+    pub store: PathBuf,
+    pub images_root: PathBuf,
+    pub trust_key: String,
+}
+
+impl Overlay {
+    /// The overlay a closure-compose run describes: `run.stage_repo` names
+    /// the repo whose seed signed the store's builds.
+    pub fn for_run(config: &Config, run: &Run, store: PathBuf) -> Result<Overlay, Error> {
+        let name = run.stage_repo.as_str();
+        let repo = config.stage_repos.iter().find(|r| r.name == name).ok_or_else(|| {
+            Error::ConfigInvalid {
+                message: format!("closure compose: no stage repo {name}"),
+            }
+        })?;
+        let seed = repo.signing_key_seed_hex.as_deref().ok_or_else(|| Error::ConfigInvalid {
+            message: format!(
+                "closure compose: stage repo {name} has no signing seed, so the key its \
+                 closure builds were signed with is unknown"
+            ),
+        })?;
+        let key = pkg_sign::PrivateKey::from_seed_hex(seed).map_err(|e| Error::ConfigInvalid {
+            message: format!("closure compose: stage repo {name} seed: {e}"),
+        })?;
+        Ok(Overlay {
+            images_root: crate::scheduler::ClosureOverlay::images_root(&store),
+            store,
+            trust_key: hex::encode(key.public_key().as_bytes()),
+        })
+    }
+
+    /// The `repos` entry the overlay appends, as the manifest records it.
+    fn repo_ref(&self) -> crate::compositions::RepoRef {
+        crate::compositions::RepoRef {
+            name: "closure".to_string(),
+            path: Some(self.store.display().to_string()),
+            url: None,
+            trust_key: Some(self.trust_key.clone()),
+            trust_key_file: None,
+        }
+    }
+}
+
+/// Copy the descriptor directory of `c` to `dest` with the overlay entry
+/// appended to its `repos` array, last so it outranks every other entry.
+/// The array is edited as a TOML value; its other entries are never read.
+pub fn overlay_descriptor(
+    c: &CompositionRef,
+    overlay: &Overlay,
+    dest: &Path,
+) -> Result<CompositionRef, Error> {
+    let bad = |why: String| Error::CompositionInvalid {
+        name: c.dir_name.clone(),
+        message: why,
+    };
+    let src = c.path.parent().ok_or_else(|| bad("descriptor has no directory".into()))?;
+    remove_tree(dest).map_err(|e| bad(format!("clear {}: {e}", dest.display())))?;
+    copy_tree(src, dest).map_err(|e| bad(format!("copy descriptor to {}: {e}", dest.display())))?;
+
+    let text = std::fs::read_to_string(&c.path).map_err(|e| bad(format!("read: {e}")))?;
+    let mut doc: toml::Table = toml::from_str(&text).map_err(|e| bad(format!("parse: {e}")))?;
+    let repos = match doc.get_mut("repos") {
+        Some(toml::Value::Array(a)) if !a.is_empty() => a,
+        _ => {
+            return Err(bad(
+                "names no repos; overlaying a closure would replace the composer's whole \
+                 repo chain instead of adding to it"
+                    .into(),
+            ));
+        }
+    };
+    let mut entry = toml::Table::new();
+    entry.insert("name".into(), "closure".into());
+    entry.insert("path".into(), overlay.store.display().to_string().into());
+    entry.insert("trust_key".into(), overlay.trust_key.clone().into());
+    repos.push(toml::Value::Table(entry));
+
+    let path = dest.join("composition.toml");
+    let body = toml::to_string(&doc).map_err(|e| bad(format!("serialize: {e}")))?;
+    std::fs::write(&path, body).map_err(|e| bad(format!("write {}: {e}", path.display())))?;
+
+    let mut out = c.clone();
+    out.path = path;
+    out.repos.push(overlay.repo_ref());
+    Ok(out)
+}
+
+/// Regular files and directories only, dot-entries skipped -- the same set
+/// the descriptor digest covers.
+fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let ty = entry.file_type()?;
+        let to = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 /// Run one compose job end to end: resolve, compose, publish, record.
+///
+/// With `overlay` the descriptor is composed from an overlaid copy and the
+/// build publishes under the overlay's images root.
 pub fn run_compose_job(
     config: &Config,
     job: &Job,
     run: &Run,
     signer: &dyn SigningService,
+    overlay: Option<&Overlay>,
 ) -> Result<PublishedImage, Error> {
     let root = config.compositions_root();
     let scan = crate::compositions::scan(&root);
@@ -573,16 +689,34 @@ pub fn run_compose_job(
     }
 
     let started_at = crate::clock::now_rfc3339();
-    let staging = staging_dir(&config.images_root(), job.id.as_str());
+    let images_root = overlay.map_or_else(|| config.images_root(), |o| o.images_root.clone());
+    std::fs::create_dir_all(&images_root).map_err(|e| Error::Publish {
+        message: format!("create {}: {e}", images_root.display()),
+    })?;
+    let staging = staging_dir(&images_root, job.id.as_str());
+    let descriptor_copy = images_root.join(format!(".descriptor-{}", job.id.as_str()));
 
     // Staging is cleared on every exit path: a failed tree is gigabytes in a dot-dir nobody lists.
     let result = (|| -> Result<PublishedImage, Error> {
+        let overlaid;
+        let c = match overlay {
+            Some(o) => {
+                eprintln!(
+                    "worker: overlaying closure store {} (trust key {})",
+                    o.store.display(),
+                    short(&o.trust_key)
+                );
+                overlaid = overlay_descriptor(c, o, &descriptor_copy)?;
+                &overlaid
+            }
+            None => c,
+        };
         let composed = compose_descriptor(&config.compose, c, &staging)?;
         let closure = match composed.installed {
             Some(installed) => installed,
             None => closure_unmoved(&config.compose, c, composed.planned)?,
         };
-        ImagePublisher::new(config.images_root()).publish(
+        ImagePublisher::new(images_root.clone()).publish(
             PublishRequest {
                 composition: c,
                 build_id: job.id.as_str().to_string(),
@@ -598,8 +732,10 @@ pub fn run_compose_job(
         )
     })();
 
-    if let Err(e) = remove_tree(&staging) {
-        eprintln!("worker: could not clear staging {}: {e}", staging.display());
+    for dir in [&staging, &descriptor_copy] {
+        if let Err(e) = remove_tree(dir) {
+            eprintln!("worker: could not clear {}: {e}", dir.display());
+        }
     }
 
     result
@@ -1271,7 +1407,7 @@ exit 0"#;
         write_composition(tmp, "container-base", OCI);
         let cfg = job_config(tmp, stub_pkg(tmp, &format!("{vars}\n{JOB_PKG}")));
         let (job, run) = compose_job("container-base");
-        run_compose_job(&cfg, &job, &run, &hot_signer())
+        run_compose_job(&cfg, &job, &run, &hot_signer(), None)
     }
 
     /// Resolve once: the closure recorded is the one pkg reports composing,
@@ -1334,7 +1470,7 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), JOB_PKG));
         let (job, run) = compose_job("container-base");
 
-        let published = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap();
+        let published = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap();
         assert_eq!(published.manifest.composed_by, "pkg 9.9.9");
         assert_eq!(published.manifest.closure.len(), 1);
         assert_eq!(published.manifest.closure[0].digest, "aa");
@@ -1351,7 +1487,7 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), &script));
         let (job, run) = compose_job("container-base");
 
-        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap_err();
         assert!(format!("{err}").contains("compose failed"), "{err}");
         assert!(!staging_dir(&cfg.images_root(), "j-compose").exists());
     }
@@ -1363,11 +1499,132 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), JOB_PKG));
 
         let (job, run) = compose_job("nope");
-        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap_err();
         assert!(matches!(err, Error::CompositionUnknown(ref n) if n == "nope"), "{err:?}");
 
         let (job, run) = compose_job("broken");
-        let err = run_compose_job(&cfg, &job, &run, &hot_signer()).unwrap_err();
+        let err = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap_err();
         assert!(matches!(err, Error::CompositionInvalid { ref name, .. } if name == "broken"), "{err:?}");
+    }
+
+    fn overlay(tmp: &Path) -> Overlay {
+        let store = tmp.join("closures/gnome/store");
+        std::fs::create_dir_all(&store).unwrap();
+        Overlay {
+            images_root: crate::scheduler::ClosureOverlay::images_root(&store),
+            store,
+            trust_key: "ab".repeat(32),
+        }
+    }
+
+    fn overlaid(tmp: &Path, body: &str) -> Result<(CompositionRef, toml::Table), Error> {
+        write_composition(tmp, "live-usb", body);
+        let scan = crate::compositions::scan(&tmp.join("compositions"));
+        let c = scan.get("live-usb").expect("descriptor parses").clone();
+        let out = overlay_descriptor(&c, &overlay(tmp), &tmp.join("copy"))?;
+        let doc = toml::from_str(&std::fs::read_to_string(&out.path).unwrap()).unwrap();
+        Ok((out, doc))
+    }
+
+    fn last_repo(doc: &toml::Table) -> &toml::Table {
+        doc["repos"].as_array().unwrap().last().unwrap().as_table().unwrap()
+    }
+
+    const DISK: &str = "[composition]\nname = \"live-usb\"\ntype = \"disk\"\n";
+
+    #[test]
+    fn overlay_appends_the_store_after_repo_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!("{DISK}\n[[repos]]\nname = \"Common\"\npath = \"/srv/Common\"\n");
+        let seed = tmp.path().join("compositions/live-usb/seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("user-data"), "#cloud-config\n").unwrap();
+        std::fs::write(tmp.path().join("compositions/live-usb/.swp"), "x").unwrap();
+
+        let (c, doc) = overlaid(tmp.path(), &body).unwrap();
+        let repos = doc["repos"].as_array().unwrap();
+        assert_eq!(repos.len(), 2);
+        assert_eq!(repos[0].as_table().unwrap()["name"].as_str(), Some("Common"));
+        let last = last_repo(&doc);
+        assert_eq!(last["name"].as_str(), Some("closure"));
+        assert!(last["path"].as_str().unwrap().ends_with("closures/gnome/store"));
+        assert_eq!(last["trust_key"].as_str(), Some("ab".repeat(32).as_str()));
+        assert_eq!(c.repos.last().unwrap().name, "closure");
+        assert!(tmp.path().join("copy/seed/user-data").is_file());
+        assert!(!tmp.path().join("copy/.swp").exists());
+    }
+
+    #[test]
+    fn overlay_appends_to_a_list_of_named_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = format!("repos = [\"Base\", \"Common\"]\n{DISK}");
+        let (c, doc) = overlaid(tmp.path(), &body).unwrap();
+        let repos = doc["repos"].as_array().unwrap();
+        assert_eq!(repos[0].as_str(), Some("Base"));
+        assert_eq!(repos[1].as_str(), Some("Common"));
+        assert_eq!(last_repo(&doc)["name"].as_str(), Some("closure"));
+        assert!(crate::compositions::names_a_repo(&c.path), "named repos must still need the topology");
+    }
+
+    #[test]
+    fn for_run_trusts_the_public_half_of_the_signing_repos_seed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = job_config(tmp.path(), tmp.path().join("pkg"));
+        cfg.stage_repos = vec![
+            crate::config::StageRepoConfig {
+                name: "Common".into(),
+                signing_key_seed_hex: Some("11".repeat(32)),
+                ..Default::default()
+            },
+            crate::config::StageRepoConfig {
+                name: "Unsigned".into(),
+                ..Default::default()
+            },
+        ];
+        let (_, mut run) = compose_job("live-usb");
+        let store = tmp.path().join("closures/gnome/store");
+
+        run.stage_repo = autobuilder_api::StageRepoName::from("Common");
+        let o = Overlay::for_run(&cfg, &run, store.clone()).unwrap();
+        let want = pkg_sign::PrivateKey::from_seed_hex(&"11".repeat(32)).unwrap().public_key();
+        assert_eq!(o.trust_key, hex::encode(want.as_bytes()));
+        assert_eq!(o.images_root, tmp.path().join("closures/gnome/images"));
+
+        run.stage_repo = autobuilder_api::StageRepoName::from("Unsigned");
+        let err = Overlay::for_run(&cfg, &run, store.clone()).unwrap_err();
+        assert!(format!("{err}").contains("no signing seed"), "{err}");
+        run.stage_repo = autobuilder_api::StageRepoName::from("Nope");
+        assert!(Overlay::for_run(&cfg, &run, store).is_err());
+    }
+
+    #[test]
+    fn overlay_refuses_a_descriptor_with_no_repos() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = overlaid(tmp.path(), DISK).unwrap_err();
+        assert!(format!("{err}").contains("names no repos"), "{err}");
+    }
+
+    #[test]
+    fn a_closure_compose_publishes_under_the_closure_and_composes_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_composition(
+            tmp.path(),
+            "container-base",
+            &format!("repos = [\"Common\"]\n{OCI}"),
+        );
+        let capture = r#"for a in "$@"; do case "$a" in --composition=*) cp "${a#--composition=}" "$(dirname "$0")/seen.toml" ;; esac; done"#;
+        let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), &format!("{capture}\n{JOB_PKG}")));
+        let (job, run) = compose_job("container-base");
+        let o = overlay(tmp.path());
+
+        let published = run_compose_job(&cfg, &job, &run, &hot_signer(), Some(&o)).unwrap();
+        assert!(published.build_dir.starts_with(&o.images_root), "{}", published.build_dir.display());
+        assert!(o.images_root.join("container-base/index.json").is_file());
+        assert!(!cfg.images_root().join("container-base").exists());
+        assert_eq!(published.manifest.repos.last().unwrap().name, "closure");
+        let seen = std::fs::read_to_string(tmp.path().join("seen.toml")).unwrap();
+        assert!(seen.contains("closures/gnome/store"), "{seen}");
+        assert!(!o.images_root.join(".descriptor-j-compose").exists());
+        assert!(!staging_dir(&o.images_root, "j-compose").exists());
     }
 }

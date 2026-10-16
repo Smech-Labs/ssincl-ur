@@ -949,7 +949,8 @@ async fn compose_converge_pass(app: &AppState) -> Option<crate::compose_converge
 }
 
 /// Compose jobs queued or running. A queued one holds a slot as surely as a
-/// running one, only later.
+/// running one, only later. A closure compose is requested, never swept, so
+/// it does not spend the sweep's budget.
 fn compose_jobs_in_flight(store: &dyn StateStore) -> usize {
     [JobState::Pending, JobState::Running]
         .into_iter()
@@ -962,11 +963,18 @@ fn compose_jobs_in_flight(store: &dyn StateStore) -> usize {
                 .map(|jobs| {
                     jobs.iter()
                         .filter(|j| j.kind == autobuilder_api::JobKind::Compose)
+                        .filter(|j| !is_closure_compose(store, j))
                         .count()
                 })
                 .unwrap_or(0)
         })
         .sum()
+}
+
+fn is_closure_compose(store: &dyn StateStore, job: &autobuilder_api::Job) -> bool {
+    store.get_run(&job.run_id).ok().flatten().is_some_and(|r| {
+        r.registry.as_str() == crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY
+    })
 }
 
 /// Compose jobs one pass may dispatch; `None` when the cap is full, and the
@@ -2386,6 +2394,25 @@ mod tests {
                 store.update_job_state(&JobId::from(id), state).unwrap();
             }
         }
+        assert_eq!(compose_jobs_in_flight(store.as_ref()), 2);
+
+        // A closure compose is requested, never swept, so it spends none of
+        // the sweep's budget.
+        store
+            .create_run(&Run {
+                id: RunId::from("R2"),
+                registry: RegistryName::from(crate::scheduler_local::CLOSURE_COMPOSITION_RUN_REGISTRY),
+                kind: JobKind::Compose,
+                ..store.get_run(&RunId::from("R1")).unwrap().unwrap()
+            })
+            .unwrap();
+        store
+            .create_job(&Job {
+                id: JobId::from("C4"),
+                run_id: RunId::from("R2"),
+                ..store.get_job(&JobId::from("C1")).unwrap().unwrap()
+            })
+            .unwrap();
         assert_eq!(compose_jobs_in_flight(store.as_ref()), 2);
     }
 }

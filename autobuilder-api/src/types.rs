@@ -427,6 +427,22 @@ pub struct CompositionDetail {
     pub builds: Vec<ImageBuildSummary>,
 }
 
+/// Body of `POST /api/v1/compositions/{name}/compose`. Empty is a stock
+/// compose; all three set is a closure compose (docs/design/image-store.md,
+/// "Closure images"), which designer-api submits.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComposeRequest {
+    /// The designer closure, for the audit trail and the job log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
+    /// Absolute path of the closure's store on the daemon host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_store: Option<String>,
+    /// The stage repo whose seed signed the store's builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_repo: Option<StageRepoName>,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySummary {
     pub name: RegistryName,

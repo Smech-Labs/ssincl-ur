@@ -390,6 +390,7 @@ pub fn converge_once(
             match scheduler.dispatch_run(DispatchRequest {
                 kind: DispatchKind::Composition {
                     composition: c.dir_name.clone(),
+                    overlay: None,
                 },
                 // Composition has no bootstrap/release axis; the field is
                 // required by the request and ignored by the compose path.
@@ -595,6 +596,66 @@ mod tests {
             other => panic!("a failed compose must not immediately re-dispatch: {other:?}"),
         }
         assert!(!v.wants_dispatch());
+    }
+
+    /// A closure compose is not an attempt at the composition: a failed one
+    /// must not back the drift sweep off the stock descriptor.
+    #[test]
+    fn a_failed_closure_compose_is_not_a_failure_of_the_composition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let comps = tmp.path().join("compositions/container-base");
+        std::fs::create_dir_all(&comps).unwrap();
+        std::fs::write(
+            comps.join("composition.toml"),
+            "[composition]\nname = \"container-base\"\ntype = \"oci\"\n",
+        )
+        .unwrap();
+        let store_dir = tmp.path().join("closures/gnome/store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let state = std::sync::Arc::new(crate::SqliteStateStore::open_in_memory().unwrap());
+        let common = crate::config::StageRepoConfig {
+            name: "Common".into(),
+            ..Default::default()
+        };
+        let sched = crate::scheduler_local::LocalScheduler::new(vec![], vec![common], state.clone())
+            .with_compositions_root(tmp.path().join("compositions"));
+        let run_id = crate::scheduler::Scheduler::dispatch_run(
+            &sched,
+            crate::scheduler::DispatchRequest {
+                kind: DispatchKind::Composition {
+                    composition: "container-base".into(),
+                    overlay: Some(crate::scheduler::ClosureOverlay {
+                        closure: "gnome".into(),
+                        store: store_dir,
+                        stage_repo: autobuilder_api::StageRepoName::from("Common"),
+                    }),
+                },
+                mode: autobuilder_api::BuildMode::Release,
+                trigger: autobuilder_api::Trigger::Scheduled,
+                attestations: Vec::new(),
+            },
+        )
+        .unwrap();
+        let job = state
+            .list_jobs(&crate::state::JobFilter {
+                run_id: Some(run_id),
+                ..Default::default()
+            })
+            .unwrap()
+            .remove(0);
+        state.update_job_state(&job.id, autobuilder_api::JobState::Running).unwrap();
+        state.update_job_state(&job.id, FAILED).unwrap();
+
+        assert!(state.recent_compose_attempts("container-base", 64).unwrap().is_empty());
+        let v = assess(
+            &ComposeConfig::default(),
+            &comp("container-base", "d1"),
+            state.as_ref(),
+            &StubResolver::ok("f1"),
+            real_now(),
+        )
+        .unwrap();
+        assert_eq!(v, Verdict::NeverBuilt);
     }
 
     #[test]

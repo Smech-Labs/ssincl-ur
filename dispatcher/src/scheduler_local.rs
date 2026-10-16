@@ -27,7 +27,7 @@ use autobuilder_deps::load as load_registry;
 use crate::Error;
 use crate::clock::now_rfc3339;
 use crate::config::{RegistryConfig, SharedTopology, StageRepoConfig, Topology};
-use crate::scheduler::{DispatchKind, DispatchRequest, Scheduler};
+use crate::scheduler::{ClosureOverlay, DispatchKind, DispatchRequest, Scheduler};
 use crate::state::{JobFilter, StateStore};
 use crate::worker::WorkerHarness;
 
@@ -349,10 +349,14 @@ impl LocalScheduler {
     fn dispatch_composition(
         &self,
         composition: String,
+        overlay: Option<ClosureOverlay>,
         mode: BuildMode,
         trigger: Trigger,
         attestations: &[SourceAttestationInput],
     ) -> Result<RunId, Error> {
+        if let Some(o) = &overlay {
+            self.check_overlay(o)?;
+        }
         let root = self
             .compositions_root
             .as_deref()
@@ -392,9 +396,17 @@ impl LocalScheduler {
             // Sentinels, per docs/components/dispatcher.md. The descriptor's
             // content hash is the genuine analog of a registry's git sha:
             // both name the exact input definition the run was started from.
-            registry: RegistryName::from(COMPOSITION_RUN_REGISTRY),
+            registry: RegistryName::from(match overlay {
+                Some(_) => CLOSURE_COMPOSITION_RUN_REGISTRY,
+                None => COMPOSITION_RUN_REGISTRY,
+            }),
             registry_sha: found.descriptor_sha256.clone(),
-            stage_repo: StageRepoName::from(COMPOSITION_RUN_STAGE_REPO),
+            // A closure compose names the repo whose seed signed the store,
+            // which is the trust key its overlay entry needs.
+            stage_repo: match &overlay {
+                Some(o) => o.stage_repo.clone(),
+                None => StageRepoName::from(COMPOSITION_RUN_STAGE_REPO),
+            },
             started_at: now_rfc3339(),
             finished_at: None,
             summary: RunSummary {
@@ -428,12 +440,38 @@ impl LocalScheduler {
             release: 0,
             check: None,
         };
-        self.persist(&run, &job, None, attestations)
+        let store = overlay.map(|o| o.store.display().to_string());
+        self.persist(&run, &job, store.as_deref(), attestations)
+    }
+
+    /// Refuse a closure overlay the worker could not compose, here rather
+    /// than four seconds into a job.
+    fn check_overlay(&self, o: &ClosureOverlay) -> Result<(), Error> {
+        let bad = |why: String| Error::ConfigInvalid {
+            message: format!("closure compose for {}: {why}", o.closure),
+        };
+        if !o.store.is_absolute() || o.store.file_name().is_none_or(|n| n != "store") {
+            return Err(bad(format!(
+                "store {} must be an absolute path ending in /store",
+                o.store.display()
+            )));
+        }
+        if !o.store.is_dir() {
+            return Err(bad(format!("store {} is not a directory", o.store.display())));
+        }
+        let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
+        if !topo.stage_repos.iter().any(|r| r.name == o.stage_repo.as_str()) {
+            return Err(bad(format!("no stage repo {}", o.stage_repo.as_str())));
+        }
+        Ok(())
     }
 }
 
 /// `runs.registry` for a compose run. Mirrors `_scratch`.
 pub const COMPOSITION_RUN_REGISTRY: &str = "_composition";
+/// `runs.registry` for a closure compose. Its `stage_repo` is the closure's
+/// signing repo and `closure_store` its store; the drift sweep skips it.
+pub const CLOSURE_COMPOSITION_RUN_REGISTRY: &str = "_closure-composition";
 /// `runs.stage_repo` for a compose run: it publishes to the image store,
 /// which is not a stage repo.
 pub const COMPOSITION_RUN_STAGE_REPO: &str = "_images";
@@ -457,8 +495,8 @@ impl Scheduler for LocalScheduler {
                 stage_repo,
                 closure_store,
             } => self.dispatch_scratch(recipe_path, stage_repo, closure_store, mode, trigger, &attestations),
-            DispatchKind::Composition { composition } => {
-                self.dispatch_composition(composition, mode, trigger, &attestations)
+            DispatchKind::Composition { composition, overlay } => {
+                self.dispatch_composition(composition, overlay, mode, trigger, &attestations)
             }
         }
     }
@@ -571,6 +609,7 @@ mod tests {
             .dispatch_run(DispatchRequest {
                 kind: DispatchKind::Composition {
                     composition: "container-base".into(),
+                    overlay: None,
                 },
                 mode: BuildMode::Release,
                 trigger: trigger(),
@@ -602,11 +641,72 @@ mod tests {
         assert_eq!(jobs[0].release, 0);
     }
 
+    fn closure_scheduler(root: &std::path::Path) -> (LocalScheduler, Arc<crate::SqliteStateStore>) {
+        let store = Arc::new(crate::SqliteStateStore::open_in_memory().unwrap());
+        let common = crate::config::StageRepoConfig {
+            name: "Common".into(),
+            ..Default::default()
+        };
+        let s = LocalScheduler::new(vec![], vec![common], store.clone())
+            .with_compositions_root(root.join("compositions"));
+        (s, store)
+    }
+
+    fn closure_overlay(root: &std::path::Path) -> ClosureOverlay {
+        let store = root.join("closures/gnome/store");
+        std::fs::create_dir_all(&store).unwrap();
+        ClosureOverlay {
+            closure: "gnome".into(),
+            store,
+            stage_repo: StageRepoName::from("Common"),
+        }
+    }
+
+    #[test]
+    fn a_closure_compose_records_its_store_and_signing_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_descriptor(&tmp.path().join("compositions"), "container-base", OCI_DESCRIPTOR);
+        let (sched, store) = closure_scheduler(tmp.path());
+        let o = closure_overlay(tmp.path());
+
+        let run_id = sched
+            .dispatch_composition("container-base".into(), Some(o.clone()), BuildMode::Release, trigger(), &[])
+            .expect("dispatch");
+        let run = store.get_run(&run_id).unwrap().unwrap();
+        assert_eq!(run.kind, JobKind::Compose);
+        assert_eq!(run.registry.as_str(), CLOSURE_COMPOSITION_RUN_REGISTRY);
+        assert_eq!(run.stage_repo.as_str(), "Common");
+        assert_eq!(
+            store.run_closure_store(&run_id).unwrap(),
+            Some(o.store.display().to_string())
+        );
+    }
+
+    #[test]
+    fn a_closure_compose_refuses_a_store_it_could_not_compose() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_descriptor(&tmp.path().join("compositions"), "container-base", OCI_DESCRIPTOR);
+        let (sched, _) = closure_scheduler(tmp.path());
+        let good = closure_overlay(tmp.path());
+        let cases = [
+            (ClosureOverlay { store: "closures/gnome/store".into(), ..good.clone() }, "ending in /store"),
+            (ClosureOverlay { store: tmp.path().join("closures/gnome"), ..good.clone() }, "ending in /store"),
+            (ClosureOverlay { store: tmp.path().join("closures/ghost/store"), ..good.clone() }, "not a directory"),
+            (ClosureOverlay { stage_repo: StageRepoName::from("Nope"), ..good.clone() }, "no stage repo Nope"),
+        ];
+        for (o, want) in cases {
+            let err = sched
+                .dispatch_composition("container-base".into(), Some(o), BuildMode::Release, trigger(), &[])
+                .unwrap_err();
+            assert!(format!("{err}").contains(want), "{err} lacks {want}");
+        }
+    }
+
     #[test]
     fn dispatching_an_unknown_composition_is_refused_by_name() {
         let tmp = tempfile::tempdir().unwrap();
         let (sched, _) = compose_scheduler(tmp.path());
-        let err = sched.dispatch_composition("nope".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
+        let err = sched.dispatch_composition("nope".into(), None, BuildMode::Release, trigger(), &[]).unwrap_err();
         assert!(matches!(err, Error::CompositionUnknown(ref n) if n == "nope"), "{err:?}");
     }
 
@@ -619,7 +719,7 @@ mod tests {
         write_descriptor(tmp.path(), "broken", "[composition\n");
         let (sched, _) = compose_scheduler(tmp.path());
 
-        let err = sched.dispatch_composition("broken".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
+        let err = sched.dispatch_composition("broken".into(), None, BuildMode::Release, trigger(), &[]).unwrap_err();
         match err {
             Error::CompositionInvalid { ref name, ref message } => {
                 assert_eq!(name, "broken");
@@ -635,7 +735,7 @@ mod tests {
         write_descriptor(tmp.path(), "live", "[composition]\nname = \"live\"\ntype = \"fhs\"\n");
         let (sched, _) = compose_scheduler(tmp.path());
 
-        let err = sched.dispatch_composition("live".into(), BuildMode::Release, trigger(), &[]).unwrap_err();
+        let err = sched.dispatch_composition("live".into(), None, BuildMode::Release, trigger(), &[]).unwrap_err();
         assert!(format!("{err}").contains("no artifact to publish"), "{err}");
     }
 
@@ -645,7 +745,7 @@ mod tests {
     #[test]
     fn a_scheduler_without_a_compositions_root_refuses_every_composition() {
         let err = scheduler()
-            .dispatch_composition("container-base".into(), BuildMode::Release, trigger(), &[])
+            .dispatch_composition("container-base".into(), None, BuildMode::Release, trigger(), &[])
             .unwrap_err();
         assert!(matches!(err, Error::CompositionUnknown(_)), "{err:?}");
     }
