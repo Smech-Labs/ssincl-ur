@@ -89,6 +89,8 @@ pub struct Context<'a> {
     pub scratch_root: Option<PathBuf>,
     /// Registry name -> stage repo root, so a diff's baseline comes from the registry it lands in.
     pub stage_repo_roots: Vec<(String, PathBuf)>,
+    /// `Config::closure_images_url`: where closure images are served, for download URLs.
+    pub closure_images_url: Option<String>,
 }
 
 impl<'a> Context<'a> {
@@ -106,6 +108,7 @@ impl<'a> Context<'a> {
             scratch_stage_repo_root: None,
             scratch_root: None,
             stage_repo_roots: Vec::new(),
+            closure_images_url: None,
         }
     }
 

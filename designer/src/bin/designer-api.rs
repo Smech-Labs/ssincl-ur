@@ -212,6 +212,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         registry_refresh,
         registry_cache: Mutex::default(),
         compositions,
+        closure_images_url: config.as_ref().and_then(|c| c.closure_images_url.clone()),
         committer: {
             let git = config.as_ref().map(|c| c.git.clone()).unwrap_or_default();
             let (name, email) = git.committer();

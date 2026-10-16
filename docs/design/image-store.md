@@ -296,6 +296,14 @@ store overlaid on the repos the descriptor names.
   scheduled, and its build is not recorded as the composition's latest
   build: the sweep that rebuilds a composition when its closure moves must
   not mistake an unpromoted closure for the repo state.
+- **Served like the main store.** A static server aliases
+  `/closure-images/<closure>/` to `closures/<closure>/images/` only --
+  never `store/` -- and 404s the `.staging-` and `.descriptor-` dirs, so
+  each closure is an image store at its own base URL (what ur-test's
+  `base_url` takes). With designer's `closure_images_url` set to that
+  prefix, the closure-image tools answer each build's URL and every
+  file's URL beside its sha256: an agent downloads over HTTP and checks
+  the bytes against `image.json`, never through the tool channel.
 - **Retention.** The same per-composition count as the main store, applied
   under the closure's `images/` after each closure compose. Beyond that a
   closure's images are removed on request -- one build, all but N, or all

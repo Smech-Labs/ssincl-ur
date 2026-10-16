@@ -87,6 +87,8 @@ pub struct ApiState {
     /// The dispatcher's compositions, closure composes and closure-image
     /// GC. `None` refuses those routes with a 503.
     pub compositions: Option<Arc<dyn crate::closure_images::ComposeService>>,
+    /// `Config::closure_images_url`, for the closure-image download URLs.
+    pub closure_images_url: Option<String>,
 }
 
 /// The gate-preview cache and the last `proposal-gates` answer, under one
@@ -260,6 +262,7 @@ impl ApiState {
         if let Some(f) = &self.floor_fetch {
             ctx = ctx.with_floor_fetch(f.clone());
         }
+        ctx.closure_images_url = self.closure_images_url.clone();
         ctx
     }
 
@@ -371,7 +374,12 @@ pub fn handle_request(
         }
         if let ["designer", "v1", "closures", name, "images"] = segs.as_slice() {
             return guarded(state, auth_header, Role::Viewer, |_c, st| match image_dirs(st) {
-                Ok(dirs) => closure_images_answer(crate::closure_images::list(&dirs, &st.journal(), name)),
+                Ok(dirs) => closure_images_answer(crate::closure_images::list(
+                    &dirs,
+                    &st.journal(),
+                    name,
+                    st.closure_images_url.as_deref(),
+                )),
                 Err(r) => r,
             });
         }
@@ -383,6 +391,7 @@ pub fn handle_request(
                     name,
                     composition,
                     build,
+                    st.closure_images_url.as_deref(),
                 )),
                 Err(r) => r,
             });
@@ -2810,6 +2819,7 @@ mod tests {
             registry_refresh: None,
             registry_cache: Mutex::default(),
             compositions: None,
+            closure_images_url: None,
         }
     }
 
@@ -3097,6 +3107,7 @@ mod tests {
             registry_refresh: None,
             registry_cache: Mutex::default(),
             compositions: None,
+            closure_images_url: None,
         }
     }
 
@@ -4498,6 +4509,7 @@ mod tests {
             registry_refresh: None,
             registry_cache: Mutex::default(),
             compositions: None,
+            closure_images_url: None,
         }
     }
 

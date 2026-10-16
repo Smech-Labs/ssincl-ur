@@ -42,7 +42,12 @@ pub(crate) fn tool_closure_compose(ctx: &Context<'_>, a: &Value) -> Result<Value
 }
 
 pub(crate) fn tool_closure_images(ctx: &Context<'_>, a: &Value) -> Result<Value, String> {
-    answer(closure_images::list(&dirs(ctx)?, ctx.journal, arg(a, "name")?))
+    answer(closure_images::list(
+        &dirs(ctx)?,
+        ctx.journal,
+        arg(a, "name")?,
+        ctx.closure_images_url.as_deref(),
+    ))
 }
 
 pub(crate) fn tool_closure_image_inspect(ctx: &Context<'_>, a: &Value) -> Result<Value, String> {
@@ -52,6 +57,7 @@ pub(crate) fn tool_closure_image_inspect(ctx: &Context<'_>, a: &Value) -> Result
         arg(a, "name")?,
         arg(a, "composition")?,
         arg(a, "build_id")?,
+        ctx.closure_images_url.as_deref(),
     ))
 }
 

@@ -55,6 +55,13 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub malware_journal_dir: Option<String>,
 
+    /// Where closure image stores are served over HTTP, one closure per
+    /// path segment (`<url>/<closure>/<composition>/builds/<id>/`). When
+    /// set, the closure-image tools answer download URLs beside each
+    /// file's sha256; designer cannot work out its host's public name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_images_url: Option<String>,
+
     /// Largest source artifact the license and malware scans download
     /// before failing the scan closed, so a huge or endless response
     /// cannot fill the work dir. No host allowlist goes with it: the
@@ -402,6 +409,7 @@ impl Config {
             git: GitConfig::default(),
             license_api_socket: Some(l.client_socket("license-api").display().to_string()),
             malware_journal_dir: None,
+            closure_images_url: None,
             source_fetch_max_bytes: DEFAULT_SOURCE_FETCH_MAX_BYTES,
             dispatcher_token: TokenSource::File {
                 path: l.key_file("designer.token").display().to_string(),
@@ -516,6 +524,11 @@ dispatcher_socket = "@API_SOCKET@"
 # unscanned candidates either way. Authenticates with
 # `dispatcher_token` (the token role must be operator or above).
 license_api_socket = "@LICENSE_API_SOCKET@"
+
+# Where the closure image stores are served over HTTP: nginx aliases
+# <url>/<closure>/ to closures/<closure>/images/. When set, the
+# closure-image tools return download URLs beside each sha256.
+# closure_images_url = "http://ur-build.lan/closure-images"
 
 # Largest source tarball the license and malware scans will
 # download; a bigger or endless response fails the scan closed.

@@ -147,14 +147,29 @@ pub fn compositions(svc: &dyn ComposeService) -> Result<Value, Refusal> {
     Ok(json!({ "compositions": all }))
 }
 
-/// Every image the closure holds, newest first per composition.
-pub fn list(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Value, Refusal> {
+/// `<url>/<closure>/<composition>`: where a composition of a closure's
+/// image store is served, `None` when no `closure_images_url` is set.
+fn served(url: Option<&str>, closure: &str, composition: &str) -> Option<String> {
+    url.map(|u| format!("{}/{closure}/{composition}", u.trim_end_matches('/')))
+}
+
+/// Every image the closure holds, newest first per composition. With a
+/// `url`, each composition carries its `index_url` and each build its `url`.
+pub fn list(dirs: &DataDirs, journal: &Journal, name: &str, url: Option<&str>) -> Result<Value, Refusal> {
     closure(journal, name)?;
     let root = dirs.closure_images(name);
     let mut comps = Vec::new();
     let (mut builds_total, mut bytes_total) = (0u64, 0u64);
     for comp in subdirs(&root) {
-        let builds = builds_of(&root.join(&comp));
+        let mut builds = builds_of(&root.join(&comp));
+        let base = served(url, name, &comp);
+        if let Some(base) = &base {
+            for b in &mut builds {
+                if let Some(id) = b["build_id"].as_str() {
+                    b["url"] = json!(format!("{base}/builds/{id}/"));
+                }
+            }
+        }
         let bytes: u64 = builds.iter().filter_map(|b| b["total_bytes"].as_u64()).sum();
         builds_total += builds.len() as u64;
         bytes_total += bytes;
@@ -163,6 +178,7 @@ pub fn list(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Value, Ref
             "name": comp,
             "latest": latest,
             "bytes": bytes,
+            "index_url": base.map(|b| format!("{b}/index.json")),
             "builds": builds,
         }));
     }
@@ -175,13 +191,16 @@ pub fn list(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Value, Ref
 }
 
 /// One build: its manifest, whether `latest` names it, its signature line,
-/// and where the artifact is on disk.
+/// where the artifact is on disk, and -- with a `url` -- what to fetch:
+/// every file the manifest lists with its sha256, then `image.json` and its
+/// signature to verify them against.
 pub fn inspect(
     dirs: &DataDirs,
     journal: &Journal,
     name: &str,
     composition: &str,
     build_id: &str,
+    url: Option<&str>,
 ) -> Result<Value, Refusal> {
     closure(journal, name)?;
     segment("composition", composition)?;
@@ -195,10 +214,33 @@ pub fn inspect(
     let signature = std::fs::read_to_string(dir.join("image.json.sig"))
         .ok()
         .map(|s| s.trim().to_string());
+    let build_url = served(url, name, composition).map(|b| format!("{b}/builds/{build_id}/"));
+    let downloads = build_url.as_ref().map(|base| {
+        let mut out: Vec<Value> = manifest["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let path = f["path"].as_str()?;
+                Some(json!({
+                    "path": path,
+                    "url": format!("{base}{path}"),
+                    "sha256": f["sha256"],
+                    "size": f["size"],
+                }))
+            })
+            .collect();
+        for meta in ["image.json", "image.json.sig"] {
+            out.push(json!({ "path": meta, "url": format!("{base}{meta}") }));
+        }
+        out
+    });
     Ok(json!({
         "closure": name,
         "composition": composition,
         "build_id": build_id,
+        "url": build_url,
+        "downloads": downloads,
         "latest": latest_of(&comp_dir).as_deref() == Some(build_id),
         "signed": signature.is_some(),
         "signature": signature,
@@ -382,7 +424,7 @@ mod tests {
     #[test]
     fn list_reads_index_or_falls_back_to_the_manifests() {
         let (_t, dirs, j) = fixture();
-        assert_eq!(list(&dirs, &j, "gnome").unwrap()["totals"]["builds"], 0);
+        assert_eq!(list(&dirs, &j, "gnome", None).unwrap()["totals"]["builds"], 0);
         write_build(&dirs, "live-usb", "j-1", 10);
         write_build(&dirs, "live-usb", "j-2", 20);
         let comp = dirs.closure_images("gnome").join("live-usb");
@@ -394,25 +436,37 @@ mod tests {
         )
         .unwrap();
 
-        let v = list(&dirs, &j, "gnome").unwrap();
+        let v = list(&dirs, &j, "gnome", Some("http://h/closure-images/")).unwrap();
         assert_eq!(v["totals"], json!({ "compositions": 2, "builds": 3, "bytes": 35 }));
+        assert_eq!(v["compositions"][0]["index_url"], "http://h/closure-images/gnome/generic-iso/index.json");
         let live = &v["compositions"][1];
         assert_eq!(live["name"], "live-usb");
         assert_eq!(live["latest"], "j-2");
         assert_eq!(live["builds"][0]["build_id"], "j-2");
-        assert_eq!(list(&dirs, &j, "ghost").unwrap_err().status, 404);
+        assert_eq!(live["builds"][0]["url"], "http://h/closure-images/gnome/live-usb/builds/j-2/");
+        assert_eq!(list(&dirs, &j, "ghost", None).unwrap_err().status, 404);
     }
 
     #[test]
     fn inspect_returns_the_manifest_and_where_the_artifact_is() {
         let (_t, dirs, j) = fixture();
         write_build(&dirs, "live-usb", "j-1", 10);
-        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1").unwrap();
+        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", None).unwrap();
         assert_eq!(v["manifest"]["build_id"], "j-1");
         assert_eq!(v["signed"], false);
+        assert_eq!(v["downloads"], Value::Null);
         assert!(v["artifact_path"].as_str().unwrap().ends_with("live-usb/builds/j-1/live-usb.img"));
-        assert_eq!(inspect(&dirs, &j, "gnome", "live-usb", "j-9").unwrap_err().status, 404);
-        assert_eq!(inspect(&dirs, &j, "gnome", "..", "j-1").unwrap_err().status, 400);
+        assert_eq!(inspect(&dirs, &j, "gnome", "live-usb", "j-9", None).unwrap_err().status, 404);
+        assert_eq!(inspect(&dirs, &j, "gnome", "..", "j-1", None).unwrap_err().status, 400);
+
+        let b = dirs.closure_images("gnome").join("live-usb/builds/j-1/image.json");
+        std::fs::write(&b, json!({ "files": [{ "path": "live-usb.img", "sha256": "aa", "size": 10 }] }).to_string())
+            .unwrap();
+        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1", Some("http://h/ci")).unwrap();
+        let base = "http://h/ci/gnome/live-usb/builds/j-1/";
+        assert_eq!(v["url"], base);
+        assert_eq!(v["downloads"][0], json!({ "path": "live-usb.img", "url": format!("{base}live-usb.img"), "sha256": "aa", "size": 10 }));
+        assert_eq!(v["downloads"][2]["url"], format!("{base}image.json.sig"));
     }
 
     #[test]
