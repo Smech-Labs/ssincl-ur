@@ -784,7 +784,7 @@ attempt_replay(id: &AttemptId)              -> RunId                // re-dispat
 
 // ---- closure images (design/image-store.md "Closure images") ----
 composition_list()                          -> Vec<CompositionSummary> // every composition the dispatcher holds
-closure_compose(name: &str, composition: &str) -> RunId            // compose it over the closure's store
+closure_compose(name: &str, composition: &str, patch: Option<&str>) -> RunId // compose it over the closure's store
 closure_images(name: &str)                  -> ClosureImages        // per composition, newest first
 closure_image_inspect(name: &str, composition: &str, build_id: &str) -> ImageDetail // manifest + artifact path
 closure_images_gc(name: &str, composition: Option<&str>, build_id: Option<&str>, keep: Option<u32>)
@@ -815,7 +815,9 @@ The closure-image tools share their rules with the designer-api routes
 unknown or reaped closure, one with no store or no stage repo is refused
 before the dispatcher hears of it -- and the dispatcher, which wrote the
 image store, does every removal, so `latest` and `index.json` never need a
-second writer. Compose and GC are closure writes (a Submitter on its own
+second writer. A compose's `patch` (design/image-store.md, "A package
+patch") is passed through as text: the dispatcher parses and checks it,
+and its refusal comes back as the tool's error. Compose and GC are closure writes (a Submitter on its own
 closure, a Curator on any); the reads are Viewer.
 
 The MCP surface intentionally does **not** include recipe-editing

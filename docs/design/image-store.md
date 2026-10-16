@@ -270,7 +270,7 @@ store overlaid on the repos the descriptor names.
 
 - **Requested through designer.** The closure view's "compose image" asks
   designer-api (`POST /designer/v1/closures/{name}/compose
-  {"composition": ...}`; a Submitter for a closure it created, a Curator
+  {"composition": ..., "patch"?: ...}`; a Submitter for a closure it created, a Curator
   for any), which refuses a closure it does not
   know or has reaped, and passes the dispatcher the store and the stage repo
   the closure's builds are signed for. The dispatcher knows only that
@@ -288,6 +288,35 @@ store overlaid on the repos the descriptor names.
   overlaying it. `image.json` records the overlay entry in `repos` like any
   other, so the manifest says what the image was built from without
   reference to the closure.
+- **A package patch.** A closure compose may carry a patch to the
+  descriptor's `[packages]`, so an image can try a closure's new app that
+  the composition does not name -- the booted image cannot `pkg install`
+  it, since the closure store is not one of its repos. The patch is TOML:
+
+  ```toml
+  [packages.remove]
+  needed   = ["gnome-software"]
+
+  [packages.append]
+  needed   = ["gnome-weather", "+gnome-games"]
+  excluded = ["gnome-tour"]
+  ```
+
+  `[packages.append]` and `[packages.remove]` each take `needed` and
+  `excluded`, arrays of names; any other key, anywhere, is refused, so a
+  patch can never touch `repos`, `[seed]` or a trust key. The removals
+  apply first, then the appends, to the overlaid copy only. A removed name
+  must appear literally in the descriptor's list -- removing a `+set`
+  member or a transitive dependency is a refusal, not a silent no-op
+  (keeping a dependency out is what `append.excluded` is for) -- and an
+  appended name must not already be there. The dispatcher checks the patch
+  against the current descriptor when it accepts the request, so a bad one
+  fails before a job exists, and the worker applies it again to what it
+  composes. A stock compose takes no patch: those builds are the
+  composition's own. `image.json` carries the patch text verbatim as
+  `patch`, under the same signature, beside the unpatched descriptor's
+  `composition_sha256`; the build's `index.json` row says `patched =
+  true`. A patched image is never mistaken for the composition as written.
 - **Same image key.** A closure image is signed exactly as a store build is.
   It is no less "what this composition produced"; what keeps it off a
   download site is that it is never in `images/`, the only tree a promotion

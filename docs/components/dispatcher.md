@@ -864,9 +864,13 @@ share one directory and a topology change never rewrites files a running
 The second exception is a closure compose
 ([`design/image-store.md`](../design/image-store.md), "Closure images").
 `POST /api/v1/compositions/{name}/compose` takes an optional body
-`{closure, closure_store, stage_repo}` (all three or none); designer-api is
-the caller. `closure_store` is absolute on the daemon host and ends in
-`/store`, and the build publishes into its sibling `images/`.
+`{closure, closure_store, stage_repo, patch?}` (the first three all or
+none); designer-api is the caller. `closure_store` is absolute on the
+daemon host and ends in `/store`, and the build publishes into its sibling
+`images/`. `patch` is the package patch's TOML text (at most 16 KiB),
+accepted only with a closure: the route parses it, refuses an unknown key,
+and dry-applies it to the descriptor on disk, answering 400 for any
+refusal. The run records it in `runs.closure_patch`.
 
 The worker copies the descriptor directory into staging and appends one
 entry to its `repos` array, as an inline table so a list of named repos
@@ -878,6 +882,9 @@ composer resolves against the descriptor's directory (`tuf_root`, `path`,
 `trust_key_file`, `[seed].path`) are made absolute in the copy, since the
 copy lives elsewhere. The array is edited as a TOML value, its other
 entries never interpreted, and a descriptor with no `repos` is refused.
+With a patch, the copy's `[packages]` then takes its removals and appends,
+and the publisher writes the text into `image.json` as `patch` and marks
+the `index.json` row `patched`.
 
 The build publishes through the same `ImagePublisher` rooted at the
 closure's `images/`, with the same `keep_builds` retention, and is not

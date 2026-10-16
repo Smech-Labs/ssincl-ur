@@ -181,8 +181,10 @@ one binary:
   `<closures-root>/<name>/images/` with the same loader, and a
   closure that has composed nothing is an empty list, not a 404. The
   closure page shows its newest five in the `#/images` table and
-  carries a "compose image" button that picks a composition and asks
-  designer-api to compose it over the closure's store.
+  carries a "compose image" button that picks a composition, takes an
+  optional package patch in a TOML box, and asks designer-api to compose
+  it over the closure's store; a patched build carries a "patched" badge
+  and its detail shows the patch.
   `GET /local/supply-chain` answers the three gates above from three
   sources it already has on disk: each stage repo's
   `metadata/resolve-index` for the `rustlib:` graph, the designer
