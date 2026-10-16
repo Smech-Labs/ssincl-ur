@@ -6,6 +6,7 @@ pub fn report_error(err: &crate::cmd::Error, json: bool) {
         let payload = serde_json::json!({
             "ok": false,
             "error": err.to_string(),
+            "version": version_stamp::VERSION,
         });
         eprintln!("{}", payload);
     } else {
@@ -13,7 +14,14 @@ pub fn report_error(err: &crate::cmd::Error, json: bool) {
         if let Some(hint) = denied_hint(err, rustix::process::geteuid().is_root(), std::env::args_os()) {
             eprintln!("{hint}");
         }
+        eprintln!("{}", version_line());
     }
+}
+
+/// The last line of every failure: a report pasted from a terminal says which
+/// build it came from.
+pub fn version_line() -> String {
+    format!("version: pkg-{}", version_stamp::VERSION)
 }
 
 /// Root denied is a broken mode on disk, not a missing sudo; only an

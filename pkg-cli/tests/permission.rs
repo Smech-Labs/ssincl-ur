@@ -69,7 +69,9 @@ fn a_store_the_caller_cannot_lock_says_permission_denied_and_suggests_sudo() {
     assert!(startup.starts_with("pkg-") && startup.ends_with("..."), "{all}");
     assert!(err.starts_with(&format!("error: permission denied: {}\n", lock.display())), "{err}");
     assert!(err.contains("hint: run it as root: sudo pkg --repos-dir "), "{err}");
-    assert!(err.trim_end().ends_with(" autoremove"), "{err}");
+    let (err, version) = err.trim_end().rsplit_once('\n').unwrap();
+    assert!(err.ends_with(" autoremove"), "{err}");
+    assert!(version.starts_with("version: pkg-"), "{version}");
 }
 
 #[test]

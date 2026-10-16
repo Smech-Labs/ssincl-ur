@@ -14,6 +14,11 @@ fn main() -> ExitCode {
     // run with, so a rebuild under 077 would diverge on modes alone, and a
     // root shell with 077 left installed/<pkg>/ unreadable to `pkg list`.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+    let report_panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report_panic(info);
+        eprintln!("{}", output::version_line());
+    }));
     match cmd::dispatch(cli) {
         // The command decides its own code: `check-update` distinguishes
         // "nothing to do" from "updates available" without either being a
@@ -37,11 +42,19 @@ fn argument_error(e: clap::Error) -> ExitCode {
             | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     );
     let json = std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a == "--json");
-    if informational || !json {
+    if informational {
         e.exit();
+    }
+    if !json {
+        let _ = e.print();
+        eprintln!("{}", output::version_line());
+        return ExitCode::from(e.exit_code() as u8);
     }
     let message = e.to_string();
     let message = message.trim().strip_prefix("error: ").unwrap_or(message.trim());
-    eprintln!("{}", serde_json::json!({ "ok": false, "error": message }));
+    eprintln!(
+        "{}",
+        serde_json::json!({ "ok": false, "error": message, "version": version_stamp::VERSION })
+    );
     ExitCode::from(2)
 }

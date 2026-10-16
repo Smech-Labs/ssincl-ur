@@ -8,4 +8,5 @@ error: the following required arguments were not provided:
 Usage: pkg install <SPECS>...
 
 For more information, try '--help'.
+version: pkg-[..]
 """

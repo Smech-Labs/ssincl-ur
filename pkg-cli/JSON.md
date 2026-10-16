@@ -28,8 +28,12 @@ ripple through here.
 Any subcommand, on failure, emits to stderr (and exits non-zero):
 
 ```
-{ "ok": false, "error": "<human-readable message>" }
+{ "ok": false, "error": "<human-readable message>", "version": "<pkg version>" }
 ```
+
+`version` is the build that failed, as `pkg --version` prints it. Without
+`--json` the same failure ends with a `version: pkg-<version>` line, and so
+does a panic.
 
 A command line that does not parse gets the same envelope, with the
 argument parser's message and exit code 2, when `--json` appears before
