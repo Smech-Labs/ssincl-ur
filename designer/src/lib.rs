@@ -11,6 +11,7 @@ pub mod app_stage;
 pub mod attestation_gaps;
 pub mod cli;
 pub mod closure;
+pub mod closure_images;
 mod commit_msg;
 pub mod config;
 pub mod cve_gate;

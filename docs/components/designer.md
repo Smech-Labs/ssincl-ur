@@ -782,6 +782,14 @@ target_abandon(id: &TargetId, reason: String) -> ()
 target_retry(id: &TargetId)                 -> ()                   // re-enter loop
 attempt_replay(id: &AttemptId)              -> RunId                // re-dispatch same recipe
 
+// ---- closure images (design/image-store.md "Closure images") ----
+composition_list()                          -> Vec<CompositionSummary> // every composition the dispatcher holds
+closure_compose(name: &str, composition: &str) -> RunId            // compose it over the closure's store
+closure_images(name: &str)                  -> ClosureImages        // per composition, newest first
+closure_image_inspect(name: &str, composition: &str, build_id: &str) -> ImageDetail // manifest + artifact path
+closure_images_gc(name: &str, composition: Option<&str>, build_id: Option<&str>, keep: Option<u32>)
+                                            -> Vec<RemovedImage>    // the dispatcher removes; see below
+
 // ---- audit ----
 journal_query(sql: &str) -> QueryResult                              // read-only escape hatch
 ```
@@ -799,6 +807,16 @@ Submitter make the server read its own disk and learn a sha256 and size.
 There is no host allowlist and no private-range filter -- internal
 mirrors must stay reachable. The in-process tool keeps `file://` for
 local use and tests.
+
+The closure-image tools share their rules with the designer-api routes
+(`GET /designer/v1/compositions`, `POST .../closures/{name}/compose`,
+`GET .../closures/{name}/images[/{composition}/{build}]`, `POST
+.../closures/{name}/images/gc`). Designer decides what may be asked -- an
+unknown or reaped closure, one with no store or no stage repo is refused
+before the dispatcher hears of it -- and the dispatcher, which wrote the
+image store, does every removal, so `latest` and `index.json` never need a
+second writer. Compose and GC are closure writes (a Submitter on its own
+closure, a Curator on any); the reads are Viewer.
 
 The MCP surface intentionally does **not** include recipe-editing
 or code-editing tools. Those edits happen through the human's

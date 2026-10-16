@@ -13,6 +13,7 @@ use crate::journal::Journal;
 use crate::wake;
 
 mod attach;
+mod images;
 mod journal_query;
 mod lint;
 mod read_tools;
@@ -26,6 +27,10 @@ mod write_tools;
 mod test_support;
 
 pub(crate) use attach::{seed_attach_upstream_as, tool_seed_attach_upstream};
+use images::{
+    tool_closure_compose, tool_closure_image_inspect, tool_closure_images, tool_closure_images_gc,
+    tool_composition_list,
+};
 pub(crate) use journal_query::query_file as journal_query_file;
 pub(crate) use journal_query::tool_journal_query;
 pub(crate) use lint::resolve_recipe_path;

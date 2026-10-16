@@ -84,13 +84,10 @@ pub struct ApiState {
     /// good view.
     pub registry_refresh: Option<RegistryRefresh>,
     pub registry_cache: Mutex<Option<(Instant, Arc<RegistryView>)>>,
-    /// Queues a compose on the dispatcher: composition name and request in,
-    /// run id out. `None` refuses `closures/<name>/compose`.
-    pub compose_submit: Option<ComposeSubmit>,
+    /// The dispatcher's compositions, closure composes and closure-image
+    /// GC. `None` refuses those routes with a 503.
+    pub compositions: Option<Arc<dyn crate::closure_images::ComposeService>>,
 }
-
-pub type ComposeSubmit =
-    Arc<dyn Fn(&str, &autobuilder_api::ComposeRequest) -> Result<String, String> + Send + Sync>;
 
 /// The gate-preview cache and the last `proposal-gates` answer, under one
 /// lock so a decide can void the answer it outdated.
@@ -366,6 +363,30 @@ pub fn handle_request(
                 closure_reclaimable(st, name)
             });
         }
+        if let ["designer", "v1", "compositions"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| match compose_service(st) {
+                Ok(svc) => closure_images_answer(crate::closure_images::compositions(svc.as_ref())),
+                Err(r) => r,
+            });
+        }
+        if let ["designer", "v1", "closures", name, "images"] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| match image_dirs(st) {
+                Ok(dirs) => closure_images_answer(crate::closure_images::list(&dirs, &st.journal(), name)),
+                Err(r) => r,
+            });
+        }
+        if let ["designer", "v1", "closures", name, "images", composition, build] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| match image_dirs(st) {
+                Ok(dirs) => closure_images_answer(crate::closure_images::inspect(
+                    &dirs,
+                    &st.journal(),
+                    name,
+                    composition,
+                    build,
+                )),
+                Err(r) => r,
+            });
+        }
         if let ["designer", "v1", "closures", name, "rustlib-drift"] = segs.as_slice() {
             return guarded(state, auth_header, Role::Viewer, |_c, st| {
                 closure_rustlib_drift(st, name)
@@ -539,6 +560,11 @@ pub fn handle_request(
         ("POST", ["closures", name, "compose"]) => {
             guarded(state, auth_header, Role::Submitter, |claims, st| {
                 in_closure(st, claims, name, || closure_compose(st, name, &body_json))
+            })
+        }
+        ("POST", ["closures", name, "images", "gc"]) => {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                in_closure(st, claims, name, || closure_images_gc(st, name, &body_json))
             })
         }
         ("POST", ["closures", name, "stage-mode"]) => {
@@ -1447,58 +1473,73 @@ fn closure_reap(state: &ApiState, name: &str) -> HttpResponse {
     }
 }
 
-/// Compose a stock composition over the closure's store
-/// (docs/design/image-store.md, "Closure images"). Designer owns the
-/// closure, so it is the one that refuses a reaped or storeless closure and
-/// names the stage repo its builds are signed for.
+/// Closure images (docs/design/image-store.md, "Closure images"); the
+/// rules live in [`crate::closure_images`], shared with designer-mcp.
+fn closure_images_answer(r: Result<Value, crate::closure_images::Refusal>) -> HttpResponse {
+    match r {
+        Ok(v) => HttpResponse::ok(v),
+        Err(e) => HttpResponse::err(e.status, e.message),
+    }
+}
+
+fn compose_service(
+    state: &ApiState,
+) -> Result<Arc<dyn crate::closure_images::ComposeService>, HttpResponse> {
+    state
+        .compositions
+        .clone()
+        .ok_or_else(|| HttpResponse::err(503, "compositions unavailable: no dispatcher configured"))
+}
+
+fn image_dirs(state: &ApiState) -> Result<DataDirs, HttpResponse> {
+    state
+        .data_dirs
+        .clone()
+        .ok_or_else(|| HttpResponse::err(503, "closure images unavailable: no data dir configured"))
+}
+
 fn closure_compose(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
-    let Some(submit) = state.compose_submit.clone() else {
-        return HttpResponse::err(503, "closure compose unavailable: no dispatcher configured");
-    };
-    let Some(dirs) = state.data_dirs.clone() else {
-        return HttpResponse::err(503, "closure compose unavailable: no data dir configured");
+    let (svc, dirs) = match (compose_service(state), image_dirs(state)) {
+        (Ok(s), Ok(d)) => (s, d),
+        (Err(r), _) | (_, Err(r)) => return r,
     };
     let Some(composition) = body.get("composition").and_then(Value::as_str) else {
         return HttpResponse::err(400, "body needs a \"composition\" name");
     };
-    if let Err(r) = path_segment("composition", composition) {
-        return r;
-    }
-    let closure = match state.journal().closure_by_name(name) {
-        Ok(Some(c)) => c,
-        Ok(None) => return HttpResponse::err(404, format!("closure {name:?} not found")),
-        Err(e) => return HttpResponse::err(500, e.to_string()),
-    };
-    if closure.reaped_at.is_some() {
-        return HttpResponse::err(409, format!("closure {name:?} is reaped; its store is gone"));
-    }
-    let store = dirs.closure_store(name);
-    if !store.is_dir() {
-        return HttpResponse::err(
-            409,
-            format!("closure {name:?} has no store yet: nothing in it has built"),
-        );
-    }
     let regs = state.registries();
-    let Some(stage_repo) = regs.registry_set.stage_repo_for(closure.registry.as_deref()) else {
-        return HttpResponse::err(
-            409,
-            format!("closure {name:?}: its registry has no stage repo in the dispatcher topology"),
-        );
+    let journal = state.journal();
+    closure_images_answer(crate::closure_images::compose(
+        &dirs,
+        &journal,
+        &regs.registry_set,
+        svc.as_ref(),
+        name,
+        composition,
+    ))
+}
+
+fn closure_images_gc(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
+    let (svc, dirs) = match (compose_service(state), image_dirs(state)) {
+        (Ok(s), Ok(d)) => (s, d),
+        (Err(r), _) | (_, Err(r)) => return r,
     };
-    let req = autobuilder_api::ComposeRequest {
-        closure: Some(name.to_string()),
-        closure_store: Some(store.display().to_string()),
-        stage_repo: Some(autobuilder_api::StageRepoName::from(stage_repo)),
+    let keep = match body.get("keep") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_u64().and_then(|k| u32::try_from(k).ok()) {
+            Some(k) => Some(k),
+            None => return HttpResponse::err(400, "keep must be a non-negative integer"),
+        },
     };
-    match submit(composition, &req) {
-        Ok(run_id) => HttpResponse::ok(json!({
-            "run_id": run_id,
-            "composition": composition,
-            "images": dirs.closure_images(name).display().to_string(),
-        })),
-        Err(e) => HttpResponse::err(502, format!("dispatcher refused the compose: {e}")),
-    }
+    let journal = state.journal();
+    closure_images_answer(crate::closure_images::gc(
+        &dirs,
+        &journal,
+        svc.as_ref(),
+        name,
+        body.get("composition").and_then(Value::as_str),
+        body.get("build_id").and_then(Value::as_str),
+        keep,
+    ))
 }
 
 fn diff_roots<'a>(state: &'a ApiState, regs: &'a RegistryView) -> crate::proposal_diff::DiffRoots<'a> {
@@ -2768,7 +2809,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
-            compose_submit: None,
+            compositions: None,
         }
     }
 
@@ -3055,7 +3096,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
-            compose_submit: None,
+            compositions: None,
         }
     }
 
@@ -3073,18 +3114,32 @@ mod tests {
 
     type Seen = Arc<Mutex<Vec<(String, autobuilder_api::ComposeRequest)>>>;
 
+    struct StubCompose {
+        seen: Seen,
+        reply: Result<&'static str, &'static str>,
+    }
+
+    impl crate::closure_images::ComposeService for StubCompose {
+        fn compositions(&self) -> Result<Value, String> {
+            Ok(json!([{ "name": "live-usb", "kind": "disk" }]))
+        }
+        fn compose(&self, c: &str, r: &autobuilder_api::ComposeRequest) -> Result<String, String> {
+            self.seen.lock().unwrap().push((c.to_string(), r.clone()));
+            self.reply.map(str::to_string).map_err(str::to_string)
+        }
+        fn gc(&self, r: &autobuilder_api::ClosureImagesGcRequest) -> Result<Value, String> {
+            Ok(json!({ "removed": [{ "composition": r.composition, "build_id": r.build_id }] }))
+        }
+    }
+
     /// A state whose default registry `dev` publishes into `Common`, with a
-    /// compose submitter that records what it was asked and answers `reply`.
+    /// dispatcher stub that records each compose and answers `reply`.
     fn compose_state(reply: Result<&'static str, &'static str>) -> (ApiState, Seen) {
         let mut st = state_with_dirs(Some("dev"));
         st.registry_view.registry_set = crate::config::RegistrySet::single("dev", "/r/dev")
             .with_stage_repo("dev", "Common", "/r/Common");
         let seen: Seen = Arc::default();
-        let log = seen.clone();
-        st.compose_submit = Some(Arc::new(move |c: &str, r: &autobuilder_api::ComposeRequest| {
-            log.lock().unwrap().push((c.to_string(), r.clone()));
-            reply.map(str::to_string).map_err(str::to_string)
-        }));
+        st.compositions = Some(Arc::new(StubCompose { seen: seen.clone(), reply }));
         (st, seen)
     }
 
@@ -3135,6 +3190,40 @@ mod tests {
     }
 
     #[test]
+    fn compositions_and_closure_images_are_viewer_reads() {
+        let (st, _) = compose_state(Ok("01RUN"));
+        seed_closure_row(&st, "gnome");
+        let dirs = st.data_dirs.clone().unwrap();
+        let b = dirs.closure_images("gnome").join("live-usb/builds/j-1");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("image.json"), r#"{"build_id":"j-1","artifact":"live-usb.img","total_bytes":7}"#)
+            .unwrap();
+
+        let comps = get(&st, "/designer/v1/compositions", Role::Viewer);
+        assert_eq!(comps.status, 200, "{}", comps.body);
+        assert_eq!(comps.body["compositions"][0]["name"], "live-usb");
+        let list = get(&st, "/designer/v1/closures/gnome/images", Role::Viewer);
+        assert_eq!(list.body["totals"]["builds"], 1, "{}", list.body);
+        let one = get(&st, "/designer/v1/closures/gnome/images/live-usb/j-1", Role::Viewer);
+        assert_eq!(one.body["manifest"]["total_bytes"], 7, "{}", one.body);
+        let none = get(&st, "/designer/v1/closures/gnome/images/live-usb/j-9", Role::Viewer);
+        assert_eq!(none.status, 404);
+    }
+
+    #[test]
+    fn closure_images_gc_is_a_closure_write() {
+        let (st, _) = compose_state(Ok("01RUN"));
+        seed_closure_row(&st, "gnome");
+        let path = "/designer/v1/closures/gnome/images/gc";
+        assert_eq!(post(&st, path, Role::Viewer, "{}").status, 403);
+        assert_eq!(post(&st, path, Role::Submitter, "{}").status, 403, "not its closure");
+        let r = post(&st, path, Role::Curator, r#"{"composition":"live-usb","build_id":"j-1"}"#);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body["removed"][0]["build_id"], "j-1");
+        assert_eq!(post(&st, path, Role::Curator, r#"{"keep":-1}"#).status, 400);
+    }
+
+    #[test]
     fn a_dispatcher_refusal_surfaces_as_a_bad_gateway() {
         let (st, _) = compose_state(Err("no composition named live-usb"));
         seed_closure_row(&st, "gnome");
@@ -3143,8 +3232,7 @@ mod tests {
         assert_eq!(r.status, 502);
         assert!(r.body.to_string().contains("no composition named live-usb"), "{}", r.body);
 
-        let mut unwired = state_with_dirs(Some("dev"));
-        unwired.compose_submit = None;
+        let unwired = state_with_dirs(Some("dev"));
         let r = post(&unwired, COMPOSE, Role::Curator, r#"{"composition":"live-usb"}"#);
         assert_eq!(r.status, 503);
     }
@@ -4409,7 +4497,7 @@ mod tests {
             floor_fetch: None,
             registry_refresh: None,
             registry_cache: Mutex::default(),
-            compose_submit: None,
+            compositions: None,
         }
     }
 

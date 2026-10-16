@@ -250,6 +250,30 @@ impl DispatcherClient {
         Ok(RunId::from(q.run_id.as_str()))
     }
 
+    /// Every composition the dispatcher holds (`GET /api/v1/compositions`),
+    /// as it answers: name, kind, arch, description, drift, last build.
+    pub fn compositions(&self) -> Result<serde_json::Value, Error> {
+        let (status, bytes) = self.get("/api/v1/compositions")?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    /// Retention over one closure's image store; the dispatcher wrote it,
+    /// so it removes from it. Answers the builds removed.
+    pub fn closure_images_gc(
+        &self,
+        req: &autobuilder_api::ClosureImagesGcRequest,
+    ) -> Result<serde_json::Value, Error> {
+        let body = serde_json::to_vec(req)?;
+        let (status, bytes) = self.post("/api/v1/closure-images/gc", &body)?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     /// List jobs in a run. For a scratch dispatch this is typically
     /// one job; the design loop picks the first.
     pub fn list_jobs_for_run(&self, run_id: &RunId) -> Result<Vec<Job>, Error> {

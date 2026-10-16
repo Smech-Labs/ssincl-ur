@@ -1,0 +1,436 @@
+//! Closure images (docs/design/image-store.md, "Closure images"): the
+//! compose, list, inspect and GC that designer-api routes and designer-mcp
+//! tools share. Designer owns the closure, so it decides what may be asked;
+//! the dispatcher wrote the image store, so it does every write to it.
+
+use std::path::Path;
+
+use autobuilder_api::{ClosureImagesGcRequest, ComposeRequest, StageRepoName};
+use serde_json::{Value, json};
+
+use crate::config::{RegistrySet, TokenSource};
+use crate::dispatcher::DispatcherClient;
+use crate::journal::Journal;
+use crate::layout::DataDirs;
+use crate::rows::Closure;
+
+/// The dispatcher half: the compositions it offers, a compose, a GC.
+pub trait ComposeService: Send + Sync {
+    fn compositions(&self) -> Result<Value, String>;
+    fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String>;
+    fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String>;
+}
+
+impl ComposeService for DispatcherClient {
+    fn compositions(&self) -> Result<Value, String> {
+        DispatcherClient::compositions(self).map_err(|e| e.to_string())
+    }
+    fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String> {
+        DispatcherClient::compose(self, composition, req)
+            .map(|run| run.as_str().to_string())
+            .map_err(|e| e.to_string())
+    }
+    fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String> {
+        DispatcherClient::closure_images_gc(self, req).map_err(|e| e.to_string())
+    }
+}
+
+/// A dispatcher whose token is re-read on every call: it is re-minted out
+/// of band, and one captured at startup would 401 after a rotation.
+pub struct LiveDispatcher {
+    pub socket: String,
+    pub token: TokenSource,
+}
+
+impl LiveDispatcher {
+    fn client(&self) -> Result<DispatcherClient, String> {
+        let token = crate::dispatcher::resolve_token(&self.token).map_err(|e| e.to_string())?;
+        Ok(DispatcherClient::new(&self.socket, &token))
+    }
+}
+
+impl ComposeService for LiveDispatcher {
+    fn compositions(&self) -> Result<Value, String> {
+        ComposeService::compositions(&self.client()?)
+    }
+    fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String> {
+        ComposeService::compose(&self.client()?, composition, req)
+    }
+    fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String> {
+        ComposeService::gc(&self.client()?, req)
+    }
+}
+
+/// Why a request was refused, with the status designer-api answers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub message: String,
+}
+
+fn refuse(status: u16, message: impl Into<String>) -> Refusal {
+    Refusal {
+        status,
+        message: message.into(),
+    }
+}
+
+fn segment(what: &str, name: &str) -> Result<(), Refusal> {
+    if crate::recipe_gen::is_path_segment(name) {
+        Ok(())
+    } else {
+        Err(refuse(400, format!("{what} name {name:?} is not a single path segment")))
+    }
+}
+
+fn closure(journal: &Journal, name: &str) -> Result<Closure, Refusal> {
+    segment("closure", name)?;
+    match journal.closure_by_name(name) {
+        Ok(Some(c)) => Ok(c),
+        Ok(None) => Err(refuse(404, format!("closure {name:?} not found"))),
+        Err(e) => Err(refuse(500, e.to_string())),
+    }
+}
+
+fn unreaped(journal: &Journal, name: &str) -> Result<Closure, Refusal> {
+    let c = closure(journal, name)?;
+    if c.reaped_at.is_some() {
+        return Err(refuse(409, format!("closure {name:?} is reaped; its store and images are gone")));
+    }
+    Ok(c)
+}
+
+/// Compose `composition` over the closure's store. Refuses a closure that
+/// is unknown, reaped or has built nothing, and one whose registry has no
+/// stage repo, before anything reaches the dispatcher.
+pub fn compose(
+    dirs: &DataDirs,
+    journal: &Journal,
+    registries: &RegistrySet,
+    svc: &dyn ComposeService,
+    name: &str,
+    composition: &str,
+) -> Result<Value, Refusal> {
+    segment("composition", composition)?;
+    let c = unreaped(journal, name)?;
+    let store = dirs.closure_store(name);
+    if !store.is_dir() {
+        return Err(refuse(409, format!("closure {name:?} has no store yet: nothing in it has built")));
+    }
+    let Some(stage_repo) = registries.stage_repo_for(c.registry.as_deref()) else {
+        return Err(refuse(
+            409,
+            format!("closure {name:?}: its registry has no stage repo in the dispatcher topology"),
+        ));
+    };
+    let req = ComposeRequest {
+        closure: Some(name.to_string()),
+        closure_store: Some(store.display().to_string()),
+        stage_repo: Some(StageRepoName::from(stage_repo)),
+    };
+    let run_id = svc
+        .compose(composition, &req)
+        .map_err(|e| refuse(502, format!("dispatcher refused the compose: {e}")))?;
+    Ok(json!({
+        "run_id": run_id,
+        "closure": name,
+        "composition": composition,
+        "images": dirs.closure_images(name).display().to_string(),
+    }))
+}
+
+/// The compositions the dispatcher can compose, closure or not.
+pub fn compositions(svc: &dyn ComposeService) -> Result<Value, Refusal> {
+    let all = svc
+        .compositions()
+        .map_err(|e| refuse(502, format!("dispatcher compositions: {e}")))?;
+    Ok(json!({ "compositions": all }))
+}
+
+/// Every image the closure holds, newest first per composition.
+pub fn list(dirs: &DataDirs, journal: &Journal, name: &str) -> Result<Value, Refusal> {
+    closure(journal, name)?;
+    let root = dirs.closure_images(name);
+    let mut comps = Vec::new();
+    let (mut builds_total, mut bytes_total) = (0u64, 0u64);
+    for comp in subdirs(&root) {
+        let builds = builds_of(&root.join(&comp));
+        let bytes: u64 = builds.iter().filter_map(|b| b["total_bytes"].as_u64()).sum();
+        builds_total += builds.len() as u64;
+        bytes_total += bytes;
+        let latest = builds.iter().find(|b| b["latest"] == json!(true)).map(|b| b["build_id"].clone());
+        comps.push(json!({
+            "name": comp,
+            "latest": latest,
+            "bytes": bytes,
+            "builds": builds,
+        }));
+    }
+    Ok(json!({
+        "closure": name,
+        "images": root.display().to_string(),
+        "compositions": comps,
+        "totals": { "compositions": comps.len(), "builds": builds_total, "bytes": bytes_total },
+    }))
+}
+
+/// One build: its manifest, whether `latest` names it, its signature line,
+/// and where the artifact is on disk.
+pub fn inspect(
+    dirs: &DataDirs,
+    journal: &Journal,
+    name: &str,
+    composition: &str,
+    build_id: &str,
+) -> Result<Value, Refusal> {
+    closure(journal, name)?;
+    segment("composition", composition)?;
+    segment("build", build_id)?;
+    let comp_dir = dirs.closure_images(name).join(composition);
+    let dir = comp_dir.join("builds").join(build_id);
+    let manifest: Value = std::fs::read(dir.join("image.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| refuse(404, format!("no build {composition}/{build_id} in closure {name:?}")))?;
+    let signature = std::fs::read_to_string(dir.join("image.json.sig"))
+        .ok()
+        .map(|s| s.trim().to_string());
+    Ok(json!({
+        "closure": name,
+        "composition": composition,
+        "build_id": build_id,
+        "latest": latest_of(&comp_dir).as_deref() == Some(build_id),
+        "signed": signature.is_some(),
+        "signature": signature,
+        "dir": dir.display().to_string(),
+        "artifact_path": manifest["artifact"].as_str().map(|a| dir.join(a).display().to_string()),
+        "manifest": manifest,
+    }))
+}
+
+/// Remove closure images through the dispatcher: one build (`latest`
+/// included) with `build_id`, else all but `keep` per composition, `keep =
+/// 0` removing them whole and none applying the dispatcher's own retention.
+pub fn gc(
+    dirs: &DataDirs,
+    journal: &Journal,
+    svc: &dyn ComposeService,
+    name: &str,
+    composition: Option<&str>,
+    build_id: Option<&str>,
+    keep: Option<u32>,
+) -> Result<Value, Refusal> {
+    unreaped(journal, name)?;
+    if let Some(c) = composition {
+        segment("composition", c)?;
+    }
+    if let Some(b) = build_id {
+        segment("build", b)?;
+        if composition.is_none() {
+            return Err(refuse(400, "build_id needs its composition"));
+        }
+    }
+    let req = ClosureImagesGcRequest {
+        closure_store: dirs.closure_store(name).display().to_string(),
+        composition: composition.map(str::to_string),
+        build_id: build_id.map(str::to_string),
+        keep,
+    };
+    let out = svc
+        .gc(&req)
+        .map_err(|e| refuse(502, format!("dispatcher refused the GC: {e}")))?;
+    Ok(json!({ "closure": name, "removed": out["removed"] }))
+}
+
+fn subdirs(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    out.sort();
+    out
+}
+
+fn latest_of(comp_dir: &Path) -> Option<String> {
+    let target = std::fs::read_link(comp_dir.join("latest")).ok()?;
+    Some(target.file_name()?.to_str()?.to_owned())
+}
+
+/// A composition's builds from its `index.json`, or -- when a crashed
+/// publish left none -- from the manifests themselves.
+fn builds_of(comp_dir: &Path) -> Vec<Value> {
+    let indexed = std::fs::read(comp_dir.join("index.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["builds"].as_array().cloned());
+    if let Some(builds) = indexed {
+        return builds;
+    }
+    let latest = latest_of(comp_dir);
+    let mut out: Vec<Value> = subdirs(&comp_dir.join("builds"))
+        .into_iter()
+        .filter_map(|id| {
+            let m: Value =
+                serde_json::from_slice(&std::fs::read(comp_dir.join("builds").join(&id).join("image.json")).ok()?)
+                    .ok()?;
+            Some(json!({
+                "build_id": id,
+                "finished_at": m["finished_at"],
+                "artifact": m["artifact"],
+                "total_bytes": m["total_bytes"],
+                "composition_sha256": m["composition_sha256"],
+                "latest": latest.as_deref() == Some(id.as_str()),
+            }))
+        })
+        .collect();
+    out.sort_by(|a, b| b["build_id"].as_str().cmp(&a["build_id"].as_str()));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Stub {
+        composes: Mutex<Vec<(String, ComposeRequest)>>,
+        gcs: Mutex<Vec<ClosureImagesGcRequest>>,
+        refuse: bool,
+    }
+
+    impl ComposeService for Stub {
+        fn compositions(&self) -> Result<Value, String> {
+            Ok(json!([{ "name": "live-usb", "kind": "disk" }]))
+        }
+        fn compose(&self, c: &str, r: &ComposeRequest) -> Result<String, String> {
+            if self.refuse {
+                return Err("no composition named live-usb".into());
+            }
+            self.composes.lock().unwrap().push((c.into(), r.clone()));
+            Ok("01RUN".into())
+        }
+        fn gc(&self, r: &ClosureImagesGcRequest) -> Result<Value, String> {
+            self.gcs.lock().unwrap().push(r.clone());
+            Ok(json!({ "removed": [{ "composition": "live-usb", "build_id": "j-1" }] }))
+        }
+    }
+
+    fn fixture() -> (tempfile::TempDir, DataDirs, Journal) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::layout::init_data_dir(&dirs).unwrap();
+        let journal = Journal::open_or_init(&dirs.journal_path).unwrap();
+        journal
+            .insert_closure(&crate::rows::NewClosure { name: "gnome".into(), spec_path: "/x".into() })
+            .unwrap();
+        (tmp, dirs, journal)
+    }
+
+    fn registries() -> RegistrySet {
+        RegistrySet::single("dev", "/r/dev").with_stage_repo("dev", "Common", "/r/Common")
+    }
+
+    fn write_build(dirs: &DataDirs, comp: &str, id: &str, bytes: u64) {
+        let b = dirs.closure_images("gnome").join(comp).join("builds").join(id);
+        std::fs::create_dir_all(&b).unwrap();
+        let m = json!({ "composition": comp, "build_id": id, "artifact": format!("{comp}.img"),
+                        "finished_at": "2026-10-16T01:00:00Z", "total_bytes": bytes });
+        std::fs::write(b.join("image.json"), m.to_string()).unwrap();
+    }
+
+    #[test]
+    fn compose_names_the_store_and_the_signing_repo() {
+        let (_t, dirs, j) = fixture();
+        let svc = Stub::default();
+        std::fs::create_dir_all(dirs.closure_store("gnome")).unwrap();
+        let v = compose(&dirs, &j, &registries(), &svc, "gnome", "live-usb").unwrap();
+        assert_eq!(v["run_id"], "01RUN");
+        let (c, r) = &svc.composes.lock().unwrap()[0];
+        assert_eq!(c, "live-usb");
+        assert_eq!(r.closure_store.as_deref(), Some(dirs.closure_store("gnome").display().to_string().as_str()));
+        assert_eq!(r.stage_repo.as_ref().map(|s| s.as_str()), Some("Common"));
+    }
+
+    #[test]
+    fn compose_refuses_before_reaching_the_dispatcher() {
+        let (_t, dirs, j) = fixture();
+        let svc = Stub::default();
+        let status = |n: &str, c: &str, r: &RegistrySet| compose(&dirs, &j, r, &svc, n, c).unwrap_err().status;
+        assert_eq!(status("ghost", "live-usb", &registries()), 404);
+        assert_eq!(status("gnome", "../x", &registries()), 400);
+        assert_eq!(status("gnome", "live-usb", &registries()), 409, "no store yet");
+        std::fs::create_dir_all(dirs.closure_store("gnome")).unwrap();
+        assert_eq!(status("gnome", "live-usb", &RegistrySet::single("dev", "/r/dev")), 409, "no stage repo");
+        j.mark_closure_reaped("gnome").unwrap();
+        assert_eq!(status("gnome", "live-usb", &registries()), 409, "reaped");
+        assert!(svc.composes.lock().unwrap().is_empty());
+
+        let refusing = Stub { refuse: true, ..Default::default() };
+        let (_t2, dirs2, j2) = fixture();
+        std::fs::create_dir_all(dirs2.closure_store("gnome")).unwrap();
+        let e = compose(&dirs2, &j2, &registries(), &refusing, "gnome", "live-usb").unwrap_err();
+        assert_eq!(e.status, 502);
+        assert!(e.message.contains("no composition named live-usb"), "{}", e.message);
+    }
+
+    #[test]
+    fn list_reads_index_or_falls_back_to_the_manifests() {
+        let (_t, dirs, j) = fixture();
+        assert_eq!(list(&dirs, &j, "gnome").unwrap()["totals"]["builds"], 0);
+        write_build(&dirs, "live-usb", "j-1", 10);
+        write_build(&dirs, "live-usb", "j-2", 20);
+        let comp = dirs.closure_images("gnome").join("live-usb");
+        std::os::unix::fs::symlink("builds/j-2", comp.join("latest")).unwrap();
+        write_build(&dirs, "generic-iso", "j-3", 5);
+        std::fs::write(
+            dirs.closure_images("gnome").join("generic-iso/index.json"),
+            json!({ "builds": [{ "build_id": "j-3", "total_bytes": 5, "latest": true }] }).to_string(),
+        )
+        .unwrap();
+
+        let v = list(&dirs, &j, "gnome").unwrap();
+        assert_eq!(v["totals"], json!({ "compositions": 2, "builds": 3, "bytes": 35 }));
+        let live = &v["compositions"][1];
+        assert_eq!(live["name"], "live-usb");
+        assert_eq!(live["latest"], "j-2");
+        assert_eq!(live["builds"][0]["build_id"], "j-2");
+        assert_eq!(list(&dirs, &j, "ghost").unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn inspect_returns_the_manifest_and_where_the_artifact_is() {
+        let (_t, dirs, j) = fixture();
+        write_build(&dirs, "live-usb", "j-1", 10);
+        let v = inspect(&dirs, &j, "gnome", "live-usb", "j-1").unwrap();
+        assert_eq!(v["manifest"]["build_id"], "j-1");
+        assert_eq!(v["signed"], false);
+        assert!(v["artifact_path"].as_str().unwrap().ends_with("live-usb/builds/j-1/live-usb.img"));
+        assert_eq!(inspect(&dirs, &j, "gnome", "live-usb", "j-9").unwrap_err().status, 404);
+        assert_eq!(inspect(&dirs, &j, "gnome", "..", "j-1").unwrap_err().status, 400);
+    }
+
+    #[test]
+    fn gc_hands_the_dispatcher_the_store_and_the_ask() {
+        let (_t, dirs, j) = fixture();
+        let svc = Stub::default();
+        let v = gc(&dirs, &j, &svc, "gnome", Some("live-usb"), Some("j-1"), None).unwrap();
+        assert_eq!(v["removed"][0]["build_id"], "j-1");
+        let r = &svc.gcs.lock().unwrap()[0];
+        assert_eq!(r.closure_store, dirs.closure_store("gnome").display().to_string());
+        assert_eq!(r.build_id.as_deref(), Some("j-1"));
+        assert_eq!(gc(&dirs, &j, &svc, "gnome", None, Some("j-1"), None).unwrap_err().status, 400);
+        assert_eq!(gc(&dirs, &j, &svc, "ghost", None, None, Some(0)).unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn compositions_wraps_the_dispatcher_list() {
+        let v = compositions(&Stub::default()).unwrap();
+        assert_eq!(v["compositions"][0]["name"], "live-usb");
+    }
+}

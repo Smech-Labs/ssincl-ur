@@ -202,6 +202,38 @@ pub(crate) const TOOLS: &[Tool] = &[
             )
         }),
     },
+    Tool {
+        name: "composition_list",
+        call: tool_composition_list,
+        route: Some(|_a| get(format!("{V1}/compositions"))),
+    },
+    Tool {
+        name: "closure_compose",
+        call: tool_closure_compose,
+        route: Some(|a| post(format!("{V1}/closures/{}/compose", enc(&req(a, "name")?)), a)),
+    },
+    Tool {
+        name: "closure_images",
+        call: tool_closure_images,
+        route: Some(|a| get(format!("{V1}/closures/{}/images", enc(&req(a, "name")?)))),
+    },
+    Tool {
+        name: "closure_image_inspect",
+        call: tool_closure_image_inspect,
+        route: Some(|a| {
+            get(format!(
+                "{V1}/closures/{}/images/{}/{}",
+                enc(&req(a, "name")?),
+                enc(&req(a, "composition")?),
+                enc(&req(a, "build_id")?)
+            ))
+        }),
+    },
+    Tool {
+        name: "closure_images_gc",
+        call: tool_closure_images_gc,
+        route: Some(|a| post(format!("{V1}/closures/{}/images/gc", enc(&req(a, "name")?)), a)),
+    },
 ];
 
 #[cfg(test)]

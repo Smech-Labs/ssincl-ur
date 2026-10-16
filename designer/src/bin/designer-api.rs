@@ -189,19 +189,13 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
             _ => None,
         };
 
-    // The token is re-read per call, like the topology fetch: it is
-    // re-minted out of band and a captured one would 401 after a rotation.
-    let compose_submit: Option<designer::http::ComposeSubmit> = config.as_ref().map(|c| {
-        let cfg = c.clone();
-        Arc::new(move |composition: &str, req: &autobuilder_api::ComposeRequest| {
-            let token =
-                designer::dispatcher::resolve_token(&cfg.dispatcher_token).map_err(|e| e.to_string())?;
-            designer::dispatcher::DispatcherClient::new(&cfg.dispatcher_socket, &token)
-                .compose(composition, req)
-                .map(|run| run.as_str().to_string())
-                .map_err(|e| e.to_string())
-        }) as designer::http::ComposeSubmit
-    });
+    let compositions: Option<Arc<dyn designer::closure_images::ComposeService>> =
+        config.as_ref().map(|c| {
+            Arc::new(designer::closure_images::LiveDispatcher {
+                socket: c.dispatcher_socket.clone(),
+                token: c.dispatcher_token.clone(),
+            }) as Arc<dyn designer::closure_images::ComposeService>
+        });
 
     let state = Arc::new(ApiState {
         gate_cache: Mutex::default(),
@@ -217,7 +211,7 @@ fn serve<I: Iterator<Item = String>>(args: I) -> ExitCode {
         registry_view: registry_view.clone(),
         registry_refresh,
         registry_cache: Mutex::default(),
-        compose_submit,
+        compositions,
         committer: {
             let git = config.as_ref().map(|c| c.git.clone()).unwrap_or_default();
             let (name, email) = git.committer();

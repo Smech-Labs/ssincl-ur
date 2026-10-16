@@ -419,6 +419,72 @@ pub(crate) fn tools_list_result() -> Value {
                     },
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "composition_list",
+                "description":
+                    "List every composition the dispatcher can compose (its compositions store), as the dispatcher reports each: name, kind (disk, oci, slice, ...), arch, version, description, descriptor sha256, last stock build, drift, or the error that makes it unreadable. These are the names closure_compose takes; an `fhs` composition or one carrying `error` cannot be composed.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_compose",
+                "description":
+                    "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; follow the compose in the job log, then closure_images. See docs/design/image-store.md \"Closure images\".",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "the closure" },
+                        "composition": { "type": "string", "description": "a name from composition_list" }
+                    },
+                    "required": ["name", "composition"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_images",
+                "description":
+                    "List a closure's composed images, per composition newest first: build_id, finished_at, artifact, total_bytes, composition_sha256, closure fingerprint, which build `latest` names, plus per-composition and total bytes. Read-only; an empty list means nothing was composed (or it was all GC'd).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_image_inspect",
+                "description":
+                    "One closure image: its image.json manifest (type, arch, run_id, timestamps, composed_by, the repos it was composed from including the closure overlay, the full resolved package closure, per-file sha256), whether `latest` names it, its signature line, and the on-disk build dir and artifact path. Read-only.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "the closure" },
+                        "composition": { "type": "string" },
+                        "build_id": { "type": "string" }
+                    },
+                    "required": ["name", "composition", "build_id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "closure_images_gc",
+                "description":
+                    "Delete closure images; the dispatcher does the removal, so `latest` and index.json stay consistent. With build_id (and composition) removes that one build, latest included, and latest moves to the newest left. Otherwise keeps `keep` builds per composition (every composition, or only `composition`): keep 0 removes them whole, and omitting keep applies the dispatcher's own retention count. Returns the builds removed. Reaping the closure removes all of them anyway.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "the closure" },
+                        "composition": { "type": "string" },
+                        "build_id": { "type": "string" },
+                        "keep": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -484,6 +550,11 @@ mod tests {
                 "journal_query",
                 "build_floor",
                 "recipe_lint",
+                "composition_list",
+                "closure_compose",
+                "closure_images",
+                "closure_image_inspect",
+                "closure_images_gc",
             ]
         );
     }
