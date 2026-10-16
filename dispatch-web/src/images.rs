@@ -133,6 +133,16 @@ const INDEX_FILE: &str = "index.json";
 const LATEST_LINK: &str = "latest";
 
 /// Project the whole store.
+impl ImagesView {
+    /// A store with nothing in it.
+    pub fn empty() -> Self {
+        ImagesView {
+            compositions: Vec::new(),
+            totals: Totals::default(),
+        }
+    }
+}
+
 pub fn load_view(root: &Path) -> Result<ImagesView, String> {
     let entries = std::fs::read_dir(root).map_err(|e| format!("read {}: {e}", root.display()))?;
 

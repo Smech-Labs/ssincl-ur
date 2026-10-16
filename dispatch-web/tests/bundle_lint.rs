@@ -63,6 +63,7 @@ const REVIEWED_HREFS: &[&str] = &[
     "a.target_id ? targetHref(",
     "anchorHref",
     "b.target_id ? targetHref(",
+    "buildHref(",
     "entity.href || fallbackHref",
     "facetHref",
     "idInfo.href",

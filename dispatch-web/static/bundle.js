@@ -6778,56 +6778,8 @@
         ),
       );
       slot.appendChild(
-        h(
-          "table",
-          { class: "catalog-list image-builds" },
-          h(
-            "thead",
-            null,
-            h("tr", null,
-              h("th", null, "build"),
-              h("th", null, "published"),
-              h("th", null, "artifact"),
-              h("th", null, "size"),
-              h("th", null, "tests"),
-              h("th", null, ""),
-            ),
-          ),
-          h(
-            "tbody",
-            null,
-            ...c.builds.map((b) =>
-              h(
-                "tr",
-                null,
-                h("td", null,
-                  h(
-                    "a",
-                    {
-                      class: "id-image",
-                      href: `#/images/${encodeURIComponent(c.name)}/${encodeURIComponent(b.build_id)}`,
-                    },
-                    b.build_id,
-                  ),
-                ),
-                whenCell(b.finished_at),
-                h("td", { class: "muted" }, b.artifact || "--"),
-                h("td", { class: "num" }, fmtBytes(b.total_bytes)),
-                imageTestCell(testCells, b.build_id),
-                h(
-                  "td",
-                  null,
-                  b.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
-                  // The store's write order makes an unsigned build
-                  // unreachable through `latest`, so one on disk means a
-                  // publish crashed. Say so rather than hide it.
-                  b.signed
-                    ? null
-                    : h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned"),
-                ),
-              ),
-            ),
-          ),
+        imageBuildsTable(c.builds, testCells, (b) =>
+          `#/images/${encodeURIComponent(c.name)}/${encodeURIComponent(b.build_id)}`,
         ),
       );
       fillImageTestCells(c.name, testCells);
@@ -6835,10 +6787,65 @@
     return root;
   }
 
-  async function viewImageDetail(composition, buildId) {
+  // One composition's builds as the /images table. `buildHref(build)` names
+  // the detail page, which differs for a closure's own store; every caller
+  // builds a hash route.
+  function imageBuildsTable(builds, testCells, buildHref) {
+    return h(
+      "table",
+      { class: "catalog-list image-builds" },
+      h(
+        "thead",
+        null,
+        h("tr", null,
+          h("th", null, "build"),
+          h("th", null, "published"),
+          h("th", null, "artifact"),
+          h("th", null, "size"),
+          h("th", null, "tests"),
+          h("th", null, ""),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        ...builds.map((b) =>
+          h(
+            "tr",
+            null,
+            h("td", null, h("a", { class: "id-image", href: buildHref(b) }, b.build_id)),
+            whenCell(b.finished_at),
+            h("td", { class: "muted" }, b.artifact || "--"),
+            h("td", { class: "num" }, fmtBytes(b.total_bytes)),
+            imageTestCell(testCells, b.build_id),
+            h(
+              "td",
+              null,
+              b.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
+              // The store's write order makes an unsigned build
+              // unreachable through `latest`, so one on disk means a
+              // publish crashed. Say so rather than hide it.
+              b.signed
+                ? null
+                : h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned"),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // `fromClosure` set reads the build out of that closure's own image store
+  // (docs/design/image-store.md, "Closure images").
+  async function viewImageDetail(composition, buildId, fromClosure) {
     const root = h("section");
     root.appendChild(
       h("h1", null,
+        fromClosure
+          ? h("span", null,
+            h("a", { class: "id-closure", href: `#/closures/${encodeURIComponent(fromClosure)}` }, fromClosure),
+            " / ")
+          : null,
         h("span", { class: "id-composition" }, composition),
         " ",
         h("span", { class: "id-image" }, buildId),
@@ -6848,8 +6855,11 @@
     root.appendChild(slot);
     slot.appendChild(renderLoading());
 
+    const build = `${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`;
     const res = await localGet(
-      `/local/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`,
+      fromClosure
+        ? `/local/designer/closures/${encodeURIComponent(fromClosure)}/images/${build}`
+        : `/local/images/${build}`,
     );
     clear(slot);
     if (!res.ok) {
@@ -7962,8 +7972,10 @@
           { class: "btn", href: `#/recipes/new?closure=${encodeURIComponent(name)}` },
           "add recipe to this closure",
         ),
+        c.reaped_at ? null : composeImageBtn(name),
       ),
     );
+    slot.appendChild(closureImages(name));
     if (!c.targets || !c.targets.length) {
       slot.appendChild(h("p", { class: "empty" }, "no targets in this closure"));
       return root;
@@ -8025,6 +8037,84 @@
   }
 
   const CLOSURE_POLL_MS = 15000;
+  const CLOSURE_IMAGES_SHOWN = 5;
+
+  // Compose a stock composition over this closure's unpromoted builds
+  // (docs/design/image-store.md, "Closure images"). Lands in the closure's
+  // own image store; the page to watch afterwards is the run's log.
+  function composeImageBtn(name) {
+    return decideBtn("compose image", "ok", async () => {
+      if (!getDesignerToken()) {
+        await modalInfo("token required", "set a designer token in the header first");
+        return false;
+      }
+      const all = await api("/api/v1/compositions");
+      // fhs composes onto a live / and publishes nothing, so it is no image.
+      const usable = (all || []).filter((x) => !x.error && x.kind !== "fhs");
+      if (!usable.length) {
+        await modalInfo("nothing to compose", "the dispatcher lists no usable composition");
+        return false;
+      }
+      const v = await modalForm({
+        title: `compose an image from ${name}`,
+        submitLabel: "compose",
+        fields: [
+          {
+            key: "composition",
+            label: "composition",
+            kind: "choice",
+            options: usable.map((x) => [
+              x.name,
+              x.name,
+              [x.kind, x.arch, x.description].filter(Boolean).join(" -- "),
+            ]),
+          },
+        ],
+      });
+      if (!v) return false;
+      const body = await apiPost(`/designer/v1/closures/${encodeURIComponent(name)}/compose`, {
+        composition: v.composition,
+      });
+      window.location.hash = `#/builds/${encodeURIComponent(body.run_id)}`;
+      return false;
+    });
+  }
+
+  // The newest few images composed from this closure, in the /images table
+  // shape. A closure that has composed nothing shows nothing.
+  function closureImages(name) {
+    const slot = h("div", { class: "closure-images" });
+    const enc = encodeURIComponent(name);
+    localGet(`/local/designer/closures/${enc}/images`).then((res) => {
+      if (!res.ok) {
+        slot.appendChild(h("p", { class: "muted" }, `closure images: ${res.reason}`));
+        return;
+      }
+      const builds = [];
+      for (const c of res.data.compositions || []) {
+        for (const b of c.builds || []) builds.push([c.name, b]);
+      }
+      if (!builds.length) return;
+      // Build ids are job ULIDs, so they sort by when they were made.
+      builds.sort((a, b) => (a[1].build_id < b[1].build_id ? 1 : -1));
+      const newest = builds.slice(0, CLOSURE_IMAGES_SHOWN);
+      slot.appendChild(
+        h("h2", null, `images (${newest.length} newest of ${builds.length})`),
+      );
+      const shown = [...new Set(newest.map(([c]) => c))];
+      for (const comp of shown) {
+        slot.appendChild(h("h3", null, h("span", { class: "id-composition" }, comp)));
+        slot.appendChild(
+          imageBuildsTable(
+            newest.filter(([c]) => c === comp).map(([, b]) => b),
+            new Map(),
+            (b) => `#/closures/${enc}/images/${encodeURIComponent(comp)}/${encodeURIComponent(b.build_id)}`,
+          ),
+        );
+      }
+    });
+    return slot;
+  }
 
   // What the closure page draws from a target, flattened for change
   // detection.
@@ -16297,10 +16387,14 @@
       } else if (parts[0] === "supply-chain") {
         view = await viewSupplyChain(query);
       } else if (parts[0] === "closures") {
+        // #/closures/<name>/images/<composition>/<build> -- a build in the
+        // closure's own image store.
         view =
-          parts.length >= 2
-            ? await viewClosureDetail(parts[1])
-            : await viewClosures();
+          parts.length >= 5 && parts[2] === "images"
+            ? await viewImageDetail(parts[3], parts[4], parts[1])
+            : parts.length >= 2
+              ? await viewClosureDetail(parts[1])
+              : await viewClosures();
       } else if (parts[0] === "convergence") {
         view = await viewConvergence(parts[1] ? parts[1] : undefined);
       } else if (parts[0] === "designer") {

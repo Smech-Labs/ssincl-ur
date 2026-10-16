@@ -1284,6 +1284,55 @@ fn serve_data_dir_local_images_projects_a_published_build() {
     assert!(detail.contains("ed25519 kid abcdef"), "{detail}");
 }
 
+/// A closure's images are an image store under the closure, read by the same
+/// loader; a closure that has composed nothing reads as an empty store.
+#[test]
+fn serve_data_dir_local_closure_images_projects_a_closure_build() {
+    let tmp = make_tree();
+    let closures = statedir(tmp.path()).join("designer/closures");
+    let build = closures.join("gnome51/images/live-usb/builds/j-7");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::create_dir_all(closures.join("quiet/store")).unwrap();
+    std::fs::write(build.join("live-usb.img"), b"bytes").unwrap();
+    std::fs::write(
+        build.join("image.json"),
+        br#"{"schema":1,"composition":"live-usb","type":"disk","build_id":"j-7",
+             "run_id":"r-7","started_at":"2026-10-16T00:00:00Z",
+             "finished_at":"2026-10-16T01:00:00Z","composition_sha256":"abc",
+             "artifact":"live-usb.img","total_bytes":5,
+             "files":[{"path":"live-usb.img","sha256":"aa","size":5}],
+             "repos":[{"name":"closure","path":"/x/store","trust_key":"ab"}],
+             "closure":[{"name":"gnome-shell","subpkg":"bin","version":"51.0","release":1,
+                         "digest":"d1"}]}"#,
+    )
+    .unwrap();
+
+    let mut cmd = Command::new(bin());
+    cmd.args(["serve", "--root"]).arg(tmp.path()).args(["--listen", "127.0.0.1:0"]);
+    let (mut child, listen, _stderr) = spawn_web(&mut cmd);
+
+    let base = "/local/designer/closures";
+    let list = wait_for_get(&listen, &format!("{base}/gnome51/images"), Duration::from_secs(5));
+    let detail = wait_for_get(
+        &listen,
+        &format!("{base}/gnome51/images/live-usb/j-7"),
+        Duration::from_secs(5),
+    );
+    let quiet = wait_for_get(&listen, &format!("{base}/quiet/images"), Duration::from_secs(5));
+    let bad = wait_for_status(&listen, &format!("{base}/..%2f..%2fetc/images"), Duration::from_secs(5));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let list = list.expect("closure images");
+    assert!(list.contains("\"build_id\":\"j-7\""), "{list}");
+    let detail = detail.expect("closure image build");
+    assert!(detail.contains("gnome-shell"), "{detail}");
+    assert!(detail.contains("\"closure\""), "{detail}");
+    let quiet = quiet.expect("empty closure images");
+    assert!(quiet.contains("\"compositions\":[]"), "{quiet}");
+    assert_eq!(bad.expect("traversal"), 400);
+}
+
 /// Both path components become path segments, so `..` in either would walk
 /// out of the store and hand back an arbitrary file.
 #[test]

@@ -489,6 +489,14 @@ fn router(
             "/local/designer/soname-providers",
             get(serve_local_soname_providers),
         )
+        .route(
+            "/local/designer/closures/{name}/images",
+            get(serve_local_closure_images),
+        )
+        .route(
+            "/local/designer/closures/{name}/images/{composition}/{build}",
+            get(serve_local_closure_image_build),
+        )
         .with_state(local_designer.clone());
     let local_pkg = Router::new()
         .route("/local/packages", get(serve_local_packages))
@@ -1160,6 +1168,75 @@ async fn serve_local_designer_target(
                 json_error(StatusCode::NOT_FOUND, "designer-target", &reason)
             }
             Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-target", &reason),
+        }
+    })
+    .await
+}
+
+/// A closure's image store (docs/design/image-store.md, "Closure images"),
+/// or the 400/404 that stands in for it. `name` comes off the URL and
+/// becomes a path segment, so it is validated before the join.
+fn closure_images_root(ld: &LocalDesigner, name: &str) -> Result<PathBuf, Box<Response>> {
+    let Some(root) = ld.closures_root.as_deref() else {
+        return Err(Box::new(json_error(
+            StatusCode::NOT_FOUND,
+            "closure images not configured",
+            "dispatch-web was launched without a designer closures root",
+        )));
+    };
+    if !repo_layout::is_safe_path_component(name) {
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "closure-images",
+            "closure must be a single safe path component",
+        )));
+    }
+    Ok(root.join(name).join("images"))
+}
+
+/// GET /local/designer/closures/{name}/images -- the closure's composed
+/// images, in the `/local/images` shape. A closure that has composed nothing
+/// is the common case, so an absent store is an empty list, not a 404.
+async fn serve_local_closure_images(
+    State(ld): State<LocalDesigner>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    blocking("closure-images", move || {
+        let root = match closure_images_root(&ld, &name) {
+            Ok(r) => r,
+            Err(resp) => return *resp,
+        };
+        if !root.is_dir() {
+            return json_ok(&crate::images::ImagesView::empty());
+        }
+        match crate::images::load_view(&root) {
+            Ok(v) => json_ok(&v),
+            Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "closure-images", &reason),
+        }
+    })
+    .await
+}
+
+/// GET /local/designer/closures/{name}/images/{composition}/{build}
+async fn serve_local_closure_image_build(
+    State(ld): State<LocalDesigner>,
+    axum::extract::Path((name, composition, build)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    blocking("closure-image-build", move || {
+        let root = match closure_images_root(&ld, &name) {
+            Ok(r) => r,
+            Err(resp) => return *resp,
+        };
+        if ![&composition, &build].iter().all(|c| repo_layout::is_safe_path_component(c)) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "closure-images",
+                "composition and build must be single safe path components",
+            );
+        }
+        match crate::images::load_build(&root, &composition, &build) {
+            Ok(d) => json_ok(&d),
+            Err(reason) => json_error(StatusCode::NOT_FOUND, "closure-images", &reason),
         }
     })
     .await

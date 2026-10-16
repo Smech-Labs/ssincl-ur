@@ -175,7 +175,14 @@ one binary:
   calls the daemon's `/api/v1/compositions`, because a descriptor's
   drift state and its compose button are live daemon state, not
   files. That split mirrors registries (daemon) against packages
-  (local).
+  (local). A closure's own images (image-store.md, "Closure images")
+  read the same way: `GET /local/designer/closures/{name}/images`
+  and `.../images/{composition}/{build}` load
+  `<closures-root>/<name>/images/` with the same loader, and a
+  closure that has composed nothing is an empty list, not a 404. The
+  closure page shows its newest five in the `#/images` table and
+  carries a "compose image" button that picks a composition and asks
+  designer-api to compose it over the closure's store.
   `GET /local/supply-chain` answers the three gates above from three
   sources it already has on disk: each stage repo's
   `metadata/resolve-index` for the `rustlib:` graph, the designer

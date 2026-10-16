@@ -27,6 +27,7 @@ const ROUTES = [
   "#/stages", "#/trust", "#/upstreams", "#/search?q=zlib", "#/sets", "#/tests",
   "#/compositions", "#/images", "#/reproducibility", "#/supply-chain",
   "#/topology", "#/license", "#/cve", "#/malware", "#/reference", "#/recipes/new",
+  "#/closures/common-bumps", "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;

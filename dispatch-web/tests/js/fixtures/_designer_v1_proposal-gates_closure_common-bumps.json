@@ -1,0 +1,7 @@
+{
+ "path": "/designer/v1/proposal-gates?closure=common-bumps",
+ "status": 401,
+ "json": {
+  "error": "missing Authorization header"
+ }
+}

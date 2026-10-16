@@ -1,0 +1,53 @@
+{
+ "path": "/local/designer/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
+ "status": 200,
+ "hand": true,
+ "json": {
+  "composition": "live-usb",
+  "build_id": "01M51CLOSUREIMG000000000",
+  "latest": true,
+  "signed": true,
+  "signature": "ed25519 a7febba87f2fc095 00",
+  "manifest": {
+   "schema": 1,
+   "composition": "live-usb",
+   "type": "disk",
+   "arch": "x86_64",
+   "build_id": "01M51CLOSUREIMG000000000",
+   "run_id": "01M51CLOSURERUN0000000000",
+   "started_at": "2026-10-16T04:00:00Z",
+   "finished_at": "2026-10-16T04:10:00Z",
+   "composition_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "composed_by": "pkg 0.0.90",
+   "repos": [
+    {
+     "name": "Common",
+     "path": "/var/lib/dispatcher/repos/Common"
+    },
+    {
+     "name": "closure",
+     "path": "/var/lib/dispatcher/designer/closures/common-bumps/store",
+     "trust_key": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+    }
+   ],
+   "closure": [
+    {
+     "name": "gnome-shell",
+     "subpkg": "bin",
+     "version": "51.0",
+     "release": 2,
+     "digest": "1212121212121212121212121212121212121212121212121212121212121212"
+    }
+   ],
+   "artifact": "live-usb.img",
+   "files": [
+    {
+     "path": "live-usb.img",
+     "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+     "size": 6442450944
+    }
+   ],
+   "total_bytes": 6442450944
+  }
+ }
+}
