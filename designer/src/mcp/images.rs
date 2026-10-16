@@ -38,6 +38,7 @@ pub(crate) fn tool_closure_compose(ctx: &Context<'_>, a: &Value) -> Result<Value
         dispatcher(ctx)?,
         arg(a, "name")?,
         arg(a, "composition")?,
+        a.get("patch").and_then(Value::as_str),
     ))
 }
 

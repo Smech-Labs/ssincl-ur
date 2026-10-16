@@ -1520,6 +1520,11 @@ fn closure_compose(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
     let Some(composition) = body.get("composition").and_then(Value::as_str) else {
         return HttpResponse::err(400, "body needs a \"composition\" name");
     };
+    let patch = match body.get("patch") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(p)) => Some(p.as_str()),
+        Some(_) => return HttpResponse::err(400, "\"patch\" must be TOML text"),
+    };
     let regs = state.registries();
     let journal = state.journal();
     closure_images_answer(crate::closure_images::compose(
@@ -1529,6 +1534,7 @@ fn closure_compose(state: &ApiState, name: &str, body: &Value) -> HttpResponse {
         svc.as_ref(),
         name,
         composition,
+        patch,
     ))
 }
 
@@ -3177,6 +3183,23 @@ mod tests {
         assert_eq!(req.closure.as_deref(), Some("gnome"));
         assert_eq!(req.closure_store.as_deref(), Some(store.display().to_string().as_str()));
         assert_eq!(req.stage_repo.as_ref().map(|s| s.as_str()), Some("Common"));
+        assert_eq!(req.patch, None);
+    }
+
+    #[test]
+    fn a_closure_compose_carries_its_patch_and_refuses_a_non_text_one() {
+        let (st, seen) = compose_state(Ok("01RUN"));
+        seed_closure_row(&st, "gnome");
+        std::fs::create_dir_all(st.data_dirs.as_ref().unwrap().closure_store("gnome")).unwrap();
+
+        let body = r#"{"composition":"live-usb","patch":"[packages.append]\nneeded = [\"htop\"]\n"}"#;
+        let r = post(&st, COMPOSE, Role::Curator, body);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let bad = post(&st, COMPOSE, Role::Curator, r#"{"composition":"live-usb","patch":{"packages":{}}}"#);
+        assert_eq!(bad.status, 400, "{}", bad.body);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1.patch.as_deref(), Some("[packages.append]\nneeded = [\"htop\"]\n"));
     }
 
     #[test]

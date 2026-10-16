@@ -102,7 +102,9 @@ fn unreaped(journal: &Journal, name: &str) -> Result<Closure, Refusal> {
 
 /// Compose `composition` over the closure's store. Refuses a closure that
 /// is unknown, reaped or has built nothing, and one whose registry has no
-/// stage repo, before anything reaches the dispatcher.
+/// stage repo, before anything reaches the dispatcher. A `patch` (the
+/// package patch's TOML text) is passed through; the dispatcher checks it.
+#[allow(clippy::too_many_arguments)]
 pub fn compose(
     dirs: &DataDirs,
     journal: &Journal,
@@ -110,6 +112,7 @@ pub fn compose(
     svc: &dyn ComposeService,
     name: &str,
     composition: &str,
+    patch: Option<&str>,
 ) -> Result<Value, Refusal> {
     segment("composition", composition)?;
     let c = unreaped(journal, name)?;
@@ -127,7 +130,7 @@ pub fn compose(
         closure: Some(name.to_string()),
         closure_store: Some(store.display().to_string()),
         stage_repo: Some(StageRepoName::from(stage_repo)),
-        patch: None,
+        patch: patch.filter(|p| !p.trim().is_empty()).map(str::to_string),
     };
     let run_id = svc
         .compose(composition, &req)
@@ -369,6 +372,7 @@ fn builds_of(comp_dir: &Path) -> Vec<Value> {
                 "total_bytes": m["total_bytes"],
                 "composition_sha256": m["composition_sha256"],
                 "latest": latest.as_deref() == Some(id.as_str()),
+                "patched": m.get("patch").is_some_and(|p| !p.is_null()),
             }))
         })
         .collect();
@@ -433,19 +437,33 @@ mod tests {
         let (_t, dirs, j) = fixture();
         let svc = Stub::default();
         std::fs::create_dir_all(dirs.closure_store("gnome")).unwrap();
-        let v = compose(&dirs, &j, &registries(), &svc, "gnome", "live-usb").unwrap();
+        let v = compose(&dirs, &j, &registries(), &svc, "gnome", "live-usb", None).unwrap();
         assert_eq!(v["run_id"], "01RUN");
         let (c, r) = &svc.composes.lock().unwrap()[0];
         assert_eq!(c, "live-usb");
         assert_eq!(r.closure_store.as_deref(), Some(dirs.closure_store("gnome").display().to_string().as_str()));
         assert_eq!(r.stage_repo.as_ref().map(|s| s.as_str()), Some("Common"));
+        assert_eq!(r.patch, None);
+    }
+
+    #[test]
+    fn compose_passes_a_patch_through_and_drops_a_blank_one() {
+        let (_t, dirs, j) = fixture();
+        let svc = Stub::default();
+        std::fs::create_dir_all(dirs.closure_store("gnome")).unwrap();
+        let patch = "[packages.append]\nneeded = [\"htop\"]\n";
+        compose(&dirs, &j, &registries(), &svc, "gnome", "live-usb", Some(patch)).unwrap();
+        compose(&dirs, &j, &registries(), &svc, "gnome", "live-usb", Some(" \n")).unwrap();
+        let sent = svc.composes.lock().unwrap();
+        assert_eq!(sent[0].1.patch.as_deref(), Some(patch));
+        assert_eq!(sent[1].1.patch, None);
     }
 
     #[test]
     fn compose_refuses_before_reaching_the_dispatcher() {
         let (_t, dirs, j) = fixture();
         let svc = Stub::default();
-        let status = |n: &str, c: &str, r: &RegistrySet| compose(&dirs, &j, r, &svc, n, c).unwrap_err().status;
+        let status = |n: &str, c: &str, r: &RegistrySet| compose(&dirs, &j, r, &svc, n, c, None).unwrap_err().status;
         assert_eq!(status("ghost", "live-usb", &registries()), 404);
         assert_eq!(status("gnome", "../x", &registries()), 400);
         assert_eq!(status("gnome", "live-usb", &registries()), 409, "no store yet");
@@ -458,7 +476,7 @@ mod tests {
         let refusing = Stub { refuse: true, ..Default::default() };
         let (_t2, dirs2, j2) = fixture();
         std::fs::create_dir_all(dirs2.closure_store("gnome")).unwrap();
-        let e = compose(&dirs2, &j2, &registries(), &refusing, "gnome", "live-usb").unwrap_err();
+        let e = compose(&dirs2, &j2, &registries(), &refusing, "gnome", "live-usb", None).unwrap_err();
         assert_eq!(e.status, 502);
         assert!(e.message.contains("no composition named live-usb"), "{}", e.message);
     }

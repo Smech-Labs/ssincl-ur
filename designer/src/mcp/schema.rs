@@ -433,12 +433,16 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_compose",
                 "description":
-                    "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; follow the compose in the job log, then closure_images. See docs/design/image-store.md \"Closure images\".",
+                    "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; follow the compose in the job log, then closure_images. An optional `patch` changes what the image installs, for trying a closure's app the composition does not name: TOML with only [packages.remove] and [packages.append], each taking `needed` and `excluded` arrays (removals first; a removal must appear literally in the descriptor's list, an append must be new). The dispatcher refuses a bad patch up front; the build's image.json records it as `patch` and its listing row says `patched`. See docs/design/image-store.md \"Closure images\".",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "the closure" },
-                        "composition": { "type": "string", "description": "a name from composition_list" }
+                        "composition": { "type": "string", "description": "a name from composition_list" },
+                        "patch": {
+                            "type": "string",
+                            "description": "package patch TOML, e.g. \"[packages.append]\\nneeded = [\\\"gnome-weather\\\"]\\n\""
+                        }
                     },
                     "required": ["name", "composition"],
                     "additionalProperties": false
