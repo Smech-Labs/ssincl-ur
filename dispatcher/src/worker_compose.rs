@@ -596,6 +596,7 @@ impl Overlay {
 pub fn overlay_descriptor(
     c: &CompositionRef,
     overlay: &Overlay,
+    repo: &Path,
     dest: &Path,
 ) -> Result<CompositionRef, Error> {
     let bad = |why: String| Error::CompositionInvalid {
@@ -628,7 +629,7 @@ pub fn overlay_descriptor(
     }
     let mut entry = toml::Table::new();
     entry.insert("name".into(), "closure".into());
-    entry.insert("path".into(), overlay.store.display().to_string().into());
+    entry.insert("path".into(), repo.display().to_string().into());
     entry.insert("trust_key".into(), overlay.trust_key.clone().into());
     repos.push(toml::Value::Table(entry));
 
@@ -652,6 +653,25 @@ fn absolutize(table: &mut toml::Table, key: &str, base: &Path) {
             *p = base.join(p.as_str()).display().to_string();
         }
     }
+}
+
+/// The closure store as `pkg` reads a path repo: everything but the
+/// store's root-level `.toml` / `.pkg-meta` files, which `pkg` would parse
+/// as flat-layout package manifests -- and the store keeps designer's
+/// `pins.toml` there. Symlinks into the store, so nothing is copied.
+pub fn store_view(store: &Path, dest: &Path) -> std::io::Result<()> {
+    remove_tree(dest)?;
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(store)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if entry.file_type()?.is_file() && (ext == "toml" || ext == "pkg-meta") {
+            continue;
+        }
+        std::os::unix::fs::symlink(&path, dest.join(entry.file_name()))?;
+    }
+    Ok(())
 }
 
 /// Regular files and directories only, dot-entries skipped -- the same set
@@ -715,6 +735,7 @@ pub fn run_compose_job(
     })?;
     let staging = staging_dir(&images_root, job.id.as_str());
     let descriptor_copy = images_root.join(format!(".descriptor-{}", job.id.as_str()));
+    let repo_view = images_root.join(format!(".repo-{}", job.id.as_str()));
 
     // Staging is cleared on every exit path: a failed tree is gigabytes in a dot-dir nobody lists.
     let result = (|| -> Result<PublishedImage, Error> {
@@ -726,7 +747,10 @@ pub fn run_compose_job(
                     o.store.display(),
                     short(&o.trust_key)
                 );
-                overlaid = overlay_descriptor(c, o, &descriptor_copy)?;
+                store_view(&o.store, &repo_view).map_err(|e| Error::Publish {
+                    message: format!("closure store view {}: {e}", repo_view.display()),
+                })?;
+                overlaid = overlay_descriptor(c, o, &repo_view, &descriptor_copy)?;
                 &overlaid
             }
             None => c,
@@ -752,7 +776,7 @@ pub fn run_compose_job(
         )
     })();
 
-    for dir in [&staging, &descriptor_copy] {
+    for dir in [&staging, &descriptor_copy, &repo_view] {
         if let Err(e) = remove_tree(dir) {
             eprintln!("worker: could not clear {}: {e}", dir.display());
         }
@@ -1541,7 +1565,8 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         write_composition(tmp, "live-usb", body);
         let scan = crate::compositions::scan(&tmp.join("compositions"));
         let c = scan.get("live-usb").expect("descriptor parses").clone();
-        let out = overlay_descriptor(&c, &overlay(tmp), &tmp.join("copy"))?;
+        let o = overlay(tmp);
+        let out = overlay_descriptor(&c, &o, &o.store, &tmp.join("copy"))?;
         let doc = toml::from_str(&std::fs::read_to_string(&out.path).unwrap()).unwrap();
         Ok((out, doc))
     }
@@ -1637,6 +1662,24 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         assert!(Overlay::for_run(&cfg, &run, store).is_err());
     }
 
+    /// `pkg` parses a path repo's root-level `.toml` as flat-layout
+    /// manifests, and the closure store keeps designer's `pins.toml` there.
+    #[test]
+    fn the_store_view_hides_root_level_manifests_and_links_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        std::fs::create_dir_all(store.join("pkgs/m4")).unwrap();
+        std::fs::create_dir_all(store.join("data/aa")).unwrap();
+        std::fs::write(store.join("pins.toml"), "[pins]\n").unwrap();
+        let view = tmp.path().join(".repo-j");
+        store_view(&store, &view).unwrap();
+        assert!(view.join("pkgs/m4").is_dir());
+        assert!(view.join("data/aa").is_dir());
+        assert!(!view.join("pins.toml").exists());
+        // A rerun of the same job rebuilds the view rather than failing on it.
+        store_view(&store, &view).unwrap();
+    }
+
     #[test]
     fn overlay_refuses_a_descriptor_with_no_repos() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1663,8 +1706,10 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
         assert!(!cfg.images_root().join("container-base").exists());
         assert_eq!(published.manifest.repos.last().unwrap().name, "closure");
         let seen = std::fs::read_to_string(tmp.path().join("seen.toml")).unwrap();
-        assert!(seen.contains("closures/gnome/store"), "{seen}");
+        assert!(seen.contains("closures/gnome/images/.repo-j-compose"), "{seen}");
+        assert!(published.manifest.repos.last().unwrap().path.as_deref().unwrap().ends_with("closures/gnome/store"));
         assert!(!o.images_root.join(".descriptor-j-compose").exists());
+        assert!(!o.images_root.join(".repo-j-compose").exists());
         assert!(!staging_dir(&o.images_root, "j-compose").exists());
     }
 }

@@ -866,16 +866,26 @@ The second exception is a closure compose
 `POST /api/v1/compositions/{name}/compose` takes an optional body
 `{closure, closure_store, stage_repo}` (all three or none); designer-api is
 the caller. `closure_store` is absolute on the daemon host and ends in
-`/store`, and the build publishes into its sibling `images/`. The worker copies the descriptor directory into
-staging and appends one entry to its `repos` array -- `{name = "closure",
-path = <closure_store>, trust_key = <public key of stage_repo's seed>}`,
-as an inline table so a list of named repos takes it too -- and composes
-the copy. It edits the array as a TOML value, never interprets the other
-entries, and refuses a descriptor with no `repos`. The build publishes
-through the same `ImagePublisher` rooted at `images_root`, with the same
-`keep_builds` retention, and is not recorded in `composition_builds`. The
-run carries the sentinel registry `_closure-composition`, which the drift
-sweep's in-flight count and wake filter ignore.
+`/store`, and the build publishes into its sibling `images/`.
+
+The worker copies the descriptor directory into staging and appends one
+entry to its `repos` array, as an inline table so a list of named repos
+takes it too: `{name = "closure", path = <view>, trust_key = <public key of
+stage_repo's seed>}`. The view is a directory of symlinks to everything in
+the store except its root-level `.toml` files, which `pkg` would read as
+flat-layout manifests (designer keeps `pins.toml` there). Paths the
+composer resolves against the descriptor's directory (`tuf_root`, `path`,
+`trust_key_file`, `[seed].path`) are made absolute in the copy, since the
+copy lives elsewhere. The array is edited as a TOML value, its other
+entries never interpreted, and a descriptor with no `repos` is refused.
+
+The build publishes through the same `ImagePublisher` rooted at the
+closure's `images/`, with the same `keep_builds` retention, and is not
+recorded in `composition_builds`. The run carries the sentinel registry
+`_closure-composition`, which the drift sweep's in-flight count and wake
+filter ignore. The staging, descriptor and view directories
+(`.staging-`, `.descriptor-`, `.repo-<job>`) are dot-dirs a static server
+must not serve.
 
 `POST /api/v1/closure-images/gc` (Operator) is retention over one such
 store, `{closure_store, composition?, build_id?, keep?}`: a `build_id`
