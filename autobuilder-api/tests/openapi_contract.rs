@@ -455,6 +455,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     let timage = ImageTestImage {
         composition: "generic-cloud".into(),
         build_id: "b".into(),
+        closure: Some("gnome".into()),
         signature_verified: true,
         files: vec![tfile],
     };
@@ -524,6 +525,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         host: "h".into(),
         composition: "c".into(),
         build_id: "b".into(),
+        closure: None,
         environment: "e".into(),
         environment_kind: ImageTestEnvironmentKind::Vm,
         started_at: "t".into(),
@@ -546,6 +548,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     let tbuild = ImageTestBuildSummary {
         composition: "c".into(),
         build_id: "b".into(),
+        closure: None,
         reporting: 2,
         passing: 1,
         failing: 1,
@@ -566,10 +569,25 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     let tview = ImageTestBuildView {
         composition: "c".into(),
         build_id: "b".into(),
+        closure: Some("gnome".into()),
         runs: vec![tsummary],
         checks: vec![trow],
     };
     m.insert(s("ImageTestBuildView"), Shape::Object(keys(&tview)));
+
+    let tcomp = ImageTestClosureComposition {
+        name: "live-usb".into(),
+        latest: "b".into(),
+        patched: false,
+    };
+    m.insert(s("ImageTestClosureComposition"), Shape::Object(keys(&tcomp)));
+    let tclosure = ImageTestClosure {
+        name: "gnome".into(),
+        compositions: vec![tcomp],
+    };
+    m.insert(s("ImageTestClosure"), Shape::Object(keys(&tclosure)));
+    let tclosures = ImageTestClosureImages { closures: vec![tclosure] };
+    m.insert(s("ImageTestClosureImages"), Shape::Object(keys(&tclosures)));
 
     m.insert(
         s("ReproTestVerdict"),

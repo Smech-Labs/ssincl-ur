@@ -672,6 +672,11 @@ pub struct ImageTestFile {
 pub struct ImageTestImage {
     pub composition: String,
     pub build_id: String,
+    /// The closure whose image store the build was fetched from, asserted
+    /// against where the daemon finds it. Absent asserts nothing, and is
+    /// left off the wire so older reports keep their replay digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
     /// Whether the harness verified `image.json.sig` before testing.
     /// Recorded and shown, not enforced.
     pub signature_verified: bool,
@@ -762,6 +767,9 @@ pub struct ImageTestRunSummary {
     pub host: String,
     pub composition: String,
     pub build_id: String,
+    /// The closure the build was found under; `None` for the main store.
+    #[serde(default)]
+    pub closure: Option<String>,
     pub environment: String,
     pub environment_kind: ImageTestEnvironmentKind,
     pub started_at: String,
@@ -788,6 +796,8 @@ pub struct ImageTestRun {
 pub struct ImageTestBuildSummary {
     pub composition: String,
     pub build_id: String,
+    #[serde(default)]
+    pub closure: Option<String>,
     pub reporting: u32,
     pub passing: u32,
     pub failing: u32,
@@ -812,8 +822,32 @@ pub struct ImageTestCheckRow {
 pub struct ImageTestBuildView {
     pub composition: String,
     pub build_id: String,
+    #[serde(default)]
+    pub closure: Option<String>,
     pub runs: Vec<ImageTestRunSummary>,
     pub checks: Vec<ImageTestCheckRow>,
+}
+
+/// `GET /api/v1/image-tests/closure-images`: every closure with images on
+/// disk, newest first.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestClosureImages {
+    pub closures: Vec<ImageTestClosure>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestClosure {
+    pub name: String,
+    pub compositions: Vec<ImageTestClosureComposition>,
+}
+
+/// One composition under a closure's `images/`: the build its `latest`
+/// points at, and whether that build was composed with a package patch.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ImageTestClosureComposition {
+    pub name: String,
+    pub latest: String,
+    pub patched: bool,
 }
 
 // -- Reproducibility test results. docs/design/repro-testing.md. --

@@ -843,3 +843,37 @@ fn value_payloads_serialize_with_sorted_keys() {
         r#"{"status":400,"code":"bad-request","message":"m","details":{"alpha":{"b":3,"y":2},"mid":[{"a":2,"k":1}],"zeta":1}}"#
     );
 }
+
+#[test]
+fn image_test_closure_is_optional_and_absent_when_none() {
+    let mut image: autobuilder_api::ImageTestImage = serde_json::from_value(serde_json::json!({
+        "composition": "live-usb",
+        "build_id": "01M51K5A6FQFW5BGAM8DAJP8N0",
+        "signature_verified": true,
+        "files": [],
+    }))
+    .unwrap();
+    assert_eq!(image.closure, None);
+    assert!(!serde_json::to_string(&image).unwrap().contains("closure"));
+    image.closure = Some("sofar-gnome51-20261015".into());
+    assert_eq!(roundtrip(&image).closure.as_deref(), Some("sofar-gnome51-20261015"));
+}
+
+#[test]
+fn closure_images_discovery_has_the_documented_shape() {
+    let v = autobuilder_api::ImageTestClosureImages {
+        closures: vec![autobuilder_api::ImageTestClosure {
+            name: "sofar-gnome51-20261015".into(),
+            compositions: vec![autobuilder_api::ImageTestClosureComposition {
+                name: "live-usb".into(),
+                latest: "01M51K5A6FQFW5BGAM8DAJP8N0".into(),
+                patched: false,
+            }],
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(roundtrip(&v)).unwrap(),
+        serde_json::json!({ "closures": [ { "name": "sofar-gnome51-20261015",
+            "compositions": [ { "name": "live-usb", "latest": "01M51K5A6FQFW5BGAM8DAJP8N0", "patched": false } ] } ] })
+    );
+}

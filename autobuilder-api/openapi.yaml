@@ -184,6 +184,10 @@ paths:
           name: host
           schema: { type: string }
         - in: query
+          name: closure
+          description: Only runs of builds under this closure. Absent, runs of every store.
+          schema: { type: string }
+        - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 1000, default: 100 }
       responses:
@@ -230,9 +234,13 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '410':
-          description: The build existed but retention has reaped it.
+          description: >
+            The build's compose job exists but its build directory does not
+            (retention, a closure-images GC, or a closure reap).
         '422':
-          description: image.files does not match the build's image.json.
+          description: >
+            image.files does not match the build's image.json, or
+            image.closure is not the closure the build was found under.
     get:
       summary: One test run, with its report
       responses:
@@ -305,6 +313,12 @@ paths:
           name: composition
           schema: { type: string }
         - in: query
+          name: closure
+          description: >
+            That closure's builds only. Absent, main-store builds only, so a
+            closure's experiments never join a composition's own history.
+          schema: { type: string }
+        - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
       responses:
@@ -315,6 +329,21 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/ImageTestBuildSummary' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/v1/image-tests/closure-images:
+    get:
+      summary: Closure images on disk, for test hosts
+      description: >
+        Tester or viewer role. Every closure with images, newest first, and
+        for each composition the build its latest symlink points at. The
+        host fetches the build from the closure's static image store URL.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImageTestClosureImages' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
   /api/v1/image-tests/builds/{composition}/{build_id}:
@@ -1230,6 +1259,11 @@ components:
       properties:
         composition: { type: string }
         build_id:    { type: string }
+        closure:
+          type: string
+          description: >
+            Optional. The closure the build was fetched from; must equal the
+            closure the daemon finds it under. Absent asserts nothing.
         signature_verified:
           type: boolean
           description: Whether the harness verified image.json.sig before testing. Recorded, not enforced.
@@ -1334,6 +1368,7 @@ components:
         host:               { type: string }
         composition:        { type: string }
         build_id:           { type: string }
+        closure:            { type: string, nullable: true, description: 'The closure the build is under; null for the main store.' }
         environment:        { type: string }
         environment_kind:   { $ref: '#/components/schemas/ImageTestEnvironmentKind' }
         started_at:         { type: string, format: date-time }
@@ -1365,6 +1400,7 @@ components:
       properties:
         composition:      { type: string }
         build_id:         { type: string }
+        closure:          { type: string, nullable: true }
         reporting:        { type: integer, format: int32 }
         passing:          { type: integer, format: int32 }
         failing:          { type: integer, format: int32 }
@@ -1386,6 +1422,31 @@ components:
             oneOf:
               - { $ref: '#/components/schemas/ImageTestStatus' }
               - { type: 'null' }
+
+    ImageTestClosureImages:
+      type: object
+      required: [closures]
+      properties:
+        closures:
+          type: array
+          items: { $ref: '#/components/schemas/ImageTestClosure' }
+
+    ImageTestClosure:
+      type: object
+      required: [name, compositions]
+      properties:
+        name: { type: string }
+        compositions:
+          type: array
+          items: { $ref: '#/components/schemas/ImageTestClosureComposition' }
+
+    ImageTestClosureComposition:
+      type: object
+      required: [name, latest, patched]
+      properties:
+        name:    { type: string }
+        latest:  { type: string, description: 'The build id the latest symlink points at.' }
+        patched: { type: boolean, description: "From that build's index.json row." }
 
     ReproTestVerdict:
       type: string
@@ -1575,6 +1636,7 @@ components:
       properties:
         composition: { type: string }
         build_id:    { type: string }
+        closure:     { type: string, nullable: true }
         runs:
           type: array
           description: The newest run of every (host, environment) pair that reported, ordered by host then environment.
