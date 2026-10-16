@@ -3079,6 +3079,10 @@
   function runClosureMap(runIndex) {
     const m = new Map();
     for (const r of (runIndex && runIndex.runs) || []) m.set(r.run_id, r);
+    // A closure compose has no target: it is the closure's image store.
+    for (const c of (runIndex && runIndex.composes) || []) {
+      m.set(c.run_id, Object.assign({ compose: true }, c));
+    }
     return m;
   }
 
@@ -3090,6 +3094,18 @@
   function classifyBuildTarget(r, runMeta, closureMap) {
     const run = runMeta.get(r.run_id);
     const closure = closureMap.get(r.run_id);
+    // A closure compose publishes into the closure's own image store, so
+    // its destination is the closure (whose page lists the images), not
+    // the main image store. kind "image" keeps the composition link in the
+    // packages column.
+    if (closure && closure.compose) {
+      return {
+        kind: "image",
+        label: closure.closure_name,
+        href: `#/closures/${encodeURIComponent(closure.closure_name)}`,
+        title: `closure ${closure.closure_name} -> ${closure.composition} image`,
+      };
+    }
     if (closure) {
       return {
         kind: "closure",
@@ -3609,8 +3625,9 @@
   // scratch recipe_path. `composition` is the compose job's subject.
   function runMetaRows(run, closure, composition) {
     const trigger = run && run.trigger ? formatTrigger(run.trigger) : null;
+    const closureImages = closure && closure.compose;
     return [
-      closure && metaRow(
+      closure && !closureImages && metaRow(
         "target",
         h(
           "a",
@@ -3631,7 +3648,16 @@
         (isComposeRun(run)
           ? metaRow(
               "published to",
-              composition
+              closureImages
+                ? h(
+                    "a",
+                    {
+                      class: "id-closure",
+                      href: `#/closures/${encodeURIComponent(closure.closure_name)}`,
+                    },
+                    `closure ${closure.closure_name}`,
+                  )
+                : composition
                 ? h(
                     "a",
                     {

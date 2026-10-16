@@ -43,6 +43,13 @@
     "target_name": "kdbusaddons",
     "registry": "common"
    }
+  ],
+  "composes": [
+   {
+    "run_id": "01M51JGZEBQGJK0T2DVZQDR2S5",
+    "closure_name": "sofar-gnome51-20261015",
+    "composition": "live-usb"
+   }
   ]
  }
 }

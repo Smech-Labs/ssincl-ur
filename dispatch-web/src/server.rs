@@ -1146,7 +1146,17 @@ async fn serve_local_designer_run_index(State(ld): State<LocalDesigner>) -> Resp
             Err(resp) => return *resp,
         };
         match load_designer_run_index(journal) {
-            Ok(v) => json_ok(&v),
+            Ok(mut v) => {
+                // Best-effort: the build list falls back to the image store
+                // for a compose it cannot name a closure for.
+                if let Some(db) = ld.orchestrator_db.as_deref() {
+                    match crate::designer::load_closure_composes(db) {
+                        Ok(c) => v.composes = c,
+                        Err(e) => eprintln!("dispatch-web: closure composes: {e}"),
+                    }
+                }
+                json_ok(&v)
+            }
             Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "designer-run-index", &reason),
         }
     })

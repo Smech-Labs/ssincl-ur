@@ -249,6 +249,7 @@ fn layout_server(layout: &deploy_env::Layout, rest: &[String]) -> Result<Server,
         journal_path: designer_journal_path.map(Arc::new),
         closures_root: resolved.closures_root.clone().map(Arc::new),
         topology_path: resolved.topology_path.clone().map(Arc::new),
+        orchestrator_db: resolved.orchestrator_db_path.clone().map(Arc::new),
     };
     match local_designer.journal_path.as_deref() {
         Some(p) => {

@@ -39,6 +39,10 @@ pub struct LocalDesigner {
     /// The dispatcher's `topology.toml`, which the layout API rewrites on
     /// every edit: the registry list and each registry's recipe tree.
     pub topology_path: Option<Arc<PathBuf>>,
+    /// The dispatcher's `orchestrator.db`, where a closure compose's run
+    /// records the store it overlaid -- the only place that ties the run
+    /// to its closure. `None` leaves `composes` empty.
+    pub orchestrator_db: Option<Arc<PathBuf>>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -255,6 +259,51 @@ pub struct RunClosureView {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct RunIndexView {
     pub runs: Vec<RunClosureView>,
+    /// Closure composes (docs/design/image-store.md, "Closure images"):
+    /// runs whose target is a closure's image store, not a package build.
+    pub composes: Vec<ClosureComposeView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ClosureComposeView {
+    pub run_id: String,
+    pub closure_name: String,
+    pub composition: String,
+}
+
+/// Every closure compose the dispatcher has a run for. The run records the
+/// store (`closures/<name>/store`); the closure is its parent's name.
+pub fn load_closure_composes(db: &Path) -> Result<Vec<ClosureComposeView>, String> {
+    let conn = open_read_only(db)?;
+    if !column_exists(&conn, "runs", "closure_store").map_err(|e| e.to_string())? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.id, r.closure_store, j.recipe FROM runs r JOIN jobs j ON j.run_id = r.id
+             WHERE r.registry = '_closure-composition' AND r.closure_store IS NOT NULL
+             ORDER BY r.id DESC",
+        )
+        .map_err(|e| format!("closure composes: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })
+        .map_err(|e| format!("closure composes: {e}"))?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (run_id, store, composition) = r.map_err(|e| format!("closure composes: {e}"))?;
+        let closure_name = Path::new(&store)
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !closure_name.is_empty() {
+            out.push(ClosureComposeView { run_id, closure_name, composition });
+        }
+    }
+    Ok(out)
 }
 
 /// One editable candidate: a target carrying a `recipe_path` (a candidate
@@ -522,7 +571,7 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
 pub fn load_run_index(journal_path: &Path) -> Result<RunIndexView, String> {
     let conn = open_journal(journal_path)?;
     let runs = load_run_closures(&conn).map_err(|e| format!("run index: {e}"))?;
-    Ok(RunIndexView { runs })
+    Ok(RunIndexView { runs, composes: Vec::new() })
 }
 
 fn load_run_closures(conn: &Connection) -> rusqlite::Result<Vec<RunClosureView>> {
@@ -2588,6 +2637,38 @@ release = 1
         }
         let v = load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap();
         assert_eq!(v.license_scans[0].matches_sources, None);
+    }
+
+    #[test]
+    fn closure_composes_name_their_closure_from_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("orchestrator.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE runs (id TEXT, registry TEXT, closure_store TEXT);
+             CREATE TABLE jobs (id TEXT, run_id TEXT, recipe TEXT);
+             INSERT INTO runs VALUES ('r1', '_closure-composition', '/d/closures/gnome51/store');
+             INSERT INTO jobs VALUES ('j1', 'r1', 'live-usb');
+             INSERT INTO runs VALUES ('r2', '_scratch', '/d/closures/gnome51/store');
+             INSERT INTO jobs VALUES ('j2', 'r2', 'gjs');
+             INSERT INTO runs VALUES ('r3', '_composition', NULL);
+             INSERT INTO jobs VALUES ('j3', 'r3', 'live-usb');",
+        )
+        .unwrap();
+        drop(conn);
+        let got = load_closure_composes(&db).unwrap();
+        assert_eq!(
+            got,
+            [ClosureComposeView {
+                run_id: "r1".into(),
+                closure_name: "gnome51".into(),
+                composition: "live-usb".into(),
+            }]
+        );
+
+        let old = tmp.path().join("old.db");
+        Connection::open(&old).unwrap().execute_batch("CREATE TABLE runs (id TEXT, registry TEXT);").unwrap();
+        assert!(load_closure_composes(&old).unwrap().is_empty(), "a pre-closure_store db has none");
     }
 
     #[test]
