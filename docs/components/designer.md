@@ -476,6 +476,10 @@ data/designer/
         recipe.toml
         patches/                # patch blobs referenced by [[patch]]
         upstream-key.asc        # optional
+    closures/<name>/store/     # the closure's builds (closure-resolution.md)
+    closures/<name>/images/    # closure images, an image store
+                               # (design/image-store.md); reaped with
+                               # the closure
     work/                      # transient; ULID-named scratch
     logs/                      # full build logs (the journal stores
                                # only excerpts; pointers to files here)

@@ -861,6 +861,22 @@ share one directory and a topology change never rewrites files a running
 `pkg` reads. A descriptor of tables, or of no repos, composes against
 `/etc/pkg/repos.d` as before. See [`design/images.md`](../design/images.md).
 
+The second exception is a closure compose
+([`design/image-store.md`](../design/image-store.md), "Closure images").
+`POST /api/v1/compositions/{name}/compose` takes an optional body
+`{closure, closure_store, images_root, stage_repo}`; designer-api is the
+caller, and every path is absolute on the daemon host and must lie under
+the designer data root. The worker copies the descriptor directory into
+staging and appends one entry to its `repos` array -- `{name = "closure",
+path = <closure_store>, trust_key = <public key of stage_repo's seed>}`,
+as an inline table so a list of named repos takes it too -- and composes
+the copy. It edits the array as a TOML value, never interprets the other
+entries, and refuses a descriptor with no `repos`. The build publishes
+through the same `ImagePublisher` rooted at `images_root`, with the same
+`keep_builds` retention, and is not recorded in `composition_builds`. The
+run carries the sentinel registry `_closure-composition`, which the drift
+sweep's in-flight count and wake filter ignore.
+
 The cost is version skew between the daemon and the `pkg` on `PATH`.
 That is why `image.json` records the composing binary's version string:
 a skewed artifact stays identifiable after the fact. `Config.pkg_binary`

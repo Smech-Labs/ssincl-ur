@@ -248,6 +248,58 @@ of magnitude in artifact size -- an OCI base layer against a 4 GiB disk
 image -- and a global count would silently let one composition's cadence
 evict another's history.
 
+## Closure images
+
+A designer closure's builds are not in any repo until they are promoted and
+republished; they sit in the closure's store
+(`/var/lib/dispatcher/designer/closures/<name>/store/`, see
+[`closure-resolution.md`](closure-resolution.md)). Booting what a closure
+*would* ship, before anyone accepts it, means composing against that store.
+A closure image is that compose: a stock composition, with the closure's
+store overlaid on the repos the descriptor names.
+
+```
+/var/lib/dispatcher/designer/closures/<name>/
+  store/                    the closure's builds (closure-resolution.md)
+  images/
+    <composition>/
+      builds/<build-id>/    exactly the layout above
+      latest -> builds/<build-id>
+      index.json
+```
+
+- **Requested through designer.** The closure view's "compose image" asks
+  designer-api (`POST /designer/v1/closures/{name}/compose
+  {"composition": ...}`, Curator), which refuses a closure it does not
+  know or has reaped, and passes the dispatcher the store, the images root
+  and the stage repo the closure's builds are signed for. The dispatcher
+  never derives designer's layout itself.
+- **Same layout, same publisher.** Below `images/` the tree is an image
+  store in every respect -- write order, `image.json`, signature, `latest`,
+  `index.json` -- so every reader of the main store (dispatch-web, ur-test)
+  reads a closure's images by being pointed at a different root.
+- **The overlay.** The worker composes a copy of the descriptor directory
+  whose `repos` list gains one last, highest-precedence entry: the closure
+  store as a `path` repo. Its `trust_key` is the public half of the stage
+  repo seed the closure's builds were signed with; the store carries no TUF
+  metadata to walk. A descriptor that names no `repos` is refused: adding the
+  first entry would replace the composer's whole repo chain instead of
+  overlaying it. `image.json` records the overlay entry in `repos` like any
+  other, so the manifest says what the image was built from without
+  reference to the closure.
+- **Same image key.** A closure image is signed exactly as a store build is.
+  It is no less "what this composition produced"; what keeps it off a
+  download site is that it is never in `images/`, the only tree a promotion
+  reads.
+- **Outside the drift sweep.** A closure compose is requested, never
+  scheduled, and its build is not recorded as the composition's latest
+  build: the sweep that rebuilds a composition when its closure moves must
+  not mistake an unpromoted closure for the repo state.
+- **Retention.** The same per-composition count as the main store, applied
+  under the closure's `images/`. Reaping the closure deletes `images/` with
+  `store/`; accepting a member does not, since an image is a snapshot of the
+  store as it was, not a view of it.
+
 ## What is deliberately not here
 
 - **An OCI distribution endpoint.** The store holds OCI image-layout
