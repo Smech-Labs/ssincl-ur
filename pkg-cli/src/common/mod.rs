@@ -501,6 +501,7 @@ fn build_chain_inner(
 /// still needs pkg to work, and that is exactly when it is in this state.
 fn warn_on_mixed_streams(repos: &[chain::ChainRepo]) {
     if let Some(streams) = chain::mixed_streams(repos) {
+        crate::common::progress::clear();
         eprintln!(
             "warning: this repo chain spans {} product lines ({}). Packages \
              will resolve across builds that were never made or tested \
@@ -622,7 +623,10 @@ pub fn repo_owners(ctx: &Ctx) -> Result<std::collections::BTreeMap<String, Strin
                     owners.entry(pkg).or_insert_with(|| name.clone());
                 }
             }
-            Err(e) => eprintln!("warning: {name}: no repo attribution ({e})"),
+            Err(e) => {
+                crate::common::progress::clear();
+                eprintln!("warning: {name}: no repo attribution ({e})");
+            }
         }
     }
     Ok(owners)
@@ -711,6 +715,7 @@ pub fn repo_sets(ctx: &Ctx) -> Result<Vec<(String, pkg_set::SetsJson)>, Error> {
                         })
                         .unwrap_or_default(),
                     Err(e) => {
+                        crate::common::progress::clear();
                         eprintln!("warning: {name}: no set metadata ({e})");
                         pkg_set::SetsJson::default()
                     }
@@ -1167,6 +1172,7 @@ fn stale_fallback(
     // Once per repo, not once per target: a listing reads pins and sets from
     // each, and four near-identical paragraphs of transport error bury the one
     // fact the operator needs -- this repo is down, you are reading cache.
+    crate::common::progress::clear();
     if warn_once(url) {
         match &got {
             Some(_) => {
@@ -1431,7 +1437,10 @@ fn archived_of(
     for (k, r) in keys.iter().zip(parse_targets(&sources, facet)) {
         match r {
             Ok((m, _)) => out.push(m),
-            Err(e) => eprintln!("warning: skipping unreadable manifest {k}: {e}"),
+            Err(e) => {
+                crate::common::progress::clear();
+                eprintln!("warning: skipping unreadable manifest {k}: {e}");
+            }
         }
     }
     Ok(out)
@@ -1705,7 +1714,10 @@ fn index_cached(
             }
             // Same tolerance the local walk has: one malformed manifest must
             // not brick every command that reads this repo.
-            Err(e) => eprintln!("warning: skipping unreadable manifest {k}: {e}"),
+            Err(e) => {
+                crate::common::progress::clear();
+                eprintln!("warning: skipping unreadable manifest {k}: {e}");
+            }
         }
     }
 

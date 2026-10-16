@@ -443,6 +443,7 @@ fn load_canonical(pkgs_root: &Path, idx: &mut RepoIndex, facet: Facet) -> Result
         match m {
             Ok(m) => idx.insert(m),
             Err(e) => {
+                crate::common::progress::clear();
                 eprintln!(
                     "warning: skipping unreadable manifest {}: {e}",
                     path.display()

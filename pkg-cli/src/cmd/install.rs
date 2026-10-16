@@ -26,6 +26,7 @@ pub fn run_at(
     // and reported here; interactive install proceeds with the rest.
     let expansion = expand_set_specs(ctx, &args.specs)?;
     if !expansion.held.is_empty() {
+        crate::common::progress::clear();
         eprintln!(
             "held (no repo in the chain pins these set members): {}",
             expansion.held.join(", ")
@@ -231,6 +232,7 @@ fn refuse_wholly_ambiguous(cr: &crate::common::CurrentRepo, specs: &[String]) ->
 
 /// A no-op plan: the empty plan document under --json, else `prose`.
 pub(crate) fn print_nothing_to_do(json: bool, prose: &str) {
+    crate::common::progress::clear();
     if !json {
         println!("{prose}");
         return;
@@ -260,6 +262,7 @@ pub(crate) fn print_plan_with(
     level: Collapse,
     extra: &serde_json::Map<String, serde_json::Value>,
 ) {
+    crate::common::progress::clear();
     if json {
         let mut v = serde_json::json!({
             "ok": true,

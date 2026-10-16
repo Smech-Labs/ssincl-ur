@@ -103,6 +103,7 @@ fn pin_rows(
     // rather than "not asked".
     let unbacked = chain.unbacked();
     if !unbacked.is_empty() {
+        crate::common::progress::clear();
         eprintln!(
             "warning: {} published no pin file; names only it answers for are \
              reported as held. Use --exact for an authoritative answer.",
@@ -192,6 +193,7 @@ fn nvrs_of(installed: &Installed, name: &str) -> Option<String> {
 }
 
 fn emit(ctx: &Ctx, available: &[Row], held: &[Row], by_pin: &[Held], tier: &str) {
+    crate::common::progress::clear();
     verbose::log(
         1,
         format!(

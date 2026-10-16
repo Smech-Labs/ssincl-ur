@@ -70,6 +70,7 @@ pub fn run_at(
         installed.iter().map(PackageId::from_manifest).collect();
 
     if !ctx.json {
+        crate::common::progress::clear();
         println!("{}", summary_line(file, &target, &located, untouched));
     }
     let goals: Vec<Goal> = located

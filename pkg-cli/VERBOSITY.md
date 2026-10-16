@@ -87,6 +87,15 @@ else that writes to stderr while a fetch is in flight owes the same call.
 Progress is drawn only when stderr is a terminal and `--json` was not given,
 and `--no-progress` turns it off outright.
 
+The commands that open with a metadata walk (`install`, `remove`,
+`autoremove`, `upgrade`, `check-update`, `stage-update`) first print
+`pkg-<version> starting, fetching <repos>`. Where progress is drawn its dots
+animate until the first thing the command writes, on either stream, takes the
+line down; so every write those commands can make before their first progress
+line calls `progress::clear` first. Elsewhere it is one plain line ending in
+`...`, and under `--json` it is not printed at all. Never `compose`: the
+spinner is a thread, and `CLONE_NEWUSER` refuses a multi-threaded process.
+
 ## Per-command map
 
 Phases in order. Every command also inherits the index phase from the shared

@@ -90,6 +90,7 @@ impl<'a> FullManifests<'a> {
     fn report(&self, why: String) {
         let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
         if seen.insert(why.clone()) {
+            crate::common::progress::clear();
             eprintln!("error: {why}; refusing it");
         }
     }

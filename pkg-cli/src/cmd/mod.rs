@@ -267,6 +267,20 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         collapse: cli.collapse,
         json: cli.json,
     };
+    // Only the commands that open with a walk of the repo metadata, and never
+    // compose: its user namespace needs a single-threaded process.
+    let walks_metadata = matches!(
+        cli.command,
+        Command::Install(_)
+            | Command::Remove(_)
+            | Command::Autoremove(_)
+            | Command::Upgrade(_)
+            | Command::CheckUpdate(_)
+            | Command::StageUpdate(_)
+    );
+    if walks_metadata && !ctx.json {
+        crate::common::progress::startup(startup_line(&ctx));
+    }
     // Most commands answer "did it work?", which is the two-value question
     // ExitCode::SUCCESS/FAILURE already covers. `check-update` answers a
     // three-value one -- no updates / updates / could not tell -- so it owns
@@ -301,6 +315,35 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     // half-drawn line on it.
     crate::common::progress::clear();
     outcome
+}
+
+/// `pkg-0.0.84 starting, fetching Common, Base`, which the spinner dots.
+fn startup_line(ctx: &Ctx) -> String {
+    if ctx.repo_url.is_empty() && ctx.configured.is_empty() {
+        let dir = ctx.repo_dir.display().to_string();
+        return startup_text(version_stamp::VERSION, "reading", &[dir]);
+    }
+    startup_text(version_stamp::VERSION, "fetching", &crate::common::repo_labels(ctx))
+}
+
+/// Held under 80 columns with its dots, dropping whole names for a `+N`: a
+/// repaint that wraps cannot `\r` back over the row it wrapped from.
+fn startup_text(version: &str, verb: &str, names: &[String]) -> String {
+    const MAX: usize = 76;
+    let head = format!("pkg-{version} starting, {verb} ");
+    let mut line = head.clone();
+    for (i, name) in names.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        let rest = names.len() - i - 1;
+        let more = if rest == 0 { String::new() } else { format!(", +{rest}") };
+        if line.len() + sep.len() + name.len() + more.len() > MAX && line != head {
+            line.push_str(&format!(", +{}", names.len() - i));
+            break;
+        }
+        line.push_str(sep);
+        line.push_str(name);
+    }
+    line.chars().take(MAX).collect()
 }
 
 fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
@@ -399,3 +442,32 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_startup_line_names_the_version_and_the_repos() {
+        let mut ctx = Ctx::for_test(std::path::Path::new("/r"));
+        let version = version_stamp::VERSION;
+        assert_eq!(startup_line(&ctx), format!("pkg-{version} starting, reading /r"));
+        ctx.repo_url = vec!["http://a".into(), "http://b".into()];
+        assert!(startup_line(&ctx).ends_with(" starting, fetching http://a, http://b"));
+    }
+
+    #[test]
+    fn a_long_startup_line_drops_whole_names() {
+        let names: Vec<String> = ["Sandcastle-Common", "Sandcastle-Base", "Sandcastle-Extra"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let line = startup_text("0.0.88-9-gebf527b5-dirty", "fetching", &names);
+        assert_eq!(
+            line,
+            "pkg-0.0.88-9-gebf527b5-dirty starting, fetching Sandcastle-Common, +2"
+        );
+        let one = startup_text("0.0.84", "fetching", &["x".repeat(200)]);
+        assert_eq!(one.chars().count(), 76);
+    }
+}

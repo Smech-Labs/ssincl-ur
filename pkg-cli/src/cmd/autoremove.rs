@@ -213,6 +213,7 @@ fn reach<'a>(
 
 /// The sweep removed nothing; `human` says why.
 fn report_nothing(ctx: &Ctx, human: &str) {
+    crate::common::progress::clear();
     if ctx.json {
         println!("{}", serde_json::json!({ "ok": true, "kind": "autoremove", "removed": [] }));
     } else {

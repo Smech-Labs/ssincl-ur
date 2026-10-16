@@ -86,6 +86,7 @@ pub fn run_at(
     }
     for s in &set_names {
         if !original_roots.contains_set(s) {
+            crate::common::progress::clear();
             eprintln!("+{s} was not a selection root");
         }
     }
@@ -94,6 +95,7 @@ pub fn run_at(
     }
     if !edit.remove_packages.is_empty() {
         let verb = if args.dry_run { "would drop" } else { "dropped" };
+        crate::common::progress::clear();
         eprintln!("{verb} selection root(s): {}", edit.remove_packages.join(", "));
     }
 

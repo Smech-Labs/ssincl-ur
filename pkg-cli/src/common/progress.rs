@@ -19,6 +19,11 @@
 //! [`clear`] takes the live line down, and `verbose::log` calls that first, so
 //! a `-vvv` waterfall and a progress line coexist without smearing.
 //!
+//! Before any of that, [`startup`] says the command is alive: the first TUF
+//! round trips can take seconds, and a prompt that sits there printing nothing
+//! reads as a hang. On a terminal it animates until the first thing written
+//! takes it down; elsewhere it is one plain line.
+//!
 //! ### Where the numbers come from
 //!
 //! Nothing here measures the work; it only reports it. The transport hands
@@ -38,7 +43,18 @@ use std::time::{Duration, Instant};
 /// times a second; the eye wants about ten.
 const REPAINT_EVERY: Duration = Duration::from_millis(100);
 
+/// How often the startup line's dots step.
+const SPIN_EVERY: Duration = Duration::from_millis(300);
+
 static ON: AtomicBool = AtomicBool::new(false);
+
+/// The animating startup line, while it is up.
+static STARTUP: Mutex<Option<Spinner>> = Mutex::new(None);
+
+struct Spinner {
+    stop: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
 
 /// Width of the line currently on screen, 0 when the line is clear. Held so
 /// [`clear`] and the next paint can wipe a longer previous line rather than
@@ -158,6 +174,39 @@ impl Board {
 /// from `dispatch`; everything else only reads the answer.
 pub fn configure(wanted: bool) {
     ON.store(wanted && std::io::stderr().is_terminal(), Ordering::Relaxed);
+}
+
+/// `text...` on stderr, before the command's first network round trip. With
+/// progress on, the dots step in place until the next thing this module
+/// writes, or a [`clear`], stops them; without it, a single line.
+///
+/// Never for a command that unshares a user namespace: the kernel refuses
+/// `CLONE_NEWUSER` to a multi-threaded process, and this is a thread.
+pub fn startup(text: String) {
+    if !enabled() {
+        eprintln!("{text}...");
+        return;
+    }
+    let (stop, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        for dots in (1..=3).cycle() {
+            paint_line(&format!("{text}{}", ".".repeat(dots)));
+            if rx.recv_timeout(SPIN_EVERY) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+        }
+    });
+    *lock(&STARTUP) = Some(Spinner { stop, thread });
+}
+
+/// Stop the dots, leaving the last frame painted for the caller to replace.
+/// Never called with [`PAINTED`] held: the spinner takes it to paint.
+fn stop_startup() {
+    let Some(spinner) = lock(&STARTUP).take() else {
+        return;
+    };
+    let _ = spinner.stop.send(());
+    let _ = spinner.thread.join();
 }
 
 pub fn enabled() -> bool {
@@ -461,6 +510,11 @@ fn short(sha256: &str) -> String {
 }
 
 fn paint(text: &str) {
+    stop_startup();
+    paint_line(text);
+}
+
+fn paint_line(text: &str) {
     let mut painted = lock(&PAINTED);
     let width = text.chars().count();
     let pad = painted.saturating_sub(width);
@@ -472,6 +526,7 @@ fn paint(text: &str) {
 
 /// Write a line that stays, over whatever live line is on screen.
 fn print_line(text: &str) {
+    stop_startup();
     let mut painted = lock(&PAINTED);
     let pad = painted.saturating_sub(text.chars().count());
     let mut err = std::io::stderr();
@@ -487,6 +542,7 @@ pub fn clear() {
     if !enabled() {
         return;
     }
+    stop_startup();
     let mut painted = lock(&PAINTED);
     if *painted == 0 {
         return;

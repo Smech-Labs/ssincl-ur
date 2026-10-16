@@ -103,6 +103,7 @@ pub fn ask(ctx: &Ctx, question: &str, hint: &str) -> Result<(), Error> {
     if ctx.json || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Err(Error::Confirm(hint.to_string()));
     }
+    crate::common::progress::clear();
     eprint!("{question} ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();

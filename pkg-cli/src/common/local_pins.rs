@@ -278,6 +278,7 @@ pub fn read_file(dir: &Path, name: &str) -> Result<Vec<Pin>, Error> {
 pub fn load_for(ctx: &Ctx) -> Result<LocalPins, Error> {
     let pins = load_quiet(ctx)?;
     for (file, why) in &pins.ignored {
+        crate::common::progress::clear();
         eprintln!("warning: ignoring {}: {why}", file.display());
     }
     Ok(pins)
@@ -389,12 +390,15 @@ pub fn on_top(ctx: &Ctx, chain: RepoChain, facet: crate::common::repo::Facet) ->
                 Some(ms) => {
                     found.insert(name, ms);
                 }
-                None => eprintln!(
-                    "warning: {name} is pinned at {} by {}, and no configured repo serves \
-                     that build; holding {name}",
-                    pins.by_name[name].pin.label(),
-                    pins.by_name[name].file.display()
-                ),
+                None => {
+                    crate::common::progress::clear();
+                    eprintln!(
+                        "warning: {name} is pinned at {} by {}, and no configured repo serves \
+                         that build; holding {name}",
+                        pins.by_name[name].pin.label(),
+                        pins.by_name[name].file.display()
+                    );
+                }
             }
         }
     }

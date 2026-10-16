@@ -77,6 +77,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
         "stage-update only stages upgrades of installed packages",
     )?;
     for s in &skipped {
+        crate::common::progress::clear();
         eprintln!("note: {s}");
     }
     let repo_idx = chain.shadowed_index();
@@ -315,6 +316,7 @@ fn read_dir(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Error> {
 }
 
 fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool) {
+    crate::common::progress::clear();
     if ctx.json {
         println!(
             "{}",
@@ -337,6 +339,7 @@ fn report_plan(ctx: &Ctx, count: usize, total: usize, bytes: u64, dry_run: bool)
 }
 
 fn report_prune(ctx: &Ctx, dropped: usize, freed: u64, dry_run: bool) {
+    crate::common::progress::clear();
     if ctx.json {
         println!(
             "{}",

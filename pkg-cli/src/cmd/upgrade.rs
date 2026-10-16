@@ -29,6 +29,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         "upgrade only converges installed packages",
     )?;
     for s in &skipped {
+        crate::common::progress::clear();
         eprintln!("note: {s}");
     }
     report_orphaned(&orphaned, ctx.json);
@@ -38,7 +39,11 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         Some(state.list().map(|(id, _)| id.name.as_str()).collect()),
         crate::common::local_pins::below_full(&chain),
     );
-    eprint!("{}", crate::common::local_pins::report_held(&held_by_pin, ctx.json));
+    let held_report = crate::common::local_pins::report_held(&held_by_pin, ctx.json);
+    if !held_report.is_empty() {
+        crate::common::progress::clear();
+        eprint!("{held_report}");
+    }
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
@@ -500,6 +505,7 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
     if orphaned.is_empty() || json {
         return;
     }
+    crate::common::progress::clear();
     let names: Vec<String> = orphaned.iter().map(|id| id.to_string()).collect();
     println!(
         "held (no repo in the chain pins these): {}",
@@ -513,6 +519,7 @@ fn report_held_roots(held: &[String], json: bool) {
     if held.is_empty() || json {
         return;
     }
+    crate::common::progress::clear();
     println!("held (selection roots the chain cannot answer): {}", held.join(", "));
 }
 
