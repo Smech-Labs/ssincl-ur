@@ -104,7 +104,6 @@ fn unreaped(journal: &Journal, name: &str) -> Result<Closure, Refusal> {
 /// is unknown, reaped or has built nothing, and one whose registry has no
 /// stage repo, before anything reaches the dispatcher. A `patch` (the
 /// package patch's TOML text) is passed through; the dispatcher checks it.
-#[allow(clippy::too_many_arguments)]
 pub fn compose(
     dirs: &DataDirs,
     journal: &Journal,

@@ -645,7 +645,7 @@ pub fn overlay_descriptor(
     // Applied again rather than trusted from dispatch: the descriptor may
     // have changed since the route dry-applied it.
     if let Some(text) = &overlay.patch {
-        if let Some(patch) = crate::compose_patch::PackagePatch::parse(text).map_err(&bad)? {
+        if let Some(patch) = crate::compose_patch::PackagePatch::parse(text).map_err(bad)? {
             patch.apply(&mut doc).map_err(|e| bad(format!("package patch: {e}")))?;
         }
     }
