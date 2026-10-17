@@ -215,79 +215,6 @@ fn place_standalone(
 /// into another machine.
 pub const PERSIST_LABEL: &str = "persist";
 
-/// Add an initrd to every BLS entry in `boot`, copying `initramfs` in beside
-/// each entry's kernel. Returns how many entries were amended.
-///
-/// boot-manager would normally do this through its host initrd tier, but it
-/// refuses that tier under `--offline`: the compose pass extracts only
-/// vmlinuz, so a generator would find an empty module tree. That is a sound
-/// refusal in general and an unnecessary one for a template that reads no
-/// modules, and not a distinction boot-manager can make from outside. So the
-/// compose pass asks for no initrd and this fills it in.
-///
-/// The destination is derived from each entry's own `linux` line rather than
-/// rebuilt from the machine-id and the kernel version. Those are the same
-/// thing until boot-manager changes its layout, and then only one of the two
-/// would follow.
-pub fn attach_initrd(boot: &Path, initramfs: &Path) -> Result<usize, Error> {
-    let entries = boot.join("loader/entries");
-    if !entries.is_dir() {
-        return Ok(0);
-    }
-    let mut amended = 0;
-    let mut dir: Vec<PathBuf> = std::fs::read_dir(&entries)
-        .map_err(|source| Error::Io {
-            path: entries.clone(),
-            source,
-        })?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
-        .collect();
-    dir.sort();
-
-    for conf in dir {
-        let body = std::fs::read_to_string(&conf).map_err(|source| Error::Io {
-            path: conf.clone(),
-            source,
-        })?;
-        if body.lines().any(|l| l.starts_with("initrd")) {
-            continue;
-        }
-        let Some(kernel) = body
-            .lines()
-            .find_map(|l| l.strip_prefix("linux").map(str::trim))
-        else {
-            continue;
-        };
-        // The BLS path is ESP-absolute; the file lands beside the kernel.
-        let rel = kernel.trim_start_matches('/');
-        let dest = boot.join(rel).with_file_name("initrd");
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| Error::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-        std::fs::copy(initramfs, &dest).map_err(|source| Error::Io {
-            path: dest.clone(),
-            source,
-        })?;
-        let esp_path = format!("/{}", rel.rsplit_once('/').map_or("initrd", |(d, _)| d));
-        let line = format!("initrd    {esp_path}/initrd\n");
-        let mut out = body;
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&line);
-        std::fs::write(&conf, out).map_err(|source| Error::Io {
-            path: conf.clone(),
-            source,
-        })?;
-        amended += 1;
-    }
-    Ok(amended)
-}
-
 /// Everything [`assemble_live_raw`] needs. A struct rather than nine
 /// positional arguments, four of which are sizes.
 pub struct LiveImage<'a> {
@@ -518,46 +445,6 @@ mod tests {
         let r = install_bootloader_into(&s.0.join("esp"), &s.0, Bootloader::SystemdBoot);
         assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("installed disk")), "{r:?}");
         assert!(!s.0.join("esp").exists(), "nothing laid out before the refusal");
-    }
-
-    fn entry(boot: &Path, name: &str, body: &str) -> PathBuf {
-        let dir = boot.join("loader/entries");
-        std::fs::create_dir_all(&dir).expect("entries");
-        std::fs::write(dir.join(name), body).expect("entry");
-        dir.join(name)
-    }
-
-    #[test]
-    fn attach_initrd_amends_only_entries_without_one_beside_their_kernel() {
-        let s = Scratch::new("attach");
-        let boot = s.0.join("boot");
-        let init = s.0.join("initramfs.img");
-        std::fs::write(&init, b"cpio").expect("initramfs");
-        let a = entry(&boot, "tok-7.1.conf", "title a\nlinux /tok/7.1/linux\noptions ro");
-        let b = entry(&boot, "tok-7.2.conf", "title b\nlinux /tok/7.2/linux\n");
-        let has = "title c\nlinux /tok/7.0/linux\ninitrd /tok/7.0/initrd\n";
-        let c = entry(&boot, "tok-7.0.conf", has);
-        let none = entry(&boot, "nolinux.conf", "title d\n");
-        entry(&boot, "readme.txt", "linux /x\n");
-
-        assert_eq!(attach_initrd(&boot, &init).expect("attach"), 2);
-
-        let read = |p: &Path| std::fs::read_to_string(p).expect("read");
-        let amended = "title a\nlinux /tok/7.1/linux\noptions ro\ninitrd    /tok/7.1/initrd\n";
-        assert_eq!(read(&a), amended);
-        assert_eq!(read(&b), "title b\nlinux /tok/7.2/linux\ninitrd    /tok/7.2/initrd\n");
-        assert_eq!(read(&c), has);
-        assert_eq!(read(&none), "title d\n");
-        assert_eq!(std::fs::read(boot.join("tok/7.1/initrd")).expect("copied"), b"cpio");
-        assert!(boot.join("tok/7.2/initrd").is_file());
-        assert!(!boot.join("tok/7.0/initrd").exists());
-        assert_eq!(attach_initrd(&boot, &init).expect("again"), 0, "idempotent");
-    }
-
-    #[test]
-    fn attach_initrd_with_no_entries_amends_nothing() {
-        let s = Scratch::new("attachnone");
-        assert_eq!(attach_initrd(&s.0.join("boot"), &s.0.join("x")).expect("attach"), 0);
     }
 
     #[test]

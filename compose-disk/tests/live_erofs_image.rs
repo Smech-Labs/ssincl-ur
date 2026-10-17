@@ -74,12 +74,13 @@ fn a_staged_tree_becomes_an_image_sized_to_its_own_content() {
         .expect("initramfs");
     compose_disk::apply_guest_config(&staging, &cfg).expect("guest config");
     compose_disk::seed_boot_entries(&staging, &work, &cfg).expect("boot entries");
-    let amended = compose_disk::attach_initrd(
-        &staging.join("boot"),
-        &staging.join(LIVE_INITRAMFS),
-    )
-    .expect("attach initrd");
-    assert!(amended > 0, "no BLS entry got an initrd; the image would boot without one");
+    let entries = staging.join("boot/loader/entries");
+    let with_initrd = std::fs::read_dir(&entries)
+        .expect("entries")
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+        .filter(|b| b.lines().any(|l| l.starts_with("initrd")))
+        .count();
+    assert!(with_initrd > 0, "no BLS entry got an initrd; the image would boot without one");
 
     let raw = work.join("live.raw");
     let layout = assemble_live_raw(&LiveImage {

@@ -48,7 +48,7 @@ mod gpt;
 mod seed;
 
 pub use assemble::{
-    assemble_live_raw, assemble_raw, attach_initrd, copy_boot_to_esp, copy_tree_to_esp,
+    assemble_live_raw, assemble_raw, copy_boot_to_esp, copy_tree_to_esp,
     install_bootloader, LiveImage, WritableImage, PERSIST_LABEL,
 };
 pub use device::{inspect as inspect_device, is_block_device, open_target, DeviceTarget, Refusal};
@@ -406,12 +406,6 @@ impl DiskImageComposer<'_, '_> {
             guest::apply(&self.staging_dir, guest)?;
             if guest.seed_boot_entries {
                 guest::seed_boot_entries(&self.staging_dir, work, guest)?;
-                if !self.spec.root.is_writable() {
-                    assemble::attach_initrd(
-                        &self.staging_dir.join("boot"),
-                        &self.staging_dir.join(guest::LIVE_INITRAMFS),
-                    )?;
-                }
             }
         }
 
@@ -944,8 +938,10 @@ mod tests {
         assert!(staging.join(guest::LIVE_INITRAMFS).is_file());
     }
 
+    /// boot-manager's live template copies the initramfs out of the staged
+    /// tree, so it has to be there before seeding runs.
     #[test]
-    fn a_read_only_roots_seeded_entries_get_its_initramfs() {
+    fn a_read_only_roots_initramfs_is_staged_before_boot_manager_runs() {
         if std::env::var_os("BOOT_MANAGER_BIN").is_some() {
             eprintln!("skip: BOOT_MANAGER_BIN overrides the staged stand-in");
             return;
@@ -961,8 +957,10 @@ mod tests {
         write_stand_in(
             &bin,
             &format!(
-                "#!/bin/sh\nmkdir -p {0}\nprintf 'linux /tok/6.0/linux\\n' > {0}/tok-6.0.conf\n",
-                entries.display()
+                "#!/bin/sh\ntest -f {1} || exit 9\nmkdir -p {0}\n\
+                 printf 'linux /tok/6.0/linux\\ninitrd /tok/6.0/initrd\\n' > {0}/tok-6.0.conf\n",
+                entries.display(),
+                staging.join(guest::LIVE_INITRAMFS).display()
             ),
         );
         let repo = RepoIndex::new();
@@ -976,6 +974,6 @@ mod tests {
         let _ = c.assemble_in(&work);
         let conf = std::fs::read_to_string(work.join("boot-stash/loader/entries/tok-6.0.conf"))
             .expect("the entry was stashed for the ESP");
-        assert!(conf.contains("initrd    /tok/6.0/initrd"), "{conf}");
+        assert!(conf.contains("initrd /tok/6.0/initrd"), "{conf}");
     }
 }

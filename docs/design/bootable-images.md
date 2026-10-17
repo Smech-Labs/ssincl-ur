@@ -359,10 +359,16 @@ can close it.
   but neither is enabled and there is no `repart.d` config, so a root filesystem
   stays at its composed size on a larger disk. instance-setup deliberately does
   no disk fixing.
-- **No Intel CPU microcode.** `linux-firmware` carries `amd-ucode` and no
-  `intel-ucode`; Intel publishes it from a separate repository that is not
-  packaged here. Closing it needs a recipe *and* an early-cpio initrd (or
-  `CONFIG_EXTRA_FIRMWARE`), because `CONFIG_MICROCODE_LATE_LOADING` is off.
+- **No CPU microcode yet, on either vendor.** `CONFIG_MICROCODE_LATE_LOADING`
+  is off, so the kernel takes microcode only from an early cpio at the front of
+  the initrd. boot-manager builds that cpio from
+  `/usr/lib/firmware/{intel,amd}-ucode` in the image and prepends it to every
+  entry's initrd on every tier (for tier `none` it is the whole initrd), and
+  compose-disk runs every shape's `[initrd]` section offline with `--sysroot`
+  so it applies at compose time too. It closes once that boot-manager is
+  published and the compositions name `intel-ucode` and
+  `linux-firmware/data` (which carries `amd-ucode`): today none name
+  `intel-ucode`, so an image has nothing to prepend.
 - **Secure Boot must be off.** Our systemd-boot is unsigned and enrolled in no
   vendor chain, so firmware with Secure Boot enabled refuses it.
 - **No installer GUI.** A live image is a live system only. The seam is in
