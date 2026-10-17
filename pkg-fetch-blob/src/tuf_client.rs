@@ -58,7 +58,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::error::Error;
@@ -298,6 +298,9 @@ pub struct TufClient {
     /// The chain the pinned timestamp describes. Pinning the timestamp alone
     /// fails the chain check once the repo rolls; the view is the unit.
     view: OnceLock<TufView>,
+    /// Held while the root walk, timestamp and chain are fetched, so threads
+    /// sharing a client wait for one walk instead of each sending their own.
+    walking: std::sync::Arc<Mutex<()>>,
     /// [`MAX_ROOT_ROTATIONS`]; a field so a test can reach the bound with a
     /// short chain.
     max_root_rotations: u64,
@@ -356,6 +359,7 @@ impl TufClient {
             floor: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
+            walking: Default::default(),
             max_root_rotations: MAX_ROOT_ROTATIONS,
         })
     }
@@ -421,15 +425,22 @@ impl TufClient {
         if let Some(view) = self.view.get() {
             return Ok(view.clone());
         }
+        let _walking = self.walking.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(view) = self.view.get() {
+            return Ok(view.clone());
+        }
         // Root first, per the TUF client workflow: every other role is
         // verified against the root, so verifying them against a superseded
         // one would accept metadata signed by keys that have since been
-        // revoked -- which is the entire point of revoking them.
-        self.update_root()?;
+        // revoked -- which is the entire point of revoking them. A fresh
+        // timestamp walks the root itself, fetching alongside it.
         let verified = match self.timestamp.get() {
             // An earlier read pinned this client's instant; the view has to
             // describe that same one, so there is nothing to retry against.
-            Some((bytes, ts)) => self.chain_from_timestamp(bytes, ts)?,
+            Some((bytes, ts)) => {
+                self.update_root()?;
+                self.chain_from_timestamp(bytes, ts)?
+            }
             None => self.chain_from_fresh_timestamp()?,
         };
         self.check_freshness(&verified)?;
@@ -456,13 +467,8 @@ impl TufClient {
             }
             Err(e) => return Err(e),
         };
-        if self.timestamp.set((bytes.clone(), ts)).is_err() {
-            // A racing read pinned a different instant first; follow it.
-            let (pinned, pinned_ts) = self.timestamp.get().expect("set failed, so set");
-            if *pinned != bytes {
-                return self.chain_from_timestamp(pinned, pinned_ts);
-            }
-        }
+        // Under `walking`, so no other read can have pinned an instant first.
+        let _ = self.timestamp.set((bytes, ts));
         Ok(verified)
     }
 
@@ -834,23 +840,40 @@ impl TufClient {
         if let Some((bytes, ts)) = self.timestamp.get() {
             return Ok((bytes.clone(), ts.clone()));
         }
+        let _walking = self.walking.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((bytes, ts)) = self.timestamp.get() {
+            return Ok((bytes.clone(), ts.clone()));
+        }
         // Against the root the chain leads to, not the pinned anchor. A
         // rotation exists to retire keys, so verifying a timestamp against a
         // superseded root would go on accepting signatures from the key the
         // rotation revoked. Memoized, so the paths that already updated the
         // root pay nothing for asking again.
         let (bytes, ts) = self.fetch_verified_timestamp()?;
-        // A racing thread may have won; its value is equally verified and
-        // equally this client's snapshot, so take whichever landed.
-        let _ = self.timestamp.set((bytes, ts));
-        let (bytes, ts) = self.timestamp.get().expect("just set");
-        Ok((bytes.clone(), ts.clone()))
+        let _ = self.timestamp.set((bytes.clone(), ts.clone()));
+        Ok((bytes, ts))
     }
 
     /// Fetch and verify `timestamp.json` without pinning it.
     fn fetch_verified_timestamp(&self) -> Result<(Vec<u8>, pkg_tuf::Timestamp), Error> {
-        self.update_root()?;
-        let bytes = self.fetch_metadata("timestamp.json")?;
+        let bytes = if self.rotated_root.get().is_some() {
+            self.fetch_metadata("timestamp.json")?
+        } else {
+            // Only the timestamp's verification waits on the root walk, not
+            // its URL, so both go out together: one round trip, not two.
+            let (walked, early) = std::thread::scope(|s| {
+                let early = s.spawn(|| self.fetch_metadata_early("timestamp.json"));
+                (self.update_root(), early.join())
+            });
+            walked?;
+            match early {
+                // Fetched before a rotation landed, it may be signed by the
+                // keys the walk just retired.
+                Ok(Some(bytes)) if self.walked_digest.get() == Some(&None) => bytes,
+                Ok(_) => self.fetch_metadata("timestamp.json")?,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        };
         let envelope: pkg_tuf::Signed<pkg_tuf::Timestamp> =
             pkg_tuf::Signed::parse(&bytes).map_err(|e| Error::TufChain(e.to_string()))?;
         pkg_tuf::verify_role::<pkg_tuf::Timestamp>(self.trusted_root(), &envelope)
@@ -1154,6 +1177,22 @@ impl TufClient {
             }
         }
         response_reader(&self.route, url, got)
+    }
+
+    /// One attempt at a metadata file asked for ahead of need: no retries,
+    /// and a failure leaves no trace, so the serial fetch it falls back to
+    /// behaves exactly as if this had never been sent.
+    fn fetch_metadata_early(&self, name: &str) -> Option<Vec<u8>> {
+        if self.unreachable.get().is_some() {
+            return None;
+        }
+        let url = format!("{}/metadata/{}", self.base_url, name);
+        let got = self.agent().get(&url).call();
+        if !matches!(got, Err(ureq::Error::Transport(_))) {
+            let _ = self.answered.set(());
+        }
+        let reader = response_reader(&self.route, &url, got).ok()?;
+        read_capped(reader, url, self.metadata_max_bytes).ok()
     }
 
     fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, Error> {

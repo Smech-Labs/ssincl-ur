@@ -274,6 +274,26 @@ impl StaticServer {
     fn take_hits(&self) -> Vec<String> {
         std::mem::take(&mut *self.hits.lock().unwrap())
     }
+
+    /// [`Self::take_hits`] for requests that go out together, whose arrival
+    /// order is a race.
+    fn take_hits_sorted(&self) -> Vec<String> {
+        let mut hits = self.take_hits();
+        hits.sort();
+        hits
+    }
+
+    /// Wait for `url_path` to have been asked for, or give up after a while.
+    fn saw(&self, url_path: &str) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if self.hits.lock().unwrap().iter().any(|h| h == url_path) {
+                return true;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
 }
 
 fn publish_one(root: &Path, signer: &pkg_tuf::Signer, name: &str, payload: &[u8]) -> Vec<u8> {
@@ -1027,7 +1047,7 @@ fn cached_fetch_reuses_bytes_after_one_small_get() {
     assert_eq!(second.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(second.bytes, first.bytes);
     assert_eq!(
-        server.take_hits(),
+        server.take_hits_sorted(),
         vec![
             "/metadata/2.root.json".to_string(),
             "/metadata/timestamp.json".to_string()
@@ -1074,7 +1094,7 @@ fn cached_fetch_goes_back_to_the_network_once_the_repo_rolls() {
     assert_eq!(third.source, pkg_fetch_blob::TargetSource::Cache);
     assert_eq!(third.bytes, after.bytes);
     assert_eq!(
-        server.take_hits(),
+        server.take_hits_sorted(),
         vec![
             "/metadata/2.root.json".to_string(),
             "/metadata/timestamp.json".to_string()
@@ -1484,33 +1504,36 @@ fn a_root_without_consistent_snapshots_reads_only_the_legacy_names() {
     assert!(!hits.contains(&hashed), "{hashed} fetched: {hits:?}");
 }
 
-// Two reads racing on one client: the refresh that pins its timestamp second
-// has to follow the instant the first pinned, not the chain it verified.
+// Two reads on one client: one arriving mid-walk waits for it rather than
+// pinning an instant of its own, so both describe the same snapshot.
 #[test]
-fn a_refresh_that_loses_the_timestamp_race_follows_the_winner() {
+fn a_read_arriving_mid_walk_sees_the_walks_instant() {
     let tmp = tempfile::tempdir().unwrap();
     let signer = fresh_signer();
     publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
-    let old_bytes = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
-    let old = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&old_bytes).unwrap().signed;
-    publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
     let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let ts_bytes = std::fs::read(tmp.path().join("metadata/timestamp.json")).unwrap();
+    let ts = pkg_tuf::Signed::<pkg_tuf::Timestamp>::parse(&ts_bytes).unwrap().signed;
 
     let server = StaticServer::new(tmp.path().to_path_buf());
-    server.override_once("/metadata/timestamp.json", old_bytes);
-    let snapshot = old.meta["snapshot.json"].version;
+    let snapshot = ts.meta["snapshot.json"].version;
     let (arrived, release) = server.hold(&format!("/metadata/{snapshot}.snapshot.json"));
     let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
-    let (view, winner) = thread::scope(|s| {
-        let loser = s.spawn(|| client.refresh());
+    let (view, second) = thread::scope(|s| {
+        let first = s.spawn(|| client.refresh());
         arrived.recv().unwrap();
-        let (_, winner) = client.fetch_timestamp().unwrap();
+        // The walk is parked on the snapshot; meanwhile the repo rolls.
+        publish_one(tmp.path(), &signer, "libbar", b"bar-payload");
+        let second = s.spawn(|| client.fetch_timestamp());
+        thread::sleep(std::time::Duration::from_millis(50));
         release.send(()).unwrap();
-        (loser.join().unwrap().expect("refresh"), winner)
+        (first.join().unwrap().expect("refresh"), second.join().unwrap().unwrap().1)
     });
-    assert!(winner.version > old.version);
-    assert_eq!(view.verified.timestamp.version, winner.version);
-    assert_eq!(view.verified.snapshot.version, winner.meta["snapshot.json"].version);
+    assert_eq!(second.version, ts.version, "the second read pinned its own instant");
+    assert_eq!(view.verified.timestamp.version, ts.version);
+    let hits = server.take_hits();
+    let asked = hits.iter().filter(|h| *h == "/metadata/timestamp.json").count();
+    assert_eq!(asked, 1, "{hits:?}");
 }
 
 #[test]
@@ -2178,7 +2201,11 @@ fn a_root_only_rotation_keeps_the_cached_timestamp_floor() {
 /// A listener that answers its first `answer` connections with a bare 404 and
 /// drops every later one unanswered -- a transport error to the client. The
 /// count is every connection accepted, answered or not.
-fn dropping_listener(answer: usize) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+/// Accepts every connection and counts it, answering 404 to a request whose
+/// path `answer` picks and hanging up on the rest.
+fn dropping_listener(
+    answer: impl Fn(&str) -> bool + Send + 'static,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2188,9 +2215,12 @@ fn dropping_listener(answer: usize) -> (String, Arc<std::sync::atomic::AtomicUsi
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            if count.fetch_add(1, Ordering::SeqCst) < answer {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            let path = head.split(' ').nth(1).unwrap_or("");
+            if answer(path) {
                 let _ = stream.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
@@ -2208,43 +2238,51 @@ fn any_root_bytes() -> Vec<u8> {
 
 #[test]
 fn fail_fast_gives_up_on_first_contact_and_stays_down() {
-    let (url, accepted) = dropping_listener(0);
+    let (url, accepted) = dropping_listener(|_| false);
     let client = TufClient::with_root_bytes(&url, &any_root_bytes())
         .unwrap()
         .with_retries(2)
         .with_retry_backoff(std::time::Duration::ZERO)
         .with_fail_fast();
     let first = client.refresh().expect_err("nothing answers");
+    // The rotation probe, and the timestamp asked for alongside it unless the
+    // probe had already failed: one attempt each.
+    let tried = accepted.load(std::sync::atomic::Ordering::SeqCst);
+    assert!((1..=2).contains(&tried), "{tried}");
     let again = client.refresh().expect_err("still down");
     assert!(matches!(first, Error::Http { .. }), "{first}");
     assert!(matches!(again, Error::Http { .. }), "{again}");
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), tried);
 }
 
 #[test]
 fn without_fail_fast_first_contact_spends_the_retry_budget() {
-    let (url, accepted) = dropping_listener(0);
+    let (url, accepted) = dropping_listener(|_| false);
     let client = TufClient::with_root_bytes(&url, &any_root_bytes())
         .unwrap()
         .with_retries(2)
         .with_retry_backoff(std::time::Duration::ZERO);
     client.refresh().expect_err("nothing answers");
     client.refresh().expect_err("nothing answers");
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 6);
+    // Three probe attempts per refresh, plus at most one early timestamp.
+    let tried = accepted.load(std::sync::atomic::Ordering::SeqCst);
+    assert!((6..=8).contains(&tried), "{tried}");
 }
 
 // The slirp case the retry budget exists for: the repo answered, then started
 // refusing mid-run. A 404 is an answer.
 #[test]
 fn fail_fast_keeps_the_retry_budget_once_the_repo_has_answered() {
-    let (url, accepted) = dropping_listener(1);
+    let (url, accepted) = dropping_listener(|p| p.ends_with(".root.json"));
     let client = TufClient::with_root_bytes(&url, &any_root_bytes())
         .unwrap()
         .with_retries(2)
         .with_retry_backoff(std::time::Duration::ZERO)
         .with_fail_fast();
     client.refresh().expect_err("timestamp.json is dropped");
-    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 4);
+    // The probe, the early timestamp (one attempt, never retried), then the
+    // timestamp again with its full budget.
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 5);
 }
 
 /// Re-walking from the anchor every run cannot tell a forked v2 from the
@@ -2451,4 +2489,80 @@ fn a_trusted_root_reserved_with_another_signature_is_not_a_fork() {
         .with_trusted_root_digest(2, digest.clone());
     again.refresh().expect("the same root with one more signature");
     assert_eq!(again.trusted_root_digest().unwrap(), digest);
+}
+
+// Only verifying the timestamp waits on the root walk; fetching it does not.
+// A client far from the repo pays a round trip per request in series, so the
+// rotation probe and the timestamp go out together.
+#[test]
+fn the_timestamp_is_asked_for_while_the_rotation_probe_is_outstanding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let (arrived, release) = server.hold("/metadata/2.root.json");
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    thread::scope(|s| {
+        let refresh = s.spawn(|| client.refresh());
+        arrived.recv().unwrap();
+        let overlapped = server.saw("/metadata/timestamp.json");
+        release.send(()).unwrap();
+        refresh.join().unwrap().expect("refresh");
+        assert!(overlapped, "timestamp.json waited for the rotation probe");
+    });
+}
+
+// A timestamp fetched alongside the probe may be signed by the keys a rotation
+// retires. Once the walk adopts a new root it is asked for again, so the
+// verification always sees one fetched under the root it checks against.
+#[test]
+fn a_rotation_asks_for_the_timestamp_again_after_the_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    write_rotated_root(tmp.path(), 2, &signer, &fresh_signer(), &signer);
+    let server = StaticServer::new(tmp.path().to_path_buf());
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    client.refresh().expect("refresh");
+    assert_eq!(client.trusted_root().version, 2);
+    let hits = server.take_hits();
+    let timestamps = hits.iter().filter(|h| *h == "/metadata/timestamp.json").count();
+    assert_eq!(timestamps, 2, "{hits:?}");
+}
+
+// Readers sharing one client from several threads -- pins, sets and the index
+// at once -- wait for a single walk rather than each sending their own.
+#[test]
+fn threads_sharing_a_client_walk_the_chain_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let cache_dir = tempfile::tempdir().unwrap();
+    let cache = pkg_fetch_blob::MetadataCache::new(cache_dir.path());
+
+    let client = warm_capable(&server.base_url, &root_bytes, cache_dir.path());
+    thread::scope(|s| {
+        let readers: Vec<_> = (0..4)
+            .map(|i| {
+                let (client, cache) = (&client, &cache);
+                s.spawn(move || match i % 2 {
+                    0 => client.refresh().map(|_| ()),
+                    _ => client.fetch_target_cached(cache, PINS_KEY).map(|_| ()),
+                })
+            })
+            .collect();
+        for r in readers {
+            r.join().unwrap().expect("read");
+        }
+    });
+    let hits = server.take_hits();
+    for once in ["/metadata/2.root.json", "/metadata/timestamp.json"] {
+        assert_eq!(hits.iter().filter(|h| *h == once).count(), 1, "{once}: {hits:?}");
+    }
 }
