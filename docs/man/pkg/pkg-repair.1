@@ -13,10 +13,9 @@ pkg\-repair \- restore an installed package's drifted files from its payload
 pkg\-verify(1) tells you a file isn't what the package installed\. This puts it
 back\.
 .PP
-Repair runs the same per\-file check as verify, and for every subpackage that
-has drifted, it lays the package's payload down again\. The payload is the
-exact bytes the manifest describes, so afterwards every file matches its
-manifest again\.
+Repair runs the same per\-file check as verify, and puts back every file that
+failed it, from the package's payload\. The payload is the exact bytes the
+manifest describes, so afterwards those files match their manifest again\.
 .PP
 \f[I]name\f[R] is a bare name, which repairs every installed subpackage of it, or
 \f[I]name\f[R]/\f[I]subpkg\f[R] for just one\.
@@ -31,11 +30,27 @@ gzip verifies clean; nothing to repair
 
 .SS "What gets rewritten?"
 .PP
-The whole payload of each drifted subpackage, not just the files that failed\.
-Every file is checked against its sha256 as it's written, then renamed into
-place\. The clean files come out identical to what was there, so you won't
-notice, but they are rewritten\. Subpackages that verified clean aren't
-touched at all\.
+Only the files that failed\. The payload of each drifted subpackage is
+unpacked into \f[CR]\.pkg\-repair\-staging\f[R] under the root, where every file is
+checked against its sha256\. Each failed file is then copied next to its
+destination and renamed into place\. Files that verified clean aren't
+touched, and the staging tree is removed afterwards\.
+
+.SS "Edited config files"
+.PP
+A file under \f[CR]/etc\f[R] whose content differs from what the package shipped is
+your config\. Install and upgrade keep it, and so does repair\. It's not
+restored, even when other files of the same package are, and it says so:
+.RS
+.PP
+.nf
+warning: /etc/sudoers is edited and differs from the package; it is kept
+.fi
+.RE
+.PP
+To go back to the shipped version, move your copy aside and repair: a
+missing file is restored\. An \f[CR]/etc\f[R] file with the shipped content but the
+wrong permission bits is drift, and is restored\.
 .PP
 A file that couldn't be read is a different matter\. Verify has no verdict on
 it, so repair has no business overwriting it\. It warns, and leaves it:
@@ -99,8 +114,7 @@ repaired 2 file(s)
 .fi
 .RE
 .PP
-The count is the files that had drifted, not every file the payload rewrote\.
-Under \f[CR]\-\-dry\-run\f[R]:
+The count is the files that were restored\. Under \f[CR]\-\-dry\-run\f[R]:
 .RS
 .PP
 .nf
@@ -181,14 +195,15 @@ pkg repair openssh \-\-dry\-run
 .fi
 .RE
 .PP
-A config file you meant to change shows up as drift, and repair will happily
-put it back\. That's what you asked for\.
+A config file under \f[CR]/etc\f[R] that you edited is kept, but an edit anywhere else
+is drift, and repair will happily put it back\.
 
 .SS "Scripting"
 .RS
 .PP
 .nf
 pkg \-\-json repair gzip \-\-dry\-run | jq \(aq\.repaired\(aq
+pkg \-\-json repair sudo \-\-dry\-run | jq \(aq\.kept\(aq
 pkg \-\-json \-\-yes repair gzip | jq \(aq\.repaired[]\.package\(aq
 .fi
 .RE

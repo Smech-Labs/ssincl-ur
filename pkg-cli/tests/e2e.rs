@@ -454,6 +454,85 @@ fn repair_restores_a_drifted_file_verify_recommends_it() {
 }
 
 #[test]
+fn repair_keeps_an_edited_config_and_restores_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (state_root, root, repo) = (tmp.path().join("state"), tmp.path().join("root"), tmp.path().join("repo"));
+    for d in [&state_root, &root, &repo] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (conf, bin) = ("/etc/foo.conf", "/usr/bin/foo");
+    let (conf_body, bin_body) = (b"default = 1\n".as_slice(), b"the binary\n".as_slice());
+
+    // A two-file payload: the one-file helpers cannot carry an /etc file
+    // beside a drifted one.
+    let mut m = manifest_with_one_file("foo", "1.0.0", bin, bin_body);
+    m.files.push(manifest_with_one_file("foo", "1.0.0", conf, conf_body).files.remove(0));
+    let staging = tempfile::tempdir().unwrap();
+    for (path, body) in [(bin, bin_body), (conf, conf_body)] {
+        let staged = staging.path().join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, body).unwrap();
+    }
+    let mut payload = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut payload).unwrap();
+    m.payload.size = payload.len() as u64;
+    m.payload.sha256 = support::sha256_hex(&payload);
+    write_payload_canonical(&repo, &m.payload.sha256, &payload);
+    install_one(&state_root, &m);
+
+    let at = |p: &str| root.join(p.trim_start_matches('/'));
+    for (path, body) in [(bin, b"corrupted".as_slice()), (conf, b"default = 2\n".as_slice())] {
+        std::fs::create_dir_all(at(path).parent().unwrap()).unwrap();
+        std::fs::write(at(path), body).unwrap();
+        std::fs::set_permissions(at(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (sr, rt, rp) = (state_root.to_str().unwrap(), root.to_str().unwrap(), repo.to_str().unwrap());
+
+    // verify fails on the binary only, and says the config is kept.
+    let out = run(&["verify", "--quiet", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(!out.status.success());
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("KEPT  config /etc/foo.conf"), "{stdout}");
+    assert!(stderr.contains("/etc/foo.conf is edited and differs from the package; it is kept"), "{stderr}");
+    assert!(stderr.contains("1 of 2 files failed"), "{stderr}");
+
+    let out = run(&["--json", "repair", "--state-root", sr, "--root", rt, "--repo", rp, "--dry-run", "foo"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["would_restore"], 1);
+    assert_eq!(v["repaired"][0]["files"], serde_json::json!([bin]));
+    assert_eq!(v["kept"], serde_json::json!([conf]));
+
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("warning: /etc/foo.conf is edited and differs from the package; it is kept"), "{stderr}");
+    assert_eq!(std::fs::read(at(bin)).unwrap(), bin_body);
+    assert_eq!(std::fs::read(at(conf)).unwrap(), b"default = 2\n");
+    assert!(!root.join(".pkg-repair-staging").exists());
+
+    // Only the edit is left: verify passes, loudly; nothing to repair.
+    let out = run(&["--json", "verify", "--quiet", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("/etc/foo.conf is edited"));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((v["ok"].clone(), v["failed"].clone()), (serde_json::json!(true), serde_json::json!(0)));
+    assert_eq!(v["kept"], serde_json::json!([conf]));
+    assert_eq!(v["packages"][0]["kept"], serde_json::json!([conf]));
+    assert_eq!(v["packages"][0]["problems"], serde_json::json!([]));
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to repair"));
+    assert_eq!(std::fs::read(at(conf)).unwrap(), b"default = 2\n");
+
+    // The shipped content with the wrong mode is drift, not an edit.
+    std::fs::write(at(conf), conf_body).unwrap();
+    std::fs::set_permissions(at(conf), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::metadata(at(conf)).unwrap().permissions().mode() & 0o7777, 0o755);
+}
+
+#[test]
 fn repair_reports_json_and_a_payload_it_cannot_fetch() {
     let tmp = tempfile::tempdir().unwrap();
     let (state_root, root, repo, empty) =

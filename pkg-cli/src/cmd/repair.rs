@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use pkg_format::Manifest;
 
 use crate::cli::RepairArgs;
@@ -6,10 +8,10 @@ use crate::common::payload_store_for;
 use crate::common::subpkg::expand_installed;
 use crate::common::verbose;
 
-use super::verify::check;
+use super::verify::{check, rooted};
 
 /// One drifted subpkg: its `name/subpkg`, manifest, and the paths that failed
-/// verification (drove the re-lay).
+/// verification (the ones laid back).
 struct Drifted {
     label: String,
     manifest: Manifest,
@@ -22,15 +24,22 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let wanted = expand_installed(&installed, &args.name).map_err(Error::Repair)?;
 
     let mut drifted = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     let p = verbose::phase(format!("scan {} subpkg(s) for drift", wanted.len()));
     for (id, m) in state.list() {
         if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
             continue;
         }
         let mut failing: Vec<String> = Vec::new();
-        for l in m.files.iter().map(|f| check(&args.root, f)).filter(|l| !l.ok) {
+        for f in &m.files {
+            let l = check(&args.root, f);
+            if l.ok {
+                continue;
+            }
             if l.io {
                 eprintln!("warning: cannot read {}; not repaired", l.path);
+            } else if l.kept {
+                kept.push(l.path);
             } else {
                 failing.push(l.path);
             }
@@ -55,13 +64,16 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         drifted.len(),
         drifted.iter().map(|d| d.failing.len()).sum::<usize>()
     ));
+    for p in &kept {
+        eprintln!("warning: {p} is edited and differs from the package; it is kept");
+    }
 
     if drifted.is_empty() {
         if ctx.json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "ok": true, "repaired": [], "restored": 0,
+                    "ok": true, "repaired": [], "restored": 0, "kept": kept,
                 }))
                 .unwrap()
             );
@@ -72,7 +84,7 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     }
 
     if args.dry_run {
-        report(ctx, &drifted, true);
+        report(ctx, &drifted, &kept, true);
         return Ok(());
     }
 
@@ -82,11 +94,12 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let _rootfs = lock_rootfs(&args.root)?;
     unchanged_since_scan(&ctx.state_root, &drifted)?;
 
-    // Re-lay the whole payload of each drifted subpkg: extract_to verifies every
-    // file's sha against the manifest before atomically renaming it into place,
-    // so a successful extract leaves every file matching the manifest -- the
-    // drifted ones restored, the clean ones rewritten identically.
+    // Extract each drifted subpkg into staging, which verifies every file's
+    // sha against the manifest, then lay only the failing paths from there.
+    // Re-laying the whole payload would also overwrite the kept configs.
     let store = payload_store_for(ctx)?;
+    let staging = args.root.join(".pkg-repair-staging");
+    let _staging_guard = StagingGuard(staging.clone());
     let mut restored = 0usize;
     let p = verbose::phase(format!("restore {} subpkg(s)", drifted.len()));
     for d in &drifted {
@@ -94,11 +107,23 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         let reader = store.open(&d.manifest.payload.sha256).map_err(|e| {
             Error::Repair(format!("{}: fetch payload {}: {e}", d.label, d.manifest.payload.sha256))
         })?;
+        let fresh = |e: std::io::Error| Error::Repair(format!("{}: staging: {e}", d.label));
+        match std::fs::remove_dir_all(&staging) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fresh(e)),
+            _ => {}
+        }
         pkg_payload::open(reader, &d.manifest)
-            .extract_to(&args.root)
+            .extract_to_with(&staging, pkg_payload::Fsync::Skip)
             .map_err(|e| Error::Repair(format!("{}: restore: {e}", d.label)))?;
-        // Re-verify the previously-failing files: extract_to already hashes on
-        // write, so a survivor here means a read-only or otherwise unwritable
+        // Sorted, so a missing directory is laid before what goes in it.
+        let mut failing = d.failing.clone();
+        failing.sort();
+        for path in &failing {
+            lay(&staging, &args.root, path)
+                .map_err(|e| Error::Repair(format!("{}: restore {path}: {e}", d.label)))?;
+        }
+        // Re-verify the previously-failing files: extract_to already hashed
+        // them, so a survivor here means a read-only or otherwise unwritable
         // path, which must surface rather than be reported repaired.
         let still: Vec<String> = d
             .manifest
@@ -121,8 +146,69 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     }
     p.done_with(format!("{restored} file(s) restored"));
 
-    report(ctx, &drifted, false);
+    report(ctx, &drifted, &kept, false);
     Ok(())
+}
+
+/// Lay one manifest path from the extracted `staging` tree over `root`. A
+/// file or symlink is written beside its destination and renamed over it, so
+/// it never shows half-written, and the copy works across a mount boundary.
+fn lay(staging: &Path, root: &Path, path: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (src, dst) = (rooted(staging, path), rooted(root, path));
+    let md = std::fs::symlink_metadata(&src)?;
+    let mut mode = md.permissions().mode() & 0o7777;
+    if md.is_dir() {
+        match std::fs::symlink_metadata(&dst) {
+            Ok(m) if !m.is_dir() => {
+                return Err(std::io::Error::other("not a directory; replace it by hand"));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dst)?,
+            Err(e) => return Err(e),
+        }
+        // chown clears the set-id bits, so it comes first.
+        if std::os::unix::fs::chown(&dst, Some(md.uid()), Some(md.gid())).is_err() {
+            mode &= !0o6000;
+        }
+        return std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode));
+    }
+
+    let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else {
+        return Err(std::io::Error::other("no parent directory"));
+    };
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".pkg-repair.{}.tmp", name.to_string_lossy()));
+    let _ = std::fs::remove_file(&tmp);
+    let written = if md.file_type().is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(&src)?, &tmp)
+    } else {
+        (|| {
+            // create_new is O_EXCL: a symlink planted at the tmp name after
+            // the remove above is refused, not written through.
+            let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            std::io::copy(&mut std::fs::File::open(&src)?, &mut to)?;
+            if std::os::unix::fs::fchown(&to, Some(md.uid()), Some(md.gid())).is_err() {
+                mode &= !0o6000;
+            }
+            to.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            to.sync_all()
+        })()
+    };
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &dst)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Removes the staging tree on drop, so an early return leaves nothing behind.
+struct StagingGuard(std::path::PathBuf);
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The exclusive flock on the rootfs directory that pkg-install takes around
@@ -156,7 +242,7 @@ fn unchanged_since_scan(state_root: &std::path::Path, drifted: &[Drifted]) -> Re
 }
 
 /// What was restored, or under `--dry-run` what would be.
-fn report(ctx: &Ctx, drifted: &[Drifted], dry_run: bool) {
+fn report(ctx: &Ctx, drifted: &[Drifted], kept: &[String], dry_run: bool) {
     let total: usize = drifted.iter().map(|d| d.failing.len()).sum();
     if ctx.json {
         let repaired: Vec<_> = drifted
@@ -166,9 +252,10 @@ fn report(ctx: &Ctx, drifted: &[Drifted], dry_run: bool) {
         let v = if dry_run {
             serde_json::json!({
                 "ok": true, "dry_run": true, "would_restore": total, "repaired": repaired,
+                "kept": kept,
             })
         } else {
-            serde_json::json!({ "ok": true, "restored": total, "repaired": repaired })
+            serde_json::json!({ "ok": true, "restored": total, "repaired": repaired, "kept": kept })
         };
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
         return;

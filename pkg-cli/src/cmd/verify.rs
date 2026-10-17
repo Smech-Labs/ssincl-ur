@@ -16,6 +16,9 @@ pub(crate) struct Line {
     pub(crate) ok: bool,
     /// The file could not be read, which says nothing about drift.
     pub(crate) io: bool,
+    /// An `/etc` file whose content was edited: not `ok`, but not a failure
+    /// either, since install, upgrade, remove and repair all keep it.
+    pub(crate) kept: bool,
     pub(crate) text: String,
     pub(crate) path: String,
 }
@@ -36,6 +39,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let mut total = 0usize;
     let mut failed = 0usize;
     let mut unreadable = 0usize;
+    let mut kept: Vec<String> = Vec::new();
     let mut to_repair: Vec<String> = Vec::new();
     let p = verbose::phase(format!("verify {} subpkg(s)", wanted.len()));
     for (id, m) in state.list() {
@@ -47,7 +51,9 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
         for f in &m.files {
             total += 1;
             let line = check(&args.root, f);
-            if !line.ok {
+            if line.kept {
+                kept.push(line.path.clone());
+            } else if !line.ok {
                 failed += 1;
                 if !line.io && !to_repair.contains(&id.name) {
                     to_repair.push(id.name.clone());
@@ -56,7 +62,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             if line.io {
                 unreadable += 1;
             }
-            verbose::log(3, format!("{} {}", if line.ok { "ok  " } else { "FAIL" }, line.path));
+            verbose::log(3, line.text.clone());
             lines.push(line);
         }
         records.push((format!("{}/{}", id.name, id.subpkg), lines));
@@ -68,11 +74,14 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             "ok": failed == 0,
             "checked": total,
             "failed": failed,
+            "kept": kept,
             "skipped": skipped,
             "packages": records.iter().map(|(name, lines)| serde_json::json!({
                 "package": name,
-                "problems": lines.iter().filter(|l| !l.ok)
+                "problems": lines.iter().filter(|l| !l.ok && !l.kept)
                     .map(|l| l.text.clone()).collect::<Vec<_>>(),
+                "kept": lines.iter().filter(|l| l.kept)
+                    .map(|l| l.path.clone()).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&v).unwrap());
@@ -91,6 +100,10 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
                 println!("  {}", l.text);
             }
         }
+    }
+    // stderr, so it is seen even when stdout goes to a pipe or under --json.
+    for p in &kept {
+        eprintln!("warning: {p} is edited and differs from the package; it is kept");
     }
 
     if failed == 0 {
@@ -141,10 +154,10 @@ fn repair_hint(names: &[String]) -> String {
 }
 
 /// Verify one manifest file entry against the on-disk copy under `root`.
-/// The tag is `ok` when clean, else a short code: `missing`, `type`
-/// (not the expected kind), `mode`, `size`, `sha256`, `target` (wrong
-/// symlink), or `io` (unreadable). Absolute manifest paths are re-rooted
-/// under `root`.
+/// The tag is `ok` when clean, `KEPT config` for an edited `/etc` file,
+/// else a short code: `missing`, `type` (not the expected kind), `mode`,
+/// `size`, `sha256`, `target` (wrong symlink), or `io` (unreadable).
+/// Absolute manifest paths are re-rooted under `root`.
 pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
     let path = f.path();
     let disk = rooted(root, path);
@@ -176,6 +189,16 @@ pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
             if !ft.is_file() {
                 return fail("type", path);
             }
+            // An edit to an /etc file is the admin's config, which
+            // pkg-install's divert_edited_config keeps, whatever its mode.
+            // Its shipped content with another mode is still drift.
+            if r.path.starts_with("/etc/") {
+                match sha256_file(&disk) {
+                    Ok(h) if h != r.sha256 => return kept(path),
+                    Ok(_) => {}
+                    Err(_) => return fail("io", path),
+                }
+            }
             if meta.len() != r.size {
                 return fail("size", path);
             }
@@ -195,7 +218,7 @@ pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
     }
 }
 
-fn rooted(root: &Path, abs: &str) -> PathBuf {
+pub(crate) fn rooted(root: &Path, abs: &str) -> PathBuf {
     root.join(abs.strip_prefix('/').unwrap_or(abs))
 }
 
@@ -207,11 +230,21 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn ok(kind: &str, path: &str) -> Line {
-    Line { ok: true, io: false, text: format!("ok    {kind} {path}"), path: path.to_string() }
+    Line { ok: true, io: false, kept: false, text: format!("ok    {kind} {path}"), path: path.to_string() }
 }
 
 fn fail(code: &str, path: &str) -> Line {
-    Line { ok: false, io: code == "io", text: format!("FAIL  {code} {path}"), path: path.to_string() }
+    Line {
+        ok: false,
+        io: code == "io",
+        kept: false,
+        text: format!("FAIL  {code} {path}"),
+        path: path.to_string(),
+    }
+}
+
+fn kept(path: &str) -> Line {
+    Line { ok: false, io: false, kept: true, text: format!("KEPT  config {path}"), path: path.to_string() }
 }
 
 #[cfg(test)]
@@ -249,6 +282,21 @@ mod tests {
         write(t.path(), "usr/bin/foo", b"abcd", 0o755);
         assert_eq!(verdict(t.path(), &regular("/usr/bin/foo", b"abcd", 0o755)), "ok f");
         assert_eq!(verdict(t.path(), &regular("/usr/bin/foo", b"abce", 0o755)), "FAIL sha256");
+    }
+
+    #[test]
+    fn an_edited_etc_file_is_kept_not_failed() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "etc/foo.conf", b"edited, longer", 0o600);
+        let line = check(t.path(), &regular("/etc/foo.conf", b"shipped", 0o644));
+        assert!(line.kept && !line.ok, "{}", line.text);
+        assert_eq!(verdict(t.path(), &regular("/etc/foo.conf", b"shipped", 0o644)), "KEPT config");
+        // Outside /etc the same edit is drift.
+        write(t.path(), "usr/foo.conf", b"edited, longer", 0o644);
+        assert_eq!(verdict(t.path(), &regular("/usr/foo.conf", b"shipped", 0o644)), "FAIL size");
+        // The shipped content with another mode is drift in /etc too.
+        write(t.path(), "etc/foo.conf", b"shipped", 0o600);
+        assert_eq!(verdict(t.path(), &regular("/etc/foo.conf", b"shipped", 0o644)), "FAIL mode");
     }
 
     #[test]

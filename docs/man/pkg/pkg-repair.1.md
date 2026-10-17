@@ -14,10 +14,9 @@ pkg-repair - restore an installed package's drifted files from its payload
 pkg-verify(1) tells you a file isn't what the package installed. This puts it
 back.
 
-Repair runs the same per-file check as verify, and for every subpackage that
-has drifted, it lays the package's payload down again. The payload is the
-exact bytes the manifest describes, so afterwards every file matches its
-manifest again.
+Repair runs the same per-file check as verify, and puts back every file that
+failed it, from the package's payload. The payload is the exact bytes the
+manifest describes, so afterwards those files match their manifest again.
 
 *name* is a bare name, which repairs every installed subpackage of it, or
 *name*/*subpkg* for just one.
@@ -28,11 +27,23 @@ A package that verifies clean is left alone:
 
 ## What gets rewritten?
 
-The whole payload of each drifted subpackage, not just the files that failed.
-Every file is checked against its sha256 as it's written, then renamed into
-place. The clean files come out identical to what was there, so you won't
-notice, but they are rewritten. Subpackages that verified clean aren't
-touched at all.
+Only the files that failed. The payload of each drifted subpackage is
+unpacked into `.pkg-repair-staging` under the root, where every file is
+checked against its sha256. Each failed file is then copied next to its
+destination and renamed into place. Files that verified clean aren't
+touched, and the staging tree is removed afterwards.
+
+## Edited config files
+
+A file under `/etc` whose content differs from what the package shipped is
+your config. Install and upgrade keep it, and so does repair. It's not
+restored, even when other files of the same package are, and it says so:
+
+    warning: /etc/sudoers is edited and differs from the package; it is kept
+
+To go back to the shipped version, move your copy aside and repair: a
+missing file is restored. An `/etc` file with the shipped content but the
+wrong permission bits is drift, and is restored.
 
 A file that couldn't be read is a different matter. Verify has no verdict on
 it, so repair has no business overwriting it. It warns, and leaves it:
@@ -84,8 +95,7 @@ All global options apply; see pkg(1).
       /usr/share/man/man1/gzip.1
     repaired 2 file(s)
 
-The count is the files that had drifted, not every file the payload rewrote.
-Under `--dry-run`:
+The count is the files that were restored. Under `--dry-run`:
 
     gzip/bin: would restore 2 file(s)
       /usr/bin/zcat
@@ -138,12 +148,13 @@ Repair overwrites. When the drift might be deliberate, look first:
     pkg verify openssh --quiet
     pkg repair openssh --dry-run
 
-A config file you meant to change shows up as drift, and repair will happily
-put it back. That's what you asked for.
+A config file under `/etc` that you edited is kept, but an edit anywhere else
+is drift, and repair will happily put it back.
 
 ## Scripting
 
     pkg --json repair gzip --dry-run | jq '.repaired'
+    pkg --json repair sudo --dry-run | jq '.kept'
     pkg --json --yes repair gzip | jq '.repaired[].package'
 
 ## Watching what it found

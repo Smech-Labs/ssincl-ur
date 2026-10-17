@@ -52,7 +52,25 @@ A symlink: that it exists, that it's a symlink, and where it points\.
 A directory: that it exists and is a directory\.
 .RE
 .PP
-Ownership and timestamps aren't compared\. Manifests don't record timestamps
+Ownership and timestamps aren't compared\.
+
+.SS "Edited config files"
+.PP
+A file under \f[CR]/etc\f[R] whose content differs from what the package shipped is
+your config, not drift\. Install, upgrade, remove and pkg\-repair(1) all
+leave it alone, so verify doesn't count it as a failure either\. It isn't
+quiet about it, though\. Each one gets a \f[CR]KEPT\f[R] line, which \f[CR]\-\-quiet\f[R] still
+shows, and a warning on stderr:
+.RS
+.PP
+.nf
+warning: /etc/sudoers is edited and differs from the package; it is kept
+.fi
+.RE
+.PP
+pkg\-format has no config\-file flag, so the \f[CR]/etc\f[R] prefix is the whole rule\.
+An \f[CR]/etc\f[R] file with the shipped content but different permission bits is
+still a \f[CR]mode\f[R] failure\. Manifests don't record timestamps
 at all, on purpose: if you want to know whether a file changed, you have to
 read its contents\. A timestamp can't tell you that\.
 
@@ -82,8 +100,8 @@ image to verify it offline\.
 Verify every installed package\. Takes no \f[I]name\f[R]\.
 .TP
 \f[B]\f[CB]\-\-quiet\f[B]\f[R]
-Only report the files that fail\. The \f[CR]ok\f[R] lines, and the header of a
-package with nothing failing, are left out\.
+Only report the files that fail or are kept\. The \f[CR]ok\f[R] lines, and the
+header of a package with nothing else, are left out\.
 .PP
 All global options apply; see pkg(1)\.
 
@@ -98,6 +116,8 @@ gzip/bin
   ok    l /usr/bin/gunzip
   FAIL  sha256 /usr/bin/zcat
   FAIL  missing /usr/share/man/man1/gzip\.1
+sudo/bin
+  KEPT  config /etc/sudoers
 .fi
 .RE
 .PP
@@ -124,6 +144,8 @@ The symlink points somewhere else\.
 .TP
 \f[B]\f[CB]io\f[B]\f[R]
 Couldn't be read, so no verdict\.
+.PP
+\f[CR]KEPT  config\f[R] is an edited \f[CR]/etc\f[R] file; see above\.
 .PP
 When anything failed, the command exits non\-zero and tells you what to do
 next:
@@ -164,15 +186,18 @@ error: verify: 3 of 47 files could not be read (permission?); re\-run as root
   "ok": false,
   "checked": 47,
   "failed": 2,
+  "kept": [ "/etc/gzip\.conf" ],
   "skipped": [],
   "packages": [ { "package": "gzip/bin",
-                  "problems": [ "FAIL  sha256 /usr/bin/zcat", \.\.\. ] } ]
+                  "problems": [ "FAIL  sha256 /usr/bin/zcat", \.\.\. ],
+                  "kept": [ "/etc/gzip\.conf" ] } ]
 }
 .fi
 .RE
 .PP
 Here \f[CR]ok\f[R] is the verification result, not whether the command ran\. Only
-failing lines go in \f[CR]problems\f[R]\. \f[CR]skipped\f[R] carries the set members that
+failing lines go in \f[CR]problems\f[R]\. \f[CR]kept\f[R] lists the edited config files, which
+don't count toward \f[CR]failed\f[R]\. \f[CR]skipped\f[R] carries the set members that
 weren't verified, one note each, the same lines stderr gets\.
 
 .SH "EXAMPLES"
@@ -257,14 +282,11 @@ pkg \-\-json verify coreutils \e
 .fi
 .RE
 
-.SS "Config drift, or tampering?"
-.PP
-A changed binary is worth a closer look\. A changed config file usually isn't\.
-That's what config files are for\. So filter those out first:
+.SS "Just the edited config"
 .RS
 .PP
 .nf
-pkg verify openssh \-\-quiet | grep \-v \(aq /etc/\(aq
+pkg \-\-json verify \-\-all | jq \-r \(aq\.kept[]\(aq
 .fi
 .RE
 
@@ -289,7 +311,8 @@ pkg \-vvv verify coreutils 2>&1 | grep FAIL
 
 .SH "EXIT STATUS"
 .PP
-0 when every file verified\. 1 when any file failed, when a name isn't
+0 when every file verified, edited config files included\. 1 when any file
+failed, when a name isn't
 installed, or when no member of a named set is\.
 
 .SH "SEE ALSO"

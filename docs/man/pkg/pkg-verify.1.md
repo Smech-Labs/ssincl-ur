@@ -50,7 +50,21 @@ Each file gets one verdict, and the first check that fails decides it.
 - A symlink: that it exists, that it's a symlink, and where it points.
 - A directory: that it exists and is a directory.
 
-Ownership and timestamps aren't compared. Manifests don't record timestamps
+Ownership and timestamps aren't compared.
+
+## Edited config files
+
+A file under `/etc` whose content differs from what the package shipped is
+your config, not drift. Install, upgrade, remove and pkg-repair(1) all
+leave it alone, so verify doesn't count it as a failure either. It isn't
+quiet about it, though. Each one gets a `KEPT` line, which `--quiet` still
+shows, and a warning on stderr:
+
+    warning: /etc/sudoers is edited and differs from the package; it is kept
+
+pkg-format has no config-file flag, so the `/etc` prefix is the whole rule.
+An `/etc` file with the shipped content but different permission bits is
+still a `mode` failure. Manifests don't record timestamps
 at all, on purpose: if you want to know whether a file changed, you have to
 read its contents. A timestamp can't tell you that.
 
@@ -80,8 +94,8 @@ help.
 :   Verify every installed package. Takes no *name*.
 
 `--quiet`
-:   Only report the files that fail. The `ok` lines, and the header of a
-    package with nothing failing, are left out.
+:   Only report the files that fail or are kept. The `ok` lines, and the
+    header of a package with nothing else, are left out.
 
 All global options apply; see pkg(1).
 
@@ -94,6 +108,8 @@ One block per subpackage, one line per file:
       ok    l /usr/bin/gunzip
       FAIL  sha256 /usr/bin/zcat
       FAIL  missing /usr/share/man/man1/gzip.1
+    sudo/bin
+      KEPT  config /etc/sudoers
 
 The token after `ok` is the file type: `f`, `l` or `d`. The token after
 `FAIL` says why:
@@ -118,6 +134,8 @@ The token after `ok` is the file type: `f`, `l` or `d`. The token after
 
 `io`
 :   Couldn't be read, so no verdict.
+
+`KEPT  config` is an edited `/etc` file; see above.
 
 When anything failed, the command exits non-zero and tells you what to do
 next:
@@ -144,13 +162,16 @@ When every failure was unreadable:
       "ok": false,
       "checked": 47,
       "failed": 2,
+      "kept": [ "/etc/gzip.conf" ],
       "skipped": [],
       "packages": [ { "package": "gzip/bin",
-                      "problems": [ "FAIL  sha256 /usr/bin/zcat", ... ] } ]
+                      "problems": [ "FAIL  sha256 /usr/bin/zcat", ... ],
+                      "kept": [ "/etc/gzip.conf" ] } ]
     }
 
 Here `ok` is the verification result, not whether the command ran. Only
-failing lines go in `problems`. `skipped` carries the set members that
+failing lines go in `problems`. `kept` lists the edited config files, which
+don't count toward `failed`. `skipped` carries the set members that
 weren't verified, one note each, the same lines stderr gets.
 
 # EXAMPLES
@@ -199,12 +220,9 @@ picks the filesystem the paths are checked in:
     pkg --json verify coreutils \
       | jq -r '.packages[].problems[]' | awk '{print $3}'
 
-## Config drift, or tampering?
+## Just the edited config
 
-A changed binary is worth a closer look. A changed config file usually isn't.
-That's what config files are for. So filter those out first:
-
-    pkg verify openssh --quiet | grep -v ' /etc/'
+    pkg --json verify --all | jq -r '.kept[]'
 
 ## Fixing what it found
 
@@ -219,7 +237,8 @@ That's what config files are for. So filter those out first:
 
 # EXIT STATUS
 
-0 when every file verified. 1 when any file failed, when a name isn't
+0 when every file verified, edited config files included. 1 when any file
+failed, when a name isn't
 installed, or when no member of a named set is.
 
 # SEE ALSO
