@@ -1,0 +1,173 @@
+//! Metadata reads that do not depend on each other go out together.
+//!
+//! A client far from the repo pays a round trip per request in series, so
+//! what matters is overlap, not totals. The server here holds a gated request
+//! until its partner arrives; a client that sends them one after the other
+//! leaves the first waiting out the deadline, and the test sees it.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use repo_server::{PinSet, PublishItem};
+
+/// How long a gated request waits for its partner before giving up.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct Seen {
+    gates: Vec<(String, String)>,
+    paths: Vec<String>,
+    /// Gated paths that gave up on their partner.
+    stranded: Vec<String>,
+}
+
+/// Serves a tree, one thread per request. A request matching one side of a
+/// gate is answered only once a request matching the other side has arrived,
+/// or after [`PATIENCE`]. A side is a path pattern with at most one `*`.
+struct RendezvousServer {
+    base_url: String,
+    seen: Arc<(Mutex<Seen>, Condvar)>,
+}
+
+impl RendezvousServer {
+    fn new(root: PathBuf) -> Self {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
+        let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let seen: Arc<(Mutex<Seen>, Condvar)> = Arc::default();
+        let shared = seen.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let (root, seen) = (root.clone(), shared.clone());
+                std::thread::spawn(move || {
+                    let rel = req.url().trim_start_matches('/').to_string();
+                    let (lock, arrived) = &*seen;
+                    let gates = {
+                        let mut s = lock.lock().unwrap();
+                        s.paths.push(rel.clone());
+                        s.gates.clone()
+                    };
+                    arrived.notify_all();
+                    let partner = gates.iter().find_map(|(a, b)| {
+                        matches(a, &rel)
+                            .then(|| b.clone())
+                            .or_else(|| matches(b, &rel).then(|| a.clone()))
+                    });
+                    if let Some(partner) = partner {
+                        let (guard, wait) = arrived
+                            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, |s| {
+                                !s.paths.iter().any(|p| matches(&partner, p))
+                            })
+                            .unwrap();
+                        drop(guard);
+                        if wait.timed_out() {
+                            lock.lock().unwrap().stranded.push(rel.clone());
+                        }
+                    }
+                    let _ = match std::fs::read(root.join(&rel)) {
+                        Ok(b) => req.respond(tiny_http::Response::from_data(b)),
+                        Err(_) => req.respond(tiny_http::Response::empty(404)),
+                    };
+                });
+            }
+        });
+        Self { base_url, seen }
+    }
+
+    /// Start gating, forgetting every request so far.
+    fn arm(&self, gates: &[(&str, &str)]) {
+        let mut s = self.seen.0.lock().unwrap();
+        s.gates = gates.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        s.paths.clear();
+        s.stranded.clear();
+    }
+
+    fn stranded(&self) -> Vec<String> {
+        self.seen.0.lock().unwrap().stranded.clone()
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.seen.0.lock().unwrap().paths.clone()
+    }
+}
+
+fn matches(pattern: &str, path: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((head, tail)) => {
+            path.len() >= head.len() + tail.len() && path.starts_with(head) && path.ends_with(tail)
+        }
+        None => path == pattern,
+    }
+}
+
+fn item(name: &str, content: &[u8]) -> PublishItem {
+    let path = format!("/usr/bin/{name}");
+    let m = support::manifest_with_one_file(name, "1.0.0", &path, content);
+    let (m, bytes) = support::build_payload(m, &path, content);
+    support::publish_item(&m, &bytes)
+}
+
+fn publish(repo_root: &Path, items: &[PublishItem], consumes: Option<Vec<String>>) {
+    std::fs::create_dir_all(repo_root).unwrap();
+    let pins = PinSet { current: support::current_of(items), consumes, ..Default::default() };
+    support::publish_pinned(repo_root, items, pins, &support::RepoKey::fresh());
+}
+
+/// Base and Common on one server, Common layered over Base, both added to a
+/// fresh client whose cache starts empty.
+struct World {
+    tmp: tempfile::TempDir,
+    server: RendezvousServer,
+}
+
+impl World {
+    fn new(gates: &[(&str, &str)]) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let srv = tmp.path().join("srv");
+        publish(&srv.join("Base"), &[item("lower", b"from Base")], None);
+        publish(&srv.join("Common"), &[item("upper", b"from Common")], Some(vec!["Base".into()]));
+        std::fs::create_dir_all(tmp.path().join("repos.d")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("state")).unwrap();
+        let world = Self { server: RendezvousServer::new(srv.clone()), tmp };
+        for repo in ["Base", "Common"] {
+            let root = std::fs::read(srv.join(repo).join("metadata/1.root.json")).unwrap();
+            let url = format!("{}/{repo}", world.server.base_url);
+            let fingerprint = support::sha256_hex(&root);
+            let out = world.pkg(&["repo", "add", &url, "--fingerprint", &fingerprint]);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        // What `repo add` cached would answer the reads under test.
+        let _ = std::fs::remove_dir_all(world.tmp.path().join("cache"));
+        world.server.arm(gates);
+        world
+    }
+
+    fn pkg(&self, args: &[&str]) -> std::process::Output {
+        support::pkg_cmd()
+            .env("XDG_CACHE_HOME", self.tmp.path().join("cache"))
+            .arg("--repos-dir")
+            .arg(self.tmp.path().join("repos.d"))
+            .arg("--state-root")
+            .arg(self.tmp.path().join("state"))
+            .args(args)
+            .output()
+            .expect("run pkg")
+    }
+}
+
+// The consume edge that orders the chain lives in each repo's pin file, and
+// reading it costs that repo's whole walk. The repos do not depend on each
+// other, so neither do their walks.
+#[test]
+fn check_update_walks_every_repo_at_once() {
+    let world = World::new(&[("Base/metadata/timestamp.json", "Common/metadata/timestamp.json")]);
+    let out = world.pkg(&["check-update"]);
+    assert!(
+        matches!(out.status.code(), Some(0) | Some(100)),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
+}

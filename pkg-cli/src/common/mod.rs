@@ -757,7 +757,7 @@ fn label_srcs(ctx: &Ctx) -> Result<Vec<(String, RepoSrc)>, Error> {
     })
 }
 
-type ConsumesOf<'a> = dyn Fn(&RepoSrc) -> (Vec<String>, Option<pins::PinSource>) + 'a;
+type ConsumesOf<'a> = dyn Fn(&RepoSrc) -> (Vec<String>, Option<pins::PinSource>) + Sync + 'a;
 
 fn ordered_repo_srcs_with(
     ctx: &Ctx,
@@ -792,13 +792,30 @@ fn ordered_repo_srcs_with(
         let configured_names: std::collections::BTreeSet<&str> =
             ctx.configured.iter().map(|c| c.name.as_str()).collect();
         let mut cfgs = ctx.configured.clone();
-        for cfg in &mut cfgs {
-            let p = verbose::phase(format!("consumes {}", cfg.name));
-            let (attested, source) = consumes_of(&src_of_cfg(cfg)?);
-            match source {
-                Some(s) => p.done_with(format!("{} edge(s) [{s:?}]", attested.len())),
-                None => p.done_with(format!("{} edge(s)", attested.len())),
-            }
+        let srcs = cfgs.iter().map(src_of_cfg).collect::<Result<Vec<_>, _>>()?;
+        // Each repo's edge is its own round trips, so they are asked at once.
+        let edges: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = cfgs
+                .iter()
+                .zip(&srcs)
+                .map(|(cfg, src)| {
+                    scope.spawn(move || {
+                        let p = verbose::phase(format!("consumes {}", cfg.name));
+                        let (attested, source) = consumes_of(src);
+                        match source {
+                            Some(s) => p.done_with(format!("{} edge(s) [{s:?}]", attested.len())),
+                            None => p.done_with(format!("{} edge(s)", attested.len())),
+                        }
+                        attested
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("consumes worker panicked"))
+                .collect()
+        });
+        for (cfg, attested) in cfgs.iter_mut().zip(edges) {
             if let Some(kept) = attested_among_configured(&attested, &configured_names) {
                 cfg.consumes = kept;
             }
