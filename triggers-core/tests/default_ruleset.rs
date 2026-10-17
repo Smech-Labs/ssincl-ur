@@ -21,7 +21,7 @@ const TABLE: &[(&str, &[&str], &str, &[&str])] = &[
     ("systemctl-daemon-reexec", &["/usr/lib/systemd/systemd"], "/usr/bin/systemctl", &["daemon-reexec"]),
     ("ldconfig", &["/usr/lib*/lib*.so*"], "/usr/sbin/ldconfig", &[]),
     ("depmod", &["/usr/lib/modules/**"], "/usr/sbin/depmod", &["-a"]),
-    ("boot-manager-update", &["/usr/lib/kernels/**"], "/usr/bin/systemctl", &["start", "boot-manager-update.service"]),
+    ("boot-manager-update", &["/usr/lib/kernels/**", "/usr/lib/firmware/intel-ucode/**", "/usr/lib/firmware/amd-ucode/**"], "/usr/bin/systemctl", &["start", "boot-manager-update.service"]),
     ("systemd-sysusers", &["/usr/lib/sysusers.d/**"], "/usr/bin/systemd-sysusers", &[]),
     ("systemd-tmpfiles", &["/usr/lib/tmpfiles.d/**"], "/usr/bin/systemd-tmpfiles", &["--create"]),
     ("systemd-hwdb-update", &["/usr/lib/udev/hwdb.d/**"], "/usr/bin/systemd-hwdb", &["update"]),
@@ -310,6 +310,11 @@ fn boot_manager_update_starts_the_unit_for_a_kernel_image() {
     assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.erofs")));
     assert!(bm.matches_path(&PathBuf::from("/usr/lib/kernels/7.1.10-stable.meta")));
     assert!(!bm.matches_path(&PathBuf::from("/usr/lib/modules/7.1.10-stable/modules.dep")));
+    // boot-manager prepends microcode to every entry's initrd, so an update
+    // to it is a new initrd for every kept kernel.
+    assert!(bm.matches_path(&PathBuf::from("/usr/lib/firmware/intel-ucode/06-8e-09")));
+    assert!(bm.matches_path(&PathBuf::from("/usr/lib/firmware/amd-ucode/microcode_amd_fam19h.bin")));
+    assert!(!bm.matches_path(&PathBuf::from("/usr/lib/firmware/i915/kbl_dmc_ver1_04.bin")));
 
     assert_eq!(bm.command.program, "/usr/bin/systemctl");
     assert_eq!(

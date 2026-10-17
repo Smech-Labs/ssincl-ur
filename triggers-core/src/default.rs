@@ -36,10 +36,15 @@ pub fn default_ruleset() -> Vec<TriggerRule> {
             &["/usr/lib/modules"],
         ),
         // A unit, not the binary, and the sandbox describes the client:
-        // triggers.md, "Kernel images go to boot-manager".
+        // triggers.md, "Kernel images go to boot-manager". Microcode too: every
+        // entry's initrd starts with it.
         rule(
             "boot-manager-update",
-            &["/usr/lib/kernels/**"],
+            &[
+                "/usr/lib/kernels/**",
+                "/usr/lib/firmware/intel-ucode/**",
+                "/usr/lib/firmware/amd-ucode/**",
+            ],
             "/usr/bin/systemctl",
             &["start", "boot-manager-update.service"],
             &["/usr/lib/kernels"],

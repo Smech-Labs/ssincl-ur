@@ -17,6 +17,7 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/lib*/lib*.so*                       -> ldconfig
 /usr/lib/modules/**                       -> depmod -a
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
+/usr/lib/firmware/{intel,amd}-ucode/**    -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
 /usr/lib/udev/hwdb.d/**                   -> systemd-hwdb update
@@ -88,6 +89,8 @@ A kernel package delivers signed per-kernel images to `/usr/lib/kernels/<kver>.e
 It takes no per-match argument. `systemctl start` reads its operands as unit names, so appending a matched path would name a second unit; `update` reconciles against the whole of `/usr/lib/kernels` regardless of which image changed, and removals need it as much as installs.
 
 Watching `**` rather than `*` for the same reason `depmod` does: the images sit one level below the watched directory, and a single `*` matches the directory layer only.
+
+The same rule watches `/usr/lib/firmware/intel-ucode/**` and `/usr/lib/firmware/amd-ucode/**`. boot-manager prepends an early microcode cpio built from those two directories to every entry's initrd, on every initrd tier, so a microcode package update is a new initrd for every kept kernel. It is one rule with three watches rather than a second rule because the action is the same whole-system reconcile pass whichever path changed.
 
 **Online-only**, alongside `systemctl daemon-reload`: `systemctl start` needs a live service manager, and a tree that has never booted has none. Nothing is lost offline, because a composition seeds its own menu with `boot-manager update --offline` before the image is sealed.
 
