@@ -93,6 +93,10 @@ pub const DEFAULT_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 /// `timeout()` gives stall protection at full line rate instead.
 pub const DEFAULT_OVERALL_TIMEOUT_SECS: u64 = 1800;
 
+/// Idle connections an agent keeps per host: enough for the handful of
+/// metadata reads a command sends at once.
+const IDLE_CONNECTIONS_PER_HOST: usize = 8;
+
 /// A pooled agent for `url` that goes through whatever proxy applies to it,
 /// with the connect timeout and overall deadline below. For a caller that
 /// fetches repo files by path rather than through a store or client.
@@ -102,12 +106,17 @@ pub fn http_agent(url: &str) -> Result<ureq::Agent, Error> {
 
 /// No `timeout_read`: it throttles ureq body reads to ~KB/s. A connect
 /// timeout and the overall deadline bound a stall instead.
+///
+/// ureq keeps one idle connection per host by default, so every connection
+/// opened for requests sent together but the last was closed on return, and
+/// the next concurrent read paid a fresh handshake: two round trips.
 pub(crate) fn route_agent(route: &net_proxy::Route) -> ureq::Agent {
     route
         .apply(
             ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-                .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS)),
+                .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS))
+                .max_idle_connections_per_host(IDLE_CONNECTIONS_PER_HOST),
         )
         .build()
 }

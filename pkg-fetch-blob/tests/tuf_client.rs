@@ -2566,3 +2566,53 @@ fn threads_sharing_a_client_walk_the_chain_once() {
         assert_eq!(hits.iter().filter(|h| *h == once).count(), 1, "{once}: {hits:?}");
     }
 }
+
+/// A TCP relay in front of `upstream` that counts the connections made to it.
+fn counting_relay(upstream: &str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let upstream = upstream.trim_start_matches("http://").to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = accepted.clone();
+    thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { break };
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let server = std::net::TcpStream::connect(&upstream).unwrap();
+            let (mut c_in, mut s_out) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            thread::spawn(move || std::io::copy(&mut c_in, &mut s_out));
+            let (mut s_in, mut c_out) = (server, client);
+            thread::spawn(move || std::io::copy(&mut s_in, &mut c_out));
+        }
+    });
+    (base_url, accepted)
+}
+
+// The rotation probe and the early timestamp leave two connections behind.
+// Both stay pooled, so two reads sent together after the walk reuse them
+// instead of paying a handshake for the second.
+#[test]
+fn reads_sent_together_reuse_the_connections_the_walk_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let (relay, connections) = counting_relay(&server.base_url);
+
+    let client = TufClient::with_root_bytes(&relay, &root_bytes).unwrap();
+    let view = client.refresh().unwrap();
+    let opened = connections.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(opened, 2, "the probe and the timestamp went out together");
+
+    let sha = &view.target(CUR).unwrap().hashes["sha256"];
+    let (arrived, release) = server.hold(&format!("/metadata/{sha}.current.json"));
+    thread::scope(|s| {
+        let held = s.spawn(|| client.fetch_target_bytes(&view, CUR));
+        arrived.recv().unwrap();
+        client.fetch_target_bytes(&view, PINS_KEY).expect("pins");
+        release.send(()).unwrap();
+        held.join().unwrap().expect("current.json");
+    });
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), opened);
+}
