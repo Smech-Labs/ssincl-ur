@@ -923,17 +923,30 @@ fn remote_chain_repo(
     root_path: &std::path::Path,
     facet: repo::Facet,
 ) -> Result<(chain::ChainRepo, Vec<String>), Error> {
-    let (index, incomplete) = remote_index_one(&name, url, root_path, facet)?;
+    // Pins and sets hang off the same verified targets.json as the index, so
+    // they are fetched beside it rather than after it; the client's walk lock
+    // keeps the three to one chain refresh.
+    let (indexed, pins_bytes, sets_bytes) = std::thread::scope(|scope| {
+        let pins = scope.spawn(|| remote_pins_bytes(url, root_path));
+        let sets = scope.spawn(|| remote_sets_bytes(url, root_path));
+        let indexed = remote_index_one(&name, url, root_path, facet);
+        (
+            indexed,
+            pins.join().expect("pins worker panicked"),
+            sets.join().expect("sets worker panicked"),
+        )
+    });
+    let (index, incomplete) = indexed?;
     // The pin file is a hash-pinned target, so it and the consume edge it
     // carries arrive verified through the same signature chain as the
     // manifests. A repo that predates it falls back to the pointer-derived
     // current set and no edge.
-    let file = remote_pins_bytes(url, root_path)?
+    let file = pins_bytes?
         .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
     let pins = file.pins.unwrap_or_else(|| chain::pins_from_index(&index));
     let (consumes, stream) = (file.consumes, file.stream);
-    let sets = remote_sets_bytes(url, root_path)?
+    let sets = sets_bytes?
         .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
         .unwrap_or_default();
     Ok((

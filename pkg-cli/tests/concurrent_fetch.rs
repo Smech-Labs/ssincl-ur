@@ -171,3 +171,16 @@ fn check_update_walks_every_repo_at_once() {
     );
     assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
 }
+
+// Once targets.json is verified it names the pin file and the current set by
+// hash, and neither waits on the other.
+#[test]
+fn the_pin_file_is_asked_for_beside_the_index() {
+    let world = World::new(&[(
+        "Common/metadata/*.provisional_pins.json",
+        "Common/metadata/*.current.json",
+    )]);
+    let out = world.pkg(&["info", "upper"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
+}
