@@ -48,6 +48,12 @@ pub fn open_with_manifests<'r, 's>(
 /// never a partial one. `RepoIndex` implements it.
 pub trait ManifestSource {
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>>;
+
+    /// Every package a plan is about to ask `full` for, once, before the
+    /// first ask, so a remote source can fetch them together rather than
+    /// one round trip at a time. A hint: the default does nothing, and
+    /// `full` must answer the same whether or not it ran.
+    fn prefetch(&self, _wanted: &[&Selected]) {}
 }
 
 impl<'r, 's> Engine<'r, 's> {
