@@ -198,3 +198,13 @@ fn a_lower_repos_package_never_fetches_the_upper_repos_archive() {
     assert!(paths.iter().any(|p| p.starts_with("Base/pkgs/lower/")), "{paths:?}");
     assert!(!paths.iter().any(|p| p.ends_with(".archive.json")), "{paths:?}");
 }
+
+// Resolution names every package a plan installs before the engine asks for
+// the first whole manifest, so none of them waits on another's round trip.
+#[test]
+fn a_plans_manifests_are_asked_for_together() {
+    let world = World::new(&[("Base/pkgs/lower/*", "Common/pkgs/upper/*")]);
+    let out = world.pkg(&["install", "--dry-run", "lower", "upper"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
+}

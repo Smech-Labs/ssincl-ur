@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pkg_format::Manifest;
 use pkg_resolve::{RepoIndex, Selected};
@@ -50,16 +50,24 @@ impl<'a> FullManifests<'a> {
         })
     }
 
+    /// The keys `srcs[i]`'s root chain enrolled for targets, walked once.
+    fn keys_of(&self, i: usize) -> &Result<BTreeSet<String>, String> {
+        self.keys[i].get_or_init(|| match &self.srcs[i] {
+            (name, RepoSrc::Remote { url, root }) => {
+                super::chain_keys::url_targets_keys(name, url, root)
+                    .map(|k| k.into_iter().collect())
+                    .map_err(|e| e.to_string())
+            }
+            (_, RepoSrc::Local(_)) => Ok(BTreeSet::new()),
+        })
+    }
+
     /// Why `m`, read from `srcs[i]`, must not be installed, if it must not.
     fn refusal(&self, i: usize, m: &Manifest) -> Option<String> {
-        let (name, RepoSrc::Remote { url, root }) = &self.srcs[i] else {
+        let (name, RepoSrc::Remote { .. }) = &self.srcs[i] else {
             return None;
         };
-        let keys = self.keys[i].get_or_init(|| {
-            super::chain_keys::url_targets_keys(name, url, root)
-                .map(|k| k.into_iter().collect())
-                .map_err(|e| e.to_string())
-        });
+        let keys = self.keys_of(i);
         let who = format!(
             "{name}: {}/{} {}-{}",
             m.package.name, m.package.subpkg, m.package.version, m.package.release
@@ -115,7 +123,65 @@ impl<'a> FullManifests<'a> {
     }
 }
 
+/// Manifest GETs a prefetch keeps in flight. pkg-fetch-blob keeps as many
+/// idle connections per host, so each stream goes on reusing its own.
+const MANIFEST_STREAMS: usize = 8;
+
 impl pkg_install::ManifestSource for FullManifests<'_> {
+    /// Put every manifest the plan will ask [`full`](Self::full) for into
+    /// the target cache, [`MANIFEST_STREAMS`] at a time, and load the
+    /// signing keys of the repos they come from alongside. Each manifest is
+    /// still verified against its target entry on the way in; a failure here
+    /// only leaves `full` to fetch it again and report.
+    fn prefetch(&self, wanted: &[&Selected]) {
+        let mut jobs = Vec::new();
+        let mut repos = BTreeSet::new();
+        for selected in wanted {
+            let Some(key) = self.key(selected) else { continue };
+            let found = self.srcs.iter().enumerate().find_map(|(i, (_, src))| {
+                let RepoSrc::Remote { url, root } = src else { return None };
+                let (client, target) = current_entry(url, root, &key).ok()?;
+                Some((i, client, target?))
+            });
+            let Some((i, client, target)) = found else { continue };
+            repos.insert(i);
+            let cached = target
+                .hashes
+                .get("sha256")
+                .and_then(|sha| repo_layout::data_path(&super::cache::targets_dir(), sha).ok())
+                .is_some_and(|p| p.is_file());
+            if !cached {
+                jobs.push((client, key, target));
+            }
+        }
+        if jobs.is_empty() && repos.is_empty() {
+            return;
+        }
+        let p = verbose::phase(format!(
+            "prefetch {} manifest(s), {} stream(s)",
+            jobs.len(),
+            MANIFEST_STREAMS.min(jobs.len())
+        ));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for i in repos {
+                scope.spawn(move || self.keys_of(i));
+            }
+            for _ in 0..MANIFEST_STREAMS.min(jobs.len()) {
+                scope.spawn(|| {
+                    while let Some((client, key, target)) =
+                        jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        if let Err(e) = super::target_bytes_cached(client, key, target) {
+                            verbose::log(2, format!("prefetch {key}: {e}"));
+                        }
+                    }
+                });
+            }
+        });
+        p.done();
+    }
+
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
         let key = self.key(selected)?;
         // Every repo's current set before any archive: a key a later repo
@@ -195,19 +261,7 @@ fn read_one(
 /// down over the network; storing them is what keeps the second from
 /// repeating it.
 fn remote_bytes(url: &str, root: &Path, key: &str, lookup: Lookup) -> Result<Option<Vec<u8>>, Error> {
-    let client = tuf_client(url, root)?;
-    let view = client
-        .refresh()
-        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
-    // The current set is current.json's once the repo has rolled under the
-    // split, and targets.json then names no pkg-meta at all -- so asking the
-    // view alone sends every CURRENT manifest down the archive path, which is
-    // uncached and re-fetches on every call.
-    let current = super::tuf_current(url, root)?;
-    let target = current
-        .as_ref()
-        .and_then(|c| c.target(key))
-        .or_else(|| view.target(key));
+    let (client, target) = current_entry(url, root, key)?;
     let Some(target) = target else {
         // Not in the current set. An explicit-version or rollback install
         // resolves against archive.json, so a superseded manifest is there
@@ -224,7 +278,31 @@ fn remote_bytes(url: &str, root: &Path, key: &str, lookup: Lookup) -> Result<Opt
     // stores the bytes: an install of the same closure twice fetched every
     // manifest twice while this had its own copy of the read and none of the
     // write.
-    super::target_bytes_cached(&client, key, target).map(Some)
+    super::target_bytes_cached(&client, key, &target).map(Some)
+}
+
+/// `key`'s entry in one remote repo's current set, if it has one, and the
+/// client to fetch it with.
+fn current_entry(
+    url: &str,
+    root: &Path,
+    key: &str,
+) -> Result<(Arc<pkg_fetch_blob::TufClient>, Option<pkg_tuf::TargetFile>), Error> {
+    let client = tuf_client(url, root)?;
+    let view = client
+        .refresh()
+        .map_err(|e| Error::Resolve(format!("tuf refresh: {e}")))?;
+    // The current set is current.json's once the repo has rolled under the
+    // split, and targets.json then names no pkg-meta at all -- so asking the
+    // view alone sends every CURRENT manifest down the archive path, which is
+    // uncached and re-fetches on every call.
+    let current = super::tuf_current(url, root)?;
+    let target = current
+        .as_ref()
+        .and_then(|c| c.target(key))
+        .or_else(|| view.target(key))
+        .cloned();
+    Ok((client, target))
 }
 
 /// A superseded manifest, through the signed `archive.json` enumeration. Only
