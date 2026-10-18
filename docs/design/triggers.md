@@ -17,7 +17,6 @@ A trigger is `(watch-glob, command)`. After every package transaction (install, 
 /usr/lib*/lib*.so*                       -> ldconfig
 /usr/lib/modules/**                       -> depmod -a
 /usr/lib/kernels/**                       -> systemctl start boot-manager-update.service
-/usr/lib/firmware/{intel,amd}-ucode/**    -> systemctl start boot-manager-update.service
 /usr/lib/sysusers.d/**                    -> systemd-sysusers <conf>
 /usr/lib/tmpfiles.d/**                    -> systemd-tmpfiles --create <conf>
 /usr/lib/udev/hwdb.d/**                   -> systemd-hwdb update
