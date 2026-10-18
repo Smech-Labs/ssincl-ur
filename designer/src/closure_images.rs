@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use autobuilder_api::{ClosureImagesGcRequest, ComposeRequest, StageRepoName};
+use autobuilder_api::{ClosureImagesGcRequest, ComposeRequest, Job, JobKind, RunId, StageRepoName};
 use serde_json::{Value, json};
 
 use crate::config::{RegistrySet, TokenSource};
@@ -14,11 +14,12 @@ use crate::journal::Journal;
 use crate::layout::DataDirs;
 use crate::rows::Closure;
 
-/// The dispatcher half: the compositions it offers, a compose, a GC.
+/// The dispatcher half: the compositions it offers, a compose, a GC, a run's jobs.
 pub trait ComposeService: Send + Sync {
     fn compositions(&self) -> Result<Value, String>;
     fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String>;
     fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String>;
+    fn run_jobs(&self, run_id: &str) -> Result<Vec<Job>, String>;
 }
 
 impl ComposeService for DispatcherClient {
@@ -32,6 +33,9 @@ impl ComposeService for DispatcherClient {
     }
     fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String> {
         DispatcherClient::closure_images_gc(self, req).map_err(|e| e.to_string())
+    }
+    fn run_jobs(&self, run_id: &str) -> Result<Vec<Job>, String> {
+        self.list_jobs_for_run(&RunId::from(run_id)).map_err(|e| e.to_string())
     }
 }
 
@@ -58,6 +62,9 @@ impl ComposeService for LiveDispatcher {
     }
     fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String> {
         ComposeService::gc(&self.client()?, req)
+    }
+    fn run_jobs(&self, run_id: &str) -> Result<Vec<Job>, String> {
+        ComposeService::run_jobs(&self.client()?, run_id)
     }
 }
 
@@ -148,6 +155,72 @@ pub fn compositions(svc: &dyn ComposeService) -> Result<Value, Refusal> {
         .compositions()
         .map_err(|e| refuse(502, format!("dispatcher compositions: {e}")))?;
     Ok(json!({ "compositions": all }))
+}
+
+pub const LOG_TAIL_DEFAULT: u64 = 4096;
+pub const LOG_TAIL_MAX: u64 = 262_144;
+
+/// A compose run's job log: pkg's `{"error":..,"ok":false}` line, found
+/// wherever it sits, and the last `bytes` of the file. The error is pulled
+/// out because the install plan pkg dumps after it buries it from any tail.
+pub fn compose_log(svc: &dyn ComposeService, run_id: &str, bytes: Option<u64>) -> Result<Value, Refusal> {
+    if run_id.is_empty() {
+        return Err(refuse(400, "run_id is empty"));
+    }
+    let jobs = svc
+        .run_jobs(run_id)
+        .map_err(|e| refuse(502, format!("dispatcher jobs for run {run_id:?}: {e}")))?;
+    let Some(job) = jobs.into_iter().find(|j| j.kind == JobKind::Compose) else {
+        return Err(refuse(
+            404,
+            format!("run {run_id:?} has no compose job; a build's log is attempt_log_tail's"),
+        ));
+    };
+    let mut out = json!({
+        "run_id": run_id,
+        "job_id": job.id,
+        "composition": job.recipe,
+        "state": job.state,
+        "failure_kind": job.failure_kind,
+        "log_path": job.log_path,
+        "error": null,
+        "bytes_returned": 0,
+        "truncated": false,
+        "text": "",
+    });
+    let Some(log_path) = job.log_path.as_deref() else {
+        out["note"] = json!("job has no log_path recorded");
+        return Ok(out);
+    };
+    match read_compose_log(Path::new(log_path), bytes.unwrap_or(LOG_TAIL_DEFAULT).min(LOG_TAIL_MAX)) {
+        Ok((error, text, truncated)) => {
+            out["error"] = json!(error);
+            out["bytes_returned"] = json!(text.len());
+            out["truncated"] = json!(truncated);
+            out["text"] = json!(text);
+        }
+        Err(e) => out["note"] = json!(format!("{log_path}: {e}")),
+    }
+    Ok(out)
+}
+
+fn read_compose_log(path: &Path, bytes: u64) -> std::io::Result<(Option<String>, String, bool)> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let error = std::io::BufReader::new(&file).split(b'\n').find_map(|line| {
+        let line = line.ok()?;
+        let v: Value = serde_json::from_slice(&line).ok()?;
+        if v.get("ok") != Some(&Value::Bool(false)) {
+            return None;
+        }
+        v.get("error")?.as_str().map(str::to_string)
+    });
+    let size = file.metadata()?.len();
+    let start = size.saturating_sub(bytes);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok((error, String::from_utf8_lossy(&buf).into_owned(), start > 0))
 }
 
 /// `<url>/<closure>/<composition>`: where a composition of a closure's
@@ -389,6 +462,7 @@ mod tests {
         composes: Mutex<Vec<(String, ComposeRequest)>>,
         gcs: Mutex<Vec<ClosureImagesGcRequest>>,
         refuse: bool,
+        jobs: Vec<Job>,
     }
 
     impl ComposeService for Stub {
@@ -405,6 +479,12 @@ mod tests {
         fn gc(&self, r: &ClosureImagesGcRequest) -> Result<Value, String> {
             self.gcs.lock().unwrap().push(r.clone());
             Ok(json!({ "removed": [{ "composition": "live-usb", "build_id": "j-1" }] }))
+        }
+        fn run_jobs(&self, run_id: &str) -> Result<Vec<Job>, String> {
+            if self.refuse {
+                return Err(format!("unknown run {run_id}"));
+            }
+            Ok(self.jobs.clone())
         }
     }
 
@@ -566,5 +646,71 @@ mod tests {
     fn compositions_wraps_the_dispatcher_list() {
         let v = compositions(&Stub::default()).unwrap();
         assert_eq!(v["compositions"][0]["name"], "live-usb");
+    }
+
+    fn job(kind: &str, log_path: Option<&Path>) -> Job {
+        serde_json::from_value(json!({
+            "id": "01JOB", "run_id": "01RUN", "recipe": "live-usb", "kind": kind,
+            "state": "failed", "log_path": log_path.map(|p| p.display().to_string()),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn compose_log_lifts_pkgs_error_out_from_under_the_plan_dump() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("01JOB.log");
+        let plan = "  {\"name\": \"zstd\"},\n".repeat(400);
+        std::fs::write(
+            &log,
+            format!(
+                "worker: composing live-usb (disk)\n\
+                 {{\"error\":\"compose: backend error: needs --sysroot\\n\",\"ok\":false,\"version\":\"0.0.90\"}}\n\
+                 {{\n{plan}  \"ok\": true\n}}\n\
+                 /usr/bin/dispatch: publish: pkg compose failed for live-usb\n"
+            ),
+        )
+        .unwrap();
+        let svc = Stub { jobs: vec![job("build", None), job("compose", Some(&log))], ..Stub::default() };
+
+        let v = compose_log(&svc, "01RUN", Some(64)).unwrap();
+        assert_eq!(v["job_id"], "01JOB");
+        assert_eq!(v["composition"], "live-usb");
+        assert_eq!(v["state"], "failed");
+        assert_eq!(v["error"], "compose: backend error: needs --sysroot\n");
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["bytes_returned"], 64);
+        assert!(v["text"].as_str().unwrap().ends_with("pkg compose failed for live-usb\n"), "{v}");
+
+        let whole = compose_log(&svc, "01RUN", Some(LOG_TAIL_MAX + 1)).unwrap();
+        assert_eq!(whole["truncated"], false);
+        assert!(whole["text"].as_str().unwrap().starts_with("worker: composing"));
+    }
+
+    #[test]
+    fn compose_log_notes_a_missing_or_unreadable_log_and_refuses_a_build_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clean = tmp.path().join("clean.log");
+        std::fs::write(&clean, "{\"ok\":true}\n{\"ok\":false}\n").unwrap();
+        let ok = compose_log(&Stub { jobs: vec![job("compose", Some(&clean))], ..Stub::default() }, "01RUN", None)
+            .unwrap();
+        assert_eq!(ok["error"], Value::Null);
+        assert_eq!(ok["text"], "{\"ok\":true}\n{\"ok\":false}\n");
+
+        let none = compose_log(&Stub { jobs: vec![job("compose", None)], ..Stub::default() }, "01RUN", None).unwrap();
+        assert_eq!(none["note"], "job has no log_path recorded");
+        let gone = tmp.path().join("gone.log");
+        let missing =
+            compose_log(&Stub { jobs: vec![job("compose", Some(&gone))], ..Stub::default() }, "01RUN", None).unwrap();
+        assert!(missing["note"].as_str().unwrap().contains("gone.log"), "{missing}");
+        assert_eq!(missing["bytes_returned"], 0);
+
+        let build = Stub { jobs: vec![job("build", None)], ..Stub::default() };
+        let r = compose_log(&build, "01RUN", None).unwrap_err();
+        assert_eq!(r.status, 404);
+        assert!(r.message.contains("attempt_log_tail"), "{}", r.message);
+        assert_eq!(compose_log(&build, "", None).unwrap_err().status, 400);
+        let down = Stub { refuse: true, ..Stub::default() };
+        assert_eq!(compose_log(&down, "01RUN", None).unwrap_err().status, 502);
     }
 }

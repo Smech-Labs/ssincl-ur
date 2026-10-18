@@ -213,6 +213,17 @@ pub(crate) const TOOLS: &[Tool] = &[
         route: Some(|a| post(format!("{V1}/closures/{}/compose", enc(&req(a, "name")?)), a)),
     },
     Tool {
+        name: "compose_log_tail",
+        call: tool_compose_log_tail,
+        route: Some(|a| {
+            get(format!(
+                "{V1}/runs/{}/compose-log{}",
+                enc(&req(a, "run_id")?),
+                query(a, &["bytes"])
+            ))
+        }),
+    },
+    Tool {
         name: "closure_images",
         call: tool_closure_images,
         route: Some(|a| get(format!("{V1}/closures/{}/images", enc(&req(a, "name")?)))),

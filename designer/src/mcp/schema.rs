@@ -433,7 +433,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_compose",
                 "description":
-                    "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; follow the compose in the job log, then closure_images. An optional `patch` changes what the image installs, for trying a closure's app the composition does not name: TOML with only [packages.remove] and [packages.append], each taking `needed` and `excluded` arrays (removals first; a removal must appear literally in the descriptor's list, an append must be new). The dispatcher refuses a bad patch up front; the build's image.json records it as `patch` and its listing row says `patched`. See docs/design/image-store.md \"Closure images\".",
+                    "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; read the compose with compose_log_tail, then closure_images. An optional `patch` changes what the image installs, for trying a closure's app the composition does not name: TOML with only [packages.remove] and [packages.append], each taking `needed` and `excluded` arrays (removals first; a removal must appear literally in the descriptor's list, an append must be new). The dispatcher refuses a bad patch up front; the build's image.json records it as `patch` and its listing row says `patched`. See docs/design/image-store.md \"Closure images\".",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -445,6 +445,20 @@ pub(crate) fn tools_list_result() -> Value {
                         }
                     },
                     "required": ["name", "composition"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "compose_log_tail",
+                "description":
+                    "Read a compose run's dispatcher job log (the run_id closure_compose returns; any compose run works): the job's id, composition, state and log_path, `error` -- pkg's {\"error\":..,\"ok\":false} line, lifted out wherever it sits in the log, since the install plan pkg dumps after it buries it from any tail; null when the log has none -- and the last `bytes` of the log as `text` (default 4096, capped at 262144). A run with no compose job is refused; a build's log is attempt_log_tail's.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "run_id": { "type": "string" },
+                        "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 }
+                    },
+                    "required": ["run_id"],
                     "additionalProperties": false
                 }
             },
@@ -558,6 +572,7 @@ mod tests {
                 "recipe_lint",
                 "composition_list",
                 "closure_compose",
+                "compose_log_tail",
                 "closure_images",
                 "closure_image_inspect",
                 "closure_images_gc",

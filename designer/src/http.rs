@@ -372,6 +372,13 @@ pub fn handle_request(
                 Err(r) => r,
             });
         }
+        if let ["designer", "v1", "runs", run_id, "compose-log"] = segs.as_slice() {
+            let bytes = query_param(path, "bytes").and_then(|b| b.parse().ok());
+            return guarded(state, auth_header, Role::Viewer, |_c, st| match compose_service(st) {
+                Ok(svc) => closure_images_answer(crate::closure_images::compose_log(svc.as_ref(), run_id, bytes)),
+                Err(r) => r,
+            });
+        }
         if let ["designer", "v1", "closures", name, "images"] = segs.as_slice() {
             return guarded(state, auth_header, Role::Viewer, |_c, st| match image_dirs(st) {
                 Ok(dirs) => closure_images_answer(crate::closure_images::list(
@@ -3152,6 +3159,12 @@ mod tests {
         fn gc(&self, r: &autobuilder_api::ClosureImagesGcRequest) -> Result<Value, String> {
             Ok(json!({ "removed": [{ "composition": r.composition, "build_id": r.build_id }] }))
         }
+        fn run_jobs(&self, run_id: &str) -> Result<Vec<autobuilder_api::Job>, String> {
+            Ok(vec![serde_json::from_value(json!({
+                "id": "01JOB", "run_id": run_id, "recipe": "live-usb", "kind": "compose", "state": "failed",
+            }))
+            .unwrap()])
+        }
     }
 
     /// A state whose default registry `dev` publishes into `Common`, with a
@@ -3247,6 +3260,10 @@ mod tests {
         assert_eq!(one.body["manifest"]["total_bytes"], 7, "{}", one.body);
         let none = get(&st, "/designer/v1/closures/gnome/images/live-usb/j-9", Role::Viewer);
         assert_eq!(none.status, 404);
+        let log = get(&st, "/designer/v1/runs/01RUN/compose-log?bytes=10", Role::Viewer);
+        assert_eq!(log.status, 200, "{}", log.body);
+        assert_eq!(log.body["job_id"], "01JOB");
+        assert_eq!(log.body["note"], "job has no log_path recorded");
     }
 
     #[test]

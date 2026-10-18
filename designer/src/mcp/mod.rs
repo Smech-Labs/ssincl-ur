@@ -29,7 +29,7 @@ mod test_support;
 pub(crate) use attach::{seed_attach_upstream_as, tool_seed_attach_upstream};
 use images::{
     tool_closure_compose, tool_closure_image_inspect, tool_closure_images, tool_closure_images_gc,
-    tool_composition_list,
+    tool_composition_list, tool_compose_log_tail,
 };
 pub(crate) use journal_query::query_file as journal_query_file;
 pub(crate) use journal_query::tool_journal_query;
