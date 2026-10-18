@@ -73,11 +73,11 @@ pub fn run_at(
         }
         (goals, cr.index)
     };
-    let store: Box<dyn PayloadStore> = payload_store_for(ctx)?;
+    let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     // The index above carries no file lists; the engine takes those, and the
     // canonical bytes it identifies a package by, from here.
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let mut engine = pkg_install::Engine::open_full(
+    let engine = pkg_install::Engine::open_full(
         &ctx.state_root,
         &repo_idx,
         &manifests,
@@ -118,6 +118,23 @@ pub fn run_at(
         add_sets: expansion.set_roots.clone(),
         ..Default::default()
     };
+    // Pulled concurrently before extraction, as upgrade does: one after
+    // another, every payload of a fresh closure pays its own round trip.
+    drop(engine);
+    let staged = super::upgrade::prefetch_payloads(ctx, &*store, &plan)?;
+    let store: &(dyn PayloadStore + Sync) = match &staged {
+        Some(s) => s,
+        None => &*store,
+    };
+    let mut engine = pkg_install::Engine::open_full(
+        &ctx.state_root,
+        &repo_idx,
+        &manifests,
+        store,
+        rootfs.to_path_buf(),
+        proc_dir.to_path_buf(),
+    )
+    .map_err(Error::from)?;
     let p = verbose::phase("apply");
     let result = engine
         .apply_with(
@@ -133,6 +150,8 @@ pub fn run_at(
     println!("{}", render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
     crate::common::history::after_commit(ctx, &result);
+    // install keeps nothing staged: the prefetch's copies are installed now.
+    super::upgrade::reclaim_staged_quietly(ctx);
     Ok(())
 }
 

@@ -224,3 +224,49 @@ fn a_second_install_walks_no_root_it_already_holds() {
     let paths = world.server.paths();
     assert!(!paths.iter().any(|p| p.ends_with("/1.root.json")), "{paths:?}");
 }
+
+// A fresh closure's payloads are known once the plan is, and a client far
+// from the repo pays a round trip for each one it pulls on its own.
+#[test]
+fn an_installs_payloads_are_pulled_together() {
+    let _g = support::env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    support::set_cache_home(&tmp.path().join("cache"));
+    let srv = tmp.path().join("srv");
+    let items = [item("alpha", b"alpha bytes"), item("beta", b"beta bytes")];
+    publish(&srv.join("Base"), &items, None);
+    let server = RendezvousServer::new(srv.clone());
+    let blob = |i: &PublishItem| {
+        let sha = pkg_format::parse(&i.manifest_bytes).unwrap().payload.sha256;
+        format!("Base/data/{}/{}/{sha}", &sha[..2], &sha[2..4])
+    };
+    server.arm(&[(&blob(&items[0]), &blob(&items[1]))]);
+    let (state, rootfs, proc_dir) = (tmp.path().join("state"), tmp.path().join("rootfs"), tmp.path().join("proc"));
+    for d in [&state, &rootfs, &proc_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let ctx = support::ctx(
+        state.clone(),
+        srv.join("Base"),
+        vec![format!("{}/Base", server.base_url)],
+        vec![srv.join("Base/metadata/1.root.json")],
+    );
+    let args = pkg_cli::cli::InstallArgs {
+        specs: vec!["alpha".into(), "beta".into()],
+        dry_run: false,
+        force: false,
+    };
+    pkg_cli::cmd::install::run_at(&ctx, args, &rootfs, &proc_dir).expect("install");
+    assert_eq!(server.stranded(), Vec::<String>::new(), "{:?}", server.paths());
+    assert!(rootfs.join("usr/bin/alpha").exists() && rootfs.join("usr/bin/beta").exists());
+    let staged = pkg_cli::common::cache::blobs_dir(&state);
+    assert_eq!(files_under(&staged), Vec::<PathBuf>::new(), "staged copies of installed payloads stay");
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .flat_map(|e| if e.path().is_dir() { files_under(&e.path()) } else { vec![e.path()] })
+        .collect()
+}

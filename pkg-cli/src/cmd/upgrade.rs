@@ -87,7 +87,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 /// trip. A staging failure is NOT fatal: the bytes are still reachable
 /// through the original store, so apply proceeds and fetches them the old
 /// way rather than failing a transaction over an optimization.
-fn prefetch_payloads<'a>(
+pub(crate) fn prefetch_payloads<'a>(
     ctx: &Ctx,
     store: &'a (dyn PayloadStore + Sync),
     plan: &pkg_install::Plan,
@@ -383,6 +383,18 @@ pub(crate) fn apply_goals_with(
     // retry that is about to want them.
     reclaim_staged(ctx, run.keep_staged);
     refused.map_or(Ok(()), Err)
+}
+
+/// [`reclaim_staged`] without the stdout line, for a command whose operator
+/// never asked for anything to be staged.
+pub(crate) fn reclaim_staged_quietly(ctx: &Ctx) {
+    let (dropped, freed) = reclaim_installed(&ctx.state_root);
+    if dropped > 0 {
+        crate::common::verbose::log(
+            1,
+            format!("reclaimed {dropped} staged package(s), {}", crate::common::units::bytes(freed)),
+        );
+    }
 }
 
 /// Staged blobs whose bytes are now installed, dropped. Split out from
