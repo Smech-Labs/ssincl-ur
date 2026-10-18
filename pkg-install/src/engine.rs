@@ -141,6 +141,9 @@ impl<'r, 's> Engine<'r, 's> {
     }
 
     fn build_plan(&self, closure: Closure, relaxed: Vec<ResolutionError>) -> Result<Plan, Error> {
+        let incoming: Vec<&Selected> =
+            closure.install.iter().chain(closure.upgrade.iter().map(|(_, new)| new)).collect();
+        self.manifests.prefetch(&incoming);
         let fetches = derive_fetches(self.manifests, &closure)?;
         let estimated_disk = sum_fetch_bytes(&fetches);
         let gc_checks = self.scan_remove_blockers(&closure).blockers;

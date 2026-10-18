@@ -16,6 +16,11 @@ pub trait ManifestSource {
     /// produce one. Implementations must check that what they return really
     /// is that artifact -- `manifest.payload.sha256 == selected.digest`.
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>>;
+
+    /// Every package a plan is about to ask [`full`](Self::full) for, once,
+    /// before the first ask: a remote source pays a round trip per manifest
+    /// otherwise. A hint only -- `full` answers the same without it.
+    fn prefetch(&self, _wanted: &[&Selected]) {}
 }
 
 impl ManifestSource for RepoIndex {

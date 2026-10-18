@@ -384,3 +384,54 @@ fn a_same_digest_manifest_for_another_name_is_refused() {
     );
     assert!(!rootfs.path().join("usr/bin/hello").exists());
 }
+
+/// Records `prefetch` and `full` calls in order.
+struct Recording<'a>(&'a Source, std::cell::RefCell<Vec<String>>);
+
+impl ManifestSource for Recording<'_> {
+    fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
+        self.1.borrow_mut().push(format!("full {}", selected.id));
+        self.0.full(selected)
+    }
+
+    fn prefetch(&self, wanted: &[&Selected]) {
+        let mut ids: Vec<String> = wanted.iter().map(|s| s.id.to_string()).collect();
+        ids.sort();
+        self.1.borrow_mut().push(format!("prefetch {}", ids.join(" ")));
+    }
+}
+
+/// A remote source pays a round trip per `full`; told the whole incoming set
+/// up front, it can fetch them together.
+#[test]
+fn a_plan_hands_the_source_every_incoming_package_before_the_first_ask() {
+    let (a, b) = (b"#!/bin/sh\necho a\n", b"#!/bin/sh\necho b\n");
+    let (fa, _) = build_payload(manifest("alpha", "/usr/bin/alpha", a), "/usr/bin/alpha", a);
+    let (fb, _) = build_payload(manifest("beta", "/usr/bin/beta", b), "/usr/bin/beta", b);
+    let heads = RepoIndex::from_manifests([headless(&fa), headless(&fb)]);
+    let source = Source::of(&[fa, fb]);
+    let recording = Recording(&source, Default::default());
+    let store = MapStore::new();
+    let (state_root, rootfs, proc_dir) =
+        (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+    let engine = pkg_install::Engine::open_full(
+        state_root.path(),
+        &heads,
+        &recording,
+        &store,
+        rootfs.path().to_path_buf(),
+        proc_dir.path().to_path_buf(),
+    )
+    .unwrap();
+
+    engine
+        .plan(&[
+            Goal::Install(PackageSpec::any(PackageId::new("alpha", "bin"))),
+            Goal::Install(PackageSpec::any(PackageId::new("beta", "bin"))),
+        ])
+        .unwrap();
+
+    let calls = recording.1.into_inner();
+    assert_eq!(calls[0], "prefetch alpha/bin beta/bin", "{calls:?}");
+    assert_eq!(calls.iter().filter(|c| c.starts_with("prefetch")).count(), 1, "{calls:?}");
+}
