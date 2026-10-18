@@ -184,3 +184,17 @@ fn the_pin_file_is_asked_for_beside_the_index() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
 }
+
+// A package the lower repo carries currently is found in the upper repo's
+// current set or not at all; the upper repo's archive is for a superseded
+// build, and fetching it for every package below the top cost an install
+// several MiB and seconds before the first manifest.
+#[test]
+fn a_lower_repos_package_never_fetches_the_upper_repos_archive() {
+    let world = World::new(&[]);
+    let out = world.pkg(&["install", "--dry-run", "lower"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let paths = world.server.paths();
+    assert!(paths.iter().any(|p| p.starts_with("Base/pkgs/lower/")), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.ends_with(".archive.json")), "{paths:?}");
+}

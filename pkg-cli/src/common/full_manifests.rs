@@ -118,8 +118,14 @@ impl<'a> FullManifests<'a> {
 impl pkg_install::ManifestSource for FullManifests<'_> {
     fn full(&self, selected: &Selected) -> Option<Cow<'_, Manifest>> {
         let key = self.key(selected)?;
-        for (i, (name, src)) in self.srcs.iter().enumerate() {
-            match read_one(src, &key, selected) {
+        // Every repo's current set before any archive: a key a later repo
+        // carries currently is not worth an earlier repo's several-MiB
+        // archive.json, which one pass fetched for every package the first
+        // repo in the chain does not hold.
+        let passes = [Lookup::Current, Lookup::Archive];
+        let order = passes.iter().flat_map(|&p| self.srcs.iter().enumerate().map(move |s| (p, s)));
+        for (lookup, (i, (name, src))) in order {
+            match read_one(src, &key, selected, lookup) {
                 // The caller re-checks the digest; a repo answering for this
                 // key with another artifact is not this one, so keep looking
                 // rather than handing back the first hit.
@@ -141,14 +147,23 @@ impl pkg_install::ManifestSource for FullManifests<'_> {
     }
 }
 
+/// Which of a remote repo's enumerations a lookup may answer from.
+#[derive(Clone, Copy, PartialEq)]
+enum Lookup {
+    Current,
+    Archive,
+}
+
 /// One manifest from one repo, fully parsed. `Ok(None)` means this repo does
 /// not carry the key, which is ordinary in a chain.
 fn read_one(
     src: &RepoSrc,
     key: &str,
     selected: &Selected,
+    lookup: Lookup,
 ) -> Result<Option<Manifest>, Error> {
     let bytes = match src {
+        RepoSrc::Local(_) if lookup == Lookup::Archive => return Ok(None),
         RepoSrc::Local(dir) => match std::fs::read(dir.join(key)) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -161,7 +176,7 @@ fn read_one(
                 });
             }
         },
-        RepoSrc::Remote { url, root } => match remote_bytes(url, root, key)? {
+        RepoSrc::Remote { url, root } => match remote_bytes(url, root, key, lookup)? {
             Some(b) => b,
             None => return Ok(None),
         },
@@ -179,7 +194,7 @@ fn read_one(
 /// fetches no manifests at all, so the first apply reads each one it lays
 /// down over the network; storing them is what keeps the second from
 /// repeating it.
-fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Error> {
+fn remote_bytes(url: &str, root: &Path, key: &str, lookup: Lookup) -> Result<Option<Vec<u8>>, Error> {
     let client = tuf_client(url, root)?;
     let view = client
         .refresh()
@@ -197,8 +212,14 @@ fn remote_bytes(url: &str, root: &Path, key: &str) -> Result<Option<Vec<u8>>, Er
         // Not in the current set. An explicit-version or rollback install
         // resolves against archive.json, so a superseded manifest is there
         // and nowhere else.
+        if lookup == Lookup::Current {
+            return Ok(None);
+        }
         return archived_bytes(&client, url, root, key);
     };
+    if lookup == Lookup::Archive {
+        return Ok(None);
+    }
     // The same cache-first read the index build uses, which is also what
     // stores the bytes: an install of the same closure twice fetched every
     // manifest twice while this had its own copy of the read and none of the
