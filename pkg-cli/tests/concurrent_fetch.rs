@@ -1,4 +1,5 @@
-//! Metadata reads that do not depend on each other go out together.
+//! Metadata reads that do not depend on each other go out together, and a
+//! read the client already holds the answer to does not go out at all.
 //!
 //! A client far from the repo pays a round trip per request in series, so
 //! what matters is overlap, not totals. The server here holds a gated request
@@ -207,4 +208,19 @@ fn a_plans_manifests_are_asked_for_together() {
     let out = world.pkg(&["install", "--dry-run", "lower", "upper"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
+}
+
+// Which keys may sign a repo's packages comes from its whole root chain, and
+// a published root never changes: a second install asks only whether there
+// is a newer one.
+#[test]
+fn a_second_install_walks_no_root_it_already_holds() {
+    let world = World::new(&[]);
+    let out = world.pkg(&["install", "--dry-run", "lower"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    world.server.arm(&[]);
+    let out = world.pkg(&["install", "--dry-run", "lower"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let paths = world.server.paths();
+    assert!(!paths.iter().any(|p| p.ends_with("/1.root.json")), "{paths:?}");
 }

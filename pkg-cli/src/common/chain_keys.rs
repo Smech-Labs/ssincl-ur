@@ -48,7 +48,8 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
 /// install pinned at the newest root still holds packages the clerks before
 /// it signed, but those roots come from the mirror.
 fn full_chain_through(url: &str, anchor: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let chain = pkg_fetch_blob::fetch_root_chain(url).ok()?;
+    let cache = pkg_fetch_blob::MetadataCache::new(super::cache::metadata_dir());
+    let chain = pkg_fetch_blob::fetch_root_chain_cached(url, &cache).ok()?;
     let at = chain.iter().position(|r| r.as_slice() == anchor)?;
     (0..at).all(|k| vouched_by_successor(&chain[k], &chain[k + 1])).then_some(chain)
 }
