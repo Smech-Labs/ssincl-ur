@@ -1193,6 +1193,11 @@ pub fn submit_candidate_into_closure(
         &RedoMeta::default(),
         attribution,
     )?;
+    // The provenance belongs to this candidate: a reopen must not keep
+    // the previous submission's note (e.g. a stale branch-flag line).
+    if outcome.reopened {
+        journal.set_target_upstream(&outcome.target_id, upstream)?;
+    }
     Ok(SubmitOutcome {
         closure_id: outcome.closure_id,
         target_id: outcome.target_id,
@@ -1651,6 +1656,41 @@ upstream = "u2"
         // Cloned into a fresh candidate dir, not adopted in place.
         assert_ne!(out.candidate_dir, staged);
         assert!(out.candidate_dir.join("recipe.toml").is_file());
+    }
+
+    #[test]
+    fn submit_reopen_replaces_the_previous_upstream_note() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        j.insert_closure(&NewClosure {
+            name: "bumps".to_string(),
+            spec_path: String::new(),
+        })
+        .unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let submit = |version: &str, upstream: &str| {
+            std::fs::write(
+                src.join("recipe.toml"),
+                format!("[recipe]\nname = \"cb\"\nversion = \"{version}\"\nrelease = 1\n"),
+            )
+            .unwrap();
+            submit_candidate_into_closure(
+                &dirs,
+                &j,
+                "bumps",
+                "cb",
+                &src,
+                upstream,
+                &crate::model::Attribution::operator(),
+            )
+            .unwrap()
+        };
+        submit("84.0.0", "anitya\nbranch-flag: series-cross 83.0.0 -> 84.0.0");
+        let out = submit("84.2.0", "anitya");
+        assert!(out.reopened);
+        assert_eq!(j.get_target(&out.target_id).unwrap().unwrap().upstream, "anitya");
     }
 
     /// The exemption is exactly candidates/ -- anywhere else under the

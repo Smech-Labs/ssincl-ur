@@ -841,6 +841,17 @@ impl Journal {
         Ok(())
     }
 
+    pub fn set_target_upstream(&self, id: &TargetId, upstream: &str) -> Result<(), Error> {
+        let updated = self.conn.execute(
+            "UPDATE targets SET upstream = ?1, updated_at = ?2 WHERE id = ?3",
+            params![upstream, now_rfc3339(), id],
+        )?;
+        if updated == 0 {
+            return Err(Error::JournalInconsistent("target not found in set_target_upstream"));
+        }
+        Ok(())
+    }
+
     pub fn get_target(&self, id: &TargetId) -> Result<Option<Target>, Error> {
         self.conn
             .query_row(
