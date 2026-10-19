@@ -75,16 +75,28 @@ writes to /usr at runtime breaks the immutability contract.
 write to /var/cache or /run, never to /usr. Reject upstream
 defaults that put state in /usr/share/<app>/.
 
-### `etc-overlay-from-factory`. /etc is configuration overlay; the system works without it.
+### `stateless-etc`. /etc belongs to the administrator; the distribution writes nothing there.
 
-**Why:** factory templates ship in /usr/share/factory/<path>.
-tmpfiles populates /etc from factory on first boot if the file
-is absent. This means a fresh deploy needs no special seed step
-and `rm -rf /etc/<app>` is a recoverable mistake.
+**Why:** a vendor file in /etc is frozen the moment it lands. A
+later /usr ships a new default and the machine never sees it, and
+an image update has to three-way merge every such file. When /etc
+holds only what the admin wrote, an update replaces vendor
+defaults in /usr and has nothing in /etc to merge, and
+`rm -rf /etc/<app>` is a factory reset. This is Clear Linux OS's
+"stateless" model. [`stateless.md`](stateless.md) has the full
+rule, the examples, and the hard cases (nsswitch, nss_files,
+ld.so.cache, resolv.conf).
 
-**Applies to:** every config file in a recipe. Default config ->
-/usr/share/factory/. tmpfiles.d drop wires factory -> /etc.
-Never install directly to /etc.
+**Applies to:** every recipe. No payload path under /etc, no
+tmpfiles.d line targeting /etc (`C`, `L`, `f`, `d`, any type), no
+/usr/share/factory/etc. Programs read compiled-in defaults, then
+upstream's vendor dir (/usr/lib/..., /usr/share/...), then
+/usr/share/defaults/etc/<path>, with /etc consulted first as the
+override. Where upstream reads only /etc, carry the fallback
+patch. Generated caches go to /var/cache, never /etc. Machine
+identity (machine-id, host keys) and files a tool writes at the
+admin's request are the only other residents. Accounts are an
+open decision; see [`stateless.md`](stateless.md).
 
 ### `var-regenerable`. /var is regenerable runtime state.
 
@@ -417,8 +429,10 @@ consume this without re-signing every byte?* See
   See [`patches-unify-not-fork`](#patches-unify-not-fork),
   [`patch-header-rationale`](#patch-header-rationale).
 - **Recipes that install to /etc or /var directly.**
-  See [`etc-overlay-from-factory`](#etc-overlay-from-factory),
+  See [`stateless-etc`](#stateless-etc),
   [`var-regenerable`](#var-regenerable).
+- **Seeding /etc from tmpfiles or /usr/share/factory.**
+  See [`stateless-etc`](#stateless-etc).
 - **A service that writes to /usr at runtime.**
   See [`usr-immutable`](#usr-immutable).
 - **Recipes that ship sysvinit scripts "for compatibility."**
