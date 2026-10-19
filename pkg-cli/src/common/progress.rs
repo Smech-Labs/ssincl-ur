@@ -190,7 +190,8 @@ pub fn startup(text: String) {
     let (stop, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         for dots in (1..=3).cycle() {
-            paint_line(&format!("{text}{}", ".".repeat(dots)));
+            // Padded to the full three so the cursor holds one column.
+            paint_line(&format!("{text}{:<3}", ".".repeat(dots)));
             if rx.recv_timeout(SPIN_EVERY) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 return;
             }
