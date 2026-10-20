@@ -127,7 +127,46 @@ const SPECS: &[Spec] = &[
         glob: "/share/**",
         hint: "architecture-independent data belongs under /usr/share, not the root /share; force --prefix=/usr (a bare ${exec_prefix}/share leak)",
     },
+    Spec {
+        code: "run-dir",
+        glob: "/run/*/**",
+        hint: VOLATILE_HINT,
+    },
+    Spec {
+        code: "tmp-dir",
+        glob: "/tmp/*/**",
+        hint: VOLATILE_HINT,
+    },
+    Spec {
+        code: "var-tmp",
+        glob: "/var/tmp/*/**",
+        hint: VOLATILE_HINT,
+    },
+    Spec {
+        code: "dev-dir",
+        glob: "/dev/*/**",
+        hint: KERNEL_FS_HINT,
+    },
+    Spec {
+        code: "proc-dir",
+        glob: "/proc/*/**",
+        hint: KERNEL_FS_HINT,
+    },
+    Spec {
+        code: "sys-dir",
+        glob: "/sys/*/**",
+        hint: KERNEL_FS_HINT,
+    },
 ];
+
+// The bare mount points belong to the skeleton package; only content
+// under them is denied, so the globs need a segment past the root.
+const VOLATILE_HINT: &str = "/run, /tmp and /var/tmp are emptied at boot, so a packaged path there \
+     is gone after the first reboot; drop it with [package] exclude and create it at boot with a \
+     /usr/lib/tmpfiles.d drop or the unit's RuntimeDirectory=";
+
+const KERNEL_FS_HINT: &str = "/dev, /proc and /sys are kernel-populated mounts that hide anything \
+     packaged beneath them; drop it with [package] exclude (device nodes come from udev rules)";
 
 /// Top-level directories a package may ship into. Everything else at
 /// the filesystem root is a build whose install prefix resolved to the
@@ -652,6 +691,30 @@ mod tests {
         files.push(reg("/etc/foo.conf"));
         files.push(reg("/var/lib/foo/state"));
         let v = lint(&pkg(files));
+        assert!(v.is_empty(), "{v:?}");
+    }
+
+    // samba's waf INSTALL_DIRS shipped its --with-sockets-dir, /run/samba.
+    #[test]
+    fn volatile_and_kernel_trees_are_denied() {
+        let v = lint(&pkg(vec![
+            dir("/run/samba"),
+            dir("/run/libvirt/qemu"),
+            reg("/tmp/foo/x"),
+            dir("/var/tmp/foo"),
+            reg("/dev/foo"),
+            reg("/proc/foo"),
+            reg("/sys/foo"),
+        ]));
+        assert_eq!(
+            codes(&v),
+            vec!["dev-dir", "proc-dir", "run-dir", "run-dir", "sys-dir", "tmp-dir", "var-tmp"]
+        );
+    }
+
+    #[test]
+    fn bare_volatile_mount_points_are_clean() {
+        let v = lint(&pkg(vec![dir("/run"), dir("/tmp"), dir("/var/tmp"), dir("/dev")]));
         assert!(v.is_empty(), "{v:?}");
     }
 
