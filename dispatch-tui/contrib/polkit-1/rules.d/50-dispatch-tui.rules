@@ -14,8 +14,6 @@ polkit.addRule(function(action, subject) {
         "cve-watcher.service",
         "designer-api.service",
         "designer-run.service",
-        "dispatch-repo-mirror.service",
-        "dispatch-repo-mirror.timer",
         "dispatch-web.service",
         "dispatcher-init.service",
         "dispatcher.service",

@@ -18,8 +18,8 @@ const PROPERTIES: &str = "Id,Description,LoadState,ActiveState,SubState,\
 /// flag would do real work, possibly as root, outside its unit's sandbox.
 const VERSIONED: &[&str] = &[
     "bump-watcher", "cve-api", "cve-mcp", "cve-watcher", "designer", "designer-api",
-    "designer-mcp", "dispatch", "dispatch-cli", "dispatch-repo-mirror", "dispatch-web",
-    "license-api", "license-mcp", "license-opinion", "malware-api", "malware-mcp", "pkg",
+    "designer-mcp", "dispatch", "dispatch-cli", "dispatch-web", "license-api",
+    "license-mcp", "license-opinion", "malware-api", "malware-mcp", "pkg",
     "upstream-resolver-api", "upstream-resolver-mcp", "upstream-watcher",
 ];
 
