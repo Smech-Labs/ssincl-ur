@@ -4,7 +4,6 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
-pub mod mirror;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -2086,8 +2085,8 @@ fn copy_verified(src: &Path, dst: &Path, sha256: &str) -> Result<(), Error> {
 }
 
 /// Why `item` and its manifest name different packages, if they do. The
-/// path and current set go by the item, the resolve index and the mirror by
-/// the manifest. Our own builders make both from one manifest, so this is a
+/// path and current set go by the item, and the resolve index by the
+/// manifest. Our own builders make both from one manifest, so this is a
 /// sanity check, not a field-by-field audit.
 fn manifest_disagrees(item: &PublishItem, pkgs_p: &Path) -> Result<Option<String>, Error> {
     let m = pkg_format::parse(&item.manifest_bytes).map_err(|e| Error::Manifest {

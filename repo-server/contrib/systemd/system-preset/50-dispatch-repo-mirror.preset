@@ -1,4 +1,0 @@
-# Opt-in: needs /etc/dispatcher/repo-mirror.toml and an ssh key the repo
-# server accepts. systemctl enable --now dispatch-repo-mirror.timer
-disable dispatch-repo-mirror.timer
-disable dispatch-repo-mirror.service

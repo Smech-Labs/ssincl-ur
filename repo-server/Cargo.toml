@@ -9,22 +9,17 @@ description = "Static-files writer for the canonical repo layout in docs/design/
 
 [lib]
 
-[[bin]]
-name = "dispatch-repo-mirror"
-path = "src/bin/dispatch-repo-mirror.rs"
-
 [dependencies]
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs"] }
 repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }
 pkg-set = { path = "../pkg-set" }
 pkg-tuf = { path = "../pkg-tuf" }
-version-stamp = { path = "../version-stamp" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
