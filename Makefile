@@ -147,7 +147,7 @@ DOCDIR        ?= $(DATADIR)/doc/dispatcher
 BINS := dispatch dispatch-cli dispatch-tui dispatch-web designer \
         designer-api designer-mcp license-api license-mcp license-opinion cve-api cve-mcp \
         malware-api malware-mcp upstream-resolver-api upstream-resolver-mcp \
-        cve-watcher bump-watcher upstream-watcher repo-search dispatch-repo-mirror
+        cve-watcher bump-watcher upstream-watcher repo-search
 
 # The units the preset enables -- every unit the stack ships, watchers
 # included. A watcher decides its own scope from the topology rather than
