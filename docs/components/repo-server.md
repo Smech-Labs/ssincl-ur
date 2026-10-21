@@ -50,10 +50,8 @@ the difference.
 - **Depends on:** [`repo-layout`](repo-layout.md) (path + target-key
   helpers, `atomic_write`), `pkg-format` (manifest parse, the
   resolution-index format), `pkg-tuf` (roles, `Signer`, `current_set`),
-  `pkg-set` (`SetsJson` for `sets.json`), `version-stamp`
-  (`--version`). Notable
-  externals: `rustix` (`flock`), `sha2`, `serde_json`, `toml`. The
-  mirror shells out to `rsync` (and `ssh` via `-e`) at runtime.
+  `pkg-set` (`SetsJson` for `sets.json`). Notable externals:
+  `rustix` (`flock`), `sha2`, `serde_json`, `toml`.
 - **Depended on by:** `dispatcher` (`publisher_fs.rs` is a thin
   marshaller over `Repo`; `pin_reconcile.rs`, `sets_reconcile.rs`,
   `base_sync.rs`), `pkg-cli` (`pkg build` publishes into a local
@@ -180,17 +178,11 @@ pub enum Error { Io, Manifest, RootMissing,
                  TufFormat, RootRefused }
 ```
 
-`pub mod mirror` implements the push procedure: `Mirror { src, dst,
-rsh, state_dir, retention, streams, log }` with `run(force)` and the
-individual steps `lock`, `freeze` (-> `FrozenChain`), `push_content`,
-`verify`, `flip`, `delete` (-> `DeleteReport`); `MirrorConfig::parse`
-for the TOML config; `check_push_order` and `repo_identity` to refuse
-pushing a repo before one it consumes; `MirrorError`.
-
-Binary: `dispatch-repo-mirror` (the mirror CLI and timer entry;
-`contrib/` carries an example config and systemd units). The one-time
-`repo-backfill-custom` and `repo-backfill-archive` migrations were
-retired on 2026-09-27, once every repo had been migrated.
+No binary. The push to a mirror is `repo-sync`, kept in its own
+repository (`design/repo.md`, "Mirroring"); the `dispatch-repo-mirror`
+binary and `pub mod mirror` it replaced were removed on 2026-10-20. The
+one-time `repo-backfill-custom` and `repo-backfill-archive` migrations
+were retired on 2026-09-27, once every repo had been migrated.
 
 Expiry: a roll signs with real TTLs only on a public repo -- one whose
 newest root names a root key other than the signer. Every other repo keeps
@@ -308,8 +300,7 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
 
 Today: unit and integration tests under `tests/` cover publish,
 retract, pins, sets, current/archive, resolve-index, consistent
-snapshots, validate/gc, concurrent publishes and the
-mirror (to a local-path destination). No property-based or
+snapshots, validate/gc and concurrent publishes. No property-based or
 crash-recovery tests exist yet, and nothing exercises promotion.
 
 ## Acceptance criteria for stage-repo MVP
@@ -329,7 +320,7 @@ crash-recovery tests exist yet, and nothing exercises promotion.
       the current set (upgrade and downgrade symmetric) with no new
       artifact.
 - [ ] Coverage >=90%. Measured 2026-09-24: 79.6% lines overall;
-      `lib.rs` 83.4%, `mirror.rs` 90.4%, the three binaries near 0.
+      `lib.rs` 83.4% (before the mirror was removed).
 - [x] dispatcher's `FilesystemPublisher` migrated onto this crate;
       `publisher_fs.rs` is now a thin marshaller over `Repo`.
 
@@ -354,11 +345,6 @@ crash-recovery tests exist yet, and nothing exercises promotion.
 - [x] Consistent-snapshot layout written on every roll; a reader
       holding an older timestamp resolves its whole chain across
       later rolls (example test, not a property test).
-- [x] `dispatch-repo-mirror` binary implements the push procedure in
-      `design/repo.md`, "Mirroring" (freeze, content, verify, flip,
-      delete). Tests push to a local path, keep the previous chain
-      readable across a flip and refuse a flip onto an incomplete
-      destination; there is no concurrent publisher/reader loop test.
 - [ ] Output `rsync`-able to a static-files HTTP server and
       (optionally) any S3-compatible object store; HTTPS-fetchable
       via `pkg-fetch-blob`. The Ur Project does NOT depend on any

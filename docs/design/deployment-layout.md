@@ -45,24 +45,21 @@ single obstacle to all of it, so it is gone.
                                  license-api, license-mcp,
                                  cve-api, cve-mcp, malware-api, malware-mcp,
                                  upstream-resolver-api, upstream-resolver-mcp,
-                                 cve-watcher, bump-watcher, upstream-watcher, repo-search,
-                                 dispatch-repo-mirror
+                                 cve-watcher, bump-watcher, upstream-watcher, repo-search
 /usr/lib/systemd/system/         one unit per daemon, plus dispatcher-init.service,
                                  the client sockets (dispatcher.socket, designer-api.socket,
-                                 ...) and dispatch-repo-mirror.{service,timer}
+                                 ...)
 /usr/lib/systemd/system-preset/  one 50-<name>.preset per crate that ships a unit
 /usr/lib/sysusers.d/             dispatcher.conf
 /usr/lib/tmpfiles.d/             dispatcher.conf
 /usr/share/factory/etc/dispatcher/
                                  dispatch.toml, probes.toml, buildroot.toml
-/usr/share/dispatcher/           recipe-schema.json, dispatch-repo-mirror.example.toml,
-                                 agents/
+/usr/share/dispatcher/           recipe-schema.json, agents/
 
 /etc/dispatcher/                 seeded from the factory copies when absent
   dispatch.toml                  root:dispatch 0640   operator-owned, daemon reads only
   probes.toml                    root:dispatch 0644   per-probe build-flag policy
   buildroot.toml                 root:dispatch 0644   the build floor ([floor].base)
-  repo-mirror.toml               root:dispatch 0640   operator-written; which repos go public
 
 /var/lib/dispatcher/             dispatch:dispatch 0750
   topology.toml                  0600   machine-written
@@ -207,12 +204,10 @@ keys off a `watch_upstream`-enabled registry. A node whose topology names
 nothing for them to do runs them to no effect, which is why a default-off
 preset now only means the node does not do what it was installed to do.
 
-`dispatch-repo-mirror.timer` is `disable`d for the same reason, and more so: it
-publishes. It pushes the repos `/etc/dispatcher/repo-mirror.toml` lists to the
-public repo server over rsync (see [`repo.md`](repo.md), "Mirroring"), so which
-repos go public is an edit to that file, never a side effect of a repo existing.
-Its ssh key and the server's host key live in `/var/lib/dispatcher/keys/`, and
-its ledger under `state/dispatch-repo-mirror/`.
+This package ships nothing that publishes to the public repo server. That push
+is `repo-sync`, kept in its own repository and configured in
+`/etc/repo-sync/` (see [`repo.md`](repo.md), "Mirroring"), so which repos go
+public is an edit to a job file, never a side effect of a repo existing.
 
 ## First-run provisioning
 
