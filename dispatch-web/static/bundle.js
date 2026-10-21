@@ -4844,7 +4844,7 @@
         `/api/v1/registries/${encodeURIComponent(registryName)}/recipes/${encodeURIComponent(recipeName)}`,
       );
       clear(slot);
-      slot.appendChild(renderRecipeDetail(d));
+      slot.appendChild(renderRecipeDetail(d, registryName));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -4852,8 +4852,43 @@
     return root;
   }
 
-  function renderRecipeDetail(d) {
+  // The stage repos that realize a registry, primary first, as
+  // [{registry, repo}] with repo named as /local/repos and ?repo= name
+  // it. The topology knows a repo by its root, /local/repos by its
+  // metadata dir; the two meet there.
+  async function registryRepos() {
+    const [layout, repos] = await Promise.all([
+      api("/api/v1/layout").catch(() => null),
+      fetchRepos(),
+    ]);
+    if (!layout || !repos.ok) return [];
+    const byMeta = new Map((repos.data.repos || []).map((r) => [r.metadata_dir, r.name]));
+    return (layout.repos || [])
+      .filter((r) => r.realizes && byMeta.has(`${r.root}/metadata`))
+      .sort((a, b) => Number(!!b.primary) - Number(!!a.primary))
+      .map((r) => ({ registry: r.realizes, repo: byMeta.get(`${r.root}/metadata`) }));
+  }
+
+  // A table cell filled in once `promise` yields a node, or "--".
+  function laterCell(promise) {
+    const el = h("span", { class: "fg-mute" }, "...");
+    promise
+      .then((node) => el.replaceWith(node || h("span", { class: "fg-mute" }, "--")))
+      .catch(() => el.replaceWith(h("span", { class: "fg-mute" }, "--")));
+    return el;
+  }
+
+  function renderRecipeDetail(d, registryName) {
     const wrap = h("div", { class: "recipe-detail" });
+    const nvr = `${d.name}-${d.version}-${d.release}`;
+    const pkgLink = registryRepos().then((pairs) => {
+      const hit = pairs.find((p) => p.registry === registryName);
+      return h(
+        "a",
+        { class: "id-package", href: nvrHref(d.name, d.version, d.release, hit && hit.repo) },
+        hit ? `${nvr} (${hit.repo})` : nvr,
+      );
+    });
     wrap.appendChild(
       h(
         "table",
@@ -4864,6 +4899,7 @@
           metaRow("name", d.name),
           metaRow("version", d.version),
           metaRow("release", String(d.release)),
+          metaRow("package", laterCell(pkgLink)),
           metaRow("patches", d.patches.length ? d.patches.join(", ") : "--"),
         ),
       ),
@@ -12053,6 +12089,19 @@
 
   function renderPackageDetail(d, name, version, release, build, repo, activeSubpkg, onSubpkgClick) {
     const wrap = h("div", { class: "packages-detail" });
+    const buildRepo = repo || firstRepoForBuild(build);
+    const recipeLink = registryRepos().then((pairs) => {
+      const hit = pairs.find((p) => p.repo === buildRepo);
+      if (!hit) return null;
+      return h(
+        "a",
+        {
+          class: "id-registry",
+          href: `#/registries/${encodeURIComponent(hit.registry)}/recipes/${encodeURIComponent(name)}`,
+        },
+        `${hit.registry} / ${name}`,
+      );
+    });
     wrap.appendChild(
       h(
         "table",
@@ -12063,6 +12112,7 @@
           metaRow("name", name),
           metaRow("version", version),
           metaRow("release", release),
+          metaRow("recipe", laterCell(recipeLink)),
           metaRow("subpackages", String(build.subpackages.length)),
           metaRow("metadata", d.metadata_dir),
         ),
