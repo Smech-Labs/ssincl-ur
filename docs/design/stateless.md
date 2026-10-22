@@ -71,7 +71,10 @@ Only things an administrator did, or a tool did on their behalf:
 
 Directories in `/etc` are created by whatever writes the first file in them,
 never shipped empty. Clear's systemd still shipped about fifteen empty `/etc`
-directories (`clearlinux-pkgs/systemd/etc_files`). We do not.
+directories (`clearlinux-pkgs/systemd/etc_files`). We do not. That holds for a
+directory whose mode protects what goes in it, too: `/etc/credstore` (0700),
+`/etc/wireguard` (0700), `/etc/polkit-1/rules.d` (0750). The admin who puts a
+secret or a rule there creates the directory with the mode it needs.
 
 ### Caches go to /var
 
@@ -81,10 +84,10 @@ regenerated there: `ld.so.cache`, `locale-archive`, the CA store, any
 `*.cache` a tool keeps under `/etc`. No exceptions. This needs a patch or a
 build option in every case where upstream hard-codes `/etc`.
 
-### Accounts are undecided
+### Accounts stay in /etc
 
-`passwd`, `group`, `shadow` and `gshadow` are the one place where this design
-has not picked an answer. The two options:
+`passwd`, `group`, `shadow` and `gshadow` stay in `/etc` (decided
+2026-10-21). Of the two options below, the first is the design:
 
 - **Stay in `/etc`, written by `systemd-sysusers`** from the
   `/usr/lib/sysusers.d/` drops packages ship. This is today's behaviour. It
@@ -102,10 +105,10 @@ has not picked an answer. The two options:
   (`clearlinux-pkgs/shadow/0008-Enable-stateless-usermod-command.patch`).
   `/etc/passwd` appears only when an admin runs `useradd`.
 
-One fact that bears on the choice: `nss-systemd` already synthesizes `root`
-and `nobody` when no file defines them, so a system with neither `/etc/passwd`
-nor an alt file can still resolve both. Everything below is written to work
-under either option. Where a section depends on the choice, it says so.
+Clear's option is not taken: no `nss-altfiles`, no account files under
+`/usr/share/defaults/etc`, no shadow alt-file patches. `nss-systemd` still
+synthesizes `root` and `nobody` when no file defines them. Sections below that
+were written for either option say which one applies.
 
 ## Examples
 
@@ -187,8 +190,7 @@ same every time: try `/etc/<path>`, and if it doesn't exist, try
   for `ENCRYPT_METHOD`, `SYS_UID_MIN`, `USERGROUPS_ENAB` and the rest) and
   moved `SKEL_DIR` to `/usr/share/defaults/skel`
   (`clearlinux-pkgs/shadow/0003-stateless-configs.patch`). The `usermod`
-  alt-file patch belongs to the accounts decision and is needed only under
-  Clear's option.
+  alt-file patch is not needed: accounts stay in `/etc`.
 - **systemd's locale.conf and vconsole.conf.** localed and vconsole-setup read
   only `/etc`. Clear patched both to fall back
   (`clearlinux-pkgs/systemd/0031-add-stateless-for-locale-files-locale.conf-00-keyboa.patch`).
@@ -234,11 +236,9 @@ The parts that need care are the change detection (the reload check must
 watch both paths, and treat "the `/etc` file appeared" as a change) and making
 sure static binaries built against our glibc get it too.
 
-The vendor file's contents depend on the accounts decision. If accounts stay
-in `/etc`: `passwd: files systemd`, `group: files systemd`,
-`hosts: mymachines resolve [!UNAVAIL=return] files myhostname dns`, matching
-what systemd recommends. Under Clear's option, each account database gains
-`altfiles`.
+With accounts in `/etc`, the vendor file is `passwd: files systemd`, `group:
+files systemd`, `hosts: mymachines resolve [!UNAVAIL=return] files myhostname
+dns`, matching what systemd recommends. No database gains `altfiles`.
 
 ### The other nss_files databases
 
@@ -252,12 +252,11 @@ glibc spec) could leave `/etc`.
 
 Two consequences to decide on, not just copy:
 
-- The same hunk applies to `passwd`, `group`, `shadow` and `gshadow`. Under
-  Clear's accounts option that is wanted. If accounts stay in `/etc`, it is
-  a second, unmanaged path to account data: a stray
-  `/usr/share/defaults/etc/passwd` would start resolving users. Either
-  exclude the account databases from the fallback in the patch, or ship none
-  of those files and say so here. Prefer the exclusion. It fails closed.
+- The same hunk applies to `passwd`, `group`, `shadow` and `gshadow`. With
+  accounts in `/etc` that would be a second, unmanaged path to account data:
+  a stray `/usr/share/defaults/etc/passwd` would start resolving users. Our
+  patch excludes the account databases from the fallback (glibc 2.44-10). It
+  fails closed.
 - `/etc/hosts` with the fallback becomes a vendor file in `/usr`. With
   `myhostname` in nsswitch it can be omitted entirely: `localhost` and the
   machine's own name resolve without it. systemd's `f^ /etc/hosts` line goes
@@ -425,5 +424,5 @@ the store, so both copies are at hand. That report is all that is left of the
    dispatcher's `C /etc/dispatcher/*.toml` seeding
    ([`deployment-layout.md`](deployment-layout.md)) is a violation we wrote.
 5. The long tail, by inventory order. The lint becomes an error.
-6. The accounts decision, which can land at any point. Only the alt-file
-   patches and the nsswitch vendor file wait on it.
+6. The accounts decision: taken 2026-10-21, accounts stay in `/etc`. No
+   alt-file patches.
