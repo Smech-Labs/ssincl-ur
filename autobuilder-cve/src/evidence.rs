@@ -127,10 +127,29 @@ pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluat
         .map(str::to_string);
     let fix_ahead = min_version(same_line_fixes.iter().copied().filter(|f| fix_is_ahead(version, f)));
 
-    if let Some(r) =
-        known.iter().find(|r| r.status == Statement::Unaffected && r.covers(version))
-    {
+    // An unaffected entry starting on our own line is a carve-out for us.
+    // A broader one (starting on another line) yields to a fix on our line
+    // ahead of us: that fix exists because our line is affected, as with a
+    // bug backported into stable branches the broad entry predates.
+    let covering_unaffected: Vec<&EvidenceRow> = known
+        .iter()
+        .copied()
+        .filter(|r| r.status == Statement::Unaffected && r.covers(version))
+        .collect();
+    let own_line =
+        |r: &&&EvidenceRow| r.start.as_deref().is_some_and(|s| same_line(version, s, line_src));
+    if let Some(r) = covering_unaffected.iter().find(own_line) {
         return Evaluated { statement: Statement::Unaffected, fix: None, range: r.describe() };
+    }
+    if let Some(r) = covering_unaffected.first() {
+        return match &fix_ahead {
+            Some(f) => Evaluated {
+                statement: Statement::Affected,
+                fix: Some(f.clone()),
+                range: format!("{} overridden: our line is fixed only in {f}", r.describe()),
+            },
+            None => Evaluated { statement: Statement::Unaffected, fix: None, range: r.describe() },
+        };
     }
 
     let covering: Vec<&EvidenceRow> = known
@@ -158,7 +177,16 @@ pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluat
         return if !open && carried_fix.is_some() { fixed_on_line(range) } else { affected(range) };
     }
 
-    match rows.iter().find_map(|r| r.default_status) {
+    // Defaults only from entries that carry version data: a skipped `git`
+    // entry's default says nothing about version numbers. Affected wins a
+    // disagreement between entries.
+    let defaults: Vec<Statement> = known.iter().filter_map(|r| r.default_status).collect();
+    let default = if defaults.contains(&Statement::Affected) {
+        Some(Statement::Affected)
+    } else {
+        defaults.first().copied()
+    };
+    match default {
         Some(Statement::Affected) => {
             let range = "default affected".to_string();
             return if carried_fix.is_some() { fixed_on_line(range) } else { affected(range) };
@@ -326,12 +354,32 @@ mod tests {
     }
 
     #[test]
-    fn default_unaffected_and_unknown_sources() {
+    fn default_status_comes_only_from_entries_with_version_data() {
         let mut r = row(Unknown, None, None, false);
         assert_eq!(eval("1.0", &[r.clone()]).statement, Unknown);
+        // A skipped git entry's default (the kernel CNA writes unaffected)
+        // says nothing about version numbers.
         r.default_status = Some(Unaffected);
-        assert_eq!(eval("1.0", &[r]).statement, Unaffected);
+        assert_eq!(eval("1.0", &[r.clone()]).statement, Unknown);
+        let mut exact = row(Affected, Some("2.0"), Some("2.0"), true);
+        exact.default_status = Some(Unaffected);
+        assert_eq!(eval("1.0", &[r, exact.clone()]).statement, Unaffected);
+        let mut other = row(Affected, Some("3.0"), Some("3.0"), true);
+        other.default_status = Some(Affected);
+        assert_eq!(eval("1.0", &[exact, other]).statement, Affected, "affected wins");
         assert_eq!(eval("1.0", &[]).statement, Unknown);
+    }
+
+    #[test]
+    fn a_broad_unaffected_entry_yields_to_a_fix_ahead_on_our_line() {
+        let rows = [
+            row(Unaffected, Some("0"), Some("6.5"), false),
+            row(Unaffected, Some("6.1.78"), Some("6.1.*"), true),
+        ];
+        let e = eval("6.1.50", &rows);
+        assert_eq!((e.statement, e.fix.as_deref()), (Affected, Some("6.1.78")));
+        assert_eq!(eval("6.1.78", &rows).statement, Unaffected);
+        assert_eq!(eval("5.15.1", &rows).statement, Unaffected, "no fix named on 5.15");
     }
 
     #[test]

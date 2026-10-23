@@ -50,7 +50,8 @@ pub enum IdentityDecision {
 /// that kind.
 ///
 /// - `cpe`: `vendor:product`, lower-case; a full CPE 2.3 formatted string
-///   is accepted and reduced, but only for part `a`.
+///   is accepted and reduced for parts `a` and `o` (NVD files the kernel
+///   as `o:linux:linux_kernel`), never `h`.
 /// - `cna`: `vendor/product`, case-folded, whitespace runs collapsed.
 /// - `repo`: host and path, lower-case, without scheme, user, `www.`,
 ///   trailing `.git` or `/`; `git@host:path` is accepted.
@@ -64,7 +65,7 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
             let (vendor, product) = match lower.strip_prefix("cpe:2.3:") {
                 Some(rest) => {
                     let mut parts = rest.split(':');
-                    if parts.next()? != "a" {
+                    if !matches!(parts.next()?, "a" | "o") {
                         return None;
                     }
                     (parts.next()?.to_string(), parts.next()?.to_string())
@@ -414,7 +415,11 @@ mod tests {
         let n = |s| normalize_key(IdKind::Cpe, s);
         assert_eq!(n("Haxx:Curl").as_deref(), Some("haxx:curl"));
         assert_eq!(n("cpe:2.3:a:gnu:glibc:2.40:*:*:*:*:*:*:*").as_deref(), Some("gnu:glibc"));
-        assert_eq!(n("cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*"), None);
+        assert_eq!(
+            n("cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*").as_deref(),
+            Some("linux:linux_kernel")
+        );
+        assert_eq!(n("cpe:2.3:h:netapp:hci_compute_node:-:*:*:*:*:*:*:*"), None);
         assert_eq!(n("cpe:2.3:a:*:glibc:*"), None);
         assert_eq!(n("gnu:glibc:2.40"), None);
         assert_eq!(n("glibc"), None);
