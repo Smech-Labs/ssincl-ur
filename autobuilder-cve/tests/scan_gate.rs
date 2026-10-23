@@ -969,7 +969,7 @@ fn concurrent_open_of_an_old_journal_migrates_once() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, (1..=autobuilder_cve::SCHEMA_VERSION).collect::<Vec<_>>());
 }
 
 #[test]

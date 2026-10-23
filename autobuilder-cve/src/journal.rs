@@ -28,7 +28,7 @@ use crate::{
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -37,9 +37,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_line_specs.sql")),
     (5, include_str!("../migrations/0005_pkg_aliases.sql")),
     (6, include_str!("../migrations/0006_bump_requests.sql")),
+    (7, include_str!("../migrations/0007_vulnerability_data.sql")),
 ];
 
-const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 /// Open the journal at `path`, creating + migrating it if absent.
 pub fn open_or_init(path: &Path) -> Result<Connection, Error> {
@@ -1046,5 +1047,79 @@ mod tests {
         let ids: Vec<String> =
             matches(&conn, "bash", "5.1").unwrap().into_iter().map(|m| m.osv_id).collect();
         assert_eq!(ids, ["OSV-A", "OSV-B", "OSV-C"]);
+    }
+
+    #[test]
+    fn migration_7_carries_language_ecosystem_aliases_only() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )
+        .unwrap();
+        for (ver, sql) in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version, applied_at) VALUES (?1, 'then')",
+                params![ver],
+            )
+            .unwrap();
+        }
+        for (source, alias) in [
+            ("rust-tracing-subscriber", "tracing-subscriber"),
+            ("openssl", "openssl3"),
+            ("python-jinja2", "jinja2"),
+        ] {
+            conn.execute(
+                "INSERT INTO cve_pkg_aliases (source_name, alias, set_by, set_at)
+                 VALUES (?1, ?2, 'sofar', 't0')",
+                params![source, alias],
+            )
+            .unwrap();
+        }
+        for (pkg, eco) in [
+            ("tracing-subscriber", "crates.io"),
+            ("tracing-subscriber", "crates.io"),
+            ("openssl3", "Debian"),
+            ("jinja2", "PyPI"),
+            ("jinja2", "Alpine"),
+        ] {
+            conn.execute(
+                "INSERT INTO osv_vuln (osv_id, cve_aliases, pkg_name, ecosystem, refreshed_at)
+                 VALUES ('X', '', ?1, ?2, 'now')",
+                params![pkg, eco],
+            )
+            .unwrap();
+        }
+        apply_migrations(&conn).unwrap();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT source_name, id_kind, id_key, state, set_by FROM cve_pkg_identity
+                 ORDER BY source_name",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let s = |a: &str| a.to_string();
+        assert_eq!(
+            rows,
+            [
+                (s("python-jinja2"), s("osv"), s("PyPI/jinja2"), s("confirmed"), s("sofar")),
+                (
+                    s("rust-tracing-subscriber"),
+                    s("osv"),
+                    s("crates.io/tracing-subscriber"),
+                    s("confirmed"),
+                    s("sofar")
+                ),
+            ]
+        );
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }
