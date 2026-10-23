@@ -55,8 +55,10 @@ pub enum IdentityDecision {
 /// - `cna`: `vendor/product`, case-folded, whitespace runs collapsed.
 /// - `repo`: host and path, lower-case, without scheme, user, `www.`,
 ///   trailing `.git` or `/`; `git@host:path` is accepted.
-/// - `osv`: `Ecosystem/name` as given, trimmed (ecosystem names are case
-///   significant in OSV).
+/// - `osv`: `Ecosystem/name`, trimmed (ecosystem names are case
+///   significant in OSV). PyPI names are folded per PEP 503 (lower-case,
+///   runs of `-`, `_`, `.` to one `-`) and npm names lower-cased, so the
+///   same package meets whichever source spelled it.
 pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
     let raw = raw.trim();
     match kind {
@@ -104,9 +106,34 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
         IdKind::Osv => {
             let (eco, name) = raw.split_once('/')?;
             let (eco, name) = (eco.trim(), name.trim());
-            (!eco.is_empty() && !name.is_empty()).then(|| format!("{eco}/{name}"))
+            if eco.is_empty() || name.is_empty() {
+                return None;
+            }
+            let name = match eco {
+                "PyPI" => pep503(name),
+                "npm" => name.to_lowercase(),
+                _ => name.to_string(),
+            };
+            Some(format!("{eco}/{name}"))
         }
     }
+}
+
+fn pep503(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut sep = false;
+    for c in name.chars() {
+        if matches!(c, '-' | '_' | '.') {
+            sep = true;
+        } else {
+            if sep && !out.is_empty() {
+                out.push('-');
+            }
+            sep = false;
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
 }
 
 /// The `cna` key for a CNA `affected[]` vendor and product.
@@ -458,6 +485,10 @@ mod tests {
         let n = |s| normalize_key(IdKind::Osv, s);
         assert_eq!(n(" crates.io/serde ").as_deref(), Some("crates.io/serde"));
         assert_eq!(n("Go/github.com/a/b").as_deref(), Some("Go/github.com/a/b"));
+        assert_eq!(n("PyPI/Jinja2").as_deref(), Some("PyPI/jinja2"));
+        assert_eq!(n("PyPI/zope.Interface__x").as_deref(), Some("PyPI/zope-interface-x"));
+        assert_eq!(n("npm/@Babel/Core").as_deref(), Some("npm/@babel/core"));
+        assert_eq!(n("crates.io/Serde_JSON").as_deref(), Some("crates.io/Serde_JSON"));
         assert_eq!(n("serde"), None);
         assert_eq!(n("/serde"), None);
         assert_eq!(n("PyPI/"), None);
