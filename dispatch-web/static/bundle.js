@@ -10151,6 +10151,10 @@
   // prompts for a mandatory rationale, then POSTs to cve-api. Shared by the
   // target review overview and the CVE group-detail verdict form.
   function cveDecideBtn(g, status, label, cls, title, canned) {
+    // A recommendation for this verdict pre-fills its rationale; the
+    // curator still reads it and submits.
+    const rec = cveLatestRecommendation(g);
+    const prefill = rec && rec.status === status ? rec.rationale : "";
     return decideBtn(
       label,
       cls,
@@ -10162,9 +10166,12 @@
           fields: [
             {
               key: "rationale",
-              label: "rationale (required)",
+              label: prefill
+                ? `rationale (required; from ${rec.recommended_by}'s recommendation)`
+                : "rationale (required)",
               kind: "textarea",
               required: true,
+              value: prefill || undefined,
               canned: canned || undefined,
             },
           ],
@@ -10465,8 +10472,15 @@
     } else {
       cveState = cveStatusBadge(g.status);
       cveDetail = h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "group");
-      if (g.status === "Clean") {
-        cveFree = h("span", { class: "muted" }, "no CVEs");
+      if (g.status === "Clean" && (g.coverage === "Unmapped" || g.coverage === "Untracked")) {
+        cveState = cveCoverageBadge(g.coverage);
+        cveFree = h("span", { class: "muted", title: CVE_COVERAGE[g.coverage] }, "no CVE data for this package");
+      } else if (g.status === "Clean") {
+        cveFree = h(
+          "span",
+          { class: "muted" },
+          g.coverage === "Derived" ? "no CVEs (through unconfirmed identities)" : "no CVEs",
+        );
       } else {
         const n = (g.cve_ids || []).length;
         const summary =
@@ -13564,6 +13578,79 @@
     return (b.max_cvss || 0) - (a.max_cvss || 0);
   }
 
+  // The identity matcher (docs/design/vulnerability-data.md). A group it
+  // scanned carries the package's coverage and a count per tier; a
+  // schema-6 group carries neither and keeps the applicability views
+  // above until the cutover.
+  function cveIsV2(g) {
+    return !!g && g.coverage != null;
+  }
+  const CVE_V2_TIER = {
+    Confirmed: { cls: "applicable", label: "confirmed", title: "every source with version data says affected" },
+    Conflicting: { cls: "verify", label: "conflicting", title: "sources disagree: at least one says affected, another not -- read the evidence" },
+    Unversioned: { cls: "unversioned", label: "unversioned", title: "a record names the package but no source gives versions; blocks only when KEV-listed" },
+    NotAffected: { cls: "fixed", label: "not affected", title: "every source with version data says unaffected" },
+  };
+  const CVE_V2_TIER_RANK = { Confirmed: 3, Conflicting: 2, Unversioned: 1, NotAffected: 0 };
+  function cveV2TierBadge(tier) {
+    const t = CVE_V2_TIER[tier] || { cls: "unversioned", label: String(tier || "--"), title: "" };
+    return h("span", { class: `cve-tier cve-tier-${t.cls}`, title: t.title }, t.label);
+  }
+  // Wrong data is worse than missing data, and missing data is always
+  // visible: an unmapped package has no CVE data, which is not "clean".
+  const CVE_COVERAGE = {
+    Mapped: "a curator confirmed at least one identity",
+    Derived: "matched only through derived identities -- unconfirmed; a wrong mapping shows as a false positive",
+    Unmapped: "no identity ties this package to vulnerability records: no CVE data, not clean",
+    Untracked: "a curator recorded that it has no external identity (first-party)",
+  };
+  function cveCoverageBadge(coverage) {
+    if (!coverage) return h("span", { class: "muted", title: "scanned by the schema-6 matcher" }, "--");
+    return h(
+      "span",
+      { class: `cve-coverage cve-coverage-${String(coverage).toLowerCase()}`, title: CVE_COVERAGE[coverage] || "" },
+      String(coverage).toLowerCase(),
+    );
+  }
+  // confirmed / conflicting / unversioned for a v2 group, in one cell.
+  function cveTierCountsCell(g) {
+    const c = g.confirmed_count || 0;
+    const x = g.conflicting_count || 0;
+    const u = g.unversioned_count || 0;
+    return h(
+      "td",
+      { class: "mono", title: `${c} confirmed, ${x} conflicting, ${u} unversioned (KEV-listed)` },
+      h("span", { class: c ? "cve-tier-applicable" : "muted" }, String(c)),
+      " / ",
+      h("span", { class: x ? "cve-tier-verify" : "muted" }, String(x)),
+      " / ",
+      h("span", { class: u ? "cve-tier-unversioned" : "muted" }, String(u)),
+    );
+  }
+  // One source's statement on one vulnerability: the source name coloured
+  // by what it said, with the range and the identities behind it on hover.
+  // A statement through an identity no curator confirmed is marked "?".
+  function cveStatementChip(s) {
+    const ids = s.identities || [];
+    const unconfirmed = ids.some((i) => i.state !== "Confirmed");
+    const via = ids.map((i) => `${String(i.kind).toLowerCase()} ${i.key} (${String(i.state).toLowerCase()})`).join(", ");
+    const title =
+      `${String(s.statement).toLowerCase()}: ${s.range || "--"}` +
+      (s.fix ? `; fix ${s.fix}` : "") +
+      (via ? `\nvia ${via}` : "") +
+      (unconfirmed ? "\nidentity unconfirmed" : "");
+    return h(
+      "span",
+      { class: `cve-stmt cve-stmt-${String(s.statement).toLowerCase()}`, title },
+      s.source,
+      unconfirmed ? h("span", { class: "cve-unconfirmed" }, "?") : null,
+    );
+  }
+  function cveLatestRecommendation(g) {
+    const recs = g.recommendations || [];
+    return recs.length ? recs[recs.length - 1] : null;
+  }
+
   // -- Malware review (fourth ingest criterion) ---------------------
   //
   // Two screens. #/malware is the scan queue; #/malware/rules is where
@@ -14092,6 +14179,9 @@
   async function viewCveGroups() {
     const root = h("section");
     root.appendChild(h("h1", null, "CVE"));
+    root.appendChild(
+      h("p", { class: "note" }, h("a", { href: "#/cve/identities" }, "identity queue"), " -- unmapped packages and identities awaiting a curator"),
+    );
     const reviewSlot = h("div");
     const auditSlot = h("div");
     const exposureSlot = h("div");
@@ -14148,12 +14238,16 @@
       .filter((g) => g.status === "FixedOnBranch")
       .sort((a, b) => String(b.scanned_at).localeCompare(String(a.scanned_at)));
     const clean = groups.filter((g) => g.status === "Clean").length;
+    // A clean group whose package has no identity is "no data", not clean.
+    const noData = groups.filter(
+      (g) => g.status === "Clean" && (g.coverage === "Unmapped" || g.coverage === "Untracked"),
+    ).length;
     wrap.appendChild(
       h(
         "p",
         { class: "corpus-stats" },
         `groups: needs review ${open.length}  |  fixed on branch ${fixedOnBranch.length}` +
-          `  |  settled ${settled.length}  |  clean ${clean}  |  total ${groups.length}`,
+          `  |  settled ${settled.length}  |  clean ${clean - noData}  |  no CVE data ${noData}  |  total ${groups.length}`,
       ),
     );
     if (!open.length) {
@@ -14172,11 +14266,19 @@
           { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
           h("td", { class: "actions" }, cveGroupLink(g, "review")),
           h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
-          cveLiveCountCell(g),
+          h("td", null, cveCoverageBadge(g.coverage)),
+          cveIsV2(g) ? cveTierCountsCell(g) : cveLiveCountCell(g),
           h("td", null, cveSevBadge(g.max_severity)),
           h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
           h("td", null, cveKevCell(g.kev_count || 0)),
           h("td", { class: "mono" }, g.fixed_version || "--"),
+          h(
+            "td",
+            null,
+            g.has_recommendation
+              ? h("span", { class: "cve-rec", title: "a recommendation is attached; open the group to read it" }, "rec")
+              : h("span", { class: "muted" }, "--"),
+          ),
           whenCell(g.scanned_at),
         ),
       );
@@ -14184,7 +14286,7 @@
         licenseSection(
           "needs review",
           open.length,
-          ["", "package", "live / total", "highest sev", "highest epss", "kev", "fixed", "scanned"],
+          ["", "package", "coverage", "matches", "highest sev", "highest epss", "kev", "fixed", "rec", "scanned"],
           rows,
         ),
       );
@@ -14256,12 +14358,25 @@
           "tr",
           { class: e.kev || (e.epss_score || 0) > 0.5 ? "cve-flagged" : null },
           h("td", null, cveNvrCell(e.source_name, e.version, e.release, pkgMap)),
-          h("td", { class: "mono" }, (e.cve_aliases || []).join(", ") || e.osv_id),
+          h(
+            "td",
+            { class: "mono", title: (e.cve_aliases || []).join(", ") },
+            e.vuln_id || (e.cve_aliases || []).join(", ") || e.osv_id,
+          ),
+          h("td", null, e.tier ? cveV2TierBadge(e.tier) : h("span", { class: "muted", title: "schema-6 row" }, "--")),
           h("td", null, cveSevBadge(e.severity)),
           h("td", { class: "mono" }, cvePct(e.epss_score)),
           h("td", null, e.kev ? h("span", { class: "cve-kev" }, "KEV") : h("span", { class: "muted" }, "--")),
           h("td", { class: "mono" }, e.fixed_version || "--"),
-          h("td", { class: "muted" }, e.rebuild_proposed_at ? "proposed" : "--"),
+          h(
+            "td",
+            e.rebuild_proposed_at ? { class: "muted", title: `bump requested ${e.rebuild_proposed_at}` } : { class: "muted" },
+            e.rebuild_proposed_at
+              ? "requested"
+              : e.tier === "Confirmed" && e.fixed_version
+                ? h("span", { title: "cve-watcher requests the in-major bump on its next cycle, once the window allows" }, "pending")
+                : h("span", { title: "no automatic bump: no in-major fix, or not Confirmed -- a human acts" }, "--"),
+          ),
           whenCell(e.detected_at),
         ),
       );
@@ -14269,7 +14384,7 @@
       licenseSection(
         "post-promotion exposures",
         exposures.length,
-        ["package", "cve", "sev", "epss", "kev", "fixed", "rebuild", "detected"],
+        ["package", "vulnerability", "tier", "sev", "epss", "kev", "fixed", "bump", "detected"],
         rows,
       ),
     );
@@ -14294,6 +14409,7 @@
   }
 
   function renderCveGroupDetail(g) {
+    if (cveIsV2(g)) return renderCveGroupDetailV2(g);
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
     wrap.appendChild(
@@ -14455,6 +14571,486 @@
     }
     if (g.source_note) wrap.appendChild(h("p", { class: "note" }, g.source_note));
     return wrap;
+  }
+
+  // A group scanned by the identity matcher: per vulnerability the tier and
+  // what each source said, the package's identities and coverage, earlier
+  // rulings on the same vulnerabilities, and any recommendation.
+  function renderCveGroupDetailV2(g) {
+    const wrap = h("div", { class: "license-corpus" });
+    wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "corpus-stats" },
+        [
+          cveSevBadge(g.max_severity),
+          "  ",
+          cveStatusBadge(g.status),
+          "  |  coverage ",
+          cveCoverageBadge(g.coverage),
+          `  |  ${g.confirmed_count || 0} confirmed, ${g.conflicting_count || 0} conflicting, ` +
+            `${g.unversioned_count || 0} unversioned  |  CVSS ${cveCvss(g.max_cvss)}  |  EPSS ${cvePct(g.max_epss)}  |  `,
+          cveKevCell(g.kev_count || 0),
+          `  |  fixed ${g.fixed_version || "--"}`,
+        ],
+      ),
+    );
+    const rec = cveLatestRecommendation(g);
+    if (g.status !== "Clean") {
+      const form = renderCveVerdictForm(g);
+      if (rec && g.status === "NeedsReview") {
+        form.appendChild(
+          h(
+            "p",
+            { class: "note" },
+            "recommended: ",
+            cveStatusBadge(rec.status),
+            ` by ${rec.recommended_by}: `,
+            h("span", null, rec.rationale),
+          ),
+        );
+      }
+      wrap.appendChild(form);
+    }
+    const cves = (g.cves || []).slice();
+    const blocking = (c) => c.tier === "Confirmed" || c.tier === "Conflicting" || (c.tier === "Unversioned" && c.kev);
+    cves.sort(
+      (a, b) =>
+        Number(blocking(b)) - Number(blocking(a)) ||
+        (CVE_V2_TIER_RANK[b.tier] || 0) - (CVE_V2_TIER_RANK[a.tier] || 0) ||
+        Number(!!b.kev) - Number(!!a.kev) ||
+        (b.epss_score || 0) - (a.epss_score || 0) ||
+        (b.cvss_score || 0) - (a.cvss_score || 0),
+    );
+    const vulnRow = (c) => {
+      const aliases = (c.cve_aliases || []).filter((a) => a !== c.osv_id);
+      return h(
+        "tr",
+        { class: c.kev || (c.epss_score || 0) > 0.5 ? "cve-flagged" : null },
+        h(
+          "td",
+          { class: "mono", title: aliases.length ? `also ${aliases.join(", ")}` : null },
+          c.osv_id,
+          c.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
+        ),
+        h("td", null, cveV2TierBadge(c.tier)),
+        h(
+          "td",
+          null,
+          (c.statements || []).length
+            ? c.statements.map((st, i) => [i ? " " : null, cveStatementChip(st)])
+            : h("span", { class: "muted" }, "--"),
+        ),
+        h(
+          "td",
+          { class: "mono", title: [c.cvss_vector, c.cvss_source && `from ${c.cvss_source}`].filter(Boolean).join("\n") },
+          cveCvss(c.cvss_score),
+        ),
+        h(
+          "td",
+          { class: "mono", title: c.epss_percentile == null ? null : `percentile ${cvePct(c.epss_percentile)}` },
+          cvePct(c.epss_score),
+        ),
+        h("td", { class: "mono" }, c.fixed_version || "--"),
+        h(
+          "td",
+          null,
+          (c.refs || []).map((r, i) => [
+            i ? " " : null,
+            safeUrl(r.url)
+              ? h("a", { href: safeUrl(r.url), target: "_blank", rel: "noopener" }, r.type || "ref")
+              : h("span", { class: "muted", title: String(r.url || "") }, r.type || "ref"),
+          ]),
+        ),
+        h("td", { class: "muted cve-summary", title: c.summary }, c.summary),
+      );
+    };
+    const headers = ["vulnerability", "tier", "sources", "cvss", "epss", "fixed", "refs", "summary"];
+    const live = cves.filter(blocking);
+    const quiet = cves.filter((c) => !blocking(c));
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "sources: red affected, green unaffected, grey no version data; ",
+        h("span", { class: "cve-unconfirmed" }, "?"),
+        " marks a statement reached through an identity no curator has confirmed. Hover a source for its range.",
+      ),
+    );
+    wrap.appendChild(licenseSection("vulnerabilities", live.length, headers, live.map(vulnRow)));
+    if (quiet.length) {
+      const details = h("details", { class: "cve-fixed-tail" });
+      details.appendChild(h("summary", null, `${quiet.length} unversioned, not KEV-listed (not blocking)`));
+      details.appendChild(licenseSection("unversioned", quiet.length, headers, quiet.map(vulnRow)));
+      wrap.appendChild(details);
+    }
+    wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || []));
+    wrap.appendChild(renderCveLineEditor(g));
+    const prior = g.prior_rulings || [];
+    if (prior.length) {
+      const rows = prior.map((p) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "actions" }, h("a", { href: `#/cve/groups/${encodeURIComponent(p.group_id)}` }, p.version)),
+          h("td", null, cveStatusBadge(p.verdict.status)),
+          h("td", { class: "mono" }, (p.shared || []).join(", ")),
+          h("td", null, p.verdict.rationale),
+          h("td", { class: "muted" }, p.verdict.decided_by),
+          whenCell(p.verdict.decided_at),
+        ),
+      );
+      wrap.appendChild(
+        licenseSection(
+          "earlier rulings on the same vulnerabilities",
+          prior.length,
+          ["version", "verdict", "shared", "rationale", "by", "when"],
+          rows,
+        ),
+      );
+    }
+    const recs = g.recommendations || [];
+    if (recs.length) {
+      const rows = recs
+        .slice()
+        .reverse()
+        .map((r) =>
+          h(
+            "tr",
+            null,
+            h("td", null, cveStatusBadge(r.status)),
+            h("td", null, r.rationale),
+            h("td", { class: "muted" }, r.recommended_by),
+            whenCell(r.recommended_at),
+          ),
+        );
+      wrap.appendChild(
+        licenseSection("recommendations (advisory)", recs.length, ["recommends", "rationale", "by", "when"], rows),
+      );
+    }
+    const verdicts = g.verdicts || [];
+    if (verdicts.length) {
+      const rows = verdicts
+        .slice()
+        .reverse()
+        .map((v) =>
+          h(
+            "tr",
+            null,
+            h("td", null, cveStatusBadge(v.status)),
+            h("td", null, v.rationale),
+            h("td", { class: "muted" }, v.decided_by),
+            whenCell(v.decided_at),
+          ),
+        );
+      wrap.appendChild(
+        licenseSection("verdict history", verdicts.length, ["verdict", "rationale", "by", "when"], rows),
+      );
+    }
+    return wrap;
+  }
+
+  const CVE_ID_KINDS = [
+    ["cpe", "cpe", "NVD CPE vendor:product, e.g. haxx:curl or cpe:2.3:a:haxx:curl:*"],
+    ["cna", "cna", "CVE List vendor/product as the CNA writes it, e.g. haxx/curl"],
+    ["repo", "repo", "source repository, e.g. github.com/curl/curl"],
+    ["osv", "osv", "OSV ecosystem/name, e.g. crates.io/serde or PyPI/jinja2"],
+  ];
+
+  // What an identity would match for each scanned version of the package:
+  // the check before confirming a mapping. Read-only.
+  async function cveIdentityPreview(source, kind, key) {
+    const q = new URLSearchParams({ source_name: source, kind, key });
+    const rows = (await apiGet(`/cve/v1/identities/preview?${q.toString()}`)) || [];
+    if (!rows.length) return "no scanned version to preview against";
+    return rows
+      .map((r) => {
+        const ids = (r.matches || []).filter((m) => m.tier === "Confirmed").map((m) => m.vuln_id);
+        return `${r.version}: ${r.confirmed} confirmed of ${(r.matches || []).length}` +
+          (ids.length ? ` (${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ", ..." : ""})` : "");
+      })
+      .join("\n");
+  }
+
+  // Curator: confirm or reject one identity, with a mandatory note.
+  function cveIdentityDecideBtn(source, kind, key, decision) {
+    const confirm = decision === "confirm";
+    return decideBtn(
+      decision,
+      confirm ? "ok" : "no",
+      async () => {
+        const v = await modalForm({
+          title: `${decision} ${String(kind).toLowerCase()} ${key} for ${source}`,
+          submitLabel: decision,
+          danger: !confirm,
+          fields: [
+            {
+              key: "note",
+              label: "note (required)",
+              kind: "textarea",
+              rows: 3,
+              required: true,
+              canned: confirm
+                ? [{ text: "upstream project confirmed from its homepage and source repository", node: "upstream" }]
+                : [
+                    { text: "names a different product of the same name", node: "different product" },
+                    { text: "another package owns this key (monorepo / shared tarball)", node: "other owner" },
+                  ],
+              live: confirm ? () => cveIdentityPreview(source, String(kind).toLowerCase(), key) : undefined,
+            },
+          ],
+        });
+        if (!v) return false;
+        return apiPost("/cve/v1/identities/decide", {
+          source_name: source,
+          kind: String(kind).toLowerCase(),
+          key,
+          decision,
+          note: v.note.trim(),
+        });
+      },
+      undefined,
+      confirm
+        ? "Confirm: matches through this identity count as curator-backed. Shows what it matches before you submit."
+        : "Reject: the identity never matches and derivation never proposes it again for this package.",
+    );
+  }
+
+  // Curator: map a package to an identity directly (a confirmed row), with
+  // the preview of what it would match shown live under the key.
+  function cveMapIdentityBtn(source) {
+    return decideBtn(
+      "add identity",
+      "",
+      async () => {
+        const v = await modalForm({
+          title: `identity for ${source}`,
+          submitLabel: "confirm",
+          fields: [
+            { key: "kind", label: "kind", kind: "choice", options: CVE_ID_KINDS },
+            {
+              key: "key",
+              label: "key",
+              kind: "text",
+              mono: true,
+              required: true,
+              live: (vals) => (vals.key.trim() ? cveIdentityPreview(source, vals.kind, vals.key.trim()) : null),
+            },
+            { key: "note", label: "basis (required): what shows this is the package", kind: "textarea", rows: 3, required: true },
+          ],
+        });
+        if (!v) return false;
+        return apiPost("/cve/v1/identities/decide", {
+          source_name: source,
+          kind: v.kind,
+          key: v.key.trim(),
+          decision: "confirm",
+          note: v.note.trim(),
+        });
+      },
+      undefined,
+      "Confirm a new identity for this package: CVE records naming it then match.",
+    );
+  }
+
+  // Curator: record that a package has no external identity, or undo it.
+  function cveUntrackBtn(source, untracked) {
+    if (untracked) {
+      return decideBtn("track again", "", async () => {
+        const ok = await modalConfirm({
+          title: "track again",
+          message: `Treat ${source} as an upstream package again? With no identity it reads as unmapped.`,
+          confirmLabel: "track",
+        });
+        if (!ok) return false;
+        return apiDelete(`/cve/v1/packages/${encodeURIComponent(source)}/untrack`);
+      });
+    }
+    return decideBtn(
+      "untrack",
+      "",
+      async () => {
+        const v = await modalForm({
+          title: `untrack ${source}`,
+          submitLabel: "untrack",
+          fields: [
+            {
+              key: "rationale",
+              label: "rationale (required)",
+              kind: "textarea",
+              rows: 3,
+              required: true,
+              canned: [{ text: "first-party Ur Project tool; no upstream vulnerability records exist", node: "first party" }],
+            },
+          ],
+        });
+        if (!v) return false;
+        return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/untrack`, { rationale: v.rationale.trim() });
+      },
+      undefined,
+      "Record that this package has no external identity, so it is untracked rather than unmapped.",
+    );
+  }
+
+  function cveIdentityStateBadge(state) {
+    const s = String(state || "").toLowerCase();
+    return h("span", { class: `cve-idstate cve-idstate-${s}` }, s);
+  }
+
+  // A package's identities with their state and basis; derived and proposed
+  // rows carry confirm / reject, a confirmed one reject.
+  function renderCveIdentities(source, coverage, identities) {
+    const rows = identities.map((i) =>
+      h(
+        "tr",
+        null,
+        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
+        h("td", { class: "mono" }, i.key),
+        h("td", null, cveIdentityStateBadge(i.state)),
+        h("td", { class: "muted" }, i.basis),
+        h("td", { class: "muted" }, i.set_by),
+        h(
+          "td",
+          { class: "actions" },
+          i.state !== "Confirmed" ? cveIdentityDecideBtn(source, i.kind, i.key, "confirm") : null,
+          i.state !== "Rejected" ? cveIdentityDecideBtn(source, i.kind, i.key, "reject") : null,
+        ),
+      ),
+    );
+    const section = identities.length
+      ? licenseSection("identities", identities.length, ["kind", "key", "state", "basis", "by", ""], rows)
+      : h("div", { class: "license-section" }, h("h3", null, "identities (0)"));
+    section.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "coverage ",
+        cveCoverageBadge(coverage),
+        "  ",
+        cveMapIdentityBtn(source),
+        " ",
+        cveUntrackBtn(source, coverage === "Untracked"),
+      ),
+    );
+    return section;
+  }
+
+  // One page of an identity list, with a "more" button that appends the
+  // next page in place.
+  function cvePagedTable(title, firstPath, rowsOf, headers) {
+    const wrap = h("div", { class: "license-section" });
+    const head = h("h3", null, title);
+    const tbody = h("tbody");
+    const more = h("div", { class: "actions" });
+    let count = 0;
+    wrap.appendChild(head);
+    wrap.appendChild(h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, headers.map((x) => h("th", null, x)))), tbody));
+    wrap.appendChild(more);
+    const load = async (path) => {
+      clear(more);
+      const page = (await apiGet(path)) || {};
+      const rows = rowsOf(page);
+      rows.forEach((r) => tbody.appendChild(r));
+      count += rows.length;
+      head.textContent = `${title} (${count}${page.next_cursor ? "+" : ""})`;
+      if (!count) tbody.appendChild(h("tr", null, h("td", { class: "empty", colspan: String(headers.length) }, "none")));
+      if (page.next_cursor) {
+        const sep = firstPath.includes("?") ? "&" : "?";
+        more.appendChild(
+          h(
+            "button",
+            {
+              class: "act",
+              onclick: async (ev) => {
+                ev.currentTarget.disabled = true;
+                try {
+                  await load(`${firstPath}${sep}cursor=${encodeURIComponent(page.next_cursor)}`);
+                } catch (e) {
+                  more.appendChild(renderError(e));
+                }
+              },
+            },
+            "more",
+          ),
+        );
+      }
+    };
+    return { wrap, load: () => load(firstPath) };
+  }
+
+  const CVE_QUEUE_PAGE = 100;
+
+  // #/cve/identities: the curation queue. Unmapped packages first (they
+  // have no CVE data at all), then proposed rows (weak guesses that match
+  // nothing until confirmed), then derived rows (matching, unconfirmed).
+  async function viewCveIdentities() {
+    const root = h("section");
+    root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
+    root.appendChild(h("h1", null, "CVE identities"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "note" },
+        "A package matches vulnerability records only through its identities. Confirming or rejecting one is a curator decision; agents propose them with a stated basis. Confirm shows what the identity would match before you submit.",
+      ),
+    );
+    const idRow = (i) =>
+      h(
+        "tr",
+        null,
+        h("td", { class: "mono" }, i.source_name),
+        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
+        h("td", { class: "mono" }, i.key),
+        h("td", { class: "muted" }, i.basis),
+        h("td", { class: "muted" }, i.set_by),
+        h(
+          "td",
+          { class: "actions" },
+          cveIdentityDecideBtn(i.source_name, i.kind, i.key, "confirm"),
+          cveIdentityDecideBtn(i.source_name, i.kind, i.key, "reject"),
+        ),
+      );
+    const idHeaders = ["package", "kind", "key", "basis", "by", ""];
+    const sections = [
+      cvePagedTable(
+        "unmapped packages",
+        `/cve/v1/identities?queue=unmapped&limit=${CVE_QUEUE_PAGE}`,
+        (page) =>
+          (page.packages || []).map((name) =>
+            h(
+              "tr",
+              null,
+              h("td", { class: "mono" }, name),
+              h("td", { class: "actions" }, cveMapIdentityBtn(name), " ", cveUntrackBtn(name, false)),
+            ),
+          ),
+        ["package", ""],
+      ),
+      cvePagedTable(
+        "proposed (not matching)",
+        `/cve/v1/identities?state=proposed&limit=${CVE_QUEUE_PAGE}`,
+        (page) => (page.identities || []).map(idRow),
+        idHeaders,
+      ),
+      cvePagedTable(
+        "derived (matching, unconfirmed)",
+        `/cve/v1/identities?state=derived&limit=${CVE_QUEUE_PAGE}`,
+        (page) => (page.identities || []).map(idRow),
+        idHeaders,
+      ),
+    ];
+    for (const s of sections) {
+      const slot = h("div", { class: "license-corpus" }, s.wrap);
+      root.appendChild(slot);
+      try {
+        await s.load();
+      } catch (e) {
+        clear(slot);
+        slot.appendChild(renderError(e));
+      }
+    }
+    return root;
   }
 
   // Editor for the per-source branch-line projection (autobuilder-cve
@@ -16527,6 +17123,8 @@
       } else if (parts[0] === "cve") {
         if (parts.length >= 3 && parts[1] === "groups") {
           view = await viewCveGroupDetail(parts[2]);
+        } else if (parts.length >= 2 && parts[1] === "identities") {
+          view = await viewCveIdentities();
         } else {
           view = await viewCveGroups();
         }

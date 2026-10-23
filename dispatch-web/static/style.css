@@ -873,6 +873,31 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-tier-applicable { color: var(--fail); border-color: var(--fail); }
 .cve-tier-verify { color: var(--warn); border-color: var(--warn); }
 .cve-tier-fixed { color: var(--fg-mute); font-weight: 400; }
+/* Identity-matcher tiers reuse the two above: confirmed red, conflicting
+   amber. Unversioned (no source gave versions) is muted but not "fixed". */
+.cve-tier-unversioned { color: var(--fg-mute); border-style: dashed; }
+/* Coverage: an unmapped package has no CVE data -- amber, never green. */
+.cve-coverage { font-family: var(--mono); font-size: 0.85em; }
+.cve-coverage-mapped { color: var(--ok); }
+.cve-coverage-derived { color: var(--fg); }
+.cve-coverage-unmapped { color: var(--warn); font-weight: 600; }
+.cve-coverage-untracked { color: var(--fg-mute); }
+/* One chip per source in the group-detail source matrix, coloured by the
+   source's statement; "?" when the identity behind it is unconfirmed. */
+.cve-stmt {
+  font-family: var(--mono); font-size: 0.85em;
+  border: 1px solid var(--border); border-radius: 3px; padding: 0 0.3em;
+}
+.cve-stmt-affected { color: var(--fail); border-color: var(--fail); }
+.cve-stmt-unaffected { color: var(--ok); border-color: var(--ok); }
+.cve-stmt-unknown { color: var(--fg-mute); border-style: dashed; }
+.cve-unconfirmed { color: var(--warn); font-weight: 700; margin-left: 0.15em; }
+.cve-rec { font-family: var(--mono); color: var(--link); }
+.cve-idstate { font-family: var(--mono); }
+.cve-idstate-confirmed { color: var(--ok); }
+.cve-idstate-derived { color: var(--fg); }
+.cve-idstate-proposed { color: var(--warn); }
+.cve-idstate-rejected { color: var(--fg-mute); text-decoration: line-through; }
 /* "live / total" where the branch view suppressed some -- the reduction is
    the good news, so green. */
 .license-corpus .cve-live-reduced { color: var(--ok); font-weight: 600; }

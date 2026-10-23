@@ -1,0 +1,12 @@
+{
+ "path": "/cve/v1/identities?queue=unmapped&limit=100",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "packages": [
+   "ourtool",
+   "rust-foo"
+  ],
+  "next_cursor": "rust-foo"
+ }
+}

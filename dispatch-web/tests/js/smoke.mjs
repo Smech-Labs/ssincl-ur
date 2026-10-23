@@ -28,6 +28,7 @@ const ROUTES = [
   "#/compositions", "#/images", "#/reproducibility", "#/supply-chain",
   "#/topology", "#/license", "#/cve", "#/malware", "#/reference", "#/recipes/new",
   "#/closures/common-bumps", "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
+  "#/cve/identities", "#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/groups/01M51CVEV1GROUP0000000000B",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
@@ -214,6 +215,38 @@ async function main() {
   release();
   await slow;
   check(win.document.getElementById("main").textContent === alone, "race: the older #/builds painted over #/registries");
+
+  // CVE views read both group shapes: the identity matcher's and schema 6.
+  const has = (text, want, what) => check(text.includes(want), `${what}: missing ${JSON.stringify(want)}`);
+  let t = (await render(win, "#/cve")).textContent;
+  has(t, "no CVE data 1", "#/cve stats: an unmapped clean group is not counted clean");
+  has(t, "unmapped", "#/cve coverage column");
+  has(t, "rec", "#/cve recommendation badge");
+  has(t, "identity queue", "#/cve link to the queue");
+  has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
+  has(t, "requested", "#/cve exposure bump state");
+  const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
+  t = v2.textContent;
+  has(t, "conflicting", "v2 detail tier");
+  has(t, "1 unversioned, not KEV-listed (not blocking)", "v2 detail: non-blocking unversioned held back");
+  has(t, "recommended: ", "v2 detail recommendation");
+  has(t, "earlier rulings on the same vulnerabilities (1)", "v2 detail prior rulings");
+  has(t, "zlib:minizip", "v2 detail identities");
+  check(!t.includes("osv aliases"), "v2 detail still shows the alias editor");
+  const chips = v2.querySelectorAll("span.cve-stmt-unaffected");
+  check(chips.length === 1, `v2 detail: ${chips.length} unaffected source chips, want 1`);
+  check(v2.querySelectorAll("span.cve-unconfirmed").length >= 2, "v2 detail: derived identity not marked unconfirmed");
+  check(
+    !v2.querySelectorAll("a").some((a) => String(a.getAttribute("href")).startsWith("javascript:")),
+    "v2 detail linked a javascript: ref",
+  );
+  t = (await render(win, "#/cve/groups/01M51CVEV1GROUP0000000000B")).textContent;
+  has(t, "osv aliases", "v1 detail keeps the alias editor");
+  has(t, "affected", "v1 detail applicability tier");
+  t = (await render(win, "#/cve/identities")).textContent;
+  has(t, "unmapped packages (2+)", "identity queue: unmapped page with more");
+  has(t, "proposed (not matching) (1)", "identity queue: proposed");
+  has(t, "derived (matching, unconfirmed) (1)", "identity queue: derived");
 
   const d = win.__dw;
   check(d.safeUrl("javascript:alert(1)") === null, "safeUrl let javascript: through");

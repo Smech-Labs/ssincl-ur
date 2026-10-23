@@ -1,0 +1,19 @@
+{
+ "path": "/cve/v1/identities?state=derived&limit=100",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "identities": [
+   {
+    "source_name": "zlib",
+    "kind": "Cpe",
+    "key": "zlib:zlib",
+    "state": "Derived",
+    "basis": "dictionary references zlib.net",
+    "set_by": "cve-watcher",
+    "set_at": "2026-10-23T10:00:00.000Z"
+   }
+  ],
+  "next_cursor": null
+ }
+}
