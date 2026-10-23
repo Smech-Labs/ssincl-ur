@@ -28,7 +28,19 @@ pub struct EvidenceRow {
     pub default_status: Option<Statement>,
 }
 
+/// A bound that is a commit id, not a version: hex only, at least seven
+/// characters, with a letter unless it is a full 40-character id.
+pub fn is_commit_id(s: &str) -> bool {
+    s.len() >= 7
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+        && (s.len() == 40 || s.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+
 impl EvidenceRow {
+    fn commit_bounded(&self) -> bool {
+        [&self.start, &self.end].into_iter().flatten().any(|b| is_commit_id(b))
+    }
+
     fn bounded(&self) -> bool {
         self.start.is_some() || self.end.is_some()
     }
@@ -111,12 +123,16 @@ fn min_version<'a>(it: impl Iterator<Item = &'a str>) -> Option<String> {
 /// Order of rules: an `unaffected` carve-out covering us wins; then a
 /// covering affected range, unless it is bounded and a fix on our own line
 /// is at or below us (a higher line's range reaching down over a line
-/// that already fixed it); then the entry's `defaultStatus`; then, when
+/// that already fixed it); then the entry's `defaultStatus`, unless it
+/// contradicts bounded affected ranges (`Unknown`); then, when
 /// the source gave any bounds at all, we are outside them: `Unaffected`.
 /// A source with no bounds and no default says nothing: `Unknown`.
 pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluated {
-    let known: Vec<&EvidenceRow> =
-        rows.iter().copied().filter(|r| r.status != Statement::Unknown).collect();
+    let known: Vec<&EvidenceRow> = rows
+        .iter()
+        .copied()
+        .filter(|r| r.status != Statement::Unknown && !r.commit_bounded())
+        .collect();
     let same_line_fixes: Vec<&str> =
         named_fixes(&known).filter(|f| same_line(version, f, line_src)).collect();
     let carried_fix = same_line_fixes
@@ -186,7 +202,17 @@ pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluat
     } else {
         defaults.first().copied()
     };
+    // Nothing but bounded affected ranges plus a default of affected: the
+    // default contradicts the bounds the source wrote ("through 2.8.3").
+    let only_bounded_affected = known.iter().all(|r| r.status == Statement::Affected && r.end.is_some());
     match default {
+        Some(Statement::Affected) if only_bounded_affected => {
+            return Evaluated {
+                statement: Statement::Unknown,
+                fix: None,
+                range: format!("default affected contradicts {}", describe_all(&known)),
+            };
+        }
         Some(Statement::Affected) => {
             let range = "default affected".to_string();
             return if carried_fix.is_some() { fixed_on_line(range) } else { affected(range) };
@@ -364,10 +390,41 @@ mod tests {
         let mut exact = row(Affected, Some("2.0"), Some("2.0"), true);
         exact.default_status = Some(Unaffected);
         assert_eq!(eval("1.0", &[r, exact.clone()]).statement, Unaffected);
-        let mut other = row(Affected, Some("3.0"), Some("3.0"), true);
+        let mut other = row(Affected, Some("3.0"), None, false);
         other.default_status = Some(Affected);
         assert_eq!(eval("1.0", &[exact, other]).statement, Affected, "affected wins");
         assert_eq!(eval("1.0", &[]).statement, Unknown);
+    }
+
+    #[test]
+    fn a_default_contradicting_bounded_ranges_says_nothing() {
+        // Adobe/HPE/libexpat style: "affected <= 2.8.3", defaultStatus affected.
+        let mut through = row(Affected, None, Some("2.8.3"), true);
+        through.default_status = Some(Affected);
+        assert_eq!(eval("2.8.3", &[through.clone()]).statement, Affected);
+        let e = eval("2.9.0", &[through.clone()]);
+        assert_eq!(e.statement, Unknown, "{}", e.range);
+        // Beside an unaffected entry the default stands (the kernel's shape).
+        let mut fixed = row(Unaffected, Some("2.9.1"), None, false);
+        fixed.default_status = Some(Affected);
+        assert_eq!(eval("2.9.0", &[through.clone(), fixed.clone()]).statement, Affected);
+        assert_eq!(eval("2.9.1", &[through, fixed]).statement, Unaffected);
+    }
+
+    #[test]
+    fn a_commit_id_bound_is_no_version_data() {
+        assert!(is_commit_id("9cc451b91b74ba470fd72bd48c121e9f33d24c99"));
+        assert!(is_commit_id("008ea09e"));
+        assert!(is_commit_id("1234567890123456789012345678901234567890"));
+        for v in ["1.2.3", "20240101", "0", "abc", "2.0-rc1", "deadbee.1"] {
+            assert!(!is_commit_id(v), "{v}");
+        }
+        // libjxl CVE-2024-11403: "0.11.0 lessThan <commit>", default unaffected.
+        let mut r = row(Affected, Some("0.11.0"), Some("9cc451b91b74ba470fd72bd48c121e9f33d24c99"), false);
+        r.default_status = Some(Unaffected);
+        assert_eq!(eval("0.12.0", &[r.clone()]).statement, Unknown);
+        let bounded = row(Affected, None, Some("0.10.0"), false);
+        assert_eq!(eval("0.12.0", &[r, bounded]).statement, Unaffected);
     }
 
     #[test]
