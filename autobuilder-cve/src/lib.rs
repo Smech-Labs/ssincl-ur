@@ -34,10 +34,11 @@ pub use id::GroupId;
 pub use identity::{
     IdentityDecision, PkgIdentity, Recommendation, cna_key, coverage_for, decide_identity,
     identities_for, list_identities, matcher_v2, normalize_key, propose_identity,
-    recommend, recommendations_for, set_matcher_v2, set_untracked,
+    recommend, recommendations_for, set_matcher_v2, set_untracked, unmapped_packages,
+    vuln_packages,
 };
 pub use journal::{
-    CveMatch, SCHEMA_VERSION, add_alias, aliases_for, clear_line_spec, decide, get_group,
+    CveMatch, SCHEMA_VERSION, add_alias, prior_rulings, aliases_for, clear_line_spec, decide, get_group,
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
@@ -132,6 +133,17 @@ pub struct PkgAlias {
     pub set_by: String,
     /// RFC3339 UTC millisecond timestamp.
     pub set_at: String,
+}
+
+/// A verdict on another version of the same package that shares
+/// vulnerabilities with a group (see [`prior_rulings`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PriorRuling {
+    pub group_id: GroupId,
+    pub version: String,
+    /// The ids both groups carry.
+    pub shared: Vec<String>,
+    pub verdict: CveVerdict,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

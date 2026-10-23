@@ -25,7 +25,7 @@ use crate::model::{Applicability, Coverage, CveStatus, Severity, Tier, ecosystem
 use crate::version::{applicability, range_matches};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PkgAlias,
-    PromotionBlocked,
+    PriorRuling, PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
@@ -1221,6 +1221,46 @@ pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, 
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The latest verdict on each other version of the group's package that
+/// shares a vulnerability with it, newest version first: what was decided
+/// about the same CVEs before.
+pub fn prior_rulings(conn: &Connection, id: &GroupId) -> Result<Vec<PriorRuling>, Error> {
+    let Some(group) = get_group(conn, id)? else {
+        return Err(Error::GroupNotFound { id: id.to_string() });
+    };
+    let ids: BTreeSet<&String> = group.cve_ids.iter().chain(&group.vuln_ids).chain(&group.osv_ids).collect();
+    let mut stmt = conn.prepare(
+        "SELECT id FROM cve_groups WHERE source_name = ?1 AND id <> ?2
+           AND EXISTS (SELECT 1 FROM cve_verdicts v WHERE v.group_id = cve_groups.id)",
+    )?;
+    let others: Vec<GroupId> = stmt
+        .query_map(params![group.source_name, id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::new();
+    for oid in others {
+        let Some(other) = get_group(conn, &oid)? else { continue };
+        let shared: BTreeSet<String> = other
+            .cve_ids
+            .iter()
+            .chain(&other.vuln_ids)
+            .chain(&other.osv_ids)
+            .filter(|i| ids.contains(i))
+            .cloned()
+            .collect();
+        let Some(verdict) = other.verdicts.last().cloned() else { continue };
+        if !shared.is_empty() {
+            out.push(PriorRuling {
+                group_id: oid,
+                version: other.version,
+                shared: shared.into_iter().collect(),
+                verdict,
+            });
+        }
+    }
+    out.sort_by(|a, b| compare(&b.version, &a.version));
+    Ok(out)
 }
 
 fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Error> {

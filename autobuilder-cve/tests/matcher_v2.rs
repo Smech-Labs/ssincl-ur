@@ -297,3 +297,51 @@ fn cpe_search_prefers_exact_products_and_escapes_wildcards() {
     assert_eq!(autobuilder_cve::cpe_search(&conn, "o_b", 10).unwrap()[0].product, "foo_bar");
     assert!(autobuilder_cve::cpe_search(&conn, "  ", 10).unwrap().is_empty());
 }
+
+#[test]
+fn prior_rulings_show_verdicts_on_shared_cves_newest_first() {
+    let conn = journal();
+    confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
+    vuln(&conn, "CVE-2026-50", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-50", "nvd", "cpe", "zlib:zlib", "affected", None, Some("9.0"));
+    vuln(&conn, "CVE-2026-51", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-51", "nvd", "cpe", "zlib:zlib", "affected", Some("1.2"), Some("9.0"));
+    let g10 = scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().id;
+    let g11 = scan(&conn, "zlib", "1.1", "p").unwrap().group.unwrap().id;
+    let g12 = scan(&conn, "zlib", "1.2", "p").unwrap().group.unwrap().id;
+    decide(&conn, &g10, CveStatus::Waived, "unreachable on 1.0", "sofar").unwrap();
+    decide(&conn, &g11, CveStatus::AcceptedRisk, "mitigated", "sofar").unwrap();
+    let prior = autobuilder_cve::prior_rulings(&conn, &g12).unwrap();
+    let got: Vec<_> = prior.iter().map(|p| (p.version.as_str(), p.verdict.status, p.shared.clone())).collect();
+    assert_eq!(
+        got,
+        [
+            ("1.1", CveStatus::AcceptedRisk, vec!["CVE-2026-50".to_string()]),
+            ("1.0", CveStatus::Waived, vec!["CVE-2026-50".to_string()]),
+        ]
+    );
+}
+
+#[test]
+fn unmapped_queue_and_vuln_packages() {
+    let conn = journal();
+    for pkg in ["a", "b", "c", "d"] {
+        scan(&conn, pkg, "1.0", "p").unwrap();
+    }
+    confirm(&conn, "b", IdKind::Cpe, "acme:b");
+    autobuilder_cve::propose_identity(&conn, "c", IdKind::Cpe, "acme:c", IdentityState::Proposed, "x", "y")
+        .unwrap();
+    set_untracked(&conn, "d", true, "first party", "sofar").unwrap();
+    assert_eq!(autobuilder_cve::unmapped_packages(&conn, None, 10).unwrap(), ["a", "c"]);
+    assert_eq!(autobuilder_cve::unmapped_packages(&conn, Some("a"), 10).unwrap(), ["c"]);
+
+    vuln(&conn, "CVE-2026-60", "PUBLISHED", 5.0);
+    ev(&conn, "CVE-2026-60", "nvd", "cpe", "acme:b", "affected", None, None);
+    ev(&conn, "CVE-2026-60", "nvd", "cpe", "acme:c", "affected", None, None);
+    let pk: Vec<_> = autobuilder_cve::vuln_packages(&conn, "CVE-2026-60")
+        .unwrap()
+        .into_iter()
+        .map(|i| i.source_name)
+        .collect();
+    assert_eq!(pk, ["b"], "a proposed identity ties nothing");
+}

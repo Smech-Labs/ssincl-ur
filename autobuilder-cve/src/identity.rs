@@ -340,6 +340,35 @@ pub fn coverage_for(conn: &Connection, source_name: &str) -> Result<Coverage, Er
     })
 }
 
+/// Scanned packages (any `cve_groups` row) with no matching identity and
+/// not untracked: the identity curation queue, name order, after `after`.
+pub fn unmapped_packages(conn: &Connection, after: Option<&str>, limit: usize) -> Result<Vec<String>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT g.source_name FROM cve_groups g
+         WHERE g.source_name > ?1
+           AND NOT EXISTS (SELECT 1 FROM cve_pkg_identity i
+                           WHERE i.source_name = g.source_name AND i.state IN ('confirmed', 'derived'))
+           AND NOT EXISTS (SELECT 1 FROM cve_pkg_untracked u WHERE u.source_name = g.source_name)
+         ORDER BY g.source_name LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![after.unwrap_or(""), limit as i64], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Packages tied to a vulnerability through a matching identity, with the
+/// identities that tie them.
+pub fn vuln_packages(conn: &Connection, vuln_id: &str) -> Result<Vec<PkgIdentity>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT {cols} FROM cve_pkg_identity i
+         JOIN vuln_evidence e ON e.id_kind = i.id_kind AND e.id_key = i.id_key
+         WHERE e.vuln_id = ?1 AND i.state IN ('confirmed', 'derived')
+         ORDER BY i.source_name, i.id_kind, i.id_key",
+        cols = "i.source_name, i.id_kind, i.id_key, i.state, i.basis, i.set_by, i.set_at"
+    ))?;
+    let rows = stmt.query_map(params![vuln_id], map_identity)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 /// Mark a package untracked (no external identity), or clear the mark.
 /// Setting it needs a rationale; clearing does not.
 pub fn set_untracked(
