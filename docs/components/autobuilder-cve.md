@@ -80,8 +80,13 @@ through a `derived` one carries `identity_confirmed = false`.
    version into one statement -- `Affected`, `Unaffected` or `Unknown` --
    with the per-source semantics of the design doc. Release-line
    applicability (the source's line projection, default `major.minor`, or
-   a curated Lua snippet in `cve_line_specs`) runs here: a fix on our line
-   at or below our version makes the statement `Unaffected`.
+   a curated Lua snippet in `cve_line_specs`) runs here. In order
+   (`evidence::evaluate`): an `unaffected` entry covering us wins; then a
+   covering affected range, unless it is bounded above and a fix on our
+   line (an exclusive affected end, or the start of an `unaffected`
+   entry) is at or below us; then the entry's `defaultStatus`; then, if
+   the source stated any bounds, we are outside them (`Unaffected`);
+   otherwise `Unknown`. An open covering range is never line-suppressed.
 4. Combine the statements of all sources into the tier: a `feed:` source
    decides alone; otherwise `Confirmed`, `Conflicting`, `NotAffected` or
    `Unversioned` per the design doc table.
