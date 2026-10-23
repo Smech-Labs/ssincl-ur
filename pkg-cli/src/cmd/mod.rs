@@ -227,7 +227,10 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
     }
     // --json output must stay byte-exact, and a `\r` line on stderr is still
     // something a caller capturing both streams would have to filter.
-    crate::common::progress::configure(!cli.no_progress && !cli.json);
+    crate::common::progress::configure(
+        !cli.no_progress && !cli.json,
+        cli.collapse.unwrap_or(crate::cli::Collapse::Main),
+    );
     let payload_dir = cli.payload_dir.unwrap_or_else(|| cli.repo.clone());
     // Explicit flags win outright: a caller naming repos on the command line
     // is deliberately bypassing whatever the machine is configured with.

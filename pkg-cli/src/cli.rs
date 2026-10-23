@@ -43,8 +43,8 @@ pub struct Cli {
                 shows one row per selection root covering every row that \
                 root's members and their dependency closure account for, and \
                 `sets` covers only what a set literally names. Everything else \
-                -- the transaction plan, a compose closure, search results -- \
-                defaults to `main`. Presentation only: JSON is always the flat \
+                -- the transaction plan, a compose closure, search results, \
+                the fetch progress lines -- defaults to `main`. Presentation only: JSON is always the flat \
                 per-subpackage list."
     )]
     pub collapse: Option<Collapse>,

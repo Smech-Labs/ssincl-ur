@@ -235,7 +235,9 @@ These go before or after the subcommand, and apply to every command.
       classes in brackets: "**name V-R [/bin, /lib]**". Non-runtime ones
       (`dev`, `man`, `doc`, `lang`, `server`, `debug`, `debugsrc`, `source`,
       and the interpreter classes) stay on their own *name/subpkg* row. This
-      is the default everywhere except pkg-list(1).
+      is the default everywhere except pkg-list(1), and it shapes the
+      download lines too: a folded package is one fetch, finished when its
+      last subpackage is.
 
     - `none`: one row per subpackage.
 
@@ -284,7 +286,12 @@ These go before or after the subcommand, and apply to every command.
     how fast:
 
         metadata Common [ 145/1674]
-        fetch [ 2/9] gcc/lib               86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
+        fetch   [2/9] gcc                     86.4 MiB / 92.8 MiB   93%  13.4 MiB/s
+
+    Each package that finishes leaves a line behind above it, counted and
+    folded as `--collapse` says:
+
+        fetched [1/9] glibc                   12.0 MiB  [/bin, /data, /lib]
 
     That line is already off whenever stderr isn't a terminal, or `--json` was
     given, so a redirected log, a timer and a pipeline get nothing to filter

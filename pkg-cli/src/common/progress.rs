@@ -12,8 +12,11 @@
 //! a redirected log gets no `\r` spam, and neither does a systemd timer.
 //! `--no-progress` turns it off outright.
 //!
-//! A finished payload leaves one permanent line behind; the line repainted in
-//! place below them is the whole transfer, not any one stream. Upgrade pulls
+//! A finished package leaves one permanent line behind; the line repainted in
+//! place below them is the whole transfer, not any one stream. "Package" is
+//! as `--collapse` says: under `main` a name's runtime subpackages are one
+//! row, finished when its last payload is, so a plan reads as the packages an
+//! operator asked about rather than every /bin, /lib and /data of them. Upgrade pulls
 //! several payloads at once, and a live line per stream took turns on the one
 //! row, flickering between items and never saying how far along the plan was.
 //! [`clear`] takes the live line down, and `verbose::log` calls that first, so
@@ -48,6 +51,9 @@ const SPIN_EVERY: Duration = Duration::from_millis(300);
 
 static ON: AtomicBool = AtomicBool::new(false);
 
+/// Fold runtime subpackages into one row per name; off for `--collapse=none`.
+static FOLD: AtomicBool = AtomicBool::new(true);
+
 /// The animating startup line, while it is up.
 static STARTUP: Mutex<Option<Spinner>> = Mutex::new(None);
 
@@ -66,9 +72,14 @@ static PAINTED: Mutex<usize> = Mutex::new(0);
 static BOARD: Mutex<Board> = Mutex::new(Board::new());
 
 /// Every fetch of the command, finished and in flight, in one tally.
+///
+/// The items counted are rows, not payloads: a registered payload belongs to
+/// the row [`row_of`] puts it in, and the row is done when all of its are.
 struct Board {
-    /// payload digest -> (label, declared size).
+    /// payload digest -> (row token, declared size).
     items: BTreeMap<String, (String, u64)>,
+    /// row token -> the subpackages folded into it and how far along they are.
+    rows: BTreeMap<String, Row>,
     total_items: usize,
     total_bytes: u64,
     done_items: usize,
@@ -84,6 +95,7 @@ impl Board {
     const fn new() -> Self {
         Self {
             items: BTreeMap::new(),
+            rows: BTreeMap::new(),
             total_items: 0,
             total_bytes: 0,
             done_items: 0,
@@ -121,14 +133,26 @@ impl Board {
 
     /// Retire a fetch. Only a completed one counts toward the tally; a failed
     /// one's partial bytes leave with it, or a retry would count them twice.
-    fn close(&mut self, id: u64, completed: bool) -> Option<(usize, String, u64)> {
+    /// What comes back is the row it finished, if it was that row's last.
+    fn close(&mut self, id: u64, completed: bool) -> Option<Done> {
         let (label, done) = self.active.remove(&id)?;
         if !completed {
             return None;
         }
-        self.done_items += 1;
         self.done_bytes += done;
-        Some((self.done_items, label, done))
+        let (bytes, bracket) = match self.rows.get_mut(&label) {
+            Some(row) => {
+                row.pending = row.pending.saturating_sub(1);
+                row.bytes += done;
+                if row.pending > 0 {
+                    return None;
+                }
+                (row.bytes, row.bracket())
+            }
+            None => (done, None),
+        };
+        self.done_items += 1;
+        Some(Done { index: self.done_items, label, bytes, bracket })
     }
 
     fn bytes_so_far(&self) -> u64 {
@@ -145,7 +169,13 @@ impl Board {
     }
 
     fn live_line(&self) -> String {
-        let labels: Vec<&str> = self.active.values().map(|(l, _)| l.as_str()).collect();
+        // Two streams of one row are one name on the line, not `glibc +1`.
+        let mut labels: Vec<&str> = Vec::new();
+        for (l, _) in self.active.values() {
+            if !labels.contains(&l.as_str()) {
+                labels.push(l);
+            }
+        }
         render_live(
             self.done_items,
             self.total_items,
@@ -170,10 +200,49 @@ impl Board {
     }
 }
 
-/// Turn progress on, subject to stderr actually being a terminal. Called once
-/// from `dispatch`; everything else only reads the answer.
-pub fn configure(wanted: bool) {
+/// One fetch row's share of the tally.
+#[derive(Default)]
+struct Row {
+    subs: std::collections::BTreeSet<String>,
+    pending: usize,
+    bytes: u64,
+}
+
+impl Row {
+    /// `[/bin, /lib]` for a folded row, the way a collapsed listing says it.
+    fn bracket(&self) -> Option<String> {
+        let subs: Vec<String> = self.subs.iter().map(|s| format!("/{s}")).collect();
+        (!subs.is_empty()).then(|| format!("[{}]", subs.join(", ")))
+    }
+}
+
+/// A row whose last payload just landed.
+#[derive(Debug, PartialEq)]
+struct Done {
+    index: usize,
+    label: String,
+    bytes: u64,
+    bracket: Option<String>,
+}
+
+/// The row a `name/subpkg` label folds into: the bare name for a runtime
+/// subpackage when folding, the label itself otherwise. The same split
+/// `collapse::rows` makes, so a plan and its fetch list name the same rows.
+fn row_of(label: &str, fold: bool) -> (String, Option<String>) {
+    match label.split_once('/') {
+        Some((name, sub)) if fold && super::subpkg::is_runtime(sub) => {
+            (name.to_string(), Some(sub.to_string()))
+        }
+        _ => (label.to_string(), None),
+    }
+}
+
+/// Turn progress on, subject to stderr actually being a terminal, and fold
+/// its rows as `level` says. Called once from `dispatch`; everything else
+/// only reads the answer.
+pub fn configure(wanted: bool, level: crate::cli::Collapse) {
     ON.store(wanted && std::io::stderr().is_terminal(), Ordering::Relaxed);
+    FOLD.store(level != crate::cli::Collapse::None, Ordering::Relaxed);
 }
 
 /// `text...` on stderr, before the command's first network round trip. With
@@ -276,13 +345,27 @@ fn expect<I: IntoIterator<Item = (String, String, u64)>>(items: I) {
     if !enabled() {
         return;
     }
-    let mut board = Board::new();
-    for (sha, label, size) in items {
-        board.total_items += 1;
-        board.total_bytes += size;
-        board.items.insert(sha, (label, size));
+    *lock(&BOARD) = Board::expecting(items, FOLD.load(Ordering::Relaxed));
+}
+
+impl Board {
+    fn expecting<I: IntoIterator<Item = (String, String, u64)>>(items: I, fold: bool) -> Self {
+        let mut board = Board::new();
+        for (sha, label, size) in items {
+            let (row, sub) = row_of(&label, fold);
+            board.rows.entry(row.clone()).or_default().subs.extend(sub);
+            board.items.insert(sha, (row, size));
+        }
+        // Counted off the digest map, so a payload listed twice is awaited once.
+        for (row, size) in board.items.values() {
+            board.total_bytes += size;
+            if let Some(r) = board.rows.get_mut(row) {
+                r.pending += 1;
+            }
+        }
+        board.total_items = board.rows.len();
+        board
     }
-    *lock(&BOARD) = board;
 }
 
 /// Wrap a payload stream so its bytes are reported as they arrive. The digest
@@ -381,9 +464,8 @@ impl<R> Meter<R> {
         }
         self.closed = true;
         let mut board = lock(&BOARD);
-        if let Some((index, label, bytes)) = board.close(self.id, self.completed()) {
-            let line = render_done(index, board.total_items, &label, bytes);
-            print_line(&line);
+        if let Some(done) = board.close(self.id, self.completed()) {
+            print_line(&render_done(&done, board.total_items));
         }
         board.repaint();
     }
@@ -454,15 +536,21 @@ fn render_live(
     out
 }
 
-/// `fetched [ 12/190] glibc/lib               9.1 MiB`
-fn render_done(index: usize, total: usize, label: &str, bytes: u64) -> String {
+/// `fetched [ 12/190] glibc                   9.1 MiB  [/bin, /lib]`
+///
+/// The bracket goes past the size, as in a collapsed listing: it is the long,
+/// variable part, and in the fixed columns it would push the sizes apart.
+fn render_done(done: &Done, total: usize) -> String {
     let mut out = String::from("fetched ");
-    push_counter(&mut out, index, total);
+    push_counter(&mut out, done.index, total);
     out.push_str(&format!(
         "{:<22} {:>9}",
-        elide(label, 22),
-        super::units::human_bytes(bytes)
+        elide(&done.label, 22),
+        super::units::human_bytes(done.bytes)
     ));
+    if let Some(b) = &done.bracket {
+        out.push_str(&format!("  {b}"));
+    }
     out
 }
 
@@ -589,16 +677,75 @@ mod tests {
         assert!(long.contains("...l-stable-lts/mod +1 "), "{long}");
     }
 
+    fn done(index: usize, label: &str, bytes: u64, bracket: Option<&str>) -> Done {
+        Done { index, label: label.into(), bytes, bracket: bracket.map(Into::into) }
+    }
+
     #[test]
     fn a_finished_line_says_which_and_how_much() {
         assert_eq!(
-            render_done(7, 12, "glibc/lib", 9 * MIB + MIB / 10),
+            render_done(&done(7, "glibc/lib", 9 * MIB + MIB / 10, None), 12),
             "fetched [ 7/12] glibc/lib                9.1 MiB"
         );
         assert_eq!(
-            render_done(1, 0, "aabbccddeeff", 2048),
+            render_done(&done(1, "aabbccddeeff", 2048, None), 0),
             "fetched aabbccddeeff             2.0 KiB"
         );
+        assert_eq!(
+            render_done(&done(3, "glibc", 12 * MIB, Some("[/bin, /lib]")), 40),
+            "fetched [ 3/40] glibc                   12.0 MiB  [/bin, /lib]"
+        );
+    }
+
+    fn plan() -> Vec<(String, String, u64)> {
+        [("s1", "glibc/bin"), ("s2", "glibc/lib"), ("s3", "glibc/dev"), ("s4", "zlib/lib")]
+            .into_iter()
+            .map(|(sha, label)| (sha.to_string(), label.to_string(), 100))
+            .collect()
+    }
+
+    #[test]
+    fn runtime_subpkgs_fetch_as_one_row_finished_by_its_last_payload() {
+        let mut b = Board::expecting(plan(), true);
+        assert_eq!((b.total_items, b.total_bytes), (3, 400));
+
+        let (bin, label, _) = b.open(Some("s1"), "s1".into(), 0);
+        assert_eq!(label, "glibc");
+        let (lib, _, _) = b.open(Some("s2"), "s2".into(), 0);
+        // Both streams are one row's, so the line names it once.
+        let line = b.live_line();
+        assert!(line.contains("glibc ") && !line.contains('+'), "{line}");
+
+        b.advance(bin, 100);
+        assert_eq!(b.close(bin, true), None, "glibc still has /lib in flight");
+        b.advance(lib, 100);
+        assert_eq!(b.close(lib, true), Some(done(1, "glibc", 200, Some("[/bin, /lib]"))));
+
+        // A non-runtime subpackage keeps its own row, as in a listing.
+        let (dev, label, _) = b.open(Some("s3"), "s3".into(), 0);
+        assert_eq!(label, "glibc/dev");
+        b.advance(dev, 100);
+        assert_eq!(b.close(dev, true), Some(done(2, "glibc/dev", 100, None)));
+    }
+
+    #[test]
+    fn a_failed_payload_holds_its_row_open_until_the_retry_lands() {
+        let mut b = Board::expecting(plan(), true);
+        let (first, _, _) = b.open(Some("s4"), "s4".into(), 0);
+        b.advance(first, 40);
+        assert_eq!(b.close(first, false), None);
+        let (retry, _, _) = b.open(Some("s4"), "s4".into(), 0);
+        b.advance(retry, 100);
+        assert_eq!(b.close(retry, true), Some(done(1, "zlib", 100, Some("[/lib]"))));
+        assert_eq!(b.bytes_so_far(), 100);
+    }
+
+    #[test]
+    fn collapse_none_keeps_a_row_per_payload() {
+        let b = Board::expecting(plan(), false);
+        assert_eq!(b.total_items, 4);
+        assert!(b.rows.values().all(|r| r.bracket().is_none() && r.pending == 1));
+        assert!(b.rows.contains_key("glibc/bin"));
     }
 
     // An unregistered digest still gets a line: bytes and rate are the fetch's
@@ -626,7 +773,7 @@ mod tests {
         b.advance(two, 40);
         assert_eq!(b.bytes_so_far(), 140);
 
-        assert_eq!(b.close(one, true), Some((1, "a/bin".into(), 100)));
+        assert_eq!(b.close(one, true), Some(done(1, "a/bin", 100, None)));
         // A failed stream leaves nothing behind, so its retry starts clean.
         assert_eq!(b.close(two, false), None);
         assert_eq!((b.done_items, b.bytes_so_far()), (1, 100));

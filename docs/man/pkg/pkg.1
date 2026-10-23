@@ -235,7 +235,9 @@ the classifier assigns, not something you name \-\- see pkg\-subpkgs(7)\.)
 classes in brackets: "\f[B]name V\-R [/bin, /lib]\f[R]"\. Non\-runtime ones
 (\f[CR]dev\f[R], \f[CR]man\f[R], \f[CR]doc\f[R], \f[CR]lang\f[R], \f[CR]server\f[R], \f[CR]debug\f[R], \f[CR]debugsrc\f[R], \f[CR]source\f[R],
 and the interpreter classes) stay on their own \f[I]name/subpkg\f[R] row\. This
-is the default everywhere except pkg\-list(1)\.
+is the default everywhere except pkg\-list(1), and it shapes the
+download lines too: a folded package is one fetch, finished when its
+last subpackage is\.
 .IP \(bu 4
 \f[CR]none\f[R]: one row per subpackage\.
 .IP \(bu 4
@@ -289,7 +291,16 @@ how fast:
 .PP
 .nf
 metadata Common [ 145/1674]
-fetch [ 2/9] gcc/lib               86\.4 MiB / 92\.8 MiB   93%  13\.4 MiB/s
+fetch   [2/9] gcc                     86\.4 MiB / 92\.8 MiB   93%  13\.4 MiB/s
+.fi
+.RE
+.IP
+Each package that finishes leaves a line behind above it, counted and
+folded as \f[CR]\-\-collapse\f[R] says:
+.RS
+.PP
+.nf
+fetched [1/9] glibc                   12\.0 MiB  [/bin, /data, /lib]
 .fi
 .RE
 .IP
