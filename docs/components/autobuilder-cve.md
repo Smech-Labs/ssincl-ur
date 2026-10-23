@@ -133,12 +133,25 @@ pub fn list_exposures(conn, filter: &ExposureFilter, page: Page) -> Result<Vec<E
 // Curation: per-source line projection, identities, coverage.
 pub fn line_spec_for / set_line_spec / clear_line_spec / list_line_specs;
 pub fn identities_for(conn, source_name: &str) -> Result<Vec<PkgIdentity>, Error>;
-pub fn set_identity(conn, source_name: &str, kind: IdKind, key: &str,
-                    state: IdentityState, basis: &str, set_by: &str) -> Result<PkgIdentity, Error>;
-pub fn list_identities(conn, state: Option<IdentityState>, page: Page) -> Result<Vec<PkgIdentity>, Error>;
+/// Data path (derivation, agents): Derived or Proposed only; refused on a
+/// key that is Confirmed or Rejected for the package.
+pub fn propose_identity(conn, source_name: &str, kind: IdKind, key: &str,
+                        state: IdentityState, basis: &str, set_by: &str) -> Result<PkgIdentity, Error>;
+/// Curator path: Confirm or Reject, creating the row when absent.
+pub fn decide_identity(conn, source_name: &str, kind: IdKind, key: &str,
+                       decision: IdentityDecision, note: &str, decided_by: &str) -> Result<PkgIdentity, Error>;
+/// Keyset paging: rows strictly after `after`, (source_name, kind, key) order.
+pub fn list_identities(conn, state: Option<IdentityState>, after: Option<&PkgIdentity>,
+                       limit: usize) -> Result<Vec<PkgIdentity>, Error>;
+/// The one normalizer every identity writer and evidence parser uses.
+pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String>;
+pub fn cna_key(vendor: &str, product: &str) -> Option<String>;
 pub fn coverage_for(conn, source_name: &str) -> Result<Coverage, Error>;
 pub fn set_untracked(conn, source_name: &str, untracked: bool,
                      rationale: &str, set_by: &str) -> Result<(), Error>;
+pub fn recommendations_for(conn, group_id: &GroupId) -> Result<Vec<Recommendation>, Error>;
+pub fn matcher_v2(conn) -> Result<bool, Error>;
+pub fn set_matcher_v2(conn, on: bool, set_by: &str) -> Result<(), Error>;
 /// What `matches` would return for each promoted version if this identity
 /// were added as `derived`; read-only.
 pub fn identity_preview(conn, source_name: &str, kind: IdKind, key: &str,
@@ -204,7 +217,7 @@ pub enum PromotionBlocked {
 }
 pub enum Error { Sqlite, Json, GroupNotFound, RationaleRequired, InvalidDecision,
     RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidIdentity,
-    BasisRequired, SchemaTooNew }
+    BasisRequired { what }, SchemaTooNew }
 ```
 
 Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
@@ -212,9 +225,9 @@ Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
 `ecosystem_is_authoritative`, `Applicability` and `applicability`
 (release-line applicability is internal to statement evaluation), the
 `FixedOnBranch` status. Not implemented: everything named in this section
-`recommend`, `get_vuln`, the filters and paging, the identity and
-coverage functions, `identity_preview`, `cpe_search` and the new types.
-The deployed API is the schema-6 one.
+`get_vuln`, the group and exposure filters and paging, `identity_preview`,
+`cpe_search`, `MatchSet`/`VulnMatch`/`SourceStatement`/`VulnRecord` and the
+v2 fields of `CveGroup`, `CveDetail` and `Exposure`.
 
 Not implemented either: a typed write API for `cve_exposures` (cve-watcher
 writes the table directly); `CveGroup` timestamps are strings, not
