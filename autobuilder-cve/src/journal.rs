@@ -959,6 +959,21 @@ pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Er
     Ok(Some(group))
 }
 
+/// The group of one `(source_name, version)`, with its verdict history.
+pub fn group_for(conn: &Connection, source_name: &str, version: &str) -> Result<Option<CveGroup>, Error> {
+    let id: Option<GroupId> = conn
+        .query_row(
+            "SELECT id FROM cve_groups WHERE source_name = ?1 AND version = ?2",
+            params![source_name, version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => get_group(conn, &id),
+        None => Ok(None),
+    }
+}
+
 const GROUP_COLS: &str = "id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
     max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at, applicable_count,
     vuln_ids, confirmed_count, conflicting_count, unversioned_count, coverage";

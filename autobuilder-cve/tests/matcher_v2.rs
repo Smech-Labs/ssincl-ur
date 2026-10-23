@@ -3,7 +3,7 @@
 
 use autobuilder_cve::{
     Coverage, CveStatus, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
-    get_group, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
+    get_group, group_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -64,6 +64,8 @@ fn an_unmapped_package_matches_nothing_even_with_evidence_under_its_name() {
     assert_eq!(r.coverage, Some(Coverage::Unmapped));
     let g = get_group(&conn, &r.scan_id).unwrap().unwrap();
     assert_eq!((g.status, g.coverage), (CveStatus::Clean, Some(Coverage::Unmapped)));
+    assert_eq!(group_for(&conn, "zlib", "1.3.2").unwrap(), Some(g));
+    assert_eq!(group_for(&conn, "zlib", "1.3.1").unwrap(), None);
     assert!(promotion_gate(&conn, "zlib", "1.3.2").is_ok());
 }
 
