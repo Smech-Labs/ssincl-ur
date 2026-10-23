@@ -224,8 +224,20 @@ pub struct VulnRecord { vuln_id, aliases, state, tags, published, modified, summ
     cvss_vector, cvss_score, cvss_source, nvd_status, refs,
     evidence: Vec<EvidenceRow> }
 pub struct Exposure { id, source_name, version, release: Option<u32>, purl,
-    vuln_id, cve_ids, tier, severity, ..., detected_at, rebuild_proposed_at }
+    osv_id, vuln_id: Option<String>, tier: Option<Tier> /* None on a schema-6 row */,
+    cve_aliases, severity, ..., detected_at, rebuild_proposed_at }
 pub struct CpeProduct { vendor, product, title: Option<String>, references: Vec<String> }
+/// Every set field must hold. `tier`: one or more matches of that tier;
+/// `applicable`: one or more blocking matches.
+pub struct GroupFilter<'a> { status: Option<CveStatus>, source_name: Option<&'a str>,
+    version: Option<&'a str>, min_severity: Option<Severity>, applicable: bool,
+    kev: bool, tier: Option<Tier>, coverage: Option<Coverage> }
+/// `unstamped`: no bump requested yet (`rebuild_proposed_at` NULL).
+pub struct ExposureFilter<'a> { source_name: Option<&'a str>, tier: Option<Tier>,
+    kev: bool, unstamped: bool }
+/// Keyset paging, newest first: `after` is the id of the last row of the
+/// previous page; an unknown id is `GroupNotFound` / `ExposureNotFound`.
+pub struct Page<'a> { after: Option<&'a str>, limit: usize }
 pub struct PkgIdentity { source_name, kind: IdKind, key, state: IdentityState,
     basis, set_by, set_at }
 pub struct Recommendation { id, group_id, status, rationale, recommended_by, recommended_at }
@@ -252,7 +264,7 @@ pub enum PromotionBlocked {
     NoScan,      // never scanned; blocks
     JournalUnreadable { message: String },   // DB error; blocks, names the cause
 }
-pub enum Error { Sqlite, Json, GroupNotFound, RationaleRequired, InvalidDecision,
+pub enum Error { Sqlite, Json, GroupNotFound, ExposureNotFound, RationaleRequired, InvalidDecision,
     RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidIdentity,
     BasisRequired { what }, SchemaTooNew }
 ```
@@ -262,8 +274,7 @@ Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
 `ecosystem_is_authoritative`, `Applicability` and `applicability`
 (release-line applicability is internal to statement evaluation), the
 `FixedOnBranch` status. Not implemented: those removals (they wait for
-the cleanup migration after the cutover), the group and exposure filters
-and paging, and the v2 fields of `Exposure`.
+the cleanup migration after the cutover).
 
 Not implemented either: a typed write API for `cve_exposures` (cve-watcher
 writes the table directly); `CveGroup` timestamps are strings, not
