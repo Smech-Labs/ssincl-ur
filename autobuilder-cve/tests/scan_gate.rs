@@ -3,6 +3,7 @@
 use autobuilder_cve::{
     CveStatus, GroupId, PromotionBlocked, Severity, clear_line_spec, decide, get_group,
     group_cve_details, line_spec_for, list_exposures, list_groups, list_line_specs, open_in_memory,
+    ExposureFilter, GroupFilter, Page,
     open_or_init, promotion_gate, scan, set_line_spec,
 };
 use rusqlite::{Connection, params};
@@ -264,10 +265,40 @@ fn list_groups_filters_by_status() {
 
     decide(&conn, &r.scan_id, CveStatus::Waived, "fp", "alice").unwrap();
 
-    assert_eq!(list_groups(&conn, Some(CveStatus::NeedsReview), 50).unwrap().len(), 1);
-    assert_eq!(list_groups(&conn, Some(CveStatus::Waived), 50).unwrap().len(), 1);
-    assert_eq!(list_groups(&conn, Some(CveStatus::Clean), 50).unwrap().len(), 1);
-    assert_eq!(list_groups(&conn, None, 50).unwrap().len(), 3);
+    let by = |status| GroupFilter { status, ..Default::default() };
+    let n = |f: GroupFilter| list_groups(&conn, &f, Page::first(50)).unwrap().len();
+    assert_eq!(n(by(Some(CveStatus::NeedsReview))), 1);
+    assert_eq!(n(by(Some(CveStatus::Waived))), 1);
+    assert_eq!(n(by(Some(CveStatus::Clean))), 1);
+    assert_eq!(n(by(None)), 3);
+    assert_eq!(n(GroupFilter { source_name: Some("b"), version: Some("1.5"), ..Default::default() }), 1);
+    assert_eq!(n(GroupFilter { applicable: true, ..Default::default() }), 2);
+    assert_eq!(n(GroupFilter { min_severity: Some(Severity::High), ..Default::default() }), 2);
+    assert_eq!(n(GroupFilter { min_severity: Some(Severity::Critical), ..Default::default() }), 0);
+    assert_eq!(n(GroupFilter { kev: true, ..Default::default() }), 0);
+}
+
+#[test]
+fn list_groups_pages_by_keyset() {
+    let conn = open_in_memory().unwrap();
+    for name in ["a", "b", "c", "d", "e"] {
+        scan(&conn, name, "1.0", &purl(name, "1.0")).unwrap();
+    }
+    let all = list_groups(&conn, &GroupFilter::default(), Page::first(50)).unwrap();
+    let mut seen = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = list_groups(&conn, &GroupFilter::default(), Page { after: after.as_deref(), limit: 2 }).unwrap();
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 2);
+        after = Some(page.last().unwrap().id.to_string());
+        seen.extend(page.into_iter().map(|g| g.id));
+    }
+    assert_eq!(seen, all.into_iter().map(|g| g.id).collect::<Vec<_>>());
+    let bad = list_groups(&conn, &GroupFilter::default(), Page { after: Some("nope"), limit: 2 });
+    assert!(matches!(bad, Err(autobuilder_cve::Error::GroupNotFound { .. })));
 }
 
 #[test]
@@ -452,7 +483,8 @@ fn group_cve_details_shows_the_version_relevant_fix_and_source() {
 fn list_exposures_reads_watcher_rows() {
     let conn = open_in_memory().unwrap();
     // No exposures yet.
-    assert!(list_exposures(&conn, 50).unwrap().is_empty());
+    let all = |conn: &rusqlite::Connection| list_exposures(conn, &ExposureFilter::default(), Page::first(50)).unwrap();
+    assert!(all(&conn).is_empty());
 
     // cve-watcher writes a post-promotion exposure.
     conn.execute(
@@ -467,7 +499,7 @@ fn list_exposures_reads_watcher_rows() {
     )
     .unwrap();
 
-    let rows = list_exposures(&conn, 50).unwrap();
+    let rows = all(&conn);
     assert_eq!(rows.len(), 1);
     let e = &rows[0];
     assert_eq!(e.source_name, "openssl");
@@ -491,9 +523,30 @@ fn list_exposures_reads_watcher_rows() {
         [],
     )
     .unwrap();
-    let rows = list_exposures(&conn, 50).unwrap();
+    let rows = all(&conn);
     let bash = rows.iter().find(|r| r.source_name == "bash").unwrap();
     assert_eq!(bash.release, Some(4));
+    assert_eq!((rows[1].vuln_id.as_deref(), rows[1].tier), (None, None), "a schema-6 row");
+
+    conn.execute(
+        "UPDATE cve_exposures SET vuln_id = 'CVE-2026-1000', tier = 'Conflicting',
+             rebuild_proposed_at = '2026-06-15T03:00:00.000Z' WHERE source_name = 'bash'",
+        [],
+    )
+    .unwrap();
+    let pick = |f: ExposureFilter| {
+        list_exposures(&conn, &f, Page::first(50)).unwrap().into_iter().map(|e| e.source_name).collect::<Vec<_>>()
+    };
+    assert_eq!(pick(ExposureFilter { tier: Some(autobuilder_cve::Tier::Conflicting), ..Default::default() }), ["bash"]);
+    assert_eq!(pick(ExposureFilter { kev: true, ..Default::default() }), ["openssl"]);
+    assert_eq!(pick(ExposureFilter { unstamped: true, ..Default::default() }), ["openssl"]);
+    assert_eq!(pick(ExposureFilter { source_name: Some("bash"), ..Default::default() }), ["bash"]);
+    let page = list_exposures(&conn, &ExposureFilter::default(), Page { after: Some(&rows[0].id), limit: 5 }).unwrap();
+    assert_eq!(page.iter().map(|e| e.source_name.as_str()).collect::<Vec<_>>(), ["openssl"]);
+    let bash = &all(&conn)[0];
+    assert_eq!((bash.vuln_id.as_deref(), bash.tier), (Some("CVE-2026-1000"), Some(autobuilder_cve::Tier::Conflicting)));
+    let bad = list_exposures(&conn, &ExposureFilter::default(), Page { after: Some("nope"), limit: 5 });
+    assert!(matches!(bad, Err(autobuilder_cve::Error::ExposureNotFound { .. })));
 }
 
 #[test]

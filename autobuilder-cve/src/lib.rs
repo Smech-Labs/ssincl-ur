@@ -201,6 +201,45 @@ pub struct CveDetail {
     pub refs: Vec<CveRef>,
 }
 
+/// Which groups [`list_groups`] returns; every set field must hold.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroupFilter<'a> {
+    pub status: Option<CveStatus>,
+    pub source_name: Option<&'a str>,
+    pub version: Option<&'a str>,
+    pub min_severity: Option<Severity>,
+    /// One or more blocking matches.
+    pub applicable: bool,
+    /// One or more KEV-listed CVEs.
+    pub kev: bool,
+    /// One or more matches of this tier.
+    pub tier: Option<Tier>,
+    pub coverage: Option<Coverage>,
+}
+
+/// Which exposures [`list_exposures`] returns; every set field must hold.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExposureFilter<'a> {
+    pub source_name: Option<&'a str>,
+    pub tier: Option<Tier>,
+    pub kev: bool,
+    /// No bump requested yet (`rebuild_proposed_at` NULL).
+    pub unstamped: bool,
+}
+
+/// Keyset paging, newest first: rows after the one with id `after`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Page<'a> {
+    pub after: Option<&'a str>,
+    pub limit: usize,
+}
+
+impl Page<'_> {
+    pub fn first(limit: usize) -> Self {
+        Page { after: None, limit }
+    }
+}
+
 /// A post-promotion exposure: a promoted package that gained a CVE after
 /// it was built. Written by `cve-watcher`; surfaced read-only by `cve-mcp`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -213,6 +252,9 @@ pub struct Exposure {
     pub release: Option<u32>,
     pub purl: String,
     pub osv_id: String,
+    /// Identity matcher rows only: the canonical id and the tier.
+    pub vuln_id: Option<String>,
+    pub tier: Option<Tier>,
     pub cve_aliases: Vec<String>,
     pub severity: Severity,
     pub cvss_vector: Option<String>,

@@ -24,8 +24,8 @@ use crate::matcher::matches_v2;
 use crate::model::{Applicability, Coverage, CveStatus, Severity, Tier, ecosystem_is_authoritative};
 use crate::version::{applicability, range_matches};
 use crate::{
-    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PkgAlias,
-    PriorRuling, PromotionBlocked,
+    CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, ExposureFilter, GroupFilter, LineSpec,
+    Page, PkgAlias, PriorRuling, PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
@@ -978,28 +978,93 @@ const GROUP_COLS: &str = "id, source_name, version, purl, cve_ids, osv_ids, fixe
     max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at, applicable_count,
     vuln_ids, confirmed_count, conflicting_count, unversioned_count, coverage";
 
-/// List groups, optionally filtered by status, newest scan first.
-pub fn list_groups(
-    conn: &Connection,
-    status: Option<CveStatus>,
-    limit: usize,
-) -> Result<Vec<CveGroup>, Error> {
-    let base = format!("SELECT {GROUP_COLS} FROM cve_groups");
-    let mut groups = match status {
-        Some(s) => {
-            let mut stmt = conn.prepare(&format!(
-                "{base} WHERE status = ?1 ORDER BY scanned_at DESC, id DESC LIMIT ?2"
-            ))?;
-            let rows = stmt.query_map(params![s.as_str(), limit as i64], map_group_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+/// SQL conditions with numbered parameters, built up clause by clause.
+#[derive(Default)]
+struct Where {
+    clauses: Vec<String>,
+    args: Vec<rusqlite::types::Value>,
+}
+
+impl Where {
+    /// Add `clause`, its `?`s numbered in order from `args`.
+    fn push(&mut self, clause: &str, args: impl IntoIterator<Item = rusqlite::types::Value>) {
+        let mut out = String::new();
+        let mut args = args.into_iter();
+        for (i, part) in clause.split('?').enumerate() {
+            if i > 0 {
+                self.args.push(args.next().expect("an argument per placeholder"));
+                out.push_str(&format!("?{}", self.args.len()));
+            }
+            out.push_str(part);
         }
-        None => {
-            let mut stmt =
-                conn.prepare(&format!("{base} ORDER BY scanned_at DESC, id DESC LIMIT ?1"))?;
-            let rows = stmt.query_map(params![limit as i64], map_group_row)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        }
-    };
+        self.clauses.push(out);
+    }
+
+    fn sql(&self) -> String {
+        if self.clauses.is_empty() { String::new() } else { format!(" WHERE {}", self.clauses.join(" AND ")) }
+    }
+}
+
+fn text(s: &str) -> rusqlite::types::Value {
+    rusqlite::types::Value::Text(s.to_string())
+}
+
+/// List groups matching `filter`, newest scan first, one page.
+pub fn list_groups(conn: &Connection, filter: &GroupFilter<'_>, page: Page<'_>) -> Result<Vec<CveGroup>, Error> {
+    let mut w = Where::default();
+    if let Some(s) = filter.status {
+        w.push("status = ?", [text(s.as_str())]);
+    }
+    if let Some(n) = filter.source_name {
+        w.push("source_name = ?", [text(n)]);
+    }
+    if let Some(v) = filter.version {
+        w.push("version = ?", [text(v)]);
+    }
+    if let Some(min) = filter.min_severity {
+        let at_least: Vec<_> = [Severity::Unknown, Severity::Low, Severity::Medium, Severity::High, Severity::Critical]
+            .into_iter()
+            .filter(|s| *s >= min)
+            .map(|s| text(s.as_str()))
+            .collect();
+        let marks = vec!["?"; at_least.len()].join(", ");
+        w.push(&format!("max_severity IN ({marks})"), at_least);
+    }
+    if filter.applicable {
+        w.push("applicable_count > 0", []);
+    }
+    if filter.kev {
+        w.push("kev_count > 0", []);
+    }
+    if let Some(t) = filter.tier {
+        w.push(
+            match t {
+                Tier::Confirmed => "confirmed_count > 0",
+                Tier::Conflicting => "conflicting_count > 0",
+                Tier::Unversioned => "unversioned_count > 0",
+                Tier::NotAffected => "0",
+            },
+            [],
+        );
+    }
+    if let Some(c) = filter.coverage {
+        w.push("coverage = ?", [text(c.as_str())]);
+    }
+    if let Some(after) = page.after {
+        let at: String = conn
+            .query_row("SELECT scanned_at FROM cve_groups WHERE id = ?1", [after], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::GroupNotFound { id: after.to_string() })?;
+        w.push("(scanned_at, id) < (?, ?)", [text(&at), text(after)]);
+    }
+    w.args.push(rusqlite::types::Value::Integer(page.limit as i64));
+    let sql = format!(
+        "SELECT {GROUP_COLS} FROM cve_groups{} ORDER BY scanned_at DESC, id DESC LIMIT ?{}",
+        w.sql(),
+        w.args.len()
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut groups = stmt.query_map(params_from_iter(w.args.iter()), map_group_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     for g in &mut groups {
         g.verdicts = load_verdicts(conn, &g.id)?;
         g.recommendations = recommendations_for(conn, &g.id)?;
@@ -1203,14 +1268,39 @@ fn group_cve_details_v2(conn: &Connection, group: &CveGroup) -> Result<Vec<CveDe
     Ok(out)
 }
 
-pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, Error> {
-    let mut stmt = conn.prepare(
+/// List exposures matching `filter`, newest detection first, one page.
+pub fn list_exposures(conn: &Connection, filter: &ExposureFilter<'_>, page: Page<'_>) -> Result<Vec<Exposure>, Error> {
+    let mut w = Where::default();
+    if let Some(n) = filter.source_name {
+        w.push("source_name = ?", [text(n)]);
+    }
+    if let Some(t) = filter.tier {
+        w.push("tier = ?", [text(t.as_str())]);
+    }
+    if filter.kev {
+        w.push("kev = 1", []);
+    }
+    if filter.unstamped {
+        w.push("rebuild_proposed_at IS NULL", []);
+    }
+    if let Some(after) = page.after {
+        let at: String = conn
+            .query_row("SELECT detected_at FROM cve_exposures WHERE id = ?1", [after], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::ExposureNotFound { id: after.to_string() })?;
+        w.push("(detected_at, id) < (?, ?)", [text(&at), text(after)]);
+    }
+    w.args.push(rusqlite::types::Value::Integer(page.limit as i64));
+    let sql = format!(
         "SELECT id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
                 cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",
-                detected_at, rebuild_proposed_at, \"release\"
-         FROM cve_exposures ORDER BY detected_at DESC, id DESC LIMIT ?1",
-    )?;
-    let rows = stmt.query_map(params![limit as i64], |r| {
+                detected_at, rebuild_proposed_at, \"release\", vuln_id, tier
+         FROM cve_exposures{} ORDER BY detected_at DESC, id DESC LIMIT ?{}",
+        w.sql(),
+        w.args.len()
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(w.args.iter()), |r| {
         let aliases: String = r.get(5)?;
         let severity_str: String = r.get(6)?;
         let refs_json: Option<String> = r.get(13)?;
@@ -1222,6 +1312,8 @@ pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, 
             release: r.get::<_, Option<i64>>(16)?.map(|n| n as u32),
             purl: r.get(3)?,
             osv_id: r.get(4)?,
+            vuln_id: r.get(17)?,
+            tier: r.get::<_, Option<String>>(18)?.as_deref().and_then(Tier::parse),
             cve_aliases: parse_csv(&aliases),
             severity: Severity::parse(&severity_str),
             cvss_vector: r.get(7)?,
