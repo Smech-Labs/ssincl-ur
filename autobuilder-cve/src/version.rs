@@ -37,6 +37,15 @@ fn line_of(version: &str, src: &str) -> Option<LineKey> {
     })
 }
 
+/// Whether `a` and `b` project to the same release line under `src`. An
+/// undeterminable line is on no line.
+pub(crate) fn same_line(a: &str, b: &str, src: &str) -> bool {
+    match (line_of(a, src), line_of(b, src)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Suffixes after which a trailing text component really does mean "before
 /// the bare version". `version-line` ranks any trailing text below the
 /// numeric it follows, which is exactly right for these.

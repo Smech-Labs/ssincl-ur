@@ -1,4 +1,5 @@
-//! Property tests for applicability tiering over untrusted OSV version strings.
+//! Property tests for applicability, evidence evaluation and tier combination
+//! over untrusted version strings.
 
 use std::cmp::Ordering;
 
@@ -47,5 +48,81 @@ proptest! {
             applicability(&v, &rs, DEFAULT_LINE).0,
             Applicability::AlreadyFixedOnBranch
         );
+    }
+}
+
+fn statement() -> impl Strategy<Value = autobuilder_cve::Statement> {
+    use autobuilder_cve::Statement::*;
+    prop_oneof![Just(Affected), Just(Unaffected), Just(Unknown)]
+}
+
+fn source() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("nvd".to_string()),
+        Just("cve5".to_string()),
+        Just("cve5-adp:CISA-ADP".to_string()),
+        Just("osv:crates.io".to_string()),
+        Just("feed:curl".to_string()),
+    ]
+}
+
+fn evidence_row() -> impl Strategy<Value = autobuilder_cve::EvidenceRow> {
+    (
+        source(),
+        statement(),
+        prop::option::of(version()),
+        any::<bool>(),
+        prop::option::of(prop_oneof![version(), Just("*".to_string()), Just("6.1.*".to_string())]),
+        any::<bool>(),
+        prop::option::of(statement()),
+    )
+        .prop_map(|(source, status, start, start_incl, end, end_incl, default_status)| {
+            autobuilder_cve::EvidenceRow {
+                source,
+                kind: autobuilder_cve::IdKind::Cpe,
+                key: "v:p".into(),
+                status,
+                start,
+                start_incl,
+                end,
+                end_incl,
+                default_status,
+            }
+        })
+}
+
+proptest! {
+    #[test]
+    fn evaluate_is_total(v in version(), rows in prop::collection::vec(evidence_row(), 0..8)) {
+        let refs: Vec<_> = rows.iter().collect();
+        let _ = autobuilder_cve::evaluate(&v, &refs, DEFAULT_LINE);
+    }
+
+    #[test]
+    fn combine_ignores_source_order(
+        sts in prop::collection::vec((source(), statement()), 0..8),
+        seed in any::<u64>(),
+    ) {
+        let mut shuffled = sts.clone();
+        let n = shuffled.len().max(1);
+        shuffled.rotate_left((seed as usize) % n);
+        shuffled.reverse();
+        let tier = |v: &[(String, autobuilder_cve::Statement)]| {
+            autobuilder_cve::combine(v.iter().map(|(s, st)| (s.as_str(), *st)))
+        };
+        prop_assert_eq!(tier(&sts), tier(&shuffled));
+    }
+
+    #[test]
+    fn an_unknown_statement_never_changes_the_tier(
+        sts in prop::collection::vec((source(), statement()), 0..8),
+        extra in source(),
+    ) {
+        use autobuilder_cve::{Statement, combine};
+        let before = combine(sts.iter().map(|(s, st)| (s.as_str(), *st)));
+        let mut more = sts.clone();
+        more.push((extra, Statement::Unknown));
+        let after = combine(more.iter().map(|(s, st)| (s.as_str(), *st)));
+        prop_assert_eq!(before, after);
     }
 }

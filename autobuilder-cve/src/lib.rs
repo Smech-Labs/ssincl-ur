@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod evidence;
 mod id;
 mod identity;
 mod journal;
@@ -26,6 +27,7 @@ mod model;
 mod version;
 
 pub use error::Error;
+pub use evidence::{EvidenceRow, Evaluated, combine, evaluate};
 pub use id::GroupId;
 pub use identity::{
     IdentityDecision, PkgIdentity, Recommendation, cna_key, coverage_for, decide_identity,
