@@ -168,6 +168,12 @@ pub fn coverage_for(conn, source_name: &str) -> Result<Coverage, Error>;
 pub fn set_untracked(conn, source_name: &str, untracked: bool,
                      rationale: &str, set_by: &str) -> Result<(), Error>;
 pub fn recommendations_for(conn, group_id: &GroupId) -> Result<Vec<Recommendation>, Error>;
+/// Scanned packages with no matching identity and not untracked (the curation queue).
+pub fn unmapped_packages(conn, after: Option<&str>, limit: usize) -> Result<Vec<String>, Error>;
+/// Packages a vulnerability ties to through confirmed/derived identities.
+pub fn vuln_packages(conn, vuln_id: &str) -> Result<Vec<PkgIdentity>, Error>;
+/// Latest verdicts on other versions of the package sharing ids with the group.
+pub fn prior_rulings(conn, id: &GroupId) -> Result<Vec<PriorRuling>, Error>;
 pub fn matcher_v2(conn) -> Result<bool, Error>;
 pub fn set_matcher_v2(conn, on: bool, set_by: &str) -> Result<(), Error>;
 /// What `matches` would return for each promoted version if this identity
@@ -221,6 +227,7 @@ pub struct CpeProduct { vendor, product, title: Option<String>, references: Vec<
 pub struct PkgIdentity { source_name, kind: IdKind, key, state: IdentityState,
     basis, set_by, set_at }
 pub struct Recommendation { id, group_id, status, rationale, recommended_by, recommended_at }
+pub struct PriorRuling { group_id, version, shared: Vec<String>, verdict: CveVerdict }
 pub struct LineSpec { source_name, line_src, set_by, set_at }
 pub struct GroupId;                                  // ULID newtype
 
