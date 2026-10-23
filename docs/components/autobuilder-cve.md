@@ -81,12 +81,18 @@ through a `derived` one carries `identity_confirmed = false`.
    with the per-source semantics of the design doc. Release-line
    applicability (the source's line projection, default `major.minor`, or
    a curated Lua snippet in `cve_line_specs`) runs here. In order
-   (`evidence::evaluate`): an `unaffected` entry covering us wins; then a
+   (`evidence::evaluate`): an `unaffected` entry covering us wins if it
+   starts on our line, and a broader one wins unless our line names a fix
+   ahead of us (then we are affected); then a
    covering affected range, unless it is bounded above and a fix on our
    line (an exclusive affected end, or the start of an `unaffected`
    entry) is at or below us; then the entry's `defaultStatus`; then, if
    the source stated any bounds, we are outside them (`Unaffected`);
    otherwise `Unknown`. An open covering range is never line-suppressed.
+   `defaultStatus` is read only from rows with version data; `affected`
+   wins a disagreement. `tests/real_records.rs` pins these rules to
+   CVE-2024-26581 (kernel), CVE-2023-38545 (curl) and CVE-2022-37434
+   (zlib) as fetched.
 4. Combine the statements of all sources into the tier: a `feed:` source
    decides alone; otherwise `Confirmed`, `Conflicting`, `NotAffected` or
    `Unversioned` per the design doc table.
