@@ -43,7 +43,7 @@ impl StubServer {
         let log = hits.clone();
         thread::spawn(move || {
             loop {
-                if rx.try_recv().is_ok() {
+                if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     break;
                 }
                 match server.recv_timeout(std::time::Duration::from_millis(50)) {
@@ -103,7 +103,7 @@ impl FlakyServer {
         let (tx, rx) = mpsc::channel::<()>();
         thread::spawn(move || {
             loop {
-                if rx.try_recv().is_ok() {
+                if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     break;
                 }
                 match server.recv_timeout(std::time::Duration::from_millis(50)) {
