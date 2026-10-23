@@ -119,10 +119,17 @@ pub fn scan(conn: &Connection, source_name: &str, version: &str, purl: &str)
     -> Result<CveScanResult, Error>;
 pub fn promotion_gate(conn: &Connection, source_name: &str, version: &str)
     -> Result<(), PromotionBlocked>;
-/// The matcher `scan` runs, read-only: identities, per-source statements,
-/// release-line applicability, tiers. cve-watcher's detection uses it.
-pub fn matches(conn: &Connection, source_name: &str, version: &str)
+/// The identity matcher, read-only: identities, per-source statements,
+/// release-line applicability, tiers. `scan` runs it when
+/// `matcher_v2(conn)`; cve-watcher's detection uses it after the cutover.
+pub fn matches_v2(conn: &Connection, source_name: &str, version: &str)
     -> Result<MatchSet, Error>;
+/// The schema-6 matcher over osv_vuln; removed with the cutover cleanup.
+pub fn matches(conn: &Connection, source_name: &str, version: &str)
+    -> Result<Vec<CveMatch>, Error>;
+/// Pure evaluation (module `evidence`).
+pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluated;
+pub fn combine<'a>(statements: impl IntoIterator<Item = (&'a str, Statement)>) -> Tier;
 pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
               rationale: &str, decided_by: &str) -> Result<CveGroup, Error>;
 /// An advisory verdict suggestion; never changes status or the gate.
@@ -166,14 +173,17 @@ pub fn cpe_search(conn, query: &str, limit: usize) -> Result<Vec<CpeProduct>, Er
 pub use version_line::{compare, in_range};
 
 pub struct CveScanResult { source_name, version, purl,
-    group: Option<CveGroup> /* None = clean */, scan_id: GroupId, coverage: Coverage }
+    group: Option<CveGroup> /* None = clean */, scan_id: GroupId,
+    coverage: Option<Coverage> /* None under the schema-6 matcher */ }
 
 pub struct CveGroup {
     id: GroupId, source_name, version, purl,
-    cve_ids: Vec<String>, vuln_ids: Vec<String>,  // sorted, deduped, canonical
-    fixed_version: Option<String>,                // highest on-line fix of blocking matches
+    cve_ids: Vec<String>, osv_ids: Vec<String>,   // osv_ids: schema-6 rows only
+    vuln_ids: Vec<String>,                        // canonical ids of the blocking matches
+    fixed_version: Option<String>,                // highest fix among Confirmed matches
+    applicable_count: u32,                        // blocking matches (schema-6 readers)
     confirmed_count: u32, conflicting_count: u32, unversioned_count: u32,
-    coverage: Coverage,
+    coverage: Option<Coverage>,                   // None on a schema-6 row
     max_severity: Severity, max_cvss: f32, max_epss: f32, kev_count: u32,
     summary: String, status: CveStatus,
     scanned_at: String,                           // RFC3339 UTC ms
@@ -182,11 +192,14 @@ pub struct CveGroup {
 }
 pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch> }
 pub struct VulnMatch { vuln_id, cve_ids, tier: Tier, fixed: Option<String>,
-    statements: Vec<SourceStatement>, cvss: f32, epss: f32, kev: bool,
-    summary: Option<String> }
+    statements: Vec<SourceStatement>, cvss: f32, kev: bool, summary: Option<String> }
+// blocks(): Confirmed | Conflicting | (Unversioned && kev)
 pub struct SourceStatement { source /* cve5 | cve5-adp:X | nvd | osv:X | feed:X */,
-    id_kind: IdKind, id_key, identity_state: IdentityState,
-    statement: Statement, range: String /* human-readable */, fix_on_line: Option<String> }
+    statement: Statement, range: String /* human-readable */, fix: Option<String>,
+    identities: Vec<IdentityRef> }        // identity_confirmed(): all Confirmed
+pub struct IdentityRef { kind: IdKind, key, state: IdentityState }
+pub struct EvidenceRow { source, kind: IdKind, key, status: Statement, start, start_incl,
+    end, end_incl, default_status: Option<Statement> }
 pub struct CveDetail { vuln_id, cve_ids, tier, statements: Vec<SourceStatement>,
     cvss_vector, cvss_score, cvss_source, epss_score, epss_percentile, kev,
     fixed_version, summary, refs: Vec<CveRef> }
@@ -215,7 +228,7 @@ pub enum CveStatus {
     Rejected,        // blocks promotion
 }
 pub enum PromotionBlocked {
-    NeedsReview { group_id, confirmed: usize, conflicting: usize, max_severity: Severity },
+    NeedsReview { group_id, cve_count: usize, max_severity: Severity },
     Rejected    { group_id, rationale: String },
     NoScan,      // never scanned; blocks
     JournalUnreadable { message: String },   // DB error; blocks, names the cause
@@ -231,8 +244,8 @@ Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
 (release-line applicability is internal to statement evaluation), the
 `FixedOnBranch` status. Not implemented: everything named in this section
 `get_vuln`, the group and exposure filters and paging, `identity_preview`,
-`cpe_search`, `MatchSet`/`VulnMatch`/`SourceStatement`/`VulnRecord` and the
-v2 fields of `CveGroup`, `CveDetail` and `Exposure`.
+`cpe_search`, `VulnRecord`, and the v2 fields of `CveDetail` and
+`Exposure`.
 
 Not implemented either: a typed write API for `cve_exposures` (cve-watcher
 writes the table directly); `CveGroup` timestamps are strings, not
