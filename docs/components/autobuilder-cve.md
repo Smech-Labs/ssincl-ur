@@ -200,14 +200,18 @@ pub struct SourceStatement { source /* cve5 | cve5-adp:X | nvd | osv:X | feed:X 
 pub struct IdentityRef { kind: IdKind, key, state: IdentityState }
 pub struct EvidenceRow { source, kind: IdKind, key, status: Statement, start, start_incl,
     end, end_incl, default_status: Option<Statement> }
-pub struct CveDetail { vuln_id, cve_ids, tier, statements: Vec<SourceStatement>,
-    cvss_vector, cvss_score, cvss_source, epss_score, epss_percentile, kev,
-    fixed_version, summary, refs: Vec<CveRef> }
+pub struct CveDetail { osv_id /* the vuln_id on a v2 group */, source, cve_aliases,
+    cvss_vector, cvss_score, epss_score, epss_percentile, kev, fixed_version,
+    applicability: Option<Applicability>, branch_fix,     // schema-6 groups
+    tier: Option<Tier>, cvss_source, statements: Vec<SourceStatement>,  // v2 groups
+    summary, refs: Vec<CveRef> }
+// v2: every non-NotAffected match re-derived from the index, blocking first.
 pub struct VulnRecord { vuln_id, aliases, state, tags, published, modified, summary,
     cvss_vector, cvss_score, cvss_source, nvd_status, refs,
     evidence: Vec<EvidenceRow> }
 pub struct Exposure { id, source_name, version, release: Option<u32>, purl,
     vuln_id, cve_ids, tier, severity, ..., detected_at, rebuild_proposed_at }
+pub struct CpeProduct { vendor, product, title: Option<String>, references: Vec<String> }
 pub struct PkgIdentity { source_name, kind: IdKind, key, state: IdentityState,
     basis, set_by, set_at }
 pub struct Recommendation { id, group_id, status, rationale, recommended_by, recommended_at }
@@ -243,8 +247,7 @@ Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
 `ecosystem_is_authoritative`, `Applicability` and `applicability`
 (release-line applicability is internal to statement evaluation), the
 `FixedOnBranch` status. Not implemented: everything named in this section
-`get_vuln`, the group and exposure filters and paging, `identity_preview`,
-`cpe_search`, `VulnRecord`, and the v2 fields of `CveDetail` and
+the group and exposure filters and paging, and the v2 fields of
 `Exposure`.
 
 Not implemented either: a typed write API for `cve_exposures` (cve-watcher
