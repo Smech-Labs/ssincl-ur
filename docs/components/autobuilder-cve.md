@@ -403,15 +403,29 @@ CREATE TABLE cve_bump_requests (source_name, version, last_request_at,
                                 -- cve-watcher's request log
 ```
 
-Migration `0007` creates the new tables, adds the new `cve_groups` and
-`cve_exposures` columns (`osv_ids` and `osv_id` are renamed, existing
-rows keep their ids until the cutover rescan rewrites them), copies every
+Migration `0007` is additive: it creates the new tables and adds the new
+`cve_groups` and `cve_exposures` columns (`vuln_ids` and the tier counts,
+`coverage`; `vuln_id`, `tier`), NULL or zero until a v2 scan writes the
+row. `osv_ids` and `osv_id` stay, and a v2 writer fills them with the
+vulnerability ids too, so a binary built before the migration keeps
+working against a migrated journal. It copies every
 `cve_pkg_aliases` row to a `confirmed` `osv` identity for each kept
 language ecosystem in which `osv_vuln` has rows under that name (an alias
 that only ever matched distro data is dropped, and listed in the
 migration's log line), and leaves `osv_vuln` in place. A later
-migration drops `osv_vuln` and `cve_pkg_aliases` once the cutover in the
-design doc is complete.
+migration drops `osv_vuln`, `cve_pkg_aliases`, `osv_ids` and `osv_id`
+once the cutover in the design doc is complete.
+
+```sql
+CREATE TABLE cve_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                       set_by TEXT NOT NULL, set_at TEXT NOT NULL);
+```
+
+`cve_meta` holds journal-wide switches. `matcher = v2` hands `scan()`,
+`matches()` and the gate to the identity matcher; without it they run the
+schema-6 matcher over `osv_vuln`. The cutover sets it explicitly (never a
+migration), because the v2 matcher over an index that has not been
+populated would report every package unmapped and open the gate.
 
 A clean scan writes a sentinel `cve_groups` row with status `Clean`, so the
 gate can tell clean-scanned (pass) from never-scanned (`NoScan`, block).
