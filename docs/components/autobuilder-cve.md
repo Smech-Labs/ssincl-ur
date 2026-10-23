@@ -143,6 +143,7 @@ pub fn recommend(conn: &Connection, group_id: &GroupId, status: CveStatus,
                  rationale: &str, recommended_by: &str) -> Result<Recommendation, Error>;
 
 pub fn get_group(conn, id: &GroupId) -> Result<Option<CveGroup>, Error>;
+pub fn group_for(conn, source_name: &str, version: &str) -> Result<Option<CveGroup>, Error>;
 pub fn list_groups(conn, filter: &GroupFilter, page: Page) -> Result<Vec<CveGroup>, Error>;
 pub fn group_cve_details(conn, id: &GroupId) -> Result<Vec<CveDetail>, Error>;
 pub fn get_vuln(conn, vuln_id: &str) -> Result<Option<VulnRecord>, Error>;
