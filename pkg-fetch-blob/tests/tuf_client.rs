@@ -165,7 +165,7 @@ impl StaticServer {
         let holds_thread = holds.clone();
         let (tx, rx) = mpsc::channel::<()>();
         thread::spawn(move || loop {
-            if rx.try_recv().is_ok() {
+            if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                 break;
             }
             match server.recv_timeout(std::time::Duration::from_millis(50)) {
@@ -2512,6 +2512,33 @@ fn the_timestamp_is_asked_for_while_the_rotation_probe_is_outstanding() {
         refresh.join().unwrap().expect("refresh");
         assert!(overlapped, "timestamp.json waited for the rotation probe");
     });
+}
+
+// The timestamp sent alongside the probe is optional. One lost on a pooled
+// keep-alive connection -- sent, never answered -- falls back to the ordinary
+// fetch once its own deadline passes, instead of waiting out the agent's.
+#[test]
+fn an_early_timestamp_that_is_never_answered_falls_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let (_arrived, release) = server.hold("/metadata/timestamp.json");
+
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes)
+        .unwrap()
+        .with_early_fetch_timeout(std::time::Duration::from_millis(300));
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = done_tx.send(client.refresh().map(|_| ()));
+    });
+    let got = done_rx.recv_timeout(std::time::Duration::from_secs(20)).expect("refresh waited on the lost request");
+    got.expect("refresh");
+    let hits = server.take_hits();
+    let timestamps = hits.iter().filter(|h| *h == "/metadata/timestamp.json").count();
+    assert_eq!(timestamps, 2, "{hits:?}");
+    let _ = release.send(());
 }
 
 // A timestamp fetched alongside the probe may be signed by the keys a rotation

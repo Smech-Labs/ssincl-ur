@@ -148,6 +148,11 @@ fn forward_only(role: &str, was: u64, now: u64) -> Result<(), Error> {
 /// than this between two client runs has a bigger problem than this limit.
 const MAX_ROOT_ROTATIONS: u64 = 1024;
 
+/// Deadline for a metadata file asked for ahead of need. It is optional, so
+/// a request lost on a pooled keep-alive connection must fall back to the
+/// ordinary fetch rather than wait out the agent's overall deadline.
+pub const DEFAULT_EARLY_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Hard cap on a single metadata file. Real-world `timestamp.json`
 /// is well under a kilobyte; `targets.json` for a full distro fits
 /// in single-digit MiB. 16 MiB is a generous tar-bomb / DoS guard.
@@ -260,6 +265,7 @@ pub struct TufClient {
     target_max_bytes: u64,
     retries: u32,
     retry_backoff: Duration,
+    early_fetch_timeout: Duration,
     /// See [`TufClient::with_fail_fast`].
     fail_fast: bool,
     /// Set once any request got an HTTP answer, whatever its status.
@@ -346,6 +352,7 @@ impl TufClient {
             target_max_bytes: DEFAULT_MAX_BYTES,
             retries: DEFAULT_RETRIES,
             retry_backoff: DEFAULT_RETRY_BACKOFF,
+            early_fetch_timeout: DEFAULT_EARLY_FETCH_TIMEOUT,
             fail_fast: false,
             answered: OnceLock::new(),
             unreachable: OnceLock::new(),
@@ -399,6 +406,11 @@ impl TufClient {
 
     pub fn with_retry_backoff(mut self, backoff: Duration) -> Self {
         self.retry_backoff = backoff;
+        self
+    }
+
+    pub fn with_early_fetch_timeout(mut self, timeout: Duration) -> Self {
+        self.early_fetch_timeout = timeout;
         self
     }
 
@@ -1187,7 +1199,7 @@ impl TufClient {
             return None;
         }
         let url = format!("{}/metadata/{}", self.base_url, name);
-        let got = self.agent().get(&url).call();
+        let got = self.agent().get(&url).timeout(self.early_fetch_timeout).call();
         if !matches!(got, Err(ureq::Error::Transport(_))) {
             let _ = self.answered.set(());
         }
