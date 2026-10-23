@@ -19,7 +19,9 @@ use crate::error::Error;
 use crate::id::GroupId;
 use version_line::{DEFAULT_LINE, compare, validate as validate_line};
 
-use crate::model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
+use crate::identity::{matcher_v2, recommendations_for};
+use crate::matcher::matches_v2;
+use crate::model::{Applicability, Coverage, CveStatus, Severity, Tier, ecosystem_is_authoritative};
 use crate::version::{applicability, range_matches};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, LineSpec, PkgAlias,
@@ -309,6 +311,10 @@ fn scan_locked(
         .as_ref()
         .is_some_and(|e| CveStatus::parse(&e.2) == Some(CveStatus::Rejected));
 
+    if matcher_v2(conn)? {
+        return scan_locked_v2(conn, source_name, version, purl);
+    }
+
     let matches = self::matches(conn, source_name, version)?;
 
     if matches.is_empty() {
@@ -322,6 +328,7 @@ fn scan_locked(
             purl: purl.to_string(),
             group,
             scan_id: id,
+            coverage: None,
         });
     }
 
@@ -464,6 +471,158 @@ fn scan_locked(
         purl: purl.to_string(),
         group,
         scan_id: id,
+        coverage: None,
+    })
+}
+
+/// The ids a schema-6 row was reviewed under, in canonical form: its CVE
+/// ids, plus any OSV id that carried no CVE alias. A v2 row stores them.
+fn canonical_reviewed_ids(
+    vuln_ids: Option<&str>,
+    cve_ids: &str,
+    osv_ids: &str,
+) -> Result<BTreeSet<String>, Error> {
+    if let Some(v) = vuln_ids {
+        return Ok(parse_json_array(v)?.into_iter().collect());
+    }
+    let mut ids: BTreeSet<String> = parse_json_array(cve_ids)?.into_iter().collect();
+    ids.extend(parse_json_array(osv_ids)?.into_iter().filter(|id| !id.contains("CVE-")));
+    Ok(ids)
+}
+
+// Identity-matcher scan. Same lifecycle rules as the schema-6 path:
+// Rejected is permanent; a decision sticks unless a blocking vulnerability
+// appears that the group was not reviewed under (compared on canonical
+// ids, so a cutover from DEBIAN-CVE-X to CVE-X keeps the verdict).
+fn scan_locked_v2(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+    purl: &str,
+) -> Result<CveScanResult, Error> {
+    let existing: Option<(GroupId, String, Option<String>, String, String)> = conn
+        .query_row(
+            "SELECT id, status, vuln_ids, cve_ids, osv_ids FROM cve_groups
+             WHERE source_name = ?1 AND version = ?2",
+            params![source_name, version],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let prev = existing
+        .as_ref()
+        .map(|e| CveStatus::parse(&e.1).unwrap_or(CveStatus::NeedsReview));
+
+    let set = matches_v2(conn, source_name, version)?;
+    let blocking: Vec<_> = set.matches.iter().filter(|m| m.blocks()).collect();
+    let count = |t: Tier| set.matches.iter().filter(|m| m.tier == t).count() as u32;
+    let unversioned_count = count(Tier::Unversioned);
+
+    let vuln_ids: BTreeSet<String> = blocking.iter().map(|m| m.vuln_id.clone()).collect();
+    let cve_ids: BTreeSet<String> = blocking.iter().flat_map(|m| m.cve_ids.clone()).collect();
+    let summaries: BTreeSet<String> = blocking.iter().filter_map(|m| m.summary.clone()).collect();
+    let max_cvss = blocking.iter().map(|m| m.cvss).fold(0.0_f32, f32::max);
+    let fixed_version = blocking
+        .iter()
+        .filter(|m| m.tier == Tier::Confirmed)
+        .filter_map(|m| m.fixed.as_deref())
+        .max_by(|a, b| compare(a, b))
+        .map(String::from);
+    let kev_count = blocking.iter().filter(|m| m.kev).count() as u32;
+    let max_epss = max_epss_for(conn, &cve_ids)?;
+
+    let scanner_status =
+        if blocking.is_empty() { CveStatus::Clean } else { CveStatus::NeedsReview };
+    let status = match (&existing, prev) {
+        (_, Some(CveStatus::Rejected)) => CveStatus::Rejected,
+        (Some((_, _, old_v, old_c, old_o)), Some(p)) if p.is_decision() && !blocking.is_empty() => {
+            let reviewed = canonical_reviewed_ids(old_v.as_deref(), old_c, old_o)?;
+            if vuln_ids.iter().all(|id| reviewed.contains(id)) { p } else { scanner_status }
+        }
+        _ => scanner_status,
+    };
+
+    let vuln_ids_json = json_array(&vuln_ids)?;
+    let cve_ids_json = json_array(&cve_ids)?;
+    let summary = summaries.into_iter().collect::<Vec<_>>().join("; ");
+    let row = params![
+        source_name,
+        version,
+        purl,
+        cve_ids_json,
+        vuln_ids_json,
+        fixed_version,
+        Severity::from_score(max_cvss).as_str(),
+        max_cvss,
+        max_epss,
+        kev_count,
+        summary,
+        status.as_str(),
+        vuln_ids.len() as u32,
+        count(Tier::Confirmed),
+        count(Tier::Conflicting),
+        unversioned_count,
+        set.coverage.as_str(),
+    ];
+    let id = match &existing {
+        Some((id, ..)) => {
+            conn.execute(
+                &format!(
+                    "UPDATE cve_groups SET purl=?3, cve_ids=?4, osv_ids=?5, vuln_ids=?5,
+                     fixed_version=?6, max_severity=?7, max_cvss=?8, max_epss=?9,
+                     kev_count=?10, summary=?11, status=?12, applicable_count=?13,
+                     confirmed_count=?14, conflicting_count=?15, unversioned_count=?16,
+                     coverage=?17, scanned_at={NOW}
+                     WHERE source_name=?1 AND version=?2"
+                ),
+                row,
+            )?;
+            id.clone()
+        }
+        None => {
+            let id = GroupId::new();
+            conn.execute(
+                &format!(
+                    "INSERT INTO cve_groups
+                     (id, source_name, version, purl, cve_ids, osv_ids, vuln_ids, fixed_version,
+                      max_severity, max_cvss, max_epss, kev_count, summary, status,
+                      applicable_count, confirmed_count, conflicting_count, unversioned_count,
+                      coverage, scanned_at)
+                     VALUES (?18,?1,?2,?3,?4,?5,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,
+                             {NOW})"
+                ),
+                params![
+                    source_name,
+                    version,
+                    purl,
+                    cve_ids_json,
+                    vuln_ids_json,
+                    fixed_version,
+                    Severity::from_score(max_cvss).as_str(),
+                    max_cvss,
+                    max_epss,
+                    kev_count,
+                    summary,
+                    status.as_str(),
+                    vuln_ids.len() as u32,
+                    count(Tier::Confirmed),
+                    count(Tier::Conflicting),
+                    unversioned_count,
+                    set.coverage.as_str(),
+                    id,
+                ],
+            )?;
+            id
+        }
+    };
+
+    let group = if status == CveStatus::Clean { None } else { get_group(conn, &id)? };
+    Ok(CveScanResult {
+        source_name: source_name.to_string(),
+        version: version.to_string(),
+        purl: purl.to_string(),
+        group,
+        scan_id: id,
+        coverage: Some(set.coverage),
     })
 }
 
@@ -786,10 +945,7 @@ pub fn list_aliases(conn: &Connection) -> Result<Vec<PkgAlias>, Error> {
 pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Error> {
     let row = conn
         .query_row(
-            "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                    max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at,
-                    applicable_count
-             FROM cve_groups WHERE id = ?1",
+            &format!("SELECT {GROUP_COLS} FROM cve_groups WHERE id = ?1"),
             params![id],
             map_group_row,
         )
@@ -799,8 +955,13 @@ pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Er
         None => return Ok(None),
     };
     group.verdicts = load_verdicts(conn, id)?;
+    group.recommendations = recommendations_for(conn, id)?;
     Ok(Some(group))
 }
+
+const GROUP_COLS: &str = "id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
+    max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at, applicable_count,
+    vuln_ids, confirmed_count, conflicting_count, unversioned_count, coverage";
 
 /// List groups, optionally filtered by status, newest scan first.
 pub fn list_groups(
@@ -808,10 +969,7 @@ pub fn list_groups(
     status: Option<CveStatus>,
     limit: usize,
 ) -> Result<Vec<CveGroup>, Error> {
-    let base = "SELECT id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
-                max_severity, max_cvss, max_epss, kev_count, summary, status, scanned_at,
-                applicable_count
-                FROM cve_groups";
+    let base = format!("SELECT {GROUP_COLS} FROM cve_groups");
     let mut groups = match status {
         Some(s) => {
             let mut stmt = conn.prepare(&format!(
@@ -829,6 +987,7 @@ pub fn list_groups(
     };
     for g in &mut groups {
         g.verdicts = load_verdicts(conn, &g.id)?;
+        g.recommendations = recommendations_for(conn, &g.id)?;
     }
     Ok(groups)
 }
@@ -854,7 +1013,16 @@ fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
         status: CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview),
         scanned_at: r.get(13)?,
         applicable_count: r.get::<_, i64>(14)? as u32,
+        vuln_ids: r
+            .get::<_, Option<String>>(15)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default(),
+        confirmed_count: r.get::<_, i64>(16)? as u32,
+        conflicting_count: r.get::<_, i64>(17)? as u32,
+        unversioned_count: r.get::<_, i64>(18)? as u32,
+        coverage: r.get::<_, Option<String>>(19)?.as_deref().and_then(Coverage::parse),
         verdicts: Vec::new(),
+        recommendations: Vec::new(),
     })
 }
 

@@ -23,6 +23,7 @@ mod evidence;
 mod id;
 mod identity;
 mod journal;
+mod matcher;
 mod model;
 mod version;
 
@@ -39,6 +40,7 @@ pub use journal::{
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
+pub use matcher::{IdentityRef, MatchSet, SourceStatement, VulnMatch, matches_v2};
 pub use model::{
     Applicability, Coverage, CveStatus, IdKind, IdentityState, Severity, Statement, Tier,
     ecosystem_is_authoritative,
@@ -58,6 +60,9 @@ pub struct CveScanResult {
     pub purl: String,
     pub group: Option<CveGroup>,
     pub scan_id: GroupId,
+    /// The package's coverage under the identity matcher; `None` when the
+    /// journal still runs the schema-6 matcher.
+    pub coverage: Option<Coverage>,
 }
 
 /// One CVE review unit: all OSV records affecting a single
@@ -79,6 +84,14 @@ pub struct CveGroup {
     /// The headline "3 of 25" the review UI shows: `cve_ids.len()` total,
     /// `applicable_count` needing a human. Zero for a `FixedOnBranch` group.
     pub applicable_count: u32,
+    /// Identity matcher only (empty / zero / `None` on a schema-6 row):
+    /// the canonical ids of the matches holding the group in review, the
+    /// count per tier, and the package's coverage at scan time.
+    pub vuln_ids: Vec<String>,
+    pub confirmed_count: u32,
+    pub conflicting_count: u32,
+    pub unversioned_count: u32,
+    pub coverage: Option<Coverage>,
     pub max_severity: Severity,
     pub max_cvss: f32,
     pub max_epss: f32,
@@ -89,6 +102,8 @@ pub struct CveGroup {
     pub scanned_at: String,
     /// Full verdict history, oldest first.
     pub verdicts: Vec<CveVerdict>,
+    /// Advisory recommendations, oldest first; never a verdict.
+    pub recommendations: Vec<Recommendation>,
 }
 
 /// A per-source line (branch) projection: the Lua snippet deciding which
