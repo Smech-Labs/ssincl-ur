@@ -20,18 +20,27 @@
 
 mod error;
 mod id;
+mod identity;
 mod journal;
 mod model;
 mod version;
 
 pub use error::Error;
 pub use id::GroupId;
+pub use identity::{
+    IdentityDecision, PkgIdentity, Recommendation, cna_key, coverage_for, decide_identity,
+    identities_for, list_identities, matcher_v2, normalize_key, propose_identity,
+    recommend, recommendations_for, set_matcher_v2, set_untracked,
+};
 pub use journal::{
     CveMatch, SCHEMA_VERSION, add_alias, aliases_for, clear_line_spec, decide, get_group,
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
-pub use model::{Applicability, CveStatus, Severity, ecosystem_is_authoritative};
+pub use model::{
+    Applicability, Coverage, CveStatus, IdKind, IdentityState, Severity, Statement, Tier,
+    ecosystem_is_authoritative,
+};
 pub use version::applicability;
 pub use version_line::{compare, in_range};
 

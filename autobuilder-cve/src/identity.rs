@@ -1,0 +1,460 @@
+//! Package identities, coverage, recommendations and the matcher switch
+//! (docs/design/vulnerability-data.md).
+//!
+//! Identity rows tie a package to the names vulnerability records use for
+//! it. [`propose_identity`] is the data path (derivation, agents) and can
+//! never touch a row a curator decided; [`decide_identity`] is the curator
+//! path.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
+
+use crate::error::Error;
+use crate::id::GroupId;
+use crate::journal::NOW;
+use crate::model::{Coverage, CveStatus, IdKind, IdentityState};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PkgIdentity {
+    pub source_name: String,
+    pub kind: IdKind,
+    pub key: String,
+    pub state: IdentityState,
+    /// Why the row exists: the derivation rule and its facts, or the
+    /// setter's note.
+    pub basis: String,
+    pub set_by: String,
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recommendation {
+    pub id: String,
+    pub group_id: GroupId,
+    pub status: CveStatus,
+    pub rationale: String,
+    pub recommended_by: String,
+    pub recommended_at: String,
+}
+
+/// A curator's ruling on an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IdentityDecision {
+    Confirm,
+    Reject,
+}
+
+/// Normalize an identity key the way every writer and every evidence
+/// parser must, so the two sides meet. `None` when `raw` is not a key of
+/// that kind.
+///
+/// - `cpe`: `vendor:product`, lower-case; a full CPE 2.3 formatted string
+///   is accepted and reduced, but only for part `a`.
+/// - `cna`: `vendor/product`, case-folded, whitespace runs collapsed.
+/// - `repo`: host and path, lower-case, without scheme, user, `www.`,
+///   trailing `.git` or `/`; `git@host:path` is accepted.
+/// - `osv`: `Ecosystem/name` as given, trimmed (ecosystem names are case
+///   significant in OSV).
+pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    match kind {
+        IdKind::Cpe => {
+            let lower = raw.to_ascii_lowercase();
+            let (vendor, product) = match lower.strip_prefix("cpe:2.3:") {
+                Some(rest) => {
+                    let mut parts = rest.split(':');
+                    if parts.next()? != "a" {
+                        return None;
+                    }
+                    (parts.next()?.to_string(), parts.next()?.to_string())
+                }
+                None => {
+                    let (v, p) = lower.split_once(':')?;
+                    if p.contains(':') {
+                        return None;
+                    }
+                    (v.to_string(), p.to_string())
+                }
+            };
+            let ok = |s: &str| !s.is_empty() && s != "*" && s != "-";
+            (ok(&vendor) && ok(&product)).then(|| format!("{vendor}:{product}"))
+        }
+        IdKind::Cna => {
+            let (vendor, product) = raw.split_once('/')?;
+            cna_key(vendor, product)
+        }
+        IdKind::Repo => {
+            let mut s = raw.to_ascii_lowercase();
+            if let Some(i) = s.find("://") {
+                s = s[i + 3..].to_string();
+            } else if let Some(rest) = s.strip_prefix("git@") {
+                s = rest.replacen(':', "/", 1);
+            }
+            if let Some(i) = s.find('@').filter(|&i| s[..i].find('/').is_none()) {
+                s = s[i + 1..].to_string();
+            }
+            let s = s.strip_prefix("www.").unwrap_or(&s);
+            let s = s.trim_end_matches('/');
+            let s = s.strip_suffix(".git").unwrap_or(s).trim_end_matches('/');
+            let (host, path) = s.split_once('/')?;
+            (!host.is_empty() && !path.is_empty()).then(|| s.to_string())
+        }
+        IdKind::Osv => {
+            let (eco, name) = raw.split_once('/')?;
+            let (eco, name) = (eco.trim(), name.trim());
+            (!eco.is_empty() && !name.is_empty()).then(|| format!("{eco}/{name}"))
+        }
+    }
+}
+
+/// The `cna` key for a CNA `affected[]` vendor and product.
+pub fn cna_key(vendor: &str, product: &str) -> Option<String> {
+    let fold = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (vendor, product) = (fold(vendor), fold(product));
+    let junk = |s: &str| s.is_empty() || s == "n/a" || s == "unknown";
+    (!junk(&vendor) && !junk(&product)).then(|| format!("{vendor}/{product}"))
+}
+
+fn invalid(source_name: &str, message: impl Into<String>) -> Error {
+    Error::InvalidIdentity { source_name: source_name.to_string(), message: message.into() }
+}
+
+fn checked_key(source_name: &str, kind: IdKind, key: &str) -> Result<String, Error> {
+    normalize_key(kind, key)
+        .ok_or_else(|| invalid(source_name, format!("{key:?} is not a {} key", kind.as_str())))
+}
+
+fn require_text(what: &'static str, text: &str) -> Result<(), Error> {
+    if text.trim().is_empty() {
+        return Err(Error::BasisRequired { what });
+    }
+    Ok(())
+}
+
+fn row_state(
+    conn: &Connection,
+    source_name: &str,
+    kind: IdKind,
+    key: &str,
+) -> Result<Option<IdentityState>, Error> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM cve_pkg_identity
+             WHERE source_name = ?1 AND id_kind = ?2 AND id_key = ?3",
+            params![source_name, kind.as_str(), key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // A corrupt state reads as Rejected: it must neither match nor be overwritten.
+    Ok(state.map(|s| IdentityState::parse(&s).unwrap_or(IdentityState::Rejected)))
+}
+
+/// Write a `derived` or `proposed` identity. Refused when the key is
+/// `confirmed` or `rejected` for the package: only a curator undoes a
+/// curator. Re-proposing an existing derived/proposed row replaces its
+/// state and basis. Returns the stored row.
+pub fn propose_identity(
+    conn: &Connection,
+    source_name: &str,
+    kind: IdKind,
+    key: &str,
+    state: IdentityState,
+    basis: &str,
+    set_by: &str,
+) -> Result<PkgIdentity, Error> {
+    if !matches!(state, IdentityState::Derived | IdentityState::Proposed) {
+        return Err(invalid(source_name, format!("cannot propose state {}", state.as_str())));
+    }
+    require_text("basis", basis)?;
+    let key = checked_key(source_name, kind, key)?;
+    if let Some(cur @ (IdentityState::Confirmed | IdentityState::Rejected)) =
+        row_state(conn, source_name, kind, &key)?
+    {
+        return Err(invalid(
+            source_name,
+            format!("{} {key} is {}; only a curator changes it", kind.as_str(), cur.as_str()),
+        ));
+    }
+    upsert(conn, source_name, kind, &key, state, basis, set_by)
+}
+
+/// A curator's confirm or reject; creates the row when absent.
+pub fn decide_identity(
+    conn: &Connection,
+    source_name: &str,
+    kind: IdKind,
+    key: &str,
+    decision: IdentityDecision,
+    note: &str,
+    decided_by: &str,
+) -> Result<PkgIdentity, Error> {
+    require_text("note", note)?;
+    let key = checked_key(source_name, kind, key)?;
+    let state = match decision {
+        IdentityDecision::Confirm => IdentityState::Confirmed,
+        IdentityDecision::Reject => IdentityState::Rejected,
+    };
+    upsert(conn, source_name, kind, &key, state, note, decided_by)
+}
+
+fn upsert(
+    conn: &Connection,
+    source_name: &str,
+    kind: IdKind,
+    key: &str,
+    state: IdentityState,
+    basis: &str,
+    set_by: &str,
+) -> Result<PkgIdentity, Error> {
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_pkg_identity (source_name, id_kind, id_key, state, basis, set_by, set_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW})
+             ON CONFLICT(source_name, id_kind, id_key)
+             DO UPDATE SET state=?4, basis=?5, set_by=?6, set_at={NOW}"
+        ),
+        params![source_name, kind.as_str(), key, state.as_str(), basis.trim(), set_by],
+    )?;
+    Ok(identities_for(conn, source_name)?
+        .into_iter()
+        .find(|i| i.kind == kind && i.key == key)
+        .expect("row just written"))
+}
+
+const IDENTITY_COLS: &str = "source_name, id_kind, id_key, state, basis, set_by, set_at";
+
+fn map_identity(r: &rusqlite::Row<'_>) -> rusqlite::Result<PkgIdentity> {
+    let kind: String = r.get(1)?;
+    let state: String = r.get(3)?;
+    Ok(PkgIdentity {
+        source_name: r.get(0)?,
+        kind: IdKind::parse(&kind).unwrap_or(IdKind::Osv),
+        key: r.get(2)?,
+        state: IdentityState::parse(&state).unwrap_or(IdentityState::Rejected),
+        basis: r.get(4)?,
+        set_by: r.get(5)?,
+        set_at: r.get(6)?,
+    })
+}
+
+/// Every identity row of one package, (kind, key) order.
+pub fn identities_for(conn: &Connection, source_name: &str) -> Result<Vec<PkgIdentity>, Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {IDENTITY_COLS} FROM cve_pkg_identity WHERE source_name = ?1
+         ORDER BY id_kind, id_key"
+    ))?;
+    let rows = stmt.query_map(params![source_name], map_identity)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Identity rows across packages, optionally of one state, in
+/// (source_name, kind, key) order. `after` is the last row of the previous
+/// page; rows strictly after it are returned.
+pub fn list_identities(
+    conn: &Connection,
+    state: Option<IdentityState>,
+    after: Option<&PkgIdentity>,
+    limit: usize,
+) -> Result<Vec<PkgIdentity>, Error> {
+    let (a_src, a_kind, a_key) = after
+        .map(|a| (a.source_name.as_str(), a.kind.as_str(), a.key.as_str()))
+        .unwrap_or(("", "", ""));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {IDENTITY_COLS} FROM cve_pkg_identity
+         WHERE (?1 IS NULL OR state = ?1)
+           AND (source_name, id_kind, id_key) > (?2, ?3, ?4)
+         ORDER BY source_name, id_kind, id_key LIMIT ?5"
+    ))?;
+    let rows = stmt.query_map(
+        params![state.map(IdentityState::as_str), a_src, a_kind, a_key, limit as i64],
+        map_identity,
+    )?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The package's coverage state.
+pub fn coverage_for(conn: &Connection, source_name: &str) -> Result<Coverage, Error> {
+    let untracked: bool = conn
+        .query_row(
+            "SELECT 1 FROM cve_pkg_untracked WHERE source_name = ?1",
+            params![source_name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if untracked {
+        return Ok(Coverage::Untracked);
+    }
+    let states = identities_for(conn, source_name)?;
+    Ok(if states.iter().any(|i| i.state == IdentityState::Confirmed) {
+        Coverage::Mapped
+    } else if states.iter().any(|i| i.state == IdentityState::Derived) {
+        Coverage::Derived
+    } else {
+        Coverage::Unmapped
+    })
+}
+
+/// Mark a package untracked (no external identity), or clear the mark.
+/// Setting it needs a rationale; clearing does not.
+pub fn set_untracked(
+    conn: &Connection,
+    source_name: &str,
+    untracked: bool,
+    rationale: &str,
+    set_by: &str,
+) -> Result<(), Error> {
+    if !untracked {
+        conn.execute("DELETE FROM cve_pkg_untracked WHERE source_name = ?1", params![source_name])?;
+        return Ok(());
+    }
+    require_text("rationale", rationale)?;
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_pkg_untracked (source_name, rationale, set_by, set_at)
+             VALUES (?1, ?2, ?3, {NOW})
+             ON CONFLICT(source_name) DO UPDATE SET rationale=?2, set_by=?3, set_at={NOW}"
+        ),
+        params![source_name, rationale.trim(), set_by],
+    )?;
+    Ok(())
+}
+
+/// Attach an advisory verdict suggestion to a group. Never changes the
+/// group's status; `promotion_gate` never reads recommendations.
+pub fn recommend(
+    conn: &Connection,
+    group_id: &GroupId,
+    status: CveStatus,
+    rationale: &str,
+    recommended_by: &str,
+) -> Result<Recommendation, Error> {
+    let id = group_id.to_string();
+    if !status.is_decision() {
+        return Err(Error::InvalidDecision { id, status: status.as_str().into() });
+    }
+    if rationale.trim().is_empty() {
+        return Err(Error::RationaleRequired { id });
+    }
+    let current: Option<String> = conn
+        .query_row("SELECT status FROM cve_groups WHERE id = ?1", params![id], |r| r.get(0))
+        .optional()?;
+    match current.as_deref().map(CveStatus::parse) {
+        None => return Err(Error::GroupNotFound { id }),
+        Some(Some(CveStatus::Clean)) => return Err(Error::NothingToDecide { id }),
+        Some(Some(CveStatus::Rejected)) => return Err(Error::RejectedPermanent { id }),
+        Some(_) => {}
+    }
+    let rec_id = Ulid::new().to_string();
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_recommendations
+                 (id, group_id, status, rationale, recommended_by, recommended_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, {NOW})"
+        ),
+        params![rec_id, id, status.as_str(), rationale.trim(), recommended_by],
+    )?;
+    Ok(recommendations_for(conn, group_id)?
+        .into_iter()
+        .find(|r| r.id == rec_id)
+        .expect("row just written"))
+}
+
+/// A group's recommendations, oldest first.
+pub fn recommendations_for(
+    conn: &Connection,
+    group_id: &GroupId,
+) -> Result<Vec<Recommendation>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT id, status, rationale, recommended_by, recommended_at
+         FROM cve_recommendations WHERE group_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = stmt.query_map(params![group_id.to_string()], |r| {
+        let status: String = r.get(1)?;
+        Ok(Recommendation {
+            id: r.get(0)?,
+            group_id: group_id.clone(),
+            status: CveStatus::parse(&status).unwrap_or(CveStatus::NeedsReview),
+            rationale: r.get(2)?,
+            recommended_by: r.get(3)?,
+            recommended_at: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Whether `scan`, `matches` and the gate run the identity matcher.
+pub fn matcher_v2(conn: &Connection) -> Result<bool, Error> {
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM cve_meta WHERE key = 'matcher'", [], |r| r.get(0))
+        .optional()?;
+    Ok(v.as_deref() == Some("v2"))
+}
+
+/// Switch the journal's matcher. The cutover sets it once the new sources
+/// have completed a full sync; setting it back is the rollback.
+pub fn set_matcher_v2(conn: &Connection, on: bool, set_by: &str) -> Result<(), Error> {
+    conn.execute(
+        &format!(
+            "INSERT INTO cve_meta (key, value, set_by, set_at) VALUES ('matcher', ?1, ?2, {NOW})
+             ON CONFLICT(key) DO UPDATE SET value=?1, set_by=?2, set_at={NOW}"
+        ),
+        params![if on { "v2" } else { "v1" }, set_by],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpe_keys() {
+        let n = |s| normalize_key(IdKind::Cpe, s);
+        assert_eq!(n("Haxx:Curl").as_deref(), Some("haxx:curl"));
+        assert_eq!(n("cpe:2.3:a:gnu:glibc:2.40:*:*:*:*:*:*:*").as_deref(), Some("gnu:glibc"));
+        assert_eq!(n("cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*"), None);
+        assert_eq!(n("cpe:2.3:a:*:glibc:*"), None);
+        assert_eq!(n("gnu:glibc:2.40"), None);
+        assert_eq!(n("glibc"), None);
+        assert_eq!(n(":glibc"), None);
+    }
+
+    #[test]
+    fn cna_keys() {
+        assert_eq!(cna_key("  The  Curl Project ", "CURL").as_deref(), Some("the curl project/curl"));
+        assert_eq!(cna_key("n/a", "curl"), None);
+        assert_eq!(cna_key("haxx", ""), None);
+        assert_eq!(normalize_key(IdKind::Cna, "Haxx/Curl").as_deref(), Some("haxx/curl"));
+        assert_eq!(normalize_key(IdKind::Cna, "curl"), None);
+    }
+
+    #[test]
+    fn repo_keys() {
+        let n = |s| normalize_key(IdKind::Repo, s);
+        for raw in [
+            "https://github.com/curl/curl",
+            "https://www.github.com/curl/curl/",
+            "git://github.com/curl/curl.git",
+            "git@github.com:curl/curl.git",
+            "ssh://git@github.com/curl/curl.git/",
+            "GitHub.com/Curl/Curl",
+        ] {
+            assert_eq!(n(raw).as_deref(), Some("github.com/curl/curl"), "{raw}");
+        }
+        assert_eq!(n("https://github.com"), None);
+        assert_eq!(n("https://github.com/"), None);
+        assert_eq!(n("").as_deref(), None);
+    }
+
+    #[test]
+    fn osv_keys() {
+        let n = |s| normalize_key(IdKind::Osv, s);
+        assert_eq!(n(" crates.io/serde ").as_deref(), Some("crates.io/serde"));
+        assert_eq!(n("Go/github.com/a/b").as_deref(), Some("Go/github.com/a/b"));
+        assert_eq!(n("serde"), None);
+        assert_eq!(n("/serde"), None);
+        assert_eq!(n("PyPI/"), None);
+    }
+}

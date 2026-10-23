@@ -188,6 +188,97 @@ impl CveStatus {
     }
 }
 
+/// One source's verdict on one package version for one vulnerability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Statement {
+    Affected,
+    Unaffected,
+    /// The source names the package but gives no usable version data.
+    Unknown,
+}
+
+/// How the statements of all sources combine for one package version
+/// (docs/design/vulnerability-data.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Tier {
+    Confirmed,
+    Conflicting,
+    Unversioned,
+    NotAffected,
+}
+
+/// How a vulnerability record names a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum IdKind {
+    Cpe,
+    Cna,
+    Repo,
+    Osv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum IdentityState {
+    Confirmed,
+    Derived,
+    Proposed,
+    Rejected,
+}
+
+/// Whether CVE data is available for a package at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Coverage {
+    /// At least one confirmed identity.
+    Mapped,
+    /// Matching only through derived identities.
+    Derived,
+    /// No matching identity: no CVE data, never to be read as clean.
+    Unmapped,
+    /// A curator recorded that the package has no external identity.
+    Untracked,
+}
+
+macro_rules! str_enum {
+    ($t:ty { $($v:ident => $s:literal),+ $(,)? }) => {
+        impl $t {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$v => $s),+ }
+            }
+            /// `None` for unrecognized input, so a corrupt row surfaces.
+            pub fn parse(s: &str) -> Option<Self> {
+                match s { $($s => Some(Self::$v),)+ _ => None }
+            }
+        }
+    };
+}
+
+str_enum!(Statement { Affected => "affected", Unaffected => "unaffected", Unknown => "unknown" });
+str_enum!(Tier {
+    Confirmed => "Confirmed",
+    Conflicting => "Conflicting",
+    Unversioned => "Unversioned",
+    NotAffected => "NotAffected",
+});
+str_enum!(IdKind { Cpe => "cpe", Cna => "cna", Repo => "repo", Osv => "osv" });
+str_enum!(IdentityState {
+    Confirmed => "confirmed",
+    Derived => "derived",
+    Proposed => "proposed",
+    Rejected => "rejected",
+});
+str_enum!(Coverage {
+    Mapped => "Mapped",
+    Derived => "Derived",
+    Unmapped => "Unmapped",
+    Untracked => "Untracked",
+});
+
+impl IdentityState {
+    /// Whether an identity in this state ties records to the package.
+    pub fn matches(self) -> bool {
+        matches!(self, IdentityState::Confirmed | IdentityState::Derived)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +349,40 @@ mod tests {
         assert!(!Applicability::AlreadyFixedOnBranch.is_live());
         assert!(Applicability::Applicable.is_live());
         assert!(Applicability::HigherBranchOnly.is_live());
+    }
+
+    #[test]
+    fn new_enums_roundtrip() {
+        for v in [Statement::Affected, Statement::Unaffected, Statement::Unknown] {
+            assert_eq!(Statement::parse(v.as_str()), Some(v));
+        }
+        for v in [Tier::Confirmed, Tier::Conflicting, Tier::Unversioned, Tier::NotAffected] {
+            assert_eq!(Tier::parse(v.as_str()), Some(v));
+        }
+        for v in [IdKind::Cpe, IdKind::Cna, IdKind::Repo, IdKind::Osv] {
+            assert_eq!(IdKind::parse(v.as_str()), Some(v));
+        }
+        for v in [
+            IdentityState::Confirmed,
+            IdentityState::Derived,
+            IdentityState::Proposed,
+            IdentityState::Rejected,
+        ] {
+            assert_eq!(IdentityState::parse(v.as_str()), Some(v));
+        }
+        for v in [Coverage::Mapped, Coverage::Derived, Coverage::Unmapped, Coverage::Untracked] {
+            assert_eq!(Coverage::parse(v.as_str()), Some(v));
+        }
+        assert_eq!(Tier::parse("confirmed"), None);
+        assert_eq!(IdKind::parse("CPE"), None);
+    }
+
+    #[test]
+    fn only_confirmed_and_derived_identities_match() {
+        assert!(IdentityState::Confirmed.matches());
+        assert!(IdentityState::Derived.matches());
+        assert!(!IdentityState::Proposed.matches());
+        assert!(!IdentityState::Rejected.matches());
     }
 
     #[test]

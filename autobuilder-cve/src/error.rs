@@ -46,6 +46,13 @@ pub enum Error {
     #[error("invalid alias for {source_name}: {message}")]
     InvalidAlias { source_name: String, message: String },
 
+    #[error("invalid identity for {source_name}: {message}")]
+    InvalidIdentity { source_name: String, message: String },
+
+    /// An identity write or untrack without the text that explains it.
+    #[error("a non-empty {what} is required")]
+    BasisRequired { what: &'static str },
+
     /// Migrated by a newer binary. Running on regardless would write
     /// against tables this build does not know, so a rollback fails here.
     #[error("{what} schema version {found} is newer than this binary supports ({supported}); refusing to open")]
