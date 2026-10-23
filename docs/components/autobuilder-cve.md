@@ -18,9 +18,10 @@ version change.
 
 Sources, identities and tiers are specified in
 [`../design/vulnerability-data.md`](../design/vulnerability-data.md).
-**Redesign in progress:** the deployed matcher still reads the OSV-only
-`osv_vuln` index by package name; sections below mark what is not yet
-implemented.
+**Redesign in progress:** the identity matcher is built and runs when the
+journal's `cve_meta.matcher` is `v2`; until the cutover sets it, `scan`
+runs the schema-6 matcher over the OSV-only `osv_vuln` index by package
+name. Sections below mark what is not yet implemented.
 
 Analogous role to `autobuilder-license`: a deterministic, fast scan that
 produces a `NeedsReview` signal and blocks promotion until a human (via
@@ -105,9 +106,9 @@ All returned matches are grouped into one `CveGroup` per
 the unit of human review, not the individual CVE. The group carries the
 count per tier and the package's coverage.
 
-Not implemented: all of it. The deployed matcher queries `osv_vuln` by
-`pkg_name IN (source_name, <aliases>)`, drops distro records superseded by
-an authoritative-ecosystem record, and tiers each record as
+Until the cutover the schema-6 matcher runs instead: it queries
+`osv_vuln` by `pkg_name IN (source_name, <aliases>)`, drops distro records
+superseded by an authoritative-ecosystem record, and tiers each record as
 `Applicable` / `AlreadyFixedOnBranch` / `HigherBranchOnly`.
 
 ## Public API surface
@@ -260,9 +261,9 @@ Removed with the redesign: `aliases_for` / `add_alias` / `remove_alias` /
 `list_aliases` and `PkgAlias` (aliases are `osv` identities),
 `ecosystem_is_authoritative`, `Applicability` and `applicability`
 (release-line applicability is internal to statement evaluation), the
-`FixedOnBranch` status. Not implemented: everything named in this section
-the group and exposure filters and paging, and the v2 fields of
-`Exposure`.
+`FixedOnBranch` status. Not implemented: those removals (they wait for
+the cleanup migration after the cutover), the group and exposure filters
+and paging, and the v2 fields of `Exposure`.
 
 Not implemented either: a typed write API for `cve_exposures` (cve-watcher
 writes the table directly); `CveGroup` timestamps are strings, not
@@ -311,8 +312,8 @@ group for the new version. Old groups from previous versions are retained in
 the journal for audit but do not affect the gate on the new version. A new
 version may re-hit the same CVEs if they are not fixed, requiring a new verdict.
 
-Not implemented: tiers, the `Unversioned` rule, coverage, canonical id
-comparison; `FixedOnBranch` is still produced.
+Under the schema-6 matcher `FixedOnBranch` is still produced and there
+are no tiers or coverage.
 
 ## Persistence
 
@@ -486,8 +487,9 @@ matches post-promotion) and read here via `list_exposures`. `cve_groups`,
 (`scan`, `decide`, `recommend`), called from `autobuilder-core`,
 `cve-api` and `cve-watcher`.
 
-Not implemented: migration `0007` and everything it adds. The deployed
-schema is version 6 with `osv_vuln` and `cve_pkg_aliases`.
+Migration `0007` is additive: `osv_vuln`, `cve_pkg_aliases`, `osv_ids`
+and `osv_id` stay until the cleanup migration after the cutover. Not
+deployed: the running journal is still schema version 6.
 
 ## Version comparison
 
