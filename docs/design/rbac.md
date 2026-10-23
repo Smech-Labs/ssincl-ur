@@ -131,6 +131,8 @@ never subject to the ownership check.
 | `closure_flush`, stage mode, `revert_staged` | curator | promotion and its undo                   |
 | `target_abandon`, `target_revert_accept` | curator | give up on, or undo, a decided target        |
 | license scan resolve               | curator  | a compliance decision                              |
+| CVE `identity_propose`, `group_recommend` | submitter | data with a stated basis; moves no gate, undoes no decision ([`vulnerability-data.md`](vulnerability-data.md)) |
+| CVE `group_decide`, `identity_decide`, untrack, line spec | curator | a verdict, or a change to what every future scan of the package matches |
 | upstream watch disable / assign / track / regenerate (dispatch-web) | curator, scoped | the row's recipe registry; a row with no registry needs `["*"]` |
 | token mint / user management / read audit | admin | privileged administration                     |
 

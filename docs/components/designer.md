@@ -856,8 +856,10 @@ the dispatch-web License view (or POST
 `/designer/v1/license-scans/{id}/resolve`) first. The **CVE
 gate** applies only when the candidate changes the package's
 version (or the package is new): its `(name, version)` group in
-the CVE journal must be `Clean`, `FixedOnBranch`, `AcceptedRisk`
-or `Waived`; `NeedsReview`, `Rejected` and a missing scan refuse.
+the CVE journal must be `Clean`, `AcceptedRisk` or `Waived`
+(`FixedOnBranch` also passes until the vulnerability-data redesign
+retires it); `NeedsReview`, `Rejected` and a missing scan refuse.
+designer decides nothing itself: it calls `promotion_gate`.
 A same-version rebuild is not gated. The journal belongs to
 cve-watcher and is opened read-only; the gate is inert until it
 exists and off for a registry whose primary repo has
