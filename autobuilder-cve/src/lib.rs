@@ -22,6 +22,7 @@ mod error;
 mod evidence;
 mod id;
 mod identity;
+mod index;
 mod journal;
 mod matcher;
 mod model;
@@ -40,7 +41,10 @@ pub use journal::{
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
-pub use matcher::{IdentityRef, MatchSet, SourceStatement, VulnMatch, matches_v2};
+pub use index::{CpeProduct, VulnRecord, cpe_search, get_vuln};
+pub use matcher::{
+    IdentityRef, MatchSet, SourceStatement, VulnMatch, identity_preview, matches_v2,
+};
 pub use model::{
     Applicability, Coverage, CveStatus, IdKind, IdentityState, Severity, Statement, Tier,
     ecosystem_is_authoritative,
@@ -169,9 +173,14 @@ pub struct CveDetail {
     /// The fix relevant to our version -- the `fixed` of the range we fall
     /// in (not an arbitrary earlier-branch fix).
     pub fixed_version: Option<String>,
-    /// Branch-aware applicability tier (see [`Applicability`]). Lets the
-    /// review UI grey out the already-fixed tail and flag the rest.
-    pub applicability: Applicability,
+    /// Branch-aware applicability tier (see [`Applicability`]); schema-6
+    /// groups only.
+    pub applicability: Option<Applicability>,
+    /// Identity-matcher groups only: the tier, the CVSS source, and every
+    /// source's statement with the identities behind it.
+    pub tier: Option<Tier>,
+    pub cvss_source: Option<String>,
+    pub statements: Vec<SourceStatement>,
     /// When our release branch carries a fix for this CVE, the version it
     /// landed in -- the evidence behind `AlreadyFixedOnBranch` (fix at/below
     /// us) or an ahead-of-us `Applicable`. `None` for `HigherBranchOnly`.

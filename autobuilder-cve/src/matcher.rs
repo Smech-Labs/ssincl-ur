@@ -10,7 +10,7 @@ use version_line::{DEFAULT_LINE, compare};
 
 use crate::error::Error;
 use crate::evidence::{EvidenceRow, combine, evaluate};
-use crate::identity::{coverage_for, identities_for};
+use crate::identity::{coverage_for, identities_for, normalize_key};
 use crate::journal::line_spec_for;
 use crate::model::{Coverage, IdKind, IdentityState, Statement, Tier};
 
@@ -89,15 +89,53 @@ fn cve_ids_of(vuln_id: &str, aliases: &[String]) -> Vec<String> {
 
 /// Match a package version through its identities. Read-only.
 pub fn matches_v2(conn: &Connection, source_name: &str, version: &str) -> Result<MatchSet, Error> {
-    let coverage = coverage_for(conn, source_name)?;
+    matches_with(conn, source_name, version, None)
+}
+
+/// What [`matches_v2`] would return for each of `versions` if `key` were
+/// added to the package as a `derived` identity. Writes nothing; the check
+/// before proposing a mapping.
+pub fn identity_preview(
+    conn: &Connection,
+    source_name: &str,
+    kind: IdKind,
+    key: &str,
+    versions: &[&str],
+) -> Result<Vec<(String, MatchSet)>, Error> {
+    let key = normalize_key(kind, key).ok_or_else(|| Error::InvalidIdentity {
+        source_name: source_name.to_string(),
+        message: format!("{key:?} is not a {} key", kind.as_str()),
+    })?;
+    let extra = IdentityRef { kind, key, state: IdentityState::Derived };
+    versions
+        .iter()
+        .map(|v| Ok((v.to_string(), matches_with(conn, source_name, v, Some(&extra))?)))
+        .collect()
+}
+
+fn matches_with(
+    conn: &Connection,
+    source_name: &str,
+    version: &str,
+    extra: Option<&IdentityRef>,
+) -> Result<MatchSet, Error> {
+    let mut coverage = coverage_for(conn, source_name)?;
     if coverage == Coverage::Untracked {
         return Ok(MatchSet { coverage, matches: Vec::new() });
     }
-    let identities: Vec<IdentityRef> = identities_for(conn, source_name)?
+    let mut identities: Vec<IdentityRef> = identities_for(conn, source_name)?
         .into_iter()
         .filter(|i| i.state.matches())
         .map(|i| IdentityRef { kind: i.kind, key: i.key, state: i.state })
         .collect();
+    if let Some(x) = extra {
+        if !identities.iter().any(|i| i.kind == x.kind && i.key == x.key) {
+            identities.push(x.clone());
+            if coverage == Coverage::Unmapped {
+                coverage = Coverage::Derived;
+            }
+        }
+    }
     let line_src =
         line_spec_for(conn, source_name)?.unwrap_or_else(|| DEFAULT_LINE.to_string());
 

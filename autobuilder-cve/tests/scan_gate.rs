@@ -533,7 +533,7 @@ fn same_branch_fix_auto_clears_to_fixed_on_branch() {
 
     let details = group_cve_details(&conn, &g.id).unwrap();
     assert_eq!(details.len(), 1);
-    assert_eq!(details[0].applicability.as_str(), "AlreadyFixedOnBranch");
+    assert_eq!(details[0].applicability.unwrap().as_str(), "AlreadyFixedOnBranch");
     assert_eq!(details[0].branch_fix.as_deref(), Some("3.5.5"));
 }
 
@@ -552,7 +552,7 @@ fn higher_branch_only_cve_needs_review() {
     assert!(promotion_gate(&conn, "openssl", "3.5.7").is_err());
 
     let details = group_cve_details(&conn, &g.id).unwrap();
-    assert_eq!(details[0].applicability.as_str(), "HigherBranchOnly");
+    assert_eq!(details[0].applicability.unwrap().as_str(), "HigherBranchOnly");
     assert_eq!(details[0].branch_fix, None);
 }
 
@@ -591,7 +591,7 @@ fn mixed_group_counts_only_live_cves() {
     let details = group_cve_details(&conn, &g.id).unwrap();
     let live: Vec<_> = details
         .iter()
-        .filter(|d| d.applicability.as_str() != "AlreadyFixedOnBranch")
+        .filter(|d| d.applicability.unwrap().as_str() != "AlreadyFixedOnBranch")
         .collect();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].cve_aliases, vec!["CVE-2026-0003".to_string()]);
@@ -610,7 +610,7 @@ fn same_branch_fix_ahead_of_us_stays_applicable() {
     assert_eq!(g.status, CveStatus::NeedsReview);
     assert_eq!(g.applicable_count, 1);
     let details = group_cve_details(&conn, &g.id).unwrap();
-    assert_eq!(details[0].applicability.as_str(), "Applicable");
+    assert_eq!(details[0].applicability.unwrap().as_str(), "Applicable");
     assert_eq!(details[0].branch_fix.as_deref(), Some("3.5.6"));
 }
 
@@ -741,7 +741,7 @@ fn line_spec_changes_tier_label_for_a_single_track_project() {
     // Default (major.minor): 8.20 vs 8.21 look like different lines.
     let g = scan(&conn, "curl", "8.20.0", &purl("curl", "8.20.0")).unwrap().group.unwrap();
     assert_eq!(
-        group_cve_details(&conn, &g.id).unwrap()[0].applicability.as_str(),
+        group_cve_details(&conn, &g.id).unwrap()[0].applicability.unwrap().as_str(),
         "HigherBranchOnly"
     );
 
@@ -749,7 +749,7 @@ fn line_spec_changes_tier_label_for_a_single_track_project() {
     set_line_spec(&conn, "curl", "return v.major", "alice").unwrap();
     let g = scan(&conn, "curl", "8.20.0", &purl("curl", "8.20.0")).unwrap().group.unwrap();
     assert_eq!(
-        group_cve_details(&conn, &g.id).unwrap()[0].applicability.as_str(),
+        group_cve_details(&conn, &g.id).unwrap()[0].applicability.unwrap().as_str(),
         "Applicable"
     );
 }
@@ -1051,6 +1051,6 @@ fn a_line_spec_that_fails_at_runtime_never_suppresses_a_cve() {
         assert_eq!(g.applicable_count, 1, "{bad}");
         assert!(promotion_gate(&conn, "openssl", "3.5.7").is_err(), "{bad}");
         let details = group_cve_details(&conn, &g.id).unwrap();
-        assert_eq!(details[0].applicability.as_str(), "HigherBranchOnly", "{bad}");
+        assert_eq!(details[0].applicability.unwrap().as_str(), "HigherBranchOnly", "{bad}");
     }
 }

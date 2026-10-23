@@ -221,3 +221,79 @@ fn rejected_is_permanent_under_v2() {
     let r = scan(&conn, "zlib", "1.0", "p").unwrap();
     assert_eq!(r.group.unwrap().status, CveStatus::Rejected);
 }
+
+#[test]
+fn v2_group_details_carry_tier_and_source_statements() {
+    let conn = journal();
+    confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
+    vuln(&conn, "CVE-2026-20", "PUBLISHED", 9.8);
+    ev(&conn, "CVE-2026-20", "nvd", "cpe", "zlib:zlib", "affected", None, Some("1.3.3"));
+    vuln(&conn, "CVE-2026-21", "PUBLISHED", 4.0);
+    ev(&conn, "CVE-2026-21", "cve5", "cpe", "zlib:zlib", "unknown", None, None);
+    let id = scan(&conn, "zlib", "1.3.2", "p").unwrap().group.unwrap().id;
+
+    let d = autobuilder_cve::group_cve_details(&conn, &id).unwrap();
+    let rows: Vec<_> = d.iter().map(|c| (c.osv_id.as_str(), c.tier)).collect();
+    assert_eq!(
+        rows,
+        [("CVE-2026-20", Some(Tier::Confirmed)), ("CVE-2026-21", Some(Tier::Unversioned))]
+    );
+    assert_eq!(d[0].applicability, None);
+    assert_eq!(d[0].statements[0].source, "nvd");
+    assert_eq!(d[0].statements[0].range, "<1.3.3");
+    assert_eq!(d[0].fixed_version.as_deref(), Some("1.3.3"));
+}
+
+#[test]
+fn identity_preview_shows_matches_without_writing() {
+    let conn = journal();
+    vuln(&conn, "CVE-2026-30", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-30", "nvd", "cpe", "acme:foo", "affected", None, Some("2.0"));
+    let out =
+        autobuilder_cve::identity_preview(&conn, "foo", IdKind::Cpe, "ACME:Foo", &["1.0", "2.0"])
+            .unwrap();
+    assert_eq!(out[0].0, "1.0");
+    assert_eq!((out[0].1.coverage, out[0].1.matches.len()), (Coverage::Derived, 1));
+    assert!(out[1].1.matches.is_empty());
+    assert!(autobuilder_cve::identities_for(&conn, "foo").unwrap().is_empty());
+    assert!(autobuilder_cve::identity_preview(&conn, "foo", IdKind::Cpe, "foo", &["1"]).is_err());
+}
+
+#[test]
+fn get_vuln_resolves_aliases_and_returns_all_evidence() {
+    let conn = journal();
+    vuln(&conn, "CVE-2026-40", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-40", "nvd", "cpe", "acme:foo", "affected", None, Some("2.0"));
+    ev(&conn, "CVE-2026-40", "cve5", "cna", "acme/foo", "unknown", None, None);
+    let rec = autobuilder_cve::get_vuln(&conn, "GHSA-xxxx").unwrap().unwrap();
+    assert_eq!(rec.vuln_id, "CVE-2026-40");
+    let sources: Vec<_> = rec.evidence.iter().map(|e| e.source.as_str()).collect();
+    assert_eq!(sources, ["cve5", "nvd"]);
+    assert!(autobuilder_cve::get_vuln(&conn, "CVE-1999-0001").unwrap().is_none());
+}
+
+#[test]
+fn cpe_search_prefers_exact_products_and_escapes_wildcards() {
+    let conn = journal();
+    for (v, p, t, refs) in [
+        ("madler", "zlib", "zlib", "[\"https://github.com/madler/zlib\"]"),
+        ("zlib", "zlib", "zlib", "[\"https://zlib.net\"]"),
+        ("acme", "zlib-ng", "zlib next gen", "[]"),
+        ("acme", "foo_bar", "x", "[]"),
+    ] {
+        conn.execute(
+            "INSERT INTO cpe_dict (vendor, product, title, \"references\") VALUES (?1,?2,?3,?4)",
+            params![v, p, t, refs],
+        )
+        .unwrap();
+    }
+    let hits = autobuilder_cve::cpe_search(&conn, "ZLIB", 10).unwrap();
+    let names: Vec<_> = hits.iter().map(|h| format!("{}:{}", h.vendor, h.product)).collect();
+    assert_eq!(names, ["zlib:zlib", "madler:zlib", "acme:zlib-ng"]);
+    let by_ref = autobuilder_cve::cpe_search(&conn, "github.com/madler", 10).unwrap();
+    assert_eq!(by_ref[0].references, ["https://github.com/madler/zlib"]);
+    assert!(autobuilder_cve::cpe_search(&conn, "z_ib", 10).unwrap().is_empty());
+    assert!(autobuilder_cve::cpe_search(&conn, "o%b", 10).unwrap().is_empty());
+    assert_eq!(autobuilder_cve::cpe_search(&conn, "o_b", 10).unwrap()[0].product, "foo_bar");
+    assert!(autobuilder_cve::cpe_search(&conn, "  ", 10).unwrap().is_empty());
+}

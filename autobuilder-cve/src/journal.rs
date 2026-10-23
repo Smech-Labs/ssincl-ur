@@ -1075,6 +1075,9 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
         Some(g) => g,
         None => return Ok(Vec::new()),
     };
+    if group.coverage.is_some() {
+        return group_cve_details_v2(conn, &group);
+    }
     let line_src = resolve_line(conn, &group.source_name)?;
     // The record for a group's osv_id may be filed under an alias pkg_name,
     // so match the source and its aliases -- same set scan() matched on.
@@ -1134,7 +1137,10 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
             epss_percentile,
             kev,
             fixed_version: fixed,
-            applicability,
+            applicability: Some(applicability),
+            tier: None,
+            cvss_source: None,
+            statements: Vec::new(),
             branch_fix,
             summary: summary.unwrap_or_default(),
             refs: parse_refs(refs_json.as_deref()),
@@ -1144,6 +1150,44 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
 }
 
 /// List post-promotion exposure records, newest first.
+// Every non-NotAffected match, re-derived from the index: blocking ones
+// first, then the informational Unversioned tail.
+fn group_cve_details_v2(conn: &Connection, group: &CveGroup) -> Result<Vec<CveDetail>, Error> {
+    let mut set = matches_v2(conn, &group.source_name, &group.version)?.matches;
+    set.sort_by_key(|m| (!m.blocks(), m.tier, m.vuln_id.clone()));
+    let mut out = Vec::new();
+    for m in set {
+        let (cvss_vector, cvss_source, refs): (Option<String>, Option<String>, Option<String>) =
+            conn.query_row(
+                "SELECT cvss_vector, cvss_source, \"references\" FROM vuln WHERE vuln_id = ?1",
+                params![m.vuln_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let (epss_score, epss_percentile) = epss_for(conn, &m.cve_ids)?;
+        let source =
+            m.statements.iter().map(|s| s.source.as_str()).collect::<Vec<_>>().join(", ");
+        out.push(CveDetail {
+            osv_id: m.vuln_id,
+            source,
+            cve_aliases: m.cve_ids,
+            cvss_vector,
+            cvss_score: (m.cvss > 0.0).then_some(m.cvss),
+            epss_score,
+            epss_percentile,
+            kev: m.kev,
+            fixed_version: m.fixed,
+            applicability: None,
+            tier: Some(m.tier),
+            cvss_source,
+            statements: m.statements,
+            branch_fix: None,
+            summary: m.summary.unwrap_or_default(),
+            refs: parse_refs(refs.as_deref()),
+        });
+    }
+    Ok(out)
+}
+
 pub fn list_exposures(conn: &Connection, limit: usize) -> Result<Vec<Exposure>, Error> {
     let mut stmt = conn.prepare(
         "SELECT id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
