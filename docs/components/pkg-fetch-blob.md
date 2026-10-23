@@ -57,7 +57,8 @@ impl TufClient {
     pub fn with_metadata_cache(self, MetadataCache) -> Self;
     pub fn with_trusted_versions(self, TrustedVersions) -> Self;
     pub fn with_fail_fast(self) -> Self;
-    // with_metadata_max_bytes, with_target_max_bytes, with_retries, with_retry_backoff
+    // with_metadata_max_bytes, with_target_max_bytes, with_retries, with_retry_backoff,
+    // with_early_fetch_timeout
     pub fn refresh(&self) -> Result<TufView, Error>;
     pub fn fetch_timestamp(&self) -> Result<(Vec<u8>, Timestamp), Error>;
     pub fn fetch_target_cached(&self, cache: &MetadataCache, key: &str)
@@ -117,6 +118,10 @@ pub use pkg_tuf::CURRENT_TARGET_KEY;
   times the base); 404 and other 4xx are terminal. A partially consumed
   stream is never re-driven. One pooled `ureq` agent per store or client;
   no per-read timeout, only the connect timeout and the overall deadline.
+  The one exception is the `timestamp.json` sent alongside the root
+  walk: it is optional and has a short deadline of its own, so a request
+  lost on a pooled keep-alive connection falls back to the ordinary
+  fetch in seconds rather than waiting out the overall deadline.
 - **`with_fail_fast` stops retrying a repo that never answered.** Until
   any request on the client gets an HTTP response (a 404 counts), a
   transport error is final and every later request fails with it at once.
