@@ -66,19 +66,16 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
             let lower = raw.to_ascii_lowercase();
             let (vendor, product) = match lower.strip_prefix("cpe:2.3:") {
                 Some(rest) => {
-                    let mut parts = rest.split(':');
-                    if !matches!(parts.next()?, "a" | "o") {
+                    let parts = cpe_fields(rest);
+                    if !matches!(parts.first().map(String::as_str), Some("a" | "o")) {
                         return None;
                     }
-                    (parts.next()?.to_string(), parts.next()?.to_string())
+                    (parts.get(1)?.clone(), parts.get(2)?.clone())
                 }
-                None => {
-                    let (v, p) = lower.split_once(':')?;
-                    if p.contains(':') {
-                        return None;
-                    }
-                    (v.to_string(), p.to_string())
-                }
+                None => match cpe_fields(&lower).as_slice() {
+                    [v, p] => (v.clone(), p.clone()),
+                    _ => return None,
+                },
             };
             let ok = |s: &str| !s.is_empty() && s != "*" && s != "-";
             (ok(&vendor) && ok(&product)).then(|| format!("{vendor}:{product}"))
@@ -117,6 +114,25 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
             Some(format!("{eco}/{name}"))
         }
     }
+}
+
+/// Split CPE 2.3 formatted-string fields on unescaped `:` and drop the
+/// backslash escapes (`gtk\+` is product `gtk+`).
+fn cpe_fields(s: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.last_mut().expect("non-empty").push(n);
+                }
+            }
+            ':' => out.push(String::new()),
+            c => out.last_mut().expect("non-empty").push(c),
+        }
+    }
+    out
 }
 
 fn pep503(name: &str) -> String {
@@ -451,6 +467,8 @@ mod tests {
         assert_eq!(n("gnu:glibc:2.40"), None);
         assert_eq!(n("glibc"), None);
         assert_eq!(n(":glibc"), None);
+        assert_eq!(n("cpe:2.3:a:gtk:gtk\\+:4.0:*:*:*:*:*:*:*").as_deref(), Some("gtk:gtk+"));
+        assert_eq!(n("cpe:2.3:a:foo\\:bar:baz:1:*:*:*:*:*:*:*").as_deref(), Some("foo:bar:baz"));
     }
 
     #[test]
