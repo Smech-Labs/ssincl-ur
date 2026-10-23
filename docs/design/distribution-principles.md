@@ -49,6 +49,19 @@ two leaves "default-on" services scattered across recipes.
 distribution-level preset tree if the service should be on by
 default.
 
+**Default is off.** The systemd package ships `99-default.preset`
+with `disable *`, so a unit no preset names stays disabled. A unit
+with an `[Install]` section that should run by default needs an
+`enable` line in its own package's
+`/usr/lib/systemd/system-preset/<NN>-<pkg>.preset`; an opt-in
+daemon needs nothing, though a `disable` line records the choice.
+Upstream installs that catch-all for the initrd only. Without it,
+systemd enables any unit no preset names, and until 2026-10-23
+every packaged unit was enabled on install. The trigger presets
+with `--preset-mode=enable-only` ([`triggers.md`](triggers.md)),
+so a new `disable` reaches fresh installs and newly added units,
+never a host that already enabled the unit.
+
 ### `no-scriptlets`. No scriptlets, ever.
 
 **Why:** install-time code is a security risk, a reproducibility
