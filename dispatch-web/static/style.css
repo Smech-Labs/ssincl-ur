@@ -898,6 +898,15 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-idstate-derived { color: var(--fg); }
 .cve-idstate-proposed { color: var(--warn); }
 .cve-idstate-rejected { color: var(--fg-mute); text-decoration: line-through; }
+.cve-review-new { color: var(--warn); font-weight: 700; }
+.cve-review-done > td { opacity: 0.5; }
+.cve-review-done > td.actions { opacity: 1; }
+.cve-review-detail > td { background: var(--bg-panel); padding: 0.5em 1em 1em; }
+.cve-review-record { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 0.75em 0; }
+.cve-review-summary { max-width: 80ch; }
+.cve-review-names { font-size: 0.9em; }
+.cve-review-names tr.cve-review-this td { font-weight: 600; }
+.cve-review-refs { font-size: 0.85em; margin: 0.25em 0; }
 /* "live / total" where the branch view suppressed some -- the reduction is
    the good news, so green. */
 .license-corpus .cve-live-reduced { color: var(--ok); font-weight: 600; }
