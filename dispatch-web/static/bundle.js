@@ -14756,6 +14756,7 @@
     ["cna", "cna", "CVE List vendor/product as the CNA writes it, e.g. haxx/curl"],
     ["repo", "repo", "source repository, e.g. github.com/curl/curl"],
     ["osv", "osv", "OSV ecosystem/name, e.g. crates.io/serde or PyPI/jinja2"],
+    ["distro", "distro", "Red Hat package name, e.g. redhat/qemu-kvm (secondary: unversioned hits only)"],
   ];
 
   // What an identity would match for each scanned version of the package:
