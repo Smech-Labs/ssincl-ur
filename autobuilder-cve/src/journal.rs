@@ -58,12 +58,29 @@ pub fn open_in_memory() -> Result<Connection, Error> {
     Ok(conn)
 }
 
+/// Switching a rollback-journal file to WAL needs it exclusively, and
+/// SQLite answers BUSY there without consulting the busy handler; retry
+/// for as long as the busy timeout would have waited.
+fn set_wal(conn: &Connection) -> Result<(), Error> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => return Ok(r?),
+        }
+    }
+}
+
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     // Connection-scoped settings; 0001 setting them only reached the connection that ran it.
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    set_wal(conn)?;
     conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS schema_version (
              version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
     )?;
