@@ -48,6 +48,7 @@ members = [
     "mcp-api-client",
     "mcp-stdio",
     "net-proxy",
+    "system-tls",
     "pkg-build",
     "pkg-cli",
     "pkg-fetch",

@@ -4051,6 +4051,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-tls"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "ring",
+ "rustls",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "tar"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
