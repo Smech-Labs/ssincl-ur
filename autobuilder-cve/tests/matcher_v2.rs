@@ -358,6 +358,8 @@ fn a_distro_identity_is_secondary() {
     let set = matches_v2(&conn, "usbredir", "0.15.0").unwrap();
     assert_eq!(set.coverage, Coverage::Unmapped, "a distro key is never coverage");
     assert_eq!((set.matches.len(), set.matches[0].tier), (1, Tier::Unversioned));
+    let g = scan(&conn, "usbredir", "0.15.0", "p").unwrap().group.unwrap();
+    assert_eq!((g.status, g.unversioned_count), (CveStatus::NeedsReview, 1), "no KEV needed");
 
     confirm(&conn, "usbredir", IdKind::Repo, "gitlab.freedesktop.org/spice/usbredir");
     vuln(&conn, "CVE-2026-9", "PUBLISHED", 7.0);

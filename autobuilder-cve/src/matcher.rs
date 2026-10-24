@@ -55,11 +55,15 @@ pub struct VulnMatch {
 
 impl VulnMatch {
     /// Whether this match holds a group in review: Confirmed and
-    /// Conflicting always, Unversioned only when KEV-listed.
+    /// Conflicting always, Unversioned when KEV-listed or when it came
+    /// through a `distro` identity (the distribution says it ships it).
     pub fn blocks(&self) -> bool {
         match self.tier {
             Tier::Confirmed | Tier::Conflicting => true,
-            Tier::Unversioned => self.kev,
+            Tier::Unversioned => {
+                self.kev
+                    || self.statements.iter().any(|s| s.identities.iter().any(|i| i.kind == IdKind::Distro))
+            }
             Tier::NotAffected => false,
         }
     }
