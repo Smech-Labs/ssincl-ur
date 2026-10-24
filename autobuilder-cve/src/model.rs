@@ -214,6 +214,8 @@ pub enum IdKind {
     Cna,
     Repo,
     Osv,
+    /// A distribution's own package name: secondary, never coverage.
+    Distro,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -258,7 +260,7 @@ str_enum!(Tier {
     Unversioned => "Unversioned",
     NotAffected => "NotAffected",
 });
-str_enum!(IdKind { Cpe => "cpe", Cna => "cna", Repo => "repo", Osv => "osv" });
+str_enum!(IdKind { Cpe => "cpe", Cna => "cna", Repo => "repo", Osv => "osv", Distro => "distro" });
 str_enum!(IdentityState {
     Confirmed => "confirmed",
     Derived => "derived",
@@ -359,7 +361,7 @@ mod tests {
         for v in [Tier::Confirmed, Tier::Conflicting, Tier::Unversioned, Tier::NotAffected] {
             assert_eq!(Tier::parse(v.as_str()), Some(v));
         }
-        for v in [IdKind::Cpe, IdKind::Cna, IdKind::Repo, IdKind::Osv] {
+        for v in [IdKind::Cpe, IdKind::Cna, IdKind::Repo, IdKind::Osv, IdKind::Distro] {
             assert_eq!(IdKind::parse(v.as_str()), Some(v));
         }
         for v in [

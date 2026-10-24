@@ -59,6 +59,7 @@ pub enum IdentityDecision {
 ///   significant in OSV). PyPI names are folded per PEP 503 (lower-case,
 ///   runs of `-`, `_`, `.` to one `-`) and npm names lower-cased, so the
 ///   same package meets whichever source spelled it.
+/// - `distro`: `vendor/package`, lower-case (`redhat/usbredir`).
 pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
     let raw = raw.trim();
     match kind {
@@ -112,6 +113,12 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
                 _ => name.to_string(),
             };
             Some(format!("{eco}/{name}"))
+        }
+        IdKind::Distro => {
+            let (vendor, name) = raw.split_once('/')?;
+            let (vendor, name) = (vendor.trim(), name.trim());
+            (!vendor.is_empty() && !name.is_empty() && !vendor.contains(' '))
+                .then(|| format!("{vendor}/{name}").to_ascii_lowercase())
         }
     }
 }
@@ -317,7 +324,8 @@ pub fn list_identities(
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// The package's coverage state.
+/// The package's coverage state. A `distro` identity is secondary and
+/// never counts.
 pub fn coverage_for(conn: &Connection, source_name: &str) -> Result<Coverage, Error> {
     let untracked: bool = conn
         .query_row(
@@ -330,7 +338,8 @@ pub fn coverage_for(conn: &Connection, source_name: &str) -> Result<Coverage, Er
     if untracked {
         return Ok(Coverage::Untracked);
     }
-    let states = identities_for(conn, source_name)?;
+    let states: Vec<PkgIdentity> =
+        identities_for(conn, source_name)?.into_iter().filter(|i| i.kind != IdKind::Distro).collect();
     Ok(if states.iter().any(|i| i.state == IdentityState::Confirmed) {
         Coverage::Mapped
     } else if states.iter().any(|i| i.state == IdentityState::Derived) {
@@ -347,7 +356,8 @@ pub fn unmapped_packages(conn: &Connection, after: Option<&str>, limit: usize) -
         "SELECT DISTINCT g.source_name FROM cve_groups g
          WHERE g.source_name > ?1
            AND NOT EXISTS (SELECT 1 FROM cve_pkg_identity i
-                           WHERE i.source_name = g.source_name AND i.state IN ('confirmed', 'derived'))
+                           WHERE i.source_name = g.source_name AND i.state IN ('confirmed', 'derived')
+                             AND i.id_kind <> 'distro')
            AND NOT EXISTS (SELECT 1 FROM cve_pkg_untracked u WHERE u.source_name = g.source_name)
          ORDER BY g.source_name LIMIT ?2",
     )?;
@@ -539,5 +549,14 @@ mod tests {
         assert_eq!(n("serde"), None);
         assert_eq!(n("/serde"), None);
         assert_eq!(n("PyPI/"), None);
+    }
+
+    #[test]
+    fn distro_keys() {
+        let n = |s| normalize_key(IdKind::Distro, s);
+        assert_eq!(n(" redhat/LibRSVG2 ").as_deref(), Some("redhat/librsvg2"));
+        assert_eq!(n("red hat/usbredir"), None);
+        assert_eq!(n("usbredir"), None);
+        assert_eq!(n("redhat/"), None);
     }
 }

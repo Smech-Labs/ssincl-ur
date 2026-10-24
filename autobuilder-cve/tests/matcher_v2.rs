@@ -347,3 +347,25 @@ fn unmapped_queue_and_vuln_packages() {
         .collect();
     assert_eq!(pk, ["b"], "a proposed identity ties nothing");
 }
+
+#[test]
+fn a_distro_identity_is_secondary() {
+    let conn = journal();
+    propose_identity(&conn, "usbredir", IdKind::Distro, "redhat/usbredir", IdentityState::Derived, "name", "w")
+        .unwrap();
+    vuln(&conn, "CVE-2026-8", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-8", "cve5", "distro", "redhat/usbredir", "unknown", None, None);
+    let set = matches_v2(&conn, "usbredir", "0.15.0").unwrap();
+    assert_eq!(set.coverage, Coverage::Unmapped, "a distro key is never coverage");
+    assert_eq!((set.matches.len(), set.matches[0].tier), (1, Tier::Unversioned));
+
+    confirm(&conn, "usbredir", IdKind::Repo, "gitlab.freedesktop.org/spice/usbredir");
+    vuln(&conn, "CVE-2026-9", "PUBLISHED", 7.0);
+    ev(&conn, "CVE-2026-9", "cve5", "distro", "redhat/usbredir", "unknown", None, None);
+    ev(&conn, "CVE-2026-9", "cve5", "repo", "gitlab.freedesktop.org/spice/usbredir", "affected", None, Some("0.16.0"));
+    let set = matches_v2(&conn, "usbredir", "0.15.0").unwrap();
+    assert_eq!(set.coverage, Coverage::Mapped);
+    let m = set.matches.iter().find(|m| m.vuln_id == "CVE-2026-9").unwrap();
+    assert_eq!(m.tier, Tier::Confirmed, "the upstream key alone decides");
+    assert!(m.statements.iter().all(|s| s.identities.iter().all(|i| i.kind == IdKind::Repo)));
+}

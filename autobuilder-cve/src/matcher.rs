@@ -131,7 +131,7 @@ fn matches_with(
     if let Some(x) = extra {
         if !identities.iter().any(|i| i.kind == x.kind && i.key == x.key) {
             identities.push(x.clone());
-            if coverage == Coverage::Unmapped {
+            if coverage == Coverage::Unmapped && x.kind != IdKind::Distro {
                 coverage = Coverage::Derived;
             }
         }
@@ -149,7 +149,14 @@ fn matches_with(
          FROM vuln_evidence e JOIN vuln v ON v.vuln_id = e.vuln_id
          WHERE e.id_kind = ?1 AND e.id_key = ?2 AND v.state <> 'REJECTED'",
     )?;
+    // A `distro` identity is secondary: it speaks only for a vulnerability
+    // no other identity matched, so it goes last.
+    identities.sort_by_key(|i| i.kind == IdKind::Distro);
+    let mut primary: Option<BTreeSet<String>> = None;
     for ident in &identities {
+        if ident.kind == IdKind::Distro && primary.is_none() {
+            primary = Some(by_vuln.keys().cloned().collect());
+        }
         let rows = stmt.query_map(params![ident.kind.as_str(), ident.key], |r| {
             let status: String = r.get(2)?;
             let default_status: Option<String> = r.get(7)?;
@@ -173,6 +180,9 @@ fn matches_with(
         })?;
         for row in rows {
             let (vuln_id, ev, aliases, summary, cvss) = row?;
+            if primary.as_ref().is_some_and(|p| p.contains(&vuln_id)) {
+                continue;
+            }
             info.entry(vuln_id.clone()).or_insert_with(|| VulnInfo {
                 aliases: serde_json::from_str(&aliases).unwrap_or_default(),
                 summary: summary.filter(|s| !s.is_empty()),
