@@ -204,7 +204,7 @@ fn download_to(url: &str, dest: &Path, max: u64, read_timeout: Duration) -> Resu
     let route = net_proxy::Route::for_url(url).map_err(|e| fetch_http(e.to_string()))?;
     let agent = route
         .apply(
-            ureq::AgentBuilder::new()
+            system_tls::apply(ureq::AgentBuilder::new())
                 .timeout_connect(FETCH_CONNECT_TIMEOUT)
                 .timeout_read(read_timeout),
         )

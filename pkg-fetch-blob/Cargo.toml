@@ -18,6 +18,7 @@ pkg-tuf = { path = "../pkg-tuf" }
 repo-layout = { path = "../repo-layout" }
 serde_json = { workspace = true }
 ureq = { workspace = true }
+system-tls = { path = "../system-tls" }
 net-proxy = { path = "../net-proxy" }
 # Already in the graph through ureq; network tracing a CLI can forward.
 log = "0.4"

@@ -753,7 +753,7 @@ fn path_io<'a>(what: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error
 /// labelling foo.tar.gz that way would hand us the inner tar.
 fn http_get(url: &str) -> Result<(ureq::Request, net_proxy::Route), Error> {
     let route = net_proxy::Route::for_url(url)?;
-    let builder = ureq::AgentBuilder::new()
+    let builder = system_tls::apply(ureq::AgentBuilder::new())
         .timeout_read(std::time::Duration::from_secs(DEFAULT_READ_TIMEOUT_SECS));
     let req = route.apply(builder).build().get(url).set("Accept-Encoding", "identity");
     Ok((req, route))

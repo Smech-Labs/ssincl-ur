@@ -70,7 +70,8 @@ impl Alerter {
                 return;
             }
         };
-        let agent = route.apply(ureq::AgentBuilder::new().timeout(Duration::from_secs(15))).build();
+        let builder = system_tls::apply(ureq::AgentBuilder::new()).timeout(Duration::from_secs(15));
+        let agent = route.apply(builder).build();
         let mut req = agent
             .post(url)
             .set("Title", &header_safe(&alert.title))

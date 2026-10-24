@@ -276,7 +276,8 @@ pub fn fetch_timestamp(base_url: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let url = format!("{}/metadata/timestamp.json", base_url.trim_end_matches('/'));
     let route = net_proxy::Route::for_url(&url).map_err(|e| e.to_string())?;
-    let agent = route.apply(ureq::AgentBuilder::new().timeout(Duration::from_secs(30))).build();
+    let builder = system_tls::apply(ureq::AgentBuilder::new()).timeout(Duration::from_secs(30));
+    let agent = route.apply(builder).build();
     let resp = agent.get(&url).call().map_err(|e| format!("{e}{}", route.via()))?;
     let mut bytes = Vec::new();
     resp.into_reader()

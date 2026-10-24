@@ -81,6 +81,7 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 # tarball on a node with no checkout to run `make license-corpus` from.
 # Same pins as designer.
 ureq = { workspace = true }
+system-tls = { path = "../system-tls" }
 tar = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Verifies the pinned SPDX tarball before anything is unpacked.

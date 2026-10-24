@@ -72,7 +72,7 @@ struct Tally {
 }
 
 fn head_status(url: &str) -> u16 {
-    match ureq::head(url).call() {
+    match system_tls::apply(ureq::AgentBuilder::new()).build().head(url).call() {
         Ok(r) => r.status(),
         Err(ureq::Error::Status(s, _)) => s,
         Err(_) => 0,

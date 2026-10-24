@@ -36,6 +36,7 @@ elf-read = { path = "../elf-read" }
 repo-layout = { path = "../repo-layout" }
 deploy-env = { path = "../deploy-env" }
 ureq = { workspace = true }
+system-tls = { path = "../system-tls" }
 net-proxy = { path = "../net-proxy" }
 tar = { workspace = true }
 zstd = { workspace = true }

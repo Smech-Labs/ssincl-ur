@@ -36,6 +36,7 @@ hex = { workspace = true }
 # lookups. Same crate + feature set pkg-fetch / autobuilder-core /
 # upstream-watcher use; no new supply-chain surface.
 ureq = { workspace = true }
+system-tls = { path = "../system-tls" }
 # rpgp -- pure-Rust OpenPGP. Used only to read a detached signature's
 # issuer and to parse + re-armor a transferable public key. No key
 # generation, no signing. Same dep pkg-fetch already carries.

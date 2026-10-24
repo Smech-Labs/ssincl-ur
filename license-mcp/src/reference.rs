@@ -48,7 +48,7 @@ pub fn is_seeded(dir: &Path) -> bool {
 }
 
 pub fn seed(dir: &Path, url: &str, sha256: &str) -> Result<Seeded, Error> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = system_tls::apply(ureq::AgentBuilder::new())
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(120))
         .user_agent(&version_stamp::stamp("license-api"))

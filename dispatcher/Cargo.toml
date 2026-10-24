@@ -62,6 +62,7 @@ repo-search = { path = "../repo-search" }
 repo-server = { path = "../repo-server" }
 # ntfy delivery for the trust alarms (alerts.rs).
 ureq = { workspace = true }
+system-tls = { path = "../system-tls" }
 autobuilder-probes = { path = "../autobuilder-probes" }
 
 [dev-dependencies]

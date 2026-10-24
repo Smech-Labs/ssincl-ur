@@ -59,7 +59,7 @@ pub(crate) const API_TIMEOUT: Duration = Duration::from_secs(60);
 /// A stalled or byte-dripping server would otherwise block the
 /// single-threaded scheduler pass forever; `overall` bounds a trickle.
 pub(crate) fn agent(overall: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    system_tls::apply(ureq::AgentBuilder::new())
         .user_agent(&version_stamp::stamp("upstream-watcher"))
         .timeout_connect(Duration::from_secs(15).min(overall))
         .timeout_read(Duration::from_secs(60).min(overall))

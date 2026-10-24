@@ -113,7 +113,7 @@ pub fn http_agent(url: &str) -> Result<ureq::Agent, Error> {
 pub(crate) fn route_agent(route: &net_proxy::Route) -> ureq::Agent {
     route
         .apply(
-            ureq::AgentBuilder::new()
+            system_tls::apply(ureq::AgentBuilder::new())
                 .timeout_connect(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
                 .timeout(Duration::from_secs(DEFAULT_OVERALL_TIMEOUT_SECS))
                 .max_idle_connections_per_host(IDLE_CONNECTIONS_PER_HOST),

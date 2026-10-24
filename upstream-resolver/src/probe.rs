@@ -211,7 +211,7 @@ impl UreqFetcher {
         // Internal hosts are in scope (docs/components/upstream-resolver.md),
         // so requests are bounded by time rather than by address.
         let total = std::time::Duration::from_secs(cfg.http_timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new()
+        let agent = system_tls::apply(ureq::AgentBuilder::new())
             .timeout_connect(total.min(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS)))
             .timeout_read(total)
             .timeout(total)
