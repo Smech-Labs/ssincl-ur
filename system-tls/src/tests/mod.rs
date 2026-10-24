@@ -239,3 +239,15 @@ fn the_stream_reports_its_socket() {
     assert_eq!(stream.socket().unwrap().peer_addr().unwrap(), addr);
     assert_eq!(format!("{stream:?}"), "system_tls::Stream");
 }
+
+#[test]
+fn an_agent_without_the_connector_cannot_speak_https() {
+    let port = serve();
+    let err = ureq::AgentBuilder::new()
+        .build()
+        .get(&format!("https://localhost:{port}/"))
+        .call()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no TLS backend is configured"), "{err}");
+}
