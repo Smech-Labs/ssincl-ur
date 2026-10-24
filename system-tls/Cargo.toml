@@ -1,0 +1,21 @@
+[package]
+name = "system-tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The TLS backend for every ureq client: rustls rooted in the system trust store ca-trust generates (/etc/ssl/cert.pem, or SSL_CERT_FILE), reloaded when the store is replaced, with no compiled-in roots to fall back to."
+
+[lib]
+
+[dependencies]
+ureq = { workspace = true }
+# The backend ureq's own tls feature builds, without its webpki-roots.
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+log = "0.4"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# Mints the test certificates; already in the graph through rustls.
+ring = "0.17"
