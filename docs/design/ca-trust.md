@@ -266,6 +266,17 @@ binary serves both the trigger and the operator.
   and blocklist directly.
 - **curl, git, language runtimes** use `ca-roots.pem` via `SSL_CERT_FILE`
   or their compiled default.
+- **The Ur Project's own Rust clients** (`pkg`, designer, the dispatcher,
+  the watchers -- everything built on ureq) read `/etc/ssl/cert.pem`, or
+  `SSL_CERT_FILE` when set, through the `system-tls` crate
+  (`docs/components/system-tls.md`). The workspace builds ureq without its
+  `tls` feature, so no compiled-in root set (webpki-roots) is in the
+  dependency graph at all: an agent built without the `system-tls`
+  connector cannot make an https request, rather than silently trusting a
+  copy of Mozilla's list frozen at whatever crate version the lock held.
+  A distrust in `/etc/ca-certs/distrusted` or an upstream removal reaches
+  these clients when ca-trust regenerates the store, with no rebuild; a
+  running daemon picks up the new store on its next connection.
 
 ## OpenSSL recipe change (resolves the /etc/ssl/certs collision)
 
@@ -343,6 +354,13 @@ in this doc:
 - **p11-kit reach:** compat symlinks from `ca-certs`, not a rebuilt
   `trust_paths`. Our layout stays canonical; p11-kit stays stock. See the
   compat-symlink section.
+- **No compiled-in root store anywhere in the workspace.** Every TLS client
+  the project writes trusts the generated store and nothing else. A
+  vendored root list goes stale the day after its crate release and
+  ignores the operator's distrust set; found 2026-10-23 when `pkg` in
+  container-base still trusted three eMudhra roots NSS 3.132 had removed.
+  Consumers of other upstreams that bundle roots (node's `--use-bundled-ca`
+  copy, for one) are built to default to the system store instead.
 - **`ca-trust` lives outside the Ur Project workspace, in its own repo.** It
   is shipped *content*, not build *tooling*: a binary that runs on deployed
   systems, packaged through a recipe like any other upstream. We are its

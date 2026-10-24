@@ -35,6 +35,7 @@ Can all start on day one, in parallel.
 | `elf-read` | object | XS (2d) |
 | `deploy-env` | -- | XS (1d) |
 | `net-proxy` | ureq, url, log | XS (2d) |
+| `system-tls` | ureq, rustls, log | XS (1d) |
 | `version-stamp` | -- (build-time `git describe`) | XS (1d) |
 | `registry-git` | -- (the `git` binary at runtime) | XS (2d) |
 
@@ -69,7 +70,7 @@ Can all start on day one, in parallel.
 |---|---|
 | `pkg-tar` | pkg-format, pkg-payload, pkg-tuf |
 | `pkg-install` | pkg-format, pkg-state, pkg-resolve, pkg-gc, pkg-payload, triggers-runner |
-| `autobuilder-core` | pkg-format, pkg-build, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch, triggers-core, net-proxy |
+| `autobuilder-core` | pkg-format, pkg-build, pkg-lua, autobuilder-classify, autobuilder-license, autobuilder-patch, triggers-core, net-proxy, system-tls |
 | `compose-core` | pkg-format, pkg-payload, pkg-resolve, triggers-runner |
 | `repo-server` | pkg-format, pkg-tuf |
 | `catalog` | pkg-sign, pkg-tuf, pkg-format |
@@ -84,7 +85,7 @@ Can all start on day one, in parallel.
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `compose-registry` | compose-core, pkg-format, pkg-resolve, pkg-tuf |
 | `upstream-watcher` | designer (designer-mcp tool surface) |
-| `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf, repo-search, net-proxy |
+| `dispatcher` | autobuilder-core, autobuilder-deps, autobuilder-api, pkg-format, pkg-sign, pkg-tuf, repo-search, net-proxy, system-tls |
 | `cve-watcher` | autobuilder-cve, autobuilder-rebuild, repo-server (promoted-set read) |
 | `submission-ui` | autobuilder-core, manifest-diff-ui |
 | `removal-workflow` | pkg-resolve, repo-server |
