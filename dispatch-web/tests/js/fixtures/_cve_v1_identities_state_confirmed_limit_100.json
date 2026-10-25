@@ -1,0 +1,19 @@
+{
+ "path": "/cve/v1/identities?state=confirmed&limit=100",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "identities": [
+   {
+    "source_name": "curl",
+    "kind": "Cpe",
+    "key": "haxx:curl",
+    "state": "Confirmed",
+    "basis": "the curl project's own CPE",
+    "set_by": "sofar",
+    "set_at": "2026-10-24T10:00:00.000Z"
+   }
+  ],
+  "next_cursor": null
+ }
+}
