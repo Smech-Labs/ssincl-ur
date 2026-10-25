@@ -910,7 +910,17 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-review-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1em; }
 .cve-review-cve { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 0.75em 0; }
 .cve-review-cve p { margin: 0.2em 0; }
-.cve-review-summary { max-width: 90ch; }
+.cve-review-summary {
+  max-width: 90ch;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  cursor: pointer;
+}
+.cve-review-summary.open { display: block; -webkit-line-clamp: none; line-clamp: none; }
 .cve-review-says { font-size: 0.85em; }
 /* "live / total" where the branch view suppressed some -- the reduction is
    the good news, so green. */

@@ -15067,6 +15067,7 @@
   // expanding a row loads the records it pulls in and every name each one
   // uses for the software, so a wrong product is visible before deciding.
   const CVE_REVIEW_OPEN = ["NeedsReview", "AcceptedRisk", "Waived"];
+  const CVE_REVIEW_SHOWN = 25;
   // Canned notes per decision; a note naming a kind only fits identities of that kind.
   const CVE_REVIEW_NOTES = {
     confirm: [
@@ -15148,15 +15149,6 @@
     return `${k} ${key}`;
   }
 
-  function cveReviewNameLink(it) {
-    const name = cveReviewName(it.kind, it.key);
-    const link = cveReviewLinks(it.kind, it.key)[0];
-    if (!link) return h("span", null, name);
-    link.textContent = name;
-    link.title = `look it up: ${String(it.kind).toLowerCase()} ${it.key}`;
-    return link;
-  }
-
   const CVE_REVIEW_TIER_RANK = { Confirmed: 3, Conflicting: 2, Unversioned: 1 };
 
   // The records this mapping matches in the package's open groups, split
@@ -15180,13 +15172,13 @@
   }
 
   function cveReviewImpact(source, adds, has) {
-    if (!adds.length) return `accepting adds nothing new to ${source} (it matches ${has.length} CVE${has.length === 1 ? "" : "s"} ${source} already has)`;
+    if (!adds.length) return `accepting adds nothing new to Sandcastle package ${source} (it matches ${has.length} CVE${has.length === 1 ? "" : "s"} ${source} already has)`;
     const n = (t) => adds.filter((e) => e.tier === t).length;
     const parts = [];
     if (n("Confirmed")) parts.push(`${n("Confirmed")} affect a version we ship`);
     if (n("Conflicting")) parts.push(`${n("Conflicting")} where sources disagree on the version`);
     if (n("Unversioned")) parts.push(`${n("Unversioned")} give no version, so each needs a verdict`);
-    return `accepting adds ${adds.length} CVE${adds.length === 1 ? "" : "s"} to ${source}: ${parts.join("; ")}`;
+    return `accepting adds ${adds.length} CVE${adds.length === 1 ? "" : "s"} to Sandcastle package ${source}: ${parts.join("; ")}`;
   }
 
   function cveReviewTierText(e) {
@@ -15219,19 +15211,29 @@
       h(
         "p",
         null,
-        h("a", { href: safeUrl(`https://www.cve.org/CVERecord?id=${encodeURIComponent(id)}`), target: "_blank", rel: "noopener", class: "mono" }, id),
+        h("strong", { class: "mono" }, id),
+        "  ",
+        cveReviewNvd(id),
         h("span", { class: "muted" }, `  CVSS ${cveCvss(v.cvss_score)}, published ${(v.published || "").slice(0, 10) || "--"}  `),
         h("span", { class: e.tier === "Confirmed" ? "cve-review-new" : "muted" }, cveReviewTierText(e)),
       ),
-      h("p", { class: "cve-review-summary" }, v.summary || h("span", { class: "muted" }, "no description")),
+      h(
+        "p",
+        { class: "cve-review-summary", title: "click to show all", onclick: (ev) => ev.currentTarget.classList.toggle("open") },
+        v.summary || h("span", { class: "muted" }, "no description"),
+      ),
       h(
         "p",
         { class: "muted cve-review-says" },
-        `the record says: ${[...says].join("; ") || "--"}`,
+        `the record says: ${[...says].slice(0, 4).join("; ") || "--"}${says.size > 4 ? `; and ${says.size - 4} more ranges` : ""}`,
         others.size ? h("br") : null,
         others.size ? `it also names: ${[...others].slice(0, 6).join(", ")}${others.size > 6 ? ", ..." : ""}` : null,
       ),
     );
+  }
+
+  function cveReviewNvd(id, label) {
+    return h("a", { href: safeUrl(`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}`), target: "_blank", rel: "noopener", class: "muted" }, label || "NVD");
   }
 
   async function cveReviewDecide(it, decision) {
@@ -15272,7 +15274,19 @@
         h(
           "div",
           { class: "cve-review-head" },
-          h("div", null, h("strong", null, cveReviewNameLink(it)), h("br"), h("span", { class: adds.length ? "cve-review-new" : "muted" }, cveReviewImpact(source, adds, has))),
+          h(
+            "div",
+            null,
+            h("strong", null, cveReviewName(it.kind, it.key)),
+            "  ",
+            cveReviewLinks(it.kind, it.key).map((a) => {
+              a.className = "muted";
+              a.textContent = `(${a.textContent})`;
+              return a;
+            }),
+            h("br"),
+            h("span", { class: adds.length ? "cve-review-new" : "muted" }, cveReviewImpact(source, adds, has)),
+          ),
           actions,
         ),
       );
@@ -15291,7 +15305,8 @@
           );
         }
       }
-      const list = h("div", null, adds.length ? h("p", { class: "muted" }, `loading ${adds.length} CVEs ...`) : null);
+      const shown = adds.slice(0, CVE_REVIEW_SHOWN);
+      const list = h("div", null, adds.length ? h("p", { class: "muted" }, `loading ${shown.length} CVEs ...`) : null);
       block.appendChild(list);
       if (has.length) {
         block.appendChild(
@@ -15299,14 +15314,14 @@
             "details",
             null,
             h("summary", { class: "muted" }, `also matches ${has.length} CVE${has.length === 1 ? "" : "s"} ${source} already has`),
-            h("p", { class: "mono" }, has.map((e) => [h("a", { href: safeUrl(`https://www.cve.org/CVERecord?id=${encodeURIComponent(e.id)}`), target: "_blank", rel: "noopener" }, e.id), " "])),
+            h("p", { class: "mono" }, has.map((e) => [cveReviewNvd(e.id, e.id), " "])),
           ),
         );
       }
       body.appendChild(block);
       if (adds.length) {
         const out = [];
-        cveReviewPool(adds, 6, async (e, i) => {
+        cveReviewPool(shown, 6, async (e, i) => {
           try {
             out[i] = cveReviewCve(e, await apiGet(`/cve/v1/vulns/${encodeURIComponent(e.id)}`), it);
           } catch (err) {
@@ -15315,6 +15330,16 @@
         }).then(() => {
           clear(list);
           list.appendChild(h("div", null, out));
+          if (adds.length > shown.length) {
+            list.appendChild(
+              h(
+                "p",
+                { class: "mono" },
+                h("span", { class: "muted" }, `and ${adds.length - shown.length} more: `),
+                adds.slice(shown.length).map((e) => [cveReviewNvd(e.id, e.id), " "]),
+              ),
+            );
+          }
         });
       }
     }
@@ -15407,7 +15432,11 @@
           "tr",
           null,
           h("td", { class: "mono", title: it.source_name }, it.source_name),
-          h("td", { title: `${cveReviewName(it.kind, it.key)} (${String(it.kind).toLowerCase()} ${it.key})` }, cveReviewNameLink(it)),
+          h(
+            "td",
+            { title: `${cveReviewName(it.kind, it.key)} (${String(it.kind).toLowerCase()} ${it.key})` },
+            h("a", { href: "#/cve/review", onclick: (ev) => { ev.preventDefault(); openReview(it); } }, cveReviewName(it.kind, it.key)),
+          ),
           cell,
         );
         rows.set(it, { row, cell });
