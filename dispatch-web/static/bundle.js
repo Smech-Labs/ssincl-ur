@@ -15330,7 +15330,7 @@
     });
     status.remove();
     mine.sort((a, b) => cveReviewRank(b) - cveReviewRank(a) || b.split.adds.length - a.split.adds.length);
-    const quiet = h("details", null);
+    const quiet = h("div", null);
     for (const it of mine) {
       const { adds, has: already } = it.split;
       const actions = h("span", { class: "actions" });
@@ -15428,7 +15428,7 @@
     }
     const n = quiet.children.length;
     if (n) {
-      quiet.insertBefore(h("summary", { class: "muted" }, `${n} more name${n === 1 ? "" : "s"} that match no CVE yet`), quiet.firstChild);
+      body.appendChild(h("h3", { class: "muted" }, `${n} more name${n === 1 ? "" : "s"} that match no CVE yet`));
       body.appendChild(quiet);
     }
   }
@@ -15483,28 +15483,34 @@
     rest.sort(order);
     status.textContent = `${pkgs.length} packages have names waiting; ${unlinked.length} are linked to nothing yet.`;
 
-    const table = (list) => {
+    // The linked-to-nothing table has no "linked now" column: its rows read
+    // "linked now to <name>" in place of the suggestion once one is accepted.
+    const table = (list, showNow) => {
       const body = h("tbody");
       for (const p of list) {
-        const nowCell = h("td");
+        const nowCell = showNow ? h("td") : null;
         const nextCell = h("td");
         const actCell = h("td", { class: "actions" });
         const row = h("tr", null, h("td", { class: "mono", title: p.name }, p.name), nowCell, nextCell, actCell);
         const paint = () => {
-          clear(nowCell);
-          nowCell.appendChild(cveReviewCurrent(p.ids));
+          if (nowCell) {
+            clear(nowCell);
+            nowCell.appendChild(cveReviewCurrent(p.ids));
+          }
           clear(nextCell);
           clear(actCell);
           const left = p.pending.filter((i) => !i.decided);
+          const nowLinked = !showNow && linked(p.ids);
+          if (nowLinked) nextCell.appendChild(h("span", null, "linked now to ", cveReviewCurrent(p.ids)));
           if (!left.length) {
             row.classList.add("cve-review-done");
-            nextCell.appendChild(h("span", { class: "muted" }, "all decided"));
+            if (!nowLinked) nextCell.appendChild(h("span", { class: "muted" }, "all decided"));
             return;
           }
           const best = left[0];
           nextCell.title = `${cveReviewName(best.kind, best.key)} (${String(best.kind).toLowerCase()} ${best.key}) -- ${best.basis || ""}`;
-          nextCell.appendChild(h("span", null, cveReviewName(best.kind, best.key)));
-          if (left.length > 1) nextCell.appendChild(h("span", { class: "muted" }, `  +${left.length - 1} more`));
+          if (!nowLinked) nextCell.appendChild(h("span", null, cveReviewName(best.kind, best.key)));
+          if (!nowLinked && left.length > 1) nextCell.appendChild(h("span", { class: "muted" }, `  +${left.length - 1} more`));
           actCell.appendChild(
             h(
               "button",
@@ -15536,16 +15542,16 @@
       return h(
         "table",
         { class: "cve-review" },
-        h("thead", null, h("tr", null, ["our package", "linked now", "suggested name", ""].map((c) => h("th", null, c)))),
+        h("thead", null, h("tr", null, (showNow ? ["our package", "linked now", "suggested name", ""] : ["our package", "suggested name", ""]).map((c) => h("th", null, c)))),
         body,
       );
     };
     const painters = [];
     const repaint = () => painters.forEach((f) => f());
     slot.appendChild(h("h2", null, `linked to nothing (${unlinked.length})`));
-    slot.appendChild(unlinked.length ? table(unlinked) : h("p", { class: "muted" }, "none"));
+    slot.appendChild(unlinked.length ? table(unlinked, false) : h("p", { class: "muted" }, "none"));
     slot.appendChild(h("h2", null, `linked, with more names waiting (${rest.length})`));
-    slot.appendChild(rest.length ? table(rest) : h("p", { class: "muted" }, "none"));
+    slot.appendChild(rest.length ? table(rest, true) : h("p", { class: "muted" }, "none"));
     return root;
   }
 
