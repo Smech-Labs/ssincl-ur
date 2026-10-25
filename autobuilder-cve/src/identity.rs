@@ -6,6 +6,8 @@
 //! never touch a row a curator decided; [`decide_identity`] is the curator
 //! path.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
@@ -228,6 +230,30 @@ pub fn propose_identity(
         ));
     }
     upsert(conn, source_name, kind, &key, state, basis, set_by)
+}
+
+/// Delete the package's `proposed` rows written by `set_by` whose
+/// (kind, key) is not in `keep`: a deriver's guesses it would no longer
+/// make. Curator rows and other actors' proposals are untouched.
+pub fn withdraw_proposed(
+    conn: &Connection,
+    source_name: &str,
+    set_by: &str,
+    keep: &BTreeSet<(IdKind, String)>,
+) -> Result<usize, Error> {
+    let stale: Vec<(IdKind, String)> = identities_for(conn, source_name)?
+        .into_iter()
+        .filter(|i| i.state == IdentityState::Proposed && i.set_by == set_by && !keep.contains(&(i.kind, i.key.clone())))
+        .map(|i| (i.kind, i.key))
+        .collect();
+    let mut del = conn.prepare_cached(
+        "DELETE FROM cve_pkg_identity
+         WHERE source_name = ?1 AND id_kind = ?2 AND id_key = ?3 AND state = 'proposed' AND set_by = ?4",
+    )?;
+    for (kind, key) in &stale {
+        del.execute(params![source_name, kind.as_str(), key, set_by])?;
+    }
+    Ok(stale.len())
 }
 
 /// A curator's confirm or reject; creates the row when absent.

@@ -35,7 +35,7 @@ pub use identity::{
     IdentityDecision, PkgIdentity, Recommendation, cna_key, coverage_for, decide_identity,
     identities_for, list_identities, matcher_v2, normalize_key, propose_identity,
     recommend, recommendations_for, set_matcher_v2, set_untracked, unmapped_packages,
-    vuln_packages,
+    vuln_packages, withdraw_proposed,
 };
 pub use journal::{
     CveMatch, SCHEMA_VERSION, add_alias, prior_rulings, aliases_for, clear_line_spec, decide, get_group, group_for,

@@ -4,7 +4,7 @@ use autobuilder_cve::{
     Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, coverage_for, decide,
     decide_identity, get_group, identities_for, list_identities, matcher_v2, open_in_memory,
     promotion_gate, propose_identity, recommend, recommendations_for, scan, set_matcher_v2,
-    set_untracked,
+    set_untracked, withdraw_proposed,
 };
 use rusqlite::{Connection, params};
 
@@ -69,6 +69,24 @@ fn propose_never_overwrites_a_curator_decision() {
     }
     let states: Vec<_> = identities_for(&conn, "curl").unwrap().into_iter().map(|i| i.state).collect();
     assert_eq!(states, [IdentityState::Rejected, IdentityState::Confirmed]);
+}
+
+#[test]
+fn withdraw_drops_only_the_writers_stale_proposals() {
+    let conn = open_in_memory().unwrap();
+    let p = |kind, key: &str, state, by: &str| propose_identity(&conn, "bluez", kind, key, state, "b", by).unwrap();
+    p(IdKind::Cpe, "linux:linux_kernel", IdentityState::Proposed, "cve-watcher");
+    p(IdKind::Cpe, "bluez:bluez-utils", IdentityState::Proposed, "cve-watcher");
+    p(IdKind::Cpe, "bluez:bluez", IdentityState::Derived, "cve-watcher");
+    p(IdKind::Cna, "intel/bluez", IdentityState::Proposed, "cve-submitter");
+    p(IdKind::Cpe, "kernel:util-linux", IdentityState::Proposed, "cve-watcher");
+    decide_identity(&conn, "bluez", IdKind::Cpe, "kernel:util-linux", IdentityDecision::Reject, "mismatch", "sofar").unwrap();
+
+    let keep = [(IdKind::Cpe, "bluez:bluez-utils".to_string())].into_iter().collect();
+    assert_eq!(withdraw_proposed(&conn, "bluez", "cve-watcher", &keep).unwrap(), 1);
+    let rows: Vec<String> =
+        identities_for(&conn, "bluez").unwrap().iter().map(|i| format!("{}={}", i.key, i.state.as_str())).collect();
+    assert_eq!(rows, ["intel/bluez=proposed", "bluez:bluez=derived", "bluez:bluez-utils=proposed", "kernel:util-linux=rejected"]);
 }
 
 #[test]
