@@ -15015,8 +15015,8 @@
         h(
           "td",
           { class: "actions" },
-          cveIdentityDecideBtn(i.source_name, i.kind, i.key, "confirm"),
-          cveIdentityDecideBtn(i.source_name, i.kind, i.key, "reject"),
+          i.state !== "Confirmed" ? cveIdentityDecideBtn(i.source_name, i.kind, i.key, "confirm") : null,
+          i.state !== "Rejected" ? cveIdentityDecideBtn(i.source_name, i.kind, i.key, "reject") : null,
         ),
       );
     const idHeaders = ["package", "kind", "key", "basis", "by", ""];
@@ -15044,6 +15044,17 @@
       cvePagedTable(
         "derived (matching, unconfirmed)",
         `/cve/v1/identities?state=derived&limit=${CVE_QUEUE_PAGE}`,
+        (page) => (page.identities || []).map(idRow),
+        idHeaders,
+      ),      cvePagedTable(
+        "confirmed (matching; the basis is the curator's note)",
+        `/cve/v1/identities?state=confirmed&limit=${CVE_QUEUE_PAGE}`,
+        (page) => (page.identities || []).map(idRow),
+        idHeaders,
+      ),
+      cvePagedTable(
+        "rejected (never matches, never re-proposed)",
+        `/cve/v1/identities?state=rejected&limit=${CVE_QUEUE_PAGE}`,
         (page) => (page.identities || []).map(idRow),
         idHeaders,
       ),
