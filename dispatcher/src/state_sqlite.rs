@@ -383,6 +383,29 @@ const MIGRATIONS: &[&str] = &[
     // the main store (docs/design/image-testing.md, "Closure images"). Every
     // run recorded before this was against the main store.
     "ALTER TABLE image_test_runs ADD COLUMN closure TEXT;",
+    // v27: reproducibility findings (docs/design/repro-testing.md,
+    // "Findings"): one row per build that failed to reproduce, never reaped
+    // with the results. The cleared_* columns are written once.
+    "CREATE TABLE repro_findings (
+        record           TEXT PRIMARY KEY NOT NULL,
+        name             TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        release          INTEGER NOT NULL,
+        arch             TEXT NOT NULL,
+        verdict          TEXT NOT NULL,
+        found_at         TEXT NOT NULL,
+        found_run_id     TEXT NOT NULL,
+        rebuilds         INTEGER NOT NULL,
+        failures         INTEGER NOT NULL,
+        cleared_at       TEXT,
+        cleared_record   TEXT,
+        cleared_version  TEXT,
+        cleared_release  INTEGER,
+        cleared_run_id   TEXT,
+        cleared_rebuilds INTEGER,
+        cleared_reproduced INTEGER
+     );
+     CREATE INDEX idx_repro_findings_name ON repro_findings(name);",
 ];
 
 impl SqliteStateStore {
@@ -2177,6 +2200,111 @@ impl StateStore for SqliteStateStore {
         }
         tx.commit()?;
         Ok(orphaned)
+    }
+
+    fn repro_test_findings(&self) -> Result<Vec<autobuilder_api::ReproTestFinding>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT record, name, version, release, arch, verdict, found_at, found_run_id,
+                    rebuilds, failures, cleared_at, cleared_record, cleared_version,
+                    cleared_release, cleared_run_id, cleared_rebuilds, cleared_reproduced
+             FROM repro_findings",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let verdict: String = row.get(5)?;
+            let verdict = crate::repro_tests::parse_verdict(&verdict).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    5,
+                    rusqlite::types::Type::Text,
+                    format!("verdict '{verdict}'").into(),
+                )
+            })?;
+            let cleared = match row.get::<_, Option<String>>(10)? {
+                None => None,
+                Some(at) => Some(autobuilder_api::ReproTestClearing {
+                    at,
+                    record: row.get(11)?,
+                    version: row.get(12)?,
+                    release: row.get(13)?,
+                    run_id: row.get(14)?,
+                    rebuilds: row.get(15)?,
+                    reproduced: row.get(16)?,
+                }),
+            };
+            Ok(autobuilder_api::ReproTestFinding {
+                record: row.get(0)?,
+                name: row.get(1)?,
+                version: row.get(2)?,
+                release: row.get(3)?,
+                arch: row.get(4)?,
+                verdict,
+                found_at: row.get(6)?,
+                found_run_id: row.get(7)?,
+                rebuilds: row.get(8)?,
+                failures: row.get(9)?,
+                cleared,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn put_repro_test_findings(
+        &self,
+        findings: &[autobuilder_api::ReproTestFinding],
+    ) -> Result<(), Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        for f in findings {
+            let c = f.cleared.as_ref();
+            // cleared_* are taken only while the row has no clearing, and
+            // every count keeps the larger of the stored and the new.
+            tx.execute(
+                "INSERT INTO repro_findings (record, name, version, release, arch, verdict,
+                    found_at, found_run_id, rebuilds, failures, cleared_at, cleared_record,
+                    cleared_version, cleared_release, cleared_run_id, cleared_rebuilds,
+                    cleared_reproduced)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                 ON CONFLICT(record) DO UPDATE SET
+                    rebuilds = max(rebuilds, excluded.rebuilds),
+                    failures = max(failures, excluded.failures),
+                    cleared_record = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_record ELSE cleared_record END,
+                    cleared_version = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_version ELSE cleared_version END,
+                    cleared_release = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_release ELSE cleared_release END,
+                    cleared_run_id = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_run_id ELSE cleared_run_id END,
+                    cleared_rebuilds = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_rebuilds
+                        ELSE max(cleared_rebuilds, coalesce(excluded.cleared_rebuilds, 0)) END,
+                    cleared_reproduced = CASE WHEN cleared_at IS NULL
+                        THEN excluded.cleared_reproduced
+                        ELSE max(cleared_reproduced, coalesce(excluded.cleared_reproduced, 0)) END,
+                    cleared_at = coalesce(cleared_at, excluded.cleared_at)",
+                params![
+                    f.record,
+                    f.name,
+                    f.version,
+                    f.release,
+                    f.arch,
+                    crate::repro_tests::verdict_token(f.verdict),
+                    f.found_at,
+                    f.found_run_id,
+                    f.rebuilds,
+                    f.failures,
+                    c.map(|c| &c.at),
+                    c.map(|c| &c.record),
+                    c.map(|c| &c.version),
+                    c.map(|c| c.release),
+                    c.map(|c| &c.run_id),
+                    c.map(|c| c.rebuilds),
+                    c.map(|c| c.reproduced),
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {

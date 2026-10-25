@@ -463,16 +463,25 @@ async fn repro_results_reap_loop(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let roots: Vec<PathBuf> = topology
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .stage_repos
-            .iter()
-            .map(|r| r.root.clone())
-            .collect();
+        let (roots, realizing): (Vec<PathBuf>, Vec<PathBuf>) = {
+            let t = topology.read().unwrap_or_else(|e| e.into_inner());
+            (
+                t.stage_repos.iter().map(|r| r.root.clone()).collect(),
+                t.stage_repos
+                    .iter()
+                    .filter(|r| r.realizes.is_some())
+                    .map(|r| r.root.clone())
+                    .collect(),
+            )
+        };
         let store = store.clone();
         let blobs = crate::image_tests::BlobStore::new(&results_root);
+        // Findings first: a pin moves without a run, and a reaped record
+        // must have its counts taken before its results go.
         let outcome = tokio::task::spawn_blocking(move || {
+            if let Err(e) = crate::repro_tests::refresh(&*store, &realizing) {
+                eprintln!("repro-tests: refreshing findings failed: {e}");
+            }
             crate::repro_tests::reap(&*store, &roots, &blobs)
         })
         .await;

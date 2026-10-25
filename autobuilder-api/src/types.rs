@@ -997,14 +997,35 @@ pub struct ReproTestRejected {
     pub why: String,
 }
 
-/// A superseded build that did not reproduce, cleared by its package's
-/// current build reproducing on every pair that tested it.
+/// A build that did not reproduce, kept after its results are reaped.
+/// docs/design/repro-testing.md, "Findings".
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ReproTestCleared {
-    pub old: ReproTestBuildSummary,
-    pub current: ReproTestBuildSummary,
-    /// The newest result of `current`, the one that cleared `old`.
-    pub verified_by: ReproTestPairVerdict,
+pub struct ReproTestFinding {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    /// `diverged` or `incomplete`: the verdict that opened it.
+    pub verdict: ReproTestVerdict,
+    pub found_at: String,
+    pub found_run_id: String,
+    pub rebuilds: u32,
+    pub failures: u32,
+    pub cleared: Option<ReproTestClearing>,
+}
+
+/// The superseding build that cleared a finding. Set once; only the counts
+/// grow afterwards.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestClearing {
+    pub at: String,
+    pub record: String,
+    pub version: String,
+    pub release: u32,
+    pub run_id: String,
+    pub rebuilds: u32,
+    pub reproduced: u32,
 }
 
 /// Over every build: how many have a pair whose newest result is each

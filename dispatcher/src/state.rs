@@ -575,6 +575,18 @@ pub trait StateStore: Send + Sync {
     fn forget_repro_test_records(&self, _records: &[String]) -> Result<Vec<String>, Error> {
         Ok(Vec::new())
     }
+    /// Every finding, in no particular order. Never reaped.
+    fn repro_test_findings(&self) -> Result<Vec<autobuilder_api::ReproTestFinding>, Error> {
+        Ok(Vec::new())
+    }
+    /// Insert or update findings. A stored clearing is never replaced and
+    /// no count goes down, whatever `findings` says.
+    fn put_repro_test_findings(
+        &self,
+        _findings: &[autobuilder_api::ReproTestFinding],
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 
     /// Recent compose attempts for one composition, newest first.
     ///

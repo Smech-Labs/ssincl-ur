@@ -5483,9 +5483,10 @@ async fn a_superseded_failure_leaves_the_counts_and_clears_on_its_successor() {
     let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&failed)).await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/cleared", &viewer).await;
-    let cleared: Vec<autobuilder_api::ReproTestCleared> = serde_json::from_slice(&body).unwrap();
-    assert!(cleared.is_empty(), "an untested successor clears nothing: {cleared:?}");
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/findings", &viewer).await;
+    let findings: Vec<autobuilder_api::ReproTestFinding> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].cleared.is_none(), "an untested successor clears nothing: {findings:?}");
 
     let passed = rtest_report(ITEST_RUN_B, vec![rtest_result(&new, "cpio", 7, "reproduced")], false);
     let (status, _) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&passed)).await;
@@ -5502,13 +5503,19 @@ async fn a_superseded_failure_leaves_the_counts_and_clears_on_its_successor() {
     let builds: Vec<autobuilder_api::ReproTestBuildSummary> = serde_json::from_slice(&body).unwrap();
     assert_eq!(builds.len(), 2, "without current=true the history stays readable");
 
-    let (status, body) = itest_get(&fx, "/api/v1/repro-tests/cleared", &viewer).await;
+    let (status, body) = itest_get(&fx, "/api/v1/repro-tests/findings?state=cleared", &viewer).await;
     assert_eq!(status, StatusCode::OK);
-    let cleared: Vec<autobuilder_api::ReproTestCleared> = serde_json::from_slice(&body).unwrap();
-    assert_eq!(cleared.len(), 1);
-    assert_eq!((cleared[0].old.record.as_str(), cleared[0].current.record.as_str()), (old.as_str(), new.as_str()));
-    assert_eq!(cleared[0].verified_by.run_id, ITEST_RUN_B);
-    let (status, _) = itest_get(&fx, "/api/v1/repro-tests/cleared", &lab1).await;
+    let findings: Vec<autobuilder_api::ReproTestFinding> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!((findings[0].record.as_str(), findings[0].release), (old.as_str(), 6));
+    let by = findings[0].cleared.as_ref().unwrap();
+    assert_eq!((by.record.as_str(), by.release, by.run_id.as_str()), (new.as_str(), 7, ITEST_RUN_B));
+    let (_, body) = itest_get(&fx, "/api/v1/repro-tests/findings?state=open", &viewer).await;
+    let open: Vec<autobuilder_api::ReproTestFinding> = serde_json::from_slice(&body).unwrap();
+    assert!(open.is_empty());
+    let (status, _) = itest_get(&fx, "/api/v1/repro-tests/findings?state=bogus", &viewer).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = itest_get(&fx, "/api/v1/repro-tests/findings", &lab1).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing");
 }
 
@@ -5869,7 +5876,7 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/repro-tests/summary", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/builds", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/builds/00", None, Role::Viewer, Role::Signer),
-    ("GET", "/api/v1/repro-tests/cleared", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/repro-tests/findings", None, Role::Viewer, Role::Signer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {

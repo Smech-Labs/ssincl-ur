@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
-    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildSummary, ReproTestCleared,
-    ReproTestCounts,
+    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildSummary, ReproTestClearing,
+    ReproTestCounts, ReproTestFinding,
     ReproTestPairVerdict, ReproTestReport, ReproTestRunSummary, ReproTestSummary,
     ReproTestVerdict,
 };
@@ -406,10 +406,6 @@ pub fn build_summaries(lines: &[ReproTestLine]) -> Vec<ReproTestBuildSummary> {
     out.into_iter().map(|(_, b)| b).collect()
 }
 
-fn failed(b: &ReproTestBuildSummary) -> bool {
-    b.pairs.iter().any(|p| p.verdict != ReproTestVerdict::Reproduced)
-}
-
 /// The builds whose record is current. `None` -- realizing repos that pin
 /// nothing readable -- keeps every build, so a missing mount hides nothing.
 pub fn current_only(
@@ -422,54 +418,165 @@ pub fn current_only(
     }
 }
 
-/// Superseded builds that failed, cleared by their package's current build
-/// reproducing on every pair that tested it; newest verification first. A
-/// package with any current build failing clears nothing.
-pub fn cleared(builds: &[ReproTestBuildSummary], current: &BTreeSet<String>) -> Vec<ReproTestCleared> {
-    let is_current = |b: &&ReproTestBuildSummary| current.contains(&b.record);
-    let still_failing: BTreeSet<&str> = builds
-        .iter()
-        .filter(is_current)
-        .filter(|b| failed(b))
-        .map(|b| b.name.as_str())
-        .collect();
-    let mut verified: BTreeMap<&str, (&ReproTestBuildSummary, &ReproTestPairVerdict)> = BTreeMap::new();
-    for b in builds.iter().filter(is_current) {
-        if still_failing.contains(b.name.as_str()) {
-            continue;
-        }
-        let Some(by) = b
-            .pairs
-            .iter()
-            .max_by(|x, y| (&x.finished_at, &x.run_id).cmp(&(&y.finished_at, &y.run_id)))
-        else {
+/// A verdict that opens a finding; `error` is the host's, not the build's.
+fn finds(v: ReproTestVerdict) -> bool {
+    matches!(v, ReproTestVerdict::Diverged | ReproTestVerdict::Incomplete)
+}
+
+/// What one record's results add up to, for its finding.
+struct Tally<'a> {
+    rebuilds: u32,
+    failures: u32,
+    reproduced: u32,
+    first_failure: Option<&'a ReproTestLine>,
+    first_pass: Option<&'a ReproTestLine>,
+}
+
+fn tally<'a>(rs: &RecordResults<'a>) -> Tally<'a> {
+    // `lines` is newest first, so the last match is the first received.
+    Tally {
+        rebuilds: rs.lines.len() as u32,
+        failures: rs.lines.iter().filter(|l| finds(l.verdict)).count() as u32,
+        reproduced: rs.lines.iter().filter(|l| passed(l)).count() as u32,
+        first_failure: rs.lines.iter().rev().find(|l| finds(l.verdict)).copied(),
+        first_pass: rs.lines.iter().rev().find(|l| passed(l)).copied(),
+    }
+}
+
+/// The findings that `lines` open or change, given the `known` ones: new
+/// findings, grown counts, and clearings. `current` as [`current_only`]
+/// reads it; `None` clears nothing. docs/design/repro-testing.md, "Findings".
+pub fn refresh_findings(
+    known: &[ReproTestFinding],
+    lines: &[ReproTestLine],
+    current: Option<&BTreeSet<String>>,
+) -> Vec<ReproTestFinding> {
+    let groups = group(lines);
+    let tallies: BTreeMap<&str, Tally<'_>> = groups.iter().map(|(r, rs)| (*r, tally(rs))).collect();
+    let builds = build_summaries(lines);
+    let by_record: BTreeMap<&str, &ReproTestBuildSummary> =
+        builds.iter().map(|b| (b.record.as_str(), b)).collect();
+
+    let mut findings: BTreeMap<String, ReproTestFinding> =
+        known.iter().map(|f| (f.record.clone(), f.clone())).collect();
+    for (record, t) in &tallies {
+        let (Some(first), Some(b)) = (t.first_failure, by_record.get(record)) else {
             continue;
         };
-        if verified
-            .get(b.name.as_str())
-            .is_none_or(|(_, seen)| by.finished_at > seen.finished_at)
-        {
-            verified.insert(&b.name, (b, by));
+        findings.entry(record.to_string()).or_insert_with(|| ReproTestFinding {
+            record: b.record.clone(),
+            name: b.name.clone(),
+            version: b.version.clone(),
+            release: b.release,
+            arch: b.arch.clone(),
+            verdict: first.verdict,
+            found_at: first.received_at.clone(),
+            found_run_id: first.run_id.clone(),
+            rebuilds: 0,
+            failures: 0,
+            cleared: None,
+        });
+    }
+
+    // Per package, the current builds that could clear a finding, or none
+    // while any current build of it has a failing pair.
+    let mut clearers: BTreeMap<&str, Option<Vec<&ReproTestBuildSummary>>> = BTreeMap::new();
+    if let Some(c) = current {
+        for b in builds.iter().filter(|b| c.contains(&b.record)) {
+            let slot = clearers.entry(b.name.as_str()).or_insert_with(|| Some(Vec::new()));
+            if b.pairs.iter().any(|p| finds(p.verdict)) {
+                *slot = None;
+            } else if let Some(v) = slot
+                && b.pairs.iter().any(|p| p.verdict == ReproTestVerdict::Reproduced)
+            {
+                v.push(b);
+            }
         }
     }
-    let mut out: Vec<ReproTestCleared> = builds
-        .iter()
-        .filter(|b| !current.contains(&b.record) && failed(b))
-        .filter_map(|old| {
-            verified.get(old.name.as_str()).map(|(cur, by)| ReproTestCleared {
-                old: old.clone(),
-                current: (*cur).clone(),
-                verified_by: (*by).clone(),
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        b.verified_by
-            .finished_at
-            .cmp(&a.verified_by.finished_at)
-            .then_with(|| a.old.name.cmp(&b.old.name))
-    });
+
+    let mut out = Vec::new();
+    for (record, before) in findings {
+        let mut f = before.clone();
+        if let Some(t) = tallies.get(record.as_str()) {
+            f.rebuilds = f.rebuilds.max(t.rebuilds);
+            f.failures = f.failures.max(t.failures);
+        }
+        let superseded = current.is_some_and(|c| !c.contains(&f.record));
+        if f.cleared.is_none() && superseded {
+            let first_pass = clearers
+                .get(f.name.as_str())
+                .and_then(|c| c.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|b| b.record != f.record)
+                .filter_map(|b| Some((*b, tallies.get(b.record.as_str())?.first_pass?)))
+                .min_by(|(_, x), (_, y)| order_key(x).cmp(&order_key(y)));
+            if let Some((b, pass)) = first_pass {
+                f.cleared = Some(ReproTestClearing {
+                    at: pass.received_at.clone().max(f.found_at.clone()),
+                    record: b.record.clone(),
+                    version: b.version.clone(),
+                    release: b.release,
+                    run_id: pass.run_id.clone(),
+                    rebuilds: 0,
+                    reproduced: 0,
+                });
+            }
+        }
+        if let Some(c) = f.cleared.as_mut()
+            && let Some(t) = tallies.get(c.record.as_str())
+        {
+            c.rebuilds = c.rebuilds.max(t.rebuilds);
+            c.reproduced = c.reproduced.max(t.reproduced);
+        }
+        if before != f || !known.iter().any(|k| k.record == f.record) {
+            out.push(f);
+        }
+    }
     out
+}
+
+/// Open findings newest found first, then cleared ones newest cleared first.
+pub fn order_findings(findings: &mut [ReproTestFinding]) {
+    findings.sort_by(|a, b| {
+        let key = |f: &ReproTestFinding| (f.cleared.is_some(), f.cleared.as_ref().map(|c| c.at.clone()));
+        key(a)
+            .0
+            .cmp(&key(b).0)
+            .then_with(|| key(b).1.cmp(&key(a).1))
+            .then_with(|| b.found_at.cmp(&a.found_at))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.record.cmp(&b.record))
+    });
+}
+
+/// The records realizing repos pin now, or `None` when they pin nothing
+/// readable -- see [`current_only`].
+pub fn current_records(
+    store: &dyn crate::state::StateStore,
+    realizing_roots: &[PathBuf],
+) -> Option<BTreeSet<String>> {
+    if !realizing_roots.iter().any(|r| r.is_dir()) {
+        return None;
+    }
+    let universe = cached_universe(store, realizing_roots);
+    (!universe.is_empty()).then(|| universe.into_iter().map(|b| b.record).collect())
+}
+
+/// Bring the stored findings up to date with every result; returns how
+/// many rows changed.
+pub fn refresh(
+    store: &dyn crate::state::StateStore,
+    realizing_roots: &[PathBuf],
+) -> Result<usize, crate::Error> {
+    let current = current_records(store, realizing_roots);
+    let changed = refresh_findings(
+        &store.repro_test_findings()?,
+        &store.repro_test_lines()?,
+        current.as_ref(),
+    );
+    store.put_repro_test_findings(&changed)?;
+    Ok(changed.len())
 }
 
 pub fn overall(builds: &[ReproTestBuildSummary], latest_report_at: String) -> ReproTestSummary {
@@ -1135,75 +1242,159 @@ mod tests {
         assert_eq!(current_only(builds, None).len(), 2);
     }
 
+    fn jq(release: u32, record: char, host: &str, when: &str, run: &str, v: ReproTestVerdict) -> ReproTestLine {
+        of("jq", release, at(record, host, when, run, v))
+    }
+
+    /// Apply `refresh_findings` the way the store does: changed rows replace
+    /// their stored ones.
+    fn settle(known: &mut Vec<ReproTestFinding>, lines: &[ReproTestLine], current: Option<&BTreeSet<String>>) {
+        for f in refresh_findings(known, lines, current) {
+            known.retain(|k| k.record != f.record);
+            known.push(f);
+        }
+        order_findings(known);
+    }
+
+    use ReproTestVerdict::{Diverged, Error as Errored, Incomplete, Reproduced};
+
     #[test]
-    fn a_superseded_failure_clears_once_its_current_build_reproduces() {
-        let builds = build_summaries(&[
-            of("jq", 1, at('a', "h1", "2026-10-01T00:00:00Z", "R1", ReproTestVerdict::Diverged)),
-            of("jq", 2, at('b', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)),
-            of("jq", 2, at('b', "h2", "2026-10-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced)),
-        ]);
-        let c = cleared(&builds, &current_set(&['b']));
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].old.record, sha('a'));
-        assert_eq!(c[0].current.record, sha('b'));
-        assert_eq!(c[0].verified_by.run_id, "R3");
+    fn a_divergence_opens_a_finding_and_an_error_does_not() {
+        let lines = [
+            jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Diverged),
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Reproduced),
+            jq(1, 'a', "h2", "2026-10-03T00:00:00Z", "R3", Diverged),
+            of("sed", 1, at('b', "h1", "2026-10-01T00:00:00Z", "R1", Errored)),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&current_set(&['a', 'b'])));
+        assert_eq!(known.len(), 1);
+        let f = &known[0];
+        assert_eq!((f.name.as_str(), f.release, f.verdict), ("jq", 1, Diverged));
+        assert_eq!((f.found_at.as_str(), f.found_run_id.as_str()), ("2026-10-02T00:00:00Z", "R2"));
+        assert_eq!((f.rebuilds, f.failures), (3, 2));
+        assert!(f.cleared.is_none());
+        assert!(refresh_findings(&known, &lines, Some(&current_set(&['a']))).is_empty(), "nothing changed");
     }
 
     #[test]
-    fn nothing_clears_on_an_untested_or_failing_current_build() {
-        let old = of("jq", 1, at('a', "h1", "2026-10-01T00:00:00Z", "R1", ReproTestVerdict::Diverged));
-        let untested = build_summaries(std::slice::from_ref(&old));
-        assert!(cleared(&untested, &current_set(&['b'])).is_empty());
+    fn a_pass_of_the_failing_build_itself_never_clears() {
+        let lines = [
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
+            jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Reproduced),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&current_set(&['a'])));
+        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        assert!(known[0].cleared.is_none(), "still the current build, or nothing replaced it");
+    }
 
-        let mixed = build_summaries(&[
+    #[test]
+    fn a_superseding_build_clears_once_and_rechecks_only_grow_its_counts() {
+        let mut lines = vec![
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
+            jq(2, 'b', "h2", "2026-10-03T00:00:00Z", "R3", Reproduced),
+            jq(2, 'b', "h1", "2026-10-04T00:00:00Z", "R4", Errored),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        let c = known[0].cleared.clone().expect("cleared by release 2");
+        assert_eq!((c.record, c.release, c.run_id.as_str()), (sha('b'), 2, "R3"));
+        assert_eq!((c.at.as_str(), c.rebuilds, c.reproduced), ("2026-10-03T00:00:00Z", 2, 1));
+
+        lines.push(jq(2, 'b', "h1", "2026-10-09T00:00:00Z", "R9", Reproduced));
+        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        let again = known[0].cleared.clone().unwrap();
+        assert_eq!((again.at.as_str(), again.run_id.as_str()), ("2026-10-03T00:00:00Z", "R3"));
+        assert_eq!((again.rebuilds, again.reproduced), (3, 2));
+
+        // A later failure of the superseding build is its own finding.
+        lines.push(jq(2, 'b', "h1", "2026-10-10T00:00:00Z", "R10", Diverged));
+        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        assert_eq!(known.len(), 2);
+        assert_eq!(known[0].record, sha('b'), "open first");
+        assert_eq!(known[1].cleared.as_ref().unwrap().run_id, "R3");
+    }
+
+    #[test]
+    fn a_failing_or_untested_current_build_clears_nothing() {
+        let old = jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Incomplete);
+        let mut known = Vec::new();
+        settle(&mut known, std::slice::from_ref(&old), Some(&current_set(&['b'])));
+        assert!(known[0].cleared.is_none(), "b has no result");
+
+        let only_errors = [old.clone(), jq(2, 'b', "h1", "2026-10-02T00:00:00Z", "R2", Errored)];
+        settle(&mut known, &only_errors, Some(&current_set(&['b'])));
+        assert!(known[0].cleared.is_none(), "an error is no reproduction");
+
+        let other_repo_fails = [
             old.clone(),
-            of("jq", 2, at('b', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)),
-            of("jq", 2, at('b', "h2", "2026-10-03T00:00:00Z", "R4", ReproTestVerdict::Error)),
-        ]);
-        assert!(cleared(&mixed, &current_set(&['b'])).is_empty());
+            jq(2, 'b', "h1", "2026-10-02T00:00:00Z", "R2", Reproduced),
+            jq(3, 'c', "h1", "2026-10-02T00:00:00Z", "R3", Diverged),
+        ];
+        settle(&mut known, &other_repo_fails, Some(&current_set(&['b', 'c'])));
+        assert!(known.iter().all(|f| f.cleared.is_none()));
 
-        let other_repo_fails = build_summaries(&[
-            old,
-            of("jq", 2, at('b', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)),
-            of("jq", 3, at('c', "h1", "2026-10-03T00:00:00Z", "R5", ReproTestVerdict::Diverged)),
-        ]);
-        assert!(cleared(&other_repo_fails, &current_set(&['b', 'c'])).is_empty());
+        settle(&mut known, &other_repo_fails[..2], None);
+        assert!(known.iter().all(|f| f.cleared.is_none()), "no readable pins clear nothing");
     }
 
     #[test]
-    fn a_superseded_build_that_reproduced_is_not_cleared_and_order_is_newest_first() {
-        let builds = build_summaries(&[
-            of("jq", 1, at('a', "h1", "2026-10-01T00:00:00Z", "R1", ReproTestVerdict::Reproduced)),
-            of("jq", 2, at('b', "h1", "2026-10-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced)),
-            of("sed", 1, at('c', "h1", "2026-10-01T00:00:00Z", "R3", ReproTestVerdict::Incomplete)),
-            of("sed", 2, at('d', "h1", "2026-10-04T00:00:00Z", "R4", ReproTestVerdict::Reproduced)),
-            of("cpio", 1, at('e', "h1", "2026-10-01T00:00:00Z", "R5", ReproTestVerdict::Error)),
-            of("cpio", 2, at('f', "h1", "2026-10-03T00:00:00Z", "R6", ReproTestVerdict::Reproduced)),
-        ]);
-        let c = cleared(&builds, &current_set(&['b', 'd', 'f']));
-        let names: Vec<&str> = c.iter().map(|x| x.old.name.as_str()).collect();
-        assert_eq!(names, ["sed", "cpio"]);
+    fn the_first_received_pass_clears_and_never_before_the_finding() {
+        let lines = [
+            received(jq(1, 'a', "h1", "2026-10-05T00:00:00Z", "R5", Diverged), "2026-10-05T00:00:00Z"),
+            received(jq(2, 'b', "h1", "2026-10-09T00:00:00Z", "R2", Reproduced), "2026-10-02T00:00:00Z"),
+            received(jq(2, 'c', "h1", "2026-10-01T00:00:00Z", "R3", Reproduced), "2026-10-03T00:00:00Z"),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&current_set(&['b', 'c'])));
+        let c = known[0].cleared.as_ref().unwrap();
+        assert_eq!(c.record, sha('b'), "received first, though finished last");
+        assert_eq!(c.at, "2026-10-05T00:00:00Z", "a pass from before the failure clears at the finding");
     }
 
     #[test]
-    fn the_newest_verification_of_a_current_build_clears() {
-        let old = of("jq", 1, at('a', "h1", "2026-10-01T00:00:00Z", "R1", ReproTestVerdict::Diverged));
-        let builds = build_summaries(&[
-            old.clone(),
-            received(of("jq", 2, at('b', "h1", "2026-10-02T00:00:00Z", "R2", ReproTestVerdict::Reproduced)), "2026-10-05T00:00:00Z"),
-            received(of("jq", 2, at('c', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)), "2026-10-04T00:00:00Z"),
-        ]);
-        let c = cleared(&builds, &current_set(&['b', 'c']));
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].current.record, sha('c'), "finished later, though received earlier");
+    fn counts_survive_reaped_results_and_order_is_open_then_newest_cleared() {
+        let lines = [
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
+            jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Diverged),
+            jq(2, 'b', "h1", "2026-10-03T00:00:00Z", "R3", Reproduced),
+            of("sed", 1, at('c', "h1", "2026-10-01T00:00:00Z", "R1", Diverged)),
+            of("sed", 2, at('d', "h1", "2026-10-06T00:00:00Z", "R6", Reproduced)),
+            of("cpio", 1, at('e', "h1", "2026-10-04T00:00:00Z", "R4", Diverged)),
+        ];
+        let current = current_set(&['b', 'd', 'e']);
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&current));
+        let order: Vec<&str> = known.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(order, ["cpio", "sed", "jq"]);
 
-        let tied = build_summaries(&[
-            old,
-            received(of("jq", 2, at('b', "h1", "2026-10-03T00:00:00Z", "R2", ReproTestVerdict::Reproduced)), "2026-10-05T00:00:00Z"),
-            received(of("jq", 2, at('c', "h1", "2026-10-03T00:00:00Z", "R3", ReproTestVerdict::Reproduced)), "2026-10-04T00:00:00Z"),
-        ]);
-        let c = cleared(&tied, &current_set(&['b', 'c']));
-        assert_eq!(c[0].current.record, sha('b'), "a tie keeps the first listed");
+        // a's results reaped: its finding and counts stay.
+        settle(&mut known, &lines[2..], Some(&current));
+        let jq = known.iter().find(|f| f.name == "jq").unwrap();
+        assert_eq!((jq.rebuilds, jq.failures), (2, 2));
+    }
+
+    #[test]
+    fn the_store_never_replaces_a_clearing_or_lowers_a_count() {
+        use crate::state::StateStore;
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        let lines = [
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
+            jq(2, 'b', "h1", "2026-10-03T00:00:00Z", "R3", Reproduced),
+        ];
+        let first = refresh_findings(&[], &lines, Some(&current_set(&['b'])));
+        store.put_repro_test_findings(&first).unwrap();
+        assert_eq!(store.repro_test_findings().unwrap(), first);
+
+        let mut forged = first.clone();
+        forged[0].rebuilds = 0;
+        let c = forged[0].cleared.as_mut().unwrap();
+        c.at = "2026-10-20T00:00:00Z".into();
+        c.record = sha('z');
+        c.reproduced = 0;
+        store.put_repro_test_findings(&forged).unwrap();
+        assert_eq!(store.repro_test_findings().unwrap(), first);
     }
 
     fn published(record: char, cost: Option<u64>) -> Published {

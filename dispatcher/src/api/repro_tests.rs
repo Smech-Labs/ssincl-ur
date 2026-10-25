@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use autobuilder_api::{
     ERR_BAD_REQUEST, ERR_CONFLICT, ReproTestBuildResult, ReproTestIngestResponse, ReproTestRejected,
-    ReproTestBuildSummary, ReproTestCleared, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
+    ReproTestBuildSummary, ReproTestFinding, ReproTestNext, ReproTestReport, ReproTestRun, ReproTestRunSummary,
     ReproTestSummary, ReproTestVerdict, Role,
 };
 use axum::{
@@ -42,7 +42,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/repro-tests/summary", get(get_summary))
         .route("/api/v1/repro-tests/builds", get(list_builds))
         .route("/api/v1/repro-tests/builds/{record}", get(get_build))
-        .route("/api/v1/repro-tests/cleared", get(list_cleared))
+        .route("/api/v1/repro-tests/findings", get(list_findings))
         .route("/api/v1/repro-tests/next", get(get_next))
 }
 
@@ -116,6 +116,7 @@ async fn put_run(
     {
         ImageTestInsert::Inserted => {
             audit_action(&app, &claims, "repro-test-publish", &format!("repro-test/{run_id}"));
+            refresh_findings(&app).await;
             StatusCode::CREATED
         }
         ImageTestInsert::Identical => StatusCode::OK,
@@ -265,22 +266,25 @@ async fn all_builds(app: &AppState) -> Result<Vec<ReproTestBuildSummary>, ApiErr
     Ok(repro_tests::build_summaries(&result_lines(app).await?))
 }
 
-/// The records realizing repos pin now, or `None` when they pin nothing
-/// readable -- see [`repro_tests::current_only`].
+/// See [`repro_tests::current_records`].
 async fn current_records(app: &AppState) -> Result<Option<BTreeSet<String>>, ApiErr> {
     let roots = next_roots(app);
     let store = app.store.clone();
-    let universe = tokio::task::spawn_blocking(move || {
-        if !roots.iter().any(|r| r.is_dir()) {
-            return None;
-        }
-        Some(repro_tests::cached_universe(store.as_ref(), &roots))
-    })
-    .await
-    .map_err(|e| internal(format!("enumerate published builds: {e}")))?;
-    Ok(universe
-        .filter(|u| !u.is_empty())
-        .map(|u| u.into_iter().map(|b| b.record).collect()))
+    tokio::task::spawn_blocking(move || repro_tests::current_records(store.as_ref(), &roots))
+        .await
+        .map_err(|e| internal(format!("enumerate published builds: {e}")))
+}
+
+/// The run is recorded either way; a refresh that fails here is caught up
+/// by the reap sweep's.
+async fn refresh_findings(app: &AppState) {
+    let roots = next_roots(app);
+    let store = app.store.clone();
+    match tokio::task::spawn_blocking(move || repro_tests::refresh(store.as_ref(), &roots)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => eprintln!("repro-tests: refreshing findings failed: {e}"),
+        Err(e) => eprintln!("repro-tests: findings refresh join error: {e}"),
+    }
 }
 
 /// GET /api/v1/repro-tests/summary
@@ -331,22 +335,42 @@ async fn list_builds(
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct ClearedQuery {
+#[serde(rename_all = "lowercase")]
+enum FindingState {
+    #[default]
+    All,
+    Open,
+    Cleared,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FindingsQuery {
+    #[serde(default)]
+    state: FindingState,
+    name: Option<String>,
     limit: Option<usize>,
 }
 
-/// GET /api/v1/repro-tests/cleared
-async fn list_cleared(
+/// GET /api/v1/repro-tests/findings
+async fn list_findings(
     State(app): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<ClearedQuery>,
-) -> Result<Json<Vec<ReproTestCleared>>, ApiErr> {
+    Query(q): Query<FindingsQuery>,
+) -> Result<Json<Vec<ReproTestFinding>>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
-    let Some(current) = current_records(&app).await? else {
-        return Ok(Json(Vec::new()));
-    };
-    let mut out = repro_tests::cleared(&all_builds(&app).await?, &current);
-    out.truncate(q.limit.unwrap_or(50).clamp(1, 1000));
+    let mut out: Vec<ReproTestFinding> = app
+        .store
+        .repro_test_findings()?
+        .into_iter()
+        .filter(|f| match q.state {
+            FindingState::All => true,
+            FindingState::Open => f.cleared.is_none(),
+            FindingState::Cleared => f.cleared.is_some(),
+        })
+        .filter(|f| q.name.as_ref().is_none_or(|n| &f.name == n))
+        .collect();
+    repro_tests::order_findings(&mut out);
+    out.truncate(q.limit.unwrap_or(1000).clamp(1, 100_000));
     Ok(Json(out))
 }
 
