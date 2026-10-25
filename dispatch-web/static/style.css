@@ -902,7 +902,7 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-review-done > td { opacity: 0.5; }
 .cve-review-done > td.actions { opacity: 1; }
 .cve-review th:nth-child(1) { width: 14em; }
-.cve-review th:nth-child(3) { width: 12em; }
+.cve-review th:nth-child(4) { width: 12em; }
 .modal-cve-review { width: 75vw; height: 100%; }
 .cve-review-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0.5em 1em 1em; }
 .cve-review-group { border: 1px solid var(--border); border-radius: 4px; padding: 0.5em 0.75em; margin: 0.75em 0; }
