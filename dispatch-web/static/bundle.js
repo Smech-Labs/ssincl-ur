@@ -15067,7 +15067,6 @@
   // expanding a row loads the records it pulls in and every name each one
   // uses for the software, so a wrong product is visible before deciding.
   const CVE_REVIEW_OPEN = ["NeedsReview", "AcceptedRisk", "Waived"];
-  const CVE_REVIEW_RECORDS = 12;
   // Canned notes per decision; a note naming a kind only fits identities of that kind.
   const CVE_REVIEW_NOTES = {
     confirm: [
@@ -15136,101 +15135,197 @@
     return out;
   }
 
-  // One record as evidence: what it says, and every name it uses for the
-  // software, with the reviewed key and the package's current ones marked.
-  function cveReviewRecord(v, kind, key, current, isNew) {
-    const ev = v.evidence || [];
-    const seen = new Set();
-    const rows = [];
-    for (const e of ev) {
-      const sig = `${e.source}|${e.kind}|${e.key}|${e.status}|${e.start || ""}|${e.end || ""}`;
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      const k = String(e.kind).toLowerCase();
-      const mine = k === String(kind).toLowerCase() && e.key === key;
-      const cur = current.has(`${k}|${e.key}`);
-      const range =
-        (e.start ? `${e.start_incl ? ">=" : ">"} ${e.start} ` : "") + (e.end ? `${e.end_incl ? "<=" : "<"} ${e.end}` : "");
-      rows.push(
-        h(
-          "tr",
-          { class: mine ? "cve-review-this" : null },
-          h("td", { class: "mono muted" }, e.source),
-          h("td", { class: "mono" }, k),
-          h("td", { class: "mono" }, e.key, mine ? h("strong", null, "  <- this key") : cur ? h("span", { class: "muted" }, "  (current identity)") : null),
-          h("td", null, h("span", { class: `cve-stmt cve-stmt-${String(e.status).toLowerCase()}` }, String(e.status).toLowerCase())),
-          h("td", { class: "mono muted" }, range || (e.default_status ? `default ${String(e.default_status).toLowerCase()}` : "--")),
-        ),
-      );
+  // A key as words: what the other side calls our package.
+  function cveReviewName(kind, key) {
+    const k = String(kind).toLowerCase();
+    const [head, ...rest] = key.split("/");
+    const tail = rest.join("/");
+    if (k === "distro") return `Red Hat package ${tail}`;
+    if (k === "cna") return `CVE records: vendor ${head}, product ${tail}`;
+    if (k === "cpe") return `NVD name ${key}`;
+    if (k === "repo") return `repository ${key}`;
+    if (k === "osv") return `${head} package ${tail}`;
+    return `${k} ${key}`;
+  }
+
+  function cveReviewNameLink(it) {
+    const name = cveReviewName(it.kind, it.key);
+    const link = cveReviewLinks(it.kind, it.key)[0];
+    if (!link) return h("span", null, name);
+    link.textContent = name;
+    link.title = `look it up: ${String(it.kind).toLowerCase()} ${it.key}`;
+    return link;
+  }
+
+  const CVE_REVIEW_TIER_RANK = { Confirmed: 3, Conflicting: 2, Unversioned: 1 };
+
+  // The records this mapping matches in the package's open groups, split
+  // into the ones it adds and the ones the package already has.
+  function cveReviewSplit(it, versions) {
+    const byVuln = new Map();
+    for (const ver of versions) {
+      const pv = it.preview.get(ver);
+      for (const m of (pv && pv.row.matches) || []) {
+        const e = byVuln.get(m.vuln_id) || { id: m.vuln_id, tiers: new Map(), adds: false };
+        e.tiers.set(ver, m.tier);
+        if (it.adds.has(m.vuln_id)) e.adds = true;
+        byVuln.set(m.vuln_id, e);
+      }
     }
-    const refs = (v.refs || [])
-      .slice(0, 4)
-      .filter((r) => safeUrl(r.url))
-      .map((r) => h("li", null, h("a", { href: safeUrl(r.url), target: "_blank", rel: "noopener" }, r.url), h("span", { class: "muted" }, ` ${r.type || ""}`)));
-    const id = v.vuln_id;
+    for (const e of byVuln.values()) {
+      e.tier = [...e.tiers.values()].sort((a, b) => (CVE_REVIEW_TIER_RANK[b] || 0) - (CVE_REVIEW_TIER_RANK[a] || 0))[0];
+    }
+    const all = [...byVuln.values()].sort((a, b) => b.id.localeCompare(a.id));
+    return { adds: all.filter((e) => e.adds), has: all.filter((e) => !e.adds) };
+  }
+
+  function cveReviewImpact(source, adds, has) {
+    if (!adds.length) return `accepting adds nothing new to ${source} (it matches ${has.length} CVE${has.length === 1 ? "" : "s"} ${source} already has)`;
+    const n = (t) => adds.filter((e) => e.tier === t).length;
+    const parts = [];
+    if (n("Confirmed")) parts.push(`${n("Confirmed")} affect a version we ship`);
+    if (n("Conflicting")) parts.push(`${n("Conflicting")} where sources disagree on the version`);
+    if (n("Unversioned")) parts.push(`${n("Unversioned")} give no version, so each needs a verdict`);
+    return `accepting adds ${adds.length} CVE${adds.length === 1 ? "" : "s"} to ${source}: ${parts.join("; ")}`;
+  }
+
+  function cveReviewTierText(e) {
+    const vers = [...e.tiers.keys()].join(", ");
+    if (e.tier === "Confirmed") return `affects our ${vers}`;
+    if (e.tier === "Conflicting") return `sources disagree for our ${vers}`;
+    return "no version given";
+  }
+
+  // One CVE as the reviewer needs it: what it is, what the record says
+  // about this name, and the other names it uses for the software.
+  function cveReviewCve(e, v, it) {
+    const k = String(it.kind).toLowerCase();
+    const says = new Set();
+    const others = new Set();
+    for (const ev of v.evidence || []) {
+      const ek = String(ev.kind).toLowerCase();
+      if (ek === k && ev.key === it.key) {
+        const range = (ev.start ? `${ev.start_incl ? ">=" : ">"} ${ev.start} ` : "") + (ev.end ? `${ev.end_incl ? "<=" : "<"} ${ev.end}` : "");
+        const st = String(ev.status).toLowerCase();
+        says.add(st === "unknown" && !range ? "listed, no version" : `${st}${range ? ` ${range.trim()}` : ""}`);
+      } else if (!ev.key.startsWith("red hat/red hat ")) {
+        others.add(`${ek} ${ev.key}`);
+      }
+    }
+    const id = v.vuln_id || e.id;
     return h(
       "div",
-      { class: "cve-review-record" },
+      { class: "cve-review-cve" },
       h(
         "p",
         null,
         h("a", { href: safeUrl(`https://www.cve.org/CVERecord?id=${encodeURIComponent(id)}`), target: "_blank", rel: "noopener", class: "mono" }, id),
-        " ",
-        h("a", { href: safeUrl(`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}`), target: "_blank", rel: "noopener", class: "muted" }, "nvd"),
-        isNew ? h("span", { class: "cve-review-new", title: "in an open group now; no current identity of the package reaches it" }, " adds") : null,
-        h("span", { class: "muted" }, `  published ${(v.published || "").slice(0, 10) || "--"}; ${v.state || ""}${v.nvd_status ? `; NVD ${v.nvd_status}` : ""}; CVSS ${cveCvss(v.cvss_score)}`),
+        h("span", { class: "muted" }, `  CVSS ${cveCvss(v.cvss_score)}, published ${(v.published || "").slice(0, 10) || "--"}  `),
+        h("span", { class: e.tier === "Confirmed" ? "cve-review-new" : "muted" }, cveReviewTierText(e)),
       ),
       h("p", { class: "cve-review-summary" }, v.summary || h("span", { class: "muted" }, "no description")),
       h(
-        "table",
-        { class: "cve-review-names" },
-        h("thead", null, h("tr", null, ["source", "kind", "name in the record", "says", "range"].map((c) => h("th", null, c)))),
-        h("tbody", null, rows),
+        "p",
+        { class: "muted cve-review-says" },
+        `the record says: ${[...says].join("; ") || "--"}`,
+        others.size ? h("br") : null,
+        others.size ? `it also names: ${[...others].slice(0, 6).join(", ")}${others.size > 6 ? ", ..." : ""}` : null,
       ),
-      refs.length ? h("ul", { class: "cve-review-refs" }, refs) : null,
     );
   }
 
-  function cveReviewDecideBtn(item, decision, onDone) {
-    const confirm = decision === "confirm";
-    return decideBtn(
-      decision,
-      confirm ? "ok" : "no",
-      async () => {
-        const v = await modalForm({
-          title: `${decision} ${String(item.kind).toLowerCase()} ${item.key} for ${item.source_name}`,
-          submitLabel: decision,
-          danger: !confirm,
-          fields: [
-            { key: "note", label: "note (required)", kind: "textarea", rows: 3, required: true, canned: cveReviewNotes(decision, String(item.kind).toLowerCase()) },
-          ],
-        });
-        if (!v) return false;
-        return apiPost("/cve/v1/identities/decide", {
-          source_name: item.source_name,
-          kind: String(item.kind).toLowerCase(),
-          key: item.key,
-          decision,
-          note: v.note.trim(),
-        });
-      },
-      () => onDone(decision),
-      confirm
-        ? "Confirm: matches through this identity count as curator-backed from the next scan."
-        : "Reject: the identity never matches and derivation never proposes it again for this package.",
+  async function cveReviewDecide(it, decision) {
+    const k = String(it.kind).toLowerCase();
+    let note = cveReviewNotes("confirm", k)[0];
+    if (decision === "reject") {
+      const v = await modalForm({
+        title: `reject: ${cveReviewName(it.kind, it.key)} is not ${it.source_name}`,
+        submitLabel: "reject",
+        danger: true,
+        fields: [{ key: "note", label: "why", kind: "textarea", rows: 2, required: true, canned: cveReviewNotes("reject", k) }],
+      });
+      if (!v) return false;
+      note = v.note.trim();
+    }
+    return apiPost("/cve/v1/identities/decide", { source_name: it.source_name, kind: k, key: it.key, decision, note });
+  }
+
+  // One package's pending mappings, each with the CVEs accepting it adds.
+  function cveReviewModal(source, mine, groups, onDecided) {
+    const shell = dialogShell(`${source} -- review its names`, null, { cls: "modal-cve-review", bare: true, anchored: false });
+    const body = h("div", { class: "cve-review-body" });
+    shell.dialog.appendChild(body);
+    body.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        `Each block is another name for our package ${source}. Accept when the CVEs below are about our ${source}; reject when they are about something else.`,
+      ),
     );
+    const versions = [...new Set(groups.map((g) => g.version))];
+    for (const it of mine) {
+      const { adds, has } = cveReviewSplit(it, versions);
+      const actions = h("span", { class: "actions" });
+      const block = h(
+        "div",
+        { class: "cve-review-group" },
+        h(
+          "div",
+          { class: "cve-review-head" },
+          h("div", null, h("strong", null, cveReviewNameLink(it)), h("br"), h("span", { class: adds.length ? "cve-review-new" : "muted" }, cveReviewImpact(source, adds, has))),
+          actions,
+        ),
+      );
+      if (it.decided) {
+        actions.appendChild(h("span", { class: "muted" }, `${it.decided}ed`));
+      } else {
+        for (const d of ["confirm", "reject"]) {
+          actions.appendChild(
+            decideBtn(d === "confirm" ? "accept" : "reject", d === "confirm" ? "ok" : "no", () => cveReviewDecide(it, d), () => {
+              it.decided = d;
+              block.classList.add("cve-review-done");
+              clear(actions);
+              actions.appendChild(h("span", { class: "muted" }, `${d}ed`));
+              onDecided(it);
+            }),
+          );
+        }
+      }
+      const list = h("div", null, adds.length ? h("p", { class: "muted" }, `loading ${adds.length} CVEs ...`) : null);
+      block.appendChild(list);
+      if (has.length) {
+        block.appendChild(
+          h(
+            "details",
+            null,
+            h("summary", { class: "muted" }, `also matches ${has.length} CVE${has.length === 1 ? "" : "s"} ${source} already has`),
+            h("p", { class: "mono" }, has.map((e) => [h("a", { href: safeUrl(`https://www.cve.org/CVERecord?id=${encodeURIComponent(e.id)}`), target: "_blank", rel: "noopener" }, e.id), " "])),
+          ),
+        );
+      }
+      body.appendChild(block);
+      if (adds.length) {
+        const out = [];
+        cveReviewPool(adds, 6, async (e, i) => {
+          try {
+            out[i] = cveReviewCve(e, await apiGet(`/cve/v1/vulns/${encodeURIComponent(e.id)}`), it);
+          } catch (err) {
+            out[i] = h("p", { class: "err" }, `${e.id}: ${err.message || err}`);
+          }
+        }).then(() => {
+          clear(list);
+          list.appendChild(h("div", null, out));
+        });
+      }
+    }
   }
 
   async function viewCveReview() {
     const root = h("section");
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE"), "  ", h("a", { href: "#/cve/identities" }, "identity queue")));
-    root.appendChild(h("h1", null, "CVE identity review"));
+    root.appendChild(h("h1", null, "CVE name review"));
     root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Proposed identities of packages with open CVE groups. \"adds\" counts open-group CVEs this identity would match that the package's current identities do not. Open a row for the records it pulls in: each lists every name the record uses for the software, so a key that names a different product shows. A proposed identity matches nothing until confirmed.",
-      ),
+      h("p", { class: "note" }, "CVE records name software their own way. Each row asks: is this other name our package? Review shows the CVEs accepting it would add."),
     );
     const status = h("p", { class: "muted" }, "loading open groups ...");
     root.appendChild(status);
@@ -15244,7 +15339,7 @@
       if (!open.has(g.source_name)) open.set(g.source_name, []);
       open.get(g.source_name).push(g);
     }
-    status.textContent = "loading proposed identities ...";
+    status.textContent = "loading proposed names ...";
     const items = [];
     let cursor = null;
     do {
@@ -15253,141 +15348,71 @@
       cursor = page && page.next_cursor;
     } while (cursor);
 
-    // Per package: its current identities and what they match already.
-    const pkgs = new Map();
+    // What each package's current identities match already, per version.
+    const base = new Map();
     let done = 0;
     const sources = [...new Set(items.map((i) => i.source_name))];
     await cveReviewPool(sources, 6, async (s) => {
       const p = (await apiGet(`/cve/v1/packages/${encodeURIComponent(s)}`)) || {};
       const current = (p.identities || []).filter((i) => i.state === "Confirmed" || i.state === "Derived");
-      const base = current.length ? await cveReviewPreview(s, current[0].kind, current[0].key) : new Map();
-      pkgs.set(s, { current: new Set(current.map((i) => `${String(i.kind).toLowerCase()}|${i.key}`)), base, coverage: p.coverage });
+      const has = new Map();
+      for (const c of current) {
+        for (const [ver, { ids }] of await cveReviewPreview(s, c.kind, c.key)) {
+          if (!has.has(ver)) has.set(ver, new Set());
+          for (const id of ids) has.get(ver).add(id);
+        }
+      }
+      base.set(s, has);
       status.textContent = `reading packages ${++done}/${sources.length} ...`;
     });
+    // Counted over the versions that have open groups.
     done = 0;
     await cveReviewPool(items, 6, async (it) => {
       it.preview = await cveReviewPreview(it.source_name, it.kind, it.key);
-      const base = pkgs.get(it.source_name).base;
-      const reach = new Set();
-      const adds = new Set();
-      let total = 0;
-      for (const g of open.get(it.source_name)) {
-        const pv = it.preview.get(g.version);
-        const bv = base.get(g.version);
-        for (const c of g.cve_ids || []) {
-          total++;
-          if (pv && pv.ids.has(c)) {
-            reach.add(c);
-            if (!(bv && bv.ids.has(c))) adds.add(c);
-          }
+      const has = base.get(it.source_name);
+      it.reach = new Set();
+      it.adds = new Set();
+      for (const ver of new Set(open.get(it.source_name).map((g) => g.version))) {
+        const pv = it.preview.get(ver);
+        for (const m of (pv && pv.row.matches) || []) {
+          it.reach.add(m.vuln_id);
+          if (![m.vuln_id, ...(m.cve_ids || [])].some((c) => has.get(ver) && has.get(ver).has(c))) it.adds.add(m.vuln_id);
         }
       }
-      it.reach = reach;
-      it.adds = adds;
-      it.total = total;
-      status.textContent = `previewing identities ${++done}/${items.length} ...`;
+      status.textContent = `checking names ${++done}/${items.length} ...`;
     });
     items.sort((a, b) => b.adds.size - a.adds.size || b.reach.size - a.reach.size || a.source_name.localeCompare(b.source_name));
     const useful = items.filter((i) => i.adds.size > 0);
-    const covered = items.filter((i) => i.adds.size === 0 && i.reach.size > 0);
-    const idle = items.filter((i) => i.reach.size === 0);
-    status.textContent = `${items.length} proposed identities across ${sources.length} packages with open groups; ${useful.length} would add an open CVE.`;
+    const rest = items.filter((i) => i.adds.size === 0);
+    status.textContent = `${useful.length} names would add CVEs to a package we ship.`;
 
-    const headers = ["package", "identity", "proposed because", "open groups", "adds / reaches", "", ""];
-    const renderRows = (list) => {
+    const rows = new Map();
+    const markDone = (it) => {
+      const r = rows.get(it);
+      if (!r) return;
+      r.row.classList.add("cve-review-done");
+      clear(r.cell);
+      r.cell.appendChild(h("span", { class: "muted" }, `${it.decided}ed`));
+    };
+    const openReview = (it) => {
+      const mine = items.filter((i) => i.source_name === it.source_name && (i.reach.size > 0 || i === it));
+      mine.sort((a, b) => (a === it ? -1 : b === it ? 1 : 0));
+      cveReviewModal(it.source_name, mine, open.get(it.source_name), markDone);
+    };
+    const table = (list) => {
       const body = h("tbody");
       for (const it of list) {
-        const detail = h("tr", { class: "cve-review-detail", hidden: true }, h("td", { colspan: String(headers.length) }));
-        const cell = detail.firstChild;
-        let loaded = false;
-        const toggle = h(
-          "button",
-          {
-            class: "act",
-            onclick: async () => {
-              detail.hidden = !detail.hidden;
-              toggle.textContent = detail.hidden ? "evidence" : "hide";
-              if (loaded || detail.hidden) return;
-              loaded = true;
-              cell.appendChild(h("p", { class: "muted" }, "loading records ..."));
-              try {
-                const ids = new Set();
-                for (const { row } of it.preview.values()) for (const m of row.matches || []) ids.add(m.vuln_id);
-                const ordered = [...ids].sort((a, b) => Number(it.adds.has(b)) - Number(it.adds.has(a)) || Number(it.reach.has(b)) - Number(it.reach.has(a)) || b.localeCompare(a));
-                const versions = [...it.preview.entries()].map(([ver, { row }]) =>
-                  h(
-                    "li",
-                    { class: "mono" },
-                    `${ver}: ${(row.matches || []).length} matched (${row.confirmed} confirmed) `,
-                    [...new Set((row.matches || []).map((m) => m.tier))].map((t) => cveV2TierBadge(t)),
-                  ),
-                );
-                const recs = [];
-                await cveReviewPool(ordered.slice(0, CVE_REVIEW_RECORDS), 4, async (id, i) => {
-                  try {
-                    recs[i] = cveReviewRecord(await apiGet(`/cve/v1/vulns/${encodeURIComponent(id)}`), it.kind, it.key, pkgs.get(it.source_name).current, it.adds.has(id));
-                  } catch (e) {
-                    recs[i] = h("p", { class: "err" }, `${id}: ${e.message || e}`);
-                  }
-                });
-                clear(cell);
-                cell.appendChild(h("p", null, h("strong", null, "look it up: "), cveReviewLinks(it.kind, it.key).map((a) => [a, "  "])));
-                cell.appendChild(h("p", null, h("strong", null, "would match, per scanned version")));
-                cell.appendChild(h("ul", null, versions));
-                cell.appendChild(
-                  h("p", null, h("strong", null, `records (${Math.min(ordered.length, CVE_REVIEW_RECORDS)} of ${ordered.length}, the ones it adds first)`)),
-                );
-                cell.appendChild(h("div", null, recs));
-              } catch (e) {
-                clear(cell);
-                cell.appendChild(renderError(e));
-              }
-            },
-          },
-          "evidence",
-        );
-        const actions = h("td", { class: "actions" });
-        const row = h(
-          "tr",
-          null,
-          h("td", { class: "mono" }, it.source_name, h("br"), h("span", { class: "muted" }, "coverage "), cveCoverageBadge(pkgs.get(it.source_name).coverage)),
-          h("td", { class: "mono" }, `${String(it.kind).toLowerCase()} ${it.key}`),
-          h("td", { class: "muted" }, it.basis, h("br"), h("span", { class: "muted" }, `by ${it.set_by}`)),
-          h(
-            "td",
-            null,
-            open.get(it.source_name).map((g) => [cveGroupLink(g, h("span", null, cveStatusBadge(g.status), ` ${g.version}`)), h("br")]),
-          ),
-          h(
-            "td",
-            { class: "mono", title: `${it.adds.size} newly matched, ${it.reach.size} matched of ${it.total} CVEs in open groups` },
-            h("span", { class: it.adds.size ? "cve-review-new" : "muted" }, String(it.adds.size)),
-            ` / ${it.reach.size} of ${it.total}`,
-          ),
-          h("td", null, toggle),
-          actions,
-        );
-        const onDone = (decision) => {
-          row.classList.add("cve-review-done");
-          clear(actions);
-          actions.appendChild(h("span", { class: decision === "confirm" ? "cve-coverage-mapped" : "muted" }, `${decision}ed`));
-        };
-        actions.appendChild(cveReviewDecideBtn(it, "confirm", onDone));
-        actions.appendChild(cveReviewDecideBtn(it, "reject", onDone));
+        const cell = h("td", { class: "actions" }, h("button", { class: "act", onclick: () => openReview(it) }, "review"));
+        const row = h("tr", null, h("td", { class: "mono" }, it.source_name), h("td", null, cveReviewNameLink(it)), cell);
+        rows.set(it, { row, cell });
         body.appendChild(row);
-        body.appendChild(detail);
       }
-      return h("table", { class: "cve-review" }, h("thead", null, h("tr", null, headers.map((c) => h("th", null, c)))), body);
+      return h("table", { class: "cve-review" }, h("thead", null, h("tr", null, ["our package", "other name", ""].map((c) => h("th", null, c)))), body);
     };
-    slot.appendChild(h("h2", null, `would add open CVEs (${useful.length})`));
-    slot.appendChild(useful.length ? renderRows(useful) : h("p", { class: "muted" }, "none"));
-    const tail = (label, list) => {
-      const d = h("details", { class: "cve-fixed-tail" }, h("summary", null, `${label} (${list.length})`));
-      d.appendChild(renderRows(list));
-      slot.appendChild(d);
-    };
-    tail("already matched through the package's current identities -- confirm to back them, or leave", covered);
-    tail("reach no open CVE -- weak guesses; reject or leave", idle);
+    slot.appendChild(useful.length ? table(useful) : h("p", { class: "muted" }, "nothing to review"));
+    const d = h("details", { class: "cve-fixed-tail" }, h("summary", null, `${rest.length} more names that add no new CVE`));
+    d.appendChild(table(rest));
+    slot.appendChild(d);
     return root;
   }
 

@@ -901,12 +901,16 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-review-new { color: var(--warn); font-weight: 700; }
 .cve-review-done > td { opacity: 0.5; }
 .cve-review-done > td.actions { opacity: 1; }
-.cve-review-detail > td { background: var(--bg-panel); padding: 0.5em 1em 1em; }
-.cve-review-record { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 0.75em 0; }
-.cve-review-summary { max-width: 80ch; }
-.cve-review-names { font-size: 0.9em; }
-.cve-review-names tr.cve-review-this td { font-weight: 600; }
-.cve-review-refs { font-size: 0.85em; margin: 0.25em 0; }
+.cve-review td:nth-child(2) { width: 100%; }
+.modal-cve-review { width: 75vw; height: 100%; }
+.cve-review-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0.5em 1em 1em; }
+.cve-review-group { border: 1px solid var(--border); border-radius: 4px; padding: 0.5em 0.75em; margin: 0.75em 0; }
+.cve-review-group.cve-review-done { opacity: 0.6; }
+.cve-review-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1em; }
+.cve-review-cve { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 0.75em 0; }
+.cve-review-cve p { margin: 0.2em 0; }
+.cve-review-summary { max-width: 90ch; }
+.cve-review-says { font-size: 0.85em; }
 /* "live / total" where the branch view suppressed some -- the reduction is
    the good news, so green. */
 .license-corpus .cve-live-reduced { color: var(--ok); font-weight: 600; }
