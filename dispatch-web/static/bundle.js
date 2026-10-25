@@ -15403,8 +15403,33 @@
       const body = h("tbody");
       for (const it of list) {
         const cell = h("td", { class: "actions" }, h("button", { class: "act", onclick: () => openReview(it) }, "review"));
-        const row = h("tr", null, h("td", { class: "mono" }, it.source_name), h("td", null, cveReviewNameLink(it)), cell);
+        const row = h(
+          "tr",
+          null,
+          h("td", { class: "mono", title: it.source_name }, it.source_name),
+          h("td", { title: `${cveReviewName(it.kind, it.key)} (${String(it.kind).toLowerCase()} ${it.key})` }, cveReviewNameLink(it)),
+          cell,
+        );
         rows.set(it, { row, cell });
+        cell.appendChild(
+          decideBtn(
+            "mismatch",
+            "no",
+            () =>
+              apiPost("/cve/v1/identities/decide", {
+                source_name: it.source_name,
+                kind: String(it.kind).toLowerCase(),
+                key: it.key,
+                decision: "reject",
+                note: "mismatch: names a different product",
+              }),
+            () => {
+              it.decided = "reject";
+              markDone(it);
+            },
+            `Reject at once: ${cveReviewName(it.kind, it.key)} is not ${it.source_name}, and is never proposed for it again.`,
+          ),
+        );
         body.appendChild(row);
       }
       return h("table", { class: "cve-review" }, h("thead", null, h("tr", null, ["our package", "other name", ""].map((c) => h("th", null, c)))), body);
