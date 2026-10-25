@@ -188,6 +188,47 @@ in the other. Records live in `orchestrator.db`:
   version, release, arch, buildroot repo, verdict, duration, output counts,
   messages.
 - `repro_test_artifacts` -- `(run_id, name, sha256, size, media_type)`.
+- `repro_findings` -- one row per build that ever had a `diverged` or
+  `incomplete` result. See "Findings".
+
+## Findings
+
+A **finding** is the durable record of a build that did not reproduce. It
+is opened the first time the dispatcher receives a `diverged` or
+`incomplete` result for a record, and holds:
+
+- the build: record, name, version, release, arch, and the verdict that
+  opened it;
+- `found_at`: the `received_at` of that first result, and its run id;
+- `rebuilds` and `failures`: how many results the record has had, and how
+  many of them were `diverged` or `incomplete`.
+
+`error` never opens a finding: it says the harness could not reach a
+verdict, which is about the test host, not the build.
+
+A finding is **cleared** at most once, by a **superseding** build: another
+record of the same package that a realizing repo pins now, while the
+finding's own record is no longer pinned. That build clears it once it has
+a `reproduced` result and no pair's newest result is `diverged` or
+`incomplete`; a pair whose newest result is `error` neither blocks nor
+counts. While any current build of the package has a failing pair,
+nothing clears. A pass for the failing record itself never clears: a
+build that diverges once and reproduces later is nondeterministic, and
+stays open until a new pin replaces it.
+
+Clearing records the superseding build's record, version and release,
+the run that cleared it, and `cleared_at`: the `received_at` of that
+build's first `reproduced` result, or `found_at` when that came earlier.
+None of these ever change again: later rechecks of the superseding build
+do not move the finding, and a later failure of that build opens a
+finding of its own. What does keep growing is the superseding build's
+`rebuilds` and `reproduced` counts, and the failing record's own, so the
+numbers behind each verdict stay visible.
+
+The dispatcher refreshes findings after each recorded run and on the
+reap sweep, before reaping, since a pin moves without a run. Counts never
+go down: a refresh after the record's results were reaped keeps the last
+counts seen.
 
 ## Retention
 
@@ -201,6 +242,9 @@ row references. Repo GC is what retires a record, so the dispatcher checks
 on its GC sweep interval rather than at the moment the blob goes; with no
 stage repo root on disk at all it reaps nothing.
 
+Findings are never reaped. A finding outlives its build's results, so the
+history of what failed and what fixed it is complete.
+
 ## Reading
 
 All require `viewer`.
@@ -209,7 +253,7 @@ All require `viewer`.
 |---|---|
 | `GET /api/v1/repro-tests/summary` | Distinct current builds tested, how many have a `(host, environment)` pair whose newest result is each verdict, and the newest report time. |
 | `GET /api/v1/repro-tests/builds?verdict=&name=&current=&limit=` | Per record, newest first: name, version, release, each pair's newest verdict, and the newest result time. `verdict` keeps records with at least one pair at that verdict; `current=true` keeps current builds only. |
-| `GET /api/v1/repro-tests/cleared?limit=` | Superseded builds that did not reproduce whose current build has, newest verification first: the old build with its pairs, the current build, and the result that verified it. |
+| `GET /api/v1/repro-tests/findings?state=&name=&limit=` | Findings (see "Findings"): open ones newest found first, then cleared ones newest cleared first. `state` is `open` or `cleared`; `limit` defaults to 1000. |
 | `GET /api/v1/repro-tests/builds/{record}` | Every result for the record, newest first, with host, environment and run id. |
 | `GET /api/v1/repro-tests/runs?host=&limit=` | Run summaries, newest first, with their verdict counts. |
 | `GET /api/v1/repro-tests/runs/{run_id}` | The full run: report, host, derived counts, which artifacts are present. |
@@ -219,15 +263,15 @@ A **current** build is one a realizing stage repo pins now, the same set
 `next` hands out from. Results for an older build stay until its record
 leaves every repo (see Retention), but a newer pin has made its verdict
 history: no one acts on a superseded build. So the summary counts current
-builds only. A superseded build that failed is **cleared** once its
-package's current build has a result and every pair of that build reads
-`reproduced`; a current build no pair has tested yet clears nothing. When
-the realizing repos pin nothing readable every build counts as current,
-so a missing mount hides nothing.
+builds only. When the realizing repos pin nothing readable every build
+counts as current, so a missing mount hides nothing, and no finding
+clears.
 
 dispatch-web shows them on a page of its own, "Reproducibility": the
-summary, the current builds whose newest result is not `reproduced` with
-their evidence, the recently cleared builds, and the recent runs.
+summary; every finding, open and cleared, with when it was found, when
+and by which N-V-R it cleared, and the rebuild counts on both sides, with
+the evidence of open ones; apart from them, the current builds a pair
+last answered with `error`; and the recent runs.
 
 ## Choosing what to rebuild
 
