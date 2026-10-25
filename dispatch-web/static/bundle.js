@@ -7082,11 +7082,50 @@
     );
   }
 
+  // Findings are history: a fixed date reads better than "3d ago".
+  function reproDate(iso) {
+    return h("span", { title: `${iso} (${fmtAgo(iso)})` }, iso ? iso.slice(0, 16).replace("T", " ") : "--");
+  }
+
+  function reproBuildLink(name, version, release, label) {
+    return h(
+      "a",
+      { href: `#/packages/${encodeURIComponent(name)}/${encodeURIComponent(version)}/${release}` },
+      label || `${name} ${version}-${release}`,
+    );
+  }
+
+  // The newest failing result of each pair, and its evidence, while the
+  // record's results are still kept.
+  function reproEvidence(history) {
+    const seen = new Set();
+    const out = [];
+    for (const res of history) {
+      const key = `${res.host} / ${res.environment}`;
+      if (seen.has(key) || res.result.verdict === "reproduced") continue;
+      seen.add(key);
+      for (const n of res.result.artifacts || []) {
+        if (out.length) out.push(" ");
+        out.push(
+          h(
+            "a",
+            {
+              href: reproArtifactUrl(res.run_id, n),
+              target: "_blank",
+              rel: "noopener",
+              title: [key, ...(res.result.messages || [])].join("\n"),
+            },
+            n,
+          ),
+        );
+      }
+    }
+    return out.length ? out : [h("span", { class: "muted" }, "--")];
+  }
+
   async function viewReproducibility() {
     const root = h("section");
     root.appendChild(h("h1", null, "reproducibility"));
-    // builds?limit caps at 1000 newest-tested, which the passing archive
-    // alone exceeds; one call per failing verdict keeps every failure.
     // Only the summary is needed to say anything; a list that fails is
     // named rather than blanking the page.
     const failedReads = [];
@@ -7095,12 +7134,10 @@
         failedReads.push(`${label}: ${(e && e.message) || e}`);
         return [];
       });
-    const [summary, diverged, incomplete, errored, cleared, runs] = await Promise.all([
+    const [summary, findings, errored, runs] = await Promise.all([
       api("/api/v1/repro-tests/summary"),
-      orEmpty("diverged builds", api("/api/v1/repro-tests/builds?current=true&verdict=diverged&limit=1000")),
-      orEmpty("incomplete builds", api("/api/v1/repro-tests/builds?current=true&verdict=incomplete&limit=1000")),
+      orEmpty("findings", api("/api/v1/repro-tests/findings?limit=100000")),
       orEmpty("errored builds", api("/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000")),
-      orEmpty("recently cleared", api("/api/v1/repro-tests/cleared?limit=50")),
       orEmpty("recent runs", api("/api/v1/repro-tests/runs?limit=20")),
     ]);
     if (failedReads.length) {
@@ -7113,37 +7150,37 @@
         ),
       );
     }
-    const builds = [...new Map([...diverged, ...incomplete, ...errored].map((b) => [b.record, b])).values()]
-      .sort((a, b) => b.latest_result_at.localeCompare(a.latest_result_at));
 
-    if (!summary.builds) {
+    if (!summary.builds && !findings.length) {
       root.appendChild(h("p", { class: "empty" }, "no reproducibility results yet"));
       return root;
     }
-    const open = builds.filter((b) => b.pairs.some((p) => p.verdict !== "reproduced"));
-    const shown = open.slice(0, 100);
-    const openPair = reproOnePair(shown.flatMap((b) => b.pairs));
+    const open = findings.filter((f) => !f.cleared);
     const runPair = reproOnePair(runs);
-    const everyPair = reproOnePair([...shown.flatMap((b) => b.pairs), ...runs]);
     root.appendChild(
       h(
         "p",
         null,
-        summary.hosts === 1 && everyPair
-          ? `${summary.builds} build(s) tested on ${everyPair}: `
-          : `${summary.builds} build(s) tested on ${summary.hosts} host(s): `,
+        summary.hosts === 1 && runPair
+          ? `${summary.builds} current build(s) tested on ${runPair}: `
+          : `${summary.builds} current build(s) tested on ${summary.hosts} host(s): `,
         ...reproCounts(summary.counts),
         h("span", { class: "muted" }, ` -- last report ${fmtAgo(summary.latest_report_at)}`),
       ),
     );
 
-    root.appendChild(h("h2", null, `not reproduced (${open.length})`));
-    if (!open.length) {
-      root.appendChild(h("p", { class: "empty" }, "every tested build reproduced on every host"));
+    // Every build that ever diverged or was incomplete, open ones first.
+    // A finding clears once, by the build a new pin replaced it with; the
+    // row never moves after that, so nothing is buried by later rechecks.
+    root.appendChild(
+      h("h2", null, `not reproduced (${open.length} open, ${findings.length - open.length} cleared)`),
+    );
+    if (!findings.length) {
+      root.appendChild(h("p", { class: "empty" }, "no build has failed to reproduce"));
     } else {
       const histories = await Promise.all(
-        shown.map((b) =>
-          api(`/api/v1/repro-tests/builds/${encodeURIComponent(b.record)}`).catch(() => []),
+        open.slice(0, 100).map((f) =>
+          api(`/api/v1/repro-tests/builds/${encodeURIComponent(f.record)}`).catch(() => []),
         ),
       );
       root.appendChild(
@@ -7157,75 +7194,66 @@
               "tr",
               null,
               h("th", null, "build"),
-              h("th", null, "record"),
-              openPair ? null : h("th", null, "host / environment"),
               h("th", null, "verdict"),
+              h("th", null, "found"),
+              h("th", { title: "results for this build that did not reproduce, of all its results" }, "failed"),
+              h("th", null, "cleared"),
+              h("th", null, "cleared by"),
+              h("th", { title: "results for the clearing build that reproduced, of all its results" }, "reproduced"),
               h("th", null, "evidence"),
-              h("th", null, "when"),
             ),
           ),
           h(
             "tbody",
             null,
-            ...shown.flatMap((b, i) =>
-              b.pairs.map((p, j) => {
-                const res = (histories[i] || []).find(
-                  (r) => r.run_id === p.run_id && r.host === p.host,
-                );
-                const r = res ? res.result : null;
-                const evidence = r && r.artifacts && r.artifacts.length
-                  ? r.artifacts.flatMap((n, k) => [
-                      k ? " " : "",
-                      h("a", { href: reproArtifactUrl(p.run_id, n), target: "_blank", rel: "noopener" }, n),
-                    ])
-                  : [h("span", { class: "muted" }, "--")];
-                return h(
-                  "tr",
+            ...findings.map((f, i) => {
+              const c = f.cleared;
+              return h(
+                "tr",
+                null,
+                h("td", { title: f.record }, reproBuildLink(f.name, f.version, f.release)),
+                h("td", null, reproVerdict(f.verdict)),
+                h("td", { class: "muted" }, reproDate(f.found_at)),
+                h("td", null, `${f.failures} of ${f.rebuilds}`),
+                c
+                  ? h("td", { class: "muted" }, reproDate(c.at))
+                  : h("td", null, h("span", { class: "cstate-bad" }, "open")),
+                h(
+                  "td",
+                  c ? { title: `${c.record} (run ${c.run_id})` } : null,
+                  c ? reproBuildLink(f.name, c.version, c.release, `${c.version}-${c.release}`) : "--",
+                ),
+                h("td", null, c ? `${c.reproduced} of ${c.rebuilds}` : "--"),
+                h(
+                  "td",
                   null,
-                  h(
-                    "td",
-                    null,
-                    j === 0
-                      ? h(
-                          "a",
-                          {
-                            href: `#/packages/${encodeURIComponent(b.name)}/${encodeURIComponent(b.version)}/${b.release}`,
-                          },
-                          `${b.name} ${b.version}-${b.release}`,
-                        )
-                      : "",
-                  ),
-                  h("td", { class: "muted", title: b.record }, j === 0 ? short12(b.record) : ""),
-                  openPair ? null : h("td", null, `${p.host} / ${p.environment}`),
-                  h(
-                    "td",
-                    { title: r && r.messages && r.messages.length ? r.messages.join("\n") : "" },
-                    reproVerdict(p.verdict),
-                  ),
-                  h("td", null, ...evidence),
-                  h("td", { class: "muted", title: p.finished_at }, fmtAgo(p.finished_at)),
-                );
-              }),
-            ),
+                  ...(c
+                    ? [h("span", { class: "muted" }, "--")]
+                    : i < histories.length
+                      ? reproEvidence(histories[i])
+                      : [h("span", { class: "muted" }, "not loaded")]),
+                ),
+              );
+            }),
           ),
         ),
       );
-      if (open.length > shown.length) {
-        root.appendChild(h("p", { class: "muted" }, `${open.length - shown.length} more not shown`));
-      }
     }
 
-    // A failed build a newer pin replaced, where the replacement was itself
-    // rebuilt and reproduced: no longer open, listed so the fix is visible.
-    if (cleared.length) {
-      const clearedPair = reproOnePair(cleared.map((c) => c.verified_by));
-      const buildLink = (b) =>
-        h(
-          "a",
-          { href: `#/packages/${encodeURIComponent(b.name)}/${encodeURIComponent(b.version)}/${b.release}` },
-          `${b.version}-${b.release}`,
-        );
-      root.appendChild(h("h2", null, `recently cleared (${cleared.length})`));
+    // The harness could not reach a verdict: a test host's problem, not a
+    // finding about the build, so it never opens or blocks one.
+    const errorRows = errored.flatMap((b) =>
+      b.pairs.filter((p) => p.verdict === "error").map((p) => ({ b, p })),
+    );
+    if (errorRows.length) {
+      const histories = await Promise.all(
+        errored.slice(0, 100).map((b) =>
+          api(`/api/v1/repro-tests/builds/${encodeURIComponent(b.record)}`).catch(() => []),
+        ),
+      );
+      const byRecord = new Map(errored.slice(0, 100).map((b, i) => [b.record, histories[i]]));
+      const errorPair = reproOnePair(errorRows.map((r) => r.p));
+      root.appendChild(h("h2", null, `errors (${errored.length})`));
       root.appendChild(
         h(
           "table",
@@ -7236,32 +7264,37 @@
             h(
               "tr",
               null,
-              h("th", null, "package"),
-              h("th", null, "failed"),
-              h("th", null, "verdict"),
-              h("th", null, "reproduced"),
-              clearedPair ? null : h("th", null, "verified on"),
-              h("th", null, "verified"),
+              h("th", null, "build"),
+              errorPair ? null : h("th", null, "host / environment"),
+              h("th", null, "message"),
+              h("th", null, "evidence"),
+              h("th", null, "when"),
             ),
           ),
           h(
             "tbody",
             null,
-            ...cleared.map((c) => {
-              const bad = [...new Set(c.old.pairs.filter((p) => p.verdict !== "reproduced").map((p) => p.verdict))];
+            ...errorRows.map(({ b, p }) => {
+              const res = (byRecord.get(b.record) || []).find((r) => r.run_id === p.run_id && r.host === p.host);
+              const r = res ? res.result : null;
+              const msgs = r && r.messages ? r.messages : [];
               return h(
                 "tr",
                 null,
-                h("td", null, c.old.name),
-                h("td", { title: c.old.record }, buildLink(c.old)),
-                h("td", null, ...bad.flatMap((v, k) => [k ? ", " : "", reproVerdict(v)])),
-                h("td", { title: c.current.record }, buildLink(c.current)),
-                clearedPair ? null : h("td", null, `${c.verified_by.host} / ${c.verified_by.environment}`),
+                h("td", { title: b.record }, reproBuildLink(b.name, b.version, b.release)),
+                errorPair ? null : h("td", null, `${p.host} / ${p.environment}`),
+                h("td", { title: msgs.join("\n") }, msgs.length ? msgs[msgs.length - 1].slice(0, 160) : "--"),
                 h(
                   "td",
-                  { class: "muted", title: `${c.verified_by.finished_at} (run ${c.verified_by.run_id})` },
-                  fmtAgo(c.verified_by.finished_at),
+                  null,
+                  ...(r && r.artifacts && r.artifacts.length
+                    ? r.artifacts.flatMap((n, k) => [
+                        k ? " " : "",
+                        h("a", { href: reproArtifactUrl(p.run_id, n), target: "_blank", rel: "noopener" }, n),
+                      ])
+                    : [h("span", { class: "muted" }, "--")]),
                 ),
+                h("td", { class: "muted", title: p.finished_at }, fmtAgo(p.finished_at)),
               );
             }),
           ),
