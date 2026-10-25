@@ -15068,20 +15068,26 @@
   // uses for the software, so a wrong product is visible before deciding.
   const CVE_REVIEW_OPEN = ["NeedsReview", "AcceptedRisk", "Waived"];
   const CVE_REVIEW_RECORDS = 12;
+  // Canned notes per decision; a note naming a kind only fits identities of that kind.
   const CVE_REVIEW_NOTES = {
     confirm: [
-      "the records' affected block names this project; checked against upstream",
-      "Red Hat ships this upstream under its own package name",
-      "same project; the CNA spells it differently",
+      ["the records' affected block names this project; checked against upstream", (k) => k !== "distro"],
+      ["same project; the CNA spells it differently", (k) => k === "cna"],
+      ["Red Hat ships this upstream under its own package name", (k) => k === "distro"],
     ],
     reject: [
-      "names a different product of the same name",
-      "bundled copy of another project -- out of scope",
-      "another package owns this key (monorepo / shared tarball)",
-      "a distribution or vendor product, not the upstream",
-      "matches nothing open and is too broad to keep",
+      ["names a different product of the same name", () => true],
+      ["bundled copy of another project -- out of scope", () => true],
+      ["another package owns this key (monorepo / shared tarball)", () => true],
+      ["a distribution or vendor product, not the upstream", (k) => k !== "distro"],
+      ["Red Hat's package bundles more than this upstream", (k) => k === "distro"],
+      ["matches nothing open and is too broad to keep", () => true],
     ],
   };
+
+  function cveReviewNotes(decision, kind) {
+    return CVE_REVIEW_NOTES[decision].filter(([, fits]) => fits(kind)).map(([text]) => text);
+  }
 
   async function cveReviewPool(items, width, fn) {
     let next = 0;
@@ -15196,7 +15202,7 @@
           submitLabel: decision,
           danger: !confirm,
           fields: [
-            { key: "note", label: "note (required)", kind: "textarea", rows: 3, required: true, canned: CVE_REVIEW_NOTES[decision] },
+            { key: "note", label: "note (required)", kind: "textarea", rows: 3, required: true, canned: cveReviewNotes(decision, String(item.kind).toLowerCase()) },
           ],
         });
         if (!v) return false;
