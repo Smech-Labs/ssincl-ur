@@ -802,3 +802,44 @@ fn install_root_checks_the_chain_prints_the_plan_and_sends_only_with_yes() {
     assert!(r.out.contains("installed Alpha v2"), "{}", r.out);
     assert_eq!(api.calls(), ["install-root Alpha"]);
 }
+
+#[test]
+fn seal_prints_its_plan_and_shreds_only_with_yes() {
+    let (_d, l) = empty_layout();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Buildroot-1.5");
+    std::fs::create_dir_all(&root).unwrap();
+    let (_, private) = pkg_sign::generate();
+    let hex = hex::encode(private.to_bytes().as_slice());
+    let signer = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(&hex).unwrap()).unwrap();
+    Repo::open(&root)
+        .unwrap()
+        .publish_layer(&[], Some(&PinSet::default()), Some(&signer))
+        .unwrap();
+    let seed = dir.path().join("Buildroot-1.5.seed");
+    std::fs::write(&seed, format!("{hex}\n")).unwrap();
+    let api = Daemon::new(format!(
+        r#"{{"repos":[{{"name":"Buildroot-1.5","root":"{}","kind":"native",
+            "trust":{{"trust_root_path":"/t.json","has_signing_key":true,
+                     "signing_key_path":"{}"}}}}]}}"#,
+        root.display(),
+        seed.display()
+    ));
+
+    let r = run(&["seal", "Buildroot-1.5"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.starts_with("seal Buildroot-1.5 at timestamp v"), "{}", r.out);
+    assert!(r.out.contains("nothing done"), "{}", r.out);
+    assert!(seed.exists());
+
+    let r = run(&["seal", "Buildroot-1.5", "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.ends_with("Buildroot-1.5 sealed\n"), "{}", r.out);
+    assert!(!seed.exists());
+
+    // What the daemon reports once it has reloaded.
+    let api = Daemon::new(api.json.replace(r#""has_signing_key":true"#, r#""has_signing_key":false"#));
+    let r = run(&["seal", "Buildroot-1.5", "--yes"], &api, &l);
+    assert!(!r.ok());
+    assert!(r.err.contains("already sealed"), "{}", r.err);
+}

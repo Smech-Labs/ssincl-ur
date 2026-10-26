@@ -39,6 +39,10 @@ usage: dispatch-tui [--root PATH] [<command>]
   status                every repo's trust posture
   provision <repo>      mint and install a signing key, then reload trust
   reload                reload-trust only, for a seed already on disk
+  seal <repo>           shred a finished repo's seed, then reload trust, so
+                        nothing can sign for it again. Only a published
+                        repo that realizes nothing and floors no other repo.
+                        Prints the plan and stops unless --yes.
   install-root <repo> <file>
                         hand the daemon a ceremony-signed N.root.json, which
                         it re-signs the repo under. Checks the root extends
@@ -132,6 +136,7 @@ pub fn run(
         "verify" => verify(layout, rest, io),
         "retract" => retract_cmd(api.as_layout(), layout, rest, io),
         "install-root" => install_root_cmd(api.as_layout(), layout, rest, io),
+        "seal" => seal_cmd(api.as_layout(), rest, io),
         "retract-missing" => retract_missing(api.as_layout(), layout, rest, io),
         "gc" => gc_cmd(layout, rest, io),
         "compare" => compare_rounds(layout, rest, io),
@@ -849,6 +854,47 @@ fn maint_run(api: &dyn MaintApi, repo: &str, action: Action, f: &Flags, io: &mut
             errln!(io, "dispatch-tui: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn seal_cmd(api: &dyn LayoutApi, rest: &[String], io: &mut Io) -> ExitCode {
+    let fail = |io: &mut Io, m: String| {
+        errln!(io, "dispatch-tui: {m}");
+        ExitCode::FAILURE
+    };
+    let f = match parse_flags("seal", rest, &["--yes"], &[]) {
+        Ok(f) => f,
+        Err(e) => return fail(io, e),
+    };
+    let [repo] = f.positional.as_slice() else {
+        return fail(io, "seal needs a repo name".to_string());
+    };
+    let plan = match api.snapshot().and_then(|s| key::seal_plan(&s, repo)) {
+        Ok(p) => p,
+        Err(e) => return fail(io, e.to_string()),
+    };
+    outln!(io, "seal {} at timestamp v{}", plan.repo, plan.timestamp);
+    outln!(io, "  shred  {}", plan.seed_path.display());
+    outln!(io, "  then   reload trust");
+    outln!(io, "  after  nothing can publish, retract or roll back in {}", plan.repo);
+    if !f.has("--yes") {
+        outln!(io, "\nnothing done. add --yes to run it.");
+        return ExitCode::SUCCESS;
+    }
+    match key::seal(&plan, api) {
+        Ok(o) if o.sealed => {
+            outln!(io, "{} sealed", o.repo);
+            ExitCode::SUCCESS
+        }
+        Ok(o) => fail(
+            io,
+            format!(
+                "{} shredded but the daemon does not read {} as sealed",
+                o.seed_path.display(),
+                o.repo
+            ),
+        ),
+        Err(e) => fail(io, e.to_string()),
     }
 }
 

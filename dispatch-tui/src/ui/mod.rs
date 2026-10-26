@@ -42,7 +42,13 @@ pub struct App<'a> {
     rows: Vec<RepoTrust>,
     cursor: usize,
     status: Status,
-    confirm: Option<key::Plan>,
+    confirm: Option<Pending>,
+}
+
+/// The signing tab's open dialog.
+enum Pending {
+    Provision(key::Plan),
+    Seal(key::SealPlan),
 }
 
 enum Status {
@@ -299,6 +305,7 @@ impl<'a> App<'a> {
             Key::Char('g') => self.refresh(),
             Key::Char('r') => self.reload(),
             Key::Char('p') | Key::Enter => self.stage(),
+            Key::Char('s') => self.stage_seal(),
             _ => {}
         }
         false
@@ -326,15 +333,29 @@ impl<'a> App<'a> {
         };
         let name = row.name.clone();
         match self.api.snapshot().and_then(|s| key::plan(&s, &name)) {
-            Ok(p) => self.confirm = Some(p),
+            Ok(p) => self.confirm = Some(Pending::Provision(p)),
+            Err(Error::Refused { reason }) => self.status = Status::Bad(reason),
+            Err(e) => self.status = Status::Bad(e.to_string()),
+        }
+    }
+
+    fn stage_seal(&mut self) {
+        let Some(row) = self.rows.get(self.cursor) else {
+            return;
+        };
+        let name = row.name.clone();
+        match self.api.snapshot().and_then(|s| key::seal_plan(&s, &name)) {
+            Ok(p) => self.confirm = Some(Pending::Seal(p)),
             Err(Error::Refused { reason }) => self.status = Status::Bad(reason),
             Err(e) => self.status = Status::Bad(e.to_string()),
         }
     }
 
     fn commit(&mut self) {
-        let Some(plan) = self.confirm.take() else {
-            return;
+        let plan = match self.confirm.take() {
+            None => return,
+            Some(Pending::Seal(p)) => return self.commit_seal(&p),
+            Some(Pending::Provision(p)) => p,
         };
         let outcome = key::apply(&plan, self.api.as_layout());
         let _ = self.reload_rows();
@@ -345,6 +366,24 @@ impl<'a> App<'a> {
             )),
             Ok(o) => Status::Bad(format!(
                 "{}: seed written to {} but the daemon still reports no key",
+                o.repo,
+                o.seed_path.display()
+            )),
+            Err(e) => Status::Bad(e.to_string()),
+        };
+    }
+
+    fn commit_seal(&mut self, plan: &key::SealPlan) {
+        let outcome = key::seal(plan, self.api.as_layout());
+        let _ = self.reload_rows();
+        self.status = match outcome {
+            Ok(o) if o.sealed => Status::Good(format!(
+                "{}: sealed; {} shredded and trust reloaded",
+                o.repo,
+                o.seed_path.display()
+            )),
+            Ok(o) => Status::Bad(format!(
+                "{}: {} shredded but the daemon does not read the repo as sealed",
                 o.repo,
                 o.seed_path.display()
             )),
@@ -462,32 +501,31 @@ impl<'a> App<'a> {
 
         if let Some(p) = &self.confirm {
             s.push_str(&term::section("confirm", w, term::ON_WARN));
-            for l in [
-                format!(
-                    "{}mint a signing key for {}?{}",
-                    term::BOLD,
-                    p.repo,
-                    term::RESET
-                ),
-                format!(
-                    "{}write{}   {}",
-                    term::DIM,
-                    term::RESET,
-                    p.seed_path.display()
-                ),
-                format!(
-                    "{}owner{}   uid {} gid {} (the daemon's user)",
-                    term::DIM,
-                    term::RESET,
-                    p.owner.0,
-                    p.owner.1
-                ),
-                format!(
-                    "{}then{}    POST /api/v1/layout/reload-trust",
-                    term::DIM,
-                    term::RESET
-                ),
-            ] {
+            let dim = |k: &str, v: String| format!("{}{k}{}{v}", term::DIM, term::RESET);
+            let lines = match p {
+                Pending::Provision(p) => vec![
+                    format!("{}mint a signing key for {}?{}", term::BOLD, p.repo, term::RESET),
+                    dim("write", format!("   {}", p.seed_path.display())),
+                    dim(
+                        "owner",
+                        format!("   uid {} gid {} (the daemon's user)", p.owner.0, p.owner.1),
+                    ),
+                    dim("then", "    POST /api/v1/layout/reload-trust".to_string()),
+                ],
+                Pending::Seal(p) => vec![
+                    format!(
+                        "{}seal {} at timestamp v{}? nothing can sign for it again{}",
+                        term::BOLD,
+                        p.repo,
+                        p.timestamp,
+                        term::RESET
+                    ),
+                    dim("shred", format!("   {}", p.seed_path.display())),
+                    dim("then", "    POST /api/v1/layout/reload-trust".to_string()),
+                    dim("after", "   no publish, retract or rollback into it".to_string()),
+                ],
+            };
+            for l in lines {
                 s.push_str(&term::line(&l, w));
             }
         } else if let Some(r) = self.rows.get(self.cursor) {
@@ -518,6 +556,7 @@ impl<'a> App<'a> {
                 &[
                     ("up/down", "move"),
                     ("p", "provision"),
+                    ("s", "seal"),
                     ("r", "reload-trust"),
                     ("g", "refresh"),
                     ("tab", "next tab"),
@@ -1036,6 +1075,50 @@ mod tests {
         a.confirm = None;
         assert!(!d.path().join("Buildroot-5.1.seed").exists());
         assert_eq!(api.reloads.get(), 0);
+    }
+
+    #[test]
+    fn sealing_names_the_seed_and_shreds_it_only_on_yes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("Buildroot-1.5");
+        std::fs::create_dir_all(&root).unwrap();
+        let (_, private) = pkg_sign::generate();
+        let hex = hex::encode(private.to_bytes().as_slice());
+        let signer =
+            pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(&hex).unwrap()).unwrap();
+        repo_server::Repo::open(&root)
+            .unwrap()
+            .publish_layer(&[], Some(&repo_server::PinSet::default()), Some(&signer))
+            .unwrap();
+        let seed = d.path().join("Buildroot-1.5.seed");
+        std::fs::write(&seed, format!("{hex}\n")).unwrap();
+        let api = Fake::from_json(&format!(
+            r#"{{"registries":[],"repos":[{{"name":"Buildroot-1.5","root":"{}","kind":"native",
+                "trust":{{"trust_root_path":"/t.json","has_signing_key":true,
+                         "signing_key_path":"{}"}}}}]}}"#,
+            root.display(),
+            seed.display()
+        ));
+        let mut a = app(&api);
+        a.handle(Key::Char('s'));
+        let f = strip_ansi(&a.frame(120, 40));
+        assert!(f.contains("seal Buildroot-1.5 at timestamp v"), "{f}");
+        assert!(f.contains("Buildroot-1.5.seed"), "{f}");
+        assert!(seed.exists(), "staging wrote something");
+
+        a.handle(Key::Char('y'));
+        assert!(matches!(a.status, Status::Good(_)), "{}", status_text(&a));
+        assert!(!seed.exists());
+        assert!(strip_ansi(&a.frame(120, 40)).contains("sealed"));
+    }
+
+    #[test]
+    fn a_repo_that_still_realizes_a_registry_never_opens_a_seal_dialog() {
+        let api = Fake::stuck_buildroot();
+        let mut a = app(&api);
+        a.handle(Key::Char('s'));
+        assert!(a.confirm.is_none());
+        assert!(status_text(&a).contains("realizes buildroot"), "{}", status_text(&a));
     }
 
     #[test]

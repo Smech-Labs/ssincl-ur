@@ -370,3 +370,124 @@ fn a_published_repo_whose_seed_was_removed_is_sealed_not_unkeyed() {
     std::fs::write(d.path().join("Buildroot-1.5.seed"), "x").unwrap();
     assert_eq!(key::survey(&api.snapshot().unwrap())[0].need(), Need::Unloaded);
 }
+
+fn signer() -> (pkg_tuf::Signer, String) {
+    let (_, private) = pkg_sign::generate();
+    let hex = hex::encode(private.to_bytes().as_slice());
+    let s = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(&hex).unwrap()).unwrap();
+    (s, hex)
+}
+
+/// A finished Buildroot-1.5: published, keyed, detached, floored on by
+/// nothing. `extra` adds repos to the topology beside it.
+fn finished(dir: &Path, extra: &str) -> (Fake, PathBuf, pkg_tuf::Signer) {
+    let root = dir.join("repos/Buildroot-1.5");
+    std::fs::create_dir_all(&root).unwrap();
+    let (s, hex) = signer();
+    let seed = dir.join("Buildroot-1.5.seed");
+    std::fs::write(&seed, format!("{hex}\n")).unwrap();
+    repo_server::Repo::open(&root)
+        .unwrap()
+        .publish_layer(&[], Some(&repo_server::PinSet::default()), Some(&s))
+        .unwrap();
+    let json = format!(
+        r#"{{"registries":[],"repos":[{{
+            "name":"Buildroot-1.5","root":"{}","kind":"native",
+            "primary":false,"scratch_floor":false,
+            "trust":{{"trust_root_path":"/trust/Buildroot-1.5.root.json",
+                     "has_signing_key":true,"trust_root_present":false,
+                     "signing_key_path":"{}"}}}}{extra}]}}"#,
+        root.display(),
+        seed.display()
+    );
+    (Fake::new(json), seed, s)
+}
+
+#[test]
+fn sealing_shreds_the_seed_and_the_daemon_reads_the_repo_as_sealed() {
+    let d = tempfile::tempdir().unwrap();
+    let (api, seed, _) = finished(d.path(), "");
+    let plan = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5").unwrap();
+    assert_eq!(plan.seed_path, seed);
+    assert!(seed.exists(), "planning must not touch the seed");
+
+    let o = key::seal(&plan, &api).unwrap();
+    assert!(o.sealed, "{o:?}");
+    assert!(!seed.exists());
+    assert_eq!(api.reloads.get(), 1);
+    let after = api.reload_trust().unwrap();
+    assert_eq!(key::survey(&after)[0].need(), Need::Sealed);
+    let msg = key::seal_plan(&after, "Buildroot-1.5").unwrap_err().to_string();
+    assert!(msg.contains("already sealed"), "{msg}");
+}
+
+#[test]
+fn a_repo_that_still_realizes_a_registry_is_not_sealed() {
+    let d = tempfile::tempdir().unwrap();
+    let (api, seed, _) = finished(d.path(), "");
+    let api = Fake::new(api.json.replace(
+        r#""primary":false"#,
+        r#""realizes":"buildroot","primary":false"#,
+    ));
+    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("realizes buildroot") && msg.contains("Detach"), "{msg}");
+    assert!(seed.exists());
+}
+
+#[test]
+fn a_repo_another_repo_floors_on_is_not_sealed() {
+    let d = tempfile::tempdir().unwrap();
+    let floored = r#",{"name":"Buildroot-2.1","kind":"native","buildroot_repo":"Buildroot-1.5",
+        "trust":{"trust_root_path":"/t.json","has_signing_key":true}}"#;
+    let (api, seed, _) = finished(d.path(), floored);
+    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("floor of Buildroot-2.1"), "{msg}");
+    assert!(seed.exists());
+}
+
+#[test]
+fn a_repo_that_never_published_is_deleted_not_sealed() {
+    let d = tempfile::tempdir().unwrap();
+    let (api, seed, _) = finished(d.path(), "");
+    std::fs::remove_dir_all(d.path().join("repos/Buildroot-1.5/metadata")).unwrap();
+    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("never published a root"), "{msg}");
+    assert!(seed.exists());
+}
+
+#[test]
+fn a_loaded_key_with_no_seed_on_disk_has_nothing_to_shred() {
+    let d = tempfile::tempdir().unwrap();
+    let (api, seed, _) = finished(d.path(), "");
+    std::fs::remove_file(&seed).unwrap();
+    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("not on disk"), "{msg}");
+}
+
+#[test]
+fn a_public_repo_is_not_sealed_because_its_timestamp_needs_the_clerk() {
+    let d = tempfile::tempdir().unwrap();
+    let (api, seed, online) = finished(d.path(), "");
+    let meta = d.path().join("repos/Buildroot-1.5/metadata");
+    let (offline, _) = signer();
+    let mut r = repo_server::latest_trusted_root(&meta).unwrap();
+    r.version += 1;
+    pkg_tuf::enroll(&mut r, pkg_tuf::RoleName::Root, &offline).unwrap();
+    pkg_tuf::revoke(&mut r, pkg_tuf::RoleName::Root, online.keyid()).unwrap();
+    let env = online.cosign(offline.sign_role(r).unwrap()).unwrap();
+    std::fs::write(meta.join("2.root.json"), env.to_json_bytes().unwrap()).unwrap();
+
+    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("public"), "{msg}");
+    assert!(seed.exists());
+}

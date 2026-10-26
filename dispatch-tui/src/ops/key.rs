@@ -408,6 +408,169 @@ pub fn install_root(plan: &RootPlan, api: &dyn LayoutApi) -> Result<crate::clien
     api.install_root(&plan.repo, &plan.bytes)
 }
 
+/// A seal that passed preflight and has not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealPlan {
+    pub repo: String,
+    pub seed_path: PathBuf,
+    /// The `timestamp.json` version the repo is frozen at.
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealOutcome {
+    pub repo: String,
+    pub seed_path: PathBuf,
+    /// The daemon reloaded and now reads the repo as sealed.
+    pub sealed: bool,
+}
+
+/// The freeze in trust.md's "Frozen repos": shred a finished repo's seed so
+/// nothing can sign for it again. Only a repo nothing builds into or floors
+/// on, since every later publish into it would be refused.
+pub fn seal_plan(snap: &Snapshot, repo: &str) -> Result<SealPlan, Error> {
+    let Some(t) = survey(snap).into_iter().find(|t| t.name == repo) else {
+        return Err(Error::refused(format!("{repo} is not in the topology.")));
+    };
+    match t.need() {
+        Need::Mirror => {
+            return Err(Error::refused(format!(
+                "{repo} is a federated mirror; it holds no key to seal."
+            )));
+        }
+        Need::Seed => {
+            return Err(Error::refused(format!(
+                "{repo} is the imported seed; bootstrap-assets signs it, not a key here."
+            )));
+        }
+        Need::Sealed => {
+            return Err(Error::refused(format!("{repo} is already sealed.")));
+        }
+        Need::Ungated => {
+            return Err(Error::refused(format!(
+                "this deployment gates no trust key directory, so {repo}'s key \
+                 lives in the daemon's config. Remove it there."
+            )));
+        }
+        Need::Unkeyed => {
+            return Err(Error::refused(format!(
+                "{repo} has no key and has never published; there is nothing to \
+                 seal. A repo that will never publish is deleted, not sealed."
+            )));
+        }
+        Need::Ready | Need::Unloaded => {}
+    }
+    if let Some(r) = &t.realizes {
+        return Err(Error::refused(format!(
+            "{repo} still realizes {r}, so the converger publishes into it. \
+             Detach it first."
+        )));
+    }
+    let floored: Vec<&str> = snap
+        .repos
+        .iter()
+        .filter(|r| r.buildroot_repo.as_deref() == Some(repo))
+        .map(|r| r.name.as_str())
+        .collect();
+    if !floored.is_empty() {
+        return Err(Error::refused(format!(
+            "{repo} is the floor of {}. Repoint or detach {} first.",
+            floored.join(", "),
+            if floored.len() == 1 { "it" } else { "them" }
+        )));
+    }
+    if !t.rooted {
+        return Err(Error::refused(format!(
+            "{repo} has never published a root, so sealing it would leave \
+             nothing anyone can verify. Delete it instead."
+        )));
+    }
+    let seed_path = t.seed_path.clone().expect("Ready or Unloaded under a gated key dir");
+    if !t.seed_on_disk {
+        return Err(Error::refused(format!(
+            "{repo}'s key is loaded but {} is not on disk, so there is no \
+             seed here to shred.",
+            seed_path.display()
+        )));
+    }
+    let meta = snap
+        .repos
+        .iter()
+        .find(|r| r.name == repo)
+        .and_then(|r| r.root.as_ref())
+        .map(|p| p.join("metadata"))
+        .expect("rooted implies a root");
+    // A public repo's heartbeat re-signs its timestamp every six hours with
+    // this key; sealing one would let every client's copy expire in four days.
+    let root = repo_server::latest_trusted_root(&meta)?;
+    let keyids = |role| root.role(role).map(|r| r.keyids.clone()).unwrap_or_default();
+    let clerk = keyids(pkg_tuf::RoleName::Timestamp);
+    if !keyids(pkg_tuf::RoleName::Root).iter().any(|k| clerk.contains(k)) {
+        return Err(Error::refused(format!(
+            "{repo} is public: its root key is offline and its clerk keeps the \
+             timestamp fresh. Sealing it would expire it for every client."
+        )));
+    }
+    let ts = meta.join("timestamp.json");
+    let timestamp = std::fs::read(&ts)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["signed"]["version"].as_u64())
+        .ok_or_else(|| {
+            Error::refused(format!("{} is missing or unreadable.", ts.display()))
+        })?;
+    let dir = seed_path
+        .parent()
+        .ok_or_else(|| Error::refused(format!("{} has no parent", seed_path.display())))?;
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).map_err(|e| Error::io(dir, e))?.uid()
+    };
+    let euid = rustix::process::geteuid().as_raw();
+    if euid != 0 && euid != owner {
+        return Err(Error::refused(format!(
+            "{} is owned by uid {owner}, and this process is uid {euid}. \
+             Re-run under sudo.",
+            dir.display()
+        )));
+    }
+    Ok(SealPlan {
+        repo: repo.to_string(),
+        seed_path,
+        timestamp,
+    })
+}
+
+/// Overwrite the seed, unlink it, reload trust. Irreversible by design.
+pub fn seal(plan: &SealPlan, api: &dyn LayoutApi) -> Result<SealOutcome, Error> {
+    let p = &plan.seed_path;
+    let shred = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).open(p)?;
+        let len = f.metadata()?.len() as usize;
+        f.write_all(&vec![0u8; len])?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::remove_file(p)
+    })();
+    shred.map_err(|e| Error::io(p, e))?;
+    let after = api.reload_trust().map_err(|e| {
+        Error::refused(format!(
+            "{} is gone, but reload-trust failed, so the daemon still holds \
+             {}'s key in memory until it reloads or restarts: {e}",
+            p.display(),
+            plan.repo
+        ))
+    })?;
+    let sealed = survey(&after)
+        .iter()
+        .any(|t| t.name == plan.repo && t.need() == Need::Sealed);
+    Ok(SealOutcome {
+        repo: plan.repo.clone(),
+        seed_path: p.clone(),
+        sealed,
+    })
+}
+
 /// `reload-trust` on its own, for a seed already on disk.
 pub fn reload(api: &dyn LayoutApi) -> Result<Vec<RepoTrust>, Error> {
     Ok(survey(&api.reload_trust()?))
