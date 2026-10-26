@@ -192,6 +192,16 @@ rebuild against the new hash, accept them, then accept the provider last.
 When the consumers are *not* in the closure, refusing is the correct answer;
 the repair is a re-plan, not a promotion.
 
+A package the signed stage repo does not pin is no consumer either. A retired
+recipe keeps its published builds, and with them their pkg-meta, but nothing
+can resolve or install an unpinned name, so it has no provider to lose. Every
+stage-repo walk skips such a name -- as provider and as consumer, for soname
+and rustlib alike -- instead of falling back to its newest build on disk.
+Retracting those builds is not the fix: they were correct releases. Only a
+root with no signed pointer (an unsigned bootstrap root, or a closure store's
+`pins.toml`, which names only the closure's own overlay) keeps the newest-build
+fallback.
+
 ## Interpreter module trees: `perlapi:`
 
 Perl installs modules into a version-scoped tree:
