@@ -8067,7 +8067,8 @@
       return root;
     }
     const stateEl = h("span", { class: stateClass(c.state) }, c.state);
-    slot.appendChild(h("p", { class: "closure-state" }, "state: ", stateEl));
+    const countsEl = h("span", { class: "closure-counts" }, closureCounts(c.target_counts));
+    slot.appendChild(h("p", { class: "closure-state" }, "state: ", stateEl, countsEl));
     if (c.registry) {
       slot.appendChild(
         h(
@@ -8125,6 +8126,8 @@
       hideGateTip();
       stateEl.className = stateClass(fresh.state);
       stateEl.textContent = fresh.state;
+      clear(countsEl);
+      countsEl.append(...closureCounts(fresh.target_counts));
       clear(barSlot);
       barSlot.appendChild(stageModeBar(fresh));
       const t = renderClosureTargetsTable(fresh, opts);
@@ -8893,6 +8896,22 @@
     add("tb-building", "\u25CF", t.building, "building");
     if (!items.length) return null;
     return h("span", { class: "tbadges" }, ...items);
+  }
+
+  // The closure page's one-line tally, in the closures matrix's order:
+  // in flight, then awaiting review, then terminal. Zero counts drop out.
+  const CLOSURE_COUNT_STATES = [
+    "pending", "building", "blocked", "proposed", "accepted", "promoted", "abandoned",
+  ];
+
+  function closureCounts(t) {
+    if (!t || !t.total) return [" -- no targets"];
+    const parts = CLOSURE_COUNT_STATES.filter((s) => t[s] > 0).map((s) =>
+      h("span", { class: stateClass(s) }, `${t[s]} ${s}`),
+    );
+    const out = [` -- ${t.total} target${t.total === 1 ? "" : "s"}`];
+    parts.forEach((p, i) => out.push(i ? ", " : ": ", p));
+    return out;
   }
 
   // Anything a human could still promote, reject, unblock or abandon.

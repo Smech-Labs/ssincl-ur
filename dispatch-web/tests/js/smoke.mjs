@@ -229,6 +229,12 @@ async function main() {
   has(t, "1 open, 2 cleared", "#/reproducibility findings heading");
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");
   has(t, "removed from pins", "#/reproducibility unpinned clearing");
+  t = (await render(win, "#/closures/common-bumps")).textContent;
+  has(
+    t,
+    "state: active -- 579 targets: 38 proposed, 378 promoted, 163 abandoned",
+    "#/closures/<name> target tally",
+  );
   const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
   t = v2.textContent;
   has(t, "conflicting", "v2 detail tier");
