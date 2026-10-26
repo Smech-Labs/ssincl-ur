@@ -385,7 +385,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE image_test_runs ADD COLUMN closure TEXT;",
     // v27: reproducibility findings (docs/design/repro-testing.md,
     // "Findings"): one row per build that failed to reproduce, never reaped
-    // with the results. The cleared_* columns are written once.
+    // with the results. The cleared_* columns are written once; a
+    // cleared_at with no cleared_record is a removal from pins.
     "CREATE TABLE repro_findings (
         record           TEXT PRIMARY KEY NOT NULL,
         name             TEXT NOT NULL,
@@ -2223,12 +2224,17 @@ impl StateStore for SqliteStateStore {
                 None => None,
                 Some(at) => Some(autobuilder_api::ReproTestClearing {
                     at,
-                    record: row.get(11)?,
-                    version: row.get(12)?,
-                    release: row.get(13)?,
-                    run_id: row.get(14)?,
-                    rebuilds: row.get(15)?,
-                    reproduced: row.get(16)?,
+                    superseded_by: match row.get::<_, Option<String>>(11)? {
+                        None => None,
+                        Some(record) => Some(autobuilder_api::ReproTestSupersede {
+                            record,
+                            version: row.get(12)?,
+                            release: row.get(13)?,
+                            run_id: row.get(14)?,
+                            rebuilds: row.get(15)?,
+                            reproduced: row.get(16)?,
+                        }),
+                    },
                 }),
             };
             Ok(autobuilder_api::ReproTestFinding {
@@ -2255,7 +2261,8 @@ impl StateStore for SqliteStateStore {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         for f in findings {
-            let c = f.cleared.as_ref();
+            let at = f.cleared.as_ref().map(|c| &c.at);
+            let c = f.cleared.as_ref().and_then(|c| c.superseded_by.as_ref());
             // cleared_* are taken only while the row has no clearing, and
             // every count keeps the larger of the stored and the new.
             tx.execute(
@@ -2293,7 +2300,7 @@ impl StateStore for SqliteStateStore {
                     f.found_run_id,
                     f.rebuilds,
                     f.failures,
-                    c.map(|c| &c.at),
+                    at,
                     c.map(|c| &c.record),
                     c.map(|c| &c.version),
                     c.map(|c| c.release),

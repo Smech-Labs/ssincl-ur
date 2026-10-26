@@ -47,7 +47,7 @@ pub use types::{
     JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest, RecipeDetail, RecipeFile,
     RecipeName, RecipeSummary, REPRO_TEST_REPORT_SCHEMA, RegistryName, RegistrySummary,
     RemovedImage,
-    ReproTestBuildResult, ReproTestBuildSummary, ReproTestClearing, ReproTestFinding, ReproTestCounts,
+    ReproTestBuildResult, ReproTestBuildSummary, ReproTestClearing, ReproTestFinding, ReproTestSupersede, ReproTestCounts,
     ReproTestIngestResponse, ReproTestNext, ReproTestNextBuild, ReproTestNextReason, ReproTestOutputs,
     ReproTestRejected,
     ReproTestPairVerdict, ReproTestReport, ReproTestResult, ReproTestRun, ReproTestRunSummary,

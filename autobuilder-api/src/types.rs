@@ -1015,11 +1015,16 @@ pub struct ReproTestFinding {
     pub cleared: Option<ReproTestClearing>,
 }
 
-/// The superseding build that cleared a finding. Set once; only the counts
-/// grow afterwards.
+/// When a finding cleared, and by which superseding build; `None` when its
+/// package was removed from pins. Set once; only the counts grow afterwards.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReproTestClearing {
     pub at: String,
+    pub superseded_by: Option<ReproTestSupersede>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReproTestSupersede {
     pub record: String,
     pub version: String,
     pub release: u32,

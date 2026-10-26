@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
-    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildSummary, ReproTestClearing,
+    REPRO_TEST_REPORT_SCHEMA, ReproTestBuildSummary, ReproTestClearing, ReproTestSupersede,
     ReproTestCounts, ReproTestFinding,
     ReproTestPairVerdict, ReproTestReport, ReproTestRunSummary, ReproTestSummary,
     ReproTestVerdict,
@@ -443,14 +443,22 @@ fn tally<'a>(rs: &RecordResults<'a>) -> Tally<'a> {
     }
 }
 
+/// What realizing repos pin now: the records, and the package names.
+pub struct Pinned {
+    pub records: BTreeSet<String>,
+    pub names: BTreeSet<String>,
+}
+
 /// The findings that `lines` open or change, given the `known` ones: new
-/// findings, grown counts, and clearings. `current` as [`current_only`]
-/// reads it; `None` clears nothing. docs/design/repro-testing.md, "Findings".
+/// findings, grown counts, and clearings. `None` pins clear nothing; a
+/// removal from pins clears at `now`. docs/design/repro-testing.md, "Findings".
 pub fn refresh_findings(
     known: &[ReproTestFinding],
     lines: &[ReproTestLine],
-    current: Option<&BTreeSet<String>>,
+    pinned: Option<&Pinned>,
+    now: &str,
 ) -> Vec<ReproTestFinding> {
+    let current = pinned.map(|p| &p.records);
     let groups = group(lines);
     let tallies: BTreeMap<&str, Tally<'_>> = groups.iter().map(|(r, rs)| (*r, tally(rs))).collect();
     let builds = build_summaries(lines);
@@ -514,16 +522,23 @@ pub fn refresh_findings(
             if let Some((b, pass)) = first_pass {
                 f.cleared = Some(ReproTestClearing {
                     at: pass.received_at.clone().max(f.found_at.clone()),
-                    record: b.record.clone(),
-                    version: b.version.clone(),
-                    release: b.release,
-                    run_id: pass.run_id.clone(),
-                    rebuilds: 0,
-                    reproduced: 0,
+                    superseded_by: Some(ReproTestSupersede {
+                        record: b.record.clone(),
+                        version: b.version.clone(),
+                        release: b.release,
+                        run_id: pass.run_id.clone(),
+                        rebuilds: 0,
+                        reproduced: 0,
+                    }),
+                });
+            } else if pinned.is_some_and(|p| !p.names.contains(&f.name)) {
+                f.cleared = Some(ReproTestClearing {
+                    at: now.to_string().max(f.found_at.clone()),
+                    superseded_by: None,
                 });
             }
         }
-        if let Some(c) = f.cleared.as_mut()
+        if let Some(c) = f.cleared.as_mut().and_then(|c| c.superseded_by.as_mut())
             && let Some(t) = tallies.get(c.record.as_str())
         {
             c.rebuilds = c.rebuilds.max(t.rebuilds);
@@ -550,17 +565,25 @@ pub fn order_findings(findings: &mut [ReproTestFinding]) {
     });
 }
 
-/// The records realizing repos pin now, or `None` when they pin nothing
-/// readable -- see [`current_only`].
-pub fn current_records(
-    store: &dyn crate::state::StateStore,
-    realizing_roots: &[PathBuf],
-) -> Option<BTreeSet<String>> {
+/// What realizing repos pin now, or `None` when they pin nothing readable
+/// -- see [`current_only`].
+pub fn pinned(store: &dyn crate::state::StateStore, realizing_roots: &[PathBuf]) -> Option<Pinned> {
     if !realizing_roots.iter().any(|r| r.is_dir()) {
         return None;
     }
     let universe = cached_universe(store, realizing_roots);
-    (!universe.is_empty()).then(|| universe.into_iter().map(|b| b.record).collect())
+    (!universe.is_empty()).then(|| Pinned {
+        names: universe.iter().map(|b| b.name.clone()).collect(),
+        records: universe.into_iter().map(|b| b.record).collect(),
+    })
+}
+
+/// The records realizing repos pin now; see [`pinned`].
+pub fn current_records(
+    store: &dyn crate::state::StateStore,
+    realizing_roots: &[PathBuf],
+) -> Option<BTreeSet<String>> {
+    pinned(store, realizing_roots).map(|p| p.records)
 }
 
 /// Bring the stored findings up to date with every result; returns how
@@ -569,11 +592,12 @@ pub fn refresh(
     store: &dyn crate::state::StateStore,
     realizing_roots: &[PathBuf],
 ) -> Result<usize, crate::Error> {
-    let current = current_records(store, realizing_roots);
+    let pinned = pinned(store, realizing_roots);
     let changed = refresh_findings(
         &store.repro_test_findings()?,
         &store.repro_test_lines()?,
-        current.as_ref(),
+        pinned.as_ref(),
+        &crate::image_tests::utc_now(),
     );
     store.put_repro_test_findings(&changed)?;
     Ok(changed.len())
@@ -1242,14 +1266,23 @@ mod tests {
         assert_eq!(current_only(builds, None).len(), 2);
     }
 
+    const NOW: &str = "2026-10-30T00:00:00Z";
+
+    fn pin(records: &[char], names: &[&str]) -> Pinned {
+        Pinned {
+            records: current_set(records),
+            names: names.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
     fn jq(release: u32, record: char, host: &str, when: &str, run: &str, v: ReproTestVerdict) -> ReproTestLine {
         of("jq", release, at(record, host, when, run, v))
     }
 
     /// Apply `refresh_findings` the way the store does: changed rows replace
     /// their stored ones.
-    fn settle(known: &mut Vec<ReproTestFinding>, lines: &[ReproTestLine], current: Option<&BTreeSet<String>>) {
-        for f in refresh_findings(known, lines, current) {
+    fn settle(known: &mut Vec<ReproTestFinding>, lines: &[ReproTestLine], pinned: Option<&Pinned>) {
+        for f in refresh_findings(known, lines, pinned, NOW) {
             known.retain(|k| k.record != f.record);
             known.push(f);
         }
@@ -1267,14 +1300,14 @@ mod tests {
             of("sed", 1, at('b', "h1", "2026-10-01T00:00:00Z", "R1", Errored)),
         ];
         let mut known = Vec::new();
-        settle(&mut known, &lines, Some(&current_set(&['a', 'b'])));
+        settle(&mut known, &lines, Some(&pin(&['a', 'b'], &["jq", "sed"])));
         assert_eq!(known.len(), 1);
         let f = &known[0];
         assert_eq!((f.name.as_str(), f.release, f.verdict), ("jq", 1, Diverged));
         assert_eq!((f.found_at.as_str(), f.found_run_id.as_str()), ("2026-10-02T00:00:00Z", "R2"));
         assert_eq!((f.rebuilds, f.failures), (3, 2));
         assert!(f.cleared.is_none());
-        assert!(refresh_findings(&known, &lines, Some(&current_set(&['a']))).is_empty(), "nothing changed");
+        assert!(refresh_findings(&known, &lines, Some(&pin(&['a'], &["jq"])), NOW).is_empty(), "nothing changed");
     }
 
     #[test]
@@ -1284,8 +1317,8 @@ mod tests {
             jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Reproduced),
         ];
         let mut known = Vec::new();
-        settle(&mut known, &lines, Some(&current_set(&['a'])));
-        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        settle(&mut known, &lines, Some(&pin(&['a'], &["jq"])));
+        settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
         assert!(known[0].cleared.is_none(), "still the current build, or nothing replaced it");
     }
 
@@ -1297,34 +1330,36 @@ mod tests {
             jq(2, 'b', "h1", "2026-10-04T00:00:00Z", "R4", Errored),
         ];
         let mut known = Vec::new();
-        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
         let c = known[0].cleared.clone().expect("cleared by release 2");
-        assert_eq!((c.record, c.release, c.run_id.as_str()), (sha('b'), 2, "R3"));
-        assert_eq!((c.at.as_str(), c.rebuilds, c.reproduced), ("2026-10-03T00:00:00Z", 2, 1));
+        let by = c.superseded_by.expect("a superseding build");
+        assert_eq!((by.record, by.release, by.run_id.as_str()), (sha('b'), 2, "R3"));
+        assert_eq!((c.at.as_str(), by.rebuilds, by.reproduced), ("2026-10-03T00:00:00Z", 2, 1));
 
         lines.push(jq(2, 'b', "h1", "2026-10-09T00:00:00Z", "R9", Reproduced));
-        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
         let again = known[0].cleared.clone().unwrap();
-        assert_eq!((again.at.as_str(), again.run_id.as_str()), ("2026-10-03T00:00:00Z", "R3"));
-        assert_eq!((again.rebuilds, again.reproduced), (3, 2));
+        let by = again.superseded_by.unwrap();
+        assert_eq!((again.at.as_str(), by.run_id.as_str()), ("2026-10-03T00:00:00Z", "R3"));
+        assert_eq!((by.rebuilds, by.reproduced), (3, 2));
 
         // A later failure of the superseding build is its own finding.
         lines.push(jq(2, 'b', "h1", "2026-10-10T00:00:00Z", "R10", Diverged));
-        settle(&mut known, &lines, Some(&current_set(&['b'])));
+        settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
         assert_eq!(known.len(), 2);
         assert_eq!(known[0].record, sha('b'), "open first");
-        assert_eq!(known[1].cleared.as_ref().unwrap().run_id, "R3");
+        assert_eq!(known[1].cleared.as_ref().unwrap().superseded_by.as_ref().unwrap().run_id, "R3");
     }
 
     #[test]
     fn a_failing_or_untested_current_build_clears_nothing() {
         let old = jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Incomplete);
         let mut known = Vec::new();
-        settle(&mut known, std::slice::from_ref(&old), Some(&current_set(&['b'])));
+        settle(&mut known, std::slice::from_ref(&old), Some(&pin(&['b'], &["jq"])));
         assert!(known[0].cleared.is_none(), "b has no result");
 
         let only_errors = [old.clone(), jq(2, 'b', "h1", "2026-10-02T00:00:00Z", "R2", Errored)];
-        settle(&mut known, &only_errors, Some(&current_set(&['b'])));
+        settle(&mut known, &only_errors, Some(&pin(&['b'], &["jq"])));
         assert!(known[0].cleared.is_none(), "an error is no reproduction");
 
         let other_repo_fails = [
@@ -1332,7 +1367,7 @@ mod tests {
             jq(2, 'b', "h1", "2026-10-02T00:00:00Z", "R2", Reproduced),
             jq(3, 'c', "h1", "2026-10-02T00:00:00Z", "R3", Diverged),
         ];
-        settle(&mut known, &other_repo_fails, Some(&current_set(&['b', 'c'])));
+        settle(&mut known, &other_repo_fails, Some(&pin(&['b', 'c'], &["jq"])));
         assert!(known.iter().all(|f| f.cleared.is_none()));
 
         settle(&mut known, &other_repo_fails[..2], None);
@@ -1347,9 +1382,9 @@ mod tests {
             received(jq(2, 'c', "h1", "2026-10-01T00:00:00Z", "R3", Reproduced), "2026-10-03T00:00:00Z"),
         ];
         let mut known = Vec::new();
-        settle(&mut known, &lines, Some(&current_set(&['b', 'c'])));
+        settle(&mut known, &lines, Some(&pin(&['b', 'c'], &["jq"])));
         let c = known[0].cleared.as_ref().unwrap();
-        assert_eq!(c.record, sha('b'), "received first, though finished last");
+        assert_eq!(c.superseded_by.as_ref().unwrap().record, sha('b'), "received first, though finished last");
         assert_eq!(c.at, "2026-10-05T00:00:00Z", "a pass from before the failure clears at the finding");
     }
 
@@ -1363,7 +1398,7 @@ mod tests {
             of("sed", 2, at('d', "h1", "2026-10-06T00:00:00Z", "R6", Reproduced)),
             of("cpio", 1, at('e', "h1", "2026-10-04T00:00:00Z", "R4", Diverged)),
         ];
-        let current = current_set(&['b', 'd', 'e']);
+        let current = pin(&['b', 'd', 'e'], &["jq", "sed", "cpio"]);
         let mut known = Vec::new();
         settle(&mut known, &lines, Some(&current));
         let order: Vec<&str> = known.iter().map(|f| f.name.as_str()).collect();
@@ -1383,7 +1418,7 @@ mod tests {
             jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
             jq(2, 'b', "h1", "2026-10-03T00:00:00Z", "R3", Reproduced),
         ];
-        let first = refresh_findings(&[], &lines, Some(&current_set(&['b'])));
+        let first = refresh_findings(&[], &lines, Some(&pin(&['b'], &["jq"])), NOW);
         store.put_repro_test_findings(&first).unwrap();
         assert_eq!(store.repro_test_findings().unwrap(), first);
 
@@ -1391,10 +1426,46 @@ mod tests {
         forged[0].rebuilds = 0;
         let c = forged[0].cleared.as_mut().unwrap();
         c.at = "2026-10-20T00:00:00Z".into();
-        c.record = sha('z');
-        c.reproduced = 0;
+        let by = c.superseded_by.as_mut().unwrap();
+        by.record = sha('z');
+        by.reproduced = 0;
         store.put_repro_test_findings(&forged).unwrap();
         assert_eq!(store.repro_test_findings().unwrap(), first);
+
+        forged[0].cleared.as_mut().unwrap().superseded_by = None;
+        store.put_repro_test_findings(&forged).unwrap();
+        assert_eq!(store.repro_test_findings().unwrap(), first, "nor turns it into a removal");
+    }
+
+    #[test]
+    fn a_package_removed_from_pins_clears_once_with_no_successor() {
+        let lines = [
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged),
+            jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Reproduced),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
+        assert!(known[0].cleared.is_none(), "an untested jq is still pinned");
+        settle(&mut known, &lines, None);
+        assert!(known[0].cleared.is_none(), "no readable pins clear nothing");
+
+        settle(&mut known, &lines, Some(&pin(&['z'], &["sed"])));
+        let c = known[0].cleared.clone().expect("jq is no longer pinned");
+        assert_eq!((c.at.as_str(), &c.superseded_by), (NOW, &None));
+        assert_eq!((known[0].rebuilds, known[0].failures), (2, 1));
+
+        let back = [lines[0].clone(), jq(2, 'b', "h1", "2026-10-31T00:00:00Z", "R9", Reproduced)];
+        settle(&mut known, &back, Some(&pin(&['b'], &["jq"])));
+        assert_eq!(known[0].cleared, Some(c), "a later pin of the name moves nothing");
+
+        let late = [received(jq(1, 'c', "h1", "2026-11-02T00:00:00Z", "R3", Diverged), "2026-11-02T00:00:00Z")];
+        let fresh = refresh_findings(&[], &late, Some(&pin(&[], &["sed"])), NOW);
+        assert_eq!(fresh[0].cleared.as_ref().unwrap().at, "2026-11-02T00:00:00Z", "never before the finding");
+
+        use crate::state::StateStore;
+        let store = crate::state_sqlite::SqliteStateStore::open_in_memory().unwrap();
+        store.put_repro_test_findings(&known).unwrap();
+        assert_eq!(store.repro_test_findings().unwrap(), known);
     }
 
     fn published(record: char, cost: Option<u64>) -> Published {

@@ -5508,7 +5508,7 @@ async fn a_superseded_failure_leaves_the_counts_and_clears_on_its_successor() {
     let findings: Vec<autobuilder_api::ReproTestFinding> = serde_json::from_slice(&body).unwrap();
     assert_eq!(findings.len(), 1);
     assert_eq!((findings[0].record.as_str(), findings[0].release), (old.as_str(), 6));
-    let by = findings[0].cleared.as_ref().unwrap();
+    let by = findings[0].cleared.as_ref().unwrap().superseded_by.as_ref().unwrap();
     assert_eq!((by.record.as_str(), by.release, by.run_id.as_str()), (new.as_str(), 7, ITEST_RUN_B));
     let (_, body) = itest_get(&fx, "/api/v1/repro-tests/findings?state=open", &viewer).await;
     let open: Vec<autobuilder_api::ReproTestFinding> = serde_json::from_slice(&body).unwrap();
