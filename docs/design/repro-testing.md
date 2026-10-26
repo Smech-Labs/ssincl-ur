@@ -216,6 +216,13 @@ nothing clears. A pass for the failing record itself never clears: a
 build that diverges once and reproduces later is nondeterministic, and
 stays open until a new pin replaces it.
 
+A finding also clears when its package is **removed from pins**: no
+realizing repo pins any build of that name any more (a retired or renamed
+package). It then has no superseding build, and `cleared_at` is when the
+dispatcher first saw the name gone, never before `found_at`. While any
+build of the name is still pinned, only a superseding build clears, so a
+pin move never takes the place of a pass.
+
 Clearing records the superseding build's record, version and release,
 the run that cleared it, and `cleared_at`: the `received_at` of that
 build's first `reproduced` result, or `found_at` when that came earlier.
@@ -269,9 +276,10 @@ clears.
 
 dispatch-web shows them on a page of its own, "Reproducibility": the
 summary; every finding, open and cleared, with when it was found, when
-and by which N-V-R it cleared, and the rebuild counts on both sides, with
-the evidence of open ones; apart from them, the current builds a pair
-last answered with `error`; and the recent runs.
+and by which N-V-R it cleared or that its package was removed from pins,
+and the rebuild counts on both sides, with the evidence of open ones;
+apart from them, the current builds a pair last answered with `error`;
+and the recent runs.
 
 ## Choosing what to rebuild
 
