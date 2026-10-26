@@ -1530,6 +1530,10 @@
   // that a card left behind does not read as stuck.
   const GATE_TIP_GRACE_MS = 240;
 
+  // A pointer only passing over a dense table should not flash cards.
+  // Once one is up, the next shows at once, like native tooltips.
+  const GATE_TIP_DELAY_MS = 500;
+
   function gateTipNode(gate) {
     const spec = explainSpec(parseGateRefusal(gate), designerNames);
     const all = spec.facts || [];
@@ -1588,6 +1592,15 @@
   function scheduleHideGateTip() {
     clearTimeout(gateTipTimer);
     gateTipTimer = setTimeout(hideGateTip, GATE_TIP_GRACE_MS);
+  }
+
+  function scheduleShowGateTip(show) {
+    if (gateTip) return show();
+    clearTimeout(gateTipTimer);
+    gateTipTimer = setTimeout(() => {
+      gateTipTimer = null;
+      show();
+    }, GATE_TIP_DELAY_MS);
   }
 
   function keepGateTip() {
@@ -1651,6 +1664,7 @@
         class: cls ? `act ${cls} gated` : "act gated",
         "aria-disabled": "true",
         onclick: async () => {
+          hideGateTip();
           const why = await explainGateRefusal(gate);
           if (!override || !ABI_OVERRIDABLE_GATES.has(gate.field)) {
             return modalInfo("approve is gated", why);
@@ -1704,7 +1718,7 @@
       }
       showGateTip(btn, node);
     };
-    btn.addEventListener("mouseenter", show);
+    btn.addEventListener("mouseenter", () => scheduleShowGateTip(show));
     btn.addEventListener("focus", show);
     btn.addEventListener("mouseleave", scheduleHideGateTip);
     // Keyboard focus leaving the button closes it outright: there is no
