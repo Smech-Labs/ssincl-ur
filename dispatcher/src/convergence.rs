@@ -162,9 +162,9 @@ where
     // floor copy needs rebuilding when the real dep lands, which is what
     // spends rounds. `is_available` is for a dep that lives in a
     // *consumed* registry and is never built here (clang -> llvm); that
-    // is the only case it answers for now. Host-only (tool) edges keep
-    // the loose rule: a tool is not linked into the artifact, and the
-    // seed/floor copy standing in is what breaks the bootstrap cycles.
+    // is the only case it answers for now. Host-only (tool) edges follow
+    // the same rule, except where the tool closes a cycle through its
+    // consumer: there the seed/floor copy breaks the bootstrap tie.
     let external = |d: &RecipeName| !by_name.contains_key(d);
     let satisfied = |d: &RecipeName| built_set.contains(d) || (external(d) && is_available(d));
 
@@ -187,17 +187,16 @@ where
                 .host_deps
                 .iter()
                 .filter(|d| !host_dep_satisfied(d, r.name, &by_name, &built_set, &is_available));
-            let waits =
+            let waits: Vec<RecipeName> =
                 r.build_deps.iter().filter(|d| !satisfied(d)).chain(host_waits).cloned().collect();
-            plan.waiting_on.insert(r.name.clone(), waits);
-            // Rescuable when a floor copy exists for every link dep it
-            // still waits on, and only those hold it. A dep with no floor
-            // copy is not rescuable at any price.
-            let mut borrowed: Vec<RecipeName> =
-                r.build_deps.iter().filter(|d| !satisfied(d)).cloned().collect();
+            plan.waiting_on.insert(r.name.clone(), waits.clone());
+            // Rescuable when a floor copy exists for every dep it still
+            // waits on, link or tool. A dep with no floor copy is not
+            // rescuable at any price.
+            let mut borrowed: Vec<RecipeName> = waits.clone();
             borrowed.sort();
             borrowed.dedup();
-            if host_ok && !borrowed.is_empty() && borrowed.iter().all(&is_available) {
+            if !borrowed.is_empty() && borrowed.iter().all(&is_available) {
                 plan.floor_rescuable.push(FloorRescue { name: r.name.clone(), borrowed });
             }
         }
@@ -340,9 +339,12 @@ fn find_needed_cycles<G: Fn(&RecipeName) -> bool>(
 }
 
 /// Whether a host-only (tool) dep no longer gates its consumer: it is
-/// built, or it is part of a build cycle through `target` and so
-/// covered by the stage0 seed copy of the tool (the edge is dropped).
-/// Only host-only edges are relaxed this way; `needed` deps stay hard.
+/// built, it comes from a consumed registry the floor provides, or it is
+/// part of a build cycle through `target` and so covered by the stage0
+/// seed copy of the tool (the edge is dropped). A registry-mate's floor
+/// copy alone does not count: a floor python module is not importable
+/// by the round's bumped python. Only host-only edges get the cycle
+/// relaxation; `needed` deps stay hard.
 fn host_dep_satisfied<G: Fn(&RecipeName) -> bool>(
     dep: &RecipeName,
     target: &RecipeName,
@@ -351,7 +353,7 @@ fn host_dep_satisfied<G: Fn(&RecipeName) -> bool>(
     is_available: &G,
 ) -> bool {
     built_set.contains(dep)
-        || is_available(dep)
+        || (!by_name.contains_key(dep) && is_available(dep))
         || dep_reaches(dep, target, by_name, built_set)
 }
 
@@ -2090,23 +2092,39 @@ mod tests {
         assert_eq!(p.floor_rescuable[0].borrowed, names(&["zlib"]));
     }
 
-    /// The contrast: a host-only (tool) edge still takes the floor copy.
-    /// A tool is not linked into the artifact, so a stale one costs
-    /// nothing, and keeping this edge loose is what breaks bootstrap
-    /// cycles. Tightening it alongside the link edge would deadlock the
-    /// toolchain.
+    /// Buildroot-7.1: systemd host-needs meson, a registry-mate. The 6.4
+    /// floor's meson sits in python3.14 site-packages, which the round's
+    /// python 3.15 cannot import, so the floor copy must not satisfy the
+    /// tool edge -- systemd waits for this round's meson. Blocked only on
+    /// a tool, it is still rescuable when the round wedges.
     #[test]
-    fn a_host_only_dep_still_relaxes_to_the_floor() {
-        let a = RecipeName::from("a");
+    fn a_floor_copy_does_not_satisfy_a_registry_mate_tool_dep() {
+        let meson = RecipeName::from("meson");
+        let systemd = RecipeName::from("systemd");
+        let host_meson = names(&["meson"]);
+        let empty: Vec<RecipeName> = Vec::new();
+        let inputs = vec![
+            PlanInput { name: &meson, build_deps: &empty, host_deps: &empty },
+            PlanInput { name: &systemd, build_deps: &empty, host_deps: &host_meson },
+        ];
+        let p = plan_with_available(&inputs, |_| false, |_| true);
+        assert_eq!(p.buildable, names(&["meson"]));
+        assert_eq!(p.blocked, names(&["systemd"]));
+        assert_eq!(p.waiting_on[&systemd], names(&["meson"]));
+        assert_eq!(p.floor_rescuable.len(), 1);
+        assert_eq!(p.floor_rescuable[0].borrowed, names(&["meson"]));
+    }
+
+    /// A tool from a consumed registry is never built here, so its floor
+    /// copy satisfies the edge; waiting would be a deadlock.
+    #[test]
+    fn a_consumed_tool_dep_relaxes_to_the_floor() {
         let b = RecipeName::from("b");
         let host_a = names(&["a"]);
         let empty: Vec<RecipeName> = Vec::new();
-        let inputs = vec![
-            PlanInput { name: &a, build_deps: &empty, host_deps: &empty },
-            PlanInput { name: &b, build_deps: &empty, host_deps: &host_a },
-        ];
+        let inputs = vec![PlanInput { name: &b, build_deps: &empty, host_deps: &host_a }];
         let p = plan_with_available(&inputs, |_| false, |_| true);
-        assert_eq!(p.buildable, names(&["a", "b"]));
+        assert_eq!(p.buildable, names(&["b"]));
         assert!(p.blocked.is_empty());
     }
 
