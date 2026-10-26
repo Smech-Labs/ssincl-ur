@@ -485,6 +485,11 @@ fn run_real_pipeline(
         })?;
     let privkey = privkey_from_config(stage_cfg, seed_hex)?;
 
+    // A job re-run after a daemon restart finds the killed attempt's tree,
+    // and a non-empty staging dir fails the build before it starts.
+    crate::gc::reap_work_dir_now(work_root, job_id).map_err(|e| Error::Publish {
+        message: format!("clear stale work dir {}: {e}", work_root.join(job_id).display()),
+    })?;
     let job_work = work_root.join(job_id);
     let cache_root = state_dir.join("cache");
     std::fs::create_dir_all(&cache_root).map_err(|e| Error::Publish {
