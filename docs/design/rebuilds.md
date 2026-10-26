@@ -139,10 +139,18 @@ dep is **not itself a recipe of the registry being converged**:
 - **Link dep from a *consumed* registry** (`clang` -> `llvm`) -- the
   floor copy satisfies it. It is never built here, so waiting is a
   deadlock, not an ordering.
-- **Host-only (tool) dep** -- the floor or stage0 seed copy satisfies
-  it, registry-mate or not. A tool is not linked into the artifact, and
-  keeping this edge loose is what breaks the bootstrap cycles
-  (`libxcrypt` host-needs `perl`, `perl` links `libxcrypt`).
+- **Host-only (tool) dep that is a registry-mate** -- the floor copy
+  does *not* satisfy it either, except to break a cycle: when the tool
+  itself build-depends, through the not-yet-built graph, on the recipe
+  waiting for it, no order builds the tool first, and the floor or
+  stage0 seed copy stands in (`libxcrypt` host-needs `perl`, `perl`
+  links `libxcrypt`). A tool is not linked into the artifact, but a
+  stale one can still be unusable: a floor python module installs
+  under the previous `python3.X/site-packages`, which a round that
+  bumped python cannot import (Buildroot-7.1: `meson`, `pyelftools`,
+  `jinja2` from the 6.4 floor under python 3.15).
+- **Host-only dep from a *consumed* registry** -- the floor copy
+  satisfies it, as for a link dep.
 
 The distinction is load-bearing for a buildroot round, where the floor
 holds a copy of *every* recipe. Consulting it for registry-mates marks
@@ -170,8 +178,9 @@ pass over a registry.
 Honouring the link rule means a round can stall with nothing buildable:
 a `needed`-dep cycle, or a low recipe whose failures are exhausted with
 its whole subtree behind it. Only then does the planner fall back to
-the recipes it can rescue by letting them link floor copies of the
-registry-mates they wait on, ranked by how many deps each must borrow,
+the recipes it can rescue by letting them take floor copies of the
+registry-mates they wait on -- link and tool deps alike -- ranked by
+how many deps each must borrow,
 and dispatch **one** -- the cheapest. One, because a rescue buys
 liveness at the price of a rebuild: take the smallest and re-plan
 rather than lying wholesale. The fallback is held while any build is in
