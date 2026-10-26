@@ -74,6 +74,9 @@ pub struct ConvergencePlan {
     /// Not built, but at least one build-dep is not yet built. Left
     /// for a later pass -- when the dep lands, this unblocks.
     pub blocked: Vec<RecipeName>,
+    /// For each `blocked` recipe, the deps that hold it, by the same
+    /// rule that blocked it.
+    pub waiting_on: BTreeMap<RecipeName, Vec<RecipeName>>,
     /// Already built at current N-V-R; nothing to do.
     pub built: Vec<RecipeName>,
     /// Deadlock cycles over `needed` (link) edges among not-yet-built
@@ -180,6 +183,13 @@ where
             plan.buildable.push(r.name.clone());
         } else {
             plan.blocked.push(r.name.clone());
+            let host_waits = r
+                .host_deps
+                .iter()
+                .filter(|d| !host_dep_satisfied(d, r.name, &by_name, &built_set, &is_available));
+            let waits =
+                r.build_deps.iter().filter(|d| !satisfied(d)).chain(host_waits).cloned().collect();
+            plan.waiting_on.insert(r.name.clone(), waits);
             // Rescuable when a floor copy exists for every link dep it
             // still waits on, and only those hold it. A dep with no floor
             // copy is not rescuable at any price.
@@ -813,27 +823,13 @@ pub fn convergence_status(
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     let avail = |n: &RecipeName| available_in_consumed(consumed_roots, &pkgconfig, n);
     let plan = plan_with_available(&inputs, |n| built.contains(n), avail);
-    let by_name: BTreeMap<&RecipeName, &PlanInput<'_>> =
-        inputs.iter().map(|r| (r.name, r)).collect();
     let names = |v: &[RecipeName]| v.iter().map(|n| n.as_str().to_string()).collect();
     let blocked = plan
         .blocked
         .iter()
-        .map(|name| {
-            let r = by_name[name];
-            let needed = r.build_deps.iter().filter(|d| !built.contains(d) && !avail(d));
-            let host = r
-                .host_deps
-                .iter()
-                .filter(|d| !host_dep_satisfied(d, r.name, &by_name, &built, &avail));
-            let waiting_on = needed
-                .chain(host)
-                .map(|d| d.as_str().to_string())
-                .collect();
-            BlockedRecipe {
-                name: name.as_str().to_string(),
-                waiting_on,
-            }
+        .map(|name| BlockedRecipe {
+            name: name.as_str().to_string(),
+            waiting_on: plan.waiting_on.get(name).map(|w| names(w)).unwrap_or_default(),
         })
         .collect();
     let current_nvr = |r: &RecipeName| {
@@ -1313,6 +1309,17 @@ mod tests {
         let ok = plan_with_available(&inputs, |_| false, |_| true);
         assert_eq!(ok.buildable, names(&["clang"]));
         assert!(ok.blocked.is_empty());
+    }
+
+    #[test]
+    fn a_floor_copy_of_a_registry_mate_still_shows_as_waited_on() {
+        // jinja2 -> markupsafe, both in this round; the floor holding a
+        // markupsafe copy does not unblock jinja2, so the status must
+        // name it rather than show an empty wait list.
+        let g = Graph::new(&[("markupsafe", &[]), ("jinja2", &["markupsafe"])]);
+        let p = plan_with_available(&g.inputs(), |_| false, |_| true);
+        assert_eq!(p.blocked, names(&["jinja2"]));
+        assert_eq!(p.waiting_on[&RecipeName::from("jinja2")], names(&["markupsafe"]));
     }
 
     #[test]
