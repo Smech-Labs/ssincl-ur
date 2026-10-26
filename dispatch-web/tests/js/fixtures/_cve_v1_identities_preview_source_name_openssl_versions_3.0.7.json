@@ -1,0 +1,29 @@
+{
+ "path": "/cve/v1/identities/preview?source_name=openssl&versions=3.0.7",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "version": "3.0.7",
+   "coverage": "Derived",
+   "confirmed": 1,
+   "matches": [
+    {
+     "vuln_id": "CVE-2026-0001",
+     "cve_ids": [
+      "CVE-2026-0001"
+     ],
+     "tier": "Confirmed",
+     "kev": true,
+     "via": [
+      {
+       "kind": "Cpe",
+       "key": "openssl:openssl",
+       "state": "Derived"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

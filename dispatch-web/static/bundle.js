@@ -14477,6 +14477,13 @@
     }
     wrap.appendChild(renderCveLineEditor(g));
     wrap.appendChild(renderCveAliasEditor(g));
+    const shadow = [];
+    const shadowNote = h("p", { class: "note" }, "identity matcher: loading...");
+    const shadowCell = (m) => {
+      const td = h("td", { class: "muted" }, "...");
+      shadow.push([m, td]);
+      return td;
+    };
     const cves = g.cves || [];
     if (cves.length) {
       // One OSV record per feed; group by the primary CVE id so a CVE
@@ -14513,6 +14520,7 @@
             }
         return {
           key: e.key,
+          ids: [...new Set(recs.flatMap((r) => [r.osv_id, ...(r.cve_aliases || [])]))],
           sources,
           cvss_score: best.cvss_score,
           cvss_vector: best.cvss_vector,
@@ -14560,6 +14568,7 @@
           ),
           h("td", null, cveTierBadge(m.applicability)),
           h("td", null, cveSourceBadges(m.sources)),
+          shadowCell(m),
           h("td", { class: "mono", title: m.cvss_vector || "" }, cveCvss(m.cvss_score)),
           h("td", { class: "mono" }, cvePct(m.epss_score)),
           fixedCell(m),
@@ -14575,7 +14584,8 @@
           ),
           h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
         );
-      const headers = ["cve", "tier", "source", "cvss", "epss", "fixed", "refs", "summary"];
+      const headers = ["cve", "tier", "source", "identity matcher", "cvss", "epss", "fixed", "refs", "summary"];
+      wrap.appendChild(shadowNote);
       const live = merged.filter((m) => m.applicability !== "AlreadyFixedOnBranch");
       const fixed = merged.filter((m) => m.applicability === "AlreadyFixedOnBranch");
       wrap.appendChild(
@@ -14595,6 +14605,8 @@
         wrap.appendChild(details);
       }
     }
+    const idSlot = h("div");
+    wrap.appendChild(idSlot);
     const verdicts = g.verdicts || [];
     if (verdicts.length) {
       const rows = verdicts
@@ -14614,6 +14626,7 @@
         licenseSection("verdict history", verdicts.length, ["verdict", "rationale", "by", "when"], rows),
       );
     }
+    cveFillV1Shadow(g, shadow, shadowNote, idSlot);
     if (g.source_note) wrap.appendChild(h("p", { class: "note" }, g.source_note));
     return wrap;
   }
@@ -14668,6 +14681,7 @@
         (b.epss_score || 0) - (a.epss_score || 0) ||
         (b.cvss_score || 0) - (a.cvss_score || 0),
     );
+    const counts = cveViaCounts(cves.map(cveViaOf));
     const vulnRow = (c) => {
       const aliases = (c.cve_aliases || []).filter((a) => a !== c.osv_id);
       return h(
@@ -14687,6 +14701,7 @@
             ? c.statements.map((st, i) => [i ? " " : null, cveStatementChip(st)])
             : h("span", { class: "muted" }, "--"),
         ),
+        cveViaCell(g.source_name, cveViaOf(c), counts),
         h(
           "td",
           { class: "mono", title: [c.cvss_vector, c.cvss_source && `from ${c.cvss_source}`].filter(Boolean).join("\n") },
@@ -14711,7 +14726,7 @@
         h("td", { class: "muted cve-summary", title: c.summary }, c.summary),
       );
     };
-    const headers = ["vulnerability", "tier", "sources", "cvss", "epss", "fixed", "refs", "summary"];
+    const headers = ["vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "refs", "summary"];
     const live = cves.filter(blocking);
     const quiet = cves.filter((c) => !blocking(c));
     wrap.appendChild(
@@ -14730,7 +14745,7 @@
       details.appendChild(licenseSection("unversioned", quiet.length, headers, quiet.map(vulnRow)));
       wrap.appendChild(details);
     }
-    wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || []));
+    wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || [], counts.hits));
     wrap.appendChild(renderCveLineEditor(g));
     const prior = g.prior_rulings || [];
     if (prior.length) {
@@ -14820,10 +14835,10 @@
   }
 
   // Curator: confirm or reject one identity, with a mandatory note.
-  function cveIdentityDecideBtn(source, kind, key, decision) {
+  function cveIdentityDecideBtn(source, kind, key, decision, label, hint) {
     const confirm = decision === "confirm";
     return decideBtn(
-      decision,
+      label || decision,
       confirm ? "ok" : "no",
       async () => {
         const v = await modalForm({
@@ -14837,6 +14852,7 @@
               kind: "textarea",
               rows: 3,
               required: true,
+              hint: hint ? h("div", { class: "field-hint" }, hint) : undefined,
               canned: confirm
                 ? [{ text: "upstream project confirmed from its homepage and source repository", node: "upstream" }]
                 : [
@@ -14944,9 +14960,93 @@
     return h("span", { class: `cve-idstate cve-idstate-${s}` }, s);
   }
 
+  // The identities a vulnerability matched through, deduplicated.
+  function cveViaKey(i) {
+    return `${String(i.kind).toLowerCase()} ${i.key}`;
+  }
+  function cveViaOf(c) {
+    const seen = new Map();
+    for (const st of c.statements || []) for (const i of st.identities || []) seen.set(cveViaKey(i), i);
+    return [...seen.values()];
+  }
+  // Per identity, how many of `rows` match through it and how many through
+  // it alone (what rejecting it drops from the page).
+  function cveViaCounts(rows) {
+    const hits = new Map();
+    const only = new Map();
+    for (const via of rows) {
+      for (const i of via) hits.set(cveViaKey(i), (hits.get(cveViaKey(i)) || 0) + 1);
+      if (via.length === 1) only.set(cveViaKey(via[0]), (only.get(cveViaKey(via[0])) || 0) + 1);
+    }
+    return { hits, only, total: rows.length };
+  }
+  // One row's identities, each with a reject that says what it drops.
+  function cveViaCell(source, via, counts) {
+    if (!via.length) return h("td", { class: "muted" }, "--");
+    return h("td", { class: "cve-via" }, cveViaList(source, via, counts));
+  }
+  function cveViaList(source, via, counts) {
+    return via.map((i) => {
+        const k = cveViaKey(i);
+        const drops = counts.only.get(k) || 0;
+        const hint =
+          `${counts.hits.get(k) || 0} of ${counts.total} vulnerabilities on this page match through ${k}; ` +
+          `rejecting it drops ${drops}, the rest match through another identity too.`;
+        return h(
+          "div",
+          { class: "cve-via-id" },
+          h("span", { class: "mono", title: `${String(i.state).toLowerCase()} identity` }, k),
+          String(i.state) === "Confirmed" ? null : h("span", { class: "cve-unconfirmed" }, "?"),
+          " ",
+          String(i.state) === "Rejected" ? null : cveIdentityDecideBtn(source, i.kind, i.key, "reject", drops ? `reject (-${drops})` : "reject", hint),
+        );
+      });
+  }
+
+  // A schema-6 group read against the identity matcher: which rows it
+  // keeps and through which identity, which it drops, and what it adds.
+  async function cveFillV1Shadow(g, cells, note, idSlot) {
+    let set;
+    try {
+      const q = new URLSearchParams({ source_name: g.source_name, versions: g.version });
+      set = ((await apiGet(`/cve/v1/identities/preview?${q.toString()}`)) || [])[0] || {};
+    } catch (e) {
+      cells.forEach(([, td]) => (td.textContent = "--"));
+      note.textContent = `identity matcher preview failed: ${(e && e.message) || e}`;
+      return;
+    }
+    const matches = set.matches || [];
+    const byId = new Map();
+    for (const m of matches) for (const id of [m.vuln_id, ...(m.cve_ids || [])]) byId.set(id, m);
+    const counts = cveViaCounts(matches.map((m) => m.via || []));
+    const seen = new Set();
+    for (const [row, td] of cells) {
+      const hit = row.ids.map((id) => byId.get(id)).find(Boolean);
+      clear(td);
+      if (!hit) {
+        td.appendChild(h("span", { class: "muted", title: "no identity of the package names this record" }, "dropped"));
+        continue;
+      }
+      seen.add(hit.vuln_id);
+      td.classList.add("cve-via");
+      td.appendChild(cveV2TierBadge(hit.tier));
+      cveViaList(g.source_name, hit.via || [], counts).forEach((n) => td.appendChild(n));
+    }
+    const added = matches.filter((m) => !seen.has(m.vuln_id)).map((m) => m.vuln_id);
+    const kept = seen.size;
+    note.textContent =
+      set.coverage === "Unmapped"
+        ? "identity matcher: no identity ties this package to vulnerability records, so it drops every row below; add one in identities."
+        : `identity matcher: keeps ${kept} of ${cells.length} rows, drops ${cells.length - kept} matched by package name only` +
+          (added.length ? `; adds ${added.length} the name match misses: ${added.join(", ")}` : "") +
+          ". Reject an identity to drop what matches only through it.";
+    clear(idSlot);
+    idSlot.appendChild(renderCveIdentities(g.source_name, set.coverage, g.identities || [], counts.hits));
+  }
+
   // A package's identities with their state and basis; derived and proposed
   // rows carry confirm / reject, a confirmed one reject.
-  function renderCveIdentities(source, coverage, identities) {
+  function renderCveIdentities(source, coverage, identities, hits) {
     const rows = identities.map((i) =>
       h(
         "tr",
@@ -14954,6 +15054,7 @@
         h("td", { class: "mono" }, String(i.kind).toLowerCase()),
         h("td", { class: "mono" }, i.key),
         h("td", null, cveIdentityStateBadge(i.state)),
+        hits ? h("td", { class: "mono" }, String(hits.get(cveViaKey(i)) || 0)) : null,
         h("td", { class: "muted" }, i.basis),
         h("td", { class: "muted" }, i.set_by),
         h(
@@ -14965,7 +15066,12 @@
       ),
     );
     const section = identities.length
-      ? licenseSection("identities", identities.length, ["kind", "key", "state", "basis", "by", ""], rows)
+      ? licenseSection(
+          "identities",
+          identities.length,
+          ["kind", "key", "state", hits ? "matches here" : null, "basis", "by", ""].filter((x) => x !== null),
+          rows,
+        )
       : h("div", { class: "license-section" }, h("h3", null, "identities (0)"));
     section.appendChild(
       h(
