@@ -16,6 +16,22 @@
    "cleared": null
   },
   {
+   "record": "5e0c1a0b2f7d9e4c3b8a6f1d0e2c4b6a8f0d2e4c6b8a0f1e3d5c7b9a1f3e5d7c",
+   "name": "rust-loupe",
+   "version": "48.2",
+   "release": 14,
+   "arch": "x86_64",
+   "verdict": "diverged",
+   "found_at": "2026-10-18T19:51:35Z",
+   "found_run_id": "01M58QW6X1V3Z5B7D9F1H3K5M7",
+   "rebuilds": 2,
+   "failures": 1,
+   "cleared": {
+    "at": "2026-10-26T09:00:00Z",
+    "superseded_by": null
+   }
+  },
+  {
    "record": "233d5b3c6537f7b0aa9c6b22778624608f8e838ca34959e21360bb33e0e6f143",
    "name": "at-spi2-core",
    "version": "2.62.0.1",
@@ -28,12 +44,14 @@
    "failures": 2,
    "cleared": {
     "at": "2026-10-12T03:40:02Z",
-    "record": "ca17c43615c4bdb64e834f9355f04dbbdb0c1d6e1f0a5e2b3c4d5e6f708192a3",
-    "version": "2.62.0.1",
-    "release": 3,
-    "run_id": "01M4P7ZC2V5QJ4GQ7W8N3T6Y1K",
-    "rebuilds": 5,
-    "reproduced": 5
+    "superseded_by": {
+     "record": "ca17c43615c4bdb64e834f9355f04dbbdb0c1d6e1f0a5e2b3c4d5e6f708192a3",
+     "version": "2.62.0.1",
+     "release": 3,
+     "run_id": "01M4P7ZC2V5QJ4GQ7W8N3T6Y1K",
+     "rebuilds": 5,
+     "reproduced": 5
+    }
    }
   }
  ]

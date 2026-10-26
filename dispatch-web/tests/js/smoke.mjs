@@ -225,6 +225,10 @@ async function main() {
   has(t, "identity queue", "#/cve link to the queue");
   has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
   has(t, "requested", "#/cve exposure bump state");
+  t = (await render(win, "#/reproducibility")).textContent;
+  has(t, "1 open, 2 cleared", "#/reproducibility findings heading");
+  has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");
+  has(t, "removed from pins", "#/reproducibility unpinned clearing");
   const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
   t = v2.textContent;
   has(t, "conflicting", "v2 detail tier");

@@ -7208,6 +7208,7 @@
             null,
             ...findings.map((f, i) => {
               const c = f.cleared;
+              const by = c && c.superseded_by;
               return h(
                 "tr",
                 null,
@@ -7220,10 +7221,14 @@
                   : h("td", null, h("span", { class: "cstate-bad" }, "open")),
                 h(
                   "td",
-                  c ? { title: `${c.record} (run ${c.run_id})` } : null,
-                  c ? reproBuildLink(f.name, c.version, c.release, `${c.version}-${c.release}`) : "--",
+                  by ? { title: `${by.record} (run ${by.run_id})` } : null,
+                  by
+                    ? reproBuildLink(f.name, by.version, by.release, `${by.version}-${by.release}`)
+                    : c
+                      ? h("span", { class: "muted" }, "removed from pins")
+                      : "--",
                 ),
-                h("td", null, c ? `${c.reproduced} of ${c.rebuilds}` : "--"),
+                h("td", null, by ? `${by.reproduced} of ${by.rebuilds}` : "--"),
                 h(
                   "td",
                   null,
