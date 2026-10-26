@@ -71,7 +71,8 @@ impl ReverseDepIndex for StageRepoIndex {
 pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manifest> {
     let recipe_dir = stage_root.join("pkgs").join(recipe);
     let pins = repo_pins(stage_root);
-    let manifests = latest_nvr_manifests(&recipe_dir, pins.get(recipe));
+    let pin = pins.current(recipe)?;
+    let manifests = latest_nvr_manifests(&recipe_dir, pin);
     if manifests.is_empty() {
         return None;
     }
@@ -94,7 +95,10 @@ pub fn latest_provides_manifest(stage_root: &Path, recipe: &str) -> Option<Manif
 /// here, folded by the `*_of` functions below.
 pub fn latest_manifests(root: &Path, recipe: &str) -> Vec<Manifest> {
     let pins = repo_pins(root);
-    latest_nvr_manifests(&root.join("pkgs").join(recipe), pins.get(recipe))
+    let Some(pin) = pins.current(recipe) else {
+        return Vec::new();
+    };
+    latest_nvr_manifests(&root.join("pkgs").join(recipe), pin)
 }
 
 /// Whether `recipe` has any pkg-meta under `<root>/pkgs` at all, parseable or
@@ -596,7 +600,35 @@ fn repo_pins(root: &Path) -> Arc<Pins> {
     pins
 }
 
-type Pins = BTreeMap<String, (String, i64)>;
+struct Pins {
+    map: BTreeMap<String, (String, i64)>,
+    /// Read from a signed `targets.json`, which pins every live package.
+    /// `pins.toml` names only a closure's overlay, so it is not.
+    complete: bool,
+}
+
+impl Pins {
+    fn get(&self, recipe: &str) -> Option<&(String, i64)> {
+        self.map.get(recipe)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// The pin to select `recipe`'s current build by: `None` when a complete
+    /// map leaves it out, so it has no current build at all. A retired recipe
+    /// keeps its published pkg-meta, and the newest-on-disk fallback used to
+    /// count it as a live consumer (docs/design/abi-rebuild.md).
+    fn current(&self, recipe: &str) -> Option<Option<&(String, i64)>> {
+        match self.map.get(recipe) {
+            Some(pin) => Some(Some(pin)),
+            None if self.complete => None,
+            None => Some(None),
+        }
+    }
+}
 
 const MAX_CACHED_PINS: usize = 256;
 
@@ -631,16 +663,16 @@ fn read_repo_pins(root: &Path, inputs: &mut Vec<(PathBuf, Option<FileStamp>)>) -
     let targets = root.join("metadata").join("targets.json");
     if stamped(targets.clone(), inputs) {
         if let Some(map) = pins_from_targets(&targets, inputs) {
-            return map;
+            return Pins { map, complete: true };
         }
     }
     let pins_toml = root.join("pins.toml");
     if stamped(pins_toml.clone(), inputs) {
         if let Some(map) = pins_from_pins_toml(&pins_toml) {
-            return map;
+            return Pins { map, complete: false };
         }
     }
-    BTreeMap::new()
+    Pins { map: BTreeMap::new(), complete: false }
 }
 
 /// Whether `root`'s named pointer names exactly `version`-`release` as the
@@ -1017,7 +1049,10 @@ fn walk_root_heads(root: &Path, mut f: impl FnMut(&str, &Path, &MetaHead)) {
             continue;
         }
         let recipe = entry.file_name().to_string_lossy().into_owned();
-        for (path, head) in winning_heads(&entry.path(), pins.get(&recipe)) {
+        let Some(pin) = pins.current(&recipe) else {
+            continue;
+        };
+        for (path, head) in winning_heads(&entry.path(), pin) {
             f(&recipe, &path, &head);
         }
     }
@@ -1174,8 +1209,11 @@ impl ResolutionIndex {
     /// output in the closure store, or an accepted sibling's.
     pub fn absorb_recipe(&mut self, root: &Path, recipe: &str) {
         let pins = repo_pins(root);
+        let Some(pin) = pins.current(recipe) else {
+            return;
+        };
         let dir = root.join("pkgs").join(recipe);
-        for (_, head) in winning_heads(&dir, pins.get(recipe)) {
+        for (_, head) in winning_heads(&dir, pin) {
             self.absorb_head(&head);
         }
     }
@@ -2026,6 +2064,33 @@ mod tests {
 
         fs::remove_file(meta.join(format!("{sha}.current.json"))).unwrap();
         assert_eq!(repo_pins(tmp.path()).get("gnome-desktop"), Some(&("51.0".to_string(), 2)));
+    }
+
+    /// The rust-loupe / repo-server shape: retired, unpinned, yet their
+    /// published pkg-meta still sits in the store. A signed map pins every
+    /// live package, so a name it leaves out is neither consumer nor provider.
+    #[test]
+    fn a_signed_repo_skips_a_name_it_does_not_pin() {
+        let tmp = fixture();
+        let r = tmp.path();
+        write_targets(r, &[("libxcrypt", "lib", "4.5.2", 11), ("perl", "bin", "5.40.4", 9)]);
+        let idx = StageRepoIndex::load(r);
+        let got: Vec<String> = idx
+            .consumers_of(&AbiCap::soname("libcrypt.so.1"))
+            .iter()
+            .map(|(p, _)| p.as_str().to_string())
+            .collect();
+        assert_eq!(got, vec!["perl".to_string()], "unpinned shadow is no consumer");
+        assert!(latest_manifests(r, "shadow").is_empty());
+        assert!(latest_provides_manifest(r, "newthing").is_none());
+        assert!(latest_provides_manifest(r, "libxcrypt").is_some());
+
+        // A closure store's pins.toml names only its overlay: the rest keep
+        // the newest-on-disk fallback.
+        let store = fixture();
+        write_pins_toml(store.path(), &[("libxcrypt", "4.5.2", 11)]);
+        let idx = StageRepoIndex::load(store.path());
+        assert_eq!(idx.consumers_of(&AbiCap::soname("libcrypt.so.1")).len(), 2);
     }
 
     #[test]
