@@ -1081,20 +1081,29 @@ fn abi_token(soname: &str, files: &[FileEntry], merged_root: &Path) -> Option<St
 /// sysroot readlink is a fallback for closure members built before abi
 /// tokens existed. `None` (today's exact-soname behaviour) when no token is
 /// found.
+///
+/// A closure can carry two providers of one soname (a floor copy and the
+/// declared dep's rebuild staged over it); the one on disk is what linked.
 fn abi_floor_for(
     soname: &str,
     closure_manifests: &[Manifest],
     sysroot: Option<&Path>,
 ) -> Option<String> {
     let cap = Capability::soname(soname);
-    for m in closure_manifests {
-        if let Some(attrs) = m.deps.provides.get(&cap) {
-            if let Some(abi) = &attrs.abi {
-                return Some(abi.clone());
-            }
+    let declared: Vec<&String> = closure_manifests
+        .iter()
+        .filter_map(|m| m.deps.provides.get(&cap).and_then(|a| a.abi.as_ref()))
+        .collect();
+    let on_disk = sysroot.and_then(|s| sysroot_abi_token(soname, s));
+    if let Some(t) = &on_disk {
+        if declared.contains(&t) {
+            return on_disk;
         }
     }
-    let sysroot = sysroot?;
+    declared.last().map(|t| (*t).clone()).or(on_disk)
+}
+
+fn sysroot_abi_token(soname: &str, sysroot: &Path) -> Option<String> {
     for dir in ["usr/lib64", "usr/lib"] {
         let link = format!("/{dir}/{soname}");
         if let Some(real) = resolve_symlink(&link, sysroot) {
@@ -4574,6 +4583,25 @@ mod soname_autodep_tests {
         assert_eq!(
             abi_floor_for("libgpg-error.so.0", std::slice::from_ref(&provider), None).as_deref(),
             Some("42.1")
+        );
+    }
+
+    #[test]
+    fn abi_floor_takes_the_provider_that_linked_over_a_floor_copy() {
+        // expat 2.8.4 (12.4) from the floor, 2.9.0 (13.0) from the declared
+        // dep staged over it: the consumer linked 13.0 and must say so.
+        let floor = provider_with_abi("expat", "libexpat.so.1", Some("12.4"));
+        let declared = provider_with_abi("expat", "libexpat.so.1", Some("13.0"));
+        let both = [floor.clone(), declared.clone()];
+        assert_eq!(abi_floor_for("libexpat.so.1", &both, None).as_deref(), Some("13.0"));
+        let dir = tempfile::tempdir().unwrap();
+        let sysroot = dir.path();
+        place(sysroot, "usr/lib/libexpat.so.1.12.4", &lib("libexpat.so.1", &[]));
+        place_symlink(sysroot, "usr/lib/libexpat.so.1", "libexpat.so.1.12.4");
+        let reversed = [declared, floor];
+        assert_eq!(
+            abi_floor_for("libexpat.so.1", &reversed, Some(sysroot)).as_deref(),
+            Some("12.4")
         );
     }
 
