@@ -151,6 +151,20 @@ dep is **not itself a recipe of the registry being converged**:
   `jinja2` from the 6.4 floor under python 3.15).
 - **Host-only dep from a *consumed* registry** -- the floor copy
   satisfies it, as for a link dep.
+- **Probe tool** -- the build-system packages `buildroot.toml`
+  `[probe_tools]` injects for a recipe's winning probe (`pep517` -> pip,
+  setuptools; `meson` -> meson, ninja), never declared. The probe is the
+  one the recipe's newest build recorded in its provenance, this round's
+  repo first, then the floor chain. A registry-mate tool's floor copy
+  serves until one of the tool's own registry-mate deps is rebuilt this
+  round: until then the floor tool runs against the floor it was built
+  for (bzip2 takes the floor meson before python is rebuilt); after,
+  the consumer waits for this round's tool (markupsafe for pip once
+  python 3.15 lands). The edge is weak: it never closes a cycle, so it
+  cannot relax a declared edge, and it never makes a recipe rescuable,
+  since the floor tool is exactly what would fail. Applying it to
+  `autotools` as hard as a declared tool edge would hold 58 of the 94
+  buildroot recipes behind autoconf and automake.
 
 The distinction is load-bearing for a buildroot round, where the floor
 holds a copy of *every* recipe. Consulting it for registry-mates marks
