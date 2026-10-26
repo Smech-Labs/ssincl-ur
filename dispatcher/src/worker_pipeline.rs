@@ -2077,9 +2077,12 @@ fn runtime_closure_specs(
         ),
     })?;
 
+    // An upgrade is a floor copy too old for a seed's require; staging the
+    // newer one over it is the same overlay the direct passes rely on.
     let mut specs: Vec<String> = closure
         .install
         .iter()
+        .chain(closure.upgrade.iter().map(|(_, new)| new))
         .map(|s| format!("{}/{}", s.id.name, s.id.subpkg))
         .collect();
     specs.sort();
@@ -4917,6 +4920,49 @@ mod tests {
 
         let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap();
         assert_eq!(specs, vec!["expect/bin".to_string()]);
+    }
+
+    #[test]
+    fn runtime_closure_restages_a_floor_lib_too_old_for_a_seed() {
+        use pkg_format::Capability;
+        // Buildroot-7.1: python 3.15.1-2 needs libexpat abi >= 13.0, the
+        // floor staged expat 2.8.4 (12.4). The resolver answers with an
+        // upgrade, not an install; dropping it left pyexpat unloadable.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let python = manifest_with_deps(
+            "python",
+            "lib",
+            "3.15.1",
+            2,
+            &[(Capability::soname("libexpat.so.1"), ">=13.0")],
+            &[],
+        );
+        let with_abi = |version: &str, abi: &str| {
+            let mut m = manifest_with_deps("expat", "lib", version, 2, &[], &[]);
+            m.deps.provides.insert(
+                Capability::soname("libexpat.so.1"),
+                pkg_format::ProvideAttrs { abi: Some(abi.into()) },
+            );
+            m
+        };
+        let floor_expat = with_abi("2.8.4", "12.4");
+        let round_expat = with_abi("2.9.0", "13.0");
+        for m in [&python, &round_expat] {
+            seed_manifest(repo, m);
+        }
+        let pins: BTreeMap<String, (String, u32)> = [
+            ("python".to_string(), ("3.15.1".to_string(), 2)),
+            ("expat".to_string(), ("2.9.0".to_string(), 2)),
+        ]
+        .into_iter()
+        .collect();
+        let staged = vec![floor_expat, python.clone()];
+        let seeds = vec![installed("python", "lib", "3.15.1", 2)];
+        let chain: Vec<&Path> = vec![repo];
+
+        let specs = runtime_closure_specs(&staged, &seeds, &chain, &pins, false).unwrap();
+        assert_eq!(specs, vec!["expat/lib".to_string()]);
     }
 
     #[test]
