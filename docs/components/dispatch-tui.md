@@ -49,6 +49,7 @@ console; otherwise:
 | `status` | every repo's trust posture |
 | `provision <repo>` | mint a signing seed, install it in the gated key dir, reload trust |
 | `reload` | `reload-trust` only, for a seed already on disk |
+| `seal <repo>` | shred a finished repo's seed and reload trust, so nothing can sign for it again |
 | `install-root <repo> <file>` | send a ceremony-signed `N.root.json` to `install-root`, after checking it extends the repo's chain by one version |
 | `services` | every unit's state and every socket's reachability |
 | `maint` | every repo's routing and what is building into it |
@@ -84,6 +85,14 @@ bless planning) runs on a worker thread so the keyboard stays live.
   preflight is refused rather than overwritten. It never reaches argv, a
   pipe or the output. Then `reload-trust`, and success only when the
   daemon reports the key.
+  Sealing (`s`, or `seal`) is the freeze of
+  [trust.md](../design/trust.md#frozen-repos). It is refused unless the
+  repo realizes no registry, is no other repo's floor, has published a
+  root, is internal (a public repo's heartbeat needs its clerk), and has
+  its seed on disk. The seed is overwritten with zeros, synced and
+  unlinked, then `reload-trust`; success only when the daemon reads the
+  repo as sealed. After that nothing can publish, retract or roll back in
+  it.
 - **Verify (`ops/verify.rs`).** Reads `topology.toml` and the repo trees
   directly, never the daemon. Authority flows downward: anchor and root
   rotation, then targets/snapshot/timestamp, then each manifest's pin

@@ -109,7 +109,7 @@ A signed `N.root.json` goes into a repo through `POST /api/v1/layout/repos/{name
 A buildroot is published once and never changes, which removes both reasons for an offline root: there is no newer state to withhold (no freeze, no rollback) and nothing will ever be signed for it again (no rotation). So it skips the ceremony entirely:
 
 1. Build it with its own online seed, as every internal repo is. That seed adds no exposure while the build runs: whoever owns the build host could change the builds anyway.
-2. **Freeze:** sign the final metadata with a far-future expiry, publish, and shred the seed. Nobody can sign for that repo again.
+2. **Freeze:** sign the final metadata with a far-future expiry, publish, and shred the seed (`dispatch-tui seal`, once the repo realizes nothing and floors nothing). Nobody can sign for that repo again.
 3. **Vouch:** append the repo's name and the sha256 of its `1.root.json` to `buildroots.json`, a hash-pinned target in Common. Common's clerk signs it under the offline root, so a frozen repo is anchored by the paper key without a ceremony of its own.
 
 A federating dispatcher pins a frozen repo by that sha256, read from a fresh, verified `buildroots.json`, instead of trusting whatever root the first fetch returns. Withdrawing a frozen repo is removing its line: the index carries Common's 4-day timestamp, so the removal reaches every peer within that window.
