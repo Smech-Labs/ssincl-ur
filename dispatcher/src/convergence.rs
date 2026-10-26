@@ -105,7 +105,7 @@ pub struct FloorRescue {
 
 /// [`plan_with_available`] with no consumed repos -- the root-registry
 /// case. Retained as a test convenience; production always resolves
-/// the floor chain and calls `plan_with_available` directly.
+/// the floor chain and calls [`plan_with_tools`] directly.
 #[cfg(test)]
 pub fn plan<F>(recipes: &[PlanInput<'_>], is_built: F) -> ConvergencePlan
 where
@@ -137,10 +137,32 @@ where
 /// says so -- used for a registry that floors on another: a dep provided by a lower floor-chain repo (and so absent
 /// from this registry's recipe set and its own stage repo) is not a
 /// blocker. `is_available` is only consulted for deps not built here.
+#[cfg(test)]
 pub fn plan_with_available<F, G>(
     recipes: &[PlanInput<'_>],
     is_built: F,
     is_available: G,
+) -> ConvergencePlan
+where
+    F: Fn(&RecipeName) -> bool,
+    G: Fn(&RecipeName) -> bool,
+{
+    plan_with_tools(recipes, is_built, is_available, &BTreeMap::new())
+}
+
+/// [`plan_with_available`] plus each recipe's probe tools (`tools`, the
+/// build-system packages its winning probe injects, never declared). A
+/// probe tool is a weak edge: its floor copy serves until one of the
+/// tool's own registry-mate deps is rebuilt this round, because only
+/// then does the floor tool run against a sandbox it was not built for
+/// (the 6.4 floor's meson under 7.1's python 3.15). It never joins a
+/// cycle and never makes a recipe rescuable -- borrowing the floor tool
+/// is the very thing that fails.
+pub fn plan_with_tools<F, G>(
+    recipes: &[PlanInput<'_>],
+    is_built: F,
+    is_available: G,
+    tools: &BTreeMap<RecipeName, Vec<RecipeName>>,
 ) -> ConvergencePlan
 where
     F: Fn(&RecipeName) -> bool,
@@ -179,7 +201,14 @@ where
             .host_deps
             .iter()
             .all(|d| host_dep_satisfied(d, r.name, &by_name, &built_set, &is_available));
-        if needed_ok && host_ok {
+        let tool_waits: Vec<RecipeName> = tools
+            .get(r.name)
+            .into_iter()
+            .flatten()
+            .filter(|t| *t != r.name && floor_tool_is_stale(t, &by_name, &built_set))
+            .cloned()
+            .collect();
+        if needed_ok && host_ok && tool_waits.is_empty() {
             plan.buildable.push(r.name.clone());
         } else {
             plan.blocked.push(r.name.clone());
@@ -189,14 +218,15 @@ where
                 .filter(|d| !host_dep_satisfied(d, r.name, &by_name, &built_set, &is_available));
             let waits: Vec<RecipeName> =
                 r.build_deps.iter().filter(|d| !satisfied(d)).chain(host_waits).cloned().collect();
-            plan.waiting_on.insert(r.name.clone(), waits.clone());
+            plan.waiting_on
+                .insert(r.name.clone(), waits.iter().chain(&tool_waits).cloned().collect());
             // Rescuable when a floor copy exists for every dep it still
             // waits on, link or tool. A dep with no floor copy is not
             // rescuable at any price.
             let mut borrowed: Vec<RecipeName> = waits.clone();
             borrowed.sort();
             borrowed.dedup();
-            if !borrowed.is_empty() && borrowed.iter().all(&is_available) {
+            if tool_waits.is_empty() && !borrowed.is_empty() && borrowed.iter().all(&is_available) {
                 plan.floor_rescuable.push(FloorRescue { name: r.name.clone(), borrowed });
             }
         }
@@ -355,6 +385,25 @@ fn host_dep_satisfied<G: Fn(&RecipeName) -> bool>(
     built_set.contains(dep)
         || (!by_name.contains_key(dep) && is_available(dep))
         || dep_reaches(dep, target, by_name, built_set)
+}
+
+/// A probe tool that is a registry-mate, not built this round, while one
+/// of its own registry-mate deps is: the floor copy no longer matches
+/// the sandbox it would run in.
+fn floor_tool_is_stale(
+    tool: &RecipeName,
+    by_name: &BTreeMap<&RecipeName, &PlanInput<'_>>,
+    built_set: &BTreeSet<&RecipeName>,
+) -> bool {
+    let Some(input) = by_name.get(tool) else {
+        return false;
+    };
+    !built_set.contains(tool)
+        && input
+            .build_deps
+            .iter()
+            .chain(input.host_deps.iter())
+            .any(|d| built_set.contains(d))
 }
 
 /// True when `dep` transitively build-depends on `target` through the
@@ -593,6 +642,112 @@ pub(crate) fn repo_generation(root: &Path) -> Option<RepoGeneration> {
     Some((md.modified().ok()?, md.len()))
 }
 
+/// Each recipe's probe tools that are registry-mates of `registry`: the
+/// tools `probe_tools` maps its winning probe to, minus itself and its
+/// declared host deps (those already gate it, harder). The probe is the
+/// one its newest build under `roots` recorded. Empty, and no file read,
+/// when no probe tool is a recipe of this registry.
+fn probe_tool_deps(
+    registry: &Registry,
+    roots: &[PathBuf],
+    probe_tools: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<RecipeName, Vec<RecipeName>> {
+    let mates = |t: &String| registry.recipes.contains_key(&RecipeName::from(t.as_str()));
+    if !probe_tools.values().flatten().any(mates) {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for r in registry.recipes.values() {
+        let probe = recipe_probe(roots, r.name.as_str());
+        let Some(tools) = probe.and_then(|p| probe_tools.get(&p)) else {
+            continue;
+        };
+        let declared = recipe_deps(&r.build_deps_host_only);
+        let implicit: Vec<RecipeName> = tools
+            .iter()
+            .filter(|t| mates(t))
+            .map(|t| RecipeName::from(t.as_str()))
+            .filter(|t| *t != r.name && !declared.contains(t))
+            .collect();
+        if !implicit.is_empty() {
+            out.insert(r.name.clone(), implicit);
+        }
+    }
+    out
+}
+
+/// The winning probe recorded by the newest build of `name` in the first
+/// of `roots` that has one, cached per root against its
+/// [`repo_generation`]. `None` when no build or record is readable.
+fn recipe_probe(roots: &[PathBuf], name: &str) -> Option<String> {
+    type Probes = std::collections::HashMap<String, Option<String>>;
+    type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (RepoGeneration, Probes)>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    for root in roots {
+        let generation = repo_generation(root);
+        if let Some(g) = &generation {
+            let hit = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached, probes)) = hit.get(root)
+                && cached == g
+                && let Some(probe) = probes.get(name)
+            {
+                match probe {
+                    Some(p) => return Some(p.clone()),
+                    None => continue,
+                }
+            }
+        }
+        let probe = newest_build_probe(root, name);
+        if let Some(g) = generation {
+            let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = c.entry(root.clone()).or_insert_with(|| (g, Probes::new()));
+            if entry.0 != g {
+                *entry = (g, Probes::new());
+            }
+            entry.1.insert(name.to_string(), probe.clone());
+        }
+        if probe.is_some() {
+            return probe;
+        }
+    }
+    None
+}
+
+fn newest_build_probe(root: &Path, name: &str) -> Option<String> {
+    let mut metas = Vec::new();
+    collect_pkg_meta(&root.join("pkgs").join(name), &mut metas);
+    let nvr = |meta: &PathBuf| {
+        let arch_dir = meta.parent()?;
+        let rel_dir = arch_dir.parent()?;
+        let release: u64 = rel_dir.file_name()?.to_str()?.parse().ok()?;
+        let version = rel_dir.parent()?.file_name()?.to_str()?.to_string();
+        Some((version, release, arch_dir.to_path_buf()))
+    };
+    let mut builds: Vec<(String, u64, PathBuf)> = metas.iter().filter_map(nvr).collect();
+    builds.sort_by(|a, b| pkg_resolve::vercmp(&b.0, &a.0).then(b.1.cmp(&a.1)));
+    builds.iter().find_map(|(_, _, dir)| record_probe(root, &dir.join("provenance.toml")))
+}
+
+/// `winning_probe` from the record a provenance stub points at, read
+/// from the record's leading `[buildroot]` table alone.
+fn record_probe(root: &Path, stub: &Path) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        buildroot: HeadProbe,
+    }
+    #[derive(serde::Deserialize)]
+    struct HeadProbe {
+        winning_probe: String,
+    }
+    let stub = pkg_format::provenance::parse_stub(&std::fs::read_to_string(stub).ok()?).ok()?;
+    let record = repo_layout::provenance_path(root, stub.provenance.record_sha()?).ok()?;
+    let text = std::fs::read_to_string(record).ok()?;
+    let head = text.split("\n[recipe]\n").next()?;
+    let probe = toml::from_str::<Head>(head).ok()?.buildroot.winning_probe;
+    (!probe.is_empty()).then_some(probe)
+}
+
 /// A `pkg-meta` up to its `[[files]]` line, which is all
 /// [`pkgconfig_provides_of`] reads and a small part of the bytes.
 fn read_pkg_meta_head(path: &Path) -> Option<Vec<u8>> {
@@ -729,15 +884,24 @@ pub fn plan_registry(
     stage_root: &Path,
     arch: &str,
     consumed_roots: &[PathBuf],
+    probe_tools: &BTreeMap<String, Vec<String>>,
 ) -> ConvergencePlan {
     let (built, deps) = built_and_deps(registry, stage_root, arch);
     let inputs = deps.inputs();
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
-    plan_with_available(
+    let tools = probe_tool_deps(registry, &probe_roots(stage_root, consumed_roots), probe_tools);
+    plan_with_tools(
         &inputs,
         |n| built.contains(n),
         |n| available_in_consumed(consumed_roots, &pkgconfig, n),
+        &tools,
     )
+}
+
+/// Where a recipe's last build -- and so its probe -- is found: this
+/// round's own repo first, then the floor chain.
+fn probe_roots(stage_root: &Path, consumed_roots: &[PathBuf]) -> Vec<PathBuf> {
+    std::iter::once(stage_root.to_path_buf()).chain(consumed_roots.iter().cloned()).collect()
 }
 
 /// A blocked recipe and the build-deps it is still waiting on.
@@ -819,12 +983,14 @@ pub fn convergence_status(
     now: i64,
     backoff: &BackoffCfg,
     consumed_roots: &[PathBuf],
+    probe_tools: &BTreeMap<String, Vec<String>>,
 ) -> ConvergenceStatus {
     let (built, deps) = built_and_deps(registry, stage_root, arch);
     let inputs = deps.inputs();
     let pkgconfig = pkgconfig_provides_for(&inputs, stage_root, consumed_roots);
     let avail = |n: &RecipeName| available_in_consumed(consumed_roots, &pkgconfig, n);
-    let plan = plan_with_available(&inputs, |n| built.contains(n), avail);
+    let tools = probe_tool_deps(registry, &probe_roots(stage_root, consumed_roots), probe_tools);
+    let plan = plan_with_tools(&inputs, |n| built.contains(n), avail, &tools);
     let names = |v: &[RecipeName]| v.iter().map(|n| n.as_str().to_string()).collect();
     let blocked = plan
         .blocked
@@ -2113,6 +2279,96 @@ mod tests {
         assert_eq!(p.waiting_on[&systemd], names(&["meson"]));
         assert_eq!(p.floor_rescuable.len(), 1);
         assert_eq!(p.floor_rescuable[0].borrowed, names(&["meson"]));
+    }
+
+    fn tool_graph() -> (Vec<RecipeName>, Vec<Vec<RecipeName>>, Vec<Vec<RecipeName>>) {
+        // markupsafe's pep517 probe injects pip; pip host-needs python.
+        let n = names(&["markupsafe", "pip", "python"]);
+        (n, vec![vec![], vec![], vec![]], vec![vec![], names(&["python"]), vec![]])
+    }
+
+    fn tool_inputs<'a>(
+        n: &'a [RecipeName],
+        need: &'a [Vec<RecipeName>],
+        host: &'a [Vec<RecipeName>],
+    ) -> Vec<PlanInput<'a>> {
+        (0..n.len())
+            .map(|i| PlanInput { name: &n[i], build_deps: &need[i], host_deps: &host[i] })
+            .collect()
+    }
+
+    /// Buildroot-7.1: markupsafe's probe runs pip, never declared. Before
+    /// the round rebuilds python the floor's pip still matches the floor
+    /// python it runs under; once python is rebuilt and pip is not, the
+    /// floor pip is unusable and markupsafe waits for this round's pip.
+    #[test]
+    fn a_probe_tool_waits_once_its_own_dep_is_rebuilt() {
+        let (n, need, host) = tool_graph();
+        let inputs = tool_inputs(&n, &need, &host);
+        let mut tools = BTreeMap::new();
+        tools.insert(RecipeName::from("markupsafe"), names(&["pip"]));
+        let markupsafe = RecipeName::from("markupsafe");
+        let built = |b: &'static [&'static str]| move |r: &RecipeName| b.contains(&r.as_str());
+
+        let p = plan_with_tools(&inputs, built(&[]), |_| true, &tools);
+        assert!(p.buildable.contains(&markupsafe), "floor pip still matches the floor python");
+
+        let p = plan_with_tools(&inputs, built(&["python"]), |_| true, &tools);
+        assert_eq!(p.blocked, names(&["markupsafe"]));
+        assert_eq!(p.waiting_on[&markupsafe], names(&["pip"]));
+        assert!(p.floor_rescuable.is_empty(), "borrowing the stale floor pip is what fails");
+
+        let p = plan_with_tools(&inputs, built(&["python", "pip"]), |_| true, &tools);
+        assert_eq!(p.buildable, names(&["markupsafe"]));
+    }
+
+    /// python links bzip2, bzip2 is meson-built, meson host-needs python.
+    /// The probe edge must not close that cycle: bzip2 takes the floor
+    /// meson (consistent with the floor python), and meson still waits
+    /// for this round's python instead of building against the floor's.
+    #[test]
+    fn a_probe_tool_edge_never_relaxes_a_declared_one() {
+        let n = names(&["bzip2", "meson", "python"]);
+        let need = vec![vec![], vec![], names(&["bzip2"])];
+        let host = vec![vec![], names(&["python"]), vec![]];
+        let inputs = tool_inputs(&n, &need, &host);
+        let mut tools = BTreeMap::new();
+        tools.insert(RecipeName::from("bzip2"), names(&["meson"]));
+        let p = plan_with_tools(&inputs, |_| false, |_| true, &tools);
+        assert_eq!(p.buildable, names(&["bzip2"]));
+        assert_eq!(p.blocked, names(&["meson", "python"]));
+        assert_eq!(p.waiting_on[&RecipeName::from("meson")], names(&["python"]));
+    }
+
+    fn publish_build(root: &Path, name: &str, version: &str, release: u32, probe: &str) {
+        let dir = root.join("pkgs").join(name).join("lib").join(version);
+        let dir = dir.join(release.to_string()).join("x86_64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pkg-meta"), "").unwrap();
+        let body =
+            format!("[buildroot]\nwinning_probe = \"{probe}\"\n\n[recipe]\nname = \"{name}\"\n");
+        let sha = hex::encode(Sha256::digest(body.as_bytes()));
+        let record = repo_layout::provenance_path(root, &sha).unwrap();
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, &body).unwrap();
+        let stub = pkg_format::provenance::stub_bytes("b", &format!("sha256:{sha}"));
+        std::fs::write(dir.join("provenance.toml"), stub).unwrap();
+    }
+
+    #[test]
+    fn a_recipe_probe_is_read_from_its_newest_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (round, floor) = (tmp.path().join("round"), tmp.path().join("floor"));
+        publish_build(&floor, "jinja2", "3.1.6", 9, "setuptools");
+        publish_build(&floor, "jinja2", "3.1.6", 10, "pep517");
+        publish_build(&floor, "jinja2", "3.1.10", 1, "make");
+        assert_eq!(newest_build_probe(&floor, "jinja2").as_deref(), Some("make"));
+        let roots = [round.clone(), floor.clone()];
+        assert_eq!(recipe_probe(&roots, "jinja2").as_deref(), Some("make"));
+        publish_build(&round, "jinja2", "3.1.6", 13, "pep517");
+        let probe = recipe_probe(&roots, "jinja2");
+        assert_eq!(probe.as_deref(), Some("pep517"), "the round's own build wins");
+        assert_eq!(recipe_probe(&roots, "absent"), None);
     }
 
     /// A tool from a consumed registry is never built here, so its floor

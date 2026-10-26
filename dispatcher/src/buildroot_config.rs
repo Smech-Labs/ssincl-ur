@@ -103,6 +103,22 @@ impl BuildrootConfig {
             .collect()
     }
 
+    /// The probe -> tool map convergence orders by, from `sysconf` (the
+    /// daemon's config dir). Unset or unreadable -> empty, so planning
+    /// falls back to declared deps rather than failing the pass.
+    pub fn probe_tools_for_planning(sysconf: Option<&Path>) -> BTreeMap<String, Vec<String>> {
+        let Some(dir) = sysconf else {
+            return BTreeMap::new();
+        };
+        match Self::load(dir) {
+            Ok(cfg) => cfg.probe_tools,
+            Err(e) => {
+                eprintln!("converge: {e}; ordering by declared deps only");
+                BTreeMap::new()
+            }
+        }
+    }
+
     /// Tool packages to inject for a set of winning probe names, deduped
     /// and order-stable.
     pub fn tools_for(&self, probes: &[String]) -> Vec<String> {

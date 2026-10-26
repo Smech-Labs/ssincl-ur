@@ -821,8 +821,11 @@ async fn converge_status(
         retry_base_secs: app.converge.retry_base_secs,
         max_auto_retries: app.converge.max_auto_retries,
     };
+    let sysconf = app.sysconf_dir.clone();
     let out = tokio::task::spawn_blocking(move || {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let probe_tools =
+            crate::buildroot_config::BuildrootConfig::probe_tools_for_planning(sysconf.as_deref());
         registries
             .iter()
             .flat_map(|reg| {
@@ -881,6 +884,7 @@ async fn converge_status(
                                 now,
                                 &backoff,
                                 &consumed_roots,
+                                &probe_tools,
                             )
                         }
                         Err(e) => crate::convergence::ConvergenceStatus {

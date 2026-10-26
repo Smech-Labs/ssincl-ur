@@ -1102,8 +1102,11 @@ pub(crate) async fn converge_once(
     };
     let cfg = app.converge.clone();
     let only = only_registry.map(|s| s.to_string());
+    let sysconf = app.sysconf_dir.clone();
     let plan = tokio::task::spawn_blocking(move || {
-        compute_pass_plan(&*store, &registries, &stage_repos, &cfg, only.as_deref())
+        let probe_tools =
+            crate::buildroot_config::BuildrootConfig::probe_tools_for_planning(sysconf.as_deref());
+        compute_pass_plan(&*store, &registries, &stage_repos, &cfg, only.as_deref(), &probe_tools)
     })
     .await;
     let plan = match plan {
@@ -1450,6 +1453,7 @@ fn compute_pass_plan(
     stage_repos: &[StageRepoConfig],
     cfg: &ConvergeConfig,
     only: Option<&str>,
+    probe_tools: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> PassPlan {
     let mut plan = PassPlan {
         dispatch: Vec::new(),
@@ -1553,6 +1557,7 @@ fn compute_pass_plan(
                 &stage.root,
                 &cfg.arch,
                 &consumed_roots,
+                probe_tools,
             );
             deploy_env::perf_log(&format!(
                 "dispatcher: [converge] {}/{} recipes={} load={load_ms} ms plan={} ms",
