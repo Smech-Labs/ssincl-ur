@@ -426,8 +426,8 @@ pub struct SealOutcome {
 }
 
 /// The freeze in trust.md's "Frozen repos": shred a finished repo's seed so
-/// nothing can sign for it again. Only a repo nothing builds into or floors
-/// on, since every later publish into it would be refused.
+/// nothing can sign for it again. Only a repo nothing publishes into, since
+/// every later publish would be refused; another repo's floor is only read.
 pub fn seal_plan(snap: &Snapshot, repo: &str) -> Result<SealPlan, Error> {
     let Some(t) = survey(snap).into_iter().find(|t| t.name == repo) else {
         return Err(Error::refused(format!("{repo} is not in the topology.")));
@@ -464,19 +464,6 @@ pub fn seal_plan(snap: &Snapshot, repo: &str) -> Result<SealPlan, Error> {
         return Err(Error::refused(format!(
             "{repo} still realizes {r}, so the converger publishes into it. \
              Detach it first."
-        )));
-    }
-    let floored: Vec<&str> = snap
-        .repos
-        .iter()
-        .filter(|r| r.buildroot_repo.as_deref() == Some(repo))
-        .map(|r| r.name.as_str())
-        .collect();
-    if !floored.is_empty() {
-        return Err(Error::refused(format!(
-            "{repo} is the floor of {}. Repoint or detach {} first.",
-            floored.join(", "),
-            if floored.len() == 1 { "it" } else { "them" }
         )));
     }
     if !t.rooted {

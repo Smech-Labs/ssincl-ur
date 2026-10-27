@@ -437,16 +437,13 @@ fn a_repo_that_still_realizes_a_registry_is_not_sealed() {
 }
 
 #[test]
-fn a_repo_another_repo_floors_on_is_not_sealed() {
+fn a_repo_another_repo_floors_on_still_seals() {
     let d = tempfile::tempdir().unwrap();
     let floored = r#",{"name":"Buildroot-2.1","kind":"native","buildroot_repo":"Buildroot-1.5",
         "trust":{"trust_root_path":"/t.json","has_signing_key":true}}"#;
     let (api, seed, _) = finished(d.path(), floored);
-    let msg = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5")
-        .unwrap_err()
-        .to_string();
-    assert!(msg.contains("floor of Buildroot-2.1"), "{msg}");
-    assert!(seed.exists());
+    let plan = key::seal_plan(&api.snapshot().unwrap(), "Buildroot-1.5").unwrap();
+    assert_eq!(plan.seed_path, seed);
 }
 
 #[test]
