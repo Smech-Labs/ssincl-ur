@@ -1259,20 +1259,24 @@ pub fn fetch_root_chain(base_url: &str) -> Result<Vec<Vec<u8>>, Error> {
 /// [`fetch_root_chain`], reading the roots `cache` already holds instead of
 /// asking for each one again. Every hop is verified exactly as a downloaded
 /// one, a held root that fails is dropped and fetched, and the first absent
-/// version is always asked of the server, so a rotation is still seen.
-pub fn fetch_root_chain_cached(base_url: &str, cache: &MetadataCache) -> Result<Vec<Vec<u8>>, Error> {
+/// version is always asked of the server, so a rotation is still seen. A held
+/// chain that errors or does not pass through `anchor` byte for byte (a
+/// forged or stale `1.root.json`, a repo recreated at the same URL) is
+/// forgotten and walked once more from a fresh `1.root.json`.
+pub fn fetch_root_chain_cached(base_url: &str, cache: &MetadataCache, anchor: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let held = cache
         .load_root(&base, 1)
         .filter(|b| pkg_tuf::verify_root(b, None).is_ok_and(|r| r.version == 1));
-    let start = match held {
-        Some(b) => b,
-        None => {
-            let b = fetch_trust_root(base_url)?;
-            cache.store_root(&base, 1, &b);
-            b
+    if let Some(start) = held {
+        let walked = walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS, Some(cache));
+        if walked.as_ref().is_ok_and(|chain| chain.iter().any(|r| r.as_slice() == anchor)) {
+            return walked;
         }
-    };
+        cache.forget_roots(&base);
+    }
+    let start = fetch_trust_root(base_url)?;
+    cache.store_root(&base, 1, &start);
     walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS, Some(cache))
 }
 

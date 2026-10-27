@@ -50,7 +50,7 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
 /// vouch, and a mirror can append a rogue key's signature to any older root.
 fn full_chain_through(url: &str, anchor: &[u8]) -> Option<Vec<Vec<u8>>> {
     let cache = pkg_fetch_blob::MetadataCache::new(super::cache::metadata_dir());
-    let mut chain = pkg_fetch_blob::fetch_root_chain_cached(url, &cache).ok()?;
+    let mut chain = pkg_fetch_blob::fetch_root_chain_cached(url, &cache, anchor).ok()?;
     let at = chain.iter().position(|r| r.as_slice() == anchor)?;
     if at == 0 {
         return Some(chain);

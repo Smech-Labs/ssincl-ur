@@ -187,6 +187,19 @@ impl MetadataCache {
         let _ = std::fs::remove_file(self.root_path(base_url, version));
     }
 
+    /// Drop every root kept for the repo at `base_url`.
+    pub fn forget_roots(&self, base_url: &str) {
+        let prefix = format!("{}.", Self::slug(base_url, ""));
+        let Ok(dir) = std::fs::read_dir(&self.root) else { return };
+        for entry in dir.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&prefix) && name.ends_with(".root.json") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// Drop an entry. Used when a repo stops publishing a target, so its
     /// stale bytes cannot be served back indefinitely.
     pub fn forget(&self, base_url: &str, target_key: &str) {
