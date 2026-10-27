@@ -216,6 +216,16 @@ nothing clears. A pass for the failing record itself never clears: a
 build that diverges once and reproduces later is nondeterministic, and
 stays open until a new pin replaces it.
 
+The one exception is a **harness miss**: every failing result the record
+has is `diverged` with outputs that are only unverified -- none diverged,
+missing or extra -- so the harness could not compare an output (an
+unfetchable published pkg-meta) and no rebuilt byte differed. A pass
+received after the newest of those failures clears it, under the same
+rule that no pair's newest result is `diverged` or `incomplete`. The
+record clears itself: the clearing names its own record, and `cleared_at`
+is that pass's `received_at`. One output that diverged, went missing or
+appeared extra in any failing result keeps the general rule.
+
 A finding also clears when its package is **removed from pins**: no
 realizing repo pins any build of that name any more (a retired or renamed
 package). It then has no superseding build, and `cleared_at` is when the
