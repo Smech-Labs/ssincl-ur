@@ -74,7 +74,11 @@ writing anything:
    before it. The newest root is the one that gets pinned. Pinning
    *1.root.json* instead would mean trusting whatever a long-retired root key
    signs as its successor. These checks prove the chain is consistent. They
-   prove nothing about whose chain it is.
+   prove nothing about whose chain it is. The older roots that are
+   authenticated too, from the one your fingerprint matched (or all of them,
+   on first use), are saved beside the anchor in *\<name>.roots/*, so the
+   packages their signing keys signed stay installable. They're read from
+   there, never fetched again.
 
 3. **The live check.** A TUF client is built on that anchor and runs a full
    refresh against the repository: timestamp, snapshot, targets, and the
@@ -127,8 +131,9 @@ expiry, keys and role thresholds, and the two paths it will write.
 
 ## remove
 
-Removes the drop-in, and the anchor it names, unless you pass
-`--keep-anchor` or another configured repository points at that same anchor.
+Removes the drop-in, and the anchor it names and the roots saved beside it,
+unless you pass `--keep-anchor` or another configured repository points at
+that same anchor.
 It also forgets the root and metadata versions this machine had recorded for
 the repository, so a later re-add of a new root starts fresh. Those versions
 are kept with `--keep-anchor`, since re-adding the kept anchor is the same
@@ -185,6 +190,14 @@ release notes, the installer media, a signed announcement. Pass it with
 *k* authenticates *k*, and every later root is signed by the one before it,
 so a fingerprint published for one root keeps working after the next
 rotation.
+
+Which one you give matters for packages, though. A repository's packages are
+trusted only when signed by a key one of the saved roots or a newer root
+enrolled. After a signing-key rotation most published packages are still
+signed by the previous key, so give the fingerprint of a root from before the
+rotation, the one the project's instructions name. When the root your
+fingerprint matched drops the key the root before it enrolled, `add` warns
+that those packages will be refused.
 
 A mismatch is a hard refusal, and nothing is written. A match needs no
 prompt, because the comparison already happened. This is also how a script,

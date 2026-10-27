@@ -59,6 +59,14 @@ version it matched, and every later version is authenticated through the
 signatures. A fingerprint that matches no root is refused and nothing is
 written.
 
+The roots from the matched one up are saved beside the anchor, and packages
+are trusted when a key one of them (or a newer root) enrolled signed them. So
+use the fingerprint shown above, the root the Sandcastle images and
+`pkg-repo-sandcastle` ship, even after a later root appears: it keeps
+packages signed before a key rotation installable. If the root you matched
+dropped the signing key of the root before it, `pkg repo add` warns that
+those packages will be refused.
+
 Without `--fingerprint`, `pkg repo add` warns that it is trusting the
 anchor on first use and asks before writing. `--dry-run` shows the
 fingerprint it would pin without writing anything.

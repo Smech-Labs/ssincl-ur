@@ -1132,10 +1132,38 @@ fn a_retired_clerks_packages_are_refused_once_pinned_past_it() {
     let (fx, _, v2) = rotated("Common");
     let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("WARNING: packages signed by"), "{}", stdout(&out));
+    assert!(!fx.repos_dir.parent().unwrap().join("common.roots").exists());
     let out = fx.pkg(&["install", "hi"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     assert!(stderr(&out).contains("hi/bin 1.0.0-1 is signed by"), "{}", stderr(&out));
     assert!(stderr(&out).contains("--trust-key"), "{}", stderr(&out));
+}
+
+/// The case a clerk rotation leaves behind: added with the published
+/// fingerprint of the root before the rotation, the repo still installs what
+/// the retired clerk signed, from the roots `repo add` saved and never from
+/// the mirror.
+#[test]
+fn an_older_fingerprint_saves_its_roots_and_keeps_their_clerk() {
+    let (fx, v1, _) = rotated("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v1]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("WARNING: packages signed by"), "{}", stdout(&out));
+    let etc = fx.repos_dir.parent().unwrap().to_path_buf();
+    assert_eq!(sha256_hex(&std::fs::read(etc.join("common.roots/1.root.json")).unwrap()), v1);
+    let out = fx.pkg(&["install", "--dry-run", "hi"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // A saved root that does not lead into the anchor is ignored, loudly.
+    std::fs::write(etc.join("common.roots/1.root.json"), b"{}").unwrap();
+    let out = fx.pkg(&["install", "--dry-run", "hi"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("do not lead into the anchor"), "{}", stderr(&out));
+
+    let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!etc.join("common.roots").exists(), "the saved roots outlived the repo");
 }
 
 #[test]

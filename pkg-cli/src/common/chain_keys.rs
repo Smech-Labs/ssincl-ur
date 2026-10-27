@@ -3,7 +3,7 @@
 //! install lays down must be signed by. See docs/design/trust.md.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cmd::Error;
 use crate::common::repos::RepoConfig;
@@ -28,17 +28,57 @@ pub fn targets_keys(cfg: &RepoConfig) -> Result<Vec<String>, Error> {
     keys_of(&cfg.name, &roots)
 }
 
-/// [`targets_keys`] for a url repo pinned at `anchor`. Never from roots before
-/// the anchor: those come from the mirror, and no signature covers a root's
-/// signature list, so nothing pinned can vouch for them.
+/// [`targets_keys`] for a url repo pinned at `anchor`: from the roots saved
+/// beside it ([`saved_roots_dir`]) when they lead into it, else from the
+/// anchor. Never from roots before it that only the mirror serves: no
+/// signature covers a root's signature list, so nothing pinned vouches for
+/// them.
 pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<String>, Error> {
     let start = std::fs::read(anchor).map_err(|source| Error::Io {
         path: anchor.to_path_buf(),
         source,
     })?;
+    let version = pkg_tuf::verify_root(&start, None)
+        .map_err(|e| Error::Repo(format!("{name}: anchor {} does not verify: {e}", anchor.display())))?
+        .version;
     let roots = pkg_fetch_blob::walk_root_chain(url, start)
         .map_err(|e| Error::Repo(format!("{name}: walk root chain from {url}: {e}")))?;
+    let mut saved = saved_roots(anchor, version);
+    if !saved.is_empty() {
+        saved.extend(roots.iter().cloned());
+        match keys_of(name, &saved) {
+            Ok(keys) => return Ok(keys),
+            Err(e) => {
+                crate::common::progress::clear();
+                eprintln!(
+                    "warning: {name}: the roots in {} do not lead into the anchor ({e}); \
+                     trusting keys from the anchor on only",
+                    saved_roots_dir(anchor).display()
+                );
+            }
+        }
+    }
     keys_of(name, &roots)
+}
+
+/// Where `pkg repo add` keeps the roots older than `anchor` that it
+/// authenticated: `<stem>.roots/` beside `<stem>.root.json`.
+pub fn saved_roots_dir(anchor: &Path) -> PathBuf {
+    let name = anchor.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = name.strip_suffix(".root.json").unwrap_or(&name);
+    anchor.with_file_name(format!("{stem}.roots"))
+}
+
+/// The saved roots leading into the anchor at `version`, oldest first: from
+/// `version - 1` down to the first one missing.
+fn saved_roots(anchor: &Path, version: u64) -> Vec<Vec<u8>> {
+    let dir = saved_roots_dir(anchor);
+    let mut out: Vec<Vec<u8>> = (1..version)
+        .rev()
+        .map_while(|v| std::fs::read(dir.join(format!("{v}.root.json"))).ok())
+        .collect();
+    out.reverse();
+    out
 }
 
 fn local_chain(name: &str, metadata: &Path) -> Result<Vec<Vec<u8>>, Error> {

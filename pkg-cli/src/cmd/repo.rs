@@ -72,6 +72,15 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     // A wrong fingerprint first: every later check reads what the repo
     // attests, and under a MITM those errors are the attacker's to choose.
     let pin = pin_decision(args.fingerprint.as_deref(), &walked)?;
+    // The roots older than the anchor that are authenticated too: from the
+    // one the fingerprint matched (each later one is signed by the one
+    // before), or all of them on first use, which trusts the whole chain the
+    // server sent. Saved beside the anchor, so packages a retired clerk signed
+    // stay installable without ever asking the mirror about older roots.
+    let saved_from = match pin {
+        Pin::Fingerprint { version } => version,
+        Pin::FirstUse => 1,
+    };
 
     // Check the anchor against the live repo before asking the operator
     // anything: a confirmation spent on a repo that could not have worked is a
@@ -174,10 +183,35 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
 
+    let anchor_version = if keep_anchor {
+        std::fs::read(&anchor_path)
+            .ok()
+            .and_then(|b| pkg_tuf::verify_root(&b, None).ok())
+            .map_or(root.version, |r| r.version)
+    } else {
+        root.version
+    };
+    let saved: Vec<(u64, &Vec<u8>)> = walked
+        .iter()
+        .map(|(v, _)| *v)
+        .zip(chain.iter())
+        .filter(|(v, _)| (saved_from..anchor_version).contains(v))
+        .collect();
+    let dropped = dropped_clerks(&chain, saved_from);
+
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
         if keep_anchor {
             println!("  (the anchor already there walks forward to the root above; kept as it is)");
+        }
+        if !dropped.is_empty() {
+            println!(
+                "\nWARNING: packages signed by {} will be refused: the root that enrolled \
+                 it is older than\nthe one your fingerprint matched. To keep them \
+                 installable, add the repo with the\nfingerprint of an older root from \
+                 the published list instead.",
+                dropped.join(", ")
+            );
         }
     }
 
@@ -206,6 +240,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         repo_layout::atomic_write(&anchor_path, &root_bytes)
             .map_err(|source| Error::Io { path: anchor_path.clone(), source })?;
     }
+    write_saved_roots(&anchor_path, &saved)?;
     repo_layout::atomic_write(&config_path, body.as_bytes()).map_err(|source| Error::Io {
         path: config_path.clone(),
         source,
@@ -218,6 +253,58 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         println!("\nAdded repo {name} at priority {priority}.");
     }
     Ok(())
+}
+
+/// Replace the roots saved beside `anchor` with `saved`, (version, bytes).
+fn write_saved_roots(anchor: &Path, saved: &[(u64, &Vec<u8>)]) -> Result<(), Error> {
+    let dir = crate::common::chain_keys::saved_roots_dir(anchor);
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { path, source }
+    };
+    if dir.is_dir() {
+        std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
+    }
+    if saved.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir).map_err(io(&dir))?;
+    for (version, bytes) in saved {
+        let path = dir.join(format!("{version}.root.json"));
+        repo_layout::atomic_write(&path, bytes).map_err(io(&path))?;
+    }
+    Ok(())
+}
+
+/// The targets keys (short hex) the root just before `from` enrolled that no
+/// root from `from` on does: the clerk an anchor authenticated at `from`
+/// refuses, whose packages are most likely still published.
+fn dropped_clerks(chain: &[Vec<u8>], from: u64) -> Vec<String> {
+    let keys = |r: &pkg_tuf::Root| -> Vec<String> {
+        r.role(pkg_tuf::RoleName::Targets)
+            .map(|role| {
+                role.keyids
+                    .iter()
+                    .filter_map(|id| r.keys.get(id))
+                    .map(|k| k.keyval.public.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let roots: Vec<pkg_tuf::Root> =
+        chain.iter().filter_map(|b| pkg_tuf::verify_root(b, None).ok()).collect();
+    let kept: std::collections::BTreeSet<String> =
+        roots.iter().filter(|r| r.version >= from).flat_map(keys).collect();
+    let mut gone: Vec<String> = roots
+        .iter()
+        .filter(|r| r.version.checked_add(1) == Some(from))
+        .flat_map(keys)
+        .filter(|k| !kept.contains(k))
+        .map(|k| k[..16.min(k.len())].to_string())
+        .collect();
+    gone.sort();
+    gone.dedup();
+    gone
 }
 
 /// The refusal for an anchor path holding a root unrelated to this repo's.
@@ -316,6 +403,10 @@ pub fn remove(ctx: &Ctx, args: RepoRemoveArgs) -> Result<(), Error> {
     }
     if let Some(a) = anchor {
         std::fs::remove_file(a).map_err(|source| Error::Io { path: a.clone(), source })?;
+        let saved = crate::common::chain_keys::saved_roots_dir(a);
+        if saved.is_dir() {
+            std::fs::remove_dir_all(&saved).map_err(|source| Error::Io { path: saved, source })?;
+        }
     }
     verbose::log(1, format!("removed {}", target.path.display()));
     if ctx.json {
@@ -1144,6 +1235,31 @@ mod tests {
             pin_decision(None, &[(1, "ab".repeat(32))]).unwrap(),
             Pin::FirstUse
         ));
+    }
+
+    #[test]
+    fn only_the_clerk_just_before_the_matched_root_is_warned_about() {
+        use pkg_tuf::{RoleName, Root, Signer};
+        let signer = |b: u8| Signer::new(pkg_sign::PrivateKey::from_bytes([b; 32])).unwrap();
+        let root = |v: u64, rk: &Signer, clerk: &Signer, by: &[&Signer]| {
+            let mut r = Root::new(v, "2099-01-01T00:00:00Z".into());
+            pkg_tuf::enroll(&mut r, RoleName::Root, rk).unwrap();
+            for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+                pkg_tuf::enroll(&mut r, role, clerk).unwrap();
+            }
+            let mut env = by[0].sign_role(r).unwrap();
+            for s in &by[1..] {
+                env = s.cosign(env).unwrap();
+            }
+            env.to_json_bytes().unwrap()
+        };
+        let (rk, a, b, c) = (signer(1), signer(2), signer(3), signer(4));
+        let chain = vec![root(1, &rk, &a, &[&rk]), root(2, &rk, &b, &[&rk]), root(3, &rk, &b, &[&rk]), root(4, &rk, &c, &[&rk])];
+        let short = |s: &Signer| pkg_sign::encode_pubkey(&s.key().check_ed25519().unwrap())[..16].to_string();
+        assert_eq!(dropped_clerks(&chain, 1), Vec::<String>::new());
+        assert_eq!(dropped_clerks(&chain, 2), vec![short(&a)]);
+        assert_eq!(dropped_clerks(&chain, 3), Vec::<String>::new(), "v2's clerk is v3's");
+        assert_eq!(dropped_clerks(&chain, 4), vec![short(&b)]);
     }
 
     #[test]

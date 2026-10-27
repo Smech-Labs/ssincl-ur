@@ -159,9 +159,12 @@ long-retired root key signs as its successor.
 
 The keys a repository may sign packages with come from the same walk: every
 key a root from this anchor on enrolled. Roots older than the anchor are
-never used, because only the mirror vouches for them. So a package signed by
-a key retired before this anchor is refused, both when installing it and when
-pkg-compose(1) uses this repository without naming its keys.
+used only from *\<name>.roots/* beside the anchor file, where `pkg repo add`
+saves the ones it authenticated, and only when they lead into the anchor;
+roots older than that are never used, because only the mirror vouches for
+them. So a package signed by a key retired before them is refused, both when
+installing it and when pkg-compose(1) uses this repository without naming
+its keys.
 
 # EXAMPLES
 
