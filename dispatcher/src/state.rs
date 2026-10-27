@@ -182,6 +182,8 @@ pub struct ReproTestLine {
     pub received_at: String,
     /// `(version, release, arch)`, on each record's newest line only.
     pub shown: Option<(String, u32, String)>,
+    /// `diverged` with only unverified outputs: nothing rebuilt differed.
+    pub harness_miss: bool,
 }
 
 /// One package build's result within a run, in report order.

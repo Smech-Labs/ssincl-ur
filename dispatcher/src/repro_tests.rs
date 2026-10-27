@@ -430,6 +430,9 @@ struct Tally<'a> {
     reproduced: u32,
     first_failure: Option<&'a ReproTestLine>,
     first_pass: Option<&'a ReproTestLine>,
+    /// The first pass after the newest failure, when every failure is a
+    /// harness miss.
+    pass_after_misses: Option<&'a ReproTestLine>,
 }
 
 fn tally<'a>(rs: &RecordResults<'a>) -> Tally<'a> {
@@ -440,6 +443,11 @@ fn tally<'a>(rs: &RecordResults<'a>) -> Tally<'a> {
         reproduced: rs.lines.iter().filter(|l| passed(l)).count() as u32,
         first_failure: rs.lines.iter().rev().find(|l| finds(l.verdict)).copied(),
         first_pass: rs.lines.iter().rev().find(|l| passed(l)).copied(),
+        pass_after_misses: if rs.lines.iter().filter(|l| finds(l.verdict)).all(|l| l.harness_miss) {
+            rs.lines.iter().take_while(|l| !finds(l.verdict)).filter(|l| passed(l)).last().copied()
+        } else {
+            None
+        },
     }
 }
 
@@ -537,6 +545,26 @@ pub fn refresh_findings(
                     superseded_by: None,
                 });
             }
+        }
+        if f.cleared.is_none()
+            && let Some(b) = by_record.get(record.as_str())
+            && clearers
+                .get(f.name.as_str())
+                .and_then(|c| c.as_ref())
+                .is_some_and(|c| c.iter().any(|x| x.record == f.record))
+            && let Some(pass) = tallies.get(record.as_str()).and_then(|t| t.pass_after_misses)
+        {
+            f.cleared = Some(ReproTestClearing {
+                at: pass.received_at.clone().max(f.found_at.clone()),
+                superseded_by: Some(ReproTestSupersede {
+                    record: b.record.clone(),
+                    version: b.version.clone(),
+                    release: b.release,
+                    run_id: pass.run_id.clone(),
+                    rebuilds: 0,
+                    reproduced: 0,
+                }),
+            });
         }
         if let Some(c) = f.cleared.as_mut().and_then(|c| c.superseded_by.as_mut())
             && let Some(t) = tallies.get(c.record.as_str())
@@ -1216,6 +1244,7 @@ mod tests {
             finished_at: finished.into(),
             received_at: finished.into(),
             shown: Some(("1.0".into(), 2, "x86_64".into())),
+            harness_miss: false,
         }
     }
 
@@ -1320,6 +1349,50 @@ mod tests {
         settle(&mut known, &lines, Some(&pin(&['a'], &["jq"])));
         settle(&mut known, &lines, Some(&pin(&['b'], &["jq"])));
         assert!(known[0].cleared.is_none(), "still the current build, or nothing replaced it");
+    }
+
+    fn missed(l: ReproTestLine) -> ReproTestLine {
+        ReproTestLine { harness_miss: true, ..l }
+    }
+
+    #[test]
+    fn a_harness_miss_clears_on_the_next_pass_of_its_own_build() {
+        let mut lines = vec![
+            jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Reproduced),
+            missed(jq(1, 'a', "h1", "2026-10-02T00:00:00Z", "R2", Diverged)),
+            missed(jq(1, 'a', "h2", "2026-10-03T00:00:00Z", "R3", Diverged)),
+            jq(1, 'a', "h1", "2026-10-04T00:00:00Z", "R4", Reproduced),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&pin(&['a'], &["jq"])));
+        assert!(known[0].cleared.is_none(), "h2's newest still diverges");
+
+        lines.push(jq(1, 'a', "h2", "2026-10-05T00:00:00Z", "R5", Reproduced));
+        lines.push(jq(1, 'a', "h2", "2026-10-06T00:00:00Z", "R6", Reproduced));
+        settle(&mut known, &lines, Some(&pin(&['a'], &["jq"])));
+        let c = known[0].cleared.clone().expect("cleared by its own pass");
+        let by = c.superseded_by.unwrap();
+        assert_eq!((by.record, by.run_id.as_str()), (sha('a'), "R4"), "the first pass after the newest miss");
+        assert_eq!((c.at.as_str(), by.rebuilds, by.reproduced), ("2026-10-04T00:00:00Z", 6, 4));
+    }
+
+    #[test]
+    fn one_real_divergence_keeps_a_harness_miss_open() {
+        let lines = [
+            missed(jq(1, 'a', "h1", "2026-10-01T00:00:00Z", "R1", Diverged)),
+            jq(1, 'a', "h2", "2026-10-02T00:00:00Z", "R2", Diverged),
+            jq(1, 'a', "h1", "2026-10-03T00:00:00Z", "R3", Reproduced),
+            jq(1, 'a', "h2", "2026-10-04T00:00:00Z", "R4", Reproduced),
+        ];
+        let mut known = Vec::new();
+        settle(&mut known, &lines, Some(&pin(&['a'], &["jq"])));
+        assert!(known[0].cleared.is_none());
+        settle(&mut known, &lines[..1], None);
+
+        let only_misses = [lines[0].clone(), lines[2].clone()];
+        let mut known = Vec::new();
+        settle(&mut known, &only_misses, None);
+        assert!(known[0].cleared.is_none(), "no readable pins clear nothing");
     }
 
     #[test]

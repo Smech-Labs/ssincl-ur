@@ -2109,7 +2109,13 @@ impl StateStore for SqliteStateStore {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT x.rowid, x.record, x.name, x.verdict, r.run_id, r.host, r.environment,
-                    r.finished_at, r.received_at
+                    r.finished_at, r.received_at,
+                    CASE WHEN x.verdict = 'diverged' AND json_valid(x.result) THEN
+                        coalesce(json_extract(x.result, '$.outputs.diverged'), 0) = 0
+                        AND coalesce(json_extract(x.result, '$.outputs.missing'), 0) = 0
+                        AND coalesce(json_extract(x.result, '$.outputs.extra'), 0) = 0
+                        AND coalesce(json_extract(x.result, '$.outputs.unverified'), 0) > 0
+                    ELSE 0 END
              FROM repro_test_results x JOIN repro_test_runs r ON r.run_id = x.run_id
              ORDER BY r.received_at DESC, r.run_id DESC, x.ord",
         )?;
@@ -2134,6 +2140,7 @@ impl StateStore for SqliteStateStore {
                     finished_at: row.get(7)?,
                     received_at: row.get(8)?,
                     shown: None,
+                    harness_miss: row.get(9)?,
                 },
             ))
         })?;
@@ -3574,6 +3581,32 @@ mod v19_tests {
         assert!(store.repro_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
         assert!(store.repro_test_run("R2").unwrap().is_some(), "a run with a result left stays");
         assert_eq!(store.repro_test_records().unwrap(), ["kept"]);
+    }
+
+    #[test]
+    fn a_diverged_result_with_only_unverified_outputs_is_a_harness_miss() {
+        use autobuilder_api::ReproTestVerdict::*;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let (run, mut results, artifacts) = rtest_rows(
+            "R1",
+            "lab-1",
+            "2026-10-06T10:00:00Z",
+            &[("miss", Diverged), ("real", Diverged), ("pass", Reproduced)],
+            &[],
+        );
+        let outputs = |diverged, unverified| autobuilder_api::ReproTestOutputs {
+            total: 3,
+            matched: 3 - diverged - unverified,
+            diverged,
+            unverified,
+            ..Default::default()
+        };
+        results[0].result.outputs = outputs(0, 2);
+        results[1].result.outputs = outputs(1, 1);
+        results[2].result.outputs = outputs(0, 0);
+        store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        let miss: Vec<_> = store.repro_test_lines().unwrap().into_iter().map(|l| (l.record, l.harness_miss)).collect();
+        assert_eq!(miss, [("miss".into(), true), ("real".into(), false), ("pass".into(), false)]);
     }
 
     #[test]
