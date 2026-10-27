@@ -87,8 +87,7 @@ bless planning) runs on a worker thread so the keyboard stays live.
   daemon reports the key.
   Sealing (`s`, or `seal`) is the freeze of
   [trust.md](../design/trust.md#frozen-repos). It is refused unless the
-  repo realizes no registry, is no other repo's floor, has published a
-  root, is internal (a public repo's heartbeat needs its clerk), and has
+  repo realizes no registry, has published a root, is internal (a public repo's heartbeat needs its clerk), and has
   its seed on disk. The seed is overwritten with zeros, synced and
   unlinked, then `reload-trust`; success only when the daemon reads the
   repo as sealed. After that nothing can publish, retract or roll back in
