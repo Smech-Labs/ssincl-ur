@@ -1193,6 +1193,7 @@ dependencies = [
  "thiserror 2.0.18",
  "toml",
  "ureq",
+ "version-line",
  "version-stamp",
  "zip",
 ]
