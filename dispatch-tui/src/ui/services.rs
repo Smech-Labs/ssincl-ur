@@ -3,14 +3,19 @@
 use crate::error::Error;
 use crate::ops::services::{self, Certainty, Home, Report, Socket, State, Unit, Verb};
 use crate::term::{self, Key};
+use std::time::{Duration, Instant};
 
 type Survey = fn(&deploy_env::Layout) -> Report;
 type Control = fn(Verb, &Unit) -> Result<(), Error>;
+
+/// How long the tab may sit open before it surveys again on its own.
+pub const AUTO_REFRESH: Duration = Duration::from_secs(600);
 
 pub struct Services {
     pub report: Report,
     pub cursor: usize,
     loaded: bool,
+    surveyed: Option<Instant>,
     /// A stop or restart waiting on y/n. Start has no dialog: bringing up
     /// a unit that is down interrupts nothing.
     confirm: Option<(Verb, Vec<Unit>)>,
@@ -27,6 +32,7 @@ impl Default for Services {
             report: Report::default(),
             cursor: 0,
             loaded: false,
+            surveyed: None,
             confirm: None,
             outcome: None,
             survey: services::survey,
@@ -69,6 +75,22 @@ impl Services {
         self.report = (self.survey)(layout);
         self.cursor = self.cursor.min(self.len().saturating_sub(1));
         self.loaded = true;
+        self.surveyed = Some(Instant::now());
+    }
+
+    /// Time left before [`Services::tick`] re-surveys, for the key wait.
+    pub fn until_due(&self) -> Duration {
+        self.surveyed
+            .map_or(Duration::ZERO, |at| AUTO_REFRESH.saturating_sub(at.elapsed()))
+    }
+
+    /// Re-survey once [`AUTO_REFRESH`] has passed. Keeps the last outcome,
+    /// and waits while a dialog is open so the y/n is not asked about rows
+    /// that moved underneath it.
+    pub fn tick(&mut self, layout: &deploy_env::Layout) {
+        if self.loaded && self.confirm.is_none() && self.until_due().is_zero() {
+            self.reload(layout);
+        }
     }
 
     /// Load once when the tab is first opened. Probing every socket means
@@ -560,6 +582,25 @@ mod tests {
         s.enter(&layout);
         calls();
         (s, layout)
+    }
+
+    #[test]
+    fn tick_resurveys_only_when_due_and_keeps_the_outcome() {
+        let (mut s, l) = tab(record);
+        s.key(Key::Char('x'), &l);
+        s.report = Report::default();
+        s.tick(&l);
+        assert!(s.report.units.is_empty(), "not due yet");
+
+        s.surveyed = Some(Instant::now() - AUTO_REFRESH);
+        s.tick(&l);
+        assert!(s.report.units.is_empty(), "an open dialog holds the refresh");
+
+        s.key(Key::Esc, &l);
+        s.tick(&l);
+        assert_eq!(s.report.units.len(), 2);
+        assert!(s.status_line(200).contains("cancelled"));
+        assert!(!s.until_due().is_zero());
     }
 
     #[test]

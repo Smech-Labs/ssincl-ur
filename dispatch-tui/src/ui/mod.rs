@@ -129,11 +129,17 @@ impl<'a> App<'a> {
             self.compare.pump();
             self.bless.pump(self.api);
             self.rollback.pump();
+            if self.tab == Tab::Services {
+                self.services.tick(&self.layout);
+            }
             self.draw()?;
             // A sweep on the worker thread has to keep being serviced, so
             // input polls rather than blocks while one is running.
             let k = if self.busy() {
                 term::wait_key(120)?
+            } else if self.tab == Tab::Services {
+                let ms = self.services.until_due().as_millis().clamp(1, i32::MAX as u128);
+                term::wait_key(ms as i32)?
             } else {
                 term::read_key()?
             };
