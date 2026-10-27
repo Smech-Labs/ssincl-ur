@@ -639,6 +639,48 @@ fn sign_refuses_a_predecessor_its_own_root_key_did_not_sign() {
     sign(&genuine, &[], &[PASS, "yes"]).0.unwrap();
 }
 
+/// S1 of the 2026-10-27 review: in a root-key handover the incoming key
+/// cannot check the predecessor, so a forged one (the real root key plus a
+/// rogue, the rogue's online key, signed by the rogue alone) reached the
+/// outgoing key's cosign, which took it because it listed that key.
+#[test]
+fn a_handover_cosign_refuses_a_predecessor_its_key_did_not_sign() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old_stick, new_stick) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    init(&[old_stick.path()]);
+    init(&[new_stick.path()]);
+    let (old_file, new_file) = (old_stick.path().join(keyfile::FILE_NAME), new_stick.path().join(keyfile::FILE_NAME));
+    let b = stick_signer(&old_file);
+    let (x, a) = (Signer::new(PrivateKey::from_bytes([31; 32])).unwrap(), Signer::new(PrivateKey::from_bytes([32; 32])).unwrap());
+    let forged = hand_root(dir.path(), 2, "2027-06-01T00:00:00Z", &[&b, &x], &a, &[&x]);
+
+    let mut h = Human::answering(&[PASS, "yes"]);
+    run(&args(&["sign", "--key", p(&new_file), "--root", p(&forged), "--out", p(dir.path()), "--root-key", "self"]),
+        &mut h, &opts()).unwrap();
+    assert!(h.said.contains("nothing here checks that file"), "{}", h.said);
+    let v3 = dir.path().join("3.root.json");
+    let before = std::fs::read(&v3).unwrap();
+
+    let mut h = Human::answering(&[PASS, "yes"]);
+    let e = run(&args(&["cosign", "--key", p(&old_file), "--root", p(&v3), "--previous", p(&forged)]), &mut h, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not signed by it"), "{e}");
+    assert!(!h.said.contains("Type yes"), "{}", h.said);
+    assert_eq!(std::fs::read(&v3).unwrap(), before, "the successor gained a signature");
+
+    // The genuine predecessor, signed by the outgoing key, is co-signed and
+    // its hash shown.
+    std::fs::remove_file(&v3).unwrap();
+    let genuine = hand_root(dir.path(), 2, "2027-06-01T00:00:00Z", &[&b], &a, &[&b]);
+    run(&args(&["sign", "--key", p(&new_file), "--root", p(&genuine), "--out", p(dir.path()), "--root-key", "self"]),
+        &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap();
+    let mut h = Human::answering(&[PASS, "yes"]);
+    run(&args(&["cosign", "--key", p(&old_file), "--root", p(&v3), "--previous", p(&genuine)]), &mut h, &opts()).unwrap();
+    assert!(h.said.contains("--previous sha256 "), "{}", h.said);
+    run(&args(&["verify", "--root", p(&v3), "--previous", p(&genuine)]), &mut Human::default(), &opts()).unwrap();
+}
+
 /// S2: one wrong .pub on the stick puts the offline key on an online role.
 #[test]
 fn sign_refuses_to_merge_the_root_key_and_the_clerk() {

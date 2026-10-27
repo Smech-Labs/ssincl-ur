@@ -147,7 +147,7 @@ pub fn run(args: &[String], term: &mut dyn Term, opts: &Opts) -> Result<(), Erro
             only(&a, "verify", &["--root", "--previous"])?;
             let bytes = read(required(&a.root, "--root")?)?;
             let prev = load_previous(a.previous.as_deref())?;
-            let r = rootedit::report(&bytes, prev.as_ref(), opts.now)?;
+            let r = rootedit::report(&bytes, prev.as_ref().map(|(_, r)| r), opts.now)?;
             term.say(&r.text)?;
             if r.verified { Ok(()) } else { Err(Error::Refused("root does not verify".into())) }
         }
@@ -319,8 +319,8 @@ fn load_root(path: &Path) -> Result<(Vec<u8>, Root), Error> {
     Ok((bytes, root))
 }
 
-fn load_previous(path: Option<&Path>) -> Result<Option<Root>, Error> {
-    path.map(|p| load_root(p).map(|(_, r)| r)).transpose()
+fn load_previous(path: Option<&Path>) -> Result<Option<(Vec<u8>, Root)>, Error> {
+    path.map(load_root).transpose()
 }
 
 /// 64 hex characters, or a file holding them (`clerk-new`'s `.pub`).
@@ -409,6 +409,10 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             )));
         }
     }
+    // A key taking over the root role cannot check the predecessor: only the
+    // outgoing key's cosign --previous can, and the online roles are copied
+    // from it unless --clerk names them.
+    let unchecked = !is_root_now && clerk.is_none();
     let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
     let next = rootedit::next_root(&prev, &Change { clerk, root_key }, expires)?;
     term.say(&format!(
@@ -416,6 +420,14 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         sha256_hex(&prev_bytes)
     ))?;
     term.say(&rootedit::describe_change(&prev, &next))?;
+    if unchecked {
+        term.say(&format!(
+            "This key is not a root key of {}, so nothing here checks that file: the online keys \
+             are copied from it as is. Compare its sha256 above; the outgoing key's cosign \
+             --previous refuses a forged one.",
+            root_path.display()
+        ))?;
+    }
     term.say(&format!("The laptop clock reads {}; compare it with a watch.", pkg_tuf::format_expires(opts.now)))?;
     let earlier = match (pkg_tuf::parse_expires(&next.expires), pkg_tuf::parse_expires(&prev.expires)) {
         (Ok(n), Ok(p)) => n < p,
@@ -445,7 +457,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let path = required(&a.root, "--root")?;
     let env = Signed::<Root>::parse(&read(path)?)?;
-    let prev = load_previous(a.previous.as_deref())?;
+    let previous = load_previous(a.previous.as_deref())?;
+    let prev = previous.as_ref().map(|(_, r)| r.clone());
     // A root-key signature on a second, different successor is a fork.
     if let Some(p) = &prev {
         if p.version.checked_add(1) != Some(env.signed.version) {
@@ -470,8 +483,21 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         return Err(Error::Refused(format!("{} is already signed by {}", path.display(), signer.keyid())));
     }
     let mut useful = rootedit::root_keyids(&env.signed)?;
-    if let Some(p) = &prev {
-        useful.extend(rootedit::root_keyids(p)?);
+    if let Some((prev_bytes, p)) = &previous {
+        let prev_ids = rootedit::root_keyids(p)?;
+        // The predecessor comes off the build host. This signature is what
+        // makes clients take the successor, so a --previous that lists this
+        // key without carrying its signature is not the published version.
+        if prev_ids.iter().any(|k| k == signer.keyid()) && !rootedit::signed_by(prev_bytes, &signer.key())? {
+            return Err(Error::Refused(format!(
+                "{} lists key {} as a root key but is not signed by it, as every version since the \
+                 cutover is; this is not the published version {}",
+                a.previous.as_deref().map_or_else(String::new, |p| p.display().to_string()),
+                &signer.keyid()[..16],
+                p.version
+            )));
+        }
+        useful.extend(prev_ids);
     }
     if !useful.iter().any(|k| k == signer.keyid()) {
         return Err(Error::Refused(format!(
@@ -480,6 +506,12 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             path.display(),
             if prev.is_some() { " or of --previous" } else { " (pass --previous for the version it succeeds)" }
         )));
+    }
+    if let Some((prev_bytes, _)) = &previous {
+        term.say(&format!(
+            "--previous sha256 {} (compare with the one written down last time)",
+            sha256_hex(prev_bytes)
+        ))?;
     }
     term.say(&rootedit::report(&env.to_json_bytes()?, prev.as_ref(), opts.now)?.text)?;
     confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;

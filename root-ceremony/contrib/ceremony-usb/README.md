@@ -136,9 +136,16 @@ kept with the sheets:
 sha256sum /mnt/transfer/Base/$((N + 1)).root.json
 ```
 
-The first time, nothing is written down yet. `sign` only prints the hash, so the
-ceremony runs the same; its own check (the `--root` file must carry the root
-key's signature) still refuses a forged root. To have one for next time, write
+`cosign --previous` prints the SHA-256 of the `--previous` file the same way;
+compare that too.
+
+The first time, nothing is written down yet. Both only print the hash, so the
+ceremony runs the same, and the tool's own check still refuses a forged root:
+a key the old root lists must have signed it, at `sign` when that key signs
+and at `cosign --previous` when it co-signs. In a root-key handover the
+incoming key signs first and cannot check the old root, so `sign` says so and
+copies the online keys from it unless `--clerk` names them; the outgoing key's
+`cosign --previous` is where a forged one is refused. To have one for next time, write
 down each repo's current root now, while the build host is trusted:
 
 ```sh
