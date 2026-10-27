@@ -11,9 +11,9 @@ use crate::common::repos::RepoConfig;
 /// Same bound a client refresh walks under.
 const MAX_ROOTS: u64 = 1024;
 
-/// Every targets-role key of every root from `1.root.json` (a url repo's only
-/// when that chain holds its anchor, else from the anchor) to the newest, hex,
-/// sorted. A retired clerk's key is kept: the packages it signed are still
+/// Every targets-role key of every root from `1.root.json` (a url repo's from
+/// the root before its anchor when the anchor vouches for it, else from the
+/// anchor) to the newest, hex, sorted. A retired clerk's key is kept: the packages it signed are still
 /// published until rebuilt.
 pub fn targets_keys(cfg: &RepoConfig) -> Result<Vec<String>, Error> {
     let roots = match (&cfg.url, &cfg.path) {
@@ -43,15 +43,19 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
     keys_of(name, &roots)
 }
 
-/// The chain from `1.root.json`, if it passes through `anchor` byte for byte
-/// and every root before the anchor is vouched for by its successor. An
-/// install pinned at the newest root still holds packages the clerks before
-/// it signed, but those roots come from the mirror.
+/// The chain from the root just before `anchor`, if the mirror's chain passes
+/// through `anchor` byte for byte and that root is vouched for by the anchor,
+/// so packages the previous clerk signed stay trusted. No further back: a
+/// signature list is covered by no signature, so only the pinned anchor's can
+/// vouch, and a mirror can append a rogue key's signature to any older root.
 fn full_chain_through(url: &str, anchor: &[u8]) -> Option<Vec<Vec<u8>>> {
     let cache = pkg_fetch_blob::MetadataCache::new(super::cache::metadata_dir());
-    let chain = pkg_fetch_blob::fetch_root_chain_cached(url, &cache).ok()?;
+    let mut chain = pkg_fetch_blob::fetch_root_chain_cached(url, &cache).ok()?;
     let at = chain.iter().position(|r| r.as_slice() == anchor)?;
-    (0..at).all(|k| vouched_by_successor(&chain[k], &chain[k + 1])).then_some(chain)
+    if at == 0 {
+        return Some(chain);
+    }
+    vouched_by_successor(&chain[at - 1], &chain[at]).then(|| chain.split_off(at - 1))
 }
 
 /// Every key `older`'s root role lists signed `newer`. Forward verification
@@ -332,6 +336,29 @@ mod tests {
         let (_tmp, cfg) = url_repo(mirror(1, vec![f1, f2, chain[2].clone()]), &chain[2]);
         let keys = targets_keys(&cfg).unwrap();
         assert!(!keys.contains(&hex(9)), "rogue key trusted: {keys:?}");
+    }
+
+    /// S1 of the 2026-10-27 review: a rogue v1 in front of the genuine v2
+    /// with the rogue's signature appended, ahead of a v3 anchor. v2's body
+    /// is real, but its signature list is not covered by any signature.
+    #[test]
+    fn a_signature_appended_to_a_real_root_vouches_for_nothing() {
+        let chain = rotated();
+        let rogue = signer(9);
+        let f1 = root(1, &rogue, &rogue, &[&rogue]);
+        let f2 = rogue.cosign(pkg_tuf::Signed::<Root>::parse(&chain[1]).unwrap()).unwrap();
+        let f2 = f2.to_json_bytes().unwrap();
+        let (_tmp, cfg) = url_repo(mirror(1, vec![f1, f2, chain[2].clone()]), &chain[2]);
+        let keys = targets_keys(&cfg).unwrap();
+        assert!(!keys.contains(&hex(9)), "rogue key trusted: {keys:?}");
+        assert_eq!(keys, sorted(vec![hex(3), hex(4)]));
+    }
+
+    #[test]
+    fn a_url_repo_pinned_at_v3_trusts_back_to_v2_only() {
+        let chain = rotated();
+        let (_tmp, cfg) = url_repo(mirror(1, chain.clone()), &chain[2]);
+        assert_eq!(targets_keys(&cfg).unwrap(), sorted(vec![hex(3), hex(4)]));
     }
 
     fn forged_v1(signers: &[&Signer]) -> Vec<u8> {
