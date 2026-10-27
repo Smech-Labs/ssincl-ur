@@ -116,7 +116,7 @@ pub fn run_at(
     plan_fields.insert("untouched".into(), untouched.into());
 
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
-    let manifests = crate::common::full_manifests::FullManifests::new(ctx, index)?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, index)?.trusting(&args.trust)?;
     super::upgrade::apply_goals_with(
         ctx,
         index,

@@ -52,6 +52,7 @@ impl World {
             specs: specs.iter().map(|s| s.to_string()).collect(),
             dry_run: false,
             force: false,
+            trust: Default::default(),
         };
         pkg_cli::cmd::install::run_at(&self.ctx(), args, &self.rootfs, &self.proc_dir)
             .unwrap_or_else(|e| panic!("install {specs:?}: {e}"));

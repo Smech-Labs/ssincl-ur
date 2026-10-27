@@ -7,7 +7,7 @@ pkg-rollback - return the installed set to a recorded transaction
 
 # SYNOPSIS
 
-`pkg rollback` [`--to` *N*] [`--transient`] [`--dry-run`] [`--force`]
+`pkg rollback` [`--to` *N*] [`--transient`] [`--dry-run`] [`--force`] [`--trust-key` *hex*]...
 
 # DESCRIPTION
 
@@ -83,6 +83,11 @@ A rollback refuses, and changes nothing, when:
 **A build no repository serves**
 :   Each one is named, before anything changes.
 
+**A build signed by a retired key**
+:   The target holds a build signed by a key retired before this system's
+    anchor, such as the Sandcastle keys from before 2026-10-03. Name that
+    key with `--trust-key` to roll back anyway.
+
 **A pin is in the way**
 :   A local pin, other than an earlier rollback's that this one undoes, holds
     a name at a different build than the target.
@@ -104,6 +109,16 @@ A rollback refuses, and changes nothing, when:
 `--force`
 :   Push past removal blockers: a running process that maps an outgoing file,
     a kernel module that's loaded. Never past a pin.
+
+`--trust-key` *hex*, `--trust-key-file` *path*
+:   Also accept a manifest signed by this key, for this run only. Both
+    repeat; the file holds one key per line, `#` comments allowed. A
+    repository's packages are trusted only when a key its root chain enrolls
+    from this system's anchor on signed them, so a build signed by a key
+    retired before the anchor is refused; a rollback past a key rotation, or
+    an older version by name, reaches such builds. Copy the key from the
+    project's published key list, never from the repository. Nothing is
+    written, and the output says which key was trusted.
 
 All global options apply; see pkg(1).
 

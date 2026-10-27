@@ -76,7 +76,7 @@ pub fn run_at(
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     // The index above carries no file lists; the engine takes those, and the
     // canonical bytes it identifies a package by, from here.
-    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?.trusting(&args.trust)?;
     let engine = pkg_install::Engine::open_full(
         &ctx.state_root,
         &repo_idx,

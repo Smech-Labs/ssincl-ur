@@ -7,9 +7,9 @@ pkg-install - install packages and sets
 
 # SYNOPSIS
 
-`pkg install` [`--dry-run`] [`--force`] *spec* [*spec*...]
+`pkg install` [`--dry-run`] [`--force`] [`--trust-key` *hex*]... *spec* [*spec*...]
 
-`pkg add` [`--dry-run`] [`--force`] *spec* [*spec*...]
+`pkg add` [`--dry-run`] [`--force`] [`--trust-key` *hex*]... *spec* [*spec*...]
 
 # DESCRIPTION
 
@@ -79,6 +79,16 @@ and passing it makes the command ask for confirmation.
 :   I know, do it anyway. Proceeds past an unsatisfiable dependency and past a
     GC blocker on a removal; see above. Not past a pin, and not to a package
     that doesn't exist.
+
+`--trust-key` *hex*, `--trust-key-file` *path*
+:   Also accept a manifest signed by this key, for this run only. Both
+    repeat; the file holds one key per line, `#` comments allowed. A
+    repository's packages are trusted only when a key its root chain enrolls
+    from this system's anchor on signed them, so a build signed by a key
+    retired before the anchor is refused; a rollback past a key rotation, or
+    an older version by name, reaches such builds. Copy the key from the
+    project's published key list, never from the repository. Nothing is
+    written, and the output says which key was trusted.
 
 All global options apply; see pkg(1).
 

@@ -32,6 +32,12 @@ Options:
           - sets:  Rows an installed set names collapse into one `+set` row
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
 
+      --trust-key <HEX>
+          Hex-encoded Ed25519 public key a manifest may be signed with, for this run only. Repeatable. For a build signed by a key retired before this system's anchor, as a rollback past a key rotation reaches; copy it from the project's published key list, never from the repo. Nothing is written.
+
+      --trust-key-file <PATH>
+          File of trust keys, one per line, for this run only. Repeatable.
+
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 

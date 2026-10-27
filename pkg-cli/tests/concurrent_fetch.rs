@@ -254,6 +254,7 @@ fn an_installs_payloads_are_pulled_together() {
         specs: vec!["alpha".into(), "beta".into()],
         dry_run: false,
         force: false,
+        trust: Default::default(),
     };
     pkg_cli::cmd::install::run_at(&ctx, args, &rootfs, &proc_dir).expect("install");
     assert_eq!(server.stranded(), Vec::<String>::new(), "{:?}", server.paths());

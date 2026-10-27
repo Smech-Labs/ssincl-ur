@@ -6,10 +6,10 @@ pkg\-upgrade \- converge the installed set onto what the chain pins
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg upgrade\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-provisional\f[R]] [\f[CR]\-\-keep\-staged\f[R]] [\f[CR]\-\-force\f[R]]
+\f[CR]pkg upgrade\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-provisional\f[R]] [\f[CR]\-\-keep\-staged\f[R]] [\f[CR]\-\-force\f[R]] [\f[CR]\-\-trust\-key\f[R] \f[I]hex\f[R]]\.\.\.
 [\f[I]name\f[R]\.\.\.]
 .PP
-\f[CR]pkg upgrade\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-keep\-staged\f[R]] [\f[CR]\-\-force\f[R]] \f[CR]\-\-to\f[R] \f[I]file\f[R]
+\f[CR]pkg upgrade\f[R] [\f[CR]\-\-dry\-run\f[R]] [\f[CR]\-\-keep\-staged\f[R]] [\f[CR]\-\-force\f[R]] [\f[CR]\-\-trust\-key\f[R] \f[I]hex\f[R]]\.\.\. \f[CR]\-\-to\f[R] \f[I]file\f[R]
 
 .SH "DESCRIPTION"
 .PP
@@ -224,6 +224,16 @@ file, an installed binary still needs a soname, a kernel module is loaded\.
 It won't install a package that doesn't exist, and it won't break a pin\.
 Everything it overrides is reported, never silenced, and passing it makes
 the command ask for confirmation\.
+.TP
+\f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]hex\f[B], \f[CB]\-\-trust\-key\-file\f[B] \f[BI]path\f[B]\f[R]
+Also accept a manifest signed by this key, for this run only\. Both
+repeat; the file holds one key per line, \f[CR]#\f[R] comments allowed\. A
+repository's packages are trusted only when a key its root chain enrolls
+from this system's anchor on signed them, so a build signed by a key
+retired before the anchor is refused; a rollback past a key rotation, or
+an older version by name, reaches such builds\. Copy the key from the
+project's published key list, never from the repository\. Nothing is
+written, and the output says which key was trusted\.
 .PP
 All global options apply; see pkg(1)\.
 

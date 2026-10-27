@@ -1076,6 +1076,12 @@ fn fs_extra_copy(from: &Path, to: &Path) {
 /// online key, v2 an offline root key and a clerk, co-signed by the v1 key.
 /// Returns the fixture and the sha256 of 1.root.json and 2.root.json.
 fn rotated(name: &str) -> (Fixture, String, String) {
+    let (fx, v1, v2, _) = rotated_keyed(name);
+    (fx, v1, v2)
+}
+
+/// [`rotated`], also returning the v1 key that signed `hi`.
+fn rotated_keyed(name: &str) -> (Fixture, String, String, String) {
     let tmp = tempfile::tempdir().unwrap();
     let serve_root = tmp.path().join("srv");
     let repo_root = serve_root.join(name);
@@ -1090,7 +1096,7 @@ fn rotated(name: &str) -> (Fixture, String, String) {
     let v1 = rotate_to(&repo_root, &online.tuf, 2);
     let fx = serve(tmp, serve_root);
     let v2 = sha256_hex(&std::fs::read(repo_root.join("metadata/2.root.json")).unwrap());
-    (fx, v1, v2)
+    (fx, v1, v2, online.public_hex())
 }
 
 /// Install `version` naming a fresh offline root and clerk, signed by them and
@@ -1129,6 +1135,21 @@ fn a_retired_clerks_packages_are_refused_once_pinned_past_it() {
     let out = fx.pkg(&["install", "hi"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     assert!(stderr(&out).contains("hi/bin 1.0.0-1 is signed by"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--trust-key"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_trust_key_admits_a_retired_clerks_build_for_one_run() {
+    let (fx, _, v2, old) = rotated_keyed("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["install", "--dry-run", "hi", "--trust-key", &old]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("for this run only (--trust-key)"), "{}", stderr(&out));
+    let out = fx.pkg(&["install", "--dry-run", "hi"]);
+    assert!(!out.status.success(), "the key outlived its run: {}", stdout(&out));
+    let out = fx.pkg(&["install", "--dry-run", "hi", "--trust-key", &"ab".repeat(32)]);
+    assert!(!out.status.success(), "an unrelated key admitted it: {}", stdout(&out));
 }
 
 #[test]

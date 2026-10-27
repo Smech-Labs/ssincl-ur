@@ -34,6 +34,8 @@ pub struct FullManifests<'a> {
     srcs: Vec<(String, RepoSrc)>,
     /// Per `srcs` entry, loaded on first use: the chain walk is a few GETs.
     keys: Vec<OnceLock<Result<BTreeSet<String>, String>>>,
+    /// `--trust-key`: trusted for this run beyond every repo's chain.
+    extra: BTreeSet<String>,
     reported: Mutex<BTreeSet<String>>,
 }
 
@@ -45,9 +47,20 @@ impl<'a> FullManifests<'a> {
         Ok(Self {
             heads,
             keys: srcs.iter().map(|_| OnceLock::new()).collect(),
+            extra: BTreeSet::new(),
             srcs,
             reported: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    /// Also accept manifests signed by the keys `args` names, for this run.
+    pub fn trusting(mut self, args: &crate::cli::RunTrustArgs) -> Result<Self, Error> {
+        let mut hex = args.trust_key.clone();
+        for path in &args.trust_key_file {
+            hex.extend(crate::common::signers::read_key_file(path)?);
+        }
+        self.extra = crate::common::signers::canonical_keys(&hex, Error::InvalidArg)?.into_iter().collect();
+        Ok(self)
     }
 
     /// The keys `srcs[i]`'s root chain enrolled for targets, walked once.
@@ -79,9 +92,14 @@ impl<'a> FullManifests<'a> {
         let key_hex = m.signature.public_key.to_ascii_lowercase();
         if !keys.contains(&key_hex) {
             let short = &key_hex[..16.min(key_hex.len())];
-            return Some(format!(
-                "{who} is signed by {short}, which {name}'s root chain never enrolled"
-            ));
+            if !self.extra.contains(&key_hex) {
+                return Some(format!(
+                    "{who} is signed by {short}, which {name}'s root chain does not enroll from \
+                     this system's anchor on. A build signed by a key retired before the anchor \
+                     installs only with --trust-key <hex>, for one run"
+                ));
+            }
+            self.note(format!("trusting {short} for this run only (--trust-key), first for {who}"), &key_hex);
         }
         let checked = pkg_sign::decode_pubkey(&key_hex)
             .map_err(|e| format!("unreadable signing key: {e}"))
@@ -91,6 +109,15 @@ impl<'a> FullManifests<'a> {
                 pkg_sign::verify(&key, m, &sig).map_err(|e| format!("signature INVALID: {e}"))
             });
         checked.err().map(|e| format!("{who}: {e}"))
+    }
+
+    /// Say once per key that a manifest was taken on a `--trust-key`.
+    fn note(&self, what: String, key_hex: &str) {
+        let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.insert(format!("trust-key {key_hex}")) {
+            crate::common::progress::clear();
+            eprintln!("note: {what}");
+        }
     }
 
     /// Say once per manifest why it was refused; the engine then fails on

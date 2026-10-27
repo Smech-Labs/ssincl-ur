@@ -717,6 +717,26 @@ pub struct RollbackArgs {
                 outgoing file, a module is loaded). Never past a pin."
     )]
     pub force: bool,
+    #[command(flatten)]
+    pub trust: RunTrustArgs,
+}
+
+/// Keys a manifest may be signed with for this one run, beyond those its
+/// repo's root chain enrolls from the pinned anchor on.
+#[derive(Args, Debug, Clone, Default)]
+pub struct RunTrustArgs {
+    #[arg(
+        long,
+        value_name = "HEX",
+        help = "Hex-encoded Ed25519 public key a manifest may be signed with, \
+                for this run only. Repeatable. For a build signed by a key \
+                retired before this system's anchor, as a rollback past a key \
+                rotation reaches; copy it from the project's published key \
+                list, never from the repo. Nothing is written."
+    )]
+    pub trust_key: Vec<String>,
+    #[arg(long, value_name = "PATH", help = "File of trust keys, one per line, for this run only. Repeatable.")]
+    pub trust_key_file: Vec<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -782,6 +802,8 @@ pub struct InstallArgs {
                 never silenced -- and passing it makes the command confirm."
     )]
     pub force: bool,
+    #[command(flatten)]
+    pub trust: RunTrustArgs,
 }
 
 #[derive(Args, Debug)]
@@ -880,6 +902,8 @@ pub struct UpgradeArgs {
                 refused, never replaced"
     )]
     pub to: Option<PathBuf>,
+    #[command(flatten)]
+    pub trust: RunTrustArgs,
 }
 
 #[derive(Args, Debug)]

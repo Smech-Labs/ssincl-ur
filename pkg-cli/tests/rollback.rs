@@ -133,13 +133,14 @@ impl World {
             provisional: false,
             force: false,
             keep_staged: false,
+            trust: Default::default(),
         };
         pkg_cli::cmd::upgrade_to::run_at(&self.ctx(), &args, &file, &self.rootfs, &self.proc_dir)
             .unwrap_or_else(|e| panic!("converge {keys:?}: {e}"));
     }
 
     fn rollback(&self, to: Option<u64>, transient: bool) -> Result<(), pkg_cli::cmd::Error> {
-        let args = RollbackArgs { to, transient, dry_run: false, force: false };
+        let args = RollbackArgs { to, transient, dry_run: false, force: false, trust: Default::default() };
         pkg_cli::cmd::rollback::run_at(&self.ctx(), args, &self.rootfs, &self.proc_dir)
     }
 

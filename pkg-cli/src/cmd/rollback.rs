@@ -153,7 +153,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         Ok(super::upgrade::JsonFields::new())
     };
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
-    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &located.index)?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &located.index)?.trusting(&args.trust)?;
     let run = super::upgrade::ApplyRun {
         dry_run: args.dry_run,
         force: args.force,

@@ -47,7 +47,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
 
     let repo_idx = chain.shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
-    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
+    let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?.trusting(&args.trust)?;
     let mut plan_fields = JsonFields::new();
     plan_fields.insert(
         "held_by_pin".into(),

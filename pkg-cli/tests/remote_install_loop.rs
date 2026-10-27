@@ -544,5 +544,5 @@ fn a_manifest_signed_by_a_key_the_chain_never_enrolled_is_refused() {
     assert!(!out.status.success(), "a manifest from an unenrolled key installed: {err}");
     let short = &stranger.public_hex()[..16];
     assert!(err.contains(&format!("stray/bin 1.0.0-1 is signed by {short}")), "{err}");
-    assert!(err.contains("root chain never enrolled"), "{err}");
+    assert!(err.contains("does not enroll from this system's anchor on"), "{err}");
 }

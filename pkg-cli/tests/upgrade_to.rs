@@ -394,6 +394,7 @@ impl World {
             provisional: false,
             force,
             keep_staged: false,
+            trust: Default::default(),
         };
         pkg_cli::cmd::upgrade_to::run_at(&self.ctx(), &args, file, &self.rootfs, &self.proc_dir)
     }

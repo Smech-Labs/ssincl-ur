@@ -52,10 +52,16 @@ Options:
           
           [default: /var/lib/pkg]
 
+      --trust-key <HEX>
+          Hex-encoded Ed25519 public key a manifest may be signed with, for this run only. Repeatable. For a build signed by a key retired before this system's anchor, as a rollback past a key rotation reaches; copy it from the project's published key list, never from the repo. Nothing is written.
+
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
           
           [default: /var/lib/pkg/repo]
+
+      --trust-key-file <PATH>
+          File of trust keys, one per line, for this run only. Repeatable.
 
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
