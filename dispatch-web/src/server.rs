@@ -28,7 +28,8 @@ use crate::upstreams::{
 use crate::designer::{
     LocalDesigner, load_candidates as load_designer_candidates,
     load_run_index as load_designer_run_index,
-    load_target_detail as load_designer_target_detail, load_view as load_designer_view,
+    attach_baselines, load_target_detail as load_designer_target_detail,
+    load_view as load_designer_view,
 };
 use crate::error::Error;
 use crate::package_tests::{LocalTests, load_tests_view};
@@ -1054,6 +1055,7 @@ async fn serve_local_designer(State(ld): State<LocalDesigner>) -> Response {
         };
         match load_designer_view(journal) {
             Ok(mut v) => {
+                attach_baselines(&mut v, journal, ld.topology_path.as_deref().map(|p| p.as_path()));
                 if let Some(root) = ld.closures_root.as_deref() {
                     let names: Vec<String> =
                         v.closures.iter().map(|c| c.name.clone()).collect();

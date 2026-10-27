@@ -142,6 +142,20 @@ pub struct TargetView {
     /// yet, or when the recipe doesn't parse.
     pub version: Option<String>,
     pub release: Option<u32>,
+    /// What this target's registry holds under the same name, filled by
+    /// [`attach_baselines`] for live targets so the SPA can mark what a
+    /// candidate changes. Absent when the registry is unresolvable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
+}
+
+/// The canonical recipe a candidate is compared against: none at all
+/// (a new package) or the registry's current version and release.
+#[derive(Debug, Serialize, PartialEq, Eq, Clone)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Baseline {
+    New,
+    Update { version: String, release: i64 },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -176,6 +190,9 @@ pub struct ProposalView {
     /// Parent closure name resolved from the target's `closure_id`.
     /// `None` only when the join misses (orphan target row).
     pub closure_name: Option<String>,
+    /// See [`TargetView::baseline`]; only the main view fills it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Baseline>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -826,6 +843,52 @@ fn canonical_recipe_nvr(
     })
 }
 
+fn baseline_for(topology: &Topology, name: &str, registry: Option<&str>) -> Option<Baseline> {
+    Some(match classify_recipe_kind(topology, name, registry)?.as_str() {
+        "new" => Baseline::New,
+        _ => {
+            let nvr = canonical_recipe_nvr(topology, name, registry)?;
+            Baseline::Update { version: nvr.version, release: nvr.release }
+        }
+    })
+}
+
+/// Fill `baseline` on every live target and every listed proposal,
+/// against its closure's registry (else the instance default). Promoted
+/// and abandoned targets are skipped: once promoted the baseline is the
+/// candidate itself, so there is nothing left to mark.
+pub fn attach_baselines(view: &mut DesignerView, journal_path: &Path, topology_path: Option<&Path>) {
+    let topology = crate::topology::read(topology_path);
+    let default = default_registry_name(journal_path, &topology);
+    let mut cache: std::collections::HashMap<(Option<String>, String), Option<Baseline>> =
+        std::collections::HashMap::new();
+    let mut lookup = |registry: Option<&str>, name: &str| {
+        let registry = registry.map(str::to_string).or_else(|| default.clone());
+        cache
+            .entry((registry.clone(), name.to_string()))
+            .or_insert_with(|| baseline_for(&topology, name, registry.as_deref()))
+            .clone()
+    };
+    let mut closure_registry: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for c in view.closures.iter_mut() {
+        closure_registry.insert(c.name.clone(), c.registry.clone());
+        for t in c.targets.iter_mut() {
+            if t.state != "promoted" && t.state != "abandoned" {
+                t.baseline = lookup(c.registry.as_deref(), &t.name);
+            }
+        }
+    }
+    for p in view.pending_proposals.iter_mut().chain(view.recent_proposal_decisions.iter_mut()) {
+        let Some(name) = p.target_name.as_deref() else { continue };
+        let registry = p
+            .closure_name
+            .as_ref()
+            .and_then(|c| closure_registry.get(c).cloned().flatten());
+        p.baseline = lookup(registry.as_deref(), name);
+    }
+}
+
 /// The registry (== repo, 1:1) a closure's promotions land in, for the
 /// dispatcher baseline query. The closure's explicit `registry` column
 /// wins; otherwise the instance default, resolved the way designer
@@ -1299,6 +1362,7 @@ fn load_targets_grouped(
             pending_proposal_id: row.get(9)?,
             version,
             release,
+            baseline: None,
         };
         Ok((closure_id, target))
     })?;
@@ -1436,6 +1500,7 @@ fn proposal_from_row(row: &rusqlite::Row<'_>, decided: bool) -> rusqlite::Result
         target_version,
         target_release,
         closure_name: row.get(11)?,
+        baseline: None,
     })
 }
 
@@ -2963,6 +3028,41 @@ release = 1
             Some("update"),
             "recipes/patch exists in the canonical tree -> update"
         );
+    }
+
+    #[test]
+    fn attach_baselines_marks_new_and_canonical_versions() {
+        let (tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state)
+                     VALUES ('t1', 'c1', 'patch', 'proposed'), ('t2', 'c1', 'fresh', 'building'),
+                            ('t3', 'c1', 'done', 'promoted');
+                 INSERT INTO proposals VALUES ('p1', 't1', 'a1', 'r', 'pending', 't0', NULL, NULL, NULL);",
+            )
+            .unwrap();
+        }
+        let canon = tmp.path().join("canon");
+        for name in ["patch", "done"] {
+            std::fs::create_dir_all(canon.join("recipes").join(name)).unwrap();
+            std::fs::write(
+                canon.join("recipes").join(name).join("recipe.toml"),
+                format!("[recipe]\nname = \"{name}\"\nversion = \"2.7\"\nrelease = 3\n"),
+            )
+            .unwrap();
+        }
+        write_topology(&p, &[("base", canon.to_str().unwrap())]);
+        let mut v = load_view(&p).unwrap();
+        attach_baselines(&mut v, &p, Some(&topology_beside(&p)));
+        let by_name: std::collections::HashMap<&str, &TargetView> =
+            v.closures[0].targets.iter().map(|t| (t.name.as_str(), t)).collect();
+        let patch = Some(Baseline::Update { version: "2.7".into(), release: 3 });
+        assert_eq!(by_name["patch"].baseline, patch);
+        assert_eq!(by_name["fresh"].baseline, Some(Baseline::New));
+        assert_eq!(by_name["done"].baseline, None, "promoted targets are skipped");
+        assert_eq!(v.pending_proposals[0].baseline, patch);
     }
 
     #[test]

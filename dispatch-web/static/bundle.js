@@ -8275,7 +8275,7 @@
       c.stage_mode,
       (c.targets || []).map((t) => [
         t.id, t.state, t.pending_proposal_id, t.blocked_on, t.version, t.release,
-        t.attempts_used, t.topo_rank, t.has_recipe_path,
+        t.baseline, t.attempts_used, t.topo_rank, t.has_recipe_path,
       ]),
     ]);
   }
@@ -9051,12 +9051,7 @@
                 ),
               )
             : h("td", { class: "empty", title: "no recipe_path -- auto-seeded stub" }, "stub");
-          // Surface name as name-version-release when the recipe
-          // is parseable, so the operator can tell which patch
-          // (e.g. patch-2.8-3) is in flight. Bare name otherwise.
-          const label = (t.version != null && t.release != null)
-            ? `${t.name}-${t.version}-${t.release}`
-            : t.name;
+          const label = nvrChangeLabel(t.name, t.version, t.release, t.baseline);
           return h(
             "tr",
             { "data-target-id": t.id, "data-name": t.name, "data-state": t.state },
@@ -9108,6 +9103,29 @@
       return h("a", { class: "id-target", href: targetHref(row.target_id) }, label);
     }
     return h("span", { class: "id-target" }, label);
+  }
+
+  // name-version-release with the part that differs from the registry's
+  // baseline marked: the name for a new package, V-R for a version move,
+  // R alone for a rebuild. Bare name when the recipe does not parse.
+  function nvrChangeLabel(name, version, release, baseline) {
+    let hl = null;
+    if (baseline && baseline.kind === "new") hl = "n";
+    else if (baseline && version != null && release != null) {
+      if (String(baseline.version) !== String(version)) hl = "vr";
+      else if (String(baseline.release) !== String(release)) hl = "r";
+    }
+    const mark = (on, text) => (on ? h("span", { class: "nvr-hl" }, text) : text);
+    if (version == null || release == null) return h("span", null, mark(hl === "n", name));
+    return h(
+      "span",
+      null,
+      mark(hl === "n", name),
+      "-",
+      hl === "vr"
+        ? mark(true, `${version}-${release}`)
+        : h("span", null, String(version), "-", mark(hl === "r", String(release))),
+    );
   }
 
   function designerTargetLabel(row) {
@@ -9180,7 +9198,12 @@
             h("td", { class: "actions" }, actionCell),
             h("td", null, fmtAgo(p.decided_at || p.created_at)),
             h("td", { title: targetTitle },
-              targetCellLink(p, designerTargetLabel(p)),
+              targetCellLink(
+                p,
+                p.target_name
+                  ? nvrChangeLabel(p.target_name, p.target_version, p.target_release, p.baseline)
+                  : designerTargetLabel(p),
+              ),
             ),
             h(
               "td",
