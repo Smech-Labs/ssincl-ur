@@ -173,12 +173,13 @@ signed by every key that built something it still publishes. So its file lists
 them all, and a rotation is one appended line.
 
 A repository that names neither trusts every key its own verified root chain
-ever enrolled for the targets role. For a `path` repository that walk starts
-at *metadata/1.root.json*. For a `url` repository it starts at the first
-published root when that chain passes through the `tuf_root` anchor, and at
-the anchor otherwise. That way a clerk rotation needs no edit, and packages a
-retired clerk signed stay composable. The catch: a key revoked for compromise
-is trusted too. If that matters to you, name the keys explicitly.
+enrolled for the targets role. For a `path` repository that walk starts at
+*metadata/1.root.json*. For a `url` repository it starts at the `tuf_root`
+anchor and never looks at older roots. That way a clerk rotation needs no
+edit, and packages a retired clerk signed stay composable as long as the
+anchor predates that clerk. The catch: a key revoked for compromise is
+trusted too, until the anchor moves past it. If that matters to you, name
+the keys explicitly.
 
 With no `[[repos]]` at all, the command line's chain is walked the same way.
 `--trust-key` on the command line adds to all of this. If the whole lot comes

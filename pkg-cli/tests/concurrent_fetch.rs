@@ -210,9 +210,8 @@ fn a_plans_manifests_are_asked_for_together() {
     assert_eq!(world.server.stranded(), Vec::<String>::new(), "{:?}", world.server.paths());
 }
 
-// Which keys may sign a repo's packages comes from its whole root chain, and
-// a published root never changes: a second install asks only whether there
-// is a newer one.
+// Which keys may sign a repo's packages comes from the root chain walked
+// forward from the pinned anchor, so no install asks for a root before it.
 #[test]
 fn a_second_install_walks_no_root_it_already_holds() {
     let world = World::new(&[]);

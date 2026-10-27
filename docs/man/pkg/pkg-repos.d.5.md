@@ -157,14 +157,11 @@ That's why `pkg repo add` pins the newest root it can reach and never
 *1.root.json*: a machine anchored at an old root would trust whatever a
 long-retired root key signs as its successor.
 
-Composing an image is the one place that looks further back. When
-pkg-compose(1) uses a configured repository and names no signing key for it,
-it trusts every key that repository's chain ever enrolled to sign packages,
-since packages signed by an earlier key are still published. So it walks the
-chain from *1.root.json*, but uses that walk only when it passes through this
-anchor byte for byte. A mirror without the older roots, or a chain that
-misses the anchor, leaves the walk starting at the anchor, like everywhere
-else.
+The keys a repository may sign packages with come from the same walk: every
+key a root from this anchor on enrolled. Roots older than the anchor are
+never used, because only the mirror vouches for them. So a package signed by
+a key retired before this anchor is refused, both when installing it and when
+pkg-compose(1) uses this repository without naming its keys.
 
 # EXAMPLES
 

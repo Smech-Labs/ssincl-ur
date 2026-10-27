@@ -1120,15 +1120,15 @@ fn json(out: &std::process::Output) -> serde_json::Value {
 }
 
 #[test]
-fn a_retired_clerks_packages_still_install_once_pinned_past_it() {
+fn a_retired_clerks_packages_are_refused_once_pinned_past_it() {
     // `hi` was signed by the v1 online key; v2 enrolled a new clerk. The
-    // client pins v2, so only the walk from 1.root.json still trusts v1.
+    // client pins v2, and roots before the anchor bring no keys.
     let (fx, _, v2) = rotated("Common");
     let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let out = fx.pkg(&["install", "--dry-run", "hi"]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert!(stdout(&out).contains("hi"), "{}", stdout(&out));
+    let out = fx.pkg(&["install", "hi"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("hi/bin 1.0.0-1 is signed by"), "{}", stderr(&out));
 }
 
 #[test]
