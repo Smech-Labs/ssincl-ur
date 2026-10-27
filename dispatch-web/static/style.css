@@ -2517,7 +2517,7 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
 .diff-badge.upd { background: #fff7e6; color: var(--running); border: 1px solid #f0e0b8; }
 
 .vr-delta { font-family: var(--mono); color: var(--fg-mute); }
-.nvr-hl { color: color-mix(in srgb, currentColor 55%, black); text-decoration: underline; }
+.nvr-hl { color: #3d246a; text-decoration: underline; }
 .vr-delta .vr-hl { color: var(--fg); font-weight: 700; background: #fff2c2; padding: 0 0.15em; border-radius: 2px; }
 
 .review-fromto { display: flex; gap: 1em; flex-wrap: wrap; margin: 0.6em 0; }
