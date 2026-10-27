@@ -226,9 +226,10 @@ async function main() {
   has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
   has(t, "requested", "#/cve exposure bump state");
   t = (await render(win, "#/reproducibility")).textContent;
-  has(t, "1 open, 2 cleared", "#/reproducibility findings heading");
+  has(t, "1 open, 3 cleared", "#/reproducibility findings heading");
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");
   has(t, "removed from pins", "#/reproducibility unpinned clearing");
+  has(t, "own rebuild (harness miss)", "#/reproducibility harness-miss clearing");
   t = (await render(win, "#/closures/common-bumps")).textContent;
   has(
     t,

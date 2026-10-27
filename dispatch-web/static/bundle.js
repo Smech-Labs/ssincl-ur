@@ -7236,11 +7236,13 @@
                 h(
                   "td",
                   by ? { title: `${by.record} (run ${by.run_id})` } : null,
-                  by
-                    ? reproBuildLink(f.name, by.version, by.release, `${by.version}-${by.release}`)
-                    : c
-                      ? h("span", { class: "muted" }, "removed from pins")
-                      : "--",
+                  by && by.record === f.record
+                    ? h("span", { class: "muted" }, "own rebuild (harness miss)")
+                    : by
+                      ? reproBuildLink(f.name, by.version, by.release, `${by.version}-${by.release}`)
+                      : c
+                        ? h("span", { class: "muted" }, "removed from pins")
+                        : "--",
                 ),
                 h("td", null, by ? `${by.reproduced} of ${by.rebuilds}` : "--"),
                 h(

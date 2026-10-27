@@ -53,6 +53,29 @@
      "reproduced": 5
     }
    }
+  },
+  {
+   "record": "1ba4659cf41ea1aae86b984fc9d17e924df5f76c316a44d8914a728e805d6ec9",
+   "name": "udisks2",
+   "version": "2.11.2",
+   "release": 3,
+   "arch": "x86_64",
+   "verdict": "diverged",
+   "found_at": "2026-10-09T04:28:53Z",
+   "found_run_id": "01M4FEGKVBD0AX7JV84XPJJQKB",
+   "rebuilds": 32,
+   "failures": 1,
+   "cleared": {
+    "at": "2026-10-09T10:33:32Z",
+    "superseded_by": {
+     "record": "1ba4659cf41ea1aae86b984fc9d17e924df5f76c316a44d8914a728e805d6ec9",
+     "version": "2.11.2",
+     "release": 3,
+     "run_id": "01M4FZ3T8R2N6W4Y1Q5V7X9B0C",
+     "rebuilds": 32,
+     "reproduced": 31
+    }
+   }
   }
  ]
 }
