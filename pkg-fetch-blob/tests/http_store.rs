@@ -24,8 +24,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// the server thread on drop.
 struct StubServer {
     base_url: String,
-    /// Every path asked for, in arrival order.
-    hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     _shutdown: mpsc::Sender<()>,
 }
 
@@ -39,8 +37,6 @@ impl StubServer {
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let routes: Vec<(String, u16, Vec<u8>)> = routes.into_iter().collect();
         let (tx, rx) = mpsc::channel::<()>();
-        let hits = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
-        let log = hits.clone();
         thread::spawn(move || {
             loop {
                 if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
@@ -53,7 +49,6 @@ impl StubServer {
                             continue;
                         }
                         let url = req.url().to_string();
-                        log.lock().unwrap().push(url.clone());
                         let hit = routes.iter().find(|(p, _, _)| p == &url);
                         match hit {
                             Some((_, 200, body)) => {
@@ -74,13 +69,8 @@ impl StubServer {
         });
         Self {
             base_url,
-            hits,
             _shutdown: tx,
         }
-    }
-
-    fn take_hits(&self) -> Vec<String> {
-        std::mem::take(&mut *self.hits.lock().unwrap())
     }
 }
 
@@ -543,98 +533,6 @@ mod root_chain {
         let server = serve(&roots);
         let e = pkg_fetch_blob::fetch_root_chain(&server.base_url).unwrap_err().to_string();
         assert!(e.contains("2.root.json does not continue the chain"), "{e}");
-    }
-
-    // Roots never change once published, so a second walk asks only whether
-    // there is a newer one.
-    #[test]
-    fn a_cached_walk_asks_only_past_the_newest_root() {
-        let roots = rotated();
-        let server = serve(&roots);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        let walk = || pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[2]).unwrap();
-        assert_eq!(walk(), roots);
-        server.take_hits();
-        assert_eq!(walk(), roots);
-        assert_eq!(server.take_hits(), ["/metadata/4.root.json"]);
-    }
-
-    #[test]
-    fn a_rotation_past_the_cached_roots_is_still_walked() {
-        let roots = rotated();
-        let server = serve(&roots);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        cache.store_root(&server.base_url, 1, &roots[0]);
-        cache.store_root(&server.base_url, 2, &roots[1]);
-        let got = pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[2]).unwrap();
-        assert_eq!(got, roots);
-        assert_eq!(server.take_hits(), ["/metadata/3.root.json", "/metadata/4.root.json"]);
-    }
-
-    // The cache directory is not signed; a held root is only as good as the
-    // predecessor that verifies it.
-    #[test]
-    fn a_held_root_that_does_not_verify_is_fetched_again() {
-        let roots = rotated();
-        let server = serve(&roots);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        let rogue = signer(9);
-        cache.store_root(&server.base_url, 1, &roots[0]);
-        cache.store_root(&server.base_url, 2, &root(2, &rogue, &rogue, &[&rogue]));
-        let got = pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[2]).unwrap();
-        assert_eq!(got, roots);
-        assert_eq!(cache.load_root(&server.base_url, 2).unwrap(), roots[1]);
-    }
-
-    /// A chain from other keys, as a repo recreated at the same URL has.
-    fn other_chain() -> Vec<Vec<u8>> {
-        let (k, c) = (signer(5), signer(6));
-        vec![root(1, &k, &k, &[&k]), root(2, &k, &c, &[&k]), root(3, &k, &k, &[&k])]
-    }
-
-    // S2 of the 2026-10-27 review: a held v1 that only signs itself was
-    // kept forever, and the chain never reached the anchor again.
-    #[test]
-    fn a_forged_held_v1_is_forgotten_and_fetched_again() {
-        let roots = rotated();
-        let server = serve(&roots);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        let rogue = signer(9);
-        cache.store_root(&server.base_url, 1, &root(1, &rogue, &rogue, &[&rogue]));
-        let got = pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[1]).unwrap();
-        assert_eq!(got, roots);
-        assert_eq!(cache.load_root(&server.base_url, 1).unwrap(), roots[0]);
-    }
-
-    #[test]
-    fn a_repo_recreated_with_more_roots_is_walked_afresh() {
-        let roots = rotated();
-        let server = serve(&roots);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        for (i, b) in other_chain()[..2].iter().enumerate() {
-            cache.store_root(&server.base_url, i as u64 + 1, b);
-        }
-        let got = pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[2]).unwrap();
-        assert_eq!(got, roots);
-    }
-
-    #[test]
-    fn a_repo_recreated_with_fewer_roots_is_walked_afresh() {
-        let roots = rotated();
-        let server = serve(&roots[..2]);
-        let dir = tempfile::tempdir().unwrap();
-        let cache = pkg_fetch_blob::MetadataCache::new(dir.path());
-        for (i, b) in other_chain().iter().enumerate() {
-            cache.store_root(&server.base_url, i as u64 + 1, b);
-        }
-        let got = pkg_fetch_blob::fetch_root_chain_cached(&server.base_url, &cache, &roots[1]).unwrap();
-        assert_eq!(got, roots[..2]);
-        assert!(cache.load_root(&server.base_url, 3).is_none(), "the old repo's v3 is still held");
     }
 
     #[test]

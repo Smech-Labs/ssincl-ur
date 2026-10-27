@@ -1256,40 +1256,15 @@ pub fn fetch_root_chain(base_url: &str) -> Result<Vec<Vec<u8>>, Error> {
     walk_root_chain(base_url, fetch_trust_root(base_url)?)
 }
 
-/// [`fetch_root_chain`], reading the roots `cache` already holds instead of
-/// asking for each one again. Every hop is verified exactly as a downloaded
-/// one, a held root that fails is dropped and fetched, and the first absent
-/// version is always asked of the server, so a rotation is still seen. A held
-/// chain that errors or does not pass through `anchor` byte for byte (a
-/// forged or stale `1.root.json`, a repo recreated at the same URL) is
-/// forgotten and walked once more from a fresh `1.root.json`.
-pub fn fetch_root_chain_cached(base_url: &str, cache: &MetadataCache, anchor: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
-    let base = crate::normalize_base_url(base_url)?;
-    let held = cache
-        .load_root(&base, 1)
-        .filter(|b| pkg_tuf::verify_root(b, None).is_ok_and(|r| r.version == 1));
-    if let Some(start) = held {
-        let walked = walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS, Some(cache));
-        if walked.as_ref().is_ok_and(|chain| chain.iter().any(|r| r.as_slice() == anchor)) {
-            return walked;
-        }
-        cache.forget_roots(&base);
-    }
-    let start = fetch_trust_root(base_url)?;
-    cache.store_root(&base, 1, &start);
-    walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS, Some(cache))
-}
-
 /// [`fetch_root_chain`] from a root already held (an anchor), which leads.
 pub fn walk_root_chain(base_url: &str, start: Vec<u8>) -> Result<Vec<Vec<u8>>, Error> {
-    walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS, None)
+    walk_root_chain_within(base_url, start, MAX_ROOT_ROTATIONS)
 }
 
 fn walk_root_chain_within(
     base_url: &str,
     start: Vec<u8>,
     max_rotations: u64,
-    cache: Option<&MetadataCache>,
 ) -> Result<Vec<Vec<u8>>, Error> {
     let base = crate::normalize_base_url(base_url)?;
     let mut trusted = pkg_tuf::verify_root(&start, None)
@@ -1309,18 +1284,6 @@ fn walk_root_chain_within(
                  refusing to keep walking"
             )));
         }
-        if let Some(c) = cache {
-            if let Some(bytes) = c.load_root(&base, next) {
-                match pkg_tuf::verify_root(&bytes, Some(&trusted)) {
-                    Ok(root) if root.version == next => {
-                        chain.push(bytes);
-                        trusted = root;
-                        continue;
-                    }
-                    _ => c.forget_root(&base, next),
-                }
-            }
-        }
         let url = format!("{base}/metadata/{next}.root.json");
         let bytes = match http_get_streaming(&agent, &route, &url, DEFAULT_RETRIES, DEFAULT_RETRY_BACKOFF) {
             Ok(reader) => read_capped(reader, url, DEFAULT_METADATA_MAX_BYTES)?,
@@ -1336,9 +1299,6 @@ fn walk_root_chain_within(
                  for the version it carries",
                 root.version
             )));
-        }
-        if let Some(c) = cache {
-            c.store_root(&base, next, &bytes);
         }
         chain.push(bytes);
         trusted = root;
@@ -1568,10 +1528,10 @@ mod tests {
         let roots = same_key_roots(4);
         let base_url = serve_roots(roots.clone());
         assert_eq!(
-            walk_root_chain_within(&base_url, roots[0].clone(), 4, None).unwrap(),
+            walk_root_chain_within(&base_url, roots[0].clone(), 4).unwrap(),
             roots
         );
-        let err = walk_root_chain_within(&base_url, roots[0].clone(), 3, None).unwrap_err();
+        let err = walk_root_chain_within(&base_url, roots[0].clone(), 3).unwrap_err();
         assert!(err.to_string().contains("exceeds 3 rotations"), "{err}");
     }
 }

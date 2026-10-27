@@ -156,50 +156,6 @@ impl MetadataCache {
         repo_layout::atomic_write(&meta_path, &bytes).map_err(|e| io(&meta_path, e))
     }
 
-    /// Where `<version>.root.json` of the repo at `base_url` is kept. A
-    /// `.json` name, so the metadata sweep expires an unused one like any
-    /// other entry.
-    fn root_path(&self, base_url: &str, version: u64) -> PathBuf {
-        let slug = Self::slug(base_url, "");
-        self.root.join(format!("{slug}.{version}.root.json"))
-    }
-
-    /// A root file kept by [`store_root`](Self::store_root). Unverified: the
-    /// root chain walk checks it against its predecessor as it would a
-    /// download, and drops it with [`forget_root`](Self::forget_root) if it
-    /// fails.
-    pub fn load_root(&self, base_url: &str, version: u64) -> Option<Vec<u8>> {
-        let path = self.root_path(base_url, version);
-        let bytes = std::fs::read(&path).ok()?;
-        if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-            let _ = f.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()));
-        }
-        Some(bytes)
-    }
-
-    /// Keep a root file a walk verified. A published root never changes, so
-    /// there is nothing to invalidate; best-effort, like every write here.
-    pub fn store_root(&self, base_url: &str, version: u64, bytes: &[u8]) {
-        let _ = repo_layout::atomic_write(&self.root_path(base_url, version), bytes);
-    }
-
-    pub fn forget_root(&self, base_url: &str, version: u64) {
-        let _ = std::fs::remove_file(self.root_path(base_url, version));
-    }
-
-    /// Drop every root kept for the repo at `base_url`.
-    pub fn forget_roots(&self, base_url: &str) {
-        let prefix = format!("{}.", Self::slug(base_url, ""));
-        let Ok(dir) = std::fs::read_dir(&self.root) else { return };
-        for entry in dir.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(&prefix) && name.ends_with(".root.json") {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-
     /// Drop an entry. Used when a repo stops publishing a target, so its
     /// stale bytes cannot be served back indefinitely.
     pub fn forget(&self, base_url: &str, target_key: &str) {
