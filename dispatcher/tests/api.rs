@@ -5259,6 +5259,44 @@ async fn image_test_results_go_with_a_closure_build() {
     assert_eq!(status, StatusCode::GONE, "its compose job outlives the build");
 }
 
+/// S1 of the 2026-10-27 dispatcher review: a store named `store` beside the
+/// published image store made the GC delete every published composition.
+#[tokio::test]
+async fn closure_images_gc_never_reaches_the_published_store() {
+    let fx = build_fixture();
+    record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
+    let data = fx.state_dir.parent().unwrap().to_path_buf();
+    let published = data.join("images/generic-cloud/builds/b1");
+    fs::create_dir_all(&published).unwrap();
+    fs::create_dir_all(data.join("store")).unwrap();
+    let unrecorded = data.join("designer/closures/other/store");
+    fs::create_dir_all(&unrecorded).unwrap();
+    let gc = |store: String| {
+        let body = serde_json::json!({ "closure_store": store, "keep": 0 });
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/closure-images/gc")
+            .header(header::AUTHORIZATION, format!("Bearer {}", mint_token(Role::Operator)))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json_bytes(&body)))
+            .unwrap()
+    };
+    for (store, why) in [
+        (data.join("store").display().to_string(), "beside the published image store"),
+        (format!("{}/state/../store", data.display()), "must not contain"),
+        (data.join("nowhere/store").display().to_string(), "nowhere/store"),
+        (unrecorded.display().to_string(), "no closure compose ever wrote"),
+    ] {
+        let (status, body) = send(fx.router.clone(), gc(store.clone())).await;
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{store}: {body}");
+        assert!(body.contains(why), "{store}: {body}");
+        assert!(published.is_dir(), "{store} deleted a published build");
+    }
+    let (status, body) = send(fx.router.clone(), gc(itest_closure_store(&fx).display().to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+}
+
 // -- Reproducibility test results (docs/design/repro-testing.md) --------
 
 const REBUILD_LOG: &[u8] = b"rebuild DIVERGED: 1 diverged\n";

@@ -103,6 +103,32 @@ impl ClosureOverlay {
             format!("store {} must be an absolute path ending in /store", store.display())
         })
     }
+
+    /// `store` as the directory it really is, refused unless its `images/`
+    /// sibling is some closure's and never `main_images`, the published
+    /// store: a closure compose writes there and its GC deletes there.
+    pub fn confined_store(store: &std::path::Path, main_images: &std::path::Path) -> Result<PathBuf, String> {
+        if let Some(why) = Self::store_shape_error(store) {
+            return Err(why);
+        }
+        if store.components().skip(1).any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return Err(format!("store {} must not contain . or ..", store.display()));
+        }
+        let real = std::fs::canonicalize(store)
+            .map_err(|e| format!("store {} is not a directory ({e})", store.display()))?;
+        if !real.is_dir() || Self::store_shape_error(&real).is_some() {
+            return Err(format!("store {} is not a directory named store", store.display()));
+        }
+        let main = std::fs::canonicalize(main_images).unwrap_or_else(|_| main_images.to_path_buf());
+        if Self::images_root(&real) == main || Self::images_root(store) == main_images {
+            return Err(format!(
+                "store {} sits beside the published image store {}",
+                store.display(),
+                main_images.display()
+            ));
+        }
+        Ok(real)
+    }
 }
 
 /// Scheduler trait. The concrete implementation persists a [`Run`] and

@@ -3345,9 +3345,18 @@ async fn closure_images_gc(
     Json(req): Json<autobuilder_api::ClosureImagesGcRequest>,
 ) -> Result<Json<autobuilder_api::ClosureImagesGcResponse>, ApiErr> {
     let claims = require_role(&app, &headers, Role::Operator)?;
-    let store = std::path::PathBuf::from(&req.closure_store);
-    if let Some(why) = crate::scheduler::ClosureOverlay::store_shape_error(&store) {
-        return Err(ApiErr::bad_request(why));
+    let asked = std::path::PathBuf::from(&req.closure_store);
+    let main_images = app.images_root.clone().unwrap_or_else(|| app.state_dir.with_file_name("images"));
+    let store = crate::scheduler::ClosureOverlay::confined_store(&asked, &main_images)
+        .map_err(ApiErr::bad_request)?;
+    // Only a store a closure compose wrote into: the caller names a path,
+    // and this deletes under it.
+    let recorded = app.store.closure_compose_stores().map_err(ApiErr::from)?;
+    if !recorded.iter().any(|r| std::fs::canonicalize(r).is_ok_and(|r| r == store)) {
+        return Err(ApiErr::bad_request(format!(
+            "no closure compose ever wrote into {}",
+            req.closure_store
+        )));
     }
     for part in [&req.composition, &req.build_id].into_iter().flatten() {
         if !repo_layout::is_safe_path_component(part) {

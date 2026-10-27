@@ -456,12 +456,10 @@ impl LocalScheduler {
         let bad = |why: String| Error::ConfigInvalid {
             message: format!("closure compose for {}: {why}", o.closure),
         };
-        if let Some(why) = ClosureOverlay::store_shape_error(&o.store) {
-            return Err(bad(why));
-        }
-        if !o.store.is_dir() {
-            return Err(bad(format!("store {} is not a directory", o.store.display())));
-        }
+        let Some(compositions) = &self.compositions_root else {
+            return Err(bad("composition dispatch is not configured on this daemon".to_string()));
+        };
+        ClosureOverlay::confined_store(&o.store, &compositions.with_file_name("images")).map_err(bad)?;
         let topo = self.topology.read().unwrap_or_else(|e| e.into_inner());
         if !topo.stage_repos.iter().any(|r| r.name == o.stage_repo.as_str()) {
             return Err(bad(format!("no stage repo {}", o.stage_repo.as_str())));
@@ -738,11 +736,16 @@ mod tests {
         write_descriptor(&tmp.path().join("compositions"), "container-base", OCI_DESCRIPTOR);
         let (sched, _) = closure_scheduler(tmp.path());
         let good = closure_overlay(tmp.path());
+        // The main store's images/ is the compositions root's sibling.
+        let main_store = tmp.path().join("store");
+        std::fs::create_dir_all(&main_store).unwrap();
         let cases = [
             (ClosureOverlay { store: "closures/gnome/store".into(), ..good.clone() }, "ending in /store"),
             (ClosureOverlay { store: tmp.path().join("closures/gnome"), ..good.clone() }, "ending in /store"),
             (ClosureOverlay { store: tmp.path().join("closures/ghost/store"), ..good.clone() }, "not a directory"),
             (ClosureOverlay { stage_repo: StageRepoName::from("Nope"), ..good.clone() }, "no stage repo Nope"),
+            (ClosureOverlay { store: main_store.clone(), ..good.clone() }, "beside the published image store"),
+            (ClosureOverlay { store: tmp.path().join("closures/../store"), ..good.clone() }, "must not contain"),
         ];
         for (o, want) in cases {
             let err = sched

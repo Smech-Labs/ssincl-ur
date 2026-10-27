@@ -901,7 +901,11 @@ left, and a composition with none left goes whole); otherwise each
 composition keeps `keep` builds, `0` removing it entirely and no `keep`
 meaning `[compose] keep_builds`. It answers the builds removed, and
 deletes their image test results (runs, checks, artifact rows, then
-unreferenced blobs) as compose retention does.
+unreferenced blobs) as compose retention does. The store must be one a
+closure compose recorded, and both this and a closure compose refuse a
+store path with `.` or `..` components, one that is not an existing
+directory named `store`, and one whose `images/` sibling is the published
+image store.
 
 The cost is version skew between the daemon and the `pkg` on `PATH`.
 That is why `image.json` records the composing binary's version string:
