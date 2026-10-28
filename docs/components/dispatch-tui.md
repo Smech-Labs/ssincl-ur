@@ -107,7 +107,10 @@ bless planning) runs on a worker thread so the keyboard stays live.
   --trust-key` ([`trust.md`](../design/trust.md)). Each root newer than
   the installed anchor gets a readiness row (`RepoReport.advances`):
   safe, or the current builds still signed by a clerk only roots before
-  it enroll, which an advance to it would orphan.
+  it enroll, which an advance to it would orphan. In the console, `a`
+  after such a sweep plans each repo's advance to its newest root, as
+  `anchor-advance` does: a safe one prints at once, one that orphans
+  current builds lists them and waits on y/n first. Nothing is written.
 - **Compare (`ops/compare.rs`).** A wave is converged at
   `N.(R-2) == N.(R-1) == N.R`. Rounds come from `topology.toml`, content
   from disk, keyed and compared by `fixed_point`. Drift is classed

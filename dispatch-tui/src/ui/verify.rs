@@ -1,6 +1,7 @@
 //! The verification tab; the sweep runs on a thread because full --contents takes hours.
 
 use crate::client::LayoutApi;
+use crate::ops::anchor;
 use crate::ops::retract;
 use crate::ops::topology;
 use crate::ops::verify::{self, Event, Finding, Options, Report, Stage};
@@ -102,6 +103,9 @@ pub struct Verify {
     /// Lines scrolled up from the bottom. 0 follows the tail.
     scroll: usize,
     retraction: Option<Retraction>,
+    /// Anchor advances that orphan current builds, each waiting on y/n
+    /// before its plan is shown.
+    advances: Vec<anchor::Plan>,
 }
 
 impl Verify {
@@ -119,6 +123,7 @@ impl Verify {
             findings: 0,
             scroll: 0,
             retraction: None,
+            advances: Vec::new(),
         }
     }
 
@@ -126,9 +131,9 @@ impl Verify {
         matches!(self.run, Run::Running { .. })
     }
 
-    /// A retraction dialog is open and waiting on an answer.
+    /// A retraction or anchor-advance dialog is open and waiting on an answer.
     pub fn armed(&self) -> bool {
-        self.retraction.is_some()
+        self.retraction.is_some() || !self.advances.is_empty()
     }
 
     #[cfg(test)]
@@ -137,6 +142,14 @@ impl Verify {
             plans: Vec::new(),
             refused: Vec::new(),
         });
+    }
+
+    /// The finished sweep has a root past some repo's installed anchor.
+    fn can_advance(&self) -> bool {
+        match &self.run {
+            Run::Done { report, .. } => report.repos.iter().any(|r| !r.advances.is_empty()),
+            _ => false,
+        }
     }
 
     fn missing(&self) -> usize {
@@ -160,8 +173,25 @@ impl Verify {
             }
             return;
         }
+        if !self.advances.is_empty() {
+            match k {
+                term::Key::Char('y') | term::Key::Char('Y') => {
+                    let p = self.advances.remove(0);
+                    for l in anchor::describe(&p) {
+                        self.push(Line::Note(l));
+                    }
+                }
+                term::Key::Char('n') | term::Key::Char('N') | term::Key::Esc => {
+                    let p = self.advances.remove(0);
+                    self.push(Line::Note(format!("not advancing {}'s anchor", p.repo)));
+                }
+                _ => {}
+            }
+            return;
+        }
         match k {
             term::Key::Char('v') if !self.running() => self.start(),
+            term::Key::Char('a') if self.can_advance() => self.stage_advances(),
             term::Key::Char('p') if !self.running() => self.preset = self.preset.next(),
             term::Key::Char('c') if !self.running() => self.contents = !self.contents,
             term::Key::Char('x') if self.missing() > 0 => self.stage_retraction(api),
@@ -202,6 +232,36 @@ impl Verify {
         }
         self.scroll = 0;
         self.retraction = Some(Retraction { plans, refused });
+    }
+
+    /// Plan each repo's advance to its newest root. A safe one is shown at
+    /// once; one that orphans current builds waits on its own dialog.
+    /// Nothing is written either way.
+    fn stage_advances(&mut self) {
+        let Run::Done { report, .. } = &self.run else {
+            return;
+        };
+        let wanted: Vec<(String, u64)> = report
+            .repos
+            .iter()
+            .filter_map(|r| r.advances.last().map(|a| (r.name.clone(), a.version)))
+            .collect();
+        let plans: Vec<Result<anchor::Plan, String>> = wanted
+            .iter()
+            .map(|(repo, v)| anchor::plan(&self.layout, report, repo, *v))
+            .collect();
+        self.scroll = 0;
+        for p in plans {
+            match p {
+                Ok(p) if p.orphans.is_empty() => {
+                    for l in anchor::describe(&p) {
+                        self.push(Line::Note(l));
+                    }
+                }
+                Ok(p) => self.advances.push(p),
+                Err(e) => self.push(Line::Bad(format!("no anchor advance: {e}"))),
+            }
+        }
     }
 
     fn retract(&mut self) {
@@ -462,6 +522,34 @@ impl Verify {
             }
             return;
         }
+        if let Some(p) = self.advances.first() {
+            out.push_str(&term::section("confirm", w, term::ON_WARN));
+            out.push_str(&term::line(
+                &format!(
+                    "{}advancing {}'s anchor to v{} orphans {} current build(s){}",
+                    term::BOLD,
+                    p.repo,
+                    p.version,
+                    p.orphans.len(),
+                    term::RESET
+                ),
+                w,
+            ));
+            bullet(
+                out,
+                "every system installing it refuses them; rebuild them under the current clerk first",
+                "",
+                w,
+            );
+            let room = (rows as usize).saturating_sub(15).max(1);
+            for k in p.orphans.iter().take(room) {
+                bullet(out, k, term::RED, w);
+            }
+            if p.orphans.len() > room {
+                bullet(out, &format!("and {} more", p.orphans.len() - room), term::RED, w);
+            }
+            return;
+        }
 
         let (title, style) = if self.findings > 0 {
             (
@@ -494,44 +582,36 @@ impl Verify {
     }
 
     pub fn keys(&self, cols: usize) -> String {
+        if !self.advances.is_empty() {
+            return super::keybar(&[("y", "show the plan anyway"), ("n", "cancel")], cols);
+        }
         if self.armed() {
             return super::keybar(&[("y", "retract"), ("n", "cancel")], cols);
         }
-        if self.missing() > 0 && !self.running() {
-            return super::keybar(
-                &[
-                    ("v", "verify"),
-                    ("x", "retract missing"),
-                    ("p", "preset"),
-                    ("c", "contents"),
-                    ("up/down", "scroll"),
-                    ("tab", "next tab"),
-                    ("q", "quit"),
-                ],
-                cols,
-            );
-        }
         if self.running() {
-            super::keybar(
+            return super::keybar(
                 &[
                     ("up/down", "scroll"),
                     ("q", "quit (the sweep is read-only)"),
                 ],
                 cols,
-            )
-        } else {
-            super::keybar(
-                &[
-                    ("v", "verify"),
-                    ("p", "preset"),
-                    ("c", "contents"),
-                    ("up/down", "scroll"),
-                    ("tab", "next tab"),
-                    ("q", "quit"),
-                ],
-                cols,
-            )
+            );
         }
+        let mut keys = vec![("v", "verify")];
+        if self.missing() > 0 {
+            keys.push(("x", "retract missing"));
+        }
+        if self.can_advance() {
+            keys.push(("a", "anchor advance"));
+        }
+        keys.extend([
+            ("p", "preset"),
+            ("c", "contents"),
+            ("up/down", "scroll"),
+            ("tab", "next tab"),
+            ("q", "quit"),
+        ]);
+        super::keybar(&keys, cols)
     }
 }
 
@@ -904,6 +984,82 @@ mod tests {
         v.key(term::Key::Char('x'), &empty_api());
         assert!(!v.armed());
         assert!(text(&v).contains("not retracting openssl-4.0.1-1.x86_64 in Sandcastle-Base"), "{}", text(&v));
+    }
+
+    /// A finished sweep of `deployment()` whose installed anchor is v1 and
+    /// whose v2 root would orphan `stale`.
+    fn advanceable(stale: &[&str]) -> (tempfile::TempDir, Verify) {
+        let (d, layout) = deployment();
+        let signer = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+        let mut r = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+        for role in [
+            pkg_tuf::RoleName::Root,
+            pkg_tuf::RoleName::Targets,
+            pkg_tuf::RoleName::Snapshot,
+            pkg_tuf::RoleName::Timestamp,
+        ] {
+            pkg_tuf::enroll(&mut r, role, &signer).unwrap();
+        }
+        let meta = d.path().join("repos/Sandcastle-Base/metadata");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("2.root.json"), signer.sign_role(r).unwrap().to_json_bytes().unwrap()).unwrap();
+        let mut v = Verify::new(layout);
+        v.run = Run::Done {
+            report: Box::new(Report {
+                repos: vec![RepoReport {
+                    name: "Sandcastle-Base".to_string(),
+                    skipped: None,
+                    counts: Counts::default(),
+                    findings: Vec::new(),
+                    missing: Vec::new(),
+                    advances: vec![verify::Advance {
+                        version: 2,
+                        stale: stale.iter().map(|k| k.to_string()).collect(),
+                    }],
+                }],
+                counts: Counts::default(),
+            }),
+            elapsed: std::time::Duration::from_secs(1),
+        };
+        (d, v)
+    }
+
+    #[test]
+    fn a_safe_anchor_advance_prints_its_plan_without_a_dialog() {
+        let (_d, mut v) = advanceable(&[]);
+        assert!(v.keys(200).contains("anchor advance"), "{}", v.keys(200));
+        assert!(!done(&[]).keys(200).contains("anchor advance"));
+        v.key(term::Key::Char('a'), &empty_api());
+        assert!(!v.armed());
+        let t = text(&v);
+        assert!(t.contains("advance Sandcastle-Base's anchor from v1 to v2"), "{t}");
+        assert!(t.contains("pkg-repo-sandcastle source/sandcastle-base.root.json"), "{t}");
+    }
+
+    #[test]
+    fn an_anchor_advance_that_orphans_builds_waits_on_a_dialog() {
+        let (_d, mut v) = advanceable(&["pkgs/zstd/bin/1.0/1/x86_64/pkg-meta"]);
+        v.key(term::Key::Char('a'), &empty_api());
+        assert!(v.armed());
+        let f = frame_of(&v, 40);
+        assert!(f.contains("orphans 1 current build(s)"), "{f}");
+        assert!(f.contains("pkgs/zstd/bin/1.0/1/x86_64/pkg-meta"), "{f}");
+        assert!(v.keys(200).contains("show the plan anyway"), "{}", v.keys(200));
+        // Enter, v and a do nothing while it is open.
+        for k in [term::Key::Enter, term::Key::Char('v'), term::Key::Char('a')] {
+            v.key(k, &empty_api());
+            assert!(v.armed() && !v.running());
+        }
+        v.key(term::Key::Char('n'), &empty_api());
+        assert!(!v.armed());
+        assert!(text(&v).contains("not advancing Sandcastle-Base's anchor"), "{}", text(&v));
+        assert!(!text(&v).contains("sha256"), "{}", text(&v));
+
+        v.key(term::Key::Char('a'), &empty_api());
+        v.key(term::Key::Char('y'), &empty_api());
+        assert!(!v.armed());
+        let t = text(&v);
+        assert!(t.contains("  sha256     ") && t.contains("It orphans 1 current build(s)"), "{t}");
     }
 
     #[test]
