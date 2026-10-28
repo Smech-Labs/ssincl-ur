@@ -62,6 +62,60 @@ pub fn next_root(prev: &Root, change: &Change, expires: String) -> Result<Root, 
     Ok(next)
 }
 
+/// `next` must be exactly what `sign` builds from `prev` for the same root
+/// key, online key and expiry: a cosign vouches for every byte, and a key,
+/// role or threshold the change table does not show is the build host's.
+pub fn check_successor(prev: &Root, next: &Root) -> Result<(), Error> {
+    let changed_to = |role: RoleName| -> Result<Option<Key>, Error> {
+        let ids = &next.role(role)?.keyids;
+        if *ids == prev.role(role)?.keyids {
+            return Ok(None);
+        }
+        match ids.as_slice() {
+            [id] => next.keys.get(id).cloned().map(Some).ok_or_else(|| {
+                Error::Refused(format!("role {} names key {} but the root does not carry it", role.as_str(), short(id)))
+            }),
+            _ => Err(Error::Refused(format!(
+                "role {} lists {} keys; sign makes one key the only key",
+                role.as_str(),
+                ids.len()
+            ))),
+        }
+    };
+    let change = Change { clerk: changed_to(RoleName::Targets)?, root_key: changed_to(RoleName::Root)? };
+    let expected = next_root(prev, &change, next.expires.clone())?;
+    if expected == *next {
+        return Ok(());
+    }
+    let mut odd = Vec::new();
+    for (field, a, b) in [
+        ("_type", &expected._type, &next._type),
+        ("spec_version", &expected.spec_version, &next.spec_version),
+        ("version", &expected.version.to_string(), &next.version.to_string()),
+        ("consistent_snapshot", &expected.consistent_snapshot.to_string(), &next.consistent_snapshot.to_string()),
+    ] {
+        if a != b {
+            odd.push(format!("{field} {a} -> {b}"));
+        }
+    }
+    let names: BTreeSet<&String> = expected.roles.keys().chain(next.roles.keys()).collect();
+    for name in names {
+        if expected.roles.get(name) != next.roles.get(name) {
+            odd.push(format!("role {name}"));
+        }
+    }
+    if expected.keys != next.keys {
+        odd.push("the key list".into());
+    }
+    Err(Error::Refused(format!(
+        "version {} is not what sign builds from version {} with these keys: {} differ{}",
+        next.version,
+        prev.version,
+        odd.join(", "),
+        if odd.len() == 1 { "s" } else { "" }
+    )))
+}
+
 /// Whether `bytes` carries a valid signature by `key` itself, whatever its
 /// own roles list.
 pub fn signed_by(bytes: &[u8], key: &Key) -> Result<bool, Error> {
@@ -434,5 +488,52 @@ mod tests {
         let bytes = env.to_json_bytes().unwrap();
         assert_eq!(valid_signers(&env, Some(&prev)), BTreeSet::from([new.keyid().to_string()]));
         assert!(!report(&bytes, Some(&prev), now()).unwrap().verified);
+    }
+
+    /// What a build host could slip past the change table: each is refused,
+    /// and what `sign` itself builds passes.
+    #[test]
+    fn a_cosign_accepts_only_what_sign_builds() {
+        let (old, root_key, clerk, extra) = (signer(1), signer(2), signer(3), signer(4));
+        let prev = v1(&old);
+        let honest = |c: Change| next_root(&prev, &c, "2028-10-02T00:00:00Z".into()).unwrap();
+        for c in [
+            Change { clerk: Some(clerk.key()), root_key: Some(root_key.key()) },
+            Change { clerk: Some(clerk.key()), root_key: None },
+            Change { clerk: None, root_key: Some(root_key.key()) },
+        ] {
+            check_successor(&prev, &honest(c)).unwrap();
+        }
+        let cutover = || honest(Change { clerk: Some(clerk.key()), root_key: Some(root_key.key()) });
+        type Tamper<'a> = Box<dyn Fn(&mut Root) + 'a>;
+        let tamper: [(&str, Tamper); 8] = [
+            ("the key list", Box::new(|r| {
+                r.keys.insert(extra.keyid().to_string(), extra.key());
+            })),
+            ("role targets", Box::new(|r| r.roles.get_mut("targets").unwrap().threshold = 2)),
+            ("role mirror", Box::new(|r| {
+                r.roles.insert("mirror".into(), r.roles["targets"].clone());
+            })),
+            ("spec_version 1.0.30 -> 1.0.31", Box::new(|r| r.spec_version = "1.0.31".into())),
+            ("consistent_snapshot true -> false", Box::new(|r| r.consistent_snapshot = false)),
+            ("version 2 -> 3", Box::new(|r| r.version = 3)),
+            ("role snapshot", Box::new(|r| {
+                pkg_tuf::enroll(r, RoleName::Snapshot, &extra).unwrap();
+            })),
+            ("sign makes one key the only key", Box::new(|r| {
+                pkg_tuf::enroll(r, RoleName::Targets, &extra).unwrap();
+            })),
+        ];
+        for (want, f) in tamper {
+            let mut next = cutover();
+            f(&mut next);
+            let e = check_successor(&prev, &next).unwrap_err().to_string();
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        let mut next = honest(Change { clerk: Some(clerk.key()), root_key: None });
+        pkg_tuf::enroll(&mut next, RoleName::Snapshot, &extra).unwrap();
+        pkg_tuf::revoke(&mut next, RoleName::Snapshot, clerk.keyid()).unwrap();
+        let e = check_successor(&prev, &next).unwrap_err().to_string();
+        assert!(e.contains("role snapshot"), "{e}");
     }
 }

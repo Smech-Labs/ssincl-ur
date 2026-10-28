@@ -321,6 +321,7 @@ fn the_v1_cutover_then_a_clerk_rotation() {
     let mut c = Human::answering(&["yes"]);
     run(&cosign, &mut c, &opts()).unwrap();
     assert!(c.said.contains("VERIFIES as the successor of version 1"), "{}", c.said);
+    assert!(c.said.contains("version   1 -> 2") && c.said.contains("CHANGED"), "{}", c.said);
     run(&verify, &mut Human::default(), &opts()).unwrap();
     let e = run(&cosign, &mut Human::answering(&["yes"]), &opts()).unwrap_err().to_string();
     assert!(e.contains("already signed"), "{e}");
@@ -770,4 +771,33 @@ fn an_interrupted_init_leaves_no_key_and_the_rerun_completes() {
     assert!(h.said.contains("an interrupted run left it"), "{}", h.said);
     assert!(stick.path().join(keyfile::FILE_NAME).exists());
     assert_eq!(std::fs::read_dir(stick.path()).unwrap().count(), 1);
+}
+
+/// A cosign used to show only the new root's roles: a key added to the key
+/// list, or a role the table does not name, went out under a root-key
+/// signature.
+#[test]
+fn cosign_refuses_more_than_sign_builds_before_unlocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let online = Signer::new(PrivateKey::from_bytes([11; 32])).unwrap();
+    let v1 = v1_root(dir.path(), &online);
+    let r = Signer::new(PrivateKey::from_bytes([24; 32])).unwrap();
+    let clerk = Signer::new(PrivateKey::from_bytes([25; 32])).unwrap();
+    let extra = Signer::new(PrivateKey::from_bytes([26; 32])).unwrap();
+    let mut root = Root::new(2, "2027-06-01T00:00:00Z".into());
+    pkg_tuf::enroll(&mut root, RoleName::Root, &r).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut root, role, &clerk).unwrap();
+    }
+    root.keys.insert(extra.keyid().to_string(), extra.key());
+    let v2 = dir.path().join("2.root.json");
+    std::fs::write(&v2, r.sign_role(root).unwrap().to_json_bytes().unwrap()).unwrap();
+    let before = std::fs::read(&v2).unwrap();
+    let mut h = Human::default();
+    let e = run(&args(&["cosign", "--paper", "--root", p(&v2), "--previous", p(&v1)]), &mut h, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not what sign builds from version 1") && e.contains("the key list"), "{e}");
+    assert!(h.asked.is_empty(), "asked {:?} before refusing", h.asked);
+    assert_eq!(std::fs::read(&v2).unwrap(), before);
 }

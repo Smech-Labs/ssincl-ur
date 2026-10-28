@@ -91,6 +91,10 @@ root-ceremony --version
   and must not travel. `--previous` is required: the root must be that
   version's successor, since a root-key signature on a second, different N+1
   is a fork, and without it nothing checks what the signature vouches for.
+  The root must be exactly what `sign` builds from `--previous` for the same
+  root key, online key and expiry: any other key in the key list, role,
+  threshold or header field is refused before a key is unlocked, since the
+  root came off the build host. It shows the same change table as `sign`.
   An expired root is refused.
 - **`clerk-new`** mints a clerk on the build host: a fresh seed written to
   `--out` as 64 hex characters and a newline, the dispatcher's `<repo>.seed`
@@ -184,8 +188,10 @@ Crypto class ([`design/testing.md`](../design/testing.md)):
 - Hostile inputs, as a compromised build host would hand them over: a
   predecessor signed only by an extra root key it lists, one naming two
   root keys, a clerk equal to the root key, a laptop clock in 2000, an
-  expired root, and a `cosign` of a root that does not succeed
-  `--previous` are each refused before anything is written.
+  expired root, a `cosign` of a root that does not succeed `--previous`,
+  and a `cosign` of a successor carrying anything `sign` would not have put
+  there are each refused before anything is written. Every published
+  Base and Common root transition passes that last check.
 - `bolero` harnesses on the key-file and share-line parsers
   (`test-fuzz/harnesses/root-ceremony-keyfile`, `root-ceremony-share-line`).
 

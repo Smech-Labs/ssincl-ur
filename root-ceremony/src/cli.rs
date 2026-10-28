@@ -468,6 +468,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             prev.version
         )));
     }
+    rootedit::check_successor(&prev, &env.signed)?;
     if pkg_tuf::parse_expires(&env.signed.expires).map_or(true, |at| at <= opts.now) {
         return Err(Error::Refused(format!(
             "{} expires {}, which is not after the laptop clock {}",
@@ -506,6 +507,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         "--previous sha256 {} (compare with the one written down last time)",
         sha256_hex(&prev_bytes)
     ))?;
+    term.say(&rootedit::describe_change(&prev, &env.signed))?;
     term.say(&rootedit::report(&env.to_json_bytes()?, Some(&prev), opts.now)?.text)?;
     confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;
     let bytes = signer.cosign(env)?.to_json_bytes()?;
