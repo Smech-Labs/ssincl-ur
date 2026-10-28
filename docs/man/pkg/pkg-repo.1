@@ -234,7 +234,9 @@ Also show what this machine trusts for each repository: the anchor file's
 root version and sha256, the newest root version this machine has
 recorded, and the repository's current root, walked from the anchor over
 the network, with its version and sha256\. Compare that sha256 with the
-fingerprint the project publishes\. This is the only form of \f[CR]list\f[R] that
+fingerprint the project publishes\. Older roots saved beside the anchor
+are listed too, one \f[CR]saved\f[R] line each, marked when they don't lead into
+the anchor and so are ignored\. This is the only form of \f[CR]list\f[R] that
 touches the network\.
 
 .SS "add"
@@ -433,7 +435,9 @@ drop\-in's \f[CR]consumes\f[R] line by hand\.
 \f[CR]enabled\f[R], \f[CR]url\f[R], \f[CR]path\f[R], \f[CR]tuf_root\f[R], \f[CR]consumes\f[R], \f[CR]stream\f[R], \f[CR]config_path\f[R],
 and \f[CR]trust\f[R] (null unless \f[CR]\-\-trust\f[R])\. The other subcommands emit an \f[CR]ok\f[R]
 envelope describing what was, or with \f[CR]\-\-dry\-run\f[R] would be, written or
-removed\.
+removed; \f[B]repo add\f[R]'s names the older roots it saves (\f[CR]saved_roots\f[R],
+\f[CR]saved_roots_dir\f[R]) and the signing keys the pin leaves untrusted
+(\f[CR]refused_clerks\f[R])\.
 
 .SH "EXIT STATUS"
 .PP

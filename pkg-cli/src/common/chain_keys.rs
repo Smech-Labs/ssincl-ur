@@ -71,7 +71,7 @@ pub fn saved_roots_dir(anchor: &Path) -> PathBuf {
 
 /// The saved roots leading into the anchor at `version`, oldest first: from
 /// `version - 1` down to the first one missing.
-fn saved_roots(anchor: &Path, version: u64) -> Vec<Vec<u8>> {
+pub(crate) fn saved_roots(anchor: &Path, version: u64) -> Vec<Vec<u8>> {
     let dir = saved_roots_dir(anchor);
     let mut out: Vec<Vec<u8>> = (1..version)
         .rev()

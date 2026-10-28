@@ -229,7 +229,9 @@ on, verifies back to bytes that server handed you.
     root version and sha256, the newest root version this machine has
     recorded, and the repository's current root, walked from the anchor over
     the network, with its version and sha256. Compare that sha256 with the
-    fingerprint the project publishes. This is the only form of `list` that
+    fingerprint the project publishes. Older roots saved beside the anchor
+    are listed too, one `saved` line each, marked when they don't lead into
+    the anchor and so are ignored. This is the only form of `list` that
     touches the network.
 
 ## add
@@ -376,7 +378,9 @@ drop-in's `consumes` line by hand.
 `enabled`, `url`, `path`, `tuf_root`, `consumes`, `stream`, `config_path`,
 and `trust` (null unless `--trust`). The other subcommands emit an `ok`
 envelope describing what was, or with `--dry-run` would be, written or
-removed.
+removed; **repo add**'s names the older roots it saves (`saved_roots`,
+`saved_roots_dir`) and the signing keys the pin leaves untrusted
+(`refused_clerks`).
 
 # EXIT STATUS
 

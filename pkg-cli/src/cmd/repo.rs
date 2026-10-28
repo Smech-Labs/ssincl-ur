@@ -27,6 +27,16 @@ struct LiveCheck {
     attested_stream: Option<String>,
 }
 
+/// What `add` keeps beside the anchor: the older roots it authenticated
+/// (version, sha256), the directory, whether one is there already, and the
+/// clerks (short hex) the pin leaves untrusted.
+struct SavedView {
+    dir: PathBuf,
+    roots: Vec<(u64, String)>,
+    replaces: bool,
+    refused: Vec<String>,
+}
+
 /// How the anchor came to be trusted.
 #[derive(Debug)]
 enum Pin {
@@ -184,6 +194,13 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     };
     let range = saved_range(&pin, anchor_version);
     let dropped = dropped_clerks(&chain, range.start);
+    let saved_dir = crate::common::chain_keys::saved_roots_dir(&anchor_path);
+    let view = SavedView {
+        replaces: saved_dir.is_dir(),
+        dir: saved_dir,
+        roots: walked.iter().filter(|(v, _)| range.contains(v)).cloned().collect(),
+        refused: dropped.clone(),
+    };
     let saved: Vec<(u64, &Vec<u8>)> = walked
         .iter()
         .map(|(v, _)| *v)
@@ -191,8 +208,18 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         .filter(|(v, _)| range.contains(v))
         .collect();
 
+    let plan = AddPlan {
+        cfg: &cfg,
+        url: &url,
+        root: &root,
+        fingerprint: &fingerprint,
+        live: &live,
+        pin: &pin,
+        config_path: &config_path,
+        saved: &view,
+    };
     if !ctx.json {
-        print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
+        print_add_plan(&plan);
         if keep_anchor {
             println!("  (the anchor already there walks forward to the root above; kept as it is)");
         }
@@ -209,7 +236,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     if args.dry_run {
         if ctx.json {
-            emit_add_json(&cfg, &root, &fingerprint, &pin, &live, &config_path, false);
+            emit_add_json(&plan, false);
         } else {
             println!("\nDry run -- nothing written.");
         }
@@ -240,7 +267,7 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
 
     verbose::log(1, format!("wrote {} and {}", config_path.display(), anchor_path.display()));
     if ctx.json {
-        emit_add_json(&cfg, &root, &fingerprint, &pin, &live, &config_path, true);
+        emit_add_json(&plan, true);
     } else {
         println!("\nAdded repo {name} at priority {priority}.");
     }
@@ -711,6 +738,10 @@ struct Trust {
     seen: Option<u64>,
     /// The newest root walked from the anchor, or why the walk failed.
     current: Result<(u64, String), String>,
+    /// The older roots saved beside the anchor (version, sha256), and
+    /// whether they lead into it, which is when their keys count.
+    saved: Vec<(u64, String)>,
+    saved_used: bool,
 }
 
 fn version_and_sha(bytes: &[u8]) -> Result<(u64, String), String> {
@@ -723,6 +754,8 @@ fn trust_of(r: &repos::RepoConfig) -> Trust {
         anchor: Err(why.to_string()),
         seen: None,
         current: Err(why.to_string()),
+        saved: Vec::new(),
+        saved_used: false,
     };
     let Some(url) = r.url.as_deref() else {
         return none("local repo, nothing to walk");
@@ -735,6 +768,19 @@ fn trust_of(r: &repos::RepoConfig) -> Trust {
         Err(e) => return none(&format!("{}: {e}", path.display())),
     };
     let anchor = version_and_sha(&bytes);
+    let older = anchor
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |(v, _)| crate::common::chain_keys::saved_roots(path, *v));
+    // saved_roots is the contiguous run ending just below the anchor.
+    let first = anchor.as_ref().map_or(0, |(v, _)| v.saturating_sub(older.len() as u64));
+    let saved: Vec<(u64, String)> =
+        (first..).zip(older.iter().map(|b| hex::encode(Sha256::digest(b)))).collect();
+    let saved_used = !older.is_empty()
+        && older
+            .iter()
+            .chain(std::iter::once(&bytes))
+            .try_fold(None, |prev: Option<pkg_tuf::Root>, b| pkg_tuf::verify_root(b, prev.as_ref()).map(Some))
+            .is_ok();
     let seen =
         crate::common::trust_state::load(url, &crate::common::trust_state::Anchor::new(path, &bytes))
             .map(|t| t.root);
@@ -746,7 +792,7 @@ fn trust_of(r: &repos::RepoConfig) -> Trust {
         Ok((v, _)) => format!("root version {v}"),
         Err(_) => "failed".to_string(),
     });
-    Trust { anchor, seen, current }
+    Trust { anchor, seen, current, saved, saved_used }
 }
 
 impl Trust {
@@ -763,6 +809,12 @@ impl Trust {
             ),
             format!("current  {}", shown(&self.current)),
         ]
+        .into_iter()
+        .chain(self.saved.iter().map(|(v, sha)| {
+            let note = if self.saved_used { "" } else { " (does not lead into the anchor; ignored)" };
+            format!("saved    root v{v} sha256 {sha}{note}")
+        }))
+        .collect()
     }
 
     fn to_json(&self) -> serde_json::Value {
@@ -774,6 +826,12 @@ impl Trust {
             "anchor": part(&self.anchor),
             "seen_root_version": self.seen,
             "current": part(&self.current),
+            "saved": self
+                .saved
+                .iter()
+                .map(|(v, sha)| serde_json::json!({ "root_version": v, "sha256": sha }))
+                .collect::<Vec<_>>(),
+            "saved_used": self.saved_used,
         })
     }
 }
@@ -956,15 +1014,20 @@ fn validate_name(name: &str) -> Result<String, Error> {
     Ok(name.to_string())
 }
 
-fn print_add_plan(
-    cfg: &repos::RepoConfig,
-    url: &str,
-    root: &pkg_tuf::Root,
-    fingerprint: &str,
-    live: &LiveCheck,
-    pin: &Pin,
-    config_path: &Path,
-) {
+/// Everything `add` has decided, for the plan it prints or emits.
+struct AddPlan<'a> {
+    cfg: &'a repos::RepoConfig,
+    url: &'a str,
+    root: &'a pkg_tuf::Root,
+    fingerprint: &'a str,
+    live: &'a LiveCheck,
+    pin: &'a Pin,
+    config_path: &'a Path,
+    saved: &'a SavedView,
+}
+
+fn print_add_plan(plan: &AddPlan) {
+    let AddPlan { cfg, url, root, fingerprint, live, pin, config_path, saved } = *plan;
     println!("Repo:      {}", cfg.name);
     if live.attested_name.is_none() {
         // Say so plainly: the name was taken from the URL, which is a guess.
@@ -1031,6 +1094,12 @@ fn print_add_plan(
     if let Some(a) = &cfg.tuf_root {
         println!("  {}", a.display());
     }
+    for (version, sha) in &saved.roots {
+        println!("  {}/{version}.root.json (sha256 {sha})", saved.dir.display());
+    }
+    if saved.replaces {
+        println!("  (replacing the older roots an earlier add saved in {})", saved.dir.display());
+    }
     println!(
         "  priority {}{}{}",
         cfg.priority,
@@ -1043,15 +1112,8 @@ fn print_add_plan(
     );
 }
 
-fn emit_add_json(
-    cfg: &repos::RepoConfig,
-    root: &pkg_tuf::Root,
-    fingerprint: &str,
-    pin: &Pin,
-    live: &LiveCheck,
-    config_path: &Path,
-    written: bool,
-) {
+fn emit_add_json(plan: &AddPlan, written: bool) {
+    let AddPlan { cfg, root, fingerprint, live, pin, config_path, saved, .. } = *plan;
     let v = serde_json::json!({
         "ok": true,
         "kind": "repo-add",
@@ -1075,6 +1137,13 @@ fn emit_add_json(
         "packages": live.packages,
         "pins": live.pins,
         "sets": live.sets,
+        "saved_roots": saved
+            .roots
+            .iter()
+            .map(|(v, sha)| serde_json::json!({ "root_version": v, "sha256": sha }))
+            .collect::<Vec<_>>(),
+        "saved_roots_dir": saved.dir.display().to_string(),
+        "refused_clerks": saved.refused,
         "written": written,
     });
     println!("{}", serde_json::to_string_pretty(&v).unwrap());

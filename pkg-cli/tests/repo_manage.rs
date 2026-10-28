@@ -1136,6 +1136,8 @@ fn a_retired_clerks_packages_are_refused_once_pinned_past_it() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("WARNING: packages signed by"), "{}", stdout(&out));
     assert!(!fx.repos_dir.parent().unwrap().join("common.roots").exists());
+    let out = fx.pkg(&["--json", "repo", "add", &fx.url("Common"), "--name", "Again", "--fingerprint", &v2, "--dry-run"]);
+    assert_eq!(json(&out)["refused_clerks"].as_array().map(Vec::len), Some(1), "{}", stdout(&out));
     let out = fx.pkg(&["install", "hi"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     assert!(stderr(&out).contains("hi/bin 1.0.0-1 is signed by"), "{}", stderr(&out));
@@ -1177,14 +1179,28 @@ fn an_older_fingerprint_saves_its_roots_and_keeps_their_clerk() {
     assert!(!stdout(&out).contains("WARNING: packages signed by"), "{}", stdout(&out));
     let etc = fx.repos_dir.parent().unwrap().to_path_buf();
     assert_eq!(sha256_hex(&std::fs::read(etc.join("common.roots/1.root.json")).unwrap()), v1);
+    assert!(stdout(&out).contains(&format!("common.roots/1.root.json (sha256 {v1})")), "{}", stdout(&out));
     let out = fx.pkg(&["install", "--dry-run", "hi"]);
     assert!(out.status.success(), "{}", stderr(&out));
+    let out = fx.pkg(&["repo", "list", "--trust"]);
+    assert!(stdout(&out).contains(&format!("saved    root v1 sha256 {v1}\n")), "{}", stdout(&out));
 
     // A saved root that does not lead into the anchor is ignored, loudly.
     std::fs::write(etc.join("common.roots/1.root.json"), b"{}").unwrap();
     let out = fx.pkg(&["install", "--dry-run", "hi"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     assert!(stderr(&out).contains("do not lead into the anchor"), "{}", stderr(&out));
+    let out = fx.pkg(&["repo", "list", "--trust"]);
+    assert!(stdout(&out).contains("saved    root v1 sha256"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("(does not lead into the anchor; ignored)"), "{}", stdout(&out));
+
+    // --json names what it saves.
+    let out = fx.pkg(&["--json", "repo", "add", &fx.url("Common"), "--name", "Again", "--fingerprint", &v1, "--dry-run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let v = json(&out);
+    assert_eq!(v["saved_roots"][0]["root_version"], 1);
+    assert_eq!(v["saved_roots"][0]["sha256"], v1);
+    assert_eq!(v["refused_clerks"], serde_json::json!([]));
 
     let out = fx.pkg(&["repo", "remove", "Common", "--yes"]);
     assert!(out.status.success(), "{}", stderr(&out));
