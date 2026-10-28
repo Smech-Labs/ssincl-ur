@@ -113,6 +113,7 @@ struct NoEcho {
     saved: libc::termios,
 }
 
+#[allow(unsafe_code)]
 impl NoEcho {
     fn new(fd: i32) -> Result<NoEcho, Error> {
         // SAFETY: termios is plain data, fully written by tcgetattr on success.
@@ -131,6 +132,7 @@ impl NoEcho {
     }
 }
 
+#[allow(unsafe_code)]
 impl Drop for NoEcho {
     fn drop(&mut self) {
         // SAFETY: restores the attributes read in new() on the same fd.
@@ -189,6 +191,7 @@ mod tests {
         assert_eq!(out, "first? \nsecond? \ndone\nthird? ");
     }
 
+    #[allow(unsafe_code)]
     fn pty() -> (File, File) {
         use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (0, 0);
@@ -201,6 +204,7 @@ mod tests {
         unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
     }
 
+    #[allow(unsafe_code)]
     fn echo_on(fd: &File) -> bool {
         // SAFETY: termios is plain data and fd is an open pty.
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
