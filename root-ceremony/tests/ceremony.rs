@@ -342,6 +342,7 @@ fn the_v1_cutover_then_a_clerk_rotation() {
     .unwrap();
     assert!(s.said.contains("VERIFIES as the successor of version 2"), "{}", s.said);
     assert!(s.said.contains("would expire before version 2 does"), "{}", s.said);
+    assert!(s.said.contains("A clerk rotation: do not advance the anchors."), "{}", s.said);
     let v3 = dir.path().join("3.root.json");
     run(&args(&["verify", "--root", p(&v3), "--previous", p(&v2)]), &mut Human::default(), &opts()).unwrap();
 }
@@ -410,8 +411,10 @@ fn a_root_key_rotation_needs_old_and_new() {
     std::fs::write(&seed_file, hex::encode([11u8; 32])).unwrap();
 
     // v2 hands root to the old stick's key.
+    let mut s = Human::answering(&[PASS, "yes"]);
     run(&args(&["sign", "--key", p(&old_file), "--root", p(&v1), "--out", p(dir.path()), "--root-key", "self"]),
-        &mut Human::answering(&[PASS, "yes"]), &opts()).unwrap();
+        &mut s, &opts()).unwrap();
+    assert!(!s.said.contains("clerk rotation"), "{}", s.said);
     let v2 = dir.path().join("2.root.json");
     run(&args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v2), "--previous", p(&v1)]),
         &mut Human::answering(&["yes"]), &opts()).unwrap();

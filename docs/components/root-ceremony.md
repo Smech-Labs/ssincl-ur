@@ -65,6 +65,9 @@ root-ceremony --version
   (refusing to overwrite). `--out` defaults to the directory holding `--root`,
   so a transfer stick laid out one directory per repo needs no `--out`.
   - `--clerk` makes that key the only key for targets, snapshot and timestamp.
+    A root that changes the online key prints a reminder that a clerk
+    rotation does not advance the anchors ([`trust.md`](../design/trust.md),
+    Published manifests).
   - `--root-key` makes that key, or this one (`self`), the only root key.
   - A key is given as 64 hex characters or as a file holding them, such as
     the `.pub` that `clerk-new` writes; nobody retypes a key at the table.

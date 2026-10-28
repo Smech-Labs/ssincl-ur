@@ -123,6 +123,13 @@ root-ceremony check --key /mnt/b/root-key.enc      # exercise the other stick to
 `sign` refuses a key that is not the repo's root key, so a mix-up stops before
 anything is written.
 
+**Do not advance the anchors afterwards.** `pkg-repo-sandcastle` and the images
+keep shipping the root they ship now; clients walk forward to the new one.
+An advanced anchor stops trusting every older clerk, and with it every
+published package that clerk signed, on each system that installs it. `sign`
+prints the same reminder. Advance an anchor only on a compromise or a
+deliberate cut, from dispatch-tui.
+
 `sign` writes `<N+1>.root.json` beside the old one and should report VERIFIES as
 the successor of version N.
 

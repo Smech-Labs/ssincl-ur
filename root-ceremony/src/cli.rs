@@ -420,6 +420,14 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         sha256_hex(&prev_bytes)
     ))?;
     term.say(&rootedit::describe_change(&prev, &next))?;
+    if next.role(pkg_tuf::RoleName::Targets)?.keyids != prev.role(pkg_tuf::RoleName::Targets)?.keyids {
+        term.say(
+            "A clerk rotation: do not advance the anchors. pkg-repo-sandcastle and the images keep \
+             shipping the root they ship now, and clients walk forward to this one. An advanced \
+             anchor stops trusting every older clerk on each system that installs it \
+             (docs/design/trust.md, Published manifests).",
+        )?;
+    }
     if unchecked {
         term.say(&format!(
             "This key is not a root key of {}, so nothing here checks that file: the online keys \
