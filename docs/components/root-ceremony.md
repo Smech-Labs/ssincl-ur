@@ -37,7 +37,7 @@ root-ceremony init   --usb DIR [--usb DIR]
 root-ceremony check  (--key FILE | --paper | --seed-file FILE)
 root-ceremony sign   (--key FILE | --paper) --root FILE [--out DIR]
                      [--clerk PUBKEY|FILE] [--root-key PUBKEY|FILE|self] [--expires-days N]
-root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
+root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE --previous FILE
 root-ceremony verify --root FILE [--previous FILE]
 root-ceremony clerk-new --out FILE
 root-ceremony --version
@@ -88,9 +88,10 @@ root-ceremony --version
 - **`cosign`** adds this key's signature to an existing root, rewritten in
   place by tmp + rename. `--seed-file` reads a 64-hex seed as the dispatcher
   stores it: the cutover's v1 key on the build host, where that key lives
-  and must not travel. With `--previous`, the root must be that version's
-  successor: a root-key signature on a second, different N+1 is a fork. An
-  expired root is refused.
+  and must not travel. `--previous` is required: the root must be that
+  version's successor, since a root-key signature on a second, different N+1
+  is a fork, and without it nothing checks what the signature vouches for.
+  An expired root is refused.
 - **`clerk-new`** mints a clerk on the build host: a fresh seed written to
   `--out` as 64 hex characters and a newline, the dispatcher's `<repo>.seed`
   format, mode 0600, never over an existing file. It also writes the public

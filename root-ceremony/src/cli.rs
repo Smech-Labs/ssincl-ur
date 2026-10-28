@@ -20,7 +20,7 @@ usage: root-ceremony init   --usb DIR [--usb DIR]
        root-ceremony check  (--key FILE | --paper | --seed-file FILE)
        root-ceremony sign   (--key FILE | --paper) --root FILE [--out DIR]
                             [--clerk PUBKEY|FILE] [--root-key PUBKEY|FILE|self] [--expires-days N]
-       root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE [--previous FILE]
+       root-ceremony cosign (--key FILE | --paper | --seed-file FILE) --root FILE --previous FILE
        root-ceremony verify --root FILE [--previous FILE]
        root-ceremony clerk-new --out FILE
        root-ceremony --version";
@@ -456,19 +456,17 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     let path = required(&a.root, "--root")?;
+    let prev_path = required(&a.previous, "--previous")?;
     let env = Signed::<Root>::parse(&read(path)?)?;
-    let previous = load_previous(a.previous.as_deref())?;
-    let prev = previous.as_ref().map(|(_, r)| r.clone());
+    let (prev_bytes, prev) = load_root(prev_path)?;
     // A root-key signature on a second, different successor is a fork.
-    if let Some(p) = &prev {
-        if p.version.checked_add(1) != Some(env.signed.version) {
-            return Err(Error::Refused(format!(
-                "{} is version {}, not the successor of --previous version {}",
-                path.display(),
-                env.signed.version,
-                p.version
-            )));
-        }
+    if prev.version.checked_add(1) != Some(env.signed.version) {
+        return Err(Error::Refused(format!(
+            "{} is version {}, not the successor of --previous version {}",
+            path.display(),
+            env.signed.version,
+            prev.version
+        )));
     }
     if pkg_tuf::parse_expires(&env.signed.expires).map_or(true, |at| at <= opts.now) {
         return Err(Error::Refused(format!(
@@ -482,42 +480,37 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     if env.signatures.iter().any(|s| s.keyid == signer.keyid()) {
         return Err(Error::Refused(format!("{} is already signed by {}", path.display(), signer.keyid())));
     }
-    let mut useful = rootedit::root_keyids(&env.signed)?;
-    if let Some((prev_bytes, p)) = &previous {
-        let prev_ids = rootedit::root_keyids(p)?;
-        // The predecessor comes off the build host. This signature is what
-        // makes clients take the successor, so a --previous that lists this
-        // key without carrying its signature is not the published version.
-        if prev_ids.iter().any(|k| k == signer.keyid()) && !rootedit::signed_by(prev_bytes, &signer.key())? {
-            return Err(Error::Refused(format!(
-                "{} lists key {} as a root key but is not signed by it, as every version since the \
-                 cutover is; this is not the published version {}",
-                a.previous.as_deref().map_or_else(String::new, |p| p.display().to_string()),
-                &signer.keyid()[..16],
-                p.version
-            )));
-        }
-        useful.extend(prev_ids);
-    }
-    if !useful.iter().any(|k| k == signer.keyid()) {
+    let prev_ids = rootedit::root_keyids(&prev)?;
+    // The predecessor comes off the build host. This signature is what
+    // makes clients take the successor, so a --previous that lists this
+    // key without carrying its signature is not the published version.
+    if prev_ids.iter().any(|k| k == signer.keyid()) && !rootedit::signed_by(&prev_bytes, &signer.key())? {
         return Err(Error::Refused(format!(
-            "key {} is not a root key of {}{}; its signature would count for nothing",
-            signer.keyid(),
-            path.display(),
-            if prev.is_some() { " or of --previous" } else { " (pass --previous for the version it succeeds)" }
+            "{} lists key {} as a root key but is not signed by it, as every version since the \
+             cutover is; this is not the published version {}",
+            prev_path.display(),
+            &signer.keyid()[..16],
+            prev.version
         )));
     }
-    if let Some((prev_bytes, _)) = &previous {
-        term.say(&format!(
-            "--previous sha256 {} (compare with the one written down last time)",
-            sha256_hex(prev_bytes)
-        ))?;
+    let mut useful = rootedit::root_keyids(&env.signed)?;
+    useful.extend(prev_ids);
+    if !useful.iter().any(|k| k == signer.keyid()) {
+        return Err(Error::Refused(format!(
+            "key {} is not a root key of {} or of --previous; its signature would count for nothing",
+            signer.keyid(),
+            path.display()
+        )));
     }
-    term.say(&rootedit::report(&env.to_json_bytes()?, prev.as_ref(), opts.now)?.text)?;
+    term.say(&format!(
+        "--previous sha256 {} (compare with the one written down last time)",
+        sha256_hex(&prev_bytes)
+    ))?;
+    term.say(&rootedit::report(&env.to_json_bytes()?, Some(&prev), opts.now)?.text)?;
     confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;
     let bytes = signer.cosign(env)?.to_json_bytes()?;
     replace(path, &bytes)?;
-    let report = rootedit::report(&read(path)?, prev.as_ref(), opts.now)?;
+    let report = rootedit::report(&read(path)?, Some(&prev), opts.now)?;
     term.say(&format!("Wrote {}.\n{}", path.display(), report.text))
 }
 

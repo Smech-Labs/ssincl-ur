@@ -380,16 +380,18 @@ fn cosign_refuses_a_key_whose_signature_counts_for_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let online = Signer::new(PrivateKey::from_bytes([11u8; 32])).unwrap();
     let v1 = v1_root(dir.path(), &online);
+    let r = Signer::new(PrivateKey::from_bytes([24u8; 32])).unwrap();
+    let v2 = hand_root(dir.path(), 2, "2027-06-01T00:00:00Z", &[&r], &online, &[&r]);
     let seed_file = dir.path().join("stranger.seed");
     std::fs::write(&seed_file, hex::encode([99u8; 32])).unwrap();
     let e = run(
-        &args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v1)]),
+        &args(&["cosign", "--seed-file", p(&seed_file), "--root", p(&v2), "--previous", p(&v1)]),
         &mut Human::answering(&["yes"]),
         &opts(),
     )
     .unwrap_err()
     .to_string();
-    assert!(e.contains("would count for nothing") && e.contains("pass --previous"), "{e}");
+    assert!(e.contains("would count for nothing"), "{e}");
 }
 
 #[test]
@@ -444,6 +446,7 @@ fn arguments_are_checked_before_anything_runs() {
         (&["sign", "--expires-days", "0"], "must be 1..=3650"),
         (&["sign", "--expires-days", "lots"], "not a number"),
         (&["cosign", "--root", "x", "--out", "y"], "cosign does not take --out"),
+        (&["cosign", "--paper", "--root", "x"], "--previous is required"),
         (&["clerk-new"], "--out is required"),
         (&["clerk-new", "--out", "x", "--paper"], "clerk-new does not take --paper"),
     ];
@@ -724,9 +727,11 @@ fn a_wrong_laptop_clock_is_caught_and_an_expired_root_never_verifies() {
     let e = run(&args(&["verify", "--root", p(&v2)]), &mut v, &late).unwrap_err().to_string();
     assert!(e.contains("does not verify"), "{e}");
     assert!(v.said.contains("EXPIRED"), "{}", v.said);
+    let v1 = v1_root(dir.path(), &clerk);
     let seed = dir.path().join("k.seed");
     std::fs::write(&seed, hex::encode([22u8; 32])).unwrap();
-    let e = run(&args(&["cosign", "--seed-file", p(&seed), "--root", p(&v2)]), &mut Human::default(), &late)
+    let e = run(&args(&["cosign", "--seed-file", p(&seed), "--root", p(&v2), "--previous", p(&v1)]),
+                &mut Human::default(), &late)
         .unwrap_err()
         .to_string();
     assert!(e.contains("not after the laptop clock"), "{e}");
