@@ -145,6 +145,35 @@ impl Repo {
         bytes
     }
 
+    /// The 2026-10-03 cutover: an offline root and a new clerk, so v2 names
+    /// the v1 key in no role at all. Returns the new clerk's seed.
+    fn cutover(&mut self) -> [u8; 32] {
+        let (_, private) = pkg_sign::generate();
+        let new_seed = *private.as_bytes();
+        let clerk = pkg_tuf::Signer::new(private).unwrap();
+        let offline = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+        let mut r2 = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
+        pkg_tuf::enroll(&mut r2, RoleName::Root, &offline).unwrap();
+        for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut r2, role, &clerk).unwrap();
+        }
+        let env = self.signer.cosign(offline.sign_role(r2).unwrap()).unwrap();
+        std::fs::write(
+            self.root.join("metadata/2.root.json"),
+            env.to_json_bytes().unwrap(),
+        )
+        .unwrap();
+        self.signer = clerk;
+        new_seed
+    }
+
+    /// Install the repo's own `<version>.root.json` as the client anchor.
+    fn install_anchor(&self, version: u64) {
+        let anchor = self.layout().pkg_trust_root(self.root.file_name().unwrap().to_str().unwrap());
+        std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+        std::fs::copy(self.root.join(format!("metadata/{version}.root.json")), &anchor).unwrap();
+    }
+
     fn blob(&self, sha: &str) -> PathBuf {
         self.root.join("data").join(&sha[0..2]).join(&sha[2..4]).join(sha)
     }
@@ -535,30 +564,63 @@ fn a_manifest_signed_by_a_retired_clerk_still_verifies() {
     repo.write_topology("Base");
     let old = repo.publish("zstd", b"zstd binary", repo.seed);
 
-    let (_, private) = pkg_sign::generate();
-    let new_seed = *private.as_bytes();
-    let clerk = pkg_tuf::Signer::new(private).unwrap();
-    // The 2026-10-03 cutover: an offline root and a new clerk, so v2 names
-    // the v1 key in no role at all.
-    let offline = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
-    let mut r2 = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".to_string());
-    pkg_tuf::enroll(&mut r2, RoleName::Root, &offline).unwrap();
-    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
-        pkg_tuf::enroll(&mut r2, role, &clerk).unwrap();
-    }
-    let env = repo.signer.cosign(offline.sign_role(r2).unwrap()).unwrap();
-    std::fs::write(
-        repo.root.join("metadata/2.root.json"),
-        env.to_json_bytes().unwrap(),
-    )
-    .unwrap();
-    repo.signer = clerk;
+    let new_seed = repo.cutover();
     let new = repo.publish("xz", b"xz binary", new_seed);
     repo.roll(vec![old, new]);
 
     let report = repo.verify(Options::full());
     assert!(report.clean(), "{:?}", details(&report));
     assert_eq!(report.repos[0].counts.manifests, 2);
+}
+
+/// An anchor advanced past a clerk: every client installing it refuses
+/// that clerk's builds, so a current one is the "already broken" alarm.
+#[test]
+fn a_current_build_by_a_clerk_before_the_anchor_is_a_finding() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let old = repo.publish("zstd", b"zstd binary", repo.seed);
+    let new_seed = repo.cutover();
+    repo.install_anchor(2);
+    let new = repo.publish("xz", b"xz binary", new_seed);
+    repo.roll(vec![old, new]);
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Manifests|pkgs/zstd/"), "{d:?}");
+    assert!(d[0].contains("only roots before the installed anchor v2 enroll"), "{d:?}");
+
+    // At v1 the walk still reaches the old clerk.
+    repo.install_anchor(1);
+    let report = repo.verify(Options::quick());
+    assert!(report.clean(), "{:?}", details(&report));
+}
+
+/// A superseded build by such a clerk is what --trust-key is for: counted
+/// and said, not a finding.
+#[test]
+fn a_superseded_build_by_a_clerk_before_the_anchor_is_counted() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.publish("zstd", b"zstd binary", repo.seed);
+    let new_seed = repo.cutover();
+    repo.install_anchor(2);
+    let new = repo.publish("xz", b"xz binary", new_seed);
+    repo.roll(vec![new]);
+
+    let mut notes = Vec::new();
+    let report = verify::run(&repo.layout(), &Options::full(), &mut |ev| {
+        if let verify::Event::Note(n) = ev {
+            notes.push(n);
+        }
+    })
+    .unwrap();
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.counts.before_anchor, 1);
+    assert!(
+        notes.iter().any(|n| n.contains("1 superseded manifest(s)") && n.contains("--trust-key")),
+        "{notes:?}"
+    );
 }
 
 #[test]
@@ -730,6 +792,7 @@ fn the_report_totals_every_repo_count() {
         payloads: 1,
         payload_bytes: size,
         files: 1,
+        before_anchor: 0,
     };
     assert_eq!(report.repos[0].counts, want);
     assert_eq!(report.counts, want);

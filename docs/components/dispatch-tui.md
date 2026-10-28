@@ -99,7 +99,11 @@ bless planning) runs on a worker thread so the keyboard stays live.
   then (opt-in `--contents`) per-file hashes inside each payload.
   `quick` stops at manifests over the current pins, `pins` adds
   payloads, `full` covers every NVR in `pkgs/` (superseded ones get a
-  signature check with no pin behind it).
+  signature check with no pin behind it). With an installed anchor, a
+  current manifest signed by a clerk that only roots before it enroll
+  is a finding, since every client anchored there refuses it; a
+  superseded one is counted, since a rollback to it takes `pkg
+  --trust-key` ([`trust.md`](../design/trust.md)).
 - **Compare (`ops/compare.rs`).** A wave is converged at
   `N.(R-2) == N.(R-1) == N.R`. Rounds come from `topology.toml`, content
   from disk, keyed and compared by `fixed_point`. Drift is classed

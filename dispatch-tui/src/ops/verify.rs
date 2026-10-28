@@ -121,6 +121,9 @@ pub struct Counts {
     pub payloads: usize,
     pub payload_bytes: u64,
     pub files: usize,
+    /// Superseded manifests signed by a clerk the installed anchor's chain
+    /// no longer enrolls: installable only with `pkg --trust-key`.
+    pub before_anchor: usize,
 }
 
 impl Counts {
@@ -131,6 +134,7 @@ impl Counts {
         self.payloads += o.payloads;
         self.payload_bytes += o.payload_bytes;
         self.files += o.files;
+        self.before_anchor += o.before_anchor;
     }
 }
 
@@ -265,7 +269,7 @@ fn verify_repo(
 
     // --- Stage 0: the root rotation, and the anchor that vouches for it.
     on(Event::Stage(Stage::Anchor));
-    let (root, trusted) = match verify_root_chain(&meta, &repo.name, &mut findings, &mut counts) {
+    let (root, enrolled) = match verify_root_chain(&meta, &repo.name, &mut findings, &mut counts) {
         Some(r) => r,
         None => {
             flush!();
@@ -285,9 +289,11 @@ fn verify_repo(
             repo.name, root.version, counts.roots
         ),
     );
-    if let Some(n) = check_anchor(layout, repo, &meta, &root, &mut findings) {
+    let anchor = check_anchor(layout, repo, &meta, &root, &mut findings);
+    if let Some(n) = anchor.note {
         note(on, n);
     }
+    let trust = Trust::new(&enrolled, anchor.version);
     flush!();
 
     if !opts.runs(Stage::Chain) {
@@ -336,7 +342,7 @@ fn verify_repo(
 
     // --- Stage 2: pinned bytes, then signatures by an authorized key.
     on(Event::Stage(Stage::Manifests));
-    if trusted.is_empty() {
+    if trust.chain.is_empty() {
         findings.push(Finding {
             repo: repo.name.clone(),
             stage: Stage::Manifests,
@@ -351,7 +357,7 @@ fn verify_repo(
         &verified.targets,
         opts.breadth,
         &repo.name,
-        &trusted,
+        &trust,
         &mut findings,
         &mut counts,
         &mut missing,
@@ -368,6 +374,17 @@ fn verify_repo(
             findings,
             missing,
         };
+    }
+
+    if let (Some(a), n @ 1..) = (trust.anchor, counts.before_anchor) {
+        note(
+            on,
+            format!(
+                "{}: {n} superseded manifest(s) are signed by a clerk only roots before \
+                 the installed anchor v{a} enroll; a rollback to one needs pkg --trust-key",
+                repo.name
+            ),
+        );
     }
 
     // --- Stage 3: the bytes themselves.
@@ -393,15 +410,16 @@ fn verify_repo(
     }
 }
 
-/// Walk every root hop, returning each targets key any verified root enrolled (docs/design/trust.md).
+/// Walk every root hop, returning the newest root and the targets keys each
+/// version enrolled, version 1 first (docs/design/trust.md).
 fn verify_root_chain(
     meta: &Path,
     repo: &str,
     findings: &mut Vec<Finding>,
     counts: &mut Counts,
-) -> Option<(pkg_tuf::Root, BTreeSet<String>)> {
+) -> Option<(pkg_tuf::Root, Vec<Vec<String>>)> {
     let mut trusted: Option<pkg_tuf::Root> = None;
-    let mut keys = BTreeSet::new();
+    let mut keys = Vec::new();
     let mut last = 0u64;
     for n in 1u64.. {
         let path = meta.join(format!("{n}.root.json"));
@@ -432,7 +450,7 @@ fn verify_root_chain(
             }
             Ok(r) => {
                 counts.roots += 1;
-                keys.extend(targets_keys(&r));
+                keys.push(targets_keys(&r));
                 trusted = Some(r);
             }
             Err(e) => {
@@ -489,13 +507,21 @@ fn verify_root_chain(
 /// mirror's is the operator-pinned file the topology names. A mirror with
 /// none is a finding; a native repo with none is said, since nothing outside
 /// its own chain then vouches for it.
+#[derive(Default)]
+struct AnchorCheck {
+    note: Option<String>,
+    /// The installed anchor's version, when it is this chain's root at that
+    /// version: clients here trust targets keys from it forward only.
+    version: Option<u64>,
+}
+
 fn check_anchor(
     layout: &deploy_env::Layout,
     repo: &topology::Repo,
     meta: &Path,
     newest: &pkg_tuf::Root,
     findings: &mut Vec<Finding>,
-) -> Option<String> {
+) -> AnchorCheck {
     let anchor = if repo.url.is_some() {
         repo.trust_root_path.clone()
     } else {
@@ -511,12 +537,15 @@ fn check_anchor(
                 detail: "this mirror has no pinned trust anchor, so nothing verifies what it syncs"
                     .to_string(),
             });
-            return None;
+            return AnchorCheck::default();
         }
-        return Some(format!(
-            "{}: no client anchor at {at}; the chain verifies only against itself",
-            repo.name
-        ));
+        return AnchorCheck {
+            note: Some(format!(
+                "{}: no client anchor at {at}; the chain verifies only against itself",
+                repo.name
+            )),
+            version: None,
+        };
     };
     let bytes = match std::fs::read(&anchor) {
         Ok(b) => b,
@@ -527,7 +556,7 @@ fn check_anchor(
                 subject: anchor.display().to_string(),
                 detail: format!("the installed trust anchor is unreadable: {e}"),
             });
-            return None;
+            return AnchorCheck::default();
         }
     };
     let Ok(pinned) = pkg_tuf::verify_root(&bytes, None) else {
@@ -537,7 +566,7 @@ fn check_anchor(
             subject: anchor.display().to_string(),
             detail: "the installed trust anchor is not a valid self-signed root".to_string(),
         });
-        return None;
+        return AnchorCheck::default();
     };
     if pinned.version > newest.version {
         findings.push(Finding {
@@ -550,7 +579,7 @@ fn check_anchor(
                 pinned.version, newest.version
             ),
         });
-        return None;
+        return AnchorCheck::default();
     }
     // An older anchor is fine -- that is what the rotation walk is for --
     // but it has to actually be the file this repo would serve at that
@@ -558,7 +587,12 @@ fn check_anchor(
     let served = meta.join(format!("{}.root.json", pinned.version));
     // Parsed roots, not bytes: a trailing newline is not a different chain.
     match std::fs::read(&served) {
-        Ok(b) if pkg_tuf::verify_root(&b, None).is_ok_and(|r| r == pinned) => {}
+        Ok(b) if pkg_tuf::verify_root(&b, None).is_ok_and(|r| r == pinned) => {
+            return AnchorCheck {
+                note: None,
+                version: Some(pinned.version),
+            };
+        }
         Ok(_) => findings.push(Finding {
             repo: repo.name.clone(),
             stage: Stage::Anchor,
@@ -581,7 +615,7 @@ fn check_anchor(
             ),
         }),
     }
-    None
+    AnchorCheck::default()
 }
 
 fn verify_chain(
@@ -689,7 +723,7 @@ fn collect_manifests(
     targets: &pkg_tuf::Targets,
     breadth: Breadth,
     repo: &str,
-    trusted: &BTreeSet<String>,
+    trust: &Trust,
     findings: &mut Vec<Finding>,
     counts: &mut Counts,
     missing: &mut Vec<String>,
@@ -778,22 +812,47 @@ fn collect_manifests(
         if pin.is_some() {
             counts.pinned += 1;
         }
-        check_signature(&manifest, &key, repo, trusted, findings);
+        if check_signature(&manifest, &key, repo, trust, pin.is_some(), findings) {
+            counts.before_anchor += 1;
+        }
         out.push(Scoped { key, manifest });
     }
     on(Event::Progress { done: total, total });
     out
 }
 
+/// The targets keys a client here trusts, and the wider set the whole chain
+/// ever enrolled.
+struct Trust {
+    chain: BTreeSet<String>,
+    client: BTreeSet<String>,
+    anchor: Option<u64>,
+}
+
+impl Trust {
+    fn new(enrolled: &[Vec<String>], anchor: Option<u64>) -> Trust {
+        let from = anchor.map_or(0, |a| usize::try_from(a.saturating_sub(1)).unwrap_or(usize::MAX));
+        Trust {
+            chain: enrolled.iter().flatten().cloned().collect(),
+            client: enrolled.iter().skip(from).flatten().cloned().collect(),
+            anchor,
+        }
+    }
+}
+
+/// True for a valid signature by a clerk only roots before the installed
+/// anchor enroll: a pinned one is a finding, since every client anchored
+/// here refuses it, and a superseded one is counted.
 fn check_signature(
     m: &pkg_format::Manifest,
     key: &str,
     repo: &str,
-    trusted: &BTreeSet<String>,
+    trust: &Trust,
+    pinned: bool,
     findings: &mut Vec<Finding>,
-) {
+) -> bool {
     let claimed = m.signature.public_key.to_ascii_lowercase();
-    if !trusted.contains(&claimed) {
+    if !trust.chain.contains(&claimed) {
         findings.push(Finding {
             repo: repo.to_string(),
             stage: Stage::Manifests,
@@ -803,7 +862,7 @@ fn check_signature(
                 claimed.chars().take(16).collect::<String>()
             ),
         });
-        return;
+        return false;
     }
     let (Ok(pubkey), Ok(sig)) = (
         pkg_sign::decode_pubkey(&m.signature.public_key),
@@ -815,7 +874,7 @@ fn check_signature(
             subject: key.to_string(),
             detail: "signature or public key is not decodable".to_string(),
         });
-        return;
+        return false;
     };
     if let Err(e) = pkg_sign::verify(&pubkey, m, &sig) {
         findings.push(Finding {
@@ -824,7 +883,26 @@ fn check_signature(
             subject: key.to_string(),
             detail: format!("signature does not verify: {e}"),
         });
+        return false;
     }
+    if trust.client.contains(&claimed) {
+        return false;
+    }
+    if pinned {
+        findings.push(Finding {
+            repo: repo.to_string(),
+            stage: Stage::Manifests,
+            subject: key.to_string(),
+            detail: format!(
+                "signed by {}..., a clerk only roots before the installed anchor v{} \
+                 enroll: every client anchored there refuses this current build",
+                claimed.chars().take(16).collect::<String>(),
+                trust.anchor.unwrap_or(0)
+            ),
+        });
+        return false;
+    }
+    true
 }
 
 /// The current pkg-meta set from a pin-matching current.json, else targets.json's `pkgs/` keys.
