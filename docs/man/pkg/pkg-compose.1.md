@@ -175,7 +175,8 @@ them all, and a rotation is one appended line.
 A repository that names neither trusts every key its own verified root chain
 enrolled for the targets role. For a `path` repository that walk starts at
 *metadata/1.root.json*. For a `url` repository it starts at the `tuf_root`
-anchor and never looks at older roots. That way a clerk rotation needs no
+anchor, or at the older roots `pkg repo add` saved beside it (see
+pkg-repos.d(5)), and never fetches older roots. That way a clerk rotation needs no
 edit, and packages a retired clerk signed stay composable as long as the
 anchor predates that clerk. The catch: a key revoked for compromise is
 trusted too, until the anchor moves past it. If that matters to you, name

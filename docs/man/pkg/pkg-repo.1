@@ -78,11 +78,13 @@ the newest root, each hop exactly one version newer and signed by the root
 before it\. The newest root is the one that gets pinned\. Pinning
 \f[I]1\.root\.json\f[R] instead would mean trusting whatever a long\-retired root key
 signs as its successor\. These checks prove the chain is consistent\. They
-prove nothing about whose chain it is\. The older roots that are
-authenticated too, from the one your fingerprint matched (or all of them,
-on first use), are saved beside the anchor in \f[I]<name>\.roots/\f[R], so the
-packages their signing keys signed stay installable\. They're read from
-there, never fetched again\.
+prove nothing about whose chain it is\. With \f[CR]\-\-fingerprint\f[R], the roots
+from the one it matched up to the anchor are authenticated too, and are
+saved beside the anchor in a \f[I]\.roots/\f[R] directory (\f[I]<name>\.root\.json\f[R]
+gets \f[I]<name>\.roots/\f[R]), so the packages their signing keys signed stay
+installable\. They're read from there, never fetched again\. On first use
+nothing older is saved: you only get to check the newest root's sha256,
+and a mirror could put forged older roots beneath it\.
 .IP 3. 4
 \f[B]The live check\.\f[R] A TUF client is built on that anchor and runs a full
 refresh against the repository: timestamp, snapshot, targets, and the

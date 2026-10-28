@@ -266,6 +266,8 @@ fn re_adding_over_a_kept_anchor_after_a_rotation_is_allowed() {
     let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("kept as it is"), "{}", stdout(&out));
+    // Trust still starts at the kept v1 anchor, so nothing is dropped.
+    assert!(!stdout(&out).contains("WARNING: packages signed by"), "{}", stdout(&out));
     assert_eq!(std::fs::read(&anchor).unwrap(), before, "the kept anchor was rewritten");
     let out = fx.pkg(&["list", "--all"]);
     assert!(out.status.success(), "{}", stderr(&out));

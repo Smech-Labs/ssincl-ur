@@ -72,15 +72,6 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     // A wrong fingerprint first: every later check reads what the repo
     // attests, and under a MITM those errors are the attacker's to choose.
     let pin = pin_decision(args.fingerprint.as_deref(), &walked)?;
-    // The roots older than the anchor that are authenticated too: from the
-    // one the fingerprint matched (each later one is signed by the one
-    // before), or all of them on first use, which trusts the whole chain the
-    // server sent. Saved beside the anchor, so packages a retired clerk signed
-    // stay installable without ever asking the mirror about older roots.
-    let saved_from = match pin {
-        Pin::Fingerprint { version } => version,
-        Pin::FirstUse => 1,
-    };
 
     // Check the anchor against the live repo before asking the operator
     // anything: a confirmation spent on a repo that could not have worked is a
@@ -191,13 +182,14 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
     } else {
         root.version
     };
+    let range = saved_range(&pin, anchor_version);
+    let dropped = dropped_clerks(&chain, range.start);
     let saved: Vec<(u64, &Vec<u8>)> = walked
         .iter()
         .map(|(v, _)| *v)
         .zip(chain.iter())
-        .filter(|(v, _)| (saved_from..anchor_version).contains(v))
+        .filter(|(v, _)| range.contains(v))
         .collect();
-    let dropped = dropped_clerks(&chain, saved_from);
 
     if !ctx.json {
         print_add_plan(&cfg, &url, &root, &fingerprint, &live, &pin, &config_path);
@@ -253,6 +245,19 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         println!("\nAdded repo {name} at priority {priority}.");
     }
     Ok(())
+}
+
+/// The versions older than the anchor (at `anchor_version`) that are
+/// authenticated too and saved beside it, so packages a retired clerk signed
+/// stay installable without asking the mirror about older roots: from the one
+/// a fingerprint matched, each later one signed by the one before. None on
+/// first use: the operator's check covers only the root printed, the newest,
+/// and a mirror can put a forged prefix that still verifies into it below it.
+fn saved_range(pin: &Pin, anchor_version: u64) -> std::ops::Range<u64> {
+    match pin {
+        Pin::Fingerprint { version } => (*version).min(anchor_version)..anchor_version,
+        Pin::FirstUse => anchor_version..anchor_version,
+    }
 }
 
 /// Replace the roots saved beside `anchor` with `saved`, (version, bytes).
@@ -1235,6 +1240,16 @@ mod tests {
             pin_decision(None, &[(1, "ab".repeat(32))]).unwrap(),
             Pin::FirstUse
         ));
+    }
+
+    #[test]
+    fn first_use_saves_no_older_root_and_a_kept_anchor_bounds_the_range() {
+        assert!(saved_range(&Pin::FirstUse, 3).is_empty());
+        assert_eq!(saved_range(&Pin::Fingerprint { version: 1 }, 3), 1..3);
+        assert!(saved_range(&Pin::Fingerprint { version: 3 }, 3).is_empty());
+        // A kept anchor older than the matched root: trust starts at it.
+        assert!(saved_range(&Pin::Fingerprint { version: 2 }, 1).is_empty());
+        assert_eq!(saved_range(&Pin::Fingerprint { version: 2 }, 1).start, 1);
     }
 
     #[test]

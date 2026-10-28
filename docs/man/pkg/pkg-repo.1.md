@@ -74,11 +74,13 @@ writing anything:
    before it. The newest root is the one that gets pinned. Pinning
    *1.root.json* instead would mean trusting whatever a long-retired root key
    signs as its successor. These checks prove the chain is consistent. They
-   prove nothing about whose chain it is. The older roots that are
-   authenticated too, from the one your fingerprint matched (or all of them,
-   on first use), are saved beside the anchor in *\<name>.roots/*, so the
-   packages their signing keys signed stay installable. They're read from
-   there, never fetched again.
+   prove nothing about whose chain it is. With `--fingerprint`, the roots
+   from the one it matched up to the anchor are authenticated too, and are
+   saved beside the anchor in a *.roots/* directory (*\<name>.root.json*
+   gets *\<name>.roots/*), so the packages their signing keys signed stay
+   installable. They're read from there, never fetched again. On first use
+   nothing older is saved: you only get to check the newest root's sha256,
+   and a mirror could put forged older roots beneath it.
 
 3. **The live check.** A TUF client is built on that anchor and runs a full
    refresh against the repository: timestamp, snapshot, targets, and the
