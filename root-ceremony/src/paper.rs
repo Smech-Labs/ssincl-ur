@@ -93,7 +93,7 @@ pub fn render(sheet: Sheet, share: &[u8; 32], keyid: &str) -> Zeroizing<String> 
     let mut out = Zeroizing::new(format!(
         "ROOT KEY -- SHEET {} OF 2 -- keyid {}\n",
         sheet.letter(),
-        &keyid[..16.min(keyid.len())]
+        crate::rootedit::short(keyid)
     ));
     for line in 1..=LINES {
         out.push_str(&render_line(sheet, line, &line_bytes(share, line)));

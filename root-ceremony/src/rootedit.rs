@@ -160,8 +160,10 @@ pub fn expires_after(now: SystemTime, days: u32) -> String {
     pkg_tuf::format_expires(now + Duration::from_secs(u64::from(days) * 86_400))
 }
 
-fn short(keyid: &str) -> &str {
-    &keyid[..16.min(keyid.len())]
+/// The first 16 bytes of a keyid, or all of it when that is not a char
+/// boundary: keyids in a root file are only parsed, never checked to be hex.
+pub fn short(keyid: &str) -> &str {
+    keyid.get(..16).unwrap_or(keyid)
 }
 
 fn role_line(root: &Root, role: RoleName) -> String {
@@ -535,5 +537,23 @@ mod tests {
         pkg_tuf::revoke(&mut next, RoleName::Snapshot, clerk.keyid()).unwrap();
         let e = check_successor(&prev, &next).unwrap_err().to_string();
         assert!(e.contains("role snapshot"), "{e}");
+    }
+
+    /// F2 of the 2026-10-27 review: a keyid with a multi-byte char across
+    /// byte 16 panicked report() and check_successor() on a hostile file.
+    #[test]
+    fn a_non_ascii_keyid_is_a_verdict_not_a_panic() {
+        let (old, clerk) = (signer(1), signer(3));
+        let prev = v1(&old);
+        let mut next = next_root(&prev, &Change { clerk: Some(clerk.key()), root_key: None }, "2099-01-01T00:00:00Z".into()).unwrap();
+        let odd = format!("{}\u{e9}bbbbbbbbbb", "a".repeat(15));
+        next.roles.get_mut("root").unwrap().keyids.push(odd.clone());
+        let bytes = old.sign_role(next.clone()).unwrap().to_json_bytes().unwrap();
+        let r = report(&bytes, Some(&prev), now()).unwrap();
+        assert!(!r.verified, "{}", r.text);
+        assert!(check_successor(&prev, &next).is_err());
+        next.roles.get_mut("root").unwrap().keyids = vec![odd.clone()];
+        let e = check_successor(&prev, &next).unwrap_err().to_string();
+        assert!(e.contains(&odd), "{e}");
     }
 }

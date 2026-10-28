@@ -394,12 +394,12 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
                 "{} lists key {} as a root key but is not signed by it, as every version since the \
                  cutover is; this is not the published version {}",
                 root_path.display(),
-                &signer.keyid()[..16],
+                rootedit::short(signer.keyid()),
                 prev.version
             )));
         }
         let others: Vec<&str> =
-            prev_root_ids.iter().filter(|k| *k != signer.keyid()).map(|k| &k[..16.min(k.len())]).collect();
+            prev_root_ids.iter().filter(|k| *k != signer.keyid()).map(|k| rootedit::short(k)).collect();
         if !others.is_empty() && root_key.is_none() {
             return Err(Error::Refused(format!(
                 "version {}'s root role also lists {}; pass --root-key to name version {}'s root key",
@@ -450,7 +450,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             return Err(Error::Refused("not signed: check the laptop clock".into()));
         }
     }
-    confirm(term, &format!("Sign version {} with key {}?", next.version, &signer.keyid()[..16]))?;
+    confirm(term, &format!("Sign version {} with key {}?", next.version, rootedit::short(signer.keyid())))?;
     let bytes = signer.sign_role(next)?.to_json_bytes()?;
     write_new(&out, &bytes)?;
     let report = rootedit::report(&read(&out)?, Some(&prev), opts.now)?;
@@ -498,7 +498,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             "{} lists key {} as a root key but is not signed by it, as every version since the \
              cutover is; this is not the published version {}",
             prev_path.display(),
-            &signer.keyid()[..16],
+            rootedit::short(signer.keyid()),
             prev.version
         )));
     }
@@ -517,7 +517,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     ))?;
     term.say(&rootedit::describe_change(&prev, &env.signed))?;
     term.say(&rootedit::report(&env.to_json_bytes()?, Some(&prev), opts.now)?.text)?;
-    confirm(term, &format!("Add a signature by key {}?", &signer.keyid()[..16]))?;
+    confirm(term, &format!("Add a signature by key {}?", rootedit::short(signer.keyid())))?;
     let bytes = signer.cosign(env)?.to_json_bytes()?;
     replace(path, &bytes)?;
     let report = rootedit::report(&read(path)?, Some(&prev), opts.now)?;
