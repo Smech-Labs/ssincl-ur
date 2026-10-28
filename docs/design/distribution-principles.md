@@ -288,8 +288,18 @@ install model on every axis. If the kernel doesn't ship it,
 The Ur Project doesn't ship it.
 
 **Applies to:** every kernel recipe. No `kmod-*` subpackages,
-no DKMS, no module signing exceptions for third-party blobs.
-Hardware that requires a proprietary module is unsupported.
+no packaged out-of-tree module sources, no module signing exceptions
+for third-party blobs. Hardware that requires a proprietary module is
+unsupported.
+
+**Exception: the DKMS tool itself ships, best effort.** A user may
+build their own out-of-tree modules locally. The `dkms` package finds
+the kernel build tree under `/usr/src/linux-<kver>` and installs into
+the writable overlay boot-manager stacks over `/lib/modules/<kver>`,
+so the signed kernel image is never touched. No module source is
+packaged, nothing in the distribution depends on a DKMS-built module,
+and a kernel update that breaks a local module build is not a
+distribution bug.
 
 ---
 
@@ -461,7 +471,8 @@ consume this without re-signing every byte?* See
   See [`kernel-streams-not-singleton`](#kernel-streams-not-singleton).
 - **Shared kernel base config with per-stream overlay patches.**
   See [`kernel-config-per-stream`](#kernel-config-per-stream).
-- **Out-of-tree kernel modules (DKMS, proprietary blobs).**
+- **Packaged out-of-tree kernel modules (DKMS module packages,
+  proprietary blobs).**
   See [`kernel-in-tree-modules-only`](#kernel-in-tree-modules-only).
 - **Re-signing upstream bytes into a derivative repo instead of
   delegating.**
