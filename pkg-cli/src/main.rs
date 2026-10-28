@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use pkg_cli::{cli, cmd, output};
 
 fn main() -> ExitCode {
+    reset_sigpipe();
     let cli = match <cli::Cli as clap::Parser>::try_parse() {
         Ok(cli) => cli,
         Err(e) => return argument_error(e),
@@ -28,6 +29,15 @@ fn main() -> ExitCode {
             output::report_error(&e, json);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// SIG_DFL so a closed pipe ends us like grep instead of println! panicking on
+/// EPIPE; dying mid-transaction is the crash the store already recovers from.
+fn reset_sigpipe() {
+    // Safety: signal(2) with SIG_DFL has no preconditions; called once before any I/O.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 
