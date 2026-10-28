@@ -1225,7 +1225,7 @@ fn walk_pkg_metas(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     format!("{:x}", h.finalize())

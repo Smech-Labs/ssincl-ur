@@ -202,6 +202,25 @@ fn root_is_taken_from_anywhere_and_needs_a_value() {
 }
 
 #[test]
+fn anchor_advance_checks_its_arguments_and_needs_a_repo_with_an_anchor() {
+    let (_d, l) = empty_layout();
+    let api = Daemon::new(snapshot(&[]));
+    for (args, want) in [
+        (&["anchor-advance"][..], "anchor-advance needs <repo> <version>"),
+        (&["anchor-advance", "Base"][..], "anchor-advance needs <repo> <version>"),
+        (&["anchor-advance", "Base", "next"][..], "'next' is not a root version"),
+        (&["anchor-advance", "Base", "2", "--yes"][..], "--yes"),
+        (&["anchor-advance", "Base", "v2"][..], "the sweep has no repo named Base"),
+    ] {
+        let r = run(args, &api, &l);
+        assert!(!r.ok(), "{args:?}");
+        assert!(r.err.contains(want), "{args:?}: {}", r.err);
+        assert!(r.out.is_empty(), "{args:?}: {}", r.out);
+    }
+    assert!(api.calls().is_empty());
+}
+
+#[test]
 fn version_help_and_unknown_verbs() {
     let (_d, l) = empty_layout();
     let api = Daemon::new(snapshot(&[]));

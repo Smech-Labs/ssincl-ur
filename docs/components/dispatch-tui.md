@@ -57,6 +57,7 @@ console; otherwise:
 | `bless <generation> [--tip R]` | finalize a converged generation |
 | `compare [<a> <b> <c>]` | triple-double check; default is the newest wave's tip triple |
 | `verify [quick\|pins\|full] [--contents]` | verify the deployment cryptographically |
+| `anchor-advance <repo> <version> [--orphan]` | quick verify, then the root file and sha256 that moving the installed anchor to `<version>` ships in `pkg-repo-sandcastle`; refused while the repo has findings, and while current builds would be orphaned unless `--orphan`. Writes nothing |
 | `retract <repo> <name> [<v>-<r> <arch>]` | list a package's builds, or retract one |
 | `retract-missing` | retract every build whose pkg-meta are all gone from disk |
 | `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; a retraction restarts its payload's age) |

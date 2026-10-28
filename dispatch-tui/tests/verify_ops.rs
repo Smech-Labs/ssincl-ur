@@ -641,6 +641,62 @@ fn each_root_past_the_anchor_says_which_current_builds_an_advance_orphans() {
     assert!(repo.verify(Options::quick()).repos[0].advances.is_empty());
 }
 
+/// The advance action: the exact file and hash for the recipe, refused
+/// while it would orphan current builds unless that is accepted.
+#[test]
+fn an_anchor_advance_names_its_root_file_and_gates_on_orphans() {
+    use dispatch_tui::ops::anchor;
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let old = repo.publish("zstd", b"zstd binary", repo.seed);
+    let new_seed = repo.cutover();
+    repo.install_anchor(1);
+    let new = repo.publish("xz", b"xz binary", new_seed);
+    repo.roll(vec![old, new.clone()]);
+    let layout = repo.layout();
+
+    let report = repo.verify(Options::quick());
+    let p = anchor::plan(&layout, &report, "Base", 2).unwrap();
+    assert_eq!((p.from, p.version), (1, 2));
+    assert_eq!(p.source, repo.root.join("metadata/2.root.json"));
+    assert_eq!(p.sha256, sha256_hex(&std::fs::read(&p.source).unwrap()));
+    assert_eq!(p.file_name, "base.root.json");
+    assert_eq!(p.orphans, vec!["pkgs/zstd/bin/1.0/1/x86_64/pkg-meta".to_string()]);
+    let e = anchor::gate(&p, false).unwrap_err();
+    assert!(e.contains("orphans 1 current build(s)") && e.contains("--orphan"), "{e}");
+    anchor::gate(&p, true).unwrap();
+    let text = anchor::describe(&p).join("\n");
+    assert!(text.contains(&format!("  sha256     {}", p.sha256)), "{text}");
+    assert!(text.contains("pkg-repo-sandcastle source/base.root.json"), "{text}");
+    assert!(text.contains("  pkgs/zstd/bin/1.0/1/x86_64/pkg-meta"), "{text}");
+
+    for (repo_name, v, want) in [
+        ("Base", 3, "can advance to v2..=v2, not v3"),
+        ("Common", 2, "no repo named Common"),
+    ] {
+        let e = anchor::plan(&layout, &report, repo_name, v).unwrap_err();
+        assert!(e.contains(want), "{e}");
+    }
+
+    // Rebuilt under the new clerk: nothing orphaned, the gate opens.
+    let zstd = repo.publish("zstd", b"zstd binary", new_seed);
+    repo.roll(vec![zstd, new]);
+    let p = anchor::plan(&layout, &repo.verify(Options::quick()), "Base", 2).unwrap();
+    assert!(p.orphans.is_empty());
+    anchor::gate(&p, false).unwrap();
+
+    // At the newest root there is nothing to advance to.
+    repo.install_anchor(2);
+    let e = anchor::plan(&layout, &repo.verify(Options::quick()), "Base", 2).unwrap_err();
+    assert!(e.contains("nothing to advance"), "{e}");
+
+    // A dirty sweep plans nothing.
+    repo.install_anchor(1);
+    std::fs::write(repo.root.join("pkgs/xz/bin/1.0/1/x86_64/pkg-meta"), b"tampered").unwrap();
+    let e = anchor::plan(&layout, &repo.verify(Options::quick()), "Base", 2).unwrap_err();
+    assert!(e.contains("only from a clean sweep"), "{e}");
+}
+
 /// A superseded build by such a clerk is what --trust-key is for: counted
 /// and said, not a finding.
 #[test]

@@ -1,3 +1,4 @@
+pub mod anchor;
 pub mod bless;
 pub mod compare;
 pub mod gc;

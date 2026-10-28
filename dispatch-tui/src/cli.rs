@@ -1,4 +1,5 @@
 use crate::client::{LayoutApi, MaintApi};
+use crate::ops::anchor;
 use crate::ops::bless;
 use crate::ops::compare;
 use crate::ops::gc;
@@ -71,6 +72,13 @@ usage: dispatch-tui [--root PATH] [<command>]
                         adds payload hashing; full = every NVR. --contents
                         also hashes each file inside every payload, which
                         costs hours rather than minutes.
+  anchor-advance <repo> <version> [--orphan]
+                        run the quick verify, then print the root file and
+                        sha256 that moving the repo's installed anchor to
+                        <version> ships in pkg-repo-sandcastle. Refused while
+                        the repo has findings, and while current builds are
+                        signed by a clerk only older roots enroll, unless
+                        --orphan. Writes nothing.
   retract <repo> <name> every build of <name> the repo's metadata names,
                         and which subpackages are on disk or current
   retract <repo> <name> <version>-<release> <arch>
@@ -135,6 +143,7 @@ pub fn run(
         "reload" => reload(api.as_layout(), io),
         "verify" => verify(layout, rest, io),
         "retract" => retract_cmd(api.as_layout(), layout, rest, io),
+        "anchor-advance" => anchor_advance(layout, rest, io),
         "install-root" => install_root_cmd(api.as_layout(), layout, rest, io),
         "seal" => seal_cmd(api.as_layout(), rest, io),
         "retract-missing" => retract_missing(api.as_layout(), layout, rest, io),
@@ -944,6 +953,41 @@ fn install_root_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[St
         }
         Err(e) => fail(io, e.to_string()),
     }
+}
+
+fn anchor_advance(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
+    let fail = |io: &mut Io, m: String| {
+        errln!(io, "dispatch-tui: {m}");
+        ExitCode::FAILURE
+    };
+    let f = match parse_flags("anchor-advance", rest, &["--orphan"], &[]) {
+        Ok(f) => f,
+        Err(e) => return fail(io, e),
+    };
+    let [repo, version] = f.positional.as_slice() else {
+        return fail(io, "anchor-advance needs <repo> <version>".to_string());
+    };
+    let Ok(version) = version.trim_start_matches('v').parse::<u64>() else {
+        return fail(io, format!("anchor-advance: '{version}' is not a root version"));
+    };
+    let report = match verify::run(layout, &verify::Options::quick(), &mut |_| {}) {
+        Ok(r) => r,
+        Err(e) => return fail(io, e.to_string()),
+    };
+    let plan = match anchor::plan(layout, &report, repo, version) {
+        Ok(p) => p,
+        Err(e) => return fail(io, e),
+    };
+    if let Err(e) = anchor::gate(&plan, f.has("--orphan")) {
+        for k in &plan.orphans {
+            outln!(io, "  {k}");
+        }
+        return fail(io, e);
+    }
+    for line in anchor::describe(&plan) {
+        outln!(io, "{line}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn retract_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
