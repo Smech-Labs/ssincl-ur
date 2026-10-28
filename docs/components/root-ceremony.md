@@ -48,7 +48,10 @@ root-ceremony --version
     (12 characters at least). Each file is first written as
     `root-key.enc.partial`, read back and decrypted, and renamed into place
     only after both sheets have been typed back, so an interrupted run never
-    leaves a key with no paper backup; the rerun removes the partial file.
+    leaves a key with no paper backup. init never removes a key file: a
+    rerun that finds a partial file refuses. The operator renames it to
+    `root-key.enc` if both sheets were read back (another stick then holds
+    the same key, or init named it as left), and removes it otherwise.
     The read-back is served from the page cache, so it proves the write
     call, not the stick: a dead stick is found by the `check` drill.
   - The two paper shares, shown one at a time. Each is typed back in from
