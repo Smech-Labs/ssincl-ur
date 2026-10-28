@@ -35,6 +35,8 @@ struct Human {
     interactive: bool,
     /// Times each prompt was asked, so a retry loop that never ends fails.
     asked: std::collections::BTreeMap<String, usize>,
+    /// Create this file when this prompt is asked.
+    plant: Option<(String, std::path::PathBuf)>,
 }
 
 impl Human {
@@ -66,6 +68,11 @@ impl Term for Human {
         *n += 1;
         if *n > 5 {
             return Err(Error::Usage(format!("test: {prompt:?} asked over and over")));
+        }
+        if let Some((at, path)) = &self.plant {
+            if *at == label {
+                std::fs::write(path, b"not a key").unwrap();
+            }
         }
         if let Some((at, text)) = &self.typo {
             if *at == label {
@@ -771,9 +778,39 @@ fn an_interrupted_init_leaves_no_key_and_the_rerun_completes() {
     assert!(e.contains("ran out of answers at \"A1: \""), "{e}");
     assert!(!stick.path().join(keyfile::FILE_NAME).exists());
     let h = init(&[stick.path()]);
-    assert!(h.said.contains("an interrupted run left it"), "{}", h.said);
+    assert!(h.said.contains("left by an interrupted run"), "{}", h.said);
     assert!(stick.path().join(keyfile::FILE_NAME).exists());
     assert_eq!(std::fs::read_dir(stick.path()).unwrap().count(), 1);
+}
+
+/// F1: a stick that failed to publish after both sheets read back kept the
+/// paper-backed key as a partial, and the rerun said it had no paper backup.
+#[test]
+fn a_publish_that_fails_after_the_paper_names_the_partial_to_keep() {
+    let (s1, s2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let partial = s2.path().join(format!("{}.partial", keyfile::FILE_NAME));
+    let mut h = Human::answering(&[PASS, PASS, "", ""]);
+    h.copy = true;
+    h.plant = Some((format!("B{}", paper::LINES), s2.path().join(keyfile::FILE_NAME)));
+    let e = run(&args(&["init", "--usb", p(s1.path()), "--usb", p(s2.path())]), &mut h, &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("already exists") && e.contains("do not rerun init"), "{e}");
+    assert!(e.contains(p(&partial)), "{e}");
+
+    let mut paper = Human { sheets: h.sheets.clone(), copy: true, ..Human::default() };
+    run(&args(&["check", "--paper"]), &mut paper, &opts()).unwrap();
+    let mut c = Human::answering(&[PASS]);
+    run(&args(&["check", "--key", p(&s1.path().join(keyfile::FILE_NAME))]), &mut c, &opts()).unwrap();
+    assert_eq!(keyid_in(&c.said), keyid_in(&paper.said));
+    let mut c = Human::answering(&[PASS]);
+    run(&args(&["check", "--key", p(&partial)]), &mut c, &opts()).unwrap();
+    assert_eq!(keyid_in(&c.said), keyid_in(&paper.said));
+
+    std::fs::remove_file(s2.path().join(keyfile::FILE_NAME)).unwrap();
+    let h = init(&[s2.path()]);
+    assert!(h.said.contains("this was a copy of that key"), "{}", h.said);
+    assert!(!h.said.contains("never backed up"), "{}", h.said);
 }
 
 /// A cosign used to show only the new root's roles: a key added to the key

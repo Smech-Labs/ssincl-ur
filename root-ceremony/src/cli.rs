@@ -180,8 +180,10 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     }
     for partial in partials.iter().filter(|p| p.exists()) {
         term.say(&format!(
-            "removing {}: an interrupted run left it, and its key was never backed up on paper",
-            partial.display()
+            "removing {}: left by an interrupted run; if both sheets were read back or another \
+             stick holds {}, this was a copy of that key",
+            partial.display(),
+            keyfile::FILE_NAME
         ))?;
         std::fs::remove_file(partial).map_err(Error::io(partial))?;
     }
@@ -240,12 +242,26 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
         }
     }
     for (partial, file) in partials.iter().zip(&targets) {
-        publish(partial, file, false)?;
+        if let Err(e) = publish(partial, file, false) {
+            return Err(stranded(e, &partials));
+        }
     }
     term.clear()?;
     term.say(&format!(
         "Root key created.\nkeyid  {keyid}\npublic {}\nBoth sheets read back. Store one stick and one sheet in each place.",
         pkg_sign::encode_pubkey(&key.public_key())
+    ))
+}
+
+/// Both sheets were read back, so every partial left holds the key on them:
+/// a rerun of init would remove it.
+fn stranded(e: Error, partials: &[PathBuf]) -> Error {
+    let left: Vec<String> = partials.iter().filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
+    Error::Refused(format!(
+        "{e}\nBoth sheets were read back, so the key is on paper. Each of these holds that same \
+         key: rename it to {} by hand with mv, do not rerun init, which removes it:\n  {}",
+        keyfile::FILE_NAME,
+        left.join("\n  ")
     ))
 }
 
