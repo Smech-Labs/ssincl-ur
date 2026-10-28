@@ -1142,6 +1142,29 @@ fn a_retired_clerks_packages_are_refused_once_pinned_past_it() {
     assert!(stderr(&out).contains("--trust-key"), "{}", stderr(&out));
 }
 
+/// MINOR-4 of the 2026-10-27 release review: compose names keys of its own,
+/// and the per-repo manifest check must take them too, or the build a
+/// retired clerk signed is refused by the advice it is given.
+#[test]
+fn a_compose_trust_key_reaches_the_manifest_check() {
+    let (fx, _, v2, old) = rotated_keyed("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &v2]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let target = fx.repos_dir.parent().unwrap().join("composed");
+    let compose = |extra: &[&str]| {
+        let mut a = vec!["compose", "root", "--output", target.to_str().unwrap(), "--closure", "hi"];
+        a.extend_from_slice(extra);
+        fx.pkg(&a)
+    };
+    let stranger = support::RepoKey::fresh().public_hex();
+    let out = compose(&["--trust-key", &stranger]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("is signed by"), "{}", stderr(&out));
+    let out = compose(&["--trust-key", &old]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(target.join("usr/bin/hi").is_file());
+}
+
 /// The case a clerk rotation leaves behind: added with the published
 /// fingerprint of the root before the rotation, the repo still installs what
 /// the retired clerk signed, from the roots `repo add` saved and never from

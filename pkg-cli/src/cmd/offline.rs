@@ -161,7 +161,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
         remove: Vec::new(),
         upgrade: Vec::new(),
     };
-    let full_idx = super::compose::closure_index(ctx, &repo_idx, &shipped)?;
+    let full_idx = super::compose::closure_index(ctx, &repo_idx, &shipped, &[])?;
     let (manifests, data_blobs) = collect(ctx, &full_idx, &selected)?;
     p.done_with(format!("{} payload(s)", data_blobs.len()));
     warn_on_unknown_signer(&manifests, &pins);

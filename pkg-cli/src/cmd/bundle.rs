@@ -99,7 +99,7 @@ pub fn create(ctx: &Ctx, args: BundleCreateArgs) -> Result<(), Error> {
         named_only(&heads, &goals)?
     };
     p.done_with(format!("{} package(s)", resolved.install.len()));
-    let repo_idx = super::compose::closure_index(ctx, &heads, &resolved)?;
+    let repo_idx = super::compose::closure_index(ctx, &heads, &resolved, &[])?;
 
     let p = verbose::phase(format!("collect {} payload(s)", resolved.install.len()));
     let selected: Vec<&pkg_resolve::Selected> = resolved.install.iter().collect();

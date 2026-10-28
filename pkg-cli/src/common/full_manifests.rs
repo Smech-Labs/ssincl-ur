@@ -54,12 +54,17 @@ impl<'a> FullManifests<'a> {
     }
 
     /// Also accept manifests signed by the keys `args` names, for this run.
-    pub fn trusting(mut self, args: &crate::cli::RunTrustArgs) -> Result<Self, Error> {
+    pub fn trusting(self, args: &crate::cli::RunTrustArgs) -> Result<Self, Error> {
         let mut hex = args.trust_key.clone();
         for path in &args.trust_key_file {
             hex.extend(crate::common::signers::read_key_file(path)?);
         }
-        self.extra = crate::common::signers::canonical_keys(&hex, Error::InvalidArg)?.into_iter().collect();
+        self.trusting_keys(&hex)
+    }
+
+    /// [`trusting`](Self::trusting) for keys already gathered, hex.
+    pub fn trusting_keys(mut self, hex: &[String]) -> Result<Self, Error> {
+        self.extra = crate::common::signers::canonical_keys(hex, Error::InvalidArg)?.into_iter().collect();
         Ok(self)
     }
 
@@ -96,7 +101,7 @@ impl<'a> FullManifests<'a> {
                 return Some(format!(
                     "{who} is signed by {short}, which {name}'s root chain does not enroll from \
                      this system's anchor on. A build signed by a key retired before the anchor \
-                     installs only with --trust-key <hex>, for one run"
+                     is accepted only when that key is named with --trust-key <hex>"
                 ));
             }
             self.note(format!("trusting {short} for this run only (--trust-key), first for {who}"), &key_hex);

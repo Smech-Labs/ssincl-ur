@@ -68,14 +68,18 @@ fn resolve_closure(
 /// Safe because the composer only ever looks a closure member up:
 /// `compose_core`'s two index reads are both `candidates(&sel.id)` for a
 /// `Selected` that came out of this closure.
+///
+/// `trusted` (hex) are keys the caller already trusts for this run, beyond
+/// each repo's chain: a compose's own and its descriptor's.
 pub(crate) fn closure_index(
     ctx: &Ctx,
     heads: &pkg_resolve::RepoIndex,
     closure: &pkg_resolve::Closure,
+    trusted: &[String],
 ) -> Result<pkg_resolve::RepoIndex, Error> {
     use pkg_install::ManifestSource;
     let p = verbose::phase("whole manifests for the closure");
-    let src = crate::common::full_manifests::FullManifests::new(ctx, heads)?;
+    let src = crate::common::full_manifests::FullManifests::new(ctx, heads)?.trusting_keys(trusted)?;
     let mut idx = pkg_resolve::RepoIndex::new();
     let mut n = 0usize;
     for sel in &closure.install {
@@ -113,7 +117,7 @@ fn prepare(ctx: &Ctx, inputs: &ComposeInputs, named: &Path) -> Result<Option<Pre
     if inputs.dry_run {
         return Ok(None);
     }
-    let repo_idx = closure_index(ctx, &heads, &closure)?;
+    let repo_idx = closure_index(ctx, &heads, &closure, &inputs.trust_key)?;
     // Before compose(), which takes the closure by value; written after it,
     // so no sidecar describes an artifact that was never produced.
     let sbom = crate::cmd::sbom::collect_closure(&closure, &repo_idx)?;

@@ -192,7 +192,7 @@ fn build_in(
             format!("buildroot + {}/{} {}", s.id.name, s.id.subpkg, s.nvr()),
         );
     }
-    let idx = super::compose::closure_index(ctx, &heads, &closure)?;
+    let idx = super::compose::closure_index(ctx, &heads, &closure, &[])?;
     let closure_manifests: Vec<Manifest> = closure
         .install
         .iter()
