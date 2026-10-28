@@ -103,7 +103,10 @@ bless planning) runs on a worker thread so the keyboard stays live.
   current manifest signed by a clerk that only roots before it enroll
   is a finding, since every client anchored there refuses it; a
   superseded one is counted, since a rollback to it takes `pkg
-  --trust-key` ([`trust.md`](../design/trust.md)).
+  --trust-key` ([`trust.md`](../design/trust.md)). Each root newer than
+  the installed anchor gets a readiness row (`RepoReport.advances`):
+  safe, or the current builds still signed by a clerk only roots before
+  it enroll, which an advance to it would orphan.
 - **Compare (`ops/compare.rs`).** A wave is converged at
   `N.(R-2) == N.(R-1) == N.R`. Rounds come from `topology.toml`, content
   from disk, keyed and compared by `fixed_point`. Drift is classed

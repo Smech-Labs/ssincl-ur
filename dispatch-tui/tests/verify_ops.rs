@@ -596,6 +596,51 @@ fn a_current_build_by_a_clerk_before_the_anchor_is_a_finding() {
     assert!(report.clean(), "{:?}", details(&report));
 }
 
+/// The readiness rows: one per root newer than the anchor, naming the
+/// current builds an advance there would orphan.
+#[test]
+fn each_root_past_the_anchor_says_which_current_builds_an_advance_orphans() {
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let old = repo.publish("zstd", b"zstd binary", repo.seed);
+    let new_seed = repo.cutover();
+    repo.install_anchor(1);
+    let new = repo.publish("xz", b"xz binary", new_seed);
+    repo.roll(vec![old, new.clone()]);
+
+    let mut notes = Vec::new();
+    let report = verify::run(&repo.layout(), &Options::quick(), &mut |ev| {
+        if let verify::Event::Note(n) = ev {
+            notes.push(n);
+        }
+    })
+    .unwrap();
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(
+        report.repos[0].advances,
+        vec![verify::Advance {
+            version: 2,
+            stale: vec!["pkgs/zstd/bin/1.0/1/x86_64/pkg-meta".to_string()],
+        }]
+    );
+    assert!(
+        notes.iter().any(|n| n
+            == "Base: advance anchor to v2: 1 current build(s) still signed by clerks before it: \
+                zstd/bin/1.0/1/x86_64"),
+        "{notes:?}"
+    );
+
+    // Rebuilt under the new clerk, the advance is safe.
+    let zstd = repo.publish("zstd", b"zstd binary", new_seed);
+    repo.roll(vec![zstd, new]);
+    let report = repo.verify(Options::quick());
+    assert_eq!(report.repos[0].advances, vec![verify::Advance { version: 2, stale: Vec::new() }]);
+
+    // At the newest root there is nothing to advance to.
+    repo.install_anchor(2);
+    assert!(repo.verify(Options::quick()).repos[0].advances.is_empty());
+}
+
 /// A superseded build by such a clerk is what --trust-key is for: counted
 /// and said, not a finding.
 #[test]

@@ -149,6 +149,17 @@ pub struct RepoReport {
     /// structured so a retraction acts on exactly these and nothing parsed
     /// back out of a message.
     pub missing: Vec<String>,
+    /// One per root newer than the installed anchor, oldest first; empty
+    /// without an anchor or before the manifests stage.
+    pub advances: Vec<Advance>,
+}
+
+/// Whether the installed anchor can move to `version`: the current pkg-meta
+/// keys signed by a clerk only roots before it enroll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advance {
+    pub version: u64,
+    pub stale: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -247,6 +258,7 @@ fn verify_repo(
             counts: Counts::default(),
             findings: Vec::new(),
             missing: Vec::new(),
+            advances: Vec::new(),
         };
     }
 
@@ -279,6 +291,7 @@ fn verify_repo(
                 counts,
                 findings,
                 missing,
+                advances: Vec::new(),
             };
         }
     };
@@ -303,6 +316,7 @@ fn verify_repo(
             counts,
             findings,
             missing,
+            advances: Vec::new(),
         };
     }
 
@@ -316,6 +330,7 @@ fn verify_repo(
             counts,
             findings,
             missing,
+            advances: Vec::new(),
         };
     };
     note(
@@ -337,6 +352,7 @@ fn verify_repo(
             counts,
             findings,
             missing,
+            advances: Vec::new(),
         };
     }
 
@@ -363,6 +379,20 @@ fn verify_repo(
         &mut missing,
         on,
     );
+    if let (Some(a), n @ 1..) = (trust.anchor, counts.before_anchor) {
+        note(
+            on,
+            format!(
+                "{}: {n} superseded manifest(s) are signed by a clerk only roots before \
+                 the installed anchor v{a} enroll; a rollback to one needs pkg --trust-key",
+                repo.name
+            ),
+        );
+    }
+    let advances = trust.anchor.map_or_else(Vec::new, |a| readiness(&enrolled, a, &manifests));
+    for adv in &advances {
+        note(on, describe_advance(&repo.name, adv));
+    }
 
     flush!();
 
@@ -373,18 +403,8 @@ fn verify_repo(
             counts,
             findings,
             missing,
+            advances,
         };
-    }
-
-    if let (Some(a), n @ 1..) = (trust.anchor, counts.before_anchor) {
-        note(
-            on,
-            format!(
-                "{}: {n} superseded manifest(s) are signed by a clerk only roots before \
-                 the installed anchor v{a} enroll; a rollback to one needs pkg --trust-key",
-                repo.name
-            ),
-        );
     }
 
     // --- Stage 3: the bytes themselves.
@@ -407,7 +427,53 @@ fn verify_repo(
         counts,
         findings,
         missing,
+        advances,
     }
+}
+
+/// One row per root newer than the installed anchor: the current builds an
+/// anchor advanced to `version` would leave signed by a clerk no root from
+/// there on enrolls.
+fn readiness(enrolled: &[Vec<String>], anchor: u64, manifests: &[Scoped]) -> Vec<Advance> {
+    let newest = enrolled.len() as u64;
+    ((anchor + 1)..=newest)
+        .map(|version| {
+            let from = usize::try_from(version - 1).unwrap_or(usize::MAX);
+            let keys: BTreeSet<String> = enrolled.iter().skip(from).flatten().cloned().collect();
+            let stale = manifests
+                .iter()
+                .filter(|m| m.pinned)
+                .filter(|m| !keys.contains(&m.manifest.signature.public_key.to_ascii_lowercase()))
+                .map(|m| m.key.clone())
+                .collect();
+            Advance { version, stale }
+        })
+        .collect()
+}
+
+const ADVANCE_NAMES: usize = 5;
+
+fn describe_advance(repo: &str, adv: &Advance) -> String {
+    if adv.stale.is_empty() {
+        return format!(
+            "{repo}: advance anchor to v{}: safe, every current build is signed by a clerk it enrolls",
+            adv.version
+        );
+    }
+    let names: Vec<&str> = adv
+        .stale
+        .iter()
+        .take(ADVANCE_NAMES)
+        .map(|k| k.strip_prefix("pkgs/").unwrap_or(k).strip_suffix("/pkg-meta").unwrap_or(k))
+        .collect();
+    let more = adv.stale.len().saturating_sub(ADVANCE_NAMES);
+    format!(
+        "{repo}: advance anchor to v{}: {} current build(s) still signed by clerks before it: {}{}",
+        adv.version,
+        adv.stale.len(),
+        names.join(", "),
+        if more > 0 { format!(" and {more} more") } else { String::new() }
+    )
 }
 
 /// Walk every root hop, returning the newest root and the targets keys each
@@ -714,6 +780,8 @@ fn targets_keys(root: &pkg_tuf::Root) -> Vec<String> {
 struct Scoped {
     /// Repo-relative path of the pkg-meta.
     key: String,
+    /// Whether `targets.json` pins it: a current build.
+    pinned: bool,
     manifest: pkg_format::Manifest,
 }
 
@@ -815,7 +883,11 @@ fn collect_manifests(
         if check_signature(&manifest, &key, repo, trust, pin.is_some(), findings) {
             counts.before_anchor += 1;
         }
-        out.push(Scoped { key, manifest });
+        out.push(Scoped {
+            key,
+            pinned: pin.is_some(),
+            manifest,
+        });
     }
     on(Event::Progress { done: total, total });
     out

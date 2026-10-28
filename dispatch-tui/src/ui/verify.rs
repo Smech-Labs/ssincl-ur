@@ -607,6 +607,7 @@ mod tests {
                     counts: Counts::default(),
                     findings: Vec::new(),
                     missing: missing.iter().map(|k| k.to_string()).collect(),
+                    advances: Vec::new(),
                 }],
                 counts: Counts::default(),
             }),
