@@ -769,7 +769,7 @@ fn cosign_refuses_a_root_that_does_not_succeed_previous() {
 }
 
 /// F2: an init stopped during the paper phase left a key on the stick with
-/// no paper backup, and the rerun refused to replace it.
+/// no paper backup. The rerun refuses until the partial is removed by hand.
 #[test]
 fn an_interrupted_init_leaves_no_key_and_the_rerun_completes() {
     let stick = tempfile::tempdir().unwrap();
@@ -777,14 +777,20 @@ fn an_interrupted_init_leaves_no_key_and_the_rerun_completes() {
     let e = run(&args(&["init", "--usb", p(stick.path())]), &mut h, &opts()).unwrap_err().to_string();
     assert!(e.contains("ran out of answers at \"A1: \""), "{e}");
     assert!(!stick.path().join(keyfile::FILE_NAME).exists());
-    let h = init(&[stick.path()]);
-    assert!(h.said.contains("left by an interrupted run"), "{}", h.said);
+    let partial = stick.path().join(format!("{}.partial", keyfile::FILE_NAME));
+    let mut h = Human::default();
+    let e = run(&args(&["init", "--usb", p(stick.path())]), &mut h, &opts()).unwrap_err().to_string();
+    assert!(e.contains("init never removes a key file") && e.contains(p(&partial)), "{e}");
+    assert!(h.asked.is_empty(), "asked {:?} before refusing", h.asked);
+    assert!(partial.exists());
+    std::fs::remove_file(&partial).unwrap();
+    init(&[stick.path()]);
     assert!(stick.path().join(keyfile::FILE_NAME).exists());
     assert_eq!(std::fs::read_dir(stick.path()).unwrap().count(), 1);
 }
 
 /// F1: a stick that failed to publish after both sheets read back kept the
-/// paper-backed key as a partial, and the rerun said it had no paper backup.
+/// paper-backed key as a partial, and a rerun of init removed it.
 #[test]
 fn a_publish_that_fails_after_the_paper_names_the_partial_to_keep() {
     let (s1, s2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -795,7 +801,7 @@ fn a_publish_that_fails_after_the_paper_names_the_partial_to_keep() {
     let e = run(&args(&["init", "--usb", p(s1.path()), "--usb", p(s2.path())]), &mut h, &opts())
         .unwrap_err()
         .to_string();
-    assert!(e.contains("already exists") && e.contains("do not rerun init"), "{e}");
+    assert!(e.contains("already exists") && e.contains("by hand with mv"), "{e}");
     assert!(e.contains(p(&partial)), "{e}");
 
     let mut paper = Human { sheets: h.sheets.clone(), copy: true, ..Human::default() };
@@ -808,9 +814,12 @@ fn a_publish_that_fails_after_the_paper_names_the_partial_to_keep() {
     assert_eq!(keyid_in(&c.said), keyid_in(&paper.said));
 
     std::fs::remove_file(s2.path().join(keyfile::FILE_NAME)).unwrap();
-    let h = init(&[s2.path()]);
-    assert!(h.said.contains("this was a copy of that key"), "{}", h.said);
-    assert!(!h.said.contains("never backed up"), "{}", h.said);
+    let before = std::fs::read(&partial).unwrap();
+    let e = run(&args(&["init", "--usb", p(s2.path())]), &mut Human::default(), &opts())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("init never removes a key file"), "{e}");
+    assert_eq!(std::fs::read(&partial).unwrap(), before);
 }
 
 /// A cosign used to show only the new root's roles: a key added to the key

@@ -178,14 +178,14 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     if usb.len() < 2 {
         term.say("note: one --usb only; the design keeps one stick in each of two places")?;
     }
-    for partial in partials.iter().filter(|p| p.exists()) {
-        term.say(&format!(
-            "removing {}: left by an interrupted run; if both sheets were read back or another \
-             stick holds {}, this was a copy of that key",
+    if let Some(partial) = partials.iter().find(|p| p.exists()) {
+        return Err(Error::Refused(format!(
+            "{} exists, left by an interrupted run, and init never removes a key file. If both \
+             sheets were read back it holds the key on them: rename it to {} with mv. Otherwise \
+             remove it, then run init again",
             partial.display(),
             keyfile::FILE_NAME
-        ))?;
-        std::fs::remove_file(partial).map_err(Error::io(partial))?;
+        )));
     }
     let passphrase = loop {
         let p1 = term.ask_secret("Passphrase for the USB copies: ")?;
@@ -253,13 +253,12 @@ fn init(usb: &[PathBuf], term: &mut dyn Term, opts: &Opts) -> Result<(), Error> 
     ))
 }
 
-/// Both sheets were read back, so every partial left holds the key on them:
-/// a rerun of init would remove it.
+/// Both sheets were read back, so every partial left holds the key on them.
 fn stranded(e: Error, partials: &[PathBuf]) -> Error {
     let left: Vec<String> = partials.iter().filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
     Error::Refused(format!(
         "{e}\nBoth sheets were read back, so the key is on paper. Each of these holds that same \
-         key: rename it to {} by hand with mv, do not rerun init, which removes it:\n  {}",
+         key: rename it to {} by hand with mv:\n  {}",
         keyfile::FILE_NAME,
         left.join("\n  ")
     ))
