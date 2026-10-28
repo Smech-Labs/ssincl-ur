@@ -410,7 +410,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         }
     }
     // A key taking over the root role cannot check the predecessor: only the
-    // outgoing key's cosign --previous can, and the online roles are copied
+    // outgoing key's cosign can, and the online roles are copied
     // from it unless --clerk names them.
     let unchecked = !is_root_now && clerk.is_none();
     let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
@@ -424,7 +424,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         term.say(&format!(
             "This key is not a root key of {}, so nothing here checks that file: the online keys \
              are copied from it as is. Compare its sha256 above; the outgoing key's cosign \
-             --previous refuses a forged one.",
+             refuses a forged one.",
             root_path.display()
         ))?;
     }

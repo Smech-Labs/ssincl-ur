@@ -136,16 +136,18 @@ kept with the sheets:
 sha256sum /mnt/transfer/Base/$((N + 1)).root.json
 ```
 
-`cosign --previous` prints the SHA-256 of the `--previous` file the same way;
-compare that too.
+`cosign` prints the SHA-256 of its `--previous` file the same way; compare
+that too.
 
 The first time, nothing is written down yet. Both only print the hash, so the
-ceremony runs the same, and the tool's own check still refuses a forged root:
+ceremony runs the same, and the tool's own checks still refuse a forged root:
 a key the old root lists must have signed it, at `sign` when that key signs
-and at `cosign --previous` when it co-signs. In a root-key handover the
-incoming key signs first and cannot check the old root, so `sign` says so and
-copies the online keys from it unless `--clerk` names them; the outgoing key's
-`cosign --previous` is where a forged one is refused. To have one for next time, write
+and at `cosign` when it co-signs. In a root-key handover the incoming key
+signs first and cannot check the old root, so `sign` says so and copies the
+online keys from it unless `--clerk` names them. The outgoing key's `cosign`
+is where a forged one is refused: it takes `--previous` always, shows the
+same change table as `sign`, and refuses a new root carrying anything `sign`
+would not have built from that predecessor. To have one for next time, write
 down each repo's current root now, while the build host is trusted:
 
 ```sh
@@ -156,7 +158,8 @@ done'
 ```
 
 `sign` also prints the laptop's clock; check it against a watch before typing
-`yes`. These checks need a `root-ceremony` from 2026-10-09 or later.
+`yes`. These checks need a `root-ceremony` from 2026-10-09 or later; `cosign`'s
+change table and successor check need 0.0.105 or later.
 
 Back on the build host, per repo: install the new seed over the live one
 (`install -m 600 -o dispatch -g dispatch keys/next/<repo>.seed keys/<repo>.seed`),
