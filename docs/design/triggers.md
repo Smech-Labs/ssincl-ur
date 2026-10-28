@@ -85,6 +85,8 @@ A kernel package delivers signed per-kernel images to `/usr/lib/kernels/<kver>.e
 - `RequiresMountsFor=/boot /var/lib/boot-manager`. The pass writes the keep-set to the ESP and its cache to `/var`. A rule fires when the transaction commits, mounted or not, and has no vocabulary for "wait until this is mounted"; the unit does, in one line.
 - `Type=oneshot`, which is what disables `TimeoutStartSec` (systemd.service(5)). Importing a ~90 MiB image and copying a kernel onto the ESP is bounded by the disk, not by a timeout in this table. The rule's own timeout then bounds only how long `pkg` waits for the `systemctl` client -- and on expiry the runner kills the trigger's own process group (the client and whatever it forked, never `pkg`'s), which does not reach the job: PID 1 forks the service, so it is in no group of ours and completes even if the rule gives up on it.
 
+A package that has its own work to do once kernels change extends the unit, not this table. dkms ships a `boot-manager-update.service.d/` drop-in whose `ExecStartPost` queues `dkms-kept-kernels.service` with `--no-block`: it runs after `update` has materialized every kept kernel, a failed module build never fails the kernel update, and the rule's client is not held for the minutes a build takes.
+
 It takes no per-match argument. `systemctl start` reads its operands as unit names, so appending a matched path would name a second unit; `update` reconciles against the whole of `/usr/lib/kernels` regardless of which image changed, and removals need it as much as installs.
 
 Watching `**` rather than `*` for the same reason `depmod` does: the images sit one level below the watched directory, and a single `*` matches the directory layer only.

@@ -77,7 +77,21 @@ image wants them.
 
 A disk image usually wants the erofs instead, for two reasons: `/boot` is the
 ESP mount point, so a copy on the root filesystem is shadowed the moment the ESP
-mounts, and boot-manager serves the modules out of the erofs anyway.
+mounts, and boot-manager serves the modules out of the erofs anyway. The same
+shadowing hides `mod`: boot-manager mounts each kernel's overlay over
+`/usr/lib/modules/<kver>`, so `mod` -- including the `build` and `source` links
+into `/usr/src` -- is only for a system without boot-manager.
+
+`dev` ships the kernel's build tree twice: as `/usr/lib/kernels/<kver>.devel.erofs`
+(boot-manager contract section 4.3), and loose under `/usr/src/linux-<kver>`. The
+erofs is the one that matters on a boot-manager system: boot-manager copies it
+into its cache beside the kernel and reaps it with it, so a kept kernel can still
+be built against after `/usr` has dropped its package, and dkms mounts it at
+`/lib/modules/<kver>/build` for the length of a build. The image itself keeps an
+empty `build/` as that mount point. The loose tree stays only until nothing reads
+`/usr/src`, and is planned to be dropped. Nothing requires `dev`: dkms names no
+kernel flavor, and when a build tree is missing it prints the
+`sudo pkg install <package>/dev` line for the package that owns that kernel.
 
 Two things unpack it, at opposite ends of the image's life:
 
