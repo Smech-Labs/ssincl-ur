@@ -1398,10 +1398,11 @@ pub fn render_recipe(
         ),
     };
     let mut source = toml::value::Table::new();
-    // Everything built from the app tarball names it `ur`; a member's
-    // `[build] subdir` picks its crate, and a root at the workspace root
-    // has none.
-    source.insert("name".into(), s(if plan.needs_app_source() { "ur" } else { "main" }));
+    // Members share the app tarball as `ur` and their `[build] subdir` picks
+    // the crate. A root at the workspace root is a plain one-source recipe,
+    // `main`, as every canonical single-crate app spells it; it is still the
+    // app tarball, so it is not a `.crate` unpacked in place either.
+    source.insert("name".into(), s(if plan.is_internal() { "ur" } else { "main" }));
     source.insert("url".into(), s(&url));
     source.insert("sha256".into(), s(&sha));
     if !plan.needs_app_source() {
@@ -1715,10 +1716,20 @@ fn overlay_planned(canonical: &str, rendered: &toml::Value) -> Result<String, St
         let name = src.get("name").and_then(toml::Value::as_str);
         match doc.get_mut("source").and_then(Item::as_array_of_tables_mut) {
             Some(arr) if !arr.is_empty() => {
-                let i = arr
-                    .iter()
-                    .position(|t| t.get("name").and_then(Item::as_str) == name)
-                    .unwrap_or(0);
+                // Sources are fetched in order with no primary among them, so
+                // with several the planned one must be found by name.
+                let i = match arr.iter().position(|t| t.get("name").and_then(Item::as_str) == name) {
+                    Some(i) => i,
+                    None if arr.len() == 1 => 0,
+                    None => {
+                        return Err(format!(
+                            "canonical recipe has {} [[source]] entries and none is named {:?}; \
+                             cannot tell which one this plan's url and sha256 replace",
+                            arr.len(),
+                            name.unwrap_or("")
+                        ));
+                    }
+                };
                 let t = arr.get_mut(i).expect("index found above");
                 for key in ["url", "sha256"] {
                     if let Some(v) = src.get(key) {
@@ -3851,10 +3862,11 @@ data = [\"/usr/share/lt\"]
     }
 
     #[test]
-    fn a_single_crate_root_filed_for_the_first_time_names_the_app_tarball() {
+    fn a_single_crate_root_filed_for_the_first_time_reads_like_its_peers() {
         // No canonical recipe, so nothing to edit: both halves render from
-        // zero, and both are built from the app tarball, which unpacks to one
-        // top-level directory -- `ur`, not a `.crate` unpacked in place.
+        // zero, as the canonical single-crate apps read (instance-setup,
+        // live-init): source `main`, no unpack_to, since the app tarball
+        // unpacks to one top-level directory, and crate_type stated.
         let mut plan = plan_from_metadata(LT_META, &BTreeMap::new()).unwrap();
         apply_registry_names(&mut plan, &CrateNames::empty());
         let sha = "a".repeat(64);
@@ -3865,7 +3877,7 @@ data = [\"/usr/share/lt\"]
             let text = std::fs::read_to_string(out.path().join(name).join("recipe.toml")).unwrap();
             let doc: toml::Value = toml::from_str(&text).unwrap();
             let src = &doc["source"][0];
-            assert_eq!(src["name"].as_str(), Some("ur"), "{name}:\n{text}");
+            assert_eq!(src["name"].as_str(), Some("main"), "{name}:\n{text}");
             assert!(src.get("unpack_to").is_none(), "{name}:\n{text}");
             assert_eq!(doc["rust"]["crate_type"].as_str(), Some(crate_type), "{name}:\n{text}");
         }
@@ -3931,6 +3943,9 @@ post_install = \"kept\"
         assert_eq!(rust["default_features"].as_bool(), Some(false));
         assert_eq!(rust["features"], toml::Value::Array(vec!["std".into()]));
         assert!(rust.get("dep_externs").is_none(), "a derived table the new plan lacks goes");
+        let unnamed = canonical.replace("name = \"main\"", "name = \"other\"");
+        let err = overlay_planned(&unnamed, &rendered).unwrap_err();
+        assert!(err.contains("none is named \"main\""), "{err}");
         assert_eq!(rust["rustflags"], toml::Value::Array(vec!["keep".into()]));
         assert_eq!(doc["probes"]["preferred"].as_str(), Some("rustcrate"));
         assert_eq!(doc["build"]["subdir"].as_str(), Some("crates/x"));
