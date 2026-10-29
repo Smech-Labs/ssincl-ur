@@ -124,21 +124,31 @@ pub fn set_drop_at(
     let chain = crate::common::build_chain(ctx, false, repo::Facet::Resolve)?;
     let merged = chain.merged_sets();
     let mut members: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    let mut unresolvable = Vec::new();
     for set in dropped {
         // Without the membership the set's reach is unknown: drop the root,
-        // remove nothing.
+        // remove nothing it pulled in. Another dropped set is still swept:
+        // what only this one reached is installed outside that sweep's
+        // candidates, so it anchors them.
         let expanded = merged.contains(set).then(|| merged.expand(set));
         let Some(Ok(expanded)) = expanded else {
-            report_nothing(
-                ctx,
-                &format!("+{set} is not resolvable in the current chain; its members are left installed"),
-            );
-            return Ok(());
+            unresolvable.push(format!(
+                "+{set} is not resolvable in the current chain; its members are left installed"
+            ));
+            continue;
         };
         members.extend(expanded.iter().map(|m| {
             let (name, sub) = pkg_set::split_package_member(m);
             (name.to_string(), sub.map(str::to_string))
         }));
+    }
+    if members.is_empty() {
+        report_nothing(ctx, &unresolvable.join("\n"));
+        return Ok(());
+    }
+    crate::common::progress::clear();
+    for note in &unresolvable {
+        eprintln!("note: {note}");
     }
     let keep = keep_names(remaining, &chain)?;
 

@@ -169,6 +169,36 @@ fn remove_of_a_set_root_plans_its_orphaned_members_only() {
     assert!(st.roots().sets().any(|s| s == "demo"));
 }
 
+/// F1 (review 2026-10-27): a dropped set the chain no longer defines used
+/// to end the sweep, so the other dropped sets' orphans stayed installed.
+#[test]
+fn remove_of_two_sets_sweeps_the_one_that_still_resolves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (repo, state) = repo_state(tmp.path());
+    publish_pinned_pair(&repo);
+    write_sets(&repo, &[("demo", &["libfoo", "libbar"])]);
+    seed_installed(&state, &[fixture_manifest("libfoo", "1.0.0"), fixture_manifest("libbar", "2.0.0")]);
+    record_roots(&state, &["libbar"], &["demo", "gone"]);
+    let base = ["--repo", repo.to_str().unwrap(), "--state-root", state.to_str().unwrap()];
+    let run_s = |extra: &[&str]| run(&[&base[..], extra].concat());
+
+    let out = run_s(&["--json", "remove", "+gone", "+demo", "--dry-run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    let removed: Vec<&str> = v["remove"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(removed, ["libfoo"], "{v}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("note: +gone is not resolvable"));
+
+    // Both roots go; with libfoo a root too nothing is orphaned.
+    record_roots(&state, &["libbar", "libfoo"], &["demo", "gone"]);
+    let out = run_s(&["remove", "+gone", "+demo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("+gone is not resolvable"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0 orphans"), "{}", String::from_utf8_lossy(&out.stdout));
+    let st = pkg_state::open_readonly(&state).unwrap();
+    assert_eq!(st.roots().sets().count(), 0);
+}
+
 /// `remove +set` mirrors `install +set`: it takes what the set pulled in and
 /// nothing outside the set needs, and leaves unrooted packages the set never
 /// reached alone -- even with no other root to converge against.
