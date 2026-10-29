@@ -40,7 +40,8 @@ That part can't be automated, and TRUST below explains why\.
 .PP
 Prints the configured chain in precedence order, highest first: name,
 priority, whether it's enabled, the URL or path it points at, and any consume
-edges\. A repository that attested a product line when it was added gets a
+edges\. ENABLED reads \f[CR]yes\f[R], \f[CR]no\f[R], or \f[CR]prov\f[R] for a repository that sets
+\f[CR]provenance_only = true\f[R]: it serves provenance lookups and never resolves\. A repository that attested a product line when it was added gets a
 \f[CR]stream\f[R] line too\.
 .RS
 .PP
@@ -226,8 +227,9 @@ on, verifies back to bytes that server handed you\.
 .SS "list"
 .TP
 \f[B]\f[CB]\-\-all\f[B]\f[R]
-Include repositories whose drop\-in sets \f[CR]enabled = false\f[R]\. Without it,
-you get a count of the disabled ones that were left out\.
+Include repositories whose drop\-in sets \f[CR]enabled = false\f[R] or
+\f[CR]provenance_only = true\f[R]\. Without it, you get a count of the disabled
+and the provenance\-only ones that were left out\.
 .TP
 \f[B]\f[CB]\-\-trust\f[B]\f[R]
 Also show what this machine trusts for each repository: the anchor file's
@@ -432,8 +434,8 @@ drop\-in's \f[CR]consumes\f[R] line by hand\.
 .SH "JSON"
 .PP
 \f[B]repo list\f[R] emits \f[CR]repos_dir\f[R] and \f[CR]repos\f[R], each with \f[CR]name\f[R], \f[CR]priority\f[R],
-\f[CR]enabled\f[R], \f[CR]url\f[R], \f[CR]path\f[R], \f[CR]tuf_root\f[R], \f[CR]consumes\f[R], \f[CR]stream\f[R], \f[CR]config_path\f[R],
-and \f[CR]trust\f[R] (null unless \f[CR]\-\-trust\f[R])\. The other subcommands emit an \f[CR]ok\f[R]
+\f[CR]enabled\f[R], \f[CR]provenance_only\f[R], \f[CR]url\f[R], \f[CR]path\f[R], \f[CR]tuf_root\f[R], \f[CR]consumes\f[R],
+\f[CR]stream\f[R], \f[CR]config_path\f[R], and \f[CR]trust\f[R] (null unless \f[CR]\-\-trust\f[R])\. The other subcommands emit an \f[CR]ok\f[R]
 envelope describing what was, or with \f[CR]\-\-dry\-run\f[R] would be, written or
 removed; \f[B]repo add\f[R]'s names the older roots it saves (\f[CR]saved_roots\f[R],
 \f[CR]saved_roots_dir\f[R]) and the signing keys the pin leaves untrusted

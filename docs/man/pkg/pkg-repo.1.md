@@ -41,7 +41,8 @@ That part can't be automated, and TRUST below explains why.
 
 Prints the configured chain in precedence order, highest first: name,
 priority, whether it's enabled, the URL or path it points at, and any consume
-edges. A repository that attested a product line when it was added gets a
+edges. ENABLED reads `yes`, `no`, or `prov` for a repository that sets
+`provenance_only = true`: it serves provenance lookups and never resolves. A repository that attested a product line when it was added gets a
 `stream` line too.
 
     NAME     PRI  ENABLED  SOURCE
@@ -221,8 +222,9 @@ on, verifies back to bytes that server handed you.
 ## list
 
 `--all`
-:   Include repositories whose drop-in sets `enabled = false`. Without it,
-    you get a count of the disabled ones that were left out.
+:   Include repositories whose drop-in sets `enabled = false` or
+    `provenance_only = true`. Without it, you get a count of the disabled
+    and the provenance-only ones that were left out.
 
 `--trust`
 :   Also show what this machine trusts for each repository: the anchor file's
@@ -375,8 +377,8 @@ drop-in's `consumes` line by hand.
 # JSON
 
 **repo list** emits `repos_dir` and `repos`, each with `name`, `priority`,
-`enabled`, `url`, `path`, `tuf_root`, `consumes`, `stream`, `config_path`,
-and `trust` (null unless `--trust`). The other subcommands emit an `ok`
+`enabled`, `provenance_only`, `url`, `path`, `tuf_root`, `consumes`,
+`stream`, `config_path`, and `trust` (null unless `--trust`). The other subcommands emit an `ok`
 envelope describing what was, or with `--dry-run` would be, written or
 removed; **repo add**'s names the older roots it saves (`saved_roots`,
 `saved_roots_dir`) and the signing keys the pin leaves untrusted

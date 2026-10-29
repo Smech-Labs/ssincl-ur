@@ -566,6 +566,19 @@ fn no_repo_named(ctx: &Ctx, all: &[repos::DropIn], name: &str) -> Error {
     ))
 }
 
+/// What `repo list` leaves out without --all. A provenance-only repo is
+/// counted as such even when it is enabled: it is not "disabled".
+fn not_shown(hidden: &[(&repos::RepoConfig, String)]) -> String {
+    let prov = hidden.iter().filter(|(r, _)| r.provenance_only).count();
+    let off = hidden.len() - prov;
+    let counts: Vec<String> = [(off, "disabled"), (prov, "provenance-only")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+    format!("{} repo(s) not shown; pass --all.", counts.join(" and "))
+}
+
 /// The enabled repos that consume `target`, which removing or disabling it
 /// would leave with a dangling edge.
 fn dependents<'a>(all: &'a [repos::DropIn], target: &repos::DropIn) -> Vec<&'a str> {
@@ -683,7 +696,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
     if rows.is_empty() {
         println!("No repos configured under {}.", ctx.repos_dir.display());
         if !disabled.is_empty() {
-            println!("{} disabled repo(s) not shown; pass --all.", disabled.len());
+            println!("{}", not_shown(&disabled));
         }
         verbose::log(1, "no configured repos");
         return Ok(());
@@ -720,7 +733,7 @@ pub fn list(ctx: &Ctx, args: RepoListArgs) -> Result<(), Error> {
         }
     }
     if !args.all && !disabled.is_empty() {
-        println!("\n{} disabled repo(s) not shown; pass --all.", disabled.len());
+        println!("\n{}", not_shown(&disabled));
     }
     println!(
         "\nConfig order. Runtime order can differ: a repo's own attested consumes \

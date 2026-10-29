@@ -846,6 +846,34 @@ fn list_notes_hidden_disabled_repos_only_when_some_are_hidden() {
     assert!(!stdout(&out).contains("disabled repo"), "{}", stdout(&out));
 }
 
+/// F3 (review 2026-10-27): an enabled provenance-only repo was counted as
+/// "disabled".
+#[test]
+fn list_counts_provenance_only_repos_apart_from_disabled_ones() {
+    let fx = Fixture::with_repos(&[]);
+    let drop_in = |name: &str, body: &str| {
+        let tree = fx.serve_root.join(name);
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            fx.repos_dir.join(format!("{name}.toml")),
+            format!("name = \"{name}\"\npath = \"{}\"\n{body}", tree.display()),
+        )
+        .unwrap();
+    };
+    drop_in("Buildroot", "enabled = true\nprovenance_only = true\n");
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("1 provenance-only repo(s) not shown; pass --all."), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("disabled"), "{}", stdout(&out));
+
+    drop_in("Parked", "enabled = false\n");
+    let out = fx.pkg(&["repo", "list"]);
+    assert!(stdout(&out).contains("1 disabled and 1 provenance-only repo(s) not shown"), "{}", stdout(&out));
+    let out = fx.pkg(&["repo", "list", "--all"]);
+    let row = stdout(&out).lines().find(|l| l.starts_with("Buildroot")).map(str::to_string).unwrap_or_default();
+    assert!(row.contains("prov"), "{}", stdout(&out));
+}
+
 #[test]
 fn list_prints_a_consumes_line_only_for_a_repo_with_edges() {
     let fx = Fixture::with_repos(&["Base", "Common"]);
