@@ -270,18 +270,7 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode, Error> {
         collapse: cli.collapse,
         json: cli.json,
     };
-    // Only the commands that open with a walk of the repo metadata, and never
-    // compose: its user namespace needs a single-threaded process.
-    let walks_metadata = matches!(
-        cli.command,
-        Command::Install(_)
-            | Command::Remove(_)
-            | Command::Autoremove(_)
-            | Command::Upgrade(_)
-            | Command::CheckUpdate(_)
-            | Command::StageUpdate(_)
-    );
-    if walks_metadata && !ctx.json {
+    if walks_metadata(&cli.command) && !ctx.json {
         crate::common::progress::startup(startup_line(&ctx));
     }
     // Most commands answer "did it work?", which is the two-value question
@@ -446,9 +435,41 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
 }
 
 
+/// The commands that open with a walk of the repo metadata, which get the
+/// startup line and its spinner thread. Never compose or build: their user
+/// namespace needs a single-threaded process.
+fn walks_metadata(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Install(_)
+            | Command::Remove(_)
+            | Command::Autoremove(_)
+            | Command::Upgrade(_)
+            | Command::CheckUpdate(_)
+            | Command::StageUpdate(_)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T5 (review 2026-10-27): the startup spinner is a thread, so a command
+    /// that enters a user namespace must never get it. Only a terminal shows
+    /// the spinner, and no test has one, so the match itself is pinned.
+    #[test]
+    fn only_metadata_walks_get_the_startup_line() {
+        use clap::Parser;
+        let walks = |args: &[&str]| {
+            let cli = crate::cli::Cli::try_parse_from([&["pkg"], args].concat()).unwrap();
+            walks_metadata(&cli.command)
+        };
+        assert!(walks(&["install", "foo"]));
+        assert!(walks(&["upgrade"]));
+        assert!(!walks(&["compose", "--composition", "c.toml"]));
+        assert!(!walks(&["build", "recipe", "--out", "repo"]));
+        assert!(!walks(&["query", "foo"]));
+    }
 
     #[test]
     fn the_startup_line_names_the_version_and_the_repos() {
