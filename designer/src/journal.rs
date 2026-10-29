@@ -2797,13 +2797,19 @@ fn transition_closure(
     );
     let updated = tx.execute(&sql, params![next.as_str(), note, now, name])?;
     if updated == 0 {
-        return Err(Error::ConfigInvalid {
-            field: "closure",
-            reason: format!(
-                "closure {name:?} not found or not in {:?}",
-                allowed_from.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        let allowed = allowed_from.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" or ");
+        let current: Option<String> = tx
+            .query_row("SELECT state FROM closures WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()?;
+        let reason = match current {
+            None => format!("closure {name:?} not found"),
+            Some(state) => format!(
+                "closure {name:?} is {state}; going {} needs it {allowed}{}",
+                next.as_str(),
+                if state == next.as_str() { " -- it already is, nothing to do" } else { "" },
             ),
-        });
+        };
+        return Err(Error::ConfigInvalid { field: "closure", reason });
     }
     if matches!(next, ClosureState::Abandoned | ClosureState::Completed) {
         // A terminal closure strands its pending proposals; withdrawn, not rejected, as nobody judged them.
@@ -3144,6 +3150,21 @@ mod tests {
 
     fn open() -> Journal {
         Journal::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn a_refused_closure_transition_names_the_state_it_found() {
+        let j = open();
+        j.insert_closure(&NewClosure { name: "c".into(), spec_path: String::new() }).unwrap();
+        let err = |next, from: &[ClosureState]| j.set_closure_state("c", next, from, None).unwrap_err().to_string();
+        assert!(err(ClosureState::Paused, &[ClosureState::Paused]).contains("going paused needs it paused"));
+        let again = err(ClosureState::Active, &[ClosureState::Paused]);
+        assert!(again.contains("is active") && again.contains("already is"), "{again}");
+        assert!(j
+            .set_closure_state("nope", ClosureState::Active, &[ClosureState::Paused], None)
+            .unwrap_err()
+            .to_string()
+            .contains("\"nope\" not found"));
     }
 
     #[test]
