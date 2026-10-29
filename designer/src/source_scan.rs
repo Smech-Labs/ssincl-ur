@@ -128,8 +128,8 @@ impl Drop for Tarball {
 
 /// The tarball `sha256` pins, from the cache, then each repo's `sources/`
 /// store, then `url`. A held copy is hashed before use and skipped when it
-/// does not match, so trust comes from the digest, never from where the
-/// bytes sat.
+/// does not match or cannot be read, so trust comes from the digest, never
+/// from where the bytes sat.
 pub fn obtain_verified(
     url: &str,
     sha256: &str,
@@ -149,11 +149,11 @@ pub fn obtain_verified(
     // not quiet either: it is logged, and named if nothing else serves.
     let mut refused: Vec<String> = Vec::new();
     for held in cached.into_iter().chain(stored).filter(|p| p.is_file()) {
-        let actual = sha256_file(&held)?;
-        if actual == sha {
-            return Ok(Tarball::Held(held));
-        }
-        let note = format!("held source {} hashes to {actual}, recipe pins {sha}", held.display());
+        let note = match sha256_file(&held) {
+            Ok(actual) if actual == sha => return Ok(Tarball::Held(held)),
+            Ok(actual) => format!("held source {} hashes to {actual}, recipe pins {sha}", held.display()),
+            Err(e) => e,
+        };
         eprintln!("designer: {note}; not reading it");
         refused.push(note);
     }
@@ -1328,6 +1328,34 @@ mod tests {
         drop(got);
         assert!(!fetched.exists(), "a download is removed on drop");
         assert!(held.exists(), "a held copy is never removed");
+    }
+
+    /// F1 (review 2026-10-27): an unreadable held copy is skipped like a
+    /// mismatched one, for the next held copy and then the download.
+    #[test]
+    fn an_unreadable_held_copy_is_skipped_for_the_next_source() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, repo) = (tmp.path().join("cache"), tmp.path().join("repo"));
+        let sha = put_source(&repo, b"bytes");
+        let cached = cache.join(&sha[..2]).join(&sha[2..4]).join(&sha);
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"bytes").unwrap();
+        std::fs::set_permissions(&cached, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if File::open(&cached).is_ok() {
+            return; // root reads it anyway
+        }
+        let roots = [repo.clone()];
+        let fetch = SourceFetch { cache_root: Some(&cache), repo_roots: &roots, ..Default::default() };
+        let gone = format!("file://{}/missing.tar", tmp.path().display());
+        let got = obtain_verified(&gone, &sha, &tmp.path().join("w"), &fetch).unwrap();
+        assert_eq!(got.path(), repo_layout::sources_path(&repo, &sha).unwrap());
+
+        let upstream = tmp.path().join("up.tar");
+        std::fs::write(&upstream, b"bytes").unwrap();
+        let fetch = SourceFetch { cache_root: Some(&cache), ..Default::default() };
+        let got = obtain_verified(&format!("file://{}", upstream.display()), &sha, &tmp.path().join("w"), &fetch);
+        assert!(matches!(got, Ok(Tarball::Fetched(_))));
     }
 
     #[test]
