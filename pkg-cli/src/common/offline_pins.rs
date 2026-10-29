@@ -160,6 +160,19 @@ impl PinsFile {
             .map_err(|e| Error::Offline(format!("serialize pins file: {e}")))
     }
 
+    /// Write the file at `path`, a bare name meaning the current directory.
+    /// Replaced by rename, never written through: root may run this in a
+    /// directory where someone else planted a link at the default name.
+    pub fn write_to(&self, path: &Path) -> Result<(), Error> {
+        let target = if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+            path.to_path_buf()
+        } else {
+            Path::new(".").join(path)
+        };
+        repo_layout::atomic_write(&target, self.to_toml()?.as_bytes())
+            .map_err(|source| Error::Io { path: path.to_path_buf(), source })
+    }
+
     pub fn read(path: &Path) -> Result<Self, Error> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
             path: path.to_path_buf(),

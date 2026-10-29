@@ -513,6 +513,29 @@ fn export_pins_json_reports_counts() {
     assert_eq!(v["subpkgs"], 2);
 }
 
+/// P7 (review 2026-10-27): with no --output the pins land in the current
+/// directory, and a link planted at that name is replaced, never followed.
+#[test]
+fn export_pins_to_a_bare_name_replaces_a_planted_link() {
+    let env = Env::new();
+    env.install(&env.pkg("libfoo", "bin", "1.0.0", 1, b"bin"));
+    let cwd = tempfile::tempdir().unwrap();
+    let victim = cwd.path().join("victim");
+    std::fs::write(&victim, b"keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, cwd.path().join("airgap-1.pins.toml")).unwrap();
+    let out = Command::new(pkg_bin())
+        .current_dir(cwd.path())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args(["--state-root", env.state.to_str().unwrap(), "offline", "export-pins", "--hostname", "airgap-1"])
+        .output()
+        .expect("spawn pkg");
+    ok(&out);
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+    let written = std::fs::symlink_metadata(cwd.path().join("airgap-1.pins.toml")).unwrap();
+    assert!(written.is_file());
+}
+
 /// An export under `SOURCE_DATE_EPOCH` is stamped with it rather than the
 /// clock, so re-exporting an unchanged system reproduces the file.
 #[test]

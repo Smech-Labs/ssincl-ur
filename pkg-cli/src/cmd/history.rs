@@ -235,17 +235,7 @@ pub fn export(ctx: &Ctx, args: HistoryExportArgs) -> Result<(), Error> {
         PinsFile::keys_of(state.list().map(|(_, m)| m)).into_iter().collect(),
     );
     let path = export_path(args.output.as_deref(), &hostname, args.seq);
-    // Replaced by rename, never written through: root may run this in a
-    // directory where someone else planted a link at the default name.
-    let target = if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
-        path.clone()
-    } else {
-        Path::new(".").join(&path)
-    };
-    repo_layout::atomic_write(&target, pins.to_toml()?.as_bytes()).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
+    pins.write_to(&path)?;
     if ctx.json {
         let v = serde_json::json!({
             "ok": true,
