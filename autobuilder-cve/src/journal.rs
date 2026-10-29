@@ -431,7 +431,9 @@ fn scan_locked(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids=?3, osv_ids=?4, fixed_version=?5,
                      max_severity=?6, max_cvss=?7, max_epss=?8, kev_count=?9, summary=?10,
-                     status=?11, applicable_count=?12, scanned_at={NOW} WHERE id=?1"
+                     status=?11, applicable_count=?12, vuln_ids=NULL, confirmed_count=0,
+                     conflicting_count=0, unversioned_count=0, coverage=NULL,
+                     scanned_at={NOW} WHERE id=?1"
                 ),
                 params![
                     id,
@@ -657,7 +659,9 @@ fn upsert_clean(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids='[]', osv_ids='[]',
                      fixed_version=NULL, max_severity=?3, max_cvss=0, max_epss=0, kev_count=0,
-                     summary='', status=?4, applicable_count=0, scanned_at={NOW} WHERE id=?1"
+                     summary='', status=?4, applicable_count=0, vuln_ids=NULL, confirmed_count=0,
+                     conflicting_count=0, unversioned_count=0, coverage=NULL,
+                     scanned_at={NOW} WHERE id=?1"
                 ),
                 params![id, purl, Severity::Unknown.as_str(), status.as_str()],
             )?;

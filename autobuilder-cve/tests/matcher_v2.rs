@@ -3,7 +3,7 @@
 
 use autobuilder_cve::{
     Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
-    get_group, group_for, identities_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
+    get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -194,6 +194,35 @@ fn untracked_packages_match_nothing() {
     ev(&conn, "CVE-2026-8", "cve5", "cna", "ur/ur-tool", "affected", None, None);
     let r = scan(&conn, "ur-tool", "1.0", "p").unwrap();
     assert_eq!((r.group.is_none(), r.coverage), (true, Some(Coverage::Untracked)));
+}
+
+/// F1 (review 2026-10-28): a v1 rescan after a v2 scan kept the v2
+/// coverage, so the group's details came from the v2 matcher.
+#[test]
+fn a_v1_rescan_clears_what_a_v2_scan_wrote() {
+    let conn = journal();
+    confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
+    vuln(&conn, "CVE-2026-11", "PUBLISHED", 7.5);
+    ev(&conn, "CVE-2026-11", "nvd", "cpe", "zlib:zlib", "affected", None, Some("1.3.3"));
+    for v in ["1.3.1", "1.3.2"] {
+        assert_eq!(scan(&conn, "zlib", v, "p").unwrap().coverage, Some(Coverage::Mapped));
+    }
+    set_matcher_v2(&conn, false, "rollback").unwrap();
+    conn.execute(
+        "INSERT INTO osv_vuln (osv_id, cve_aliases, pkg_name, ecosystem, introduced, fixed,
+         cvss_score, summary, \"references\", refreshed_at)
+         VALUES ('OSV-11', 'CVE-2026-11', 'zlib', 'crates.io', '0', '1.3.2', 7.5, 's', '[]', 'now')",
+        [],
+    )
+    .unwrap();
+    scan(&conn, "zlib", "1.3.1", "p").unwrap();
+    scan(&conn, "zlib", "1.3.2", "p").unwrap();
+    for v in ["1.3.1", "1.3.2"] {
+        let g = group_for(&conn, "zlib", v).unwrap().unwrap();
+        assert_eq!((g.coverage, g.confirmed_count), (None, 0), "{v}");
+        assert!(group_cve_details(&conn, &g.id).unwrap().iter().all(|d| d.applicability.is_some()), "{v}");
+    }
+    assert_eq!(group_for(&conn, "zlib", "1.3.2").unwrap().unwrap().status, CveStatus::Clean);
 }
 
 fn v1_waived_group(conn: &Connection) -> autobuilder_cve::GroupId {
