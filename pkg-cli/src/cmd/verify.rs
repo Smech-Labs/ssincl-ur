@@ -31,7 +31,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
         select(ctx, &installed, &args.names)?
     };
     for s in &skipped {
-        eprintln!("note: {s}");
+        crate::common::progress::eprint_line(format_args!("note: {s}"));
     }
 
     let mut records = Vec::new();
@@ -221,7 +221,9 @@ pub(crate) fn scan<'s>(
 /// On stderr, so it is seen even when stdout goes to a pipe or under --json.
 pub(crate) fn warn_kept(paths: &[String]) {
     for p in paths {
-        eprintln!("warning: {p} is edited and differs from the package; it is kept");
+        crate::common::progress::eprint_line(format_args!(
+            "warning: {p} is edited and differs from the package; it is kept"
+        ));
     }
 }
 

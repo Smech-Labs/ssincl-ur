@@ -26,11 +26,10 @@ pub fn run_at(
     // and reported here; interactive install proceeds with the rest.
     let expansion = expand_set_specs(ctx, &args.specs)?;
     if !expansion.held.is_empty() {
-        crate::common::progress::clear();
-        eprintln!(
+        crate::common::progress::eprint_line(format_args!(
             "held (no repo in the chain pins these set members): {}",
             expansion.held.join(", ")
-        );
+        ));
     }
     let specs = expansion.specs;
 

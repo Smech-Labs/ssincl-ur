@@ -103,12 +103,11 @@ fn pin_rows(
     // rather than "not asked".
     let unbacked = chain.unbacked();
     if !unbacked.is_empty() {
-        crate::common::progress::clear();
-        eprintln!(
+        crate::common::progress::eprint_line(format_args!(
             "warning: {} published no pin file; names only it answers for are \
              reported as held. Use --exact for an authoritative answer.",
             unbacked.join(", ")
-        );
+        ));
     }
 
     let mut available = Vec::new();

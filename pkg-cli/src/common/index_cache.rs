@@ -110,10 +110,9 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
         // again is the whole reason they are in the entry: a cache that
         // dropped them would turn a broken manifest into one nobody mentions.
         for key in &entry.skipped {
-            crate::common::progress::clear();
-            eprintln!(
+            crate::common::progress::eprint_line(format_args!(
                 "warning: skipping unreadable manifest {key} (recorded when this index was built)"
-            );
+            ));
         }
         return Some(Hit::Whole(entry.manifests, entry.skipped));
     }

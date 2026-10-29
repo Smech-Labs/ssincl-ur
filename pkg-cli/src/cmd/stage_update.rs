@@ -77,8 +77,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
         "stage-update only stages upgrades of installed packages",
     )?;
     for s in &skipped {
-        crate::common::progress::clear();
-        eprintln!("note: {s}");
+        crate::common::progress::eprint_line(format_args!("note: {s}"));
     }
     let repo_idx = chain.shadowed_index();
     // Staging must not read the staged cache, or a blob already present would

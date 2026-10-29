@@ -36,11 +36,10 @@ pub fn learned<T: Default>(
     match r {
         Ok(v) => Ok(v),
         Err(e) if other_keys => {
-            crate::common::progress::clear();
-            eprintln!(
+            crate::common::progress::eprint_line(format_args!(
                 "warning: cannot learn signing keys from the installed state ({e}); \
                  trusting only the keys given"
-            );
+            ));
             Ok(T::default())
         }
         Err(e) => Err(err(format!(

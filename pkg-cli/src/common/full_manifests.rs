@@ -120,8 +120,7 @@ impl<'a> FullManifests<'a> {
     fn note(&self, what: String, key_hex: &str) {
         let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
         if seen.insert(format!("trust-key {key_hex}")) {
-            crate::common::progress::clear();
-            eprintln!("note: {what}");
+            crate::common::progress::eprint_line(format_args!("note: {what}"));
         }
     }
 
@@ -130,8 +129,7 @@ impl<'a> FullManifests<'a> {
     fn report(&self, why: String) {
         let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
         if seen.insert(why.clone()) {
-            crate::common::progress::clear();
-            eprintln!("error: {why}; refusing it");
+            crate::common::progress::eprint_line(format_args!("error: {why}; refusing it"));
         }
     }
 

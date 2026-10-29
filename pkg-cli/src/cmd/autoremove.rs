@@ -146,9 +146,8 @@ pub fn set_drop_at(
         report_nothing(ctx, &unresolvable.join("\n"));
         return Ok(());
     }
-    crate::common::progress::clear();
     for note in &unresolvable {
-        eprintln!("note: {note}");
+        crate::common::progress::eprint_line(format_args!("note: {note}"));
     }
     let keep = keep_names(remaining, &chain)?;
 

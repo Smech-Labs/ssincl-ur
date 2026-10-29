@@ -624,6 +624,13 @@ fn print_line(text: &str) {
     *painted = 0;
 }
 
+/// One line to stderr, with the live line taken down first: what a warning
+/// or note goes through, so it never smears over a bar or the startup row.
+pub fn eprint_line(text: impl std::fmt::Display) {
+    clear();
+    eprintln!("{text}");
+}
+
 /// Take the line down. Anything that writes to stderr calls this first --
 /// without it a full-width `-vvv` line lands on top of a half-width bar and
 /// the tail of the bar survives as garbage at the end of it.

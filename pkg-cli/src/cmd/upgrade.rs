@@ -29,8 +29,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         "upgrade only converges installed packages",
     )?;
     for s in &skipped {
-        crate::common::progress::clear();
-        eprintln!("note: {s}");
+        crate::common::progress::eprint_line(format_args!("note: {s}"));
     }
     report_orphaned(&orphaned, ctx.json);
     report_held_roots(&held_roots, ctx.json);

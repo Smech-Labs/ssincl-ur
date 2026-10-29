@@ -86,8 +86,7 @@ pub fn run_at(
     }
     for s in &set_names {
         if !original_roots.contains_set(s) {
-            crate::common::progress::clear();
-            eprintln!("+{s} was not a selection root");
+            crate::common::progress::eprint_line(format_args!("+{s} was not a selection root"));
         }
     }
     for p in &edit.remove_packages {
@@ -95,8 +94,7 @@ pub fn run_at(
     }
     if !edit.remove_packages.is_empty() {
         let verb = if args.dry_run { "would drop" } else { "dropped" };
-        crate::common::progress::clear();
-        eprintln!("{verb} selection root(s): {}", edit.remove_packages.join(", "));
+        crate::common::progress::eprint_line(format_args!("{verb} selection root(s): {}", edit.remove_packages.join(", ")));
     }
 
     // Dropping a set root takes what the set pulled in and nothing else

@@ -49,12 +49,11 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
         match keys_of(name, &saved) {
             Ok(keys) => return Ok(keys),
             Err(e) => {
-                crate::common::progress::clear();
-                eprintln!(
+                crate::common::progress::eprint_line(format_args!(
                     "warning: {name}: the roots in {} do not lead into the anchor ({e}); \
                      trusting keys from the anchor on only",
                     saved_roots_dir(anchor).display()
-                );
+                ));
             }
         }
     }
