@@ -153,40 +153,55 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
 /// Lay one manifest path from the extracted `staging` tree over `root`. A
 /// file or symlink is written beside its destination and renamed over it, so
 /// it never shows half-written, and the copy works across a mount boundary.
+/// Every directory on the way is opened from its parent without following a
+/// symlink: a parent the manifest does not declare may have been swapped for
+/// one, and the writes go through those descriptors, not paths.
 fn lay(staging: &Path, root: &Path, path: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let (src, dst) = (rooted(staging, path), rooted(root, path));
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, symlinkat, unlinkat};
+    let src = rooted(staging, path);
     let md = std::fs::symlink_metadata(&src)?;
     let mut mode = md.permissions().mode() & 0o7777;
-    if md.is_dir() {
-        match std::fs::symlink_metadata(&dst) {
-            Ok(m) if !m.is_dir() => {
-                return Err(std::io::Error::other("not a directory; replace it by hand"));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dst)?,
-            Err(e) => return Err(e),
-        }
-        // chown clears the set-id bits, so it comes first.
-        if std::os::unix::fs::chown(&dst, Some(md.uid()), Some(md.gid())).is_err() {
-            mode &= !0o6000;
-        }
-        return std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode));
-    }
-
-    let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else {
+    let rel = Path::new(path.trim_start_matches('/'));
+    let names: Vec<&std::ffi::OsStr> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(n) => Ok(n),
+            _ => Err(std::io::Error::other("not a plain path")),
+        })
+        .collect::<std::io::Result<_>>()?;
+    let Some((last, parents)) = names.split_last() else {
         return Err(std::io::Error::other("no parent directory"));
     };
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".pkg-repair.{}.tmp", name.to_string_lossy()));
-    let _ = std::fs::remove_file(&tmp);
+    let mut dir = std::fs::File::from(openat(rustix::fs::CWD, root, OFlags::DIRECTORY | OFlags::RDONLY, Mode::empty())?);
+    for name in parents {
+        dir = open_dir_beneath(&dir, name)?;
+    }
+
+    if md.is_dir() {
+        let fd = match open_dir_beneath(&dir, last) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+                return Err(std::io::Error::other("not a directory; replace it by hand"));
+            }
+            other => other?,
+        };
+        // chown clears the set-id bits, so it comes first.
+        if std::os::unix::fs::fchown(&fd, Some(md.uid()), Some(md.gid())).is_err() {
+            mode &= !0o6000;
+        }
+        return fd.set_permissions(std::fs::Permissions::from_mode(mode));
+    }
+
+    let tmp = format!(".pkg-repair.{}.tmp", last.to_string_lossy());
+    let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
     let written = if md.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(&src)?, &tmp)
+        symlinkat(std::fs::read_link(&src)?, &dir, tmp.as_str()).map_err(std::io::Error::from)
     } else {
         (|| {
-            // create_new is O_EXCL: a symlink planted at the tmp name after
-            // the remove above is refused, not written through.
-            let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            // O_EXCL: a symlink planted at the tmp name after the unlink above
+            // is refused, not written through.
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut to = std::fs::File::from(openat(&dir, tmp.as_str(), flags, Mode::from_raw_mode(0o600))?);
             std::io::copy(&mut std::fs::File::open(&src)?, &mut to)?;
             if std::os::unix::fs::fchown(&to, Some(md.uid()), Some(md.gid())).is_err() {
                 mode &= !0o6000;
@@ -195,11 +210,35 @@ fn lay(staging: &Path, root: &Path, path: &str) -> std::io::Result<()> {
             to.sync_all()
         })()
     };
-    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &dst)) {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = written.and_then(|()| renameat(&dir, tmp.as_str(), &dir, *last).map_err(std::io::Error::from)) {
+        let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
         return Err(e);
     }
     Ok(())
+}
+
+/// Open directory `name` in `dir` without following a symlink, creating it
+/// 0755 when missing (an undeclared parent gets no later chmod).
+fn open_dir_beneath(dir: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    use rustix::fs::{Mode, OFlags, mkdirat, openat};
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::RDONLY | OFlags::CLOEXEC;
+    match openat(dir, name, flags, Mode::empty()) {
+        Ok(fd) => Ok(fd.into()),
+        Err(rustix::io::Errno::NOENT) => {
+            let created = match mkdirat(dir, name, Mode::from_raw_mode(0o755)) {
+                Ok(()) => true,
+                Err(rustix::io::Errno::EXIST) => false,
+                Err(e) => return Err(e.into()),
+            };
+            let made = std::fs::File::from(openat(dir, name, flags, Mode::empty())?);
+            if created {
+                made.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            }
+            Ok(made)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Removes the staging tree on drop, so an early return leaves nothing behind.

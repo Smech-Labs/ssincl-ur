@@ -453,6 +453,64 @@ fn repair_restores_a_drifted_file_verify_recommends_it() {
     assert_eq!(std::fs::read(&disk).unwrap(), content);
 }
 
+/// S1 (review 2026-10-27): repair laid files through a parent directory the
+/// manifest does not declare, so a parent swapped for a symlink sent root's
+/// writes, chowns and chmods outside the root.
+#[test]
+fn repair_never_writes_through_a_symlinked_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (state_root, root, repo) = (tmp.path().join("state"), tmp.path().join("root"), tmp.path().join("repo"));
+    let (outside, outside_dir) = (tmp.path().join("outside"), tmp.path().join("outside-dir"));
+    for d in [&state_root, &repo, &outside, &outside_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::set_permissions(&outside_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let path = "/usr/share/pkg-licenses/foo/COPYING";
+    let content = b"the real license text\n";
+    let mut m = manifest_with_one_file("foo", "1.0.0", path, content);
+    m.files.insert(
+        0,
+        pkg_format::FileEntry::Directory(pkg_format::DirectoryEntry {
+            path: "/usr/share/foo-dir".into(),
+            mode: 0o755,
+            uid: 0,
+            gid: 0,
+        }),
+    );
+    let staging = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(staging.path().join("usr/share/foo-dir")).unwrap();
+    let staged = staging.path().join(path.trim_start_matches('/'));
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, content).unwrap();
+    let mut payload = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut payload).unwrap();
+    m.payload.size = payload.len() as u64;
+    m.payload.sha256 = support::sha256_hex(&payload);
+    write_payload_canonical(&repo, &m.payload.sha256, &payload);
+    install_one(&state_root, &m);
+
+    let (sr, rt, rp) = (state_root.to_str().unwrap(), root.to_str().unwrap(), repo.to_str().unwrap());
+    let share = root.join("usr/share");
+    std::fs::create_dir_all(&share).unwrap();
+    std::fs::create_dir(share.join("foo-dir")).unwrap();
+    std::os::unix::fs::symlink(&outside, share.join("pkg-licenses")).unwrap();
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(!out.status.success(), "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "written outside the root");
+
+    // The declared directory itself swapped for a symlink: refused, and the
+    // directory it points at keeps its mode.
+    std::fs::remove_file(share.join("pkg-licenses")).unwrap();
+    std::fs::remove_dir(share.join("foo-dir")).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, share.join("foo-dir")).unwrap();
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a directory"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o7777, 0o700);
+}
+
 #[test]
 fn repair_keeps_an_edited_config_and_restores_the_rest() {
     use std::os::unix::fs::PermissionsExt;
