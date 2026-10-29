@@ -484,6 +484,19 @@ pub enum ProvenanceCmd {
     DownloadSources(ProvDownloadSourcesArgs),
 }
 
+/// Help shared by the provenance verbs' common flags.
+const PROV_TRUST_KEY_HELP: &str = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
+    installed packages are signed with. Repeatable. The record must be signed by the same key as \
+    the pkg-meta it attests.";
+const PROV_INPUT_BASE_HELP: &str = "Where to fetch pinned inputs from a repo no configured drop-in \
+    names, such as the Buildroot-N.R floor a Base package was built on: <URL>/<repo name>/... . \
+    Every input is hash-checked against the signed record, so this names a location, not a trust \
+    root. Default: beside the repo serving the target.";
+const PROV_EXTRA_REPO_HELP: &str = "A repo drop-in (the repos.d format) to add to the configured \
+    repos for this command only, below every configured repo. Repeatable. Its enabled key is \
+    ignored. Lets a record's inputs resolve to a repo this machine does not configure, such as a \
+    Buildroot-N.R floor or another distribution's repos.";
+
 #[derive(Args, Debug)]
 pub struct ProvVerifyArgs {
     #[arg(
@@ -498,31 +511,21 @@ pub struct ProvVerifyArgs {
 
     #[arg(
         long = "trust-key",
-        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
-                installed packages are signed with. Repeatable. The record must be \
-                signed by the same key as the pkg-meta it attests."
+        help = PROV_TRUST_KEY_HELP
     )]
     pub trust_key: Vec<String>,
 
     #[arg(
         long = "input-base",
         value_name = "URL",
-        help = "Where to fetch pinned inputs from a repo no configured drop-in \
-                names, such as the Buildroot-N.R floor a Base package was built \
-                on: <URL>/<repo name>/... . Every input is hash-checked against \
-                the signed record, so this names a location, not a trust root. \
-                Default: beside the repo serving the target."
+        help = PROV_INPUT_BASE_HELP
     )]
     pub input_base: Option<String>,
 
     #[arg(
         long = "with-extra-repo",
         value_name = "FILE",
-        help = "A repo drop-in (the repos.d format) to add to the configured \
-                repos for this command only, below every configured repo. \
-                Repeatable. Its enabled key is ignored. Lets a record's inputs \
-                resolve to a repo this machine does not configure, such as a \
-                Buildroot-N.R floor or another distribution's repos."
+        help = PROV_EXTRA_REPO_HELP
     )]
     pub with_extra_repo: Vec<PathBuf>,
 }
@@ -540,9 +543,7 @@ pub struct ProvDownloadSourcesArgs {
 
     #[arg(
         long = "trust-key",
-        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
-                installed packages are signed with. Repeatable. The record must be \
-                signed by the same key as the pkg-meta it attests."
+        help = PROV_TRUST_KEY_HELP
     )]
     pub trust_key: Vec<String>,
 
@@ -558,11 +559,7 @@ pub struct ProvDownloadSourcesArgs {
     #[arg(
         long = "with-extra-repo",
         value_name = "FILE",
-        help = "A repo drop-in (the repos.d format) to add to the configured \
-                repos for this command only, below every configured repo. \
-                Repeatable. Its enabled key is ignored. Lets a record's inputs \
-                resolve to a repo this machine does not configure, such as a \
-                Buildroot-N.R floor or another distribution's repos."
+        help = PROV_EXTRA_REPO_HELP
     )]
     pub with_extra_repo: Vec<PathBuf>,
 }
@@ -581,31 +578,21 @@ pub struct ProvRebuildArgs {
 
     #[arg(
         long = "trust-key",
-        help = "A key a pkg-meta given by PATH may be signed with, beyond the keys \
-                installed packages are signed with. Repeatable. The record must be \
-                signed by the same key as the pkg-meta it attests."
+        help = PROV_TRUST_KEY_HELP
     )]
     pub trust_key: Vec<String>,
 
     #[arg(
         long = "input-base",
         value_name = "URL",
-        help = "Where to fetch pinned inputs from a repo no configured drop-in \
-                names, such as the Buildroot-N.R floor a Base package was built \
-                on: <URL>/<repo name>/... . Every input is hash-checked against \
-                the signed record, so this names a location, not a trust root. \
-                Default: beside the repo serving the target."
+        help = PROV_INPUT_BASE_HELP
     )]
     pub input_base: Option<String>,
 
     #[arg(
         long = "with-extra-repo",
         value_name = "FILE",
-        help = "A repo drop-in (the repos.d format) to add to the configured \
-                repos for this command only, below every configured repo. \
-                Repeatable. Its enabled key is ignored. Lets a record's inputs \
-                resolve to a repo this machine does not configure, such as a \
-                Buildroot-N.R floor or another distribution's repos."
+        help = PROV_EXTRA_REPO_HELP
     )]
     pub with_extra_repo: Vec<PathBuf>,
 
