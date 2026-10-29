@@ -228,14 +228,8 @@ fn malware_rules_lists_and_promotes_under_the_test_root() {
     assert!(t.path().join("var/lib/dispatcher/malware/journal.sqlite").is_file());
 }
 
-/// The sweep reads the dispatcher's source cache, the one its worker
-/// seeds, so a recipe whose upstream is gone still scans.
-#[test]
-fn malware_gaps_scans_a_tarball_from_the_dispatcher_cache() {
+fn tiny_tar() -> (Vec<u8>, String) {
     use sha2::{Digest, Sha256};
-    let t = tempfile::tempdir().unwrap();
-    init(t.path());
-    malware_dir(t.path());
     let mut builder = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_size(2);
@@ -244,6 +238,66 @@ fn malware_gaps_scans_a_tarball_from_the_dispatcher_cache() {
     builder.append_data(&mut header, "app-1/a.c", &b"x\n"[..]).unwrap();
     let bytes = builder.into_inner().unwrap();
     let sha = format!("{:x}", Sha256::digest(&bytes));
+    (bytes, sha)
+}
+
+/// A dispatcher on `<root>/run/dispatcher/api.sock` answering every
+/// request with `body`, for the commands that read its topology.
+fn topology_dispatcher(root: &Path, body: String) {
+    use std::io::{Read, Write};
+    std::fs::create_dir_all(root.join("var/lib/dispatcher/keys")).unwrap();
+    std::fs::write(root.join("var/lib/dispatcher/keys/designer.token"), "tok\n").unwrap();
+    let socket = root.join("run/dispatcher/api.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+}
+
+/// T3 (review 2026-10-27): the stage repos the topology names reach the
+/// sweep's source fetch, so a tarball held only in a repo's sources/
+/// store scans with its upstream gone.
+#[test]
+fn malware_gaps_scans_a_tarball_from_a_stage_repo_store() {
+    let t = tempfile::tempdir().unwrap();
+    init(t.path());
+    malware_dir(t.path());
+    let (bytes, sha) = tiny_tar();
+    let repo = t.path().join("repos/stage");
+    let held = repo_layout::sources_path(&repo, &sha).unwrap();
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    std::fs::write(&held, &bytes).unwrap();
+    let gone = format!("file://{}/gone.tar", t.path().display());
+    let reg = registry(t.path(), &[("app", &format!("name = \"main\"\nurl = \"{gone}\"\nsha256 = \"{sha}\""))]);
+    let topology = serde_json::json!({
+        "registries": [{ "name": "base", "local_path": reg }],
+        "repos": [{ "name": "stage", "root": repo, "realizes": "base", "primary": true }],
+    });
+    topology_dispatcher(t.path(), topology.to_string());
+
+    let out = run_in(t.path(), &["malware-gaps", "--registry", reg.to_str().unwrap(), "--registry-only", "--scan"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("1 scanned"), "{}", stdout(&out));
+}
+
+/// The sweep reads the dispatcher's source cache, the one its worker
+/// seeds, so a recipe whose upstream is gone still scans.
+#[test]
+fn malware_gaps_scans_a_tarball_from_the_dispatcher_cache() {
+    let t = tempfile::tempdir().unwrap();
+    init(t.path());
+    malware_dir(t.path());
+    let (bytes, sha) = tiny_tar();
     let held = t.path().join("var/lib/dispatcher/state/cache").join(&sha[..2]).join(&sha[2..4]).join(&sha);
     std::fs::create_dir_all(held.parent().unwrap()).unwrap();
     std::fs::write(&held, &bytes).unwrap();
