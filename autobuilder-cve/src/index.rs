@@ -42,34 +42,42 @@ fn json_list<T: serde::de::DeserializeOwned>(s: Option<String>) -> Vec<T> {
 /// Look a vulnerability up by its id or any alias (a GHSA or RUSTSEC id
 /// resolves to the CVE row it was filed under).
 pub fn get_vuln(conn: &Connection, id: &str) -> Result<Option<VulnRecord>, Error> {
-    let row = conn
-        .query_row(
-            "SELECT vuln_id, aliases, state, tags, published, modified, summary, cvss_vector,
-                    cvss_score, cvss_source, nvd_status, \"references\"
-             FROM vuln
-             WHERE vuln_id = ?1
-                OR EXISTS (SELECT 1 FROM json_each(vuln.aliases) WHERE value = ?1)
-             ORDER BY vuln_id = ?1 DESC LIMIT 1",
-            params![id],
-            |r| {
-                Ok(VulnRecord {
-                    vuln_id: r.get(0)?,
-                    aliases: json_list(r.get(1)?),
-                    state: r.get(2)?,
-                    tags: json_list(r.get(3)?),
-                    published: r.get(4)?,
-                    modified: r.get(5)?,
-                    summary: r.get(6)?,
-                    cvss_vector: r.get(7)?,
-                    cvss_score: r.get::<_, Option<f64>>(8)?.map(|c| c as f32),
-                    cvss_source: r.get(9)?,
-                    nvd_status: r.get(10)?,
-                    refs: json_list(r.get(11)?),
-                    evidence: Vec::new(),
-                })
-            },
-        )
+    const COLS: &str = "vuln_id, aliases, state, tags, published, modified, summary, cvss_vector,
+                        cvss_score, cvss_source, nvd_status, \"references\"";
+    let read = |r: &rusqlite::Row<'_>| {
+        Ok(VulnRecord {
+            vuln_id: r.get(0)?,
+            aliases: json_list(r.get(1)?),
+            state: r.get(2)?,
+            tags: json_list(r.get(3)?),
+            published: r.get(4)?,
+            modified: r.get(5)?,
+            summary: r.get(6)?,
+            cvss_vector: r.get(7)?,
+            cvss_score: r.get::<_, Option<f64>>(8)?.map(|c| c as f32),
+            cvss_source: r.get(9)?,
+            nvd_status: r.get(10)?,
+            refs: json_list(r.get(11)?),
+            evidence: Vec::new(),
+        })
+    };
+    // By primary key first: the alias scan parses every row's aliases.
+    let mut row = conn
+        .query_row(&format!("SELECT {COLS} FROM vuln WHERE vuln_id = ?1"), params![id], read)
         .optional()?;
+    if row.is_none() {
+        row = conn
+            .query_row(
+                &format!(
+                    "SELECT {COLS} FROM vuln
+                     WHERE EXISTS (SELECT 1 FROM json_each(vuln.aliases) WHERE value = ?1)
+                     ORDER BY vuln_id LIMIT 1"
+                ),
+                params![id],
+                read,
+            )
+            .optional()?;
+    }
     let Some(mut rec) = row else { return Ok(None) };
     let mut stmt = conn.prepare(
         "SELECT source, id_kind, id_key, status, start, start_incl, \"end\", end_incl,

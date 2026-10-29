@@ -328,6 +328,18 @@ fn get_vuln_resolves_aliases_and_returns_all_evidence() {
     assert!(autobuilder_cve::get_vuln(&conn, "CVE-1999-0001").unwrap().is_none());
 }
 
+/// F3 (review 2026-10-28): a lookup by id parsed every row's aliases. A
+/// malformed aliases column elsewhere shows whether it still does.
+#[test]
+fn get_vuln_by_id_never_reads_other_rows() {
+    let conn = journal();
+    vuln(&conn, "CVE-2026-41", "PUBLISHED", 7.0);
+    conn.execute("INSERT INTO vuln (vuln_id, aliases, state) VALUES ('CVE-2026-42', 'not json', 'PUBLISHED')", [])
+        .unwrap();
+    assert_eq!(autobuilder_cve::get_vuln(&conn, "CVE-2026-41").unwrap().unwrap().vuln_id, "CVE-2026-41");
+    assert_eq!(autobuilder_cve::get_vuln(&conn, "CVE-2026-42").unwrap().unwrap().aliases, Vec::<String>::new());
+}
+
 #[test]
 fn cpe_search_prefers_exact_products_and_escapes_wildcards() {
     let conn = journal();
