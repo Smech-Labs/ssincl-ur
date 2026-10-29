@@ -26,10 +26,23 @@ fn arg(m: impl std::fmt::Display) -> RouteError {
 /// A caller that already has `metadata` (a test, a producer that ran cargo
 /// itself) is left alone; designer-api validates it either way.
 pub(crate) fn rust_plan_body(a: &Value) -> Result<Value, RouteError> {
-    rust_plan_body_in(a, &cache_dir())
+    rust_plan_body_in(a, &cache_dir(), &Tools::from_path())
 }
 
-fn rust_plan_body_in(a: &Value, base: &Path) -> Result<Value, RouteError> {
+/// The caller's cargo and rustc, as found on PATH; tests substitute fakes.
+struct Tools {
+    cargo: Option<PathBuf>,
+    rustc: Option<PathBuf>,
+    timeout: Duration,
+}
+
+impl Tools {
+    fn from_path() -> Tools {
+        Tools { cargo: which("cargo"), rustc: which("rustc"), timeout: CARGO_TIMEOUT }
+    }
+}
+
+fn rust_plan_body_in(a: &Value, base: &Path, tools: &Tools) -> Result<Value, RouteError> {
     if a.get("metadata").is_some() {
         return Ok(a.clone());
     }
@@ -97,7 +110,7 @@ fn rust_plan_body_in(a: &Value, base: &Path) -> Result<Value, RouteError> {
     }
     let lock = std::fs::read_to_string(&lock_path)
         .map_err(|e| arg(format!("read {}: {e}", lock_path.display())))?;
-    let metadata = cargo_metadata(&member, &ws_root, &triple, base)?;
+    let metadata = cargo_metadata(&member, &ws_root, &triple, base, tools)?;
     let reported = serde_json::from_str::<Value>(&metadata)
         .ok()
         .and_then(|v| v.get("workspace_root")?.as_str().map(PathBuf::from));
@@ -143,13 +156,74 @@ fn cache_dir() -> PathBuf {
     base.join("designer-mcp")
 }
 
-fn cargo_metadata(member: &Path, ws_root: &Path, triple: &str, base: &Path) -> Result<String, RouteError> {
-    let cargo = which("cargo").ok_or_else(|| arg("cargo is not on PATH"))?;
+/// What the sandbox runs and must see for a toolchain outside /usr. A
+/// rustup proxy (a hardlink or symlink in ~/.cargo/bin) would need ~/.cargo,
+/// which holds the registry token, so cargo is run from the sysroot rustc
+/// reports, and only that sysroot is granted.
+struct Toolchain {
+    cargo: PathBuf,
+    grants: Vec<PathBuf>,
+    env: Vec<(String, String)>,
+}
+
+fn toolchain(tools: &Tools, cwd: &Path) -> Result<Toolchain, RouteError> {
+    let cargo = tools.cargo.clone().ok_or_else(|| arg("cargo is not on PATH"))?;
+    let in_usr = |p: &Path| p.canonicalize().is_ok_and(|r| r.starts_with("/usr"));
+    if in_usr(&cargo) && tools.rustc.as_deref().is_none_or(in_usr) {
+        return Ok(Toolchain { cargo, grants: Vec::new(), env: Vec::new() });
+    }
+    let rustc = tools
+        .rustc
+        .as_deref()
+        .ok_or_else(|| arg("cargo outside /usr needs rustc on PATH to find its sysroot"))?;
+    let out = std::process::Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| arg(format!("{} --print sysroot: {e}", rustc.display())))?;
+    if !out.status.success() {
+        return Err(arg(format!(
+            "{} --print sysroot failed: {}",
+            rustc.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let sysroot = Path::new(&sysroot)
+        .canonicalize()
+        .map_err(|e| arg(format!("rustc sysroot {sysroot:?}: {e}")))?;
+    let bin = sysroot.join("bin");
+    let mut grants = Vec::new();
+    if !sysroot.starts_with("/usr") {
+        grants.push(sysroot.clone());
+    }
+    let cargo = match bin.join("cargo") {
+        c if c.is_file() => c,
+        _ => {
+            let real = cargo.canonicalize().map_err(|e| arg(format!("{}: {e}", cargo.display())))?;
+            if !real.starts_with("/usr") && !real.starts_with(&sysroot) {
+                grants.push(real.parent().unwrap_or(&real).to_path_buf());
+            }
+            real
+        }
+    };
+    let env = vec![("RUSTC".to_string(), bin.join("rustc").display().to_string())];
+    Ok(Toolchain { cargo, grants, env })
+}
+
+fn cargo_metadata(
+    member: &Path,
+    ws_root: &Path,
+    triple: &str,
+    base: &Path,
+    tools: &Tools,
+) -> Result<String, RouteError> {
     std::fs::create_dir_all(base).map_err(|e| arg(format!("create {}: {e}", base.display())))?;
     let home = crate::app_stage::Scratch::create(&base.join(format!("home-{}", ulid::Ulid::new())))
         .map_err(arg)?;
     let cargo_home = home.path().join("cargo");
     std::fs::create_dir_all(&cargo_home).map_err(|e| arg(format!("create {}: {e}", cargo_home.display())))?;
+    let tc = toolchain(tools, home.path())?;
 
     let mut fs = vec![
         FsRule::new("/usr", FsAccess::RX),
@@ -158,14 +232,7 @@ fn cargo_metadata(member: &Path, ws_root: &Path, triple: &str, base: &Path) -> R
         FsRule::new(ws_root, FsAccess::RO),
         FsRule::new(home.path(), FsAccess::RW),
     ];
-    // cargo and rustc may live outside /usr (a rustup toolchain).
-    for tool in [Some(cargo.clone()), which("rustc")].into_iter().flatten() {
-        if let Some(dir) = tool.canonicalize().ok().and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf)) {
-            if !dir.starts_with("/usr") {
-                fs.push(FsRule::new(dir, FsAccess::RX));
-            }
-        }
-    }
+    fs.extend(tc.grants.iter().map(|d| FsRule::new(d, FsAccess::RX)));
     // TLS roots and DNS config are links out of /etc: on urlinux into
     // /var/lib/ca-trust, on a systemd-resolved host into /run.
     for p in ["/etc/ssl/cert.pem", "/etc/ssl/certs", "/etc/resolv.conf"] {
@@ -181,6 +248,7 @@ fn cargo_metadata(member: &Path, ws_root: &Path, triple: &str, base: &Path) -> R
         ("HOME".to_string(), home.path().display().to_string()),
         ("CARGO_HOME".to_string(), cargo_home.display().to_string()),
     ];
+    env.extend(tc.env);
     for k in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"] {
         if let Ok(v) = std::env::var(k) {
             env.push((k.to_string(), v));
@@ -194,15 +262,15 @@ fn cargo_metadata(member: &Path, ws_root: &Path, triple: &str, base: &Path) -> R
         uid_map: current_user_to_root()?,
         working_dir: member.to_path_buf(),
         env,
-        timeout: CARGO_TIMEOUT,
+        timeout: tools.timeout,
         ..SandboxSpec::deny_all(member)
     };
-    let cmd = SbCommand::new(cargo)
+    let cmd = SbCommand::new(tc.cargo)
         .args(["metadata", "--format-version", "1", "--filter-platform", triple, "--locked"])
         .cwd(member);
     let out = pkg_sandbox::spawn_command(spec, cmd).map_err(|e| arg(format!("sandbox: {e}")))?;
     if out.status.timed_out {
-        return Err(arg(format!("cargo metadata ran past {}s", CARGO_TIMEOUT.as_secs())));
+        return Err(arg(format!("cargo metadata ran past {}s", tools.timeout.as_secs())));
     }
     if !out.status.success() {
         return Err(arg(format!(
@@ -296,6 +364,42 @@ mod tests {
         assert!(!outside.exists(), "the tree's wrapper wrote outside the sandbox");
     }
 
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A rustup-shaped install under `root`: proxies in .cargo/bin beside a
+    /// credentials.toml, and a toolchain whose cargo runs `cargo_body`.
+    fn fake_rustup(root: &Path, cargo_body: &str) -> Tools {
+        let sysroot = root.join("rustup/toolchains/stable");
+        script(&sysroot.join("bin/cargo"), cargo_body);
+        script(&sysroot.join("bin/rustc"), "exit 1");
+        let proxies = root.join("cargo/bin");
+        script(&proxies.join("rustc"), &format!("echo {}", sysroot.display()));
+        script(&proxies.join("cargo"), "exit 1");
+        std::fs::write(root.join("cargo/credentials.toml"), "token = \"secret\"\n").unwrap();
+        Tools { cargo: Some(proxies.join("cargo")), rustc: Some(proxies.join("rustc")), timeout: CARGO_TIMEOUT }
+    }
+
+    /// S1 (review 2026-10-27): a rustup proxy outside /usr grants the
+    /// toolchain's sysroot, never the ~/.cargo that holds the token.
+    #[test]
+    fn a_rustup_proxy_grants_only_the_sysroot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = fake_rustup(tmp.path(), "exit 1");
+        let tc = toolchain(&tools, tmp.path()).unwrap();
+        let sysroot = tmp.path().join("rustup/toolchains/stable").canonicalize().unwrap();
+        assert_eq!(tc.grants, std::slice::from_ref(&sysroot));
+        assert_eq!(tc.cargo, sysroot.join("bin/cargo"));
+        assert_eq!(tc.env, [("RUSTC".to_string(), sysroot.join("bin/rustc").display().to_string())]);
+
+        let usr = Tools { cargo: Some("/usr/bin/sh".into()), rustc: None, timeout: CARGO_TIMEOUT };
+        assert!(toolchain(&usr, tmp.path()).unwrap().grants.is_empty());
+    }
+
     #[test]
     fn a_symlinked_lock_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
@@ -371,7 +475,7 @@ mod tests {
         let cache = tmp.path().join("cache");
         let base = json!({ "app_url": url, "app_sha256": sha, "app_subdir": "tool", "closure": "c", "registry": "dev" });
 
-        let plan = |a: &Value| rust_plan_body_in(a, &cache);
+        let plan = |a: &Value| rust_plan_body_in(a, &cache, &Tools::from_path());
         let e = err(plan(&base));
         assert!(e.contains("cargo metadata failed"), "the stale lock should refuse under --locked: {e}");
 
