@@ -229,23 +229,42 @@ pub fn compose_log(svc: &dyn ComposeService, run_id: &str, bytes: Option<u64>) -
     Ok(out)
 }
 
+/// Longest log line read whole while looking for pkg's error line.
+const ERROR_LINE_MAX: u64 = 1 << 20;
+
 fn read_compose_log(path: &Path, bytes: u64) -> std::io::Result<(Option<String>, String, bool)> {
-    use std::io::{BufRead, Read, Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
-    let error = std::io::BufReader::new(&file).split(b'\n').find_map(|line| {
-        let line = line.ok()?;
-        let v: Value = serde_json::from_slice(&line).ok()?;
-        if v.get("ok") != Some(&Value::Bool(false)) {
-            return None;
-        }
-        v.get("error")?.as_str().map(str::to_string)
-    });
+    let error = pkg_error_line(std::io::BufReader::new(&file), ERROR_LINE_MAX);
     let size = file.metadata()?.len();
     let start = size.saturating_sub(bytes);
     file.seek(SeekFrom::Start(start))?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
     Ok((error, String::from_utf8_lossy(&buf).into_owned(), start > 0))
+}
+
+/// The first `{"ok":false,"error":..}` line. A line over `cap` is skipped
+/// unread, so a newline-free dump cannot make one read hold the whole log.
+fn pkg_error_line(mut r: impl std::io::BufRead, cap: u64) -> Option<String> {
+    use std::io::{BufRead, Read};
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if r.by_ref().take(cap).read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if line.len() as u64 == cap && line.last() != Some(&b'\n') {
+            r.skip_until(b'\n').ok()?;
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        if v.get("ok") == Some(&Value::Bool(false))
+            && let Some(e) = v.get("error").and_then(Value::as_str)
+        {
+            return Some(e.to_string());
+        }
+    }
 }
 
 /// `<url>/<closure>/<composition>`: where a composition of a closure's
@@ -728,6 +747,19 @@ mod tests {
         let whole = compose_log(&svc, "01RUN", Some(LOG_TAIL_MAX + 1)).unwrap();
         assert_eq!(whole["truncated"], false);
         assert!(whole["text"].as_str().unwrap().starts_with("worker: composing"));
+    }
+
+    /// F2 (review 2026-10-27): a line over the cap is skipped, not held
+    /// whole, and the scan still finds the error line after it.
+    #[test]
+    fn pkg_error_line_skips_a_line_over_the_cap() {
+        let big = format!("{{\"ok\":false,\"error\":\"{}\"}}", "x".repeat(100));
+        let log = format!("{big}\nnoise\n{{\"ok\":false,\"error\":\"short\"}}\n");
+        assert_eq!(pkg_error_line(log.as_bytes(), 64).as_deref(), Some("short"));
+        assert_eq!(pkg_error_line(log.as_bytes(), 1 << 20).as_deref(), Some("x".repeat(100).as_str()));
+        assert_eq!(pkg_error_line("x".repeat(200).as_bytes(), 64), None);
+        let split = format!("{}{{\"ok\":false,\"error\":\"tail\"}}\n", "x".repeat(64));
+        assert_eq!(pkg_error_line(split.as_bytes(), 64), None, "the rest of a skipped line is not a line");
     }
 
     #[test]

@@ -518,7 +518,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "compose_log_tail",
                 "description":
-                    "Read a compose run's dispatcher job log (the run_id closure_compose returns; any compose run works): the job's id, composition, state and log_path, `error` -- pkg's {\"error\":..,\"ok\":false} line, lifted out wherever it sits in the log, since the install plan pkg dumps after it buries it from any tail; null when the log has none -- and the last `bytes` of the log as `text` (default 4096, capped at 262144). A run with no compose job is refused; a build's log is attempt_log_tail's.",
+                    "Read a compose run's dispatcher job log (the run_id closure_compose returns; any compose run works): the job's id, composition, state and log_path, `error` -- pkg's {\"error\":..,\"ok\":false} line, lifted out wherever it sits in the log, since the install plan pkg dumps after it buries it from any tail; null when the log has none (lines over 1 MiB are skipped) -- and the last `bytes` of the log as `text` (default 4096, capped at 262144). A run with no compose job is refused; a build's log is attempt_log_tail's.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
