@@ -753,6 +753,10 @@ promoted: pins advance on publish.
   files stay. After applying, diff each candidate's `recipe-toml`
   against canonical: for a version-up it differs only in version,
   release, url and sha256 (plus features and edges the lock changed).
+  One expected addition: a crate built from the app tarball states its
+  `crate_type`, so ca-trust, live-init and live-install gain
+  `crate_type = "bin"` on their next bump. The probe already picks bin
+  for them; say so in the report so it does not read as a defect.
   A candidate much shorter than canonical, with its comments gone,
   comes from a designer-api that has not been redeployed: save the
   canonical recipes before applying, splice the lost text back and
