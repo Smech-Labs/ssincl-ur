@@ -17,15 +17,8 @@ pub(crate) fn tool_journal_query(journal: &Journal, args: &Value) -> Result<Valu
 
 /// For a caller that must not hold the journal while the query runs.
 pub(crate) fn query_file(path: &std::path::Path, args: &Value) -> Result<Value, String> {
-    use rusqlite::OpenFlags;
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("open {}: {e}", path.display()))?;
-    conn.pragma_update(None, "query_only", true)
-        .map_err(|e| format!("query_only: {e}"))?;
-    query_on(&conn, args)
+    let j = Journal::open_read_only(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    query_on(j.conn(), args)
 }
 
 fn query_on(conn: &rusqlite::Connection, args: &Value) -> Result<Value, String> {
@@ -206,6 +199,25 @@ mod tests {
         assert_eq!(body["row_count"], 1);
         assert_eq!(body["rows"][0], json!(["stage1", "active"]));
         assert_eq!(body["truncated"], false);
+    }
+
+    /// Y1 (review 2026-10-27): the file path waits out a held lock (the
+    /// journal's busy timeout) instead of failing "database is locked".
+    #[test]
+    fn journal_query_file_waits_for_a_held_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        drop(Journal::open_or_init(&path).unwrap());
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.pragma_update(None, "locking_mode", "EXCLUSIVE").unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE; CREATE TABLE held(x);").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            holder.execute_batch("COMMIT; PRAGMA locking_mode = NORMAL; SELECT 1 FROM held;").unwrap();
+        });
+        let v = query_file(&path, &json!({ "sql": "SELECT count(*) FROM closures" }));
+        release.join().unwrap();
+        assert_eq!(v.unwrap()["rows"][0], json!([0]));
     }
 
     #[test]
