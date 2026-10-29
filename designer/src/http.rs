@@ -2263,6 +2263,10 @@ fn rust_plan(state: &ApiState, body: &Value) -> HttpResponse {
 /// the named closure already exists but had gone terminal and/or been
 /// reaped, filing the candidate revives it (see `redo_into_closure`). The
 /// canonical tree is never touched; the candidate is the editable copy.
+///
+/// designer-mcp's `redo` lands here with `brief: true`: a closure that does
+/// not exist is refused rather than created, as the tool documents, and the
+/// answer names the files instead of carrying them.
 fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     let name = match req_str(body, "name") {
         Ok(s) => s,
@@ -2294,6 +2298,17 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         );
     }
     let closure = opt_str(body, "closure").unwrap_or_else(|| format!("web-edit-{name}"));
+    let brief = body.get("brief").and_then(Value::as_bool) == Some(true);
+    let bump_release = body.get("no_release_bump").and_then(Value::as_bool) != Some(true);
+    let meta = crate::closure::RedoMeta {
+        description: opt_str(body, "description"),
+        homepage: opt_str(body, "homepage"),
+        summary: opt_str(body, "summary"),
+    };
+    let attribution = match crate::mcp::arg_attribution("redo", body) {
+        Ok(a) => a,
+        Err(e) => return HttpResponse::err(400, e),
+    };
 
     // Persist the registry the recipe is edited against so the closure's
     // build_deps resolve their overlay stack against it. `registry` may be
@@ -2312,6 +2327,12 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         .flatten()
         .is_none()
     {
+        if brief {
+            return HttpResponse::err(
+                404,
+                format!("no closure {closure:?}: create it with closure_create first"),
+            );
+        }
         if let Err(e) = journal.insert_closure_with_state(
             &crate::rows::NewClosure {
                 name: closure.clone(),
@@ -2336,9 +2357,9 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
         &name,
         &src,
         None,
-        true,
-        &crate::closure::RedoMeta::default(),
-        &crate::model::Attribution::operator(),
+        bump_release,
+        &meta,
+        &attribution,
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {
@@ -2348,7 +2369,10 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
     };
     drop(journal);
 
-    let files = read_candidate_files(&outcome.candidate_dir);
+    let mut files = read_candidate_files(&outcome.candidate_dir);
+    if brief {
+        files = files.iter().filter_map(|f| f.get("name").cloned()).collect();
+    }
     let diagnostics = diagnostics_for_dir(&outcome.candidate_dir);
     HttpResponse::ok(json!({
         "closure": closure,
@@ -4638,6 +4662,31 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(recipe_text.contains("version = \"2.0\""), "{recipe_text}");
+    }
+
+    #[test]
+    fn an_agents_redo_keeps_its_release_names_its_files_and_needs_a_closure() {
+        let st = state_with_canonical("dev");
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, r#"{"name":"foo","closure":"c1","brief":true}"#);
+        assert_eq!(r.status, 404, "{:?}", r.body);
+        assert!(st.journal().closure_by_name("c1").unwrap().is_none());
+
+        st.journal()
+            .insert_closure(&crate::rows::NewClosure { name: "c1".into(), spec_path: String::new() })
+            .unwrap();
+        let body = r#"{"name":"foo","closure":"c1","brief":true,"no_release_bump":true,"summary":"Foo.","origin":"cve-watcher"}"#;
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, body);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["bumped"], json!(null), "{:?}", r.body);
+        assert!(r.body["files"].as_array().unwrap().contains(&json!("recipe.toml")), "{:?}", r.body);
+        let dir = r.body["candidate_dir"].as_str().unwrap();
+        let text = std::fs::read_to_string(Path::new(dir).join("recipe.toml")).unwrap();
+        assert!(text.contains("Foo."), "{text}");
+        let t = st.journal().get_target(&crate::id::TargetId::from(r.body["target_id"].as_str().unwrap())).unwrap().unwrap();
+        assert_eq!(t.origin.as_str(), "cve-watcher");
+
+        let bad = r#"{"name":"foo","closure":"c1","brief":true,"origin":"nobody"}"#;
+        assert_eq!(post(&st, "/designer/v1/recipes/redo", Role::Curator, bad).status, 400);
     }
 
     #[test]

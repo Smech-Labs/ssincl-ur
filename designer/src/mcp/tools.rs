@@ -184,7 +184,13 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "redo",
         call: tool_redo,
-        route: Some(|a| post(format!("{V1}/recipes/redo"), a)),
+        // `brief`: the web editor wants every file back to edit; an agent
+        // has the canonical recipe already and wants only what was filed.
+        route: Some(|a| {
+            let mut a = a.clone();
+            a["brief"] = serde_json::json!(true);
+            post(format!("{V1}/recipes/redo"), &a)
+        }),
     },
     Tool {
         name: "candidate_submit",

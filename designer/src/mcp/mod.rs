@@ -259,7 +259,7 @@ fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
 }
 
 /// `origin`/`cause` off a filing tool's args; an unknown origin errors rather than mislabel the candidate.
-fn arg_attribution(tool: &str, args: &Value) -> Result<crate::model::Attribution, String> {
+pub(crate) fn arg_attribution(tool: &str, args: &Value) -> Result<crate::model::Attribution, String> {
     let origin = match args.get("origin").and_then(Value::as_str) {
         Some(raw) => raw.parse::<crate::model::Origin>().map_err(|_| {
             format!(
