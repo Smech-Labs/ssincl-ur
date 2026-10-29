@@ -2089,10 +2089,6 @@ mod tests {
     use super::*;
     use pkg_resolve::PackageId;
 
-    fn local_ctx(dir: &std::path::Path) -> Ctx {
-        Ctx::for_test(dir)
-    }
-
     fn cached(signers: &str, version: u64, bytes: &[u8]) -> pkg_fetch_blob::CachedTarget {
         pkg_fetch_blob::CachedTarget {
             base_url: "https://r".into(),
@@ -2243,7 +2239,7 @@ mod tests {
     #[test]
     fn current_repo_local_empty_dir_has_no_ambiguity() {
         let tmp = tempfile::tempdir().unwrap();
-        let cr = current_repo(&local_ctx(tmp.path()), repo::Facet::Full).unwrap();
+        let cr = current_repo(&Ctx::for_test(tmp.path()), repo::Facet::Full).unwrap();
         assert!(cr.ambiguous.is_empty());
         assert_eq!(cr.index.ids().count(), 0);
     }

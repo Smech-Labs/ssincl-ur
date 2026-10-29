@@ -1317,15 +1317,11 @@ mod tests {
         (path, sha256_hex(&bytes))
     }
 
-    fn ctx_for(root: &Path) -> Ctx {
-        Ctx::for_test(root)
-    }
-
     #[test]
     fn an_upper_case_trust_key_is_trusted_as_the_manifest_spells_it() {
         let tmp = tempfile::tempdir().unwrap();
         let key = pkg_sign::encode_pubkey(&pkg_sign::generate().0);
-        let keys = trusted_signers(&ctx_for(&tmp.path().join("absent")), &[key.to_uppercase()]).unwrap();
+        let keys = trusted_signers(&Ctx::for_test(&tmp.path().join("absent")), &[key.to_uppercase()]).unwrap();
         assert!(keys.contains(&key), "{keys:?}");
     }
 
@@ -1420,7 +1416,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = ctx_for(&root);
+        let ctx = Ctx::for_test(&root);
         verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
@@ -1467,7 +1463,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = ctx_for(&root);
+        let ctx = Ctx::for_test(&root);
         let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .expect_err("a newer schema must be refused");
         let msg = format!("{err:?}");
@@ -1508,7 +1504,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = ctx_for(&root);
+        let ctx = Ctx::for_test(&root);
         let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() });
         if let Err(e) = &err {
             let m = format!("{e:?}");
@@ -1546,7 +1542,7 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = ctx_for(&root);
+        let ctx = Ctx::for_test(&root);
         let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
             .expect_err("a record carrying unsigned content must not verify");
         assert!(
@@ -2083,7 +2079,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let (out_meta, src_sha, src_bytes) = publish_record_with_source(&root);
 
-        let ctx = ctx_for(&root);
+        let ctx = Ctx::for_test(&root);
         let out = tmp.path().join("srcout");
         download_sources(
             &ctx,
@@ -2127,7 +2123,7 @@ mod tests {
         std::fs::remove_file(repo_layout::sources_path(&root, &src_sha).unwrap()).unwrap();
 
         let err = download_sources(
-            &ctx_for(&root),
+            &Ctx::for_test(&root),
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),

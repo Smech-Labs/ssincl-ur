@@ -173,14 +173,10 @@ mod tests {
         assert_eq!(v["results"][1]["status"], "skipped");
     }
 
-    fn ctx_for(root: &std::path::Path) -> Ctx {
-        Ctx::for_test(root)
-    }
-
     #[test]
     fn a_missing_state_root_offers_no_paths() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = ctx_for(&tmp.path().join("nonexistent"));
+        let ctx = Ctx::for_test(&tmp.path().join("nonexistent"));
         assert!(installed_paths(&ctx).is_empty());
     }
 
@@ -189,7 +185,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("installed"), b"not a directory").unwrap();
         assert!(pkg_state::open_readonly(tmp.path()).is_err(), "the error branch is not reached");
-        assert!(installed_paths(&ctx_for(tmp.path())).is_empty());
+        assert!(installed_paths(&Ctx::for_test(tmp.path())).is_empty());
     }
 
     #[test]
@@ -231,7 +227,7 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
         drop(state);
-        assert_eq!(installed_paths(&ctx_for(tmp.path())), [PathBuf::from(schema)]);
+        assert_eq!(installed_paths(&Ctx::for_test(tmp.path())), [PathBuf::from(schema)]);
     }
 
     #[test]
