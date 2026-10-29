@@ -32,12 +32,14 @@ report the result. Promotion is the maintainer's decision.
 - **Nothing ships in `/etc`.** No payload file, directory or symlink
   under `/etc`, no tmpfiles.d line touching `/etc`, nothing under
   `/usr/share/factory/etc`. See "Stateless /etc" below.
-- **Bump `[recipe].release`** whenever you re-file into a closure
-  whose target already holds that version+release, built or failed.
-  Designer dedups on name+version+release alone: a changed recipe at
-  the same release returns `deduped: true` and is dropped. Any older
-  note saying a failed build keeps its release is wrong for re-files
-  into the same closure.
+- **A release that only failed keeps its number; one that built does
+  not.** Re-file a fix at the same `[recipe].release`. Bump it only
+  when that version+release already built (a passing attempt, or the
+  target is proposed, accepted or promoted); `candidate_submit`
+  refuses a changed recipe there with "needs a new release". An
+  unchanged re-file returns `deduped: true`. If a *changed* recipe
+  comes back `deduped: true`, the running designer predates content
+  dedup: bump the release and file again.
 - **ASCII only**, in recipes, patches, comments and reports.
 - **Trust is per recipe.** Upstream signing keys live in the recipe
   directory as `upstream-key.asc`; there is no central keyring.
@@ -292,10 +294,11 @@ original block and your closure.
    candidate_submit closure=<yours> name=<pkg> recipe_path=<staging dir>
    ```
 
-   Check the response. `deduped: true` means nothing happened, even if
-   the recipe changed, and the `candidate_dir` it returns is the *old*
-   one -- bump `release` and file again. `reopened` / `prior_state`
-   tell you that it landed on an existing target in your closure.
+   Check the response. `deduped: true` means nothing happened and the
+   `candidate_dir` it returns is the *old* one: fine for an unchanged
+   re-file, a problem for a changed one (see the release rule).
+   `reopened` / `prior_state` tell you that it landed on an existing
+   target in your closure.
 
 6. **Verify what landed**: fetch
    `/local/recipe-files?path=<candidate_dir>` from the response and
@@ -322,7 +325,7 @@ original block and your closure.
    sibling, not failed.
 
 8. **On failure**: read the log (see "Reading build logs"), diagnose,
-   edit the staging dir, bump `release`, file again. The same-name
+   edit the staging dir, file again at the same release. The same-name
    target reopens.
 
 9. **Check the built payload** before you report: list it with
@@ -594,20 +597,20 @@ differ between distributions (`libfoo`, `foo`, `foo-devel`).
 
 ## Upstream sources and signatures
 
-`upstream-resolver-mcp` works without any token:
+Find the download location yourself: the project's release page or
+forge tags, and the URLs the reference specs under `~/distros` use.
+Prefer a release tarball to a forge-generated archive (GitLab
+personal-namespace archives answer 406; forge archives can change
+checksum). `curl -sIL` checks a URL before you put it in a recipe.
 
-- `suggest_urls`, `probe_url` -- find and check a download location.
-- `sig_inspect` -- read the issuer fingerprint from a detached
-  signature. There is no `gpg` on these hosts.
-- `key_lookup` -- resolve a full 40-hex fingerprint to an armored
-  public key (a 16-hex key id is refused by the keyserver). Cross-check
-  it against the project's own published key before writing it to
-  `upstream-key.asc`; a keyserver alone is one source. When it finds
-  nothing, take the key from the project's site and say so.
-
-No tool verifies a signature against a key; the fetch step does that
-at build time. Do not write your own OpenPGP parser: file, and let the
-build's verification answer.
+For a signed release, take the project's public key from its own site
+or release page and write it to `upstream-key.asc` in the recipe dir.
+A keyserver copy alone is one source; cross-check it with the
+project's own. There is no `gpg` on these hosts and no tool that checks
+a signature against a key: the fetch step verifies it at build time,
+so file the recipe and let the build answer. Do not write your own
+OpenPGP parser. When the project publishes no key, say so in the
+report.
 
 Sources the farm already fetched are cached on the LAN; prefer them to
 a slow upstream when you need a tarball locally:
@@ -618,10 +621,135 @@ source `sha256`.
 ## Rust packages
 
 A package named `rust-*`, or a recipe with a `[rust]` section, is part
-of a lock closure: every crate links its dependencies by exact hash, so
-changing one strands its consumers. Planning or bumping Rust packages
-goes through `rust_plan`, which re-files whole lock closures and is
-the maintainer's call. Do not bump a
-`rust-*` crate and do not file Rust plans; report what needs to change
-and stop. A single-recipe fix to a Rust application's own recipe (a
-`[build]` knob) is ordinary candidate work.
+of a lock closure: every crate links its dependencies by exact rustc
+`-C metadata` hash, so rebuilding one rehashes its consumers.
+`rust_plan` is the only thing that computes that closure; never bump a
+`rust-*` crate by hand. You plan, file, build, verify and report;
+promotion stays the maintainer's, as everywhere else.
+
+**Which tool.** The tarball version changes, a toolchain re-cut, a
+feature change, anything touching a `rust-*` package: `rust_plan`.
+Only recipe text changes (a `[build]` knob, `post_install`,
+`[classify]`, `extra_requires`, a patch): `candidate_submit`. Rebuild
+unchanged: `redo`.
+
+**Arguments.** Use the fetch form: `app_url` + `app_sha256` (the tool
+fetches, checks and unpacks on your side), `app_subdir` for the
+workspace member to plan as the root, `app_lock` to pin a complete
+Cargo.lock, `app_version` when `[workspace.package] version` is a
+placeholder (or the whole hub classifies as a downgrade),
+`app_homepage`, and always `registry`. `origin=operator`,
+`cause="<pkg> <version> release"`. Schema gaps:
+
+- There is no `roots` argument: one call per binary root, all into the
+  same closure.
+- A virtual workspace fails "no root package (a virtual workspace is
+  not supported in v0)" without `app_subdir`, even with one member.
+- Dry run is the default; `apply=true` writes. Dry-run, read `counts`,
+  then apply. A single-root release should dry-run as the roots only:
+  any third-party crate in `changes` is lock drift (below).
+- `expect_digest` refuses with "the registry moved since the dry run",
+  but the digest also covers the closure's own candidates, so in a
+  multi-root wave it moves after the first apply. Take the digest per
+  root right before that root's apply.
+- `git+` dependencies and path dependencies outside the workspace are
+  hard errors. Report and stop; do not vendor around it.
+- When the listed tool schema and the server disagree, the server
+  wins: `designer-mcp serve` answers `tools/list` on stdin.
+
+**Keep the output out of context.** `changes` runs to hundreds of
+entries per root. Call the tool from a small script that writes the
+full JSON to your scratch dir and prints only `counts` by class, the
+digest, and the first names of each interesting class. Leave
+`show_unchanged` off.
+
+**The wave.**
+
+1. Do not pre-create the closure. The first `apply=true` creates it
+   paused and in stage mode, which you cannot set yourself. Check:
+   `SELECT name, state, stage_mode FROM closures WHERE name='<c>'`.
+2. Plan every lock that shares the registry into that one closure,
+   largest lock first, so a shared crate is filed once. Every root of
+   a multi-root workspace goes in the same closure: a plan of one root
+   can never promote, because the shared crates' rustlib-abi gate
+   refuses while the other roots link the old hashes.
+3. **Keep the closure paused until every root has filed.** Each apply
+   creates all root targets at once and files candidates root by root;
+   resumed early, designer dep-expands the roots that have no
+   candidate yet from the canonical tree, builds them at the old
+   version, and every later apply refuses ("already built the release
+   this plan computes"). That closure cannot be recovered:
+   `closure_abandon force=true` and start under a new name. Check the
+   closure is still paused before and after every apply.
+4. Before resuming, capture and diff (next section), check the member
+   count, and read every candidate's version, release and `[[source]]`
+   url from `/local/recipe-toml?path=<recipe_path>`.
+5. Run the stranded-consumer sweep (below), then `closure_resume`.
+6. Stage mode holds gate-passing members at `accepted` until the
+   maintainer flushes: all or none.
+
+`plan_id` is stamped per target from the plan digest, and the last
+plan to file a target owns it. The promotion gate forgives a stranded
+consumer only when it is accepted/promoted or shares the plan_id, so a
+closure with N roots has N plan_ids and an accept *order*: largest
+plan first. A recipe filed by hand with `candidate_submit` has no
+plan_id and is decided alone -- except that `candidate_submit` onto a
+target the plan already filed reopens it and keeps its plan_id, which
+is how you repair a planner-rendered recipe without breaking the
+group.
+
+A dependent wave waits for the previous one to be *published*, not
+promoted: pins advance on publish.
+
+**Planner bugs to work around.**
+
+- **It drops recipe content.** The version-up path renders a fresh
+  recipe: every comment and every hand-written `[recipe]` key except
+  `description` is lost (`summary` included), and an own-repo root
+  (no workspace-member carry) also loses `[build_deps] needed`,
+  `[classify]` and `[deps]`. Before applying, save the canonical
+  `recipe-toml` of every member the plan will file; after applying,
+  diff each candidate against it, splice the lost text back, and
+  `candidate_submit` it into the same closure. The restored file must
+  differ from canonical only in version, url and sha256.
+- **A `new-line` on a root is a red flag.** A name the registry never
+  held carries nothing. Hand-file the canonical recipe with only
+  version and source advanced, and `target_abandon` the renamed
+  target.
+- **Lock drift.** A tool's Cargo.lock often floats ahead of the
+  registry; filing it rehashes that crate for every consumer outside
+  the closure and the gate refuses. Pin down with `cargo update -p
+  <crate> --precise <ver>` in a scratch copy (never hand-edit version
+  lines; cargo then refuses the lock) and pass the result as
+  `app_lock`. A registry `rust-<crate>` recipe's source `sha256` is the
+  lock checksum.
+- **`superseded`** means the lock is behind the registry; the plan
+  links the registry rlib and files nothing. Harmless for a purely
+  transitive crate in a one-root plan. With several locks, or a crate
+  the root names directly, it skips the feature check and features
+  only that lock needs are dropped.
+- **Unaligned locks.** Within a closure a later plan does not replace a
+  lower version, and features merge only at equal versions. Before a
+  multi-lock apply, pin every lock to one version per crate line.
+  Afterwards check features per (crate, semver line), and look for a
+  crate filed both as `rust-x` and `rust-x-M_m`.
+- **Target-cfg features leak.** The planner seeds `[rust] features`
+  from unfiltered metadata, so a `cfg(target_arch = "wasm32")` or
+  `cfg(not(target_os = "linux"))` dependency's features land in the
+  recipe (rav1e gained `wasm` and broke every cdylib above it). Grep
+  the dry run for `wasm` before applying; `cargo tree -p <member> -e
+  features` is ground truth.
+- **Dev-deps** are left out, and the check phase does not build
+  `tests/*.rs`; run a release's own test suite locally and say so.
+
+**Stranded-consumer sweep.** A wave buildroot resolves each name to one
+N-V-R and the candidate outranks the published build, so a package
+*outside* the wave that names a wave member in its `[build_deps]`
+(needed or host_only) cannot build against the new hashes until it is
+rebuilt too. Find those by name, then iterate to a fixed point over
+the ones you found. Key the sweep by (crate, hash) pairs, never by
+capability: two semver lines share one capability (`rust-toml` and
+`rust-toml-1_1` both provide `rustlib:toml`), and a capability-keyed
+sweep over-reported 36 for 1 and 159 for 29. Members the wave's own
+dependency walk reaches join now at release+1; report the rest as
+the promotion horizon instead of growing the wave into it.
