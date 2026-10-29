@@ -558,6 +558,38 @@ fn a_pin_no_repo_serves_holds_the_name_and_says_so() {
     assert!(!plan["remove"].as_array().is_some_and(|r| !r.is_empty()), "{plan:#}");
 }
 
+/// T7 (review 2026-10-27): the human table, and the warning when the store
+/// was changed outside pkg after the newest transaction.
+#[test]
+fn history_prints_a_table_and_warns_of_drift_on_stderr() {
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    let out = w.pkg(&["history"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let table = String::from_utf8_lossy(&out.stdout);
+    assert!(table.contains("rollback"), "{table}");
+    assert!(!stderr(&out).contains("changed outside pkg"), "{}", stderr(&out));
+
+    let installed = w.state.join("installed").join("keep");
+    assert!(installed.is_dir(), "store layout moved: {}", installed.display());
+    std::fs::remove_dir_all(&installed).unwrap();
+    let out = w.pkg(&["history"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("is not what #3 left; it was changed outside pkg since"), "{}", stderr(&out));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("changed outside pkg"));
+    assert_eq!(w.json(&["--json", "history"])["drift_since"], 3);
+
+    let fresh = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(pkg_bin())
+        .args(["--state-root", fresh.path().to_str().unwrap(), "--config"])
+        .arg(support::empty_config())
+        .arg("history")
+        .output()
+        .expect("spawn pkg");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "no transactions recorded");
+}
+
 /// T3: `pkg history` and `pkg history info` against a real store.
 #[test]
 fn history_lists_filters_and_names_the_range() {
