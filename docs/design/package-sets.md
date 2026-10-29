@@ -398,7 +398,10 @@ reaches it either: an unrooted package laid down by a compose, or one a
 removal orphaned earlier, is `pkg autoremove`'s to take, not a set
 drop's. Whatever an installed package outside the set still needs stays.
 The dropped set must itself resolve; if the chain no longer defines it,
-the root is dropped and nothing is removed.
+the root is dropped and nothing it pulled in is removed. With several
+sets dropped at once, an unresolvable one is skipped with a note and the
+resolvable ones are still swept: what only the skipped set reached is
+installed outside their reach, so it keeps whatever it needs.
 
 ## Validation
 
