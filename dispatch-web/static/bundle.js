@@ -3431,8 +3431,11 @@
           let liveBudget = MAX_LIVE_PHASE_ROWS;
           return builds.map((r) => {
           const dur = buildDurationSeconds(r);
+          // Only a running job has phases to stream; a queued one would
+          // spend a slot ahead of older running rows, since its fresh
+          // run ULID sorts it to the top.
           const live = r.jobs.length === 1 && r.jobs[0].kind !== "compose" &&
-            r.any_unfinished && liveBudget > 0;
+            r.jobs[0].state === "running" && liveBudget > 0;
           if (live) liveBudget--;
           return h(
             "tr",
