@@ -80,6 +80,20 @@ pub(crate) fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "attempt_repro",
+                "description":
+                    "The files a fail_repro attempt's reproducibility gate saw diverge. The dispatcher keeps both builds' bytes of each (at most 64 MiB a file, 256 MiB a job) beside the job's log, for as long as the log. Without `path`: every diverging path (at most 200, with files_total) with change (changed, only_first, only_second), both sides' manifest entries (size, sha256, mode, uid, gid, build_id or a symlink's target), whether each side was kept, and `note` when it was not, plus kept_bytes, and `fetch`, the curl line for a side's raw bytes (1 is the first build, 2 the re-build) to compare with diffoscope, readelf or cmp. With `path`: that path's two sides compared. Text gives a unified `diff` (at most 400 lines). Anything else gives first_diff_offset, bytes_differing for equal sizes, a `hex` window of each side at the offset, and strings_only_in_1 and strings_only_in_2, the printable strings of 6 or more characters only one side has, where a leaked timestamp, build path or random name shows. An attempt that kept nothing, because it did not fail the gate or its log was reaped, answers a `note`.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "attempt ULID" },
+                        "path": { "type": "string", "description": "a diverging path to compare, e.g. /usr/lib64/libfoo.so.1.2.3" }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "attempt_log_tail",
                 "description":
                     "Read an attempt's build log. By default the last `bytes` (default 4096, capped at 262144); `from=head` reads the first `bytes` instead, where the `probe selected:` line and the patch phase are. `grep=<regex>` searches the whole log and returns only matching lines with `context` lines around each (default 2), numbered, at most 200 matches: prefer it to a large `bytes`, which overflows a tool result past about 65536. Works for a running attempt too. A `note` explains an empty answer: not dispatched yet, or the log was deleted by the dispatcher's retention.",
@@ -617,6 +631,7 @@ mod tests {
                 "closure_status",
                 "attempt_inspect",
                 "attempt_payload",
+                "attempt_repro",
                 "attempt_log_tail",
                 "proposal_list",
                 "proposal_inspect",

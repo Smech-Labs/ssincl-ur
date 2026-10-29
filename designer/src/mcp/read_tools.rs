@@ -587,6 +587,16 @@ pub(crate) fn tool_attempt_payload(ctx: &Context<'_>, args: &Value) -> Result<Va
     crate::proposal_diff::build_attempt_payload(journal, &roots, &id, &filter).map_err(|e| e.to_string())
 }
 
+/// An attempt's build log. A running attempt has no log_path yet; its job
+/// already has one.
+pub(super) fn attempt_log_path(ctx: &Context<'_>, attempt: &crate::rows::Attempt) -> Option<String> {
+    attempt.log_path.clone().or_else(|| {
+        let job = attempt.job_id.as_deref()?;
+        let d = ctx.dispatcher.as_ref()?;
+        d.client.get_job(&autobuilder_api::JobId::from(job)).ok()?.log_path
+    })
+}
+
 pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
     const DEFAULT_BYTES: u64 = 4096;
@@ -603,12 +613,7 @@ pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<V
         .get_attempt(&id)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
-    // A running attempt has no log_path yet; its job already has one.
-    let log_path = attempt.log_path.clone().or_else(|| {
-        let job = attempt.job_id.as_deref()?;
-        let d = ctx.dispatcher.as_ref()?;
-        d.client.get_job(&autobuilder_api::JobId::from(job)).ok()?.log_path
-    });
+    let log_path = attempt_log_path(ctx, &attempt);
     let Some(log_path) = log_path.as_deref() else {
         return Ok(json!({
             "id": attempt.id,

@@ -262,7 +262,8 @@ usage:
 Endpoints (RBAC-gated; actor = token sub):
     viewer   GET closures, closures/{name}, proposals, proposals/{id},
              blocks, blocks/{id}, targets/{id}, attempts/{id},
-             attempts/{id}/log, source-diff,
+             attempts/{id}/log, attempts/{id}/payload,
+             attempts/{id}/repro, source-diff,
              closure-test-diff, proposal-gates, license-scans,
              attempts/{id}/diff, proposals/{id}/diff,
              closures/{name}/reclaimable,

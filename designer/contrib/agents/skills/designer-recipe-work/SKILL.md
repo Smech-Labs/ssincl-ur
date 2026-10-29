@@ -434,10 +434,19 @@ always the answer:
   Python code generator under the autotools, make or cmake probe needs
   `PYTHONHASHSEED = "0"` in the recipe's `[env]` (only meson, pep517
   and setuptools pin it); generated sources differing only by
-  additions point at a missing build-order dependency. Ask for the
-  two build trees if the differing files alone do not say why; you
-  cannot read them yourself. Do not file guesses one release at a
-  time: a single passing gate run can be luck.
+  additions point at a missing build-order dependency. When the file
+  list alone does not say why, compare the two sides:
+  `attempt_repro id=<attempt>` lists every diverging path with both
+  builds' entries, and `attempt_repro id=<attempt> path=<path>` diffs a
+  text file, or for a binary gives the first differing offset, a hex
+  window and the strings only one build has (a timestamp, a build
+  path, a random name). For deeper tools, its `fetch` line downloads
+  each side's raw bytes (`1` the first build, `2` the re-build) into a
+  scratch dir for `diffoscope`, `readelf -a`, `objdump -d` or `cmp -l`;
+  ask the operator to install one that is missing. The dispatcher keeps
+  the bytes as long as the job's log, at most 64 MiB a file and 256 MiB
+  a job; a side it did not keep says why. Do not file guesses one
+  release at a time: a single passing gate run can be luck.
 - **A bogus compile failure on a dependency that is in the same
   closure**: designer orders a closure by declared `[build_deps]
   needed` only and does not wait for a lower rank to finish, so a

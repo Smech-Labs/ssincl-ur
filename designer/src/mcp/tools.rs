@@ -78,6 +78,11 @@ pub(crate) const TOOLS: &[Tool] = &[
         }),
     },
     Tool {
+        name: "attempt_repro",
+        call: super::tool_attempt_repro,
+        route: Some(|a| get(format!("{V1}/attempts/{}/repro{}", enc(&req(a, "id")?), query(a, &["path"])))),
+    },
+    Tool {
         name: "attempt_log_tail",
         call: tool_attempt_log_tail,
         route: Some(|a| {

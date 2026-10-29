@@ -17,6 +17,7 @@ mod images;
 mod journal_query;
 mod lint;
 mod read_tools;
+mod repro;
 mod rust_plan;
 mod schema;
 mod source_diff;
@@ -39,6 +40,7 @@ pub(crate) use read_tools::{
     tool_build_floor, tool_closure_list_filtered, tool_closure_status, tool_closure_test_diff,
     tool_proposal_inspect, tool_proposal_list, tool_target_inspect,
 };
+pub(crate) use repro::tool_attempt_repro;
 pub(crate) use rust_plan::tool_rust_plan;
 pub(crate) use schema::tools_list_result;
 pub(crate) use source_diff::tool_source_diff;
