@@ -42,15 +42,11 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
     let mut kept: Vec<String> = Vec::new();
     let mut to_repair: Vec<String> = Vec::new();
     let p = verbose::phase(format!("verify {} subpkg(s)", wanted.len()));
-    for (id, m) in state.list() {
-        if !wanted.contains(&PackageId::new(&id.name, &id.subpkg)) {
-            continue;
-        }
+    for (id, m, checked) in scan(&state, &wanted, &args.root) {
         verbose::log(2, format!("verify {}/{}: {} file(s)", id.name, id.subpkg, m.files.len()));
         let mut lines = Vec::new();
-        for f in &m.files {
+        for line in checked {
             total += 1;
-            let line = check(&args.root, f);
             if line.kept {
                 kept.push(line.path.clone());
             } else if !line.ok {
@@ -101,10 +97,7 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
             }
         }
     }
-    // stderr, so it is seen even when stdout goes to a pipe or under --json.
-    for p in &kept {
-        eprintln!("warning: {p} is edited and differs from the package; it is kept");
-    }
+    warn_kept(&kept);
 
     if failed == 0 {
         Ok(())
@@ -215,6 +208,26 @@ pub(crate) fn check(root: &Path, f: &FileEntry) -> Line {
                 Err(_) => fail("io", path),
             }
         }
+    }
+}
+
+/// Every file of each installed subpkg in `wanted`, checked against `root`.
+pub(crate) fn scan<'s>(
+    state: &'s pkg_state::State,
+    wanted: &BTreeSet<PackageId>,
+    root: &Path,
+) -> Vec<(&'s pkg_state::PackageId, &'s pkg_format::Manifest, Vec<Line>)> {
+    state
+        .list()
+        .filter(|(id, _)| wanted.contains(&PackageId::new(&id.name, &id.subpkg)))
+        .map(|(id, m)| (id, m, m.files.iter().map(|f| check(root, f)).collect()))
+        .collect()
+}
+
+/// On stderr, so it is seen even when stdout goes to a pipe or under --json.
+pub(crate) fn warn_kept(paths: &[String]) {
+    for p in paths {
+        eprintln!("warning: {p} is edited and differs from the package; it is kept");
     }
 }
 

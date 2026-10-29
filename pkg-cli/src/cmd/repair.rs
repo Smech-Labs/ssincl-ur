@@ -8,7 +8,7 @@ use crate::common::payload_store_for;
 use crate::common::subpkg::expand_installed;
 use crate::common::verbose;
 
-use super::verify::{check, rooted};
+use super::verify::{check, rooted, scan, warn_kept};
 
 /// One drifted subpkg: its `name/subpkg`, manifest, and the paths that failed
 /// verification (the ones laid back).
@@ -21,18 +21,15 @@ struct Drifted {
 pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
     let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
     let installed = crate::common::subpkg::installed_ids(&state);
-    let wanted = expand_installed(&installed, &args.name).map_err(Error::Repair)?;
+    let wanted: std::collections::BTreeSet<_> =
+        expand_installed(&installed, &args.name).map_err(Error::Repair)?.into_iter().collect();
 
     let mut drifted = Vec::new();
     let mut kept: Vec<String> = Vec::new();
     let p = verbose::phase(format!("scan {} subpkg(s) for drift", wanted.len()));
-    for (id, m) in state.list() {
-        if !wanted.iter().any(|w| w.name == id.name && w.subpkg == id.subpkg) {
-            continue;
-        }
+    for (id, m, lines) in scan(&state, &wanted, &args.root) {
         let mut failing: Vec<String> = Vec::new();
-        for f in &m.files {
-            let l = check(&args.root, f);
+        for l in lines {
             if l.ok {
                 continue;
             }
@@ -64,9 +61,7 @@ pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
         drifted.len(),
         drifted.iter().map(|d| d.failing.len()).sum::<usize>()
     ));
-    for p in &kept {
-        eprintln!("warning: {p} is edited and differs from the package; it is kept");
-    }
+    warn_kept(&kept);
 
     if drifted.is_empty() {
         if ctx.json {
