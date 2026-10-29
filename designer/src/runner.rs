@@ -2182,10 +2182,6 @@ impl Runner {
         })
     }
 
-    /// The pre-build half of the malware gate: make sure a source scan
-    /// covers this recipe at its current sha-set, running the detectors
-    /// if not. Inert until `<data-root>/malware` exists, so a host that
-    /// has not adopted the criterion is unaffected.
     /// The dispatcher's source cache beside designer's data dir. With the
     /// stage repos' `sources/` stores it holds every tarball already built,
     /// so the pre-build gates read rather than re-download.
@@ -2197,6 +2193,10 @@ impl Runner {
             .filter(|d| d.is_dir())
     }
 
+    /// The pre-build half of the malware gate: make sure a source scan
+    /// covers this recipe at its current sha-set, running the detectors
+    /// if not. Inert until `<data-root>/malware` exists, so a host that
+    /// has not adopted the criterion is unaffected.
     fn ensure_malware_scan(&self, target: &Target, recipe_path: &Path) -> Result<(), Error> {
         let Some(journal_dir) =
             crate::malware_scan::resolve_journal_dir(self.config.malware_journal_dir.as_deref())
