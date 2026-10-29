@@ -392,6 +392,55 @@ mod tests {
         assert!(!dir.exists());
     }
 
+    /// One raw entry, name bytes written unchecked so `..` and absolute
+    /// names survive (`set_path` refuses them).
+    fn raw_entry(name: &str, kind: tar::EntryType, link: &str, body: &[u8]) -> Vec<u8> {
+        let mut header = tar::Header::new_old();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        header.as_old_mut().linkname[..link.len()].copy_from_slice(link.as_bytes());
+        header.set_entry_type(kind);
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut out = header.as_bytes().to_vec();
+        out.extend_from_slice(body);
+        out.resize(out.len().next_multiple_of(512), 0);
+        out
+    }
+
+    /// T1 (review 2026-10-27): no member of an untrusted tarball lands
+    /// outside dest, whether named `..`, absolute, or through a link.
+    #[test]
+    fn untar_writes_nothing_outside_dest() {
+        use tar::EntryType::{Link, Regular, Symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let secret = outside.join("secret");
+        std::fs::write(&secret, b"secret").unwrap();
+        let o = outside.display().to_string();
+        let cases: [Vec<Vec<u8>>; 4] = [
+            vec![raw_entry("../outside/up", Regular, "", b"x")],
+            vec![raw_entry(&format!("{o}/abs"), Regular, "", b"x")],
+            vec![raw_entry("a", Symlink, &o, b""), raw_entry("a/through", Regular, "", b"x")],
+            vec![raw_entry("h", Link, &secret.display().to_string(), b"")],
+        ];
+        for (i, entries) in cases.iter().enumerate() {
+            let dest = tmp.path().join(format!("dest{i}"));
+            std::fs::create_dir(&dest).unwrap();
+            let mut tar = entries.concat();
+            tar.resize(tar.len() + 1024, 0);
+            let _ = untar(&tar[..], &dest, LIMITS);
+            let mut names: Vec<_> =
+                std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            assert_eq!(names, ["secret"], "case {i} wrote outside dest");
+            assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&secret).unwrap().nlink(), 1, "case {i} linked to an outside file");
+        }
+    }
+
     #[test]
     fn stage_unpacks_every_tar_container() {
         let tmp = tempfile::tempdir().unwrap();
