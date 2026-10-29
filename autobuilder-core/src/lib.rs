@@ -59,7 +59,7 @@ pub use recipe::{
     PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, parse_recipe,
     parse_recipe_text, patch_series_for_apply, recipe_schema_json,
 };
-pub use repro_delta::repro_delta;
+pub use repro_delta::{DivergedFile, diverged_files, repro_delta};
 pub use result::{BuildResult, CheckPlanned, UsedLicenseRef, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};

@@ -89,6 +89,35 @@ pub fn repro_delta(
     }
 }
 
+/// One path whose file entry differs between the gate's two runs. A side
+/// is `None` when that run did not ship the path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DivergedFile {
+    pub path: String,
+    pub first: Option<FileEntry>,
+    pub second: Option<FileEntry>,
+}
+
+/// Every path whose entry differs between the two runs, over all
+/// subpackages and in path order, so the worker can keep both sides'
+/// bytes for diagnosis. A path ships in one subpackage, so keying by path
+/// alone is exact; a file that only moved between subpackages is not a
+/// file divergence and is left to [`repro_delta`]'s report.
+pub fn diverged_files(first: &[Manifest], second: &[Manifest]) -> Vec<DivergedFile> {
+    fn index(ms: &[Manifest]) -> BTreeMap<&str, &FileEntry> {
+        ms.iter().flat_map(|m| &m.files).map(|e| (e.path(), e)).collect()
+    }
+    let (a, b) = (index(first), index(second));
+    let paths: std::collections::BTreeSet<&str> = a.keys().chain(b.keys()).copied().collect();
+    paths
+        .into_iter()
+        .filter_map(|p| {
+            let (x, y) = (a.get(p).copied(), b.get(p).copied());
+            (x != y).then(|| DivergedFile { path: p.to_string(), first: x.cloned(), second: y.cloned() })
+        })
+        .collect()
+}
+
 fn coord(m: &Manifest) -> String {
     let p = &m.package;
     format!(
@@ -453,6 +482,30 @@ mod tests {
             gid: 0,
             build_id: None,
         })
+    }
+
+    /// A worker keeps both sides of exactly the paths that drifted, across
+    /// subpackages, and a path present on one side only comes with a `None`.
+    #[test]
+    fn diverged_files_names_each_drifted_path_once_across_subpackages() {
+        let mut a = manifest("aa");
+        let mut b = manifest("aa");
+        a.files = vec![reg("/keep", "11"), reg("/drift", "22"), reg("/gone", "33")];
+        b.files = vec![reg("/keep", "11"), reg("/drift", "XX")];
+        let mut a2 = manifest("aa");
+        let mut b2 = manifest("aa");
+        a2.package.subpkg = "dev".into();
+        b2.package.subpkg = "dev".into();
+        a2.files = vec![];
+        b2.files = vec![reg("/fresh", "44")];
+        let got = diverged_files(&[a, a2], &[b, b2]);
+        let paths: Vec<&str> = got.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["/drift", "/fresh", "/gone"]);
+        assert_eq!(got[0].first, Some(reg("/drift", "22")));
+        assert_eq!(got[0].second, Some(reg("/drift", "XX")));
+        assert_eq!(got[1].first, None);
+        assert_eq!(got[2].second, None);
+        assert!(diverged_files(&[manifest("aa")], &[manifest("aa")]).is_empty());
     }
 
     #[test]
