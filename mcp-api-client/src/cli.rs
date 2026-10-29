@@ -214,7 +214,7 @@ pub fn call<I: Iterator<Item = String>>(
             ExitCode::from(2)
         }
         Some(Ok(v)) => {
-            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            println!("{}", crate::render(&v));
             ExitCode::SUCCESS
         }
         Some(Err(e)) => {

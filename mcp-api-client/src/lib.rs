@@ -202,6 +202,44 @@ pub fn run_tool(
     }
 }
 
+/// Pretty JSON, except that an array holding no object or array prints on
+/// one line: a journal_query row or a list of names is one line, not one
+/// line per value, which is what decides whether a result fits.
+pub fn render(v: &Value) -> String {
+    let mut out = String::new();
+    render_into(v, 0, &mut out);
+    out
+}
+
+fn render_into(v: &Value, depth: usize, out: &mut String) {
+    let pad = |n: usize| "  ".repeat(n);
+    match v {
+        Value::Object(m) if !m.is_empty() => {
+            out.push_str("{\n");
+            for (i, (k, val)) in m.iter().enumerate() {
+                out.push_str(&pad(depth + 1));
+                out.push_str(&Value::String(k.clone()).to_string());
+                out.push_str(": ");
+                render_into(val, depth + 1, out);
+                out.push_str(if i + 1 < m.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&pad(depth));
+            out.push('}');
+        }
+        Value::Array(a) if a.iter().any(|x| x.is_object() || x.is_array()) => {
+            out.push_str("[\n");
+            for (i, val) in a.iter().enumerate() {
+                out.push_str(&pad(depth + 1));
+                render_into(val, depth + 1, out);
+                out.push_str(if i + 1 < a.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&pad(depth));
+            out.push(']');
+        }
+        _ => out.push_str(&v.to_string()),
+    }
+}
+
 /// One tool result in MCP's content envelope.
 fn wrap(payload: Result<Value, String>) -> Value {
     match payload {
@@ -209,7 +247,7 @@ fn wrap(payload: Result<Value, String>) -> Value {
             "content": [
                 {
                     "type": "text",
-                    "text": serde_json::to_string_pretty(&v).unwrap_or_default()
+                    "text": render(&v)
                 }
             ],
             "isError": false
@@ -279,6 +317,21 @@ pub fn post(path: String, args: &Value) -> Result<Call, RouteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_keeps_a_row_of_scalars_on_one_line() {
+        let v = json!({ "columns": ["id", "state"], "rows": [["t1", "blocked"], ["t2", null]], "n": 2 });
+        assert_eq!(
+            render(&v),
+            "{\n  \"columns\": [\"id\",\"state\"],\n  \"n\": 2,\n  \"rows\": [\n    [\"t1\",\"blocked\"],\n    [\"t2\",null]\n  ]\n}"
+        );
+    }
+
+    #[test]
+    fn render_is_json_that_parses_back_to_the_same_value() {
+        let v = json!({ "a": [{ "b": [1, 2] }, []], "c": {}, "d": "x\ny", "e": [] });
+        assert_eq!(serde_json::from_str::<Value>(&render(&v)).unwrap(), v);
+    }
 
     fn surface() -> Surface {
         fn tools() -> Value {

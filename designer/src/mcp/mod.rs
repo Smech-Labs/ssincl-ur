@@ -235,7 +235,7 @@ fn tools_call(ctx: &Context<'_>, params: &Value) -> Result<Value, (i64, String)>
             "content": [
                 {
                     "type": "text",
-                    "text": serde_json::to_string_pretty(&v).unwrap_or_default()
+                    "text": mcp_api_client::render(&v)
                 }
             ],
             "isError": false
