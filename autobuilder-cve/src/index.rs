@@ -110,7 +110,7 @@ pub fn cpe_search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Cp
             OR lower(title) LIKE ?1 ESCAPE '\\' OR lower(\"references\") LIKE ?1 ESCAPE '\\'
          ORDER BY product = ?2 DESC, vendor = ?2 DESC, product, vendor LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![like, q, limit as i64], |r| {
+    let rows = stmt.query_map(params![like, q, i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
         Ok(CpeProduct {
             vendor: r.get(0)?,
             product: r.get(1)?,

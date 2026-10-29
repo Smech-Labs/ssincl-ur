@@ -1078,7 +1078,7 @@ pub fn list_groups(conn: &Connection, filter: &GroupFilter<'_>, page: Page<'_>) 
             .ok_or_else(|| Error::GroupNotFound { id: after.to_string() })?;
         w.push("(scanned_at, id) < (?, ?)", [text(&at), text(after)]);
     }
-    w.args.push(rusqlite::types::Value::Integer(page.limit as i64));
+    w.args.push(rusqlite::types::Value::Integer(i64::try_from(page.limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT {GROUP_COLS} FROM cve_groups{} ORDER BY scanned_at DESC, id DESC LIMIT ?{}",
         w.sql(),
@@ -1310,7 +1310,7 @@ pub fn list_exposures(conn: &Connection, filter: &ExposureFilter<'_>, page: Page
             .ok_or_else(|| Error::ExposureNotFound { id: after.to_string() })?;
         w.push("(detected_at, id) < (?, ?)", [text(&at), text(after)]);
     }
-    w.args.push(rusqlite::types::Value::Integer(page.limit as i64));
+    w.args.push(rusqlite::types::Value::Integer(i64::try_from(page.limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT id, source_name, version, purl, osv_id, cve_aliases, severity, cvss_vector,
                 cvss_score, epss_score, epss_percentile, kev, fixed_version, \"references\",

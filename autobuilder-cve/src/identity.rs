@@ -372,7 +372,7 @@ pub fn list_identities(
          ORDER BY source_name, id_kind, id_key LIMIT ?5"
     ))?;
     let rows = stmt.query_map(
-        params![state.map(IdentityState::as_str), a_src, a_kind, a_key, limit as i64],
+        params![state.map(IdentityState::as_str), a_src, a_kind, a_key, i64::try_from(limit).unwrap_or(i64::MAX)],
         map_identity,
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -415,7 +415,7 @@ pub fn unmapped_packages(conn: &Connection, after: Option<&str>, limit: usize) -
            AND NOT EXISTS (SELECT 1 FROM cve_pkg_untracked u WHERE u.source_name = g.source_name)
          ORDER BY g.source_name LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![after.unwrap_or(""), limit as i64], |r| r.get(0))?;
+    let rows = stmt.query_map(params![after.unwrap_or(""), i64::try_from(limit).unwrap_or(i64::MAX)], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
