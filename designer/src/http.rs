@@ -687,8 +687,8 @@ pub fn handle_request(
                 }
             })
         }
-        // The Rust-root handoff (upstream-watcher). Reads a source tree by
-        // absolute path, so the handler fences it to the data root.
+        // The Rust-root handoff (upstream-watcher): plans from the caller's
+        // cargo metadata and lock; never reads a tree or runs cargo.
         ("POST", ["rust-plan"]) => guarded(state, auth_header, Role::Submitter, |claims, st| {
             match opt_str(&body_json, "closure") {
                 Some(c) => in_closure(st, claims, &c, || rust_plan(st, &body_json)),
