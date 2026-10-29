@@ -142,14 +142,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     // The record's state_after is whatever got installed, so a rollback that
     // fell short would otherwise commit looking like a success.
     let after = || -> Result<super::upgrade::JsonFields, Error> {
-        let state =
-            pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
-        let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
-        if live != target.state {
-            return Err(Error::Install(format!(
-                "the rollback committed, but the installed set is not the state after #{to}"
-            )));
-        }
+        reached(&ctx.state_root, &target.state, to)?;
         Ok(super::upgrade::JsonFields::new())
     };
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
@@ -177,12 +170,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     // have written are already ignored as never committed; drop them now.
     let hook_seq = written.lock().ok().and_then(|w| *w);
     if let (Err(_), Some(seq)) = (&applied, hook_seq) {
-        let committed = pkg_state::open_readonly(&ctx.state_root)
-            .and_then(|s| s.history())
-            .is_ok_and(|h| h.record(seq).is_some());
-        if !committed {
-            let _ = std::fs::remove_file(ctx.pins_dir.join(local_pins::rollback_file(seq)));
-        }
+        drop_uncommitted_pins(&ctx.state_root, &ctx.pins_dir, seq);
     }
     if applied.is_err() || args.dry_run {
         return applied;
@@ -277,9 +265,93 @@ fn pins_for(
         .collect()
 }
 
+/// Whether the installed set is the one `want` (the state after #`to`)
+/// names; checked after the commit, so a rollback that fell short says so.
+fn reached(state_root: &Path, want: &str, to: u64) -> Result<(), Error> {
+    let state = pkg_state::open_readonly(state_root).map_err(Error::from)?;
+    let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
+    if live != want {
+        return Err(Error::Install(format!(
+            "the rollback committed, but the installed set is not the state after #{to}"
+        )));
+    }
+    Ok(())
+}
+
+/// Remove the pins file the commit hook wrote for transaction `seq`, unless
+/// history has that record: a committed rollback keeps its pins even when a
+/// later check failed, or the next upgrade would move those packages again.
+fn drop_uncommitted_pins(state_root: &Path, pins_dir: &Path, seq: u64) {
+    let committed = pkg_state::open_readonly(state_root)
+        .and_then(|s| s.history())
+        .is_ok_and(|h| h.record(seq).is_some());
+    if !committed {
+        let _ = std::fs::remove_file(pins_dir.join(local_pins::rollback_file(seq)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manifest(name: &str) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "aa".repeat(32), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature { algorithm: "ed25519".into(), public_key: "00".repeat(32), value: "00".repeat(64) },
+        }
+    }
+
+    /// A state with one committed transaction installing `name`; its seq.
+    fn committed(state_root: &Path, name: &str) -> u64 {
+        let mut state = pkg_state::open(state_root).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(manifest(name)).unwrap();
+        tx.commit().unwrap().expect("a recorded transaction")
+    }
+
+    /// T1 (review 2026-10-27): a rollback that commits short of its target
+    /// says which state it missed.
+    #[test]
+    fn a_rollback_short_of_its_target_is_an_error_naming_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        committed(tmp.path(), "a");
+        let state = pkg_state::open_readonly(tmp.path()).unwrap();
+        let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
+        drop(state);
+        reached(tmp.path(), &live, 2).unwrap();
+        let e = reached(tmp.path(), "something else", 2).unwrap_err().to_string();
+        assert!(e.contains("not the state after #2"), "{e}");
+    }
+
+    /// T1: the hook's pins file goes only when its transaction never
+    /// committed; a committed rollback whose check failed keeps it.
+    #[test]
+    fn only_an_uncommitted_rollback_loses_its_pins_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state_root, pins_dir) = (tmp.path().join("state"), tmp.path().join("pins.d"));
+        std::fs::create_dir_all(&pins_dir).unwrap();
+        let seq = committed(&state_root, "a");
+        for s in [seq, seq + 1] {
+            std::fs::write(pins_dir.join(local_pins::rollback_file(s)), "").unwrap();
+            drop_uncommitted_pins(&state_root, &pins_dir, s);
+        }
+        assert!(pins_dir.join(local_pins::rollback_file(seq)).exists(), "committed: kept");
+        assert!(!pins_dir.join(local_pins::rollback_file(seq + 1)).exists(), "never committed: removed");
+    }
 
     fn snapshot(entries: &[(&str, &str, &str)]) -> Snapshot {
         Snapshot {
