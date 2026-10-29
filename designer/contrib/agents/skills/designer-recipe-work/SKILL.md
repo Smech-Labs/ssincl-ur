@@ -29,6 +29,10 @@ report the result. Promotion is the maintainer's decision.
   abandon anything.** When a target reaches `proposed`, report it and
   stop. A problem in another closure's proposal is reported as a
   finding ("X in closure C would ship Y because Z"), not as a request.
+- **A missing host tool is a request to the operator, not a dead
+  end.** If a task needs a command the host lacks, say which one and
+  why in your report and ask for it to be installed. Do not conclude
+  the check cannot be done, and do not write a substitute.
 - **Nothing ships in `/etc`.** No payload file, directory or symlink
   under `/etc`, no tmpfiles.d line touching `/etc`, nothing under
   `/usr/share/factory/etc`. See "Stateless /etc" below.
