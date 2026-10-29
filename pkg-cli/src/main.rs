@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 use std::process::ExitCode;
 
 use pkg_cli::{cli, cmd, output};
@@ -34,6 +36,7 @@ fn main() -> ExitCode {
 
 /// SIG_DFL so a closed pipe ends us like grep instead of println! panicking on
 /// EPIPE; dying mid-transaction is the crash the store already recovers from.
+#[allow(unsafe_code)]
 fn reset_sigpipe() {
     // Safety: signal(2) with SIG_DFL has no preconditions; called once before any I/O.
     unsafe {
