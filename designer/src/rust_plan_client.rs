@@ -400,6 +400,46 @@ mod tests {
         assert!(toolchain(&usr, tmp.path()).unwrap().grants.is_empty());
     }
 
+    fn plan_with(app: &Path, tools: &Tools, base: &Path) -> Result<Value, RouteError> {
+        let a = json!({ "app_dir": app.to_str().unwrap(), "closure": "c", "registry": "dev" });
+        rust_plan_body_in(&a, base, tools)
+    }
+
+    /// T4 (review 2026-10-27): cargo reporting another workspace root is
+    /// refused, so the lock sent is the one cargo resolved against.
+    #[test]
+    fn a_cargo_resolving_another_workspace_root_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(tmp.path());
+        let tools = fake_rustup(&tmp.path().join("tc"), "echo '{\"workspace_root\":\"/elsewhere\"}'");
+        let e = err(plan_with(&app, &tools, &tmp.path().join("cache")));
+        assert!(e.contains("cargo resolved workspace root Some(\"/elsewhere\")"), "{e}");
+    }
+
+    #[test]
+    fn a_cargo_past_its_timeout_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(tmp.path());
+        let mut tools = fake_rustup(&tmp.path().join("tc"), "sleep 30");
+        tools.timeout = Duration::from_secs(1);
+        let e = err(plan_with(&app, &tools, &tmp.path().join("cache")));
+        assert_eq!(e, "rust_plan: cargo metadata ran past 1s");
+    }
+
+    #[test]
+    fn a_member_without_cargo_toml_and_a_missing_rustc_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = app(tmp.path());
+        std::fs::create_dir(app.join("empty")).unwrap();
+        let e = err(plan_with(&app.join("empty"), &Tools::from_path(), &tmp.path().join("cache")));
+        assert!(e.ends_with("/empty/Cargo.toml not found"), "{e}");
+
+        let mut tools = fake_rustup(&tmp.path().join("tc"), "exit 1");
+        tools.rustc = None;
+        let e = err(plan_with(&app, &tools, &tmp.path().join("cache")));
+        assert!(e.contains("needs rustc on PATH"), "{e}");
+    }
+
     #[test]
     fn a_symlinked_lock_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
