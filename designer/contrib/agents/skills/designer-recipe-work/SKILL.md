@@ -1,6 +1,6 @@
 ---
 name: designer-recipe-work
-description: Rules and workflow for creating, editing, debugging and filing Ur Linux package recipes through designer-mcp on a build host. Load before any task that touches a recipe, a closure, a build failure or a blocked target.
+description: Rules and workflow for creating, editing, debugging and filing Ur Linux package recipes through designer-mcp on a build host. Load before any task that touches a recipe, a closure, a build failure, a blocked target or a proposal, and before answering questions like "do we have X packaged" or "why did Y fail" -- load it first, not at filing time.
 ---
 
 # Recipe work through designer
@@ -12,17 +12,32 @@ report the result. Promotion is the maintainer's decision.
 
 ## Hard rules
 
-- **Never touch `/var/lib/dispatcher`.** Not with `sudo`, not "just
-  once". The canonical recipes, registries and sets there change only
-  through a promoted proposal.
+- **Never read or write `/var/lib/dispatcher` or
+  `/var/cache/dispatcher`, and never `sudo`.** Reading counts: `ls`,
+  `cat`, `find` and `sqlite3` there are denied anyway, and every
+  answer you were after has a route below (recipes, logs, built
+  payloads, compositions). The canonical recipes, registries and sets
+  change only through a promoted proposal.
+- **`~/git/registry-*`, `~/git/compositions` and `move_to_common/` are
+  stale reference clones.** Never treat them as live state and never
+  commit to them. Live state is dispatch-web.
 - **Work only in closures you created.** Create one per task with
   `closure_create`. A 403 naming another owner means you are in the
-  wrong closure; do not retry it.
-- **Never approve, and never ask the maintainer to approve.** When a
-  target reaches `proposed`, report it and stop.
-- **Bump `[recipe].release`** whenever you re-file a recipe whose
-  version and release already built or failed. Filing the same
-  version+release again is a silent no-op (`deduped: true`).
+  wrong closure; do not retry it. Do not retry, abandon or re-file
+  targets in someone else's closure either.
+- **Never approve, and never ask the maintainer to approve, reject or
+  abandon anything.** When a target reaches `proposed`, report it and
+  stop. A problem in another closure's proposal is reported as a
+  finding ("X in closure C would ship Y because Z"), not as a request.
+- **Nothing ships in `/etc`.** No payload file, directory or symlink
+  under `/etc`, no tmpfiles.d line touching `/etc`, nothing under
+  `/usr/share/factory/etc`. See "Stateless /etc" below.
+- **Bump `[recipe].release`** whenever you re-file into a closure
+  whose target already holds that version+release, built or failed.
+  Designer dedups on name+version+release alone: a changed recipe at
+  the same release returns `deduped: true` and is dropped. Any older
+  note saying a failed build keeps its release is wrong for re-files
+  into the same closure.
 - **ASCII only**, in recipes, patches, comments and reports.
 - **Trust is per recipe.** Upstream signing keys live in the recipe
   directory as `upstream-key.asc`; there is no central keyring.
@@ -33,13 +48,50 @@ report the result. Promotion is the maintainer's decision.
 `http://localhost:8081`:
 
 ```
-/local/search?q=<term>&kind=<k>&limit=N    k = recipe_name | package | file |
-                                           provides | requires | source_url |
-                                           patch | recipe_flag; omit for all
-/local/recipe-toml?path=<recipe dir>       recipe.toml verbatim
-/local/recipe-files?path=<recipe dir>      every file in the dir, with contents
+/local/search?q=<term>&kind=<k>&limit=N&offset=M
+                                    k = recipe_name | package | file |
+                                    provides | requires | source_url |
+                                    patch | recipe_flag; omit for all
+/local/recipe-toml?path=<recipe dir>      recipe.toml verbatim
+/local/recipe-files?path=<recipe dir>     every file in the dir, with contents
+/local/packages/<n>/<v>/<r>/contents?scratch=<job_id>[&subpkg=<s>]
+                                    files of a build that is not published:
+                                    mode, owner, size, path per subpackage
+/local/packages/<n>/<v>/<r>/contents?repo=<repo>[&subpkg=<s>]
+                                    the same for a published build
+/local/designer/targets/<id>        a target as the web UI shows it
+/api/v1/jobs?run_id=<run>           the jobs of a run (`#/builds/<id>` is a run)
+/api/v1/jobs/<job_id>/log           full build log, see "Reading build logs"
+/api/v1/compositions/<name>         a composition, `composition_toml` verbatim
 /local/sets   /local/repos   /local/packages   /local/candidates   /local/runs
 ```
+
+`path=` is always an absolute recipe *directory*:
+`/var/lib/dispatcher/recipes/<registry>/recipes/<pkg>` for canonical,
+the `candidate_dir` from `candidate_submit` for a candidate. There is
+no `?name=` form; a relative path or a path ending in `recipe.toml`
+is refused. Take the directory from a search hit's `source_key`.
+
+Response shapes -- read these instead of guessing keys:
+
+```
+/local/search        {query, total, offset, limit, facets: [{kind, count, capped}],
+                      groups: [{kind, label, hits: [{package, version, release,
+                      repo, arch, text, source_key, subpkgs, pinned}]}]}
+/local/recipe-files  {dir, files: [{name, bytes, text | note}]}
+```
+
+In `recipe-files`, `name` is relative to the dir (`patches/0001-x.patch`)
+and `text` is absent for a binary file or one over 256 KiB, which
+carries a `note` instead. You cannot fetch those through dispatch-web;
+take them from the upstream tarball or the forge, and say so when you
+verify a candidate (step 6). `limit` caps at 500; page with `offset`.
+A facet with `capped: true` has more hits than it counted. `kind=file`
+matches path tokens, not an exact path: check `text` of each hit.
+The index trails publication by minutes.
+
+The job id of an attempt is `attempts.job_id` in the journal
+(`attempt_inspect` shows it too).
 
 Search results carry `source_key`, the canonical path of the recipe
 (`/var/lib/dispatcher/recipes/<registry>/recipes/<pkg>/recipe.toml`).
@@ -55,13 +107,26 @@ Reference docs ship with the package:
 /usr/share/doc/dispatcher/recipes.md           recipe.toml schema, section order, lint rules
 /usr/share/doc/dispatcher/naming.md            subpackage vocabulary
 /usr/share/doc/dispatcher/dependency-kinds.md  needed / host_only / runtime edges
-/usr/share/doc/dispatcher/systemd-units.md     units, presets, sysusers, tmpfiles
 /usr/share/dispatcher/recipe-schema.json       machine-readable schema
 /usr/share/factory/etc/dispatcher/probes.toml  build probes, their order and flags
+~/git/ur-project/docs/design/stateless.md      the /etc rule, with Clear patches
+~/git/ur-project/docs/design/triggers.md       how presets are applied
 ```
 
 Read `recipes.md` before writing your first recipe, and whenever the
-formatter or lint disagrees with you.
+formatter or lint disagrees with you. `systemd-units.md` in the same
+directory is about the dispatcher's own units, not about packaging
+units; the rules for that are under "Services" below.
+
+Other distributions' packaging is mirrored locally (a snapshot, so
+check the version it encodes):
+
+```
+~/distros/fedora/rpms/<name>/<name>.spec
+~/distros/archlinux/<name>/trunk/PKGBUILD
+~/distros/debian/<source>/debian/rules
+~/distros/clearlinux/clearlinux-pkgs/<name>/<name>.spec
+```
 
 The build floor -- what every build stages before its own
 `[build_deps]` -- comes from the designer tool `build_floor`, read live
@@ -71,6 +136,9 @@ from the dispatcher:
 build_floor                    the floor your scratch builds see
 build_floor repo=<stage repo>  the floor of a closure in another registry
 ```
+
+Stage repos are named `Sandcastle-Base`, `Sandcastle-Common`, ...;
+`repo=Common` is refused.
 
 `restating_adds` maps each floor package to what naming it in
 `[build_deps]` would add beyond the floor: `""` means nothing, so
@@ -82,9 +150,45 @@ default; the live floor can differ, so ask the tool.
 
 ## Triage: finding what is broken
 
-**Do not start with `block_list` or `closure_list`.** Both return the
-whole table and will flood your context. Use `journal_query`, which
-runs read-only SQL over the journal (`limit` defaults to 100).
+**Never call `closure_list`, `proposal_list` or `block_list`.** They
+take no filter and return the whole table (`closure_list` is about
+400K characters, `proposal_list state=all` about 10M). Use
+`journal_query`, which runs read-only SQL over the journal. `limit`
+defaults to 100 and is capped at 1000 without saying so: a result of
+exactly 1000 rows means "at least 1000", so `COUNT(*)` first. Select
+the columns you need, not `*`; every value prints on its own line.
+
+The journal tables, with every column (there is no `version` or
+`release` column on targets: read those from the recipe or from
+`build_metrics`):
+
+```
+closures   id, name, spec_path, state, created_at, updated_at, note,
+           reaped_at, registry, stage_mode, created_by
+targets    id, closure_id, name, upstream, topo_rank, state,
+           attempts_used, blocked_on, created_at, updated_at,
+           recipe_path, origin, cause, plan_id
+attempts   id, target_id, parent_id, recipe_path, mutation, run_id,
+           started_at, finished_at, verdict, error_excerpt, log_path,
+           budget_class, created_at, job_id, recipe_digest
+blocks     id, target_id, closure_id, kind, summary, detail,
+           attempts_ladder, state, created_at, resolved_at,
+           resolved_by, resolution, waiting_for_target_id
+proposals  id, target_id, winning_attempt_id, rationale, state,
+           created_at, decided_at, decided_by, decision_note
+build_metrics  closure_id, recipe_name, version, release, arch,
+           check_passed, check_failed, check_skipped, check_errored,
+           check_xfailed, check_status, check_extra, recorded_at
+```
+
+States: closures `active paused completed abandoned` (a promoted
+closure ends `abandoned` too); targets `pending building proposed
+accepted promoted blocked abandoned`; attempt `verdict` `pass
+fail_configure fail_compile fail_link fail_test fail_repro
+fail_classify fail_dep_missing timeout error`; proposals `pending
+approved rejected withdrawn`; blocks `open resolved withdrawn`.
+Attempts have no state column: an attempt with no `finished_at` is
+still running. The proposal's attempt is `winning_attempt_id`.
 
 Open block rows outlive their problem: a target that moves on without
 a retry keeps its block `open`. Always join to the target's state:
@@ -108,9 +212,35 @@ Then for one target:
 - `attempt_inspect id=<attempt>` -- the candidate-vs-canonical diff, the
   candidate dir and the verdict. It usually shows what a bump changed.
 - `attempt_log_tail id=<attempt> bytes=65536` -- the end of the build
-  log, where the error is. Pull it in the same turn as the failure; do
-  not ask whether to.
+  log, where the error usually is. Pull it in the same turn as the
+  failure; do not ask whether to. Do not raise `bytes` past 65536: the
+  result overflows your tool output and lands in a file. When the
+  error is further up, read the full log (below).
 - `source_diff` -- what changed between two upstream tarballs.
+
+`error_excerpt` in the journal is almost always "job X ended in state
+Failed" and says nothing; read the log.
+
+### Reading build logs
+
+`/api/v1/jobs/<job_id>/log` on dispatch-web is the whole log as
+server-sent events, one `data:` line per log line, each preceded by
+`id: <byte offset>`:
+
+```
+curl -s 'localhost:8081/api/v1/jobs/<job>/log?after=0&limit=400'     # the head
+curl -s 'localhost:8081/api/v1/jobs/<job>/log?after=<id>&limit=400'  # page on
+curl -s 'localhost:8081/api/v1/jobs/<job>/log' | grep '^data:' | grep -n 'error:'
+```
+
+Without `after` you get the last `limit` lines (default 10000). The
+head holds the `probe selected:` line and the patch phase. Filter
+with `grep`/`sed` before the output reaches you. It also works for a
+running attempt, whose `attempt_log_tail` answers "no log_path
+recorded". Logs of finished jobs are deleted after the dispatcher's
+`log_retention_days` (5 by default), so read a failure's log the day
+it happens. An answer of `open: No such file or directory` means the
+log was reaped, not that the id is wrong.
 
 Blocked targets in closures you do not own are read-only to you. To fix
 one, file the fix into your own closure (below) and report both the
@@ -132,7 +262,9 @@ original block and your closure.
    at release+1.
 
 2. **Stage the recipe** in your home directory, e.g.
-   `~/recipes/<topic>/<pkg>/`. For an existing package, start from the
+   `~/recipes/<topic>/<pkg>/` -- never inside a git checkout such as
+   `~/git/ur-project`. Parallel agents each get their own staging
+   directory and their own packages. For an existing package, start from the
    canonical files: fetch `/local/recipe-files?path=<canonical dir>` and
    write each file out byte for byte, patches included. For a new
    package, model it on a similar existing recipe the same way.
@@ -160,28 +292,90 @@ original block and your closure.
    candidate_submit closure=<yours> name=<pkg> recipe_path=<staging dir>
    ```
 
-   Check the response. `deduped: true` means nothing happened -- bump
-   `release` and file again. `reopened` / `prior_state` tell you that it
-   landed on an existing target in your closure.
+   Check the response. `deduped: true` means nothing happened, even if
+   the recipe changed, and the `candidate_dir` it returns is the *old*
+   one -- bump `release` and file again. `reopened` / `prior_state`
+   tell you that it landed on an existing target in your closure.
 
 6. **Verify what landed**: fetch
    `/local/recipe-files?path=<candidate_dir>` from the response and
    compare it with your staging dir. Every file must match, nested
-   patches especially.
+   patches especially. Compare bytes, not `jq -r` output (it adds a
+   newline), and list any file that came back with a `note` instead of
+   `text` as unverified rather than skipping it.
 
 7. **Build**: `closure_resume name=<yours>`. Designer is woken
-   automatically. Follow progress with `closure_status name=<yours>`
-   and `target_inspect`. Builds take minutes to hours; check back
-   rather than polling in a tight loop.
+   automatically. Resume only a paused closure: on an active one the
+   answer is a 409 that reads `not found or not in ["paused"]`, which
+   means "already running". Builds take minutes to hours. Wait with
+   one Monitor running a loop that exits when nothing in your closure
+   is still moving, never with `sleep` or a hand-rolled poller:
 
-8. **On failure**: `attempt_log_tail`, diagnose, edit the staging dir,
-   bump `release`, file again. The same-name target reopens.
+   ```
+   until ! curl -s localhost:8081/local/candidates \
+       | jq -r '.candidates[] | select(.closure=="<yours>") | .state' \
+       | grep -qE '^(pending|building)$'; do sleep 120; done
+   ```
 
-9. **On `proposed`**: report closure, target, version-release and the
-   proposal id, then stop. If you want to take the work back, you may
-   `proposal_decide decision=withdraw` on your own proposal.
+   Then read the states once with `closure_status name=<yours>`. A
+   target `blocked` with a `waiting_for_target_id` block is waiting on a
+   sibling, not failed.
 
-10. **Clean up** a closure you abandon (`closure_abandon reason=...`)
+8. **On failure**: read the log (see "Reading build logs"), diagnose,
+   edit the staging dir, bump `release`, file again. The same-name
+   target reopens.
+
+9. **Check the built payload** before you report: list it with
+   `/local/packages/<pkg>/<version>/<release>/contents?scratch=<job_id>`
+   (the attempt's `job_id`). Confirm every subpackage you expect is
+   there and nothing landed where it should not: nothing under `/etc`,
+   no daemon in `data` while its unit sits in `bin` (or the other way
+   round), no symlink or executable stranded in `data`, and after a
+   version bump the same subpackages as the canonical build. A bump
+   that switches build system (a new `CMakeLists.txt` beats autotools)
+   can silently drop `bin`, `lib` and the `.pc` and still build.
+
+10. **On `proposed`**: report closure, target, version-release and the
+    proposal id, then stop. If you want to take the work back, you may
+    `proposal_decide decision=withdraw` on your own proposal.
+
+    Promoted is not published. After promotion the converger rebuilds
+    the package into the stage repo, and that rebuild can still fail;
+    until it lands, consumers that pin the new release fail with
+    `pin_unbackable` or "no candidate provides". Retry those after the
+    package shows in `/local/search`, and say in your report which
+    members depend on another member being published first. Once the
+    maintainer promotes a closure it reads `abandoned`; file further
+    work into a new closure.
+
+### Trying a closure in an image
+
+To boot or inspect what a closure's builds do together, compose a
+stock composition over the closure (it never touches the main image
+store):
+
+```
+composition_list                                   names you can compose
+curl -s localhost:8081/api/v1/compositions/<name> | jq -r .composition_toml
+closure_compose name=<closure> composition=<name> [patch=<toml>]
+compose_log_tail run_id=<run>                      the compose job's error, if any
+closure_images name=<closure>                      builds, with download urls
+closure_image_inspect name=<closure> composition=<c> build_id=<b> packages=a,b
+closure_images_gc name=<closure> composition=<c> keep=0
+```
+
+Read the stock `composition_toml` first and use it as the template for
+`patch`: only `[packages.remove]` and `[packages.append]`, each with
+`needed` / `excluded` arrays; a removal must appear literally in the
+stock list. Without a patch the image holds only what the stock
+composition names, not your closure's new packages. Composed closure
+images are picked up and tested by the ur-test watcher, so gc the ones
+you no longer need.
+
+Set and composition changes do not go through designer. Report them
+as a proposed diff for the maintainer to commit.
+
+11. **Clean up** a closure you abandon (`closure_abandon reason=...`)
     so it does not linger. Leave closures with proposals alone.
 
 Tool arguments named `decided_by` / `resolved_by` are required by the
@@ -207,10 +401,13 @@ always the answer:
 - **`FailRepro` with no compile error**: embedded nondeterminism. The
   differing file list localizes it: man pages differing while binaries
   match points at `gzip` storing a file's mtime (`gzip -n` fixes it); a
-  Python code generator under the autotools probe needs
+  Python code generator under the autotools, make or cmake probe needs
   `PYTHONHASHSEED = "0"` in the recipe's `[env]` (only meson, pep517
   and setuptools pin it); generated sources differing only by
-  additions point at a missing build-order dependency.
+  additions point at a missing build-order dependency. Ask for the
+  two build trees if the differing files alone do not say why; you
+  cannot read them yourself. Do not file guesses one release at a
+  time: a single passing gate run can be luck.
 - **A bogus compile failure on a dependency that is in the same
   closure**: designer orders a closure by declared `[build_deps]
   needed` only and does not wait for a lower rank to finish, so a
@@ -249,10 +446,15 @@ before filing. Patches apply with `strip = 1` by default.
   module's `data` and `lib` subpackages, and a tool using GObject
   introspection also needs `gobject-introspection/lib` for the typelibs
   of the libraries it loads.
-- The implicit edge from `bin` to `data` exists; nothing links `lib` to
-  `data`. A library whose runtime data (GSettings schemas, a `qmldir`,
-  translations) sits in `data` must declare that edge in
-  `[deps.subpackage_requires]`.
+- `bin` and `lib` both get an implicit same-version edge to `data`, and
+  license texts always ship in `data`. A subpackage you carve yourself
+  (`qemu/guest-agent`) gets no such edge: declare it in
+  `[deps.subpackage_requires]`, or its license texts and data do not
+  install with it.
+- A `requires` edge to a package that is not published (or does not
+  exist) passes lint and the build, and only fails at promotion or on
+  users' machines. Check every new `extra_requires` target in
+  `/local/search` first.
 
 **Subpackages and classification**
 
@@ -269,6 +471,8 @@ before filing. Patches apply with `strip = 1` by default.
   not see it; prefer moving files into an existing subpackage.
 - `[package] exclude` drops paths from the payload (the `%exclude`
   analogue).
+- `pkg-repo-*` package names carry no dots (`pkg-repo-buildroot-64`,
+  not `-6.4`).
 - A license text the scanner cannot match is not installed: the built
   package carries the SPDX id with `[license] files = []` in its
   metadata. Do not hand-install license files from the recipe
@@ -299,15 +503,59 @@ before filing. Patches apply with `strip = 1` by default.
 - Anything the probe's install step does not place (a man page behind
   a separate target, systemd units, sysusers/tmpfiles drops) goes in
   the custom makefile's `install` target or in `[build] post_install`.
+  `post_install` runs in `[build] subdir` when one is set, not at the
+  source root.
+- `[build] makefile` forces the make probe even where its scan would
+  have declined the tree. The make probe's check is a plain `make
+  check` that ignores `[build] makefile`; give it a `[check] command`.
+
+**Package tests**
+
+- `[check] args` take effect only together with `[check] command`;
+  on their own they are silently dropped. Neither `command` nor
+  `args` expand `$build_dir`; only `cwd` does.
+- The meson check runs without `--print-errorlogs`, so a failing
+  suite's log says only which tests failed. Add it with a `[check]
+  command` when you need the reasons.
+- The build sandbox has no D-Bus session, no `/etc/services`,
+  `/etc/localtime` or `/etc/machine-id`, no resolvable hostname, and
+  denies inotify, `sendmmsg`, `personality` and setgid calls. A suite
+  that needs those fails for the sandbox's reasons; skip those tests
+  and say which, rather than disabling the suite.
+- A test killed by seccomp is recorded as `failed_to_run` with 0
+  passed, the same as an unparsed summary. Read the log before calling
+  a suite broken.
 
 **Services**
 
 - Every packaged file is owned by `0:0`. A file owned by a service
-  account is created at boot by a `tmpfiles.d` drop, not packaged.
+  account is created at boot by a `tmpfiles.d` drop, not packaged. A
+  daemon that needs its own account ships a `sysusers.d` drop; a
+  setgid helper needs its group from there too.
 - A package does not enable its own unit. It ships
   `/usr/lib/systemd/system-preset/<NN>-<pkg>.preset` and the preset
   trigger applies it. This works for system units only: user-unit
   presets are never applied.
+- systemd ships `disable *` as the system default, so every unit with
+  an `[Install]` section must be named `enable` or `disable` in the
+  package's own preset; an unnamed one is off. Ship the unit and the
+  preset in the same subpackage as the binary the unit runs.
+- `Wants=network-online.target` delays boot for everything that waits
+  on it. Use it only when the service cannot start without a network.
+
+**Stateless /etc**
+
+Read `docs/design/stateless.md` before touching configuration. In
+short: a program reads its defaults from compiled-in values first,
+then the upstream vendor directory (`/usr/lib/systemd/`,
+`/usr/lib/pam.d/`, `/usr/share/dbus-1/`, ...), then
+`/usr/share/defaults/etc/<path>` mirroring the `/etc` path; `/etc`
+holds only what an administrator wrote. When upstream only reads
+`/etc`, patch the lookup to fall back to the vendor path (Clear's
+patches in `~/distros/clearlinux/` usually exist already). No tmpfiles
+`C`/`L` lines into `/etc`, no `/usr/share/factory/etc`, no empty `/etc`
+directories. Verify against the built payload (step 9), not the
+install log.
 
 **The formatter**
 
@@ -320,7 +568,8 @@ before filing. Patches apply with `strip = 1` by default.
 ## Reference packaging
 
 Other distributions have solved most packaging problems already. Read
-two of them before writing or debugging a recipe:
+two of them before writing or debugging a recipe, from the local
+mirrors under `~/distros` first (see "Where things are") or online:
 
 ```
 https://src.fedoraproject.org/rpms/<name>/raw/rawhide/f/<name>.spec
@@ -350,9 +599,21 @@ differ between distributions (`libfoo`, `foo`, `foo-devel`).
 - `suggest_urls`, `probe_url` -- find and check a download location.
 - `sig_inspect` -- read the issuer fingerprint from a detached
   signature. There is no `gpg` on these hosts.
-- `key_lookup` -- resolve a fingerprint to an armored public key.
-  Cross-check it against the project's own published key before
-  writing it to `upstream-key.asc`; a keyserver alone is one source.
+- `key_lookup` -- resolve a full 40-hex fingerprint to an armored
+  public key (a 16-hex key id is refused by the keyserver). Cross-check
+  it against the project's own published key before writing it to
+  `upstream-key.asc`; a keyserver alone is one source. When it finds
+  nothing, take the key from the project's site and say so.
+
+No tool verifies a signature against a key; the fetch step does that
+at build time. Do not write your own OpenPGP parser: file, and let the
+build's verification answer.
+
+Sources the farm already fetched are cached on the LAN; prefer them to
+a slow upstream when you need a tarball locally:
+`http://ur-build.lan/Sandcastle/<Base|Common|...>/sources/<aa>/<bb>/<sha256>`,
+where `aa` and `bb` are the first two byte pairs of the recipe's
+source `sha256`.
 
 ## Rust packages
 
