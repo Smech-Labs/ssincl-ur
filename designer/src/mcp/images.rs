@@ -30,6 +30,10 @@ pub(crate) fn tool_composition_list(ctx: &Context<'_>, _a: &Value) -> Result<Val
     answer(closure_images::compositions(dispatcher(ctx)?))
 }
 
+pub(crate) fn tool_composition_inspect(ctx: &Context<'_>, a: &Value) -> Result<Value, String> {
+    answer(closure_images::composition(dispatcher(ctx)?, arg(a, "name")?))
+}
+
 pub(crate) fn tool_closure_compose(ctx: &Context<'_>, a: &Value) -> Result<Value, String> {
     answer(closure_images::compose(
         &dirs(ctx)?,
@@ -126,6 +130,7 @@ mod tests {
         let ctx = submit_ctx(&j, tmp.path());
         for (tool, args) in [
             ("composition_list", json!({})),
+            ("composition_inspect", json!({ "name": "live-usb" })),
             ("closure_compose", json!({ "name": "gnome", "composition": "live-usb" })),
             ("compose_log_tail", json!({ "run_id": "01RUN" })),
             ("closure_images_gc", json!({ "name": "gnome", "keep": 0 })),

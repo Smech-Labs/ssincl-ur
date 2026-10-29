@@ -448,6 +448,19 @@ pub(crate) fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "composition_inspect",
+                "description":
+                    "Read one stock composition, for use as a template or to see what an image installs: the composition_list row (type, arch, version, description, drift, last_build) plus `composition_toml`, the descriptor verbatim with its comments, and `builds`, the number of stock builds. Read-only. A wrong name is 404; a descriptor the dispatcher cannot parse is 422 with the parse error.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "a name from composition_list" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "closure_compose",
                 "description":
                     "Compose a stock composition over a closure's unpromoted builds: the closure's store is overlaid, highest precedence, on the repos the descriptor names, and the image publishes into the closure's own image store (closures/<name>/images/<composition>/builds/<job-id>/), never the main one. Refuses an unknown or reaped closure, one with nothing built yet, and one whose registry has no stage repo. Returns the dispatcher run_id; read the compose with compose_log_tail, then closure_images. An optional `patch` changes what the image installs, for trying a closure's app the composition does not name: TOML with only [packages.remove] and [packages.append], each taking `needed` and `excluded` arrays (removals first; a removal must appear literally in the descriptor's list, an append must be new). The dispatcher refuses a bad patch up front; the build's image.json records it as `patch` and its listing row says `patched`. See docs/design/image-store.md \"Closure images\".",
@@ -588,6 +601,7 @@ mod tests {
                 "build_floor",
                 "recipe_lint",
                 "composition_list",
+                "composition_inspect",
                 "closure_compose",
                 "compose_log_tail",
                 "closure_images",

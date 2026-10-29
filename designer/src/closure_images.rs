@@ -17,6 +17,7 @@ use crate::rows::Closure;
 /// The dispatcher half: the compositions it offers, a compose, a GC, a run's jobs.
 pub trait ComposeService: Send + Sync {
     fn compositions(&self) -> Result<Value, String>;
+    fn composition(&self, name: &str) -> Result<Value, Refusal>;
     fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String>;
     fn gc(&self, req: &ClosureImagesGcRequest) -> Result<Value, String>;
     fn run_jobs(&self, run_id: &str) -> Result<Vec<Job>, String>;
@@ -25,6 +26,14 @@ pub trait ComposeService: Send + Sync {
 impl ComposeService for DispatcherClient {
     fn compositions(&self) -> Result<Value, String> {
         DispatcherClient::compositions(self).map_err(|e| e.to_string())
+    }
+    fn composition(&self, name: &str) -> Result<Value, Refusal> {
+        DispatcherClient::composition(self, name).map_err(|e| match e {
+            // Absent is 404 and unreadable 422; keep them, so a caller can
+            // tell a wrong name from a broken descriptor.
+            crate::Error::DispatcherHttp { status: s @ (404 | 422), message } => refuse(s, message),
+            e => refuse(502, format!("dispatcher composition {name:?}: {e}")),
+        })
     }
     fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String> {
         DispatcherClient::compose(self, composition, req)
@@ -56,6 +65,9 @@ impl LiveDispatcher {
 impl ComposeService for LiveDispatcher {
     fn compositions(&self) -> Result<Value, String> {
         ComposeService::compositions(&self.client()?)
+    }
+    fn composition(&self, name: &str) -> Result<Value, Refusal> {
+        ComposeService::composition(&self.client().map_err(|e| refuse(502, e))?, name)
     }
     fn compose(&self, composition: &str, req: &ComposeRequest) -> Result<String, String> {
         ComposeService::compose(&self.client()?, composition, req)
@@ -155,6 +167,19 @@ pub fn compositions(svc: &dyn ComposeService) -> Result<Value, Refusal> {
         .compositions()
         .map_err(|e| refuse(502, format!("dispatcher compositions: {e}")))?;
     Ok(json!({ "compositions": all }))
+}
+
+/// One composition as the dispatcher holds it, for use as a template: the
+/// list row plus `composition_toml`, verbatim with its comments. The build
+/// history is cut to its length; `last_build` already names the newest.
+pub fn composition(svc: &dyn ComposeService, name: &str) -> Result<Value, Refusal> {
+    segment("composition", name)?;
+    let mut v = svc.composition(name)?;
+    if let Some(o) = v.as_object_mut() {
+        let n = o.remove("builds").and_then(|b| b.as_array().map(Vec::len)).unwrap_or(0);
+        o.insert("builds".into(), json!(n));
+    }
+    Ok(v)
 }
 
 pub const LOG_TAIL_DEFAULT: u64 = 4096;
@@ -469,6 +494,14 @@ mod tests {
         fn compositions(&self) -> Result<Value, String> {
             Ok(json!([{ "name": "live-usb", "kind": "disk" }]))
         }
+        fn composition(&self, name: &str) -> Result<Value, Refusal> {
+            if name != "live-usb" {
+                return Err(refuse(404, format!("no composition '{name}'")));
+            }
+            Ok(json!({ "name": "live-usb", "composition_toml": "# why\n[composition]\n",
+                       "builds": [{ "build_id": "j-2" }, { "build_id": "j-1" }],
+                       "last_build": { "build_id": "j-2" } }))
+        }
         fn compose(&self, c: &str, r: &ComposeRequest) -> Result<String, String> {
             if self.refuse {
                 return Err("no composition named live-usb".into());
@@ -646,6 +679,16 @@ mod tests {
     fn compositions_wraps_the_dispatcher_list() {
         let v = compositions(&Stub::default()).unwrap();
         assert_eq!(v["compositions"][0]["name"], "live-usb");
+    }
+
+    #[test]
+    fn a_composition_comes_back_verbatim_with_its_history_counted() {
+        let v = composition(&Stub::default(), "live-usb").unwrap();
+        assert_eq!(v["composition_toml"], "# why\n[composition]\n");
+        assert_eq!(v["builds"], 2);
+        assert_eq!(v["last_build"]["build_id"], "j-2");
+        assert_eq!(composition(&Stub::default(), "nope").unwrap_err().status, 404);
+        assert_eq!(composition(&Stub::default(), "../x").unwrap_err().status, 400);
     }
 
     fn job(kind: &str, log_path: Option<&Path>) -> Job {

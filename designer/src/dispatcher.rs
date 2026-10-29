@@ -260,6 +260,16 @@ impl DispatcherClient {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    /// One composition (`GET /api/v1/compositions/{name}`): the list row,
+    /// the descriptor verbatim as `composition_toml`, and its build history.
+    pub fn composition(&self, name: &str) -> Result<serde_json::Value, Error> {
+        let (status, bytes) = self.get(&format!("/api/v1/compositions/{}", url_encode(name)))?;
+        if !(200..300).contains(&status) {
+            return Err(self.api_error(status, &bytes));
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     /// Retention over one closure's image store; the dispatcher wrote it,
     /// so it removes from it. Answers the builds removed.
     pub fn closure_images_gc(

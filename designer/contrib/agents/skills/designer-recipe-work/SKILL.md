@@ -363,13 +363,17 @@ store):
 
 ```
 composition_list                                   names you can compose
-curl -s localhost:8081/api/v1/compositions/<name> | jq -r .composition_toml
+composition_inspect name=<name>                    its composition_toml, verbatim
 closure_compose name=<closure> composition=<name> [patch=<toml>]
 compose_log_tail run_id=<run>                      the compose job's error, if any
 closure_images name=<closure>                      builds, with download urls
 closure_image_inspect name=<closure> composition=<c> build_id=<b> packages=a,b
 closure_images_gc name=<closure> composition=<c> keep=0
 ```
+
+A designer-mcp without `composition_inspect` has not been redeployed
+yet; read the same thing with
+`curl -s localhost:8081/api/v1/compositions/<name> | jq -r .composition_toml`.
 
 Read the stock `composition_toml` first and use it as the template for
 `patch`: only `[packages.remove]` and `[packages.append]`, each with

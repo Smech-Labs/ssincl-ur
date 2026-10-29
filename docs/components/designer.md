@@ -784,6 +784,7 @@ attempt_replay(id: &AttemptId)              -> RunId                // re-dispat
 
 // ---- closure images (design/image-store.md "Closure images") ----
 composition_list()                          -> Vec<CompositionSummary> // every composition the dispatcher holds
+composition_inspect(name: &str)             -> CompositionDetail    // the list row + composition_toml verbatim
 closure_compose(name: &str, composition: &str, patch: Option<&str>) -> RunId // compose it over the closure's store
 compose_log_tail(run_id: &RunId, bytes: u32) -> ComposeLog          // pkg's error line + the job log's tail
 closure_images(name: &str)                  -> ClosureImages        // per composition, newest first

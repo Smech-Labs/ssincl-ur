@@ -372,6 +372,12 @@ pub fn handle_request(
                 Err(r) => r,
             });
         }
+        if let ["designer", "v1", "compositions", name] = segs.as_slice() {
+            return guarded(state, auth_header, Role::Viewer, |_c, st| match compose_service(st) {
+                Ok(svc) => closure_images_answer(crate::closure_images::composition(svc.as_ref(), name)),
+                Err(r) => r,
+            });
+        }
         if let ["designer", "v1", "runs", run_id, "compose-log"] = segs.as_slice() {
             let bytes = query_param(path, "bytes").and_then(|b| b.parse().ok());
             return guarded(state, auth_header, Role::Viewer, |_c, st| match compose_service(st) {
@@ -3156,6 +3162,12 @@ mod tests {
         fn compositions(&self) -> Result<Value, String> {
             Ok(json!([{ "name": "live-usb", "kind": "disk" }]))
         }
+        fn composition(&self, name: &str) -> Result<Value, crate::closure_images::Refusal> {
+            match name {
+                "live-usb" => Ok(json!({ "name": "live-usb", "composition_toml": "[composition]\n", "builds": [] })),
+                _ => Err(crate::closure_images::Refusal { status: 404, message: format!("no composition '{name}'") }),
+            }
+        }
         fn compose(&self, c: &str, r: &autobuilder_api::ComposeRequest) -> Result<String, String> {
             self.seen.lock().unwrap().push((c.to_string(), r.clone()));
             self.reply.map(str::to_string).map_err(str::to_string)
@@ -3258,6 +3270,9 @@ mod tests {
         let comps = get(&st, "/designer/v1/compositions", Role::Viewer);
         assert_eq!(comps.status, 200, "{}", comps.body);
         assert_eq!(comps.body["compositions"][0]["name"], "live-usb");
+        let one = get(&st, "/designer/v1/compositions/live-usb", Role::Viewer);
+        assert_eq!(one.body["composition_toml"], "[composition]\n", "{}", one.body);
+        assert_eq!(get(&st, "/designer/v1/compositions/nope", Role::Viewer).status, 404);
         let list = get(&st, "/designer/v1/closures/gnome/images", Role::Viewer);
         assert_eq!(list.body["totals"]["builds"], 1, "{}", list.body);
         let one = get(&st, "/designer/v1/closures/gnome/images/live-usb/j-1", Role::Viewer);

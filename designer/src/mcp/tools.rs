@@ -231,6 +231,11 @@ pub(crate) const TOOLS: &[Tool] = &[
         route: Some(|_a| get(format!("{V1}/compositions"))),
     },
     Tool {
+        name: "composition_inspect",
+        call: tool_composition_inspect,
+        route: Some(|a| get(format!("{V1}/compositions/{}", enc(&req(a, "name")?)))),
+    },
+    Tool {
         name: "closure_compose",
         call: tool_closure_compose,
         route: Some(|a| post(format!("{V1}/closures/{}/compose", enc(&req(a, "name")?)), a)),
