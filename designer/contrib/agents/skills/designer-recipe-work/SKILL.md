@@ -745,19 +745,25 @@ promoted: pins advance on publish.
 
 **Planner bugs to work around.**
 
-- **It drops recipe content.** The version-up path renders a fresh
-  recipe: every comment and every hand-written `[recipe]` key except
-  `description` is lost (`summary` included), and an own-repo root
-  (no workspace-member carry) also loses `[build_deps] needed`,
-  `[classify]` and `[deps]`. Before applying, save the canonical
-  `recipe-toml` of every member the plan will file; after applying,
-  diff each candidate against it, splice the lost text back, and
-  `candidate_submit` it into the same closure. The restored file must
-  differ from canonical only in version, url and sha256.
-- **A `new-line` on a root is a red flag.** A name the registry never
-  held carries nothing. Hand-file the canonical recipe with only
-  version and source advanced, and `target_abandon` the renamed
-  target.
+- **Check what it kept.** A crate the registry already carries is
+  filed as its canonical recipe dir with only the planned keys edited
+  (version, release, source url and sha256, `[build_deps]`,
+  `[rust]` features/dep_externs/crate_type, `[probes] preferred`,
+  `[build] subdir`); comments, `summary`, other sections and sidecar
+  files stay. After applying, diff each candidate's `recipe-toml`
+  against canonical: for a version-up it differs only in version,
+  release, url and sha256 (plus features and edges the lock changed).
+  A candidate much shorter than canonical, with its comments gone,
+  comes from a designer-api that has not been redeployed: save the
+  canonical recipes before applying, splice the lost text back and
+  `candidate_submit` it into the same closure.
+- **A `new-line` named `-0_0` is a red flag.** Everything built from
+  the app tarball keeps its registry name, the library half of a
+  single-crate root included. A `rust-<x>-0_0` new-line for such a
+  crate is the same not-redeployed designer: hand-file the canonical
+  `rust-<x>` with only version and source advanced and
+  `target_abandon` the forked target. Any other `new-line` on a root
+  still means a name the registry never held, which carries nothing.
 - **Lock drift.** A tool's Cargo.lock often floats ahead of the
   registry; filing it rehashes that crate for every consumer outside
   the closure and the gate refuses. Pin down with `cargo update -p

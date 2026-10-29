@@ -795,9 +795,16 @@ pub fn apply_registry_names(plan: &mut RustLockPlan, names: &CrateNames) {
             }
         }
     }
-    // Members are versioned in lockstep with the app, so they never get a line suffix (`-0_0`).
-    let internal: BTreeSet<&str> =
-        plan.packages.iter().filter(|p| p.is_internal()).map(|p| p.crate_name.as_str()).collect();
+    // Everything built from the app tarball is versioned in lockstep with the
+    // app, so it never gets a line suffix (`-0_0`): the members, and the
+    // library half of a lib+bin root, which has no subdir when the root is
+    // the workspace root (a single-crate repo planned without app_subdir).
+    let internal: BTreeSet<&str> = plan
+        .packages
+        .iter()
+        .filter(|p| p.needs_app_source())
+        .map(|p| p.crate_name.as_str())
+        .collect();
     let resolve = |c: &str, v: &str| -> String {
         if internal.contains(c) {
             format!("rust-{c}")
@@ -1602,9 +1609,20 @@ pub fn write_plan_recipes(
         );
         let raw = toml::to_string(&doc)
             .map_err(|e| Error::RustLock(format!("serialize {} recipe: {e}", entry.package_name)))?;
-        let canonical = crate::recipe_fmt::format_recipe(&raw)?;
 
         let dir = staging_dir.join(&entry.package_name);
+        // A crate the registry carries is edited, not re-rendered: its
+        // comments, hand-written keys and sidecar files are someone's fix.
+        let text = match names.recipe_dir(&entry.package_name) {
+            Some(src) => {
+                crate::recipe_gen::clone_dir_contents(&src, &dir)?;
+                let old = std::fs::read_to_string(dir.join("recipe.toml"))?;
+                overlay_planned(&old, &doc)
+                    .map_err(|e| Error::RustLock(format!("{}: {e}", entry.package_name)))?
+            }
+            None => raw,
+        };
+        let canonical = crate::recipe_fmt::format_recipe(&text)?;
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join("recipe.toml"), canonical.as_bytes())?;
         out.push(PlannedCandidate {
@@ -1628,6 +1646,97 @@ pub fn write_plan_recipes(
         out.push(PlannedCandidate { name: planned.name.clone(), dir, is_bin: false });
     }
     Ok((out, diff))
+}
+
+/// The keys the planner derives from the lock, as `(table, key)`. Everything
+/// else in a canonical recipe is hand-maintained and [`overlay_planned`]
+/// leaves it alone. `rust.dep_externs` is derived too, and removed when the
+/// new plan has none.
+const PLANNED_KEYS: &[(&str, &str)] = &[
+    ("recipe", "version"),
+    ("recipe", "release"),
+    ("build_deps", "host_only"),
+    ("build_deps", "needed"),
+    ("rust", "crate_type"),
+    ("rust", "default_features"),
+    ("rust", "features"),
+    ("rust", "dep_externs"),
+    ("probes", "preferred"),
+    ("build", "subdir"),
+];
+
+/// The planner's half of `rendered` written into the canonical recipe
+/// `canonical`, keeping its comments and every key the planner does not own.
+/// A `[recipe]` key the canonical lacks (description, homepage,
+/// license_hint) is filled in; one it has stands, being a correction. The
+/// rendered source's url and sha256 go onto the canonical `[[source]]` entry
+/// of the same name, else the first.
+fn overlay_planned(canonical: &str, rendered: &toml::Value) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table};
+    let mut doc: DocumentMut = canonical.parse().map_err(|e| format!("parse canonical recipe: {e}"))?;
+    let item = |v: &toml::Value| -> Result<Item, String> {
+        let mut t = toml::value::Table::new();
+        t.insert("x".into(), v.clone());
+        let text = toml::to_string(&toml::Value::Table(t)).map_err(|e| e.to_string())?;
+        let d: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+        Ok(d.as_table().get("x").cloned().unwrap_or(Item::None))
+    };
+    let table = |doc: &mut DocumentMut, name: &str| -> Result<(), String> {
+        if !doc.contains_key(name) {
+            doc.insert(name, Item::Table(Table::new()));
+        }
+        doc[name].as_table_mut().map(|_| ()).ok_or_else(|| format!("[{name}] is not a table"))
+    };
+    for &(tbl, key) in PLANNED_KEYS {
+        match rendered.get(tbl).and_then(|t| t.get(key)) {
+            Some(v) => {
+                table(&mut doc, tbl)?;
+                doc[tbl][key] = item(v)?;
+            }
+            None if key == "dep_externs" => {
+                if let Some(t) = doc.get_mut(tbl).and_then(Item::as_table_mut) {
+                    t.remove(key);
+                }
+            }
+            None => {}
+        }
+    }
+    if let Some(r) = rendered.get("recipe").and_then(toml::Value::as_table) {
+        table(&mut doc, "recipe")?;
+        for key in ["description", "homepage", "license_hint"] {
+            if let (Some(v), false) = (r.get(key), doc["recipe"].as_table().is_some_and(|t| t.contains_key(key))) {
+                doc["recipe"][key] = item(v)?;
+            }
+        }
+    }
+    if let Some(src) = rendered.get("source").and_then(toml::Value::as_array).and_then(|a| a.first()) {
+        let name = src.get("name").and_then(toml::Value::as_str);
+        match doc.get_mut("source").and_then(Item::as_array_of_tables_mut) {
+            Some(arr) if !arr.is_empty() => {
+                let i = arr
+                    .iter()
+                    .position(|t| t.get("name").and_then(Item::as_str) == name)
+                    .unwrap_or(0);
+                let t = arr.get_mut(i).expect("index found above");
+                for key in ["url", "sha256"] {
+                    if let Some(v) = src.get(key) {
+                        t[key] = item(v)?;
+                    }
+                }
+            }
+            _ => {
+                let mut arr = toml_edit::ArrayOfTables::new();
+                let t = match item(src)? {
+                    Item::Table(t) => t,
+                    Item::Value(toml_edit::Value::InlineTable(it)) => it.into_table(),
+                    _ => return Err("rendered [[source]] is not a table".into()),
+                };
+                arr.push(t);
+                doc.insert("source", Item::ArrayOfTables(arr));
+            }
+        }
+    }
+    Ok(doc.to_string())
 }
 
 /// `needed` always; `host_only` only for a feature-up, where a unioned feature can enable an optional dep.
@@ -3645,6 +3754,164 @@ checksum = 7
 
     fn ws_sums() -> BTreeMap<String, String> {
         [("cfg-if 1.0.4".to_string(), "c".repeat(64))].into_iter().collect()
+    }
+
+    // lowerthird's shape: a single-crate repo whose one package is both the
+    // app and a library, planned at the workspace root (no app_subdir).
+    const LT_META: &str = r#"{
+      "workspace_root":"/lt",
+      "packages":[
+        {"name":"lt","version":"0.0.3","id":"lt 0.0.3 (path+file:///lt)","source":null,
+         "manifest_path":"/lt/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"lt"},{"kind":["bin"],"name":"lt"}],
+         "description":"Upstream's words.","license":"GPL-3.0-or-later"}
+      ],
+      "resolve":{"root":"lt 0.0.3 (path+file:///lt)",
+        "nodes":[{"id":"lt 0.0.3 (path+file:///lt)","features":[],"deps":[]}]}
+    }"#;
+
+    const LT_CANONICAL_LIB: &str = "\
+# Hand notes: this edge is here because the
+# probe cannot see the sudo call.
+[recipe]
+name = \"rust-lt\"
+version = \"0.0.2\"
+release = 3
+description = \"Our words.\"
+summary = \"\"\"
+A longer summary someone wrote.
+\"\"\"
+license_hint = \"GPL-3.0-or-later AND OFL-1.1\"
+
+[[source]]
+name = \"main\"
+url = \"https://example.org/lt-0.0.2.tar.gz\"
+sha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"
+unpack_to = \".\"
+
+[build_deps]
+needed = [
+    \"sudo\",
+]
+
+[rust]
+crate_type = \"lib\"
+default_features = false
+
+[probes]
+preferred = \"rustcrate\"
+
+[classify]
+# Keep the fonts with the library.
+data = [\"/usr/share/lt\"]
+";
+
+    #[test]
+    fn a_single_crate_roots_library_bumps_in_place_and_keeps_its_recipe() {
+        let reg = registry(&[("lt", "0.0.2", 4, None)]);
+        let lib = reg.path().join("recipes").join("rust-lt");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("recipe.toml"), LT_CANONICAL_LIB).unwrap();
+        std::fs::write(lib.join("NOTES"), "sidecar").unwrap();
+        let names = CrateNames::load(reg.path()).unwrap();
+        let mut plan = plan_from_metadata(LT_META, &BTreeMap::new()).unwrap();
+        apply_registry_names(&mut plan, &names);
+        let mut got: Vec<&str> = plan.packages.iter().map(|p| p.package_name.as_str()).collect();
+        got.sort();
+        assert_eq!(got, ["lt", "rust-lt"], "no -0_0 line for a crate the app tarball builds");
+
+        let sha = "a".repeat(64);
+        let out = tempfile::tempdir().unwrap();
+        let (_cands, diff) =
+            write_plan_recipes(&plan, out.path(), Some(("https://example.org/lt-0.0.3.tar.gz", &sha)), 1, &names, false)
+                .unwrap();
+        assert_eq!(entry(&diff, "rust-lt").change, PlanChange::VersionUp);
+
+        let dir = out.path().join("rust-lt");
+        let text = std::fs::read_to_string(dir.join("recipe.toml")).unwrap();
+        for kept in [
+            "# Hand notes: this edge is here because the",
+            "A longer summary someone wrote.",
+            "Our words.",
+            "GPL-3.0-or-later AND OFL-1.1",
+            "# Keep the fonts with the library.",
+            "crate_type = \"lib\"",
+            "\"sudo\"",
+        ] {
+            assert!(text.contains(kept), "lost {kept:?}:\n{text}");
+        }
+        assert!(text.contains("version = \"0.0.3\""), "{text}");
+        assert!(text.contains("lt-0.0.3.tar.gz") && text.contains(&sha), "{text}");
+        assert!(!text.contains("Upstream's words."), "{text}");
+        let doc: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(doc["source"].as_array().unwrap().len(), 1, "{text}");
+        assert_eq!(std::fs::read_to_string(dir.join("NOTES")).unwrap(), "sidecar");
+    }
+
+    #[test]
+    fn the_overlay_writes_every_planned_key_and_nothing_else() {
+        let canonical = "\
+[recipe]
+name = \"rust-x\"
+version = \"1.0.0\"
+release = 5
+homepage = \"https://ours\"
+summary = \"kept\"
+
+[[source]]
+name = \"extra\"
+url = \"https://extra\"
+sha256 = \"e\"
+
+[[source]]
+name = \"main\"
+url = \"https://old\"
+sha256 = \"o\"
+
+[build_deps]
+host_only = [\"rust-old\"]
+needed = [\"zlib\"]
+
+[rust]
+features = [\"old\"]
+dep_externs = { a = \"b\" }
+rustflags = [\"keep\"]
+
+[probes]
+preferred = \"cargo\"
+
+[build]
+subdir = \"stale\"
+post_install = \"kept\"
+";
+        let rendered: toml::Value = toml::from_str(
+            "[recipe]\nname = \"rust-x\"\nversion = \"1.1.0\"\nrelease = 1\nhomepage = \"https://cargo\"\nlicense_hint = \"MIT\"\n\
+             [[source]]\nname = \"main\"\nurl = \"https://new\"\nsha256 = \"n\"\nunpack_to = \".\"\n\
+             [build_deps]\nhost_only = [\"rust-new\"]\nneeded = [\"zlib\", \"zstd\"]\n\
+             [rust]\ncrate_type = \"lib\"\ndefault_features = false\nfeatures = [\"std\"]\n\
+             [probes]\npreferred = \"rustcrate\"\n[build]\nsubdir = \"crates/x\"\n",
+        )
+        .unwrap();
+        let doc: toml::Value = toml::from_str(&overlay_planned(canonical, &rendered).unwrap()).unwrap();
+        let r = &doc["recipe"];
+        assert_eq!((r["version"].as_str(), r["release"].as_integer()), (Some("1.1.0"), Some(1)));
+        assert_eq!(r["homepage"].as_str(), Some("https://ours"), "canonical's correction stands");
+        assert_eq!(r["license_hint"].as_str(), Some("MIT"), "filled in where canonical had none");
+        assert_eq!(r["summary"].as_str(), Some("kept"));
+        let src = doc["source"].as_array().unwrap();
+        assert_eq!(src[0]["url"].as_str(), Some("https://extra"), "only the same-named source moves");
+        assert_eq!((src[1]["url"].as_str(), src[1]["sha256"].as_str()), (Some("https://new"), Some("n")));
+        assert_eq!(doc["build_deps"]["host_only"], toml::Value::Array(vec!["rust-new".into()]));
+        assert_eq!(doc["build_deps"]["needed"].as_array().unwrap().len(), 2);
+        let rust = &doc["rust"];
+        assert_eq!(rust["crate_type"].as_str(), Some("lib"));
+        assert_eq!(rust["default_features"].as_bool(), Some(false));
+        assert_eq!(rust["features"], toml::Value::Array(vec!["std".into()]));
+        assert!(rust.get("dep_externs").is_none(), "a derived table the new plan lacks goes");
+        assert_eq!(rust["rustflags"], toml::Value::Array(vec!["keep".into()]));
+        assert_eq!(doc["probes"]["preferred"].as_str(), Some("rustcrate"));
+        assert_eq!(doc["build"]["subdir"].as_str(), Some("crates/x"));
+        assert_eq!(doc["build"]["post_install"].as_str(), Some("kept"));
     }
 
     // cve-mcp's shape: one package, two executables, neither of which is the
