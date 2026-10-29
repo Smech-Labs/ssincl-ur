@@ -755,6 +755,10 @@ mod tests {
     #[test]
     fn a_work_dir_that_cannot_be_listed_is_refused_not_claimed() {
         use std::os::unix::fs::PermissionsExt;
+        // Root, even in a user namespace, reads through the permission bits.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let blind = tmp.path().join("blind");
         std::fs::create_dir_all(&blind).unwrap();
@@ -769,6 +773,10 @@ mod tests {
     #[test]
     fn an_unreadable_pins_file_is_refused_not_replaced() {
         use std::os::unix::fs::PermissionsExt;
+        // Root, even in a user namespace, reads through the permission bits.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("repo");
         let (_, key) = pkg_sign::generate();
