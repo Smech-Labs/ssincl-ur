@@ -267,10 +267,18 @@ mod tests {
 
     #[test]
     fn query_params_are_escaped_and_omitted_when_absent() {
-        let c = route("proposal_list", &json!({ "state": "needs review" })).unwrap();
-        assert_eq!(c.path, "/designer/v1/proposals?state=needs%20review");
+        let c = route("proposal_list", &json!({ "state": "needs review", "limit": 5, "brief": false })).unwrap();
+        assert_eq!(c.path, "/designer/v1/proposals?state=needs%20review&limit=5&brief=false");
+        let c = route("block_list", &json!({ "limit": 5 })).unwrap();
+        assert_eq!(c.path, "/designer/v1/blocks?limit=5");
+    }
+
+    #[test]
+    fn an_agents_list_call_is_capped_and_brief_by_default() {
         let c = route("proposal_list", &json!({})).unwrap();
-        assert_eq!(c.path, "/designer/v1/proposals");
+        assert_eq!(c.path, "/designer/v1/proposals?limit=50&brief=true");
+        let c = route("closure_list", &json!({ "state": "active,paused" })).unwrap();
+        assert_eq!(c.path, "/designer/v1/closures?state=active%2Cpaused&limit=50");
     }
 
     #[test]

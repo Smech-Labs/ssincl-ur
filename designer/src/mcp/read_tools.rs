@@ -9,15 +9,26 @@ use crate::model::{BlockState, ProposalState, TargetState};
 
 use super::{Context, arg_string, closure_json, resolve_state_filter};
 
-pub(crate) fn tool_closure_list(ctx: &Context<'_>) -> Result<Value, String> {
-    closure_list_with(ctx, &crate::reap::plan)
-}
 
 type ReapPlanFn<'a> = dyn Fn(&crate::layout::DataDirs, &Journal, &str) -> Result<crate::reap::ReclaimPlan, Error> + 'a;
 
-fn closure_list_with(ctx: &Context<'_>, plan: &ReapPlanFn<'_>) -> Result<Value, String> {
+pub(crate) fn tool_closure_list_filtered(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    closure_list_filtered(ctx, args, &crate::reap::plan)
+}
+
+fn closure_list_filtered(ctx: &Context<'_>, args: &Value, plan: &ReapPlanFn<'_>) -> Result<Value, String> {
     let journal = ctx.journal;
-    let closures = journal.list_closures().map_err(|e| format!("sqlite: {e}"))?;
+    let states = list_arg(args, "state");
+    let name = super::opt_arg_string(args, "name");
+    let created_by = super::opt_arg_string(args, "created_by");
+    let closures: Vec<_> = journal
+        .list_closures()
+        .map_err(|e| format!("sqlite: {e}"))?
+        .into_iter()
+        .filter(|c| states.is_empty() || states.iter().any(|s| s == c.state.as_str()))
+        .filter(|c| name.as_deref().is_none_or(|n| c.name.contains(n)))
+        .filter(|c| created_by.as_deref().is_none_or(|u| c.created_by.as_deref() == Some(u)))
+        .collect();
     let mut counts = target_counts_by_closure(journal, None).map_err(|e| e.to_string())?;
     let mut out: Vec<Value> = Vec::with_capacity(closures.len());
     for c in &closures {
@@ -34,7 +45,47 @@ fn closure_list_with(ctx: &Context<'_>, plan: &ReapPlanFn<'_>) -> Result<Value, 
         row["reclaimable_bytes"] = reclaimable;
         out.push(row);
     }
-    Ok(json!({ "closures": out }))
+    Ok(page("closures", out, args))
+}
+
+/// A comma-separated list argument, empty when absent.
+fn list_arg(args: &Value, key: &str) -> Vec<String> {
+    super::opt_arg_string(args, key)
+        .map(|s| s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// `limit`, as a number or (from a query string) as text.
+fn limit_arg(args: &Value) -> Option<usize> {
+    match args.get("limit")? {
+        Value::Number(n) => n.as_u64().map(|n| n as usize),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+/// With `limit`, the newest `limit` rows by `created_at` and how many
+/// matched in all; without it, every row in the order given, as before.
+fn page(key: &str, mut rows: Vec<Value>, args: &Value) -> Value {
+    let Some(limit) = limit_arg(args) else {
+        return json!({ key: rows });
+    };
+    let total = rows.len();
+    rows.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
+    rows.truncate(limit);
+    json!({ key: rows, "total": total, "truncated": total > limit })
+}
+
+/// The closure id a `closure` (name) argument names, if given.
+fn closure_arg(journal: &Journal, args: &Value) -> Result<Option<ClosureId>, String> {
+    match super::opt_arg_string(args, "closure") {
+        None => Ok(None),
+        Some(n) => journal
+            .closure_by_name(&n)
+            .map_err(|e| format!("sqlite: {e}"))?
+            .map(|c| Some(c.id))
+            .ok_or_else(|| format!("closure {n:?} not found")),
+    }
 }
 
 fn zero_target_counts() -> serde_json::Map<String, Value> {
@@ -596,23 +647,37 @@ pub(crate) fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Valu
             all
         }
     };
-    let proposals: Vec<Value> = rows
-        .into_iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "target_id": p.target_id,
-                "winning_attempt_id": p.winning_attempt_id,
-                "rationale": p.rationale,
-                "state": p.state.as_str(),
-                "created_at": p.created_at,
-                "decided_at": p.decided_at,
-                "decided_by": p.decided_by,
-                "decision_note": p.decision_note,
-            })
-        })
-        .collect();
-    Ok(json!({ "proposals": proposals }))
+    let closure = closure_arg(journal, args)?;
+    let brief = args.get("brief").is_some_and(|v| v == true || v == "true" || v == "1");
+    let mut proposals: Vec<Value> = Vec::new();
+    for p in rows {
+        let target = match (&closure, brief) {
+            (None, false) => None,
+            _ => journal.get_target(&p.target_id).map_err(|e| format!("sqlite: {e}"))?,
+        };
+        if let Some(c) = &closure {
+            if target.as_ref().is_none_or(|t| &t.closure_id != c) {
+                continue;
+            }
+        }
+        let mut row = json!({
+            "id": p.id,
+            "target_id": p.target_id,
+            "winning_attempt_id": p.winning_attempt_id,
+            "state": p.state.as_str(),
+            "created_at": p.created_at,
+            "decided_at": p.decided_at,
+            "decided_by": p.decided_by,
+        });
+        if brief {
+            row["target_name"] = json!(target.map(|t| t.name));
+        } else {
+            row["rationale"] = json!(p.rationale);
+            row["decision_note"] = json!(p.decision_note);
+        }
+        proposals.push(row);
+    }
+    Ok(page("proposals", proposals, args))
 }
 
 pub(crate) fn tool_proposal_inspect(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
@@ -700,8 +765,16 @@ pub(crate) fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, 
             all
         }
     };
+    let closure = closure_arg(journal, args)?;
     let blocks: Vec<Value> = rows
         .into_iter()
+        .filter(|b| {
+            let Some(c) = &closure else { return true };
+            b.closure_id.as_ref() == Some(c)
+                || b.target_id.as_ref().is_some_and(|t| {
+                    journal.get_target(t).ok().flatten().is_some_and(|t| &t.closure_id == c)
+                })
+        })
         .map(|b| {
             json!({
                 "id": b.id,
@@ -715,7 +788,7 @@ pub(crate) fn tool_block_list(journal: &Journal, args: &Value) -> Result<Value, 
             })
         })
         .collect();
-    Ok(json!({ "blocks": blocks }))
+    Ok(page("blocks", blocks, args))
 }
 
 #[cfg(test)]
@@ -878,7 +951,7 @@ mod tests {
                 bytes: 7,
             })
         };
-        let v = closure_list_with(&ctx, &plan).unwrap();
+        let v = closure_list_filtered(&ctx, &Value::Null, &plan).unwrap();
         assert_eq!(*planned.borrow(), ["done"]);
 
         let rows = v["closures"].as_array().unwrap();
@@ -896,7 +969,7 @@ mod tests {
         assert_eq!(rows[1]["note"], "shipped");
         assert!(rows[0].as_object().unwrap().contains_key("registry"));
 
-        let none = closure_list_with(&Context::read_only(&j), &plan).unwrap();
+        let none = closure_list_filtered(&Context::read_only(&j), &Value::Null, &plan).unwrap();
         assert!(none["closures"].as_array().unwrap().iter().all(|r| r["reclaimable_bytes"].is_null()));
         assert_eq!(planned.borrow().len(), 1);
     }
@@ -1265,6 +1338,36 @@ mod tests {
         let v = call(&j, "block_list", json!({ "state": "all" }));
         let body = payload(&v);
         assert_eq!(body["blocks"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn list_tools_narrow_to_a_closure_and_page_newest_first() {
+        let j = fresh();
+        let x = seed_closure(&j, "x");
+        let y = seed_closure(&j, "y");
+        for (c, n) in [(&x, "a"), (&x, "b"), (&y, "c")] {
+            let t = seed_target(&j, c, n);
+            j.open_block(&NewBlock {
+                target_id: Some(t),
+                closure_id: None,
+                kind: BlockKind::NovelFailure,
+                summary: n.into(),
+                detail: String::new(),
+                attempts_ladder: "[]".into(),
+                waiting_for_target_id: None,
+            })
+            .unwrap();
+        }
+        let body = payload(&call(&j, "block_list", json!({ "closure": "x" })));
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 2);
+        assert_eq!(body["total"], 2);
+        let body = payload(&call(&j, "block_list", json!({ "limit": 1 })));
+        assert_eq!(body["blocks"].as_array().unwrap().len(), 1);
+        assert_eq!((body["total"].clone(), body["truncated"].clone()), (json!(3), json!(true)));
+        let body = payload(&call(&j, "closure_list", json!({ "name": "y" })));
+        assert_eq!(body["closures"].as_array().unwrap().len(), 1);
+        let v = call(&j, "block_list", json!({ "closure": "nope" }));
+        assert_eq!(v["result"]["isError"], true);
     }
 
     #[test]

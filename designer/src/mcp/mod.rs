@@ -36,7 +36,7 @@ pub(crate) use journal_query::tool_journal_query;
 pub(crate) use lint::resolve_recipe_path;
 pub(crate) use read_tools::{
     tool_attempt_inspect, tool_attempt_log_tail, tool_block_inspect, tool_block_list,
-    tool_build_floor, tool_closure_list, tool_closure_status, tool_closure_test_diff,
+    tool_build_floor, tool_closure_list_filtered, tool_closure_status, tool_closure_test_diff,
     tool_proposal_inspect, tool_proposal_list, tool_target_inspect,
 };
 pub(crate) use rust_plan::tool_rust_plan;

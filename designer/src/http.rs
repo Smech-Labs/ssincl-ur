@@ -439,13 +439,15 @@ pub fn handle_request(
         };
         match segs.as_slice() {
             ["designer", "v1", "closures"] => {
-                return viewer(json!({}), |ctx, _a| crate::mcp::tool_closure_list(ctx));
+                let a = json!({ "state": q("state"), "name": q("name"), "created_by": q("created_by"), "limit": q("limit") });
+                return viewer(a, crate::mcp::tool_closure_list_filtered);
             }
             ["designer", "v1", "closures", name] => {
                 return viewer(json!({ "name": name }), crate::mcp::tool_closure_status);
             }
             ["designer", "v1", "proposals"] => {
-                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                let a = json!({ "state": q("state"), "closure": q("closure"), "limit": q("limit"), "brief": q("brief") });
+                return viewer(a, |ctx, a| {
                     crate::mcp::tool_proposal_list(ctx.journal, a)
                 });
             }
@@ -453,7 +455,8 @@ pub fn handle_request(
                 return viewer(json!({ "id": id }), crate::mcp::tool_proposal_inspect);
             }
             ["designer", "v1", "blocks"] => {
-                return viewer(json!({ "state": q("state") }), |ctx, a| {
+                let a = json!({ "state": q("state"), "closure": q("closure"), "limit": q("limit") });
+                return viewer(a, |ctx, a| {
                     crate::mcp::tool_block_list(ctx.journal, a)
                 });
             }

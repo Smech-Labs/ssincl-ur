@@ -17,6 +17,20 @@ pub(crate) struct Tool {
 
 const V1: &str = "/designer/v1";
 
+/// An agent's list call: at most 50 rows unless it asks for more, and for
+/// proposals no rationale text. The web UI calls the endpoints directly
+/// and keeps the full answer.
+fn listing(a: &Value, brief: bool) -> Value {
+    let mut a = if a.is_object() { a.clone() } else { serde_json::json!({}) };
+    if a.get("limit").is_none() {
+        a["limit"] = serde_json::json!(50);
+    }
+    if brief && a.get("brief").is_none() {
+        a["brief"] = serde_json::json!(true);
+    }
+    a
+}
+
 pub(crate) fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
@@ -24,8 +38,11 @@ pub(crate) fn tool(name: &str) -> Option<&'static Tool> {
 pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "closure_list",
-        call: |ctx, _a| tool_closure_list(ctx),
-        route: Some(|_a| get(format!("{V1}/closures"))),
+        call: |ctx, a| tool_closure_list_filtered(ctx, &listing(a, false)),
+        route: Some(|a| {
+            let a = listing(a, false);
+            get(format!("{V1}/closures{}", query(&a, &["state", "name", "created_by", "limit"])))
+        }),
     },
     Tool {
         name: "target_inspect",
@@ -60,8 +77,11 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "proposal_list",
-        call: |ctx, a| tool_proposal_list(ctx.journal, a),
-        route: Some(|a| get(format!("{V1}/proposals{}", query(a, &["state"])))),
+        call: |ctx, a| tool_proposal_list(ctx.journal, &listing(a, true)),
+        route: Some(|a| {
+            let a = listing(a, true);
+            get(format!("{V1}/proposals{}", query(&a, &["state", "closure", "limit", "brief"])))
+        }),
     },
     Tool {
         name: "proposal_inspect",
@@ -90,8 +110,11 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "block_list",
-        call: |ctx, a| tool_block_list(ctx.journal, a),
-        route: Some(|a| get(format!("{V1}/blocks{}", query(a, &["state"])))),
+        call: |ctx, a| tool_block_list(ctx.journal, &listing(a, false)),
+        route: Some(|a| {
+            let a = listing(a, false);
+            get(format!("{V1}/blocks{}", query(&a, &["state", "closure", "limit"])))
+        }),
     },
     Tool {
         name: "proposal_decide",

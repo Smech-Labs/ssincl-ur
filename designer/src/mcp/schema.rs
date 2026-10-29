@@ -8,10 +8,15 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "closure_list",
                 "description":
-                    "List every closure in the journal with per-state target counts.",
+                    "List closures with per-state target counts, newest first, at most `limit` (default 50); `total` says how many matched and `truncated` whether more exist. Narrow with `state` (comma-separated: active,paused,completed,abandoned), `name` (substring) and `created_by` (account). For one closure use closure_status; for anything finer, journal_query.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {},
+                    "properties": {
+                        "state": { "type": "string" },
+                        "name": { "type": "string" },
+                        "created_by": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1 }
+                    },
                     "additionalProperties": false
                 }
             },
@@ -76,10 +81,15 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "proposal_list",
                 "description":
-                    "List proposals filtered by state ('pending', 'approved', 'rejected', 'withdrawn', or 'all'). Defaults to 'pending'.",
+                    "List proposals filtered by state ('pending', 'approved', 'rejected', 'withdrawn', or 'all'; default 'pending') and optionally by `closure` (name), newest first, at most `limit` (default 50) with `total` and `truncated`. Rows are brief by default: target_name instead of the rationale text; pass brief=false for the rationale, or read one with proposal_inspect.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "state": { "type": "string" } },
+                    "properties": {
+                        "state": { "type": "string" },
+                        "closure": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1 },
+                        "brief": { "type": "boolean" }
+                    },
                     "additionalProperties": false
                 }
             },
@@ -125,10 +135,14 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "block_list",
                 "description":
-                    "List blocks filtered by state ('open', 'resolved', 'withdrawn', or 'all'). Defaults to 'open'.",
+                    "List blocks filtered by state ('open', 'resolved', 'withdrawn', or 'all'; default 'open') and optionally by `closure` (name), newest first, at most `limit` (default 50) with `total` and `truncated`. An open block can outlive its problem: join to the target's state with journal_query to see live ones.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": { "state": { "type": "string" } },
+                    "properties": {
+                        "state": { "type": "string" },
+                        "closure": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1 }
+                    },
                     "additionalProperties": false
                 }
             },
