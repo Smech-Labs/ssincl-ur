@@ -167,12 +167,18 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "target_abandon",
         call: tool_target_abandon,
-        route: Some(|a| post(format!("{V1}/targets/{}/abandon", enc(&req(a, "id")?)), a)),
+        route: Some(|a| match a.get("ids") {
+            Some(_) => post(format!("{V1}/targets/abandon"), a),
+            None => post(format!("{V1}/targets/{}/abandon", enc(&req(a, "id")?)), a),
+        }),
     },
     Tool {
         name: "target_retry",
         call: tool_target_retry,
-        route: Some(|a| post(format!("{V1}/targets/{}/retry", enc(&req(a, "id")?)), a)),
+        route: Some(|a| match a.get("ids") {
+            Some(_) => post(format!("{V1}/targets/retry"), a),
+            None => post(format!("{V1}/targets/{}/retry", enc(&req(a, "id")?)), a),
+        }),
     },
     Tool {
         name: "target_revert_accept",

@@ -401,6 +401,13 @@ as a proposed diff for the maintainer to commit.
 11. **Clean up** a closure you abandon (`closure_abandon reason=...`)
     so it does not linger. Leave closures with proposals alone.
 
+Many targets at once: `target_abandon ids=[...]`, `target_retry
+ids=[...]` and `redo names=[...]` take up to 500 items in one call and
+answer per item (`done`, `failed`, `errors`); one refusal does not stop
+the rest. Collect the ids with `journal_query` first. Do not fan out
+one call per target, and on a designer-mcp that rejects `ids` (not
+redeployed yet) batch the single calls in a script, not in your turns.
+
 Tool arguments named `decided_by` / `resolved_by` are required by the
 schema; pass your account name. The server records your token's
 subject regardless.

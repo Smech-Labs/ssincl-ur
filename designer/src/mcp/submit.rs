@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 use super::{Context, arg_attribution, arg_string, wake_designer_if_configured};
 
 pub(super) fn tool_redo(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    super::for_each_item(args, "name", "names", |a| redo_one(ctx, a))
+}
+
+fn redo_one(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let name = arg_string(args, "name")?;
     let registry = arg_string(args, "registry")?;
     for (what, v) in [("name", &name), ("registry", &registry)] {

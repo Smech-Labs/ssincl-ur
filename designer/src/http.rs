@@ -659,6 +659,14 @@ pub fn handle_request(
         // Recipe authoring writes (Submitter, own closure). redo opens an
         // editable candidate cloned from a canonical recipe; save persists
         // editor changes back onto that candidate and re-lints.
+        ("POST", ["recipes", "redo"]) if body_json.get("names").is_some() => {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                bulk(&body_json, "name", "names", |a| match closure_with_default(a, "web-edit-") {
+                    (body, Some(c)) => in_closure(st, claims, &c, || recipes_redo(st, &body)),
+                    (body, None) => recipes_redo(st, &body),
+                })
+            })
+        }
         ("POST", ["recipes", "redo"]) => {
             guarded(state, auth_header, Role::Submitter, |claims, st| {
                 match closure_with_default(&body_json, "web-edit-") {
@@ -708,6 +716,26 @@ pub fn handle_request(
         ("POST", ["recipes", "complete"]) => {
             guarded(state, auth_header, Role::Viewer, |_claims, st| {
                 recipes_complete(st, &body_json)
+            })
+        }
+        // Bulk forms: `ids` (or `names`), each item run exactly as its
+        // one-item route runs it, one failure not stopping the rest.
+        ("POST", ["targets", "retry"]) => {
+            guarded(state, auth_header, Role::Submitter, |claims, st| {
+                bulk(&body_json, "id", "ids", |a| {
+                    let id = a["id"].as_str().unwrap_or_default();
+                    match target_gate(st, claims, id) {
+                        Err(r) => r,
+                        Ok(()) => target_retry(st, claims, id),
+                    }
+                })
+            })
+        }
+        ("POST", ["targets", "abandon"]) => {
+            guarded(state, auth_header, Role::Curator, |claims, st| {
+                bulk(&body_json, "id", "ids", |a| {
+                    write_tool(st, |ctx| crate::mcp::target_abandon_as(ctx, a, &claims.sub))
+                })
             })
         }
         ("POST", ["targets", id, "retry"]) => {
@@ -917,6 +945,26 @@ fn closure_with_default(body: &Value, prefix: &str) -> (Value, Option<String>) {
         body["closure"] = json!(c);
     }
     (body, closure)
+}
+
+/// A bulk request over `body[many]`, each item answered by its one-item
+/// handler; see [`crate::mcp::for_each_item`].
+fn bulk(body: &Value, one: &str, many: &str, mut f: impl FnMut(&Value) -> HttpResponse) -> HttpResponse {
+    if !body.get(many).is_some_and(Value::is_array) {
+        return HttpResponse::err(400, format!("{many} must be an array"));
+    }
+    let r = crate::mcp::for_each_item(body, one, many, |a| {
+        let r = f(a);
+        if r.status == 200 {
+            Ok(r.body)
+        } else {
+            Err(r.body.get("error").and_then(Value::as_str).map_or_else(|| r.body.to_string(), str::to_string))
+        }
+    });
+    match r {
+        Ok(v) => HttpResponse::ok(v),
+        Err(e) => HttpResponse::err(400, e),
+    }
 }
 
 fn query_param(path: &str, key: &str) -> Option<String> {
@@ -4687,6 +4735,11 @@ mod tests {
 
         let bad = r#"{"name":"foo","closure":"c1","brief":true,"origin":"nobody"}"#;
         assert_eq!(post(&st, "/designer/v1/recipes/redo", Role::Curator, bad).status, 400);
+
+        let many = r#"{"names":["foo","nope"],"closure":"c1","brief":true}"#;
+        let r = post(&st, "/designer/v1/recipes/redo", Role::Curator, many);
+        assert_eq!((r.body["done"].as_u64(), r.body["failed"].as_u64()), (Some(1), Some(1)), "{:?}", r.body);
+        assert_eq!(r.body["errors"][0]["name"], json!("nope"));
     }
 
     #[test]
@@ -4965,6 +5018,44 @@ mod tests {
         );
         assert_eq!(r.status, 200, "{:?}", r.body);
         assert_eq!(r.body["state"], json!("pending"));
+    }
+
+    #[test]
+    fn bulk_retry_and_abandon_answer_each_id_and_go_on_past_a_refusal() {
+        use crate::rows::{NewClosure, NewTarget};
+        let st = state_with(Some("dev"));
+        let ids: Vec<String> = {
+            let j = st.journal();
+            let c = j.insert_closure(&NewClosure { name: "k".into(), spec_path: "".into() }).unwrap();
+            ["a", "b"]
+                .iter()
+                .map(|n| {
+                    j.insert_target(&NewTarget {
+                        closure_id: c.clone(),
+                        name: (*n).into(),
+                        upstream: "u".into(),
+                        topo_rank: 0,
+                        recipe_path: Some("/x".into()),
+                    })
+                    .unwrap()
+                    .to_string()
+                })
+                .collect()
+        };
+        let ghost = "01ZZZZZZZZZZZZZZZZZZZZZZZZ";
+        let body = json!({ "ids": [ids[0], ghost, ids[1]] }).to_string();
+        let r = post(&st, "/designer/v1/targets/retry", Role::Curator, &body);
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!((r.body["done"].as_u64(), r.body["failed"].as_u64()), (Some(2), Some(1)), "{:?}", r.body);
+        assert_eq!(r.body["errors"][0]["id"], json!(ghost));
+
+        let body = json!({ "ids": ids, "reason": "superseded" }).to_string();
+        let r = post(&st, "/designer/v1/targets/abandon", Role::Curator, &body);
+        assert_eq!(r.body["done"], json!(2), "{:?}", r.body);
+        assert_eq!(r.body["results"][0]["target"], json!("abandoned"), "{:?}", r.body);
+
+        let r = post(&st, "/designer/v1/targets/abandon", Role::Curator, r#"{"ids":[],"reason":"x"}"#);
+        assert_eq!(r.status, 400);
     }
 
     #[test]

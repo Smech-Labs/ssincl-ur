@@ -256,6 +256,14 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_ids_routes_to_the_bulk_endpoint() {
+        let c = route("target_abandon", &json!({ "ids": ["A", "B"], "reason": "r", "resolved_by": "me" })).unwrap();
+        assert_eq!(c.path, "/designer/v1/targets/abandon");
+        let c = route("target_retry", &json!({ "id": "A", "resolved_by": "me" })).unwrap();
+        assert_eq!(c.path, "/designer/v1/targets/A/retry");
+    }
+
+    #[test]
     fn an_id_cannot_invent_a_route_segment() {
         let c = route("target_inspect", &json!({ "id": "../../rules/r1/promote" })).unwrap();
         assert_eq!(

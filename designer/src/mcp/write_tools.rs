@@ -234,7 +234,7 @@ pub(super) fn tool_closure_reap(ctx: &Context<'_>, args: &Value) -> Result<Value
 
 pub(crate) fn tool_target_abandon(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let resolved_by = arg_string(args, "resolved_by")?;
-    target_abandon_as(ctx, args, &resolved_by)
+    super::for_each_item(args, "id", "ids", |a| target_abandon_as(ctx, a, &resolved_by))
 }
 
 /// `resolved_by` is an argument over MCP and the token sub over designer-api; one cascade for both.
@@ -277,6 +277,10 @@ pub(crate) fn target_abandon_as(
 }
 
 pub(super) fn tool_target_retry(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    super::for_each_item(args, "id", "ids", |a| target_retry_one(ctx, a))
+}
+
+fn target_retry_one(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let id_str = arg_string(args, "id")?;
     let resolved_by = arg_string(args, "resolved_by")?;
     let id = TargetId::from(id_str.as_str());

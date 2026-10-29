@@ -254,6 +254,51 @@ fn arg_string(args: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("missing {key:?} argument"))
 }
 
+/// Items one bulk call takes at most.
+pub(crate) const BULK_MAX: usize = 500;
+
+/// Run a one-item tool over `args[many]` when it is given, else once over
+/// `args` as it is. Each item gets `args` with `one` set to it and `many`
+/// removed; one item's failure does not stop the rest. A success keeps its
+/// answer, except that a `target` object shrinks to its state.
+pub(crate) fn for_each_item(
+    args: &Value,
+    one: &str,
+    many: &str,
+    mut f: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let Some(items) = args.get(many) else {
+        return f(args);
+    };
+    let items = items.as_array().ok_or_else(|| format!("{many} must be an array of strings"))?;
+    if args.get(one).is_some() {
+        return Err(format!("give {one} or {many}, not both"));
+    }
+    if items.is_empty() || items.len() > BULK_MAX {
+        return Err(format!("{many} takes 1 to {BULK_MAX} items, got {}", items.len()));
+    }
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for item in items {
+        let mut a = args.clone();
+        if let Some(o) = a.as_object_mut() {
+            o.remove(many);
+            o.insert(one.into(), item.clone());
+        }
+        match f(&a) {
+            Ok(mut v) => {
+                if let Some(state) = v.get("target").and_then(|t| t.get("state")).cloned() {
+                    v["target"] = state;
+                }
+                v[one] = item.clone();
+                done.push(v);
+            }
+            Err(e) => failed.push(json!({ one: item, "error": e })),
+        }
+    }
+    Ok(json!({ "done": done.len(), "failed": failed.len(), "errors": failed, "results": done }))
+}
+
 fn opt_arg_string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
 }

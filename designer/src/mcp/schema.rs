@@ -267,29 +267,31 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "target_abandon",
                 "description":
-                    "Mark one target abandoned. Resolves any open block on the target with the given `reason`; refuses to act on targets already in terminal state (abandoned / promoted).",
+                    "Mark a target abandoned. Resolves any open block on the target with the given `reason`; refuses to act on targets already in terminal state (abandoned / promoted). Its build leaves the closure store and dependents built against it are reopened or un-staged (reopened_dependents, reverted_dependents). Give `id` for one target or `ids` (up to 500) for many: each is abandoned as if alone, one refusal does not stop the rest, and the answer is done and failed counts, `errors` ({id, error}) and `results`, each with `target` cut to its new state.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id":     { "type": "string" },
+                        "ids":    { "type": "array", "items": { "type": "string" } },
                         "reason": { "type": "string" },
                         "resolved_by": { "type": "string" }
                     },
-                    "required": ["id", "reason", "resolved_by"],
+                    "required": ["reason", "resolved_by"],
                     "additionalProperties": false
                 }
             },
             {
                 "name": "target_retry",
                 "description":
-                    "Operator-initiated retry: any open block is resolved with 'retry'; the target returns to building so designer's loop picks it up. Refuses to act on targets in a terminal state (promoted / abandoned).",
+                    "Operator-initiated retry: any open block is resolved with 'retry'; the target returns to building so designer's loop picks it up. Refuses to act on targets in a terminal state (promoted / abandoned). Give `id` for one target or `ids` (up to 500) for many, answered as target_abandon answers `ids`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id":          { "type": "string" },
+                        "ids":         { "type": "array", "items": { "type": "string" } },
                         "resolved_by": { "type": "string" }
                     },
-                    "required": ["id", "resolved_by"],
+                    "required": ["resolved_by"],
                     "additionalProperties": false
                 }
             },
@@ -316,6 +318,7 @@ pub(crate) fn tools_list_result() -> Value {
                     "type": "object",
                     "properties": {
                         "name":            { "type": "string" },
+                        "names":           { "type": "array", "items": { "type": "string" }, "description": "re-file many recipes from the same registry into the same closure, in place of name; answered as target_abandon answers `ids`. description/homepage/summary then apply to every one, so leave them out" },
                         "registry":        { "type": "string" },
                         "closure":         { "type": "string" },
                         "no_release_bump": { "type": "boolean" },
@@ -325,7 +328,7 @@ pub(crate) fn tools_list_result() -> Value {
                         "origin":          { "type": "string" },
                         "cause":           { "type": "string" }
                     },
-                    "required": ["name", "registry", "closure"],
+                    "required": ["registry", "closure"],
                     "additionalProperties": false
                 }
             },
