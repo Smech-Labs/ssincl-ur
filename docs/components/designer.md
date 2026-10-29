@@ -500,7 +500,7 @@ counted as untrusted. A local settled row is never overwritten.
 
 ## Design journal schema
 
-`SCHEMA_VERSION` is 27 (migrations `0001`..`0027` in
+`SCHEMA_VERSION` is 28 (migrations `0001`..`0028` in
 `designer/migrations/`). SQLite, WAL mode, FK on. ULIDs everywhere so rows sort
 chronologically without join gymnastics. A journal migrated past the
 binary's `SCHEMA_VERSION` is refused at open (`SchemaTooNew`), so a
@@ -539,6 +539,9 @@ Migrations since `0016`, in order:
 - `0026` `closures.created_by`: the token sub that created the closure;
   a Submitter may write only into its own (see `docs/design/rbac.md`).
 - `0027`: drops the rule and suggestion machinery (below).
+- `0028`: one-time backfill abandoning targets a withdrawn proposal left
+  in `proposed`, in active and paused closures; a withdrawal now
+  abandons its target itself.
 
 `0027` dropped the rule and suggestion machinery: the
 `knowledge_rules`, `rule_applications`, `seed_suggestions` and

@@ -29,7 +29,7 @@ use crate::id::*;
 use crate::model::*;
 use crate::rows::*;
 
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// Budget class [`Journal::refund_attempt`] moves an attempt into. Kept out
 /// of every configured class so the budget gate never counts it.
@@ -66,6 +66,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (25, include_str!("../migrations/0025_license_scan_hint.sql")),
     (26, include_str!("../migrations/0026_closure_created_by.sql")),
     (27, include_str!("../migrations/0027_drop_rules_and_suggestions.sql")),
+    (28, include_str!("../migrations/0028_abandon_withdrawn_proposed_targets.sql")),
 ];
 
 /// Per-connection settings. `0001` carries the same lines for a
@@ -4627,6 +4628,41 @@ mod tests {
     /// before this commit left behind. The forward fix only helps abandons
     /// that happen from now on; this is what clears the 234 already on disk.
     #[test]
+    fn migration_0028_abandons_targets_a_withdrawal_left_proposed() {
+        let j = open();
+        let c = seed_closure(&j);
+        let (stuck, withdrawn) = seed_proposed_target(&j, &c, "attr");
+        let (live, _keep) = seed_proposed_target(&j, &c, "acl");
+        // What a pre-fix withdrawal left: the proposal withdrawn, the target
+        // still proposed.
+        j.conn
+            .execute(
+                "UPDATE proposals SET state = 'withdrawn' WHERE id = ?1",
+                rusqlite::params![withdrawn],
+            )
+            .unwrap();
+        let other = j
+            .insert_closure(&crate::rows::NewClosure { name: "shipped".into(), spec_path: String::new() })
+            .unwrap();
+        let (old, old_p) = seed_proposed_target(&j, &other, "zlib");
+        j.conn
+            .execute("UPDATE proposals SET state = 'withdrawn' WHERE id = ?1", rusqlite::params![old_p])
+            .unwrap();
+        j.conn
+            .execute("UPDATE closures SET state = 'abandoned' WHERE id = ?1", rusqlite::params![other])
+            .unwrap();
+
+        let (_, sql) = MIGRATIONS.iter().find(|(v, _)| *v == 28).unwrap();
+        j.conn.execute_batch(sql).unwrap();
+        let state = |t: &TargetId| j.get_target(t).unwrap().unwrap().state;
+        assert_eq!(state(&stuck), TargetState::Abandoned);
+        assert_eq!(state(&live), TargetState::Proposed, "a live proposal keeps its target");
+        assert_eq!(state(&old), TargetState::Proposed, "a terminal closure is left alone");
+        j.conn.execute_batch(sql).unwrap();
+        assert_eq!(state(&stuck), TargetState::Abandoned);
+    }
+
+    #[test]
     fn migration_0023_withdraws_already_stranded_proposals() {
         let j = open();
         let c = seed_closure(&j);
@@ -4984,12 +5020,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_seven() {
+    fn schema_version_is_twenty_eight() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(27));
+        assert_eq!(j.schema_version().unwrap(), Some(28));
     }
 
     #[test]
