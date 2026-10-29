@@ -1398,11 +1398,13 @@ pub fn render_recipe(
         ),
     };
     let mut source = toml::value::Table::new();
-    // Members share the app tarball (`ur`) and `[build] subdir` picks the crate.
-    source.insert("name".into(), s(if plan.is_internal() { "ur" } else { "main" }));
+    // Everything built from the app tarball names it `ur`; a member's
+    // `[build] subdir` picks its crate, and a root at the workspace root
+    // has none.
+    source.insert("name".into(), s(if plan.needs_app_source() { "ur" } else { "main" }));
     source.insert("url".into(), s(&url));
     source.insert("sha256".into(), s(&sha));
-    if !plan.is_internal() {
+    if !plan.needs_app_source() {
         source.insert("unpack_to".into(), s("."));
     }
 
@@ -1419,7 +1421,7 @@ pub fn render_recipe(
 
     let mut rust = toml::value::Table::new();
     // A member always states it: the whole app tarball does not tell the probe which half to build.
-    if plan.is_internal() {
+    if plan.needs_app_source() {
         rust.insert("crate_type".into(), s(if plan.is_bin { "bin" } else { "lib" }));
     } else if plan.crate_type_lib {
         rust.insert("crate_type".into(), s("lib"));
@@ -3846,6 +3848,27 @@ data = [\"/usr/share/lt\"]
         let doc: toml::Value = toml::from_str(&text).unwrap();
         assert_eq!(doc["source"].as_array().unwrap().len(), 1, "{text}");
         assert_eq!(std::fs::read_to_string(dir.join("NOTES")).unwrap(), "sidecar");
+    }
+
+    #[test]
+    fn a_single_crate_root_filed_for_the_first_time_names_the_app_tarball() {
+        // No canonical recipe, so nothing to edit: both halves render from
+        // zero, and both are built from the app tarball, which unpacks to one
+        // top-level directory -- `ur`, not a `.crate` unpacked in place.
+        let mut plan = plan_from_metadata(LT_META, &BTreeMap::new()).unwrap();
+        apply_registry_names(&mut plan, &CrateNames::empty());
+        let sha = "a".repeat(64);
+        let out = tempfile::tempdir().unwrap();
+        write_plan_recipes(&plan, out.path(), Some(("https://example.org/lt-0.0.3.tar.gz", &sha)), 1, &CrateNames::empty(), false)
+            .unwrap();
+        for (name, crate_type) in [("rust-lt", "lib"), ("lt", "bin")] {
+            let text = std::fs::read_to_string(out.path().join(name).join("recipe.toml")).unwrap();
+            let doc: toml::Value = toml::from_str(&text).unwrap();
+            let src = &doc["source"][0];
+            assert_eq!(src["name"].as_str(), Some("ur"), "{name}:\n{text}");
+            assert!(src.get("unpack_to").is_none(), "{name}:\n{text}");
+            assert_eq!(doc["rust"]["crate_type"].as_str(), Some(crate_type), "{name}:\n{text}");
+        }
     }
 
     #[test]
