@@ -1250,9 +1250,8 @@ pub fn group_cve_details(conn: &Connection, id: &GroupId) -> Result<Vec<CveDetai
     Ok(out)
 }
 
-/// List post-promotion exposure records, newest first.
-// Every non-NotAffected match, re-derived from the index: blocking ones
-// first, then the informational Unversioned tail.
+/// Every non-NotAffected match, re-derived from the index: blocking ones
+/// first, then the informational Unversioned tail.
 fn group_cve_details_v2(conn: &Connection, group: &CveGroup) -> Result<Vec<CveDetail>, Error> {
     let mut set = matches_v2(conn, &group.source_name, &group.version)?.matches;
     set.sort_by_key(|m| (!m.blocks(), m.tier, m.vuln_id.clone()));
