@@ -437,3 +437,34 @@ fn a_distro_identity_is_secondary() {
     assert_eq!(m.tier, Tier::Confirmed, "the upstream key alone decides");
     assert!(m.statements.iter().all(|s| s.identities.iter().all(|i| i.kind == IdKind::Repo)));
 }
+
+/// T4 (review 2026-10-28): NotAffected never blocks, even KEV-listed and
+/// through a distro identity; matches_v2 filters it out, so only this pins it.
+#[test]
+fn which_tiers_block() {
+    use autobuilder_cve::{IdentityRef, SourceStatement, Statement, VulnMatch};
+    let m = |tier, kev, kind| VulnMatch {
+        vuln_id: "CVE-2026-50".into(),
+        cve_ids: Vec::new(),
+        tier,
+        fixed: None,
+        statements: vec![SourceStatement {
+            source: "nvd".into(),
+            statement: Statement::Affected,
+            range: String::new(),
+            fix: None,
+            identities: vec![IdentityRef { kind, key: "k".into(), state: IdentityState::Confirmed }],
+        }],
+        cvss: 9.0,
+        kev,
+        summary: None,
+    };
+    for kev in [false, true] {
+        for kind in [IdKind::Cpe, IdKind::Distro] {
+            assert!(!m(Tier::NotAffected, kev, kind).blocks());
+            assert!(m(Tier::Confirmed, kev, kind).blocks());
+            assert!(m(Tier::Conflicting, kev, kind).blocks());
+            assert_eq!(m(Tier::Unversioned, kev, kind).blocks(), kev || kind == IdKind::Distro);
+        }
+    }
+}
