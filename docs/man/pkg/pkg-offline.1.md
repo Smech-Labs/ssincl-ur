@@ -103,6 +103,10 @@ confirmation prompt and the same triggers as a normal pkg-upgrade(1).
 Nothing gets extracted to disk. The payloads are served from the bundle in
 memory, so the system doesn't slowly fill up with superseded builds.
 
+The bundle has to be a regular file. Its size bounds how far it may expand
+while it's read, so a pipe, `<(...)` or a raw device is refused; copy it to a
+file first.
+
 A name the bundle doesn't carry is left alone, and not reported as held:
 missing from a delta means unchanged. A name the bundle carries but this
 system never installed is only pulled in when something that converges needs

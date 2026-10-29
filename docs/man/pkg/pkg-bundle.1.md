@@ -97,7 +97,9 @@ pkg-autoremove(1) see those packages afterwards.
 
 The bundle is its own index and its own payload store, both held in memory.
 Nothing is written to a repository directory, and the machine doesn't need any
-repository configured to accept one.
+repository configured to accept one. It has to be a regular file: its size
+bounds how far it may expand while it's read, so a pipe or a raw device is
+refused.
 
 Every manifest states its package name and its subpackage separately, so the
 names come straight out of the bundle. Each name is installed as its runtime

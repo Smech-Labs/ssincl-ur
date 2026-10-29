@@ -626,14 +626,24 @@ pub(crate) fn open_verified_bundle(
     path: &std::path::Path,
     trust: &BundleTrust,
 ) -> Result<(pkg_resolve::RepoIndex, PayloadBlobs), Error> {
-    let f = std::fs::File::open(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let len = f
-        .metadata()
-        .map_err(|source| Error::Io { path: path.to_path_buf(), source })?
-        .len();
+    let io = |source| Error::Io { path: path.to_path_buf(), source };
+    // Before the open, so a FIFO with no writer is refused instead of
+    // blocking; after it, so what was opened is what was checked.
+    let not_a_file = || {
+        Error::Bundle(format!(
+            "{} is not a regular file; copy the bundle to a file first: its size bounds how far it may expand",
+            path.display()
+        ))
+    };
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_a_file());
+    }
+    let f = std::fs::File::open(path).map_err(io)?;
+    let md = f.metadata().map_err(io)?;
+    if !md.is_file() {
+        return Err(not_a_file());
+    }
+    let len = md.len();
     let p = verbose::phase(format!("read {}", path.display()));
     // Everything is buffered before a signature is checked, so the caps must
     // follow the file, not the format's 64 GiB ceiling: a few KiB of zstd
@@ -756,6 +766,25 @@ pub(crate) fn verify_manifests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F2 (review 2026-10-27): a FIFO or device has st_size 0, so its
+    /// expansion cap fell to 256 MiB and a large bundle failed partway with
+    /// a size error that named nothing.
+    #[test]
+    fn a_bundle_that_is_not_a_regular_file_is_refused_up_front() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("bundle");
+        rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0)
+            .unwrap();
+        let trust = BundleTrust { explicit: BTreeSet::new(), owners: BTreeMap::new(), no_verify: true };
+        for path in [fifo.as_path(), Path::new("/dev/null"), tmp.path()] {
+            match open_verified_bundle(path, &trust) {
+                Err(Error::Bundle(m)) => assert!(m.contains("is not a regular file"), "{m}"),
+                Err(e) => panic!("{}: {e}", path.display()),
+                Ok(_) => panic!("{}: opened", path.display()),
+            }
+        }
+    }
 
     #[test]
     fn export_path_treats_a_directory_as_one_and_a_file_as_one() {
