@@ -205,8 +205,9 @@ fn row_state(
 
 /// Write a `derived` or `proposed` identity. Refused when the key is
 /// `confirmed` or `rejected` for the package: only a curator undoes a
-/// curator. Re-proposing an existing derived/proposed row replaces its
-/// state and basis. Returns the stored row.
+/// curator. A `proposed` over a `derived` row is refused too: it would drop
+/// that row's matches. Otherwise the existing row's state and basis are
+/// replaced. Returns the stored row.
 pub fn propose_identity(
     conn: &Connection,
     source_name: &str,
@@ -221,15 +222,38 @@ pub fn propose_identity(
     }
     require_text("basis", basis)?;
     let key = checked_key(source_name, kind, key)?;
-    if let Some(cur @ (IdentityState::Confirmed | IdentityState::Rejected)) =
-        row_state(conn, source_name, kind, &key)?
-    {
-        return Err(invalid(
-            source_name,
-            format!("{} {key} is {}; only a curator changes it", kind.as_str(), cur.as_str()),
-        ));
+    let refused = |cur: IdentityState| {
+        let why = if cur == IdentityState::Derived {
+            "a proposal cannot demote it"
+        } else {
+            "only a curator changes it"
+        };
+        invalid(source_name, format!("{} {key} is {}; {why}", kind.as_str(), cur.as_str()))
+    };
+    let blocks = |cur: IdentityState| {
+        matches!(cur, IdentityState::Confirmed | IdentityState::Rejected)
+            || (cur == IdentityState::Derived && state == IdentityState::Proposed)
+    };
+    if let Some(cur) = row_state(conn, source_name, kind, &key)?.filter(|c| blocks(*c)) {
+        return Err(refused(cur));
     }
-    upsert(conn, source_name, kind, &key, state, basis, set_by)
+    // The same rule in SQL, so a row another writer changed after the read
+    // is not overwritten.
+    let wrote = conn.execute(
+        &format!(
+            "INSERT INTO cve_pkg_identity (source_name, id_kind, id_key, state, basis, set_by, set_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW})
+             ON CONFLICT(source_name, id_kind, id_key)
+             DO UPDATE SET state=?4, basis=?5, set_by=?6, set_at={NOW}
+             WHERE state = 'proposed' OR (state = 'derived' AND ?4 = 'derived')"
+        ),
+        params![source_name, kind.as_str(), key, state.as_str(), basis.trim(), set_by],
+    )?;
+    if wrote == 0 {
+        let cur = row_state(conn, source_name, kind, &key)?.unwrap_or(IdentityState::Rejected);
+        return Err(refused(cur));
+    }
+    stored(conn, source_name, kind, &key)
 }
 
 /// Delete the package's `proposed` rows written by `set_by` whose
@@ -293,6 +317,10 @@ fn upsert(
         ),
         params![source_name, kind.as_str(), key, state.as_str(), basis.trim(), set_by],
     )?;
+    stored(conn, source_name, kind, key)
+}
+
+fn stored(conn: &Connection, source_name: &str, kind: IdKind, key: &str) -> Result<PkgIdentity, Error> {
     Ok(identities_for(conn, source_name)?
         .into_iter()
         .find(|i| i.kind == kind && i.key == key)

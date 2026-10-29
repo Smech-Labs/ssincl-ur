@@ -2,8 +2,8 @@
 //! identity states, and verdict stickiness across the cutover.
 
 use autobuilder_cve::{
-    Coverage, CveStatus, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
-    get_group, group_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
+    Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
+    get_group, group_for, identities_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -147,6 +147,31 @@ fn a_derived_identity_matches_and_is_labelled_unconfirmed() {
     assert_eq!(set.coverage, Coverage::Derived);
     assert_eq!(set.matches[0].tier, Tier::Confirmed);
     assert!(!set.matches[0].statements[0].identity_confirmed());
+}
+
+/// S1 (review 2026-10-28): a submitter's proposal over a derived row
+/// demoted it, dropped its matches and let the gate pass.
+#[test]
+fn a_proposal_cannot_demote_a_derived_identity() {
+    let conn = journal();
+    propose_identity(&conn, "foo", IdKind::Cpe, "acme:foo", IdentityState::Derived, "two facts", "w")
+        .unwrap();
+    vuln(&conn, "CVE-2026-9", "PUBLISHED", 9.0);
+    ev(&conn, "CVE-2026-9", "nvd", "cpe", "acme:foo", "affected", None, Some("2.0"));
+    let e = propose_identity(&conn, "foo", IdKind::Cpe, "acme:foo", IdentityState::Proposed, "x", "agent");
+    assert!(matches!(&e, Err(Error::InvalidIdentity { message, .. }) if message.contains("cannot demote")), "{e:?}");
+    let row = &identities_for(&conn, "foo").unwrap()[0];
+    assert_eq!((row.state, row.set_by.as_str()), (IdentityState::Derived, "w"));
+    let set = matches_v2(&conn, "foo", "1.0").unwrap();
+    assert_eq!((set.coverage, set.matches.len()), (Coverage::Derived, 1));
+
+    let row = propose_identity(&conn, "foo", IdKind::Cpe, "acme:foo", IdentityState::Derived, "again", "w")
+        .unwrap();
+    assert_eq!((row.state, row.basis.as_str()), (IdentityState::Derived, "again"));
+    propose_identity(&conn, "foo", IdKind::Cna, "acme/foo", IdentityState::Proposed, "name", "agent").unwrap();
+    let row = propose_identity(&conn, "foo", IdKind::Cna, "acme/foo", IdentityState::Derived, "two facts", "w")
+        .unwrap();
+    assert_eq!(row.state, IdentityState::Derived);
 }
 
 #[test]
