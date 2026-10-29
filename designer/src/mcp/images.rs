@@ -141,4 +141,22 @@ mod tests {
         let v = call_with_ctx(&ctx, "closure_images_gc", json!({ "name": "gnome", "keep": -1 }));
         assert!(tool_text(&v).contains("non-negative"), "{v}");
     }
+
+    /// T5 (review 2026-10-27): a missing argument and a context without a
+    /// data dir are named, not panicked on.
+    #[test]
+    fn image_tools_name_a_missing_argument_and_data_dir() {
+        let j = fresh();
+        seed_closure(&j, "gnome");
+        let v = call(&j, "closure_images", json!({ "name": "gnome" }));
+        assert!(tool_text(&v).contains("need a data dir"), "{v}");
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = submit_ctx(&j, tmp.path());
+        for (tool, key) in [("closure_images", "name"), ("closure_image_inspect", "build_id")] {
+            let args = json!({ "name": "gnome", "composition": "live-usb" });
+            let args = if key == "name" { json!({}) } else { args };
+            let v = call_with_ctx(&ctx, tool, args);
+            assert!(tool_text(&v).contains(&format!("missing string argument {key:?}")), "{tool}: {v}");
+        }
+    }
 }

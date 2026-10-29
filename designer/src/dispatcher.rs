@@ -723,6 +723,64 @@ mod tests {
         assert!(s.contains("\"stage_repo\":\"Common\""), "{s}");
     }
 
+    /// T5 (review 2026-10-27): closure_images' ComposeService adapters
+    /// reach the right route through a LiveDispatcher, and a composition
+    /// refusal keeps 404/422 but maps anything else to 502.
+    #[test]
+    fn compose_service_adapters_hit_their_routes() {
+        use crate::closure_images::{ComposeService, LiveDispatcher, Refusal};
+        let tmp = tempdir().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let rx = stub(
+            socket.clone(),
+            vec![
+                ok_with(r#"[{"name":"live-usb"}]"#),
+                ok_with(r#"{"name":"live-usb"}"#),
+                err_response(404, "no composition"),
+                err_response(500, "broke"),
+                accepted_with(r#"{"run_id":"01RUN"}"#),
+                ok_with(r#"{"removed":[]}"#),
+                ok_with(&format!("[{}]", sample_job("succeeded"))),
+            ],
+        );
+        let live = LiveDispatcher {
+            socket: socket.display().to_string(),
+            token: crate::config::TokenSource::Inline { token: "tok".into() },
+        };
+        let sent = || String::from_utf8(rx.recv().unwrap()).unwrap();
+        assert_eq!(live.compositions().unwrap()[0]["name"], "live-usb");
+        assert!(sent().starts_with("GET /api/v1/compositions HTTP/1.1\r\n"));
+        assert_eq!(live.composition("live-usb").unwrap()["name"], "live-usb");
+        assert!(sent().starts_with("GET /api/v1/compositions/live-usb HTTP/1.1\r\n"));
+        assert_eq!(live.composition("x").unwrap_err(), Refusal { status: 404, message: "no composition".into() });
+        sent();
+        let e = live.composition("y").unwrap_err();
+        assert_eq!(e.status, 502);
+        assert!(e.message.starts_with("dispatcher composition \"y\": "), "{}", e.message);
+        sent();
+        let req = ComposeRequest { closure: Some("c".into()), closure_store: Some("/s".into()), stage_repo: None, patch: None };
+        assert_eq!(live.compose("live-usb", &req).unwrap(), "01RUN");
+        assert!(sent().starts_with("POST /api/v1/compositions/live-usb/compose HTTP/1.1\r\n"));
+        let gc = autobuilder_api::ClosureImagesGcRequest {
+            closure_store: "/s".into(),
+            composition: None,
+            build_id: None,
+            keep: Some(1),
+        };
+        assert_eq!(live.gc(&gc).unwrap(), serde_json::json!({ "removed": [] }));
+        assert!(sent().starts_with("POST /api/v1/closure-images/gc HTTP/1.1\r\n"));
+        let jobs = live.run_jobs("01RUN").unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert!(sent().starts_with("GET /api/v1/jobs?run_id=01RUN HTTP/1.1\r\n"));
+
+        let empty = LiveDispatcher {
+            socket: socket.display().to_string(),
+            token: crate::config::TokenSource::Inline { token: String::new() },
+        };
+        assert!(empty.compositions().unwrap_err().contains("token is empty"));
+        assert_eq!(empty.composition("x").unwrap_err().status, 502);
+    }
+
     #[test]
     fn malformed_dispatcher_replies_surface_as_errors() {
         let tmp = tempdir().unwrap();
