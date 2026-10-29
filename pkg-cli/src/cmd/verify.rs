@@ -23,7 +23,7 @@ pub(crate) struct Line {
 }
 
 pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
     let installed = crate::common::subpkg::installed_ids(&state);
     let (wanted, skipped) = if args.all {
         (installed.clone(), Vec::new())

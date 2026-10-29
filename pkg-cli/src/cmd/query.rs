@@ -5,7 +5,7 @@ use crate::cmd::{Ctx, Error};
 use crate::common::subpkg::expand_installed;
 
 pub fn run(ctx: &Ctx, args: QueryArgs) -> Result<(), Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
     // A bare name reports every installed subpkg of it. Nothing is filtered:
     // query is introspection, so hiding an installed debug subpkg would lie.
     let installed = crate::common::subpkg::installed_ids(&state);

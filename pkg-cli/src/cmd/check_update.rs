@@ -58,8 +58,7 @@ fn installed_nvrs(
     ctx: &Ctx,
     names: &[String],
 ) -> Result<Installed, Error> {
-    let state = pkg_state::open_readonly(&ctx.state_root)
-        .map_err(Error::from)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
     let wanted: BTreeSet<&str> = names.iter().map(|s| s.as_str()).collect();
     let mut out = Installed::new();
     for (id, m) in state.list() {
@@ -142,7 +141,7 @@ fn exact_rows(
 ) -> Result<(Vec<Row>, crate::common::chain::RepoChain), Error> {
     let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let mut goals = Vec::new();
     for (id, _) in state.list() {
         let id = PackageId::new(id.name.clone(), id.subpkg.clone());

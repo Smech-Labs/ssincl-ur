@@ -41,8 +41,7 @@ use crate::common::{chain, payload_store_for, progress, units, verbose};
 
 pub fn export_pins(ctx: &Ctx, args: OfflineExportPinsArgs) -> Result<(), Error> {
     // Read-only, so this works unprivileged: an inventory is not a change.
-    let state = pkg_state::open_readonly(&ctx.state_root)
-        .map_err(Error::from)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
     let hostname = args
         .hostname
         .map(|h| crate::common::offline_pins::sanitize(&h))
@@ -425,7 +424,7 @@ fn report_empty(ctx: &Ctx, pins: &PinsFile) {
 // ---------------------------------------------------------------- leg 3: A
 
 pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
+    let state = pkg_state::open(&ctx.state_root)?;
     let installed = crate::common::subpkg::installed_ids(&state);
     // The keys that signed what this system already runs. Deriving them here
     // rather than reading them back out of the pins file is the whole trick:

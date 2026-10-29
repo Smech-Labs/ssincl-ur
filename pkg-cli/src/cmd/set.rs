@@ -100,7 +100,7 @@ impl Installed {
 
 fn installed_state(ctx: &Ctx) -> Result<Installed, Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let roots: BTreeSet<String> = state.roots().sets().map(str::to_string).collect();
     let packages: BTreeSet<String> = state.list().map(|(id, _)| id.name.clone()).collect();
     let ids: BTreeSet<String> = state.list().map(|(id, _)| id.to_string()).collect();

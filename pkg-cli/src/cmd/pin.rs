@@ -15,7 +15,7 @@ pub fn pin(ctx: &Ctx, args: PinArgs) -> Result<(), Error> {
     let pins = local_pins::load_for(ctx)?;
     drop_stale(&pins);
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let mut local = local_pins::read_file(&ctx.pins_dir, LOCAL_FILE)?;
     let mut done = Vec::new();
     for name in &args.names {

@@ -15,7 +15,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
 
     let state: State =
-        pkg_state::open(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open(&ctx.state_root)?;
     let UpgradeGoals {
         goals,
         orphaned,
@@ -363,8 +363,7 @@ pub(crate) fn apply_goals_with(
         options.context = c.clone();
     }
     let result = engine
-        .apply_with(plan, options)
-        .map_err(Error::from)?;
+        .apply_with(plan, options)?;
     drop(engine);
     // The transaction is committed whatever the caller's check says, so its
     // result, triggers, history and reclaim all still happen; the check's

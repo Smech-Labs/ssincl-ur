@@ -26,8 +26,8 @@ pub fn run(ctx: &Ctx, args: RollbackArgs) -> Result<(), Error> {
 /// directory; the binary always passes `/`.
 pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> Result<(), Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
-    let h = state.history().map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
+    let h = state.history()?;
     let newest = h
         .newest()
         .ok_or_else(|| Error::State("no transaction is recorded; there is nothing to roll back".into()))?;
@@ -47,7 +47,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         )));
     }
     // Refuses a number outside what history still reaches, naming why.
-    let target = h.state_after(to).map_err(Error::from)?;
+    let target = h.state_after(to)?;
     let installed: Vec<pkg_format::Manifest> = state.list().map(|(_, m)| m.clone()).collect();
     drop(state);
 
@@ -272,7 +272,7 @@ fn pins_for(
 /// Whether the installed set is the one `want` (the state after #`to`)
 /// names; checked after the commit, so a rollback that fell short says so.
 fn reached(state_root: &Path, want: &str, to: u64) -> Result<(), Error> {
-    let state = pkg_state::open_readonly(state_root).map_err(Error::from)?;
+    let state = pkg_state::open_readonly(state_root)?;
     let live = pkg_state::state_digest(state.list().map(|(_, m)| m));
     if live != want {
         return Err(Error::Install(format!(

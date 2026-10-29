@@ -60,7 +60,7 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
 /// it is.
 fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let manifests: Vec<(PackageId, Manifest)> = state
         .list()
         .map(|(id, m)| (PackageId::new(id.name.clone(), id.subpkg.clone()), m.clone()))

@@ -67,8 +67,7 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 /// come from.
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
-    let state = pkg_state::open_readonly(&ctx.state_root)
-        .map_err(Error::from)?;
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
     let super::upgrade::UpgradeGoals { goals, skipped, .. } = super::upgrade::upgrade_goals(
         &chain,
         &state,
@@ -84,8 +83,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     // look like it needs no fetch for the wrong reason.
     let store = payload_store_uncached(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
-    let engine = pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)
-        .map_err(Error::from)?;
+    let engine = pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)?;
     verbose::timed("resolve + plan", || {
         engine.plan(&goals).map_err(Error::from)
     })

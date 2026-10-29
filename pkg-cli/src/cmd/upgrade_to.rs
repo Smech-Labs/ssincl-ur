@@ -56,7 +56,7 @@ pub fn run_at(
     let located = locate(ctx, &chain, &target)?;
 
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let installed: Vec<Manifest> = state.list().map(|(_, m)| m.clone()).collect();
     drop(state);
     let named: BTreeSet<PackageId> = located.selected.iter().map(|s| s.id.clone()).collect();
@@ -388,7 +388,7 @@ fn unsatisfied(set: &[Manifest], keep: &[Goal]) -> Vec<ResolutionError> {
 /// read of the state the transaction just wrote.
 fn check_converged(ctx: &Ctx, entries: &[Entry]) -> Result<usize, Error> {
     let state =
-        pkg_state::open_readonly(&ctx.state_root).map_err(Error::from)?;
+        pkg_state::open_readonly(&ctx.state_root)?;
     let mut have: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for (_, m) in state.list() {
         have.entry((m.package.name.clone(), m.package.subpkg.clone()))

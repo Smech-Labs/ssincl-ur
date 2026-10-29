@@ -19,7 +19,7 @@ struct Drifted {
 }
 
 pub fn run(ctx: &Ctx, args: RepairArgs) -> Result<(), Error> {
-    let state = pkg_state::open(&ctx.state_root).map_err(Error::from)?;
+    let state = pkg_state::open(&ctx.state_root)?;
     let installed = crate::common::subpkg::installed_ids(&state);
     let wanted: std::collections::BTreeSet<_> =
         expand_installed(&installed, &args.name).map_err(Error::Repair)?.into_iter().collect();
@@ -257,7 +257,7 @@ fn lock_rootfs(root: &std::path::Path) -> Result<std::fs::File, Error> {
 /// Refuse when a transaction replaced a drifted subpkg between the scan and
 /// the lock: its old payload laid over the new build would be the drift.
 fn unchanged_since_scan(state_root: &std::path::Path, drifted: &[Drifted]) -> Result<(), Error> {
-    let state = pkg_state::open_readonly(state_root).map_err(Error::from)?;
+    let state = pkg_state::open_readonly(state_root)?;
     for d in drifted {
         let (name, subpkg) = (&d.manifest.package.name, &d.manifest.package.subpkg);
         let same = state.list().any(|(id, m)| {
