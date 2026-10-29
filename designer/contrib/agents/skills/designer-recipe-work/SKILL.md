@@ -217,6 +217,8 @@ Then for one target:
 - `target_inspect id=<target>` -- the target and its attempt ladder.
 - `attempt_inspect id=<attempt>` -- the candidate-vs-canonical diff, the
   candidate dir and the verdict. It usually shows what a bump changed.
+  It carries every file listing too, so it is large for a big package;
+  for what a build installs use `attempt_payload` (step 9).
 - `attempt_log_tail id=<attempt> bytes=65536` -- the end of the build
   log, where the error usually is. Pull it in the same turn as the
   failure; do not ask whether to. Do not raise `bytes` past 65536: the
@@ -332,9 +334,16 @@ original block and your closure.
    edit the staging dir, file again at the same release. The same-name
    target reopens.
 
-9. **Check the built payload** before you report: list it with
+9. **Check the built payload** before you report:
+   `attempt_payload id=<attempt>` gives each subpackage's file count,
+   size and requires, the subpackages gained and lost against the
+   canonical build, and every path under `/etc`. `subpkg=<s>` lists one
+   subpackage's files and provides; `path=<regex>` (`\.pc$`,
+   `^/usr/lib/systemd/`) lists matching files in all of them. A
+   designer-mcp without the tool has not been redeployed; list the
+   files with
    `/local/packages/<pkg>/<version>/<release>/contents?scratch=<job_id>`
-   (the attempt's `job_id`). Confirm every subpackage you expect is
+   instead. Confirm every subpackage you expect is
    there and nothing landed where it should not: nothing under `/etc`,
    no daemon in `data` while its unit sits in `bin` (or the other way
    round), no symlink or executable stranded in `data`, and after a

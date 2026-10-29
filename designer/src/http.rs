@@ -479,6 +479,10 @@ pub fn handle_request(
             ["designer", "v1", "attempts", id] => {
                 return viewer(json!({ "id": id }), crate::mcp::tool_attempt_inspect);
             }
+            ["designer", "v1", "attempts", id, "payload"] => {
+                let a = json!({ "id": id, "subpkg": q("subpkg"), "path": q("path") });
+                return viewer(a, crate::mcp::tool_attempt_payload);
+            }
             ["designer", "v1", "attempts", id, "log"] => {
                 let a = json!({
                     "id": id, "bytes": q("bytes"), "from": q("from"), "grep": q("grep"), "context": q("context"),

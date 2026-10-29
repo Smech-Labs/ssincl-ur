@@ -568,6 +568,25 @@ pub(crate) fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Va
     }))
 }
 
+pub(crate) fn tool_attempt_payload(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let journal = ctx.journal;
+    let id_str = arg_string(args, "id")?;
+    let id = AttemptId::from(id_str.as_str());
+    let a = journal
+        .get_attempt(&id)
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let path = match super::opt_arg_string(args, "path") {
+        Some(p) => Some(regex::Regex::new(&p).map_err(|e| format!("path is not a regex: {e}"))?),
+        None => None,
+    };
+    let subpkg = super::opt_arg_string(args, "subpkg");
+    let filter = crate::proposal_diff::PayloadFilter { subpkg: subpkg.as_deref(), path: path.as_ref() };
+    let closure_registry = closure_registry_for_target(journal, &a.target_id);
+    let roots = diff_roots(ctx, closure_registry.as_deref());
+    crate::proposal_diff::build_attempt_payload(journal, &roots, &id, &filter).map_err(|e| e.to_string())
+}
+
 pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
     const DEFAULT_BYTES: u64 = 4096;

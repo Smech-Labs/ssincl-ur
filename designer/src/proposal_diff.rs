@@ -275,12 +275,16 @@ pub struct ProposalInfo {
     pub decision_note: Option<String>,
 }
 
-/// Build the diff for a single attempt.
-pub fn build_attempt_diff(
-    journal: &Journal,
-    roots: &DiffRoots<'_>,
-    attempt_id: &AttemptId,
-) -> Result<AttemptDiff, DiffError> {
+/// An attempt with the rows and paths every view of its build reads.
+struct Located {
+    attempt: crate::rows::Attempt,
+    target: crate::rows::Target,
+    closure_name: String,
+    canonical_dir: Option<PathBuf>,
+    kind: &'static str,
+}
+
+fn locate(journal: &Journal, roots: &DiffRoots<'_>, attempt_id: &AttemptId) -> Result<Located, DiffError> {
     let attempt = journal
         .get_attempt(attempt_id)
         .map_err(sqlite)?
@@ -293,6 +297,45 @@ pub fn build_attempt_diff(
         .get_closure(&target.closure_id)
         .map_err(sqlite)?;
     let closure_name = closure.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+    let canonical_dir = roots
+        .canonical_root
+        .map(|r| r.join("recipes").join(&target.name));
+    let kind = match canonical_dir.as_deref() {
+        Some(d) if d.is_dir() => "update",
+        _ => "new",
+    };
+    Ok(Located { attempt, target, closure_name, canonical_dir, kind })
+}
+
+/// The attempt's build and its baseline, as [`resolve_sides`] finds them.
+fn located_sides(roots: &DiffRoots<'_>, l: &Located) -> Option<BuildSides> {
+    // The closure member's build publishes into
+    // <closures_dir>/<closure_name>/store keyed by N-V-R; prefer it
+    // for the "new" side over the per-job scratch dir.
+    let closure_store = roots
+        .closures_dir
+        .filter(|_| !l.closure_name.is_empty())
+        .map(|d| d.join(&l.closure_name).join("store"));
+    resolve_sides(
+        roots.stage_root,
+        roots.scratch_root,
+        closure_store.as_deref(),
+        l.attempt.job_id.as_deref(),
+        &l.target.name,
+        Path::new(&l.attempt.recipe_path),
+        l.canonical_dir.as_deref().filter(|_| l.kind == "update"),
+    )
+}
+
+/// Build the diff for a single attempt.
+pub fn build_attempt_diff(
+    journal: &Journal,
+    roots: &DiffRoots<'_>,
+    attempt_id: &AttemptId,
+) -> Result<AttemptDiff, DiffError> {
+    let l = locate(journal, roots, attempt_id)?;
+    let sides = located_sides(roots, &l);
+    let Located { attempt, target, closure_name, canonical_dir, kind } = l;
 
     // Provenance: ordinal within the target's chronological attempts.
     let all = journal
@@ -322,13 +365,6 @@ pub fn build_attempt_diff(
     };
 
     // Classification + destination.
-    let canonical_dir = roots
-        .canonical_root
-        .map(|r| r.join("recipes").join(&target.name));
-    let kind = match canonical_dir.as_deref() {
-        Some(d) if d.is_dir() => "update",
-        _ => "new",
-    };
     let destination = Destination {
         registry: roots.registry_name.map(|s| s.to_string()),
         recipe_dest: canonical_dir.as_ref().map(|d| d.display().to_string()),
@@ -340,22 +376,6 @@ pub fn build_attempt_diff(
     let candidate_dir = PathBuf::from(&attempt.recipe_path);
     let recipe = build_recipe_diff(&candidate_dir, canonical_dir.as_deref());
 
-    // The closure member's build publishes into
-    // <closures_dir>/<closure_name>/store keyed by N-V-R; prefer it
-    // for the "new" side over the per-job scratch dir.
-    let closure_store = roots
-        .closures_dir
-        .filter(|_| !closure_name.is_empty())
-        .map(|d| d.join(&closure_name).join("store"));
-    let sides = resolve_sides(
-        roots.stage_root,
-        roots.scratch_root,
-        closure_store.as_deref(),
-        attempt.job_id.as_deref(),
-        &target.name,
-        &candidate_dir,
-        canonical_dir.as_deref().filter(|_| kind == "update"),
-    );
     let contents = sides.as_ref().map(build_package_contents_diff);
     let subpackages = sides
         .as_ref()
@@ -375,6 +395,121 @@ pub fn build_attempt_diff(
         subpackages,
         proposal: None,
     })
+}
+
+/// What [`build_attempt_payload`] lists file by file. With neither set it
+/// answers the per-subpackage summary only.
+#[derive(Default)]
+pub struct PayloadFilter<'a> {
+    /// List this subpackage's files and provides.
+    pub subpkg: Option<&'a str>,
+    /// List the files, in every subpackage, whose path matches.
+    pub path: Option<&'a regex::Regex>,
+}
+
+/// File lines [`build_attempt_payload`] returns at most.
+pub const PAYLOAD_FILES_MAX: usize = 500;
+
+/// What an attempt's build installs, sized for reading in a conversation:
+/// per subpackage its file count, bytes and requires; the subpackages
+/// gained and lost against the canonical build; anything under `/etc`;
+/// file and dependency change counts. Files are listed only through
+/// `filter`. The same build [`build_attempt_diff`] reads, without the
+/// recipe diff, mutation chain and full listings that make it large.
+pub fn build_attempt_payload(
+    journal: &Journal,
+    roots: &DiffRoots<'_>,
+    attempt_id: &AttemptId,
+    filter: &PayloadFilter<'_>,
+) -> Result<serde_json::Value, DiffError> {
+    use serde_json::json;
+    let l = locate(journal, roots, attempt_id)?;
+    let mut out = json!({
+        "attempt_id": l.attempt.id,
+        "target_name": l.target.name,
+        "verdict": l.attempt.verdict.map(|v| v.as_str()),
+        "kind": l.kind,
+    });
+    let Some(sides) = located_sides(roots, &l) else {
+        out["note"] = json!(
+            "no build of this attempt's N-V-R is published in the closure store, its job's scratch dir \
+             or the stage repo: it has not passed, or its closure was reaped"
+        );
+        return Ok(out);
+    };
+    let diff = build_package_contents_diff(&sides);
+
+    let mut subpackages = Vec::new();
+    let mut etc = Vec::new();
+    let mut files = Vec::new();
+    let mut files_total = 0usize;
+    for m in &sides.new_metas {
+        let Some(man) = &m.manifest else {
+            subpackages.push(json!({ "subpkg": m.subpkg, "arch": m.arch, "note": "pkg-meta too large to read" }));
+            continue;
+        };
+        let requires: Vec<String> = man
+            .deps
+            .requires
+            .iter()
+            .map(|(c, v)| if v.is_empty() { c.to_string() } else { format!("{c} {v}") })
+            .collect();
+        let bytes: u64 = man.files.iter().filter_map(entry_size).sum();
+        let mut row = json!({
+            "subpkg": m.subpkg, "arch": m.arch, "files": man.files.len(), "bytes": bytes,
+            "requires": requires, "provides": man.deps.provides.len(),
+        });
+        let whole = filter.subpkg == Some(m.subpkg.as_str());
+        if whole {
+            row["provides"] = json!(man.deps.provides.keys().map(|c| c.to_string()).collect::<Vec<_>>());
+        }
+        subpackages.push(row);
+        let width = m.subpkg.len().max(4);
+        for e in &man.files {
+            if e.path() == "/etc" || e.path().starts_with("/etc/") {
+                etc.push(format!("{} {}", m.subpkg, e.path()));
+            }
+            if whole || filter.path.is_some_and(|r| r.is_match(e.path())) {
+                files_total += 1;
+                if files.len() < PAYLOAD_FILES_MAX {
+                    files.push(pkg_format::contents::render_entry(&m.subpkg, e, width));
+                }
+            }
+        }
+    }
+
+    // A changed file is a -/+ pair on one path; count it once.
+    let signs = diff.rows.iter().fold(BTreeMap::<&str, (bool, bool)>::new(), |mut acc, r| {
+        let e = acc.entry(r.path.as_str()).or_default();
+        if r.sign == "-" { e.0 = true } else { e.1 = true }
+        acc
+    });
+    let count = |want: (bool, bool)| signs.values().filter(|s| **s == want).count();
+    let deps: Vec<String> = diff
+        .deps
+        .iter()
+        .map(|d| {
+            let c = d.constraint.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" {c}")).unwrap_or_default();
+            format!("{}{} {} {}{c}", d.sign, d.subpkg, d.relation, d.capability)
+        })
+        .collect();
+
+    out["new_nvr"] = json!(diff.new_nvr);
+    out["baseline_nvr"] = json!(diff.baseline_nvr);
+    out["subpkgs_added"] = json!(diff.subpkgs_added);
+    out["subpkgs_removed"] = json!(diff.subpkgs_removed);
+    out["subpackages"] = json!(subpackages);
+    out["etc"] = json!(etc);
+    out["file_changes"] = json!({
+        "added": count((false, true)), "removed": count((true, false)), "changed": count((true, true)),
+    });
+    out["dep_changes"] = json!(deps);
+    if filter.subpkg.is_some() || filter.path.is_some() {
+        out["files"] = json!(files);
+        out["files_total"] = json!(files_total);
+        out["truncated"] = json!(files_total > files.len());
+    }
+    Ok(out)
 }
 
 /// Build the diff for a proposal: resolve its winning attempt and
@@ -1625,6 +1760,67 @@ mod tests {
              [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{z}\"\nvalue = \"{sig}\"\n"
         );
         std::fs::write(dir.join("pkg-meta"), body).unwrap();
+    }
+
+    #[test]
+    fn a_payload_summarises_the_build_and_names_what_it_lost() {
+        let z = "0".repeat(64);
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"hs\"\nversion=\"1.7.3\"\nrelease=1\n");
+        let canon = tmp.path().join("canon");
+        write_recipe(&canon.join("recipes").join("hs"), "[recipe]\nname=\"hs\"\nversion=\"1.7.2\"\nrelease=4\n");
+        let stage = tmp.path().join("stage");
+        let file = |p: &str, size: u32| {
+            format!("[[files]]\ntype=\"regular\"\nmode=\"0644\"\npath=\"{p}\"\nsha256=\"{z}\"\nsize={size}\n\n")
+        };
+        // The canonical build had bin and lib; the new one only data, and
+        // it ships a file under /etc.
+        meta_files(&stage, "hs", "bin", "1.7.2", 4, &file("/usr/bin/hs", 5));
+        meta_files(&stage, "hs", "lib", "1.7.2", 4, &file("/usr/lib/libhs.so.1", 5));
+        meta_files(
+            &stage,
+            "hs",
+            "data",
+            "1.7.3",
+            1,
+            &format!("{}{}", file("/usr/share/hs/en.dic", 7), file("/etc/hs.conf", 3)),
+        );
+
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "hs", &cand);
+        let roots = roots_for(Some(&canon), Some(&stage));
+        let v = build_attempt_payload(&j, &roots, &aid, &PayloadFilter::default()).unwrap();
+        assert_eq!(v["new_nvr"], "hs-1.7.3-1");
+        assert_eq!(v["baseline_nvr"], "hs-1.7.2-4");
+        assert_eq!(v["subpkgs_removed"], serde_json::json!(["bin", "lib"]));
+        assert_eq!(v["subpackages"][0]["files"], 2);
+        assert_eq!(v["subpackages"][0]["bytes"], 10);
+        assert_eq!(v["etc"], serde_json::json!(["data /etc/hs.conf"]));
+        assert_eq!(v["file_changes"]["added"], 2);
+        assert_eq!(v["file_changes"]["removed"], 2);
+        assert!(v.get("files").is_none(), "{v}");
+
+        let re = regex::Regex::new(r"\.dic$").unwrap();
+        let f = PayloadFilter { path: Some(&re), ..Default::default() };
+        let v = build_attempt_payload(&j, &roots, &aid, &f).unwrap();
+        assert_eq!(v["files_total"], 1);
+        assert!(v["files"][0].as_str().unwrap().ends_with("/usr/share/hs/en.dic"), "{v}");
+        let v = build_attempt_payload(&j, &roots, &aid, &PayloadFilter { subpkg: Some("data"), ..Default::default() })
+            .unwrap();
+        assert_eq!(v["files_total"], 2);
+        assert!(v["subpackages"][0]["provides"].is_array(), "{v}");
+    }
+
+    #[test]
+    fn a_payload_with_no_build_says_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        let j = Journal::open_in_memory().unwrap();
+        let aid = seed(&j, "m4", &cand);
+        let v = build_attempt_payload(&j, &roots_for(None, None), &aid, &PayloadFilter::default()).unwrap();
+        assert!(v["note"].as_str().unwrap().contains("no build"), "{v}");
     }
 
     #[test]

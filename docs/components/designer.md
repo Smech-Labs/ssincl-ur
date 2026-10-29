@@ -734,6 +734,7 @@ closure_status(name: &str)                  -> ClosureStatus       // counts, pl
                                                                    // job waits on a repo sync/fetch, `activity`
 target_inspect(id: &TargetId)               -> TargetDetail        // attempt ladder + state
 attempt_inspect(id: &AttemptId)             -> AttemptDetail       // recipe diff + verdict + excerpt
+attempt_payload(id: &AttemptId, subpkg: Option<&str>, path: Option<&Regex>) -> Payload // what the build installs, vs canonical
 attempt_log_tail(id: &AttemptId, bytes: u32) -> String             // full-log tail
 proposal_list(state: ProposalState)         -> Vec<ProposalSummary>
 proposal_inspect(id: &ProposalId)           -> ProposalDetail      // diff + rationale + alternatives

@@ -56,10 +56,25 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "attempt_inspect",
                 "description":
-                    "Inspect one attempt by ULID; returns every column on the row.",
+                    "Inspect one attempt by ULID: every column on the row, plus `diff`, the full review diff (mutation chain, recipe file diffs, each subpackage's pkg-meta text and complete file listing, the contents and dependency delta against the canonical build). Large for a big package; for what the build installs, use attempt_payload.",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "attempt_payload",
+                "description":
+                    "What an attempt's build installs, read from its published pkg-meta (closure store, else its job's scratch dir, else the stage repo), before anything is promoted. Answers new_nvr and baseline_nvr (the canonical build it is compared with); subpkgs_added and subpkgs_removed against that baseline, where a removed subpackage is a regression to explain; per subpackage: files, bytes, requires (`namespace:name constraint`) and a provides count; `etc`, every path under /etc (each one breaks the stateless rule); file_changes counts; dep_changes as `+sub requires soname:x` lines. Files are listed only on request: `subpkg` lists that subpackage's files and its provides, `path` (a regex) lists matching files in every subpackage, at most 500 lines with files_total and truncated. A failed attempt usually has no build; `note` then says so.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "attempt ULID" },
+                        "subpkg": { "type": "string", "description": "list this subpackage's files and provides" },
+                        "path": { "type": "string", "description": "regex over file paths, e.g. \\.pc$ or ^/usr/lib/systemd/" }
+                    },
                     "required": ["id"],
                     "additionalProperties": false
                 }
@@ -576,6 +591,7 @@ mod tests {
                 "block_inspect",
                 "closure_status",
                 "attempt_inspect",
+                "attempt_payload",
                 "attempt_log_tail",
                 "proposal_list",
                 "proposal_inspect",

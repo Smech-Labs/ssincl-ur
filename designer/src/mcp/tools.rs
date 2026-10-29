@@ -65,6 +65,13 @@ pub(crate) const TOOLS: &[Tool] = &[
         route: Some(|a| get(format!("{V1}/attempts/{}", enc(&req(a, "id")?)))),
     },
     Tool {
+        name: "attempt_payload",
+        call: tool_attempt_payload,
+        route: Some(|a| {
+            get(format!("{V1}/attempts/{}/payload{}", enc(&req(a, "id")?), query(a, &["subpkg", "path"])))
+        }),
+    },
+    Tool {
         name: "attempt_log_tail",
         call: tool_attempt_log_tail,
         route: Some(|a| {
