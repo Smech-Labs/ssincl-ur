@@ -47,6 +47,8 @@ fn query_on(conn: &rusqlite::Connection, args: &Value) -> Result<Value, String> 
                 "journal_query is read-only; statement would write to the journal or \
                  change the connection (only SELECT and schema-introspection PRAGMAs run): {e}"
             )
+        } else if e.to_string().contains("no such column") || e.to_string().contains("no such table") {
+            format!("prepare: {e}\n{}", schema_hint(conn))
         } else {
             format!("prepare: {e}")
         }
@@ -90,6 +92,24 @@ fn query_on(conn: &rusqlite::Connection, args: &Value) -> Result<Value, String> 
         "truncated": truncated,
         "limit": limit,
     }))
+}
+
+/// Every journal table with its columns, one line each, for the error a
+/// guessed column name gets: the schema is the answer the caller needs next.
+fn schema_hint(conn: &rusqlite::Connection) -> String {
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let mut out = String::from("journal tables:");
+    for t in tables {
+        let cols = conn
+            .prepare(&format!("SELECT * FROM \"{}\" LIMIT 0", t.replace('"', "\"\"")))
+            .map(|s| s.column_names().join(", "))
+            .unwrap_or_default();
+        out.push_str(&format!("\n  {t}: {cols}"));
+    }
+    out
 }
 
 const JOURNAL_QUERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -220,6 +240,18 @@ mod tests {
         }));
         assert_eq!(v["result"]["isError"], true);
         assert!(tool_text(&v).contains("prepare"));
+    }
+
+    #[test]
+    fn a_guessed_column_is_answered_with_the_tables_columns() {
+        let j = fresh();
+        let v = call(&j, "journal_query", json!({ "sql": "SELECT t.version FROM targets t" }));
+        assert_eq!(v["result"]["isError"], true);
+        let text = tool_text(&v);
+        assert!(text.contains("no such column"), "{text}");
+        let targets = text.lines().find(|l| l.trim_start().starts_with("targets:")).unwrap();
+        assert!(targets.contains("recipe_path") && targets.contains("plan_id"), "{targets}");
+        assert!(text.lines().any(|l| l.trim_start().starts_with("attempts:")));
     }
 
     #[test]
