@@ -66,12 +66,12 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "attempt_log_tail",
-        call: |ctx, a| tool_attempt_log_tail(ctx.journal, a),
+        call: tool_attempt_log_tail,
         route: Some(|a| {
             get(format!(
                 "{V1}/attempts/{}/log{}",
                 enc(&req(a, "id")?),
-                query(a, &["bytes"])
+                query(a, &["bytes", "from", "grep", "context"])
             ))
         }),
     },

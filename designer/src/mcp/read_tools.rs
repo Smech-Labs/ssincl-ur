@@ -568,58 +568,114 @@ pub(crate) fn tool_attempt_inspect(ctx: &Context<'_>, args: &Value) -> Result<Va
     }))
 }
 
-pub(crate) fn tool_attempt_log_tail(journal: &Journal, args: &Value) -> Result<Value, String> {
+pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
     const DEFAULT_BYTES: u64 = 4096;
     const MAX_BYTES: u64 = 262_144;
 
+    let journal = ctx.journal;
     let id_str = arg_string(args, "id")?;
     let id = AttemptId::from(id_str.as_str());
-    // The HTTP route forwards its `?bytes=` query as a string.
-    let bytes_req: u64 = args
-        .get("bytes")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
-        .unwrap_or(DEFAULT_BYTES)
-        .min(MAX_BYTES);
+    // The HTTP route forwards its query parameters as strings.
+    let num = |key: &str| args.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+    let bytes_req: u64 = num("bytes").unwrap_or(DEFAULT_BYTES).min(MAX_BYTES);
+    let from_head = super::opt_arg_string(args, "from").as_deref() == Some("head");
     let attempt = journal
         .get_attempt(&id)
         .map_err(|e| format!("sqlite: {e}"))?
         .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
-    let Some(log_path) = attempt.log_path.as_deref() else {
+    // A running attempt has no log_path yet; its job already has one.
+    let log_path = attempt.log_path.clone().or_else(|| {
+        let job = attempt.job_id.as_deref()?;
+        let d = ctx.dispatcher.as_ref()?;
+        d.client.get_job(&autobuilder_api::JobId::from(job)).ok()?.log_path
+    });
+    let Some(log_path) = log_path.as_deref() else {
         return Ok(json!({
             "id": attempt.id,
             "log_path": null,
             "bytes_returned": 0,
             "truncated": false,
             "text": "",
-            "note": "attempt has no log_path recorded",
+            "note": "attempt has no log_path recorded: not dispatched yet, or its job is not known to the dispatcher",
         }));
     };
     let mut file = match std::fs::File::open(log_path) {
         Ok(f) => f,
         Err(e) => {
+            let note = if e.kind() == std::io::ErrorKind::NotFound {
+                format!("open: {e} -- the dispatcher deletes finished jobs' logs after its log_retention_days")
+            } else {
+                format!("open: {e}")
+            };
             return Ok(json!({
                 "id": attempt.id,
                 "log_path": log_path,
                 "bytes_returned": 0,
                 "truncated": false,
                 "text": "",
-                "note": format!("open: {e}"),
+                "note": note,
             }));
         }
     };
+    if let Some(pattern) = super::opt_arg_string(args, "grep") {
+        let context = num("context").unwrap_or(2).min(20) as usize;
+        return grep_log(&attempt.id, log_path, &mut file, &pattern, context);
+    }
     let size = file.metadata().map_err(|e| format!("metadata: {e}"))?.len();
-    let start = size.saturating_sub(bytes_req);
+    let start = if from_head { 0 } else { size.saturating_sub(bytes_req) };
+    let end = if from_head { bytes_req.min(size) } else { size };
     file.seek(SeekFrom::Start(start)).map_err(|e| format!("seek: {e}"))?;
-    let mut buf = Vec::with_capacity((size - start) as usize);
-    file.read_to_end(&mut buf).map_err(|e| format!("read: {e}"))?;
+    let mut buf = Vec::with_capacity((end - start) as usize);
+    file.take(end - start).read_to_end(&mut buf).map_err(|e| format!("read: {e}"))?;
     let text = String::from_utf8_lossy(&buf).to_string();
     Ok(json!({
         "id": attempt.id,
         "log_path": log_path,
+        "size": size,
         "bytes_returned": buf.len(),
-        "truncated": start > 0,
+        "truncated": start > 0 || end < size,
         "text": text,
+    }))
+}
+
+/// The lines of a log matching `pattern` (a regex), each with `context`
+/// lines around it and its 1-based line number, at most 200 matches.
+fn grep_log(
+    id: &AttemptId,
+    log_path: &str,
+    file: &mut std::fs::File,
+    pattern: &str,
+    context: usize,
+) -> Result<Value, String> {
+    use std::io::Read;
+    const MAX_MATCHES: usize = 200;
+    let re = regex::Regex::new(pattern).map_err(|e| format!("grep: {e}"))?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).map_err(|e| format!("read: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let lines: Vec<&str> = text.lines().collect();
+    let hits: Vec<usize> = (0..lines.len()).filter(|&i| re.is_match(lines[i])).collect();
+    let mut out = String::new();
+    let mut shown_to = 0usize;
+    for &i in hits.iter().take(MAX_MATCHES) {
+        let from = i.saturating_sub(context).max(shown_to);
+        let to = (i + context + 1).min(lines.len());
+        if from > shown_to && !out.is_empty() {
+            out.push_str("--\n");
+        }
+        for (n, line) in lines.iter().enumerate().take(to).skip(from) {
+            out.push_str(&format!("{}{}{line}\n", n + 1, if n == i { ":" } else { "-" }));
+        }
+        shown_to = to;
+    }
+    Ok(json!({
+        "id": id,
+        "log_path": log_path,
+        "lines": lines.len(),
+        "matches": hits.len(),
+        "truncated": hits.len() > MAX_MATCHES,
+        "text": out,
     }))
 }
 
@@ -1195,7 +1251,7 @@ mod tests {
         let body = payload(&v);
         assert!(body["log_path"].is_null());
         assert_eq!(body["text"], "");
-        assert_eq!(body["note"], "attempt has no log_path recorded");
+        assert!(body["note"].as_str().unwrap().starts_with("attempt has no log_path recorded"));
     }
 
     #[test]
@@ -1338,6 +1394,61 @@ mod tests {
         let v = call(&j, "block_list", json!({ "state": "all" }));
         let body = payload(&v);
         assert_eq!(body["blocks"].as_array().unwrap().len(), 2);
+    }
+
+    /// An attempt whose log is `text`, in `dir`.
+    fn attempt_with_log(j: &Journal, dir: &std::path::Path, text: &str) -> String {
+        let c = seed_closure(j, "logs");
+        let t = seed_target(j, &c, "p");
+        let a = j
+            .insert_attempt(&NewAttempt {
+                target_id: t,
+                parent_id: None,
+                recipe_path: "/r".into(),
+                mutation: String::new(),
+                budget_class: None,
+            })
+            .unwrap();
+        let log = dir.join("job.log");
+        std::fs::write(&log, text).unwrap();
+        j.attempt_finish(&a, crate::model::AttemptVerdict::FailCompile, None, Some(log.to_str().unwrap()))
+            .unwrap();
+        a.to_string()
+    }
+
+    #[test]
+    fn attempt_log_reads_the_head_and_greps_with_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let log: String = (1..=50).map(|n| format!("line {n}\n")).collect::<String>()
+            + "probe selected: meson\n"
+            + &(52..=100).map(|n| format!("line {n}\n")).collect::<String>()
+            + "error: boom\nline 102\n";
+        let id = attempt_with_log(&j, tmp.path(), &log);
+
+        let head = payload(&call(&j, "attempt_log_tail", json!({ "id": id, "from": "head", "bytes": 14 })));
+        assert_eq!(head["text"], "line 1\nline 2\n");
+        assert_eq!(head["truncated"], true);
+
+        let tail = payload(&call(&j, "attempt_log_tail", json!({ "id": id, "bytes": 9 })));
+        assert_eq!(tail["text"], "line 102\n");
+
+        let g = payload(&call(&j, "attempt_log_tail", json!({ "id": id, "grep": "^(probe selected|error):", "context": 1 })));
+        assert_eq!(g["matches"], 2);
+        assert_eq!(g["text"], "50-line 50\n51:probe selected: meson\n52-line 52\n--\n100-line 100\n101:error: boom\n102-line 102\n");
+
+        let bad = call(&j, "attempt_log_tail", json!({ "id": id, "grep": "(" }));
+        assert_eq!(bad["result"]["isError"], true);
+    }
+
+    #[test]
+    fn a_reaped_log_says_why_it_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let id = attempt_with_log(&j, tmp.path(), "x\n");
+        std::fs::remove_file(tmp.path().join("job.log")).unwrap();
+        let v = payload(&call(&j, "attempt_log_tail", json!({ "id": id })));
+        assert!(v["note"].as_str().unwrap().contains("log_retention_days"), "{v}");
     }
 
     #[test]

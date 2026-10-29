@@ -474,9 +474,10 @@ pub fn handle_request(
                 return viewer(json!({ "id": id }), crate::mcp::tool_attempt_inspect);
             }
             ["designer", "v1", "attempts", id, "log"] => {
-                return viewer(json!({ "id": id, "bytes": q("bytes") }), |ctx, a| {
-                    crate::mcp::tool_attempt_log_tail(ctx.journal, a)
+                let a = json!({
+                    "id": id, "bytes": q("bytes"), "from": q("from"), "grep": q("grep"), "context": q("context"),
                 });
+                return viewer(a, crate::mcp::tool_attempt_log_tail);
             }
             ["designer", "v1", "closure-test-diff"] => {
                 return viewer(

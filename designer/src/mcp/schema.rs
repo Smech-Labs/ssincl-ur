@@ -67,12 +67,15 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "attempt_log_tail",
                 "description":
-                    "Read the last `bytes` of an attempt's log file (capped at 262144). Returns the empty string when no log_path is recorded yet.",
+                    "Read an attempt's build log. By default the last `bytes` (default 4096, capped at 262144); `from=head` reads the first `bytes` instead, where the `probe selected:` line and the patch phase are. `grep=<regex>` searches the whole log and returns only matching lines with `context` lines around each (default 2), numbered, at most 200 matches: prefer it to a large `bytes`, which overflows a tool result past about 65536. Works for a running attempt too. A `note` explains an empty answer: not dispatched yet, or the log was deleted by the dispatcher's retention.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "id": { "type": "string" },
-                        "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 }
+                        "bytes": { "type": "integer", "minimum": 1, "maximum": 262144 },
+                        "from": { "type": "string", "enum": ["head", "tail"] },
+                        "grep": { "type": "string" },
+                        "context": { "type": "integer", "minimum": 0, "maximum": 20 }
                     },
                     "required": ["id"],
                     "additionalProperties": false
