@@ -76,6 +76,11 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
     let digest = diff.digest();
     let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
     let show_unchanged = args.get("show_unchanged").and_then(Value::as_bool).unwrap_or(false);
+    let brief = args.get("brief").and_then(Value::as_bool).unwrap_or(false);
+    let changes = |d: &crate::rust_lock::PlanDiff| {
+        let rows = plan_changes_json(d, show_unchanged);
+        if brief { rows.iter().map(|o| json!(change_line(o))).collect() } else { rows }
+    };
 
     if !apply {
         return Ok(json!({
@@ -87,7 +92,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
             "would_file": diff.filed(),
             "root_filed": app_source.is_some(),
             "counts": diff.counts(),
-            "changes": plan_changes_json(&diff, show_unchanged),
+            "changes": changes(&diff),
             "note": "DRY RUN -- nothing was written and no closure was created. Read `changes`, then re-call with apply=true (pass digest as expect_digest to refuse if the registry moved since). `unchanged`/`superseded` crates are not filed: cargo's lock is a lower bound, so the closure resolves them from canonical. `new-line` adds a second coexisting package for a crate the registry already carries on another semver line. `feature-up` re-cuts a same-version crate whose canonical build lacks features this lock needs, and `abi-up` re-files every registry package that links one -- crate libraries transitively, binaries too -- since the feature change moves its ABI token.",
         }));
     }
@@ -128,7 +133,7 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         "submitted": outcomes.len(),
         "root_filed": app_source.is_some(),
         "counts": applied.counts(),
-        "changes": plan_changes_json(&applied, show_unchanged),
+        "changes": changes(&applied),
         "carried": carried,
         "note": "closure created PAUSED; call closure_resume to build (dependencies-first by topo rank). `carried` names were built on the closure's existing same-version candidate, keeping its hand fixes; their release is that candidate's, not the one in `changes`.",
         "designer_woken": woken,
@@ -173,6 +178,22 @@ fn plan_changes_json(diff: &crate::rust_lock::PlanDiff, show_unchanged: bool) ->
             o
         })
         .collect()
+}
+
+/// One `changes` row as a line: `rust-foo 1.2.3-2 version-up from 1.2.2-1 root`;
+/// a crate that is not filed has no release of its own.
+fn change_line(o: &Value) -> String {
+    let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("");
+    let release = o.get("release").and_then(Value::as_u64).map_or(String::new(), |r| format!("-{r}"));
+    let mut line = format!("{} {}{} {}", s("name"), s("version"), release, s("change"));
+    if let Some(v) = o.get("registry_version").and_then(Value::as_str) {
+        let r = o.get("registry_release").and_then(Value::as_u64).map_or(String::new(), |r| format!("-{r}"));
+        line.push_str(&format!(" from {v}{r}"));
+    }
+    if o.get("root").and_then(Value::as_bool) == Some(true) {
+        line.push_str(" root");
+    }
+    line
 }
 
 #[cfg(test)]
@@ -234,6 +255,16 @@ mod tests {
         let t = rust_plan_text(&ctx, args);
         assert!(t.contains("metadata names package"), "{t}");
         assert!(j.closure_by_name("c").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_brief_change_is_one_line() {
+        let o = json!({ "name": "rust-foo", "crate": "foo", "version": "1.2.3", "change": "version-up",
+                        "filed": true, "release": 2, "registry_version": "1.2.2", "registry_release": 1, "root": true });
+        assert_eq!(change_line(&o), "rust-foo 1.2.3-2 version-up from 1.2.2-1 root");
+        let o = json!({ "name": "rust-bar", "version": "0.4.0", "change": "superseded", "filed": false,
+                        "registry_version": "0.4.1", "registry_release": 3 });
+        assert_eq!(change_line(&o), "rust-bar 0.4.0 superseded from 0.4.1-3");
     }
 
     #[test]

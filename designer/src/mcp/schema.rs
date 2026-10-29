@@ -374,7 +374,8 @@ pub(crate) fn tools_list_result() -> Value {
                         "apply":          { "type": "boolean" },
                         "rebuild_all":    { "type": "boolean" },
                         "expect_digest":  { "type": "string" },
-                        "show_unchanged": { "type": "boolean" }
+                        "show_unchanged": { "type": "boolean" },
+                        "brief":          { "type": "boolean", "description": "each `changes` row as one line: `name version-release change [from registry_version-release] [root]`" }
                     },
                     "required": ["closure", "registry"],
                     "additionalProperties": false

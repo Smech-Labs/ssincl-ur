@@ -688,7 +688,10 @@ placeholder (or the whole hub classifies as a downgrade),
 entries per root. Call the tool from a small script that writes the
 full JSON to your scratch dir and prints only `counts` by class, the
 digest, and the first names of each interesting class. Leave
-`show_unchanged` off.
+`show_unchanged` off. `brief=true` makes each change one line
+(`rust-foo 1.2.3-2 version-up from 1.2.2-1`), which is easy to grep
+and a quarter of the size; it still runs to hundreds of lines, so keep
+it in the file.
 
 **The wave.**
 
