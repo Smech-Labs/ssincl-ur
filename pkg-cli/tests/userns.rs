@@ -4,7 +4,7 @@
 
 use std::os::unix::fs::MetadataExt;
 
-use pkg_cli::common::userns::{enter, private_mounts, Entered};
+use pkg_cli::common::userns::{enter, enter_with, private_mounts, Entered};
 
 fn main() {
     let proc_self = std::fs::metadata("/proc/self").expect("stat /proc/self");
@@ -26,6 +26,7 @@ fn main() {
         return;
     }
 
+    forced_paths(uid, gid);
     let entered = enter().expect("enter");
     assert!(rustix::process::geteuid().is_root(), "unshared but not mapped to root");
     let map = |f: &str| {
@@ -62,4 +63,55 @@ fn main() {
     // Private, not merely a slave: nothing propagates in either direction.
     assert!(!root.contains("shared:") && !root.contains("master:"), "/ still propagates: {root}");
     println!("userns: mapped to uid 0, mounts private");
+}
+
+/// T3 (review 2026-10-27): the paths a host with subordinate ids never takes,
+/// each in a forked child so this process can still enter its own namespace.
+fn forced_paths(uid: u32, gid: u32) {
+    let in_child = |name: &str, f: &dyn Fn() -> Result<(), String>| {
+        // SAFETY: this binary has no harness, so it is single-threaded here.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork");
+        if pid == 0 {
+            let code = match f() {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("userns: {name}: {e}");
+                    1
+                }
+            };
+            // SAFETY: leaves the child without running the parent's handlers.
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0;
+        // SAFETY: pid is our child, status a live int.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "{name} failed");
+        println!("userns: {name}");
+    };
+    in_child("uid 0 alone when the ranges are unavailable", &|| {
+        let map = |f: &str| {
+            std::fs::read_to_string(format!("/proc/self/{f}")).map_err(|e| e.to_string()).map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        match enter_with(Err("forced".into())).map_err(|e| e.to_string())? {
+            Entered::RootOnly(why) if why == "forced" => {}
+            other => return Err(format!("entered {other:?}")),
+        }
+        let want = [("uid_map", format!("0 {uid} 1")), ("gid_map", format!("0 {gid} 1")), ("setgroups", "deny".into())];
+        for (f, w) in want {
+            let got = map(f)?;
+            if got != w {
+                return Err(format!("{f} is {got:?}, not {w:?}"));
+            }
+        }
+        Ok(())
+    });
+    in_child("a range the helpers refuse names /etc/subuid", &|| {
+        let one = || vec!["0".to_string(), uid.to_string(), "1".to_string(), "1".into(), "1".into(), "1".into()];
+        match enter_with(Ok((one(), one()))) {
+            Err(e) if e.to_string().contains("/etc/subuid") => Ok(()),
+            Err(e) => Err(format!("wrong error: {e}")),
+            Ok(_) => Err("mapped a range the caller does not own".into()),
+        }
+    });
 }

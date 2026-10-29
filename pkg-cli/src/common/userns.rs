@@ -57,14 +57,23 @@ pub fn enter() -> Result<Entered, Error> {
     }
 
     let ranges = match pkg_build::current_user_to_root() {
-        Ok(map) if HELPERS.iter().all(|h| std::path::Path::new(h).is_file()) => Ok(map),
+        Ok(map) if HELPERS.iter().all(|h| std::path::Path::new(h).is_file()) => Ok((
+            to_argv(map.uid_ranges.iter().map(|r| (r.inside, r.outside, r.count))),
+            to_argv(map.gid_ranges.iter().map(|r| (r.inside, r.outside, r.count))),
+        )),
         Ok(_) => Err(format!("{} or {} is missing", HELPERS[0], HELPERS[1])),
         Err(e) => Err(e.to_string()),
     };
+    enter_with(ranges)
+}
+
+/// [`enter`] past its root check, given the uid and gid map arguments for
+/// the helpers, or why there are none. Public so a test can take the
+/// fallback on a host that has subordinate ids.
+#[doc(hidden)]
+pub fn enter_with(ranges: Result<(Vec<String>, Vec<String>), String>) -> Result<Entered, Error> {
     match ranges {
-        Ok(map) => {
-            let uid = to_argv(map.uid_ranges.iter().map(|r| (r.inside, r.outside, r.count)));
-            let gid = to_argv(map.gid_ranges.iter().map(|r| (r.inside, r.outside, r.count)));
+        Ok((uid, gid)) => {
             enter_mapped(&uid, &gid)?;
             Ok(Entered::NewNamespace)
         }
