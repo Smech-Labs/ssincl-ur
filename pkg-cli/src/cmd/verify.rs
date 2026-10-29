@@ -7,8 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cli::VerifyArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::sets::{expand_set_specs, installed_members};
-use crate::common::{subpkg::expand_installed, verbose};
+use crate::common::verbose;
 
 /// One per-file verdict line. `ok` files are suppressed under `--quiet`.
 /// `path` is the manifest path so callers (e.g. `repair`) can act on failures.
@@ -115,25 +114,20 @@ pub fn run(ctx: &Ctx, args: VerifyArgs) -> Result<(), Error> {
 
 /// The installed subpkgs `names` select, plus a note per set member that
 /// selects nothing. A plain name that is not installed is an error, as is a
-/// set none of whose members is installed.
+/// set none of whose members is installed. The chain is built once, and only
+/// when some argument is a set.
 fn select(
     ctx: &Ctx,
     installed: &BTreeSet<PackageId>,
     names: &[String],
 ) -> Result<(BTreeSet<PackageId>, Vec<String>), Error> {
-    let mut wanted = BTreeSet::new();
-    let mut skipped = Vec::new();
-    for name in names {
-        let Some(set) = crate::common::sets::set_ref(name)? else {
-            wanted.extend(expand_installed(installed, name).map_err(Error::Verify)?);
-            continue;
-        };
-        let exp = expand_set_specs(ctx, std::slice::from_ref(name))?;
-        let (ids, notes) = installed_members(installed, set, &exp).map_err(Error::Verify)?;
-        wanted.extend(ids);
-        skipped.extend(notes);
-    }
-    Ok((wanted, skipped))
+    let chain = if names.iter().any(|n| pkg_set::is_set_ref(n)) {
+        Some(crate::common::build_chain(ctx, false, crate::common::repo::Facet::Resolve)?)
+    } else {
+        None
+    };
+    let (ids, notes) = crate::common::sets::select_installed(installed, names, chain.as_ref(), Error::Verify)?;
+    Ok((ids.into_iter().collect(), notes))
 }
 
 fn repair_hint(names: &[String]) -> String {

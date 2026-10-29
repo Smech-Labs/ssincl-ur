@@ -105,6 +105,40 @@ fn member_resolves(chain: &RepoChain, member: &str) -> bool {
 /// The installed subpkgs `+set`'s expansion selects, plus a note per member
 /// that selects nothing, for the commands that act on installed packages
 /// only. A set none of whose members is installed is an error.
+/// The installed subpkgs `names` mean, in argument order without repeats,
+/// plus a note per set member that is not installed. A plain name goes
+/// through [`expand_installed`]; a `+set` is expanded against `chain`, which
+/// the caller builds once (and only when some argument is a set). `wrap`
+/// turns a name or member problem into the caller's error.
+pub fn select_installed(
+    installed: &BTreeSet<PackageId>,
+    names: &[String],
+    chain: Option<&RepoChain>,
+    wrap: impl Fn(String) -> Error,
+) -> Result<(Vec<PackageId>, Vec<String>), Error> {
+    let mut ids: Vec<PackageId> = Vec::new();
+    let mut notes = Vec::new();
+    let mut push = |id: PackageId| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    };
+    for arg in names {
+        let Some(set) = set_ref(arg)? else {
+            expand_installed(installed, arg).map_err(&wrap)?.into_iter().for_each(&mut push);
+            continue;
+        };
+        let Some(chain) = chain else {
+            return Err(Error::Set(format!("{arg}: no repo chain to expand a set against")));
+        };
+        let exp = expand_against_chain(chain, std::slice::from_ref(arg))?;
+        let (hits, skipped) = installed_members(installed, set, &exp).map_err(&wrap)?;
+        hits.into_iter().for_each(&mut push);
+        notes.extend(skipped);
+    }
+    Ok((ids, notes))
+}
+
 pub fn installed_members(
     installed: &BTreeSet<PackageId>,
     set: &str,
@@ -297,6 +331,26 @@ mod tests {
         let e = expand_against_chain(&chain, &spec_vec(&["+dev"])).unwrap();
         assert_eq!(e.specs, vec!["gcc", "rustc", "cargo"]);
         assert_eq!(e.set_roots, vec!["dev"]);
+    }
+
+    /// P2 (review 2026-10-27): names and sets mixed, a member named twice
+    /// once, the caller's wrap on a name that is not installed.
+    #[test]
+    fn select_installed_dedups_notes_and_wraps() {
+        let chain = RepoChain::new(vec![repo("Common", &["gcc", "make", "ghost"], &[("dev", &["gcc", "make", "ghost"])])]);
+        let installed: BTreeSet<PackageId> =
+            [("gcc", "bin"), ("make", "bin")].into_iter().map(|(n, s)| PackageId::new(n, s)).collect();
+        let (ids, notes) =
+            select_installed(&installed, &spec_vec(&["make", "+dev", "gcc"]), Some(&chain), Error::Verify).unwrap();
+        let got: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        assert_eq!(got, ["make/bin", "gcc/bin"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("ghost"), "{notes:?}");
+
+        let e = select_installed(&installed, &spec_vec(&["nope"]), None, |m| Error::Resolve(format!("{m}; wrapped")))
+            .unwrap_err();
+        assert!(matches!(&e, Error::Resolve(m) if m.ends_with("; wrapped")), "{e}");
+        assert!(select_installed(&installed, &spec_vec(&["+dev"]), None, Error::Verify).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use pkg_state::State;
 
 use crate::cli::UpgradeArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{build_chain, collapse, payload_store_for, subpkg::expand_installed};
+use crate::common::{build_chain, collapse, payload_store_for};
 
 /// Converge the installed set onto what the chain's pins name: identity by
 /// payload digest, first pinning repo answers, a shed subpkg is removed.
@@ -442,22 +442,8 @@ pub(crate) fn upgrade_goals(
         // Defaulting to <name>/bin refused linux-kernel-stable, whose
         // installed subpkgs are boot, data and mod.
         let refuse = |e: String| Error::Resolve(format!("{e}; {refusal}"));
-        let mut ids: Vec<PackageId> = Vec::new();
-        for arg in names {
-            let Some(set) = crate::common::sets::set_ref(arg)? else {
-                ids.extend(expand_installed(&installed, arg).map_err(refuse)?);
-                continue;
-            };
-            let exp = crate::common::sets::expand_against_chain(chain, std::slice::from_ref(arg))?;
-            let (hits, notes) =
-                crate::common::sets::installed_members(&installed, set, &exp).map_err(refuse)?;
-            for id in hits {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-            skipped.extend(notes);
-        }
+        let (ids, notes) = crate::common::sets::select_installed(&installed, names, Some(chain), refuse)?;
+        skipped.extend(notes);
         ids
     };
 
