@@ -125,7 +125,9 @@ pub fn plan_sweep(
         for entry in std::fs::read_dir(logs_dir)? {
             let entry = entry?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            // `<job>.repro/` holds the files a reproducibility failure
+            // diverged on (crate::repro_keep) and goes with the job's log.
+            if !matches!(path.extension().and_then(|e| e.to_str()), Some("log" | "repro")) {
                 continue;
             }
             let id = path
@@ -454,8 +456,10 @@ pub fn apply_plan(plan: &GcPlan) -> (GcReport, Vec<(PathBuf, std::io::Error)>) {
         }
     }
     for log in &plan.logs {
-        let bytes = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
-        match std::fs::remove_file(log) {
+        let is_dir = log.is_dir();
+        let bytes = if is_dir { dir_size(log) } else { std::fs::metadata(log).map(|m| m.len()).unwrap_or(0) };
+        let removed = if is_dir { force_remove_dir_all(log) } else { std::fs::remove_file(log) };
+        match removed {
             Ok(()) => {
                 report.logs_removed += 1;
                 report.bytes_reclaimed += bytes;
@@ -474,7 +478,7 @@ pub fn estimate_bytes(plan: &GcPlan) -> u64 {
     let logs: u64 = plan
         .logs
         .iter()
-        .map(|l| std::fs::metadata(l).map(|m| m.len()).unwrap_or(0))
+        .map(|l| if l.is_dir() { dir_size(l) } else { std::fs::metadata(l).map(|m| m.len()).unwrap_or(0) })
         .sum();
     work + logs
 }
@@ -711,6 +715,36 @@ mod tests {
         assert_eq!(report.bytes_reclaimed, 1024 + 16);
         assert!(!d.exists());
         assert!(!log.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A reproducibility failure's kept files go when its log goes.
+    #[test]
+    fn a_kept_repro_dir_is_reaped_with_its_log() {
+        let now = OffsetDateTime::now_utc();
+        let tmp = std::env::temp_dir().join(format!("gc-repro-{}", ulid::Ulid::new()));
+        let (work, logs) = (tmp.join("work"), tmp.join("logs"));
+        for id in ["new", "old"] {
+            std::fs::create_dir_all(logs.join(format!("{id}.repro/1/usr"))).unwrap();
+            std::fs::write(logs.join(format!("{id}.repro/1/usr/f")), vec![0u8; 100]).unwrap();
+            std::fs::write(logs.join(format!("{id}.log")), b"x").unwrap();
+        }
+        let jobs = vec![
+            meta("new", JobState::Failed, Some(1), now),
+            meta("old", JobState::Failed, Some(30), now),
+        ];
+        let plan = plan_sweep(&work, &logs, &jobs, &cfg(), now).unwrap();
+        let mut names: Vec<String> =
+            plan.logs.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["old.log", "old.repro"]);
+        assert_eq!(estimate_bytes(&plan), 101);
+        let (report, errors) = apply_plan(&plan);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(report.bytes_reclaimed, 101);
+        assert!(!logs.join("old.repro").exists());
+        assert!(logs.join("new.repro/1/usr/f").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -51,6 +51,7 @@ mod floor_fetch;
 mod gc;
 mod heartbeat;
 mod image_tests;
+mod repro_keep;
 mod repro_tests;
 mod layout;
 mod pin_reconcile;

@@ -401,7 +401,7 @@ pub(super) fn artifact_response(
 
 /// Stream a file without reading it into memory: an artifact may be hundreds
 /// of megabytes.
-fn file_body(mut file: tokio::fs::File) -> Body {
+pub(super) fn file_body(mut file: tokio::fs::File) -> Body {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;

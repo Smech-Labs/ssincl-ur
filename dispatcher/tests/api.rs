@@ -3267,6 +3267,56 @@ async fn cancel_already_finished_run_returns_409() {
     assert_eq!(err.code, "conflict");
 }
 
+// -- GET /jobs/{id}/repro: a reproducibility failure's kept files --
+
+async fn get_as_viewer(router: Router, uri: &str) -> (StatusCode, Vec<u8>) {
+    let (name, value) = auth_header(Role::Viewer);
+    let req = Request::builder().uri(uri).header(name, value).body(Body::empty()).unwrap();
+    send(router, req).await
+}
+
+#[tokio::test]
+async fn a_repro_failures_kept_files_are_listed_and_served_raw() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let kept = fx.state_dir.join("logs/J-SSE.repro");
+    for (side, body) in [("1", &b"one\0"[..]), ("2", &b"two\0"[..])] {
+        fs::create_dir_all(kept.join(side).join("usr/bin")).unwrap();
+        fs::write(kept.join(side).join("usr/bin/m4"), body).unwrap();
+    }
+    fs::write(kept.join("index.json"), br#"{"files":[{"path":"/usr/bin/m4","change":"changed"}]}"#).unwrap();
+
+    let (status, body) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro").await;
+    assert_eq!(status, StatusCode::OK);
+    let index: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(index["files"][0]["path"], "/usr/bin/m4");
+    assert_eq!(index["job_id"], "J-SSE");
+
+    let (status, body) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/2/usr/bin/m4").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"two\0");
+
+    let (status, _) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/3/usr/bin/m4").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/1/usr/bin/gone").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/1/../../J-SSE.log").await;
+    assert_ne!(status, StatusCode::OK);
+    let req = Request::builder().uri("/api/v1/jobs/J-SSE/repro").body(Body::empty()).unwrap();
+    assert_eq!(send(fx.router, req).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_job_that_kept_nothing_says_why() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let (status, body) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(String::from_utf8_lossy(&body).contains("did not fail the reproducibility gate"));
+    let (status, _) = get_as_viewer(fx.router, "/api/v1/jobs/nope/repro").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 // -- GET /jobs/{id}/log SSE replay --------------------------------
 
 fn write_log(state_dir: &std::path::Path, job_id: &str, body: &[u8]) {

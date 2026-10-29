@@ -697,7 +697,10 @@ fn run_real_pipeline(
     let second_elapsed_ms = second_started.elapsed().as_millis();
     phase_start("repocompare");
     let compare_started = Instant::now();
-    assert_reproducible(&first, &second)?;
+    if let Err(e) = assert_reproducible(&first, &second) {
+        keep_divergence(state_dir, job_id, [&first_target, &second_target], &first, &second);
+        return Err(e);
+    }
     phase_end("repocompare", compare_started.elapsed().as_secs());
     eprintln!(
         "worker: reproducibility gate passed ({} manifest(s)) in {} ms",
@@ -2905,6 +2908,34 @@ fn assert_reproducible(
     }
 }
 
+/// Keep both runs' bytes of the files the gate saw diverge, beside the
+/// job's log, for `GET /api/v1/jobs/{id}/repro`. Best effort: the job
+/// fails on the gate either way.
+fn keep_divergence(
+    state_dir: &Path,
+    job_id: &str,
+    builds: [&Path; 2],
+    first: &autobuilder_core::BuildResult,
+    second: &autobuilder_core::BuildResult,
+) {
+    let diverged = autobuilder_core::diverged_files(&first.manifests, &second.manifests);
+    if diverged.is_empty() {
+        return;
+    }
+    let roots = builds.map(|b| b.join("staging").join("_merged"));
+    let dest = crate::repro_keep::dir_for_job(state_dir, job_id);
+    match crate::repro_keep::keep(&dest, [&roots[0], &roots[1]], &diverged) {
+        Ok(index) => eprintln!(
+            "worker: kept {} diverging path(s), {} bytes, in {} ({} file(s) not kept)",
+            diverged.len(),
+            index["kept_bytes"],
+            dest.display(),
+            index["not_kept"],
+        ),
+        Err(e) => eprintln!("worker: could not keep the diverging files in {}: {e}", dest.display()),
+    }
+}
+
 /// The probe set the runner hands to
 /// `autobuilder_core::pipeline::run` when `worker_run_pipeline` is
 /// enabled. Delegates to the shared [`autobuilder_probes::default_probes`]
@@ -3899,6 +3930,44 @@ mod tests {
             check: None,
             license_refs: Vec::new(),
         }
+    }
+
+    /// The gate's failure leaves both sides of the drifted file where
+    /// `GET /api/v1/jobs/{id}/repro` reads them, and nothing for a run that
+    /// diverged only outside its files.
+    #[test]
+    fn a_gate_failure_keeps_both_sides_of_the_drifted_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, job) = (tmp.path().join("state"), tmp.path().join("work/J1"));
+        let file = |sha: &str| {
+            pkg_format::FileEntry::Regular(pkg_format::RegularFile {
+                path: "/usr/bin/hello".into(),
+                mode: 0o755,
+                sha256: sha.into(),
+                size: 3,
+                ..Default::default()
+            })
+        };
+        let mut builds = Vec::new();
+        for (n, body) in [(1, b"one"), (2, b"two")] {
+            let root = job.join(format!("build-{n}/staging/_merged/usr/bin"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("hello"), body).unwrap();
+            let mut m = manifest_for("hello", "1.0");
+            m.files = vec![file(&format!("sha{n}"))];
+            builds.push(build_result(vec![m], vec![b"hi".to_vec()]));
+        }
+        let (b1, b2) = (job.join("build-1"), job.join("build-2"));
+        keep_divergence(&state, "J1", [&b1, &b2], &builds[0], &builds[1]);
+        let kept = state.join("logs/J1.repro");
+        assert_eq!(std::fs::read(kept.join("1/usr/bin/hello")).unwrap(), b"one");
+        assert_eq!(std::fs::read(kept.join("2/usr/bin/hello")).unwrap(), b"two");
+        assert!(kept.join("index.json").is_file());
+
+        let same = build_result(vec![manifest_for("hello", "1.0")], vec![b"hi".to_vec()]);
+        let bumped = build_result(vec![manifest_for("hello", "1.1")], vec![b"hi".to_vec()]);
+        keep_divergence(&state, "J2", [&b1, &b2], &same, &bumped);
+        assert!(!state.join("logs/J2.repro").exists());
     }
 
     #[test]
