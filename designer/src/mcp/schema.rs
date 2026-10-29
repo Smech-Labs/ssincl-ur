@@ -167,7 +167,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "proposal_decide",
                 "description":
-                    "Decide a pending proposal. Over MCP, `decision` is one of 'reject' or 'withdraw' only. `reject` returns the parent target to building so designer's loop tries another mutation; `withdraw` retires the proposal without rebuilding. `approve` (promotion: canonical-tree copy + registry append + target advance to promoted) is a HUMAN-ONLY action and is NOT callable over MCP -- it lives solely on the RBAC-gated dispatch-web approval surface (Role::Curator), so no agent can land a recipe in the canonical tree. After writing the decision, designer is best-effort woken via SIGUSR1.",
+                    "Decide a pending proposal. Over MCP, `decision` is one of 'reject' or 'withdraw' only. `reject` returns the parent target to building so designer's loop tries another mutation; `withdraw` retires the proposal without rebuilding and abandons its target, which re-filing the same name (candidate_submit, redo) reopens. `approve` (promotion: canonical-tree copy + registry append + target advance to promoted) is a HUMAN-ONLY action and is NOT callable over MCP -- it lives solely on the RBAC-gated dispatch-web approval surface (Role::Curator), so no agent can land a recipe in the canonical tree. After writing the decision, designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

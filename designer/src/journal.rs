@@ -2012,9 +2012,11 @@ impl Journal {
     ///
     /// Side effect: on `Rejected` the parent target transitions
     /// back to `Building` so designer's loop picks it up and tries
-    /// another mutation. `Approved` / `Withdrawn` leave the target
-    /// untouched -- promotion is the dispatch UI's job, and a
-    /// withdrawal is a soft revoke that doesn't reopen the work.
+    /// another mutation. On `Withdrawn` a target still `proposed` with
+    /// nothing else pending goes `abandoned`: a withdrawal does not reopen
+    /// the work, and left in `proposed` the target waits for a review that
+    /// can never come. Re-filing it reopens it. `Approved` leaves the
+    /// target untouched; promotion is the dispatch UI's job.
     pub fn decide_proposal(
         &self,
         id: &ProposalId,
@@ -2049,6 +2051,19 @@ impl Journal {
             tx.execute(
                 "UPDATE targets SET state = ?1, updated_at = ?2 WHERE id = ?3",
                 params![TargetState::Pending.as_str(), &now, &proposal.target_id],
+            )?;
+        }
+        if matches!(state, ProposalState::Withdrawn) {
+            tx.execute(
+                "UPDATE targets SET state = ?1, updated_at = ?2 \
+                 WHERE id = ?3 AND state = ?4 AND NOT EXISTS \
+                   (SELECT 1 FROM proposals WHERE target_id = ?3 AND state = 'pending')",
+                params![
+                    TargetState::Abandoned.as_str(),
+                    &now,
+                    &proposal.target_id,
+                    TargetState::Proposed.as_str(),
+                ],
             )?;
         }
         tx.commit()?;
@@ -3477,6 +3492,32 @@ mod tests {
             rerow.recipe_path.as_deref(),
             Some("data/designer/candidates/attr/NEWULID")
         );
+    }
+
+    #[test]
+    fn a_withdrawn_proposal_abandons_its_target_and_a_refile_reopens_it() {
+        let j = open();
+        let c = seed_closure(&j);
+        let t = seed_target(&j, &c, "attr");
+        let a = j.insert_attempt(&NewAttempt {
+            target_id: t.clone(),
+            parent_id: None,
+            recipe_path: "data/designer/candidates/attr/OLDULID".into(),
+            mutation: "{}".into(),
+            budget_class: None,
+        }).unwrap();
+        let p = j.propose_promotion(&NewProposal {
+            target_id: t.clone(),
+            winning_attempt_id: a,
+            rationale: "r".into(),
+        }).unwrap();
+        j.advance_target_state(&t, TargetState::Proposed).unwrap();
+
+        j.decide_proposal(&p, ProposalState::Withdrawn, "sofar", Some("wrong source")).unwrap();
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Abandoned);
+
+        j.reopen_target(&t, "data/designer/candidates/attr/NEWULID", "system:reopen").unwrap();
+        assert_eq!(j.get_target(&t).unwrap().unwrap().state, TargetState::Pending);
     }
 
     #[test]

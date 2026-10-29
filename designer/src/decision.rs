@@ -910,8 +910,11 @@ pub(crate) fn drop_option_for_target(
 ) -> Option<crate::closure::CascadeOutcome> {
     let target = journal.get_target(target_id).ok().flatten()?;
     // A target still heading for a rebuild keeps its pin through the
-    // transient window; only a parked one has actually dropped out.
-    if target.state != TargetState::Proposed {
+    // transient window; only a parked one has actually dropped out. A
+    // withdrawal abandons its target (Journal::decide_proposal), so that
+    // is the state a withdrawn one is found in; target_abandon itself
+    // runs the same reconcile and cascade.
+    if !matches!(target.state, TargetState::Proposed | TargetState::Abandoned) {
         return None;
     }
     if journal.target_has_live_proposal(target_id).unwrap_or(true) {

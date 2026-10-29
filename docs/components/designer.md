@@ -751,7 +751,8 @@ proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
 //   soname-drop gates and is recorded on the decision note.
 //   Over MCP, `decision` is Reject or Withdraw only. Reject moves
 //   the target back to building so designer tries again;
-//   Withdraw retires the proposal without a rebuild. Neither writes
+//   Withdraw retires the proposal without a rebuild and abandons its
+//   target (re-filing reopens it). Neither writes
 //   outside `data/designer/`.
 //   Decision::Approve (promotion into the canonical recipe tree) is
 //   a HUMAN-ONLY action and is NOT callable over MCP -- the agent

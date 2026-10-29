@@ -355,7 +355,8 @@ original block and your closure.
     proposal listed there would be refused on approve, so fix it or
     say why in the report. Report closure, target, version-release and
     the proposal id, then stop. If you want to take the work back, you may
-    `proposal_decide decision=withdraw` on your own proposal.
+    `proposal_decide decision=withdraw` on your own proposal; that
+    abandons the target, and re-filing the same name reopens it.
 
     Promoted is not published. After promotion the converger rebuilds
     the package into the stage repo, and that rebuild can still fail;
