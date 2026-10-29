@@ -606,11 +606,19 @@ checksum). `curl -sIL` checks a URL before you put it in a recipe.
 For a signed release, take the project's public key from its own site
 or release page and write it to `upstream-key.asc` in the recipe dir.
 A keyserver copy alone is one source; cross-check it with the
-project's own. There is no `gpg` on these hosts and no tool that checks
-a signature against a key: the fetch step verifies it at build time,
-so file the recipe and let the build answer. Do not write your own
-OpenPGP parser. When the project publishes no key, say so in the
-report.
+project's own. Check it before filing, with `gpg` in a throwaway
+home so nothing lands in `~/.gnupg`:
+
+```
+gpg --show-keys --with-fingerprint upstream-key.asc   # needs no keyring
+export GNUPGHOME=$(mktemp -d)
+gpg --import upstream-key.asc
+gpg --verify <tarball>.sig <tarball>
+```
+
+Compare the fingerprint with the one the project publishes, and put
+it in the report. The fetch step verifies the signature again at
+build time. When the project publishes no key, say so in the report.
 
 Sources the farm already fetched are cached on the LAN; prefer them to
 a slow upstream when you need a tarball locally:
