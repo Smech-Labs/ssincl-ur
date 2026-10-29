@@ -511,6 +511,62 @@ fn repair_never_writes_through_a_symlinked_directory() {
     assert_eq!(std::fs::metadata(&outside_dir).unwrap().permissions().mode() & 0o7777, 0o700);
 }
 
+/// T2 (review 2026-10-27): a whole missing subtree -- a directory, the file
+/// in it and a symlink -- is laid back with nothing left behind.
+#[test]
+fn repair_lays_back_a_removed_directory_its_file_and_a_symlink() {
+    use std::os::unix::fs::PermissionsExt;
+    use pkg_format::{DirectoryEntry, FileEntry, SymlinkEntry};
+    let tmp = tempfile::tempdir().unwrap();
+    let (state_root, root, repo) = (tmp.path().join("state"), tmp.path().join("root"), tmp.path().join("repo"));
+    for d in [&state_root, &repo] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let path = "/usr/share/foo/data";
+    let content = b"data\n";
+    let mut m = manifest_with_one_file("foo", "1.0.0", path, content);
+    m.files.insert(0, FileEntry::Symlink(SymlinkEntry { path: "/usr/bin/foo-link".into(), target: "foo".into(), uid: 0, gid: 0 }));
+    m.files.insert(1, FileEntry::Directory(DirectoryEntry { path: "/usr/share/foo".into(), mode: 0o750, uid: 0, gid: 0 }));
+    let staging = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(staging.path().join("usr/bin")).unwrap();
+    std::fs::create_dir_all(staging.path().join("usr/share/foo")).unwrap();
+    std::os::unix::fs::symlink("foo", staging.path().join("usr/bin/foo-link")).unwrap();
+    std::fs::write(staging.path().join("usr/share/foo/data"), content).unwrap();
+    let mut payload = Vec::new();
+    pkg_payload::write_payload(staging.path(), &m, &mut payload).unwrap();
+    m.payload.size = payload.len() as u64;
+    m.payload.sha256 = support::sha256_hex(&payload);
+    write_payload_canonical(&repo, &m.payload.sha256, &payload);
+    install_one(&state_root, &m);
+
+    let (sr, rt, rp) = (state_root.to_str().unwrap(), root.to_str().unwrap(), repo.to_str().unwrap());
+    std::fs::create_dir_all(root.join("usr")).unwrap();
+    let out = run(&["repair", "--state-root", sr, "--root", rt, "--repo", rp, "foo"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("restored 3 file"), "{}", String::from_utf8_lossy(&out.stdout));
+    let dir = std::fs::symlink_metadata(root.join("usr/share/foo")).unwrap();
+    assert!(dir.is_dir());
+    assert_eq!(dir.permissions().mode() & 0o7777, 0o750);
+    assert_eq!(std::fs::read(root.join("usr/share/foo/data")).unwrap(), content);
+    assert_eq!(std::fs::read_link(root.join("usr/bin/foo-link")).unwrap(), std::path::Path::new("foo"));
+    let left: Vec<_> = walk(&root).into_iter().filter(|p| p.to_string_lossy().contains(".pkg-repair")).collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+    let out = run(&["verify", "--state-root", sr, "--root", rt, "foo"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if std::fs::symlink_metadata(&p).unwrap().is_dir() {
+            out.extend(walk(&p));
+        }
+        out.push(p);
+    }
+    out
+}
+
 #[test]
 fn repair_keeps_an_edited_config_and_restores_the_rest() {
     use std::os::unix::fs::PermissionsExt;

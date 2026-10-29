@@ -317,6 +317,53 @@ fn report(ctx: &Ctx, drifted: &[Drifted], kept: &[String], dry_run: bool) {
 mod tests {
     use super::*;
 
+    fn trees() -> (tempfile::TempDir, tempfile::TempDir) {
+        let (staging, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(staging.path().join("d")).unwrap();
+        std::fs::set_permissions(staging.path().join("d"), std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+        std::fs::write(staging.path().join("d/f"), b"x").unwrap();
+        (staging, root)
+    }
+
+    /// T2 (review 2026-10-27): a file where a directory belongs is refused,
+    /// not replaced.
+    #[test]
+    fn a_file_in_place_of_a_directory_is_left_for_a_human() {
+        let (staging, root) = trees();
+        std::fs::write(root.path().join("d"), b"mine").unwrap();
+        let e = lay(staging.path(), root.path(), "/d").unwrap_err();
+        assert!(e.to_string().contains("not a directory"), "{e}");
+        assert_eq!(std::fs::read(root.path().join("d")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_drifted_directory_mode_is_reset() {
+        use std::os::unix::fs::PermissionsExt;
+        let (staging, root) = trees();
+        std::fs::create_dir(root.path().join("d")).unwrap();
+        std::fs::set_permissions(root.path().join("d"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        lay(staging.path(), root.path(), "/d").unwrap();
+        assert_eq!(std::fs::metadata(root.path().join("d")).unwrap().permissions().mode() & 0o7777, 0o750);
+    }
+
+    /// A rename that fails (a directory where the file belongs) leaves no
+    /// tmp file beside it.
+    #[test]
+    fn a_failed_rename_leaves_no_tmp_behind() {
+        let (staging, root) = trees();
+        std::fs::create_dir_all(root.path().join("d/f/inside")).unwrap();
+        assert!(lay(staging.path(), root.path(), "/d/f").is_err());
+        let names: Vec<_> = std::fs::read_dir(root.path().join("d")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["f"]);
+    }
+
+    #[test]
+    fn a_path_with_no_name_is_refused() {
+        let (staging, root) = trees();
+        assert!(lay(staging.path(), root.path(), "/").is_err());
+        assert!(lay(staging.path(), root.path(), "/d/../d/f").is_err());
+    }
+
     fn manifest(sha: &str) -> Manifest {
         use pkg_format::*;
         Manifest {
