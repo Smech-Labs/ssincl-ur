@@ -1355,9 +1355,9 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
         // A proposal whose target row is missing keeps no closure to filter
         // or skip on. It still gets previewed (unfiltered), because the
         // preview reports that breakage rather than hiding it.
-        let closure_id = match journal.get_target(&p.target_id) {
-            Ok(Some(t)) => Some(t.closure_id),
-            Ok(None) => None,
+        let (closure_id, target_name) = match journal.get_target(&p.target_id) {
+            Ok(Some(t)) => (Some(t.closure_id), Some(t.name)),
+            Ok(None) => (None, None),
             Err(e) => return HttpResponse::err(500, format!("target lookup: {e}")),
         };
         if let Some(want) = &want_closure {
@@ -1388,6 +1388,7 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
             Ok(Some(r)) => gates.push(json!({
                 "proposal_id": p.id,
                 "target_id": p.target_id,
+                "target_name": target_name,
                 "field": r.field,
                 "reason": r.reason,
             })),
@@ -1395,6 +1396,7 @@ fn proposal_gates(state: &ApiState, closure_filter: Option<&str>) -> HttpRespons
             Err(e) => gates.push(json!({
                 "proposal_id": p.id,
                 "target_id": p.target_id,
+                "target_name": target_name,
                 "field": "unavailable",
                 "reason": e.to_string(),
             })),
@@ -3920,6 +3922,7 @@ mod tests {
         let g = &r.body["gates"][0];
         assert_eq!(g["proposal_id"], json!(pid.to_string()));
         assert_eq!(g["target_id"], json!(tid.to_string()));
+        assert_eq!(g["target_name"], json!("foo"));
         // The license gate is the first this candidate trips: designer
         // filed no license_scans row for it. What matters to the caller
         // is that a label and a sentence come back at all -- the button

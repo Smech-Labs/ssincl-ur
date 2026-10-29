@@ -351,8 +351,10 @@ original block and your closure.
    that switches build system (a new `CMakeLists.txt` beats autotools)
    can silently drop `bin`, `lib` and the `.pc` and still build.
 
-10. **On `proposed`**: report closure, target, version-release and the
-    proposal id, then stop. If you want to take the work back, you may
+10. **On `proposed`**: run `proposal_gates closure=<closure>`; a
+    proposal listed there would be refused on approve, so fix it or
+    say why in the report. Report closure, target, version-release and
+    the proposal id, then stop. If you want to take the work back, you may
     `proposal_decide decision=withdraw` on your own proposal.
 
     Promoted is not published. After promotion the converger rebuilds
@@ -711,7 +713,11 @@ digest, and the first names of each interesting class. Leave
    url from `/local/recipe-toml?path=<recipe_path>`.
 5. Run the stranded-consumer sweep (below), then `closure_resume`.
 6. Stage mode holds gate-passing members at `accepted` until the
-   maintainer flushes: all or none.
+   maintainer flushes: all or none. `proposal_gates` goes quiet once
+   every member is accepted; run `rustlib_drift name=<closure>` then,
+   before you report the wave ready. `stale` and `absent` rows refuse
+   the flush; a `wrong-line` row still resolves, but to the wrong
+   package, and needs a rebuild.
 
 `plan_id` is stamped per target from the plan digest, and the last
 plan to file a target owns it. The promotion gate forgives a stranded

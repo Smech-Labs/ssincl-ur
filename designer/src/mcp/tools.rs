@@ -31,6 +31,12 @@ fn listing(a: &Value, brief: bool) -> Value {
     a
 }
 
+/// A tool designer-api answers from its own state (the gate cache, the
+/// promotion context); designer-mcp only ever reaches it over the API.
+fn api_only(_ctx: &Context<'_>, _a: &Value) -> Result<Value, String> {
+    Err("answered by designer-api only".into())
+}
+
 pub(crate) fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
@@ -231,6 +237,16 @@ pub(crate) const TOOLS: &[Tool] = &[
                 &crate::mcp_client::recipe_lint_body(a)?,
             )
         }),
+    },
+    Tool {
+        name: "proposal_gates",
+        call: api_only,
+        route: Some(|a| get(format!("{V1}/proposal-gates{}", query(a, &["closure"])))),
+    },
+    Tool {
+        name: "rustlib_drift",
+        call: api_only,
+        route: Some(|a| get(format!("{V1}/closures/{}/rustlib-drift", enc(&req(a, "name")?)))),
     },
     Tool {
         name: "composition_list",

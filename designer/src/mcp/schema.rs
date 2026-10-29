@@ -453,6 +453,27 @@ pub(crate) fn tools_list_result() -> Value {
                 }
             },
             {
+                "name": "proposal_gates",
+                "description":
+                    "Which pending proposals the promotion gate would refuse if approved now, and why: the same check approve runs, so a proposal absent from `gates` would get through. Answers checked, blocked, and per refusal proposal_id, target_id, target_name, field and reason (`unavailable` when the check itself could not run). Pass `closure` (a name) to check one closure; an unknown name is 404. Abandoned closures are skipped. Read-only; run it before reporting a closure as ready.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "closure": { "type": "string" } },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "rustlib_drift",
+                "description":
+                    "Every `rustlib:` require in a closure's members, in any state, that does not resolve to the declared provider's current hash, against the view a build sees (closure store, then stage repo and floor chain). proposal_gates only checks pending proposals, so a closure whose members are all accepted needs this one before a flush. Per row: package, state, ident, requires (the linked hash), declared, provides, kind (`stale`, `absent`: a flush is refused; `wrong-line`: still resolves, but to `bound`, not the declared package; rebuild it), resolves, providers. Also roots, members, unbuilt, checked. Read-only.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "name": { "type": "string", "description": "closure name" } },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "composition_list",
                 "description":
                     "List every composition the dispatcher can compose (its compositions store), as the dispatcher reports each: name, type (disk, oci, slice, ...), arch, version, description, descriptor sha256, last stock build, drift, or the error that makes it unreadable. These are the names closure_compose takes; an `fhs` composition or one carrying `error` cannot be composed.",
@@ -616,6 +637,8 @@ mod tests {
                 "journal_query",
                 "build_floor",
                 "recipe_lint",
+                "proposal_gates",
+                "rustlib_drift",
                 "composition_list",
                 "composition_inspect",
                 "closure_compose",
