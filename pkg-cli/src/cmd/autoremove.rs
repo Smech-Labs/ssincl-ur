@@ -230,3 +230,43 @@ fn report_nothing(ctx: &Ctx, human: &str) {
         println!("{human}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(name: &str, subpkg: &str) -> Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "aa".repeat(32), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            files: Vec::new(),
+            signature: Signature { algorithm: "ed25519".into(), public_key: "00".repeat(32), value: "00".repeat(64) },
+        }
+    }
+
+    /// T6 (review 2026-10-27): a coordinate member takes its own subpkg, not
+    /// every subpkg of the name.
+    #[test]
+    fn a_coordinate_member_drops_only_its_subpkg() {
+        let installed = [manifest("vim", "minimal"), manifest("vim", "bin")];
+        let members = BTreeSet::from([("vim".to_string(), Some("minimal".to_string()))]);
+        let doomed = set_drop_orphans(&installed, &members, &BTreeSet::new()).unwrap();
+        let ids: Vec<_> = doomed.iter().map(|s| (s.id.name.as_str(), s.id.subpkg.as_str())).collect();
+        assert_eq!(ids, [("vim", "minimal")]);
+
+        let bare = BTreeSet::from([("vim".to_string(), None)]);
+        assert_eq!(set_drop_orphans(&installed, &bare, &BTreeSet::new()).unwrap().len(), 2);
+    }
+}
