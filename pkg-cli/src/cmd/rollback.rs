@@ -78,8 +78,8 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     let wanted = pins_for(&target, &pins, local_pins::below_full(&chain));
     let (new_pins, forward) = if args.transient { (Vec::new(), wanted.len()) } else { (wanted, 0) };
     let pinned: Vec<String> = new_pins.iter().map(|p| p.name.clone()).collect();
-    for name in target.installed.iter().filter(|e| e.variant.is_some()).map(|e| &e.name).collect::<BTreeSet<_>>() {
-        if !ctx.json && !args.transient {
+    if !ctx.json && !args.transient {
+        for name in multi_names(&target) {
             println!("{name} is multi-installable; not pinned");
         }
     }
@@ -240,13 +240,17 @@ fn undone_pins(h: &History, to: u64, dir: &Path) -> Vec<PathBuf> {
 /// A pin for every target name the chain would move off its target build,
 /// unless a remaining pin already holds it there. A multi-installable name
 /// gets none: a pin names one build, and `pkg pin` refuses them likewise.
+/// The names in `target` installed as variants, which are never pinned.
+fn multi_names(target: &Snapshot) -> BTreeSet<&str> {
+    target.installed.iter().filter(|e| e.variant.is_some()).map(|e| e.name.as_str()).collect()
+}
+
 fn pins_for(
     target: &Snapshot,
     existing: &LocalPins,
     below: impl Fn(&str) -> Option<(String, String)>,
 ) -> Vec<Pin> {
-    let multi: BTreeSet<&str> =
-        target.installed.iter().filter(|e| e.variant.is_some()).map(|e| e.name.as_str()).collect();
+    let multi = multi_names(target);
     let mut by_name: BTreeMap<&str, Pin> = BTreeMap::new();
     for e in target.installed.iter().filter(|e| !multi.contains(e.name.as_str())) {
         let p = by_name.entry(e.name.as_str()).or_insert_with(|| Pin {
