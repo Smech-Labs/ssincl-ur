@@ -126,3 +126,36 @@ proptest! {
         prop_assert_eq!(before, after);
     }
 }
+
+fn id_kind() -> impl Strategy<Value = autobuilder_cve::IdKind> {
+    use autobuilder_cve::IdKind;
+    prop_oneof![
+        Just(IdKind::Cpe),
+        Just(IdKind::Cna),
+        Just(IdKind::Repo),
+        Just(IdKind::Osv),
+        Just(IdKind::Distro)
+    ]
+}
+
+fn raw_key() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "(cpe:2\\.3:[aoh]:)?[a-zA-Z0-9_.\\\\:*+-]{0,12}:[a-zA-Z0-9_.\\\\:*+-]{0,12}(:[0-9*.-]{0,4}){0,3}",
+        "[ a-zA-Z/._-]{0,10}/[ a-zA-Z/._-]{0,10}",
+        "(https?://|git@)?([a-z]{1,4}@)?(www\\.)?[a-zA-Z.]{1,10}[:/][a-zA-Z/._-]{0,16}(\\.git)?/?",
+        "(PyPI|npm|crates\\.io| Go )/[ a-zA-Z0-9._-]{0,12}",
+        any::<String>(),
+    ]
+}
+
+proptest! {
+    /// T1 (review 2026-10-28): a stored key renormalizes to itself, or one
+    /// identity splits into two rows.
+    #[test]
+    fn a_normalized_key_is_a_fixed_point(kind in id_kind(), raw in raw_key()) {
+        if let Some(k) = autobuilder_cve::normalize_key(kind, &raw) {
+            prop_assert_eq!(k.trim(), k.as_str());
+            prop_assert_eq!(autobuilder_cve::normalize_key(kind, &k), Some(k.clone()), "{:?} from {:?}", kind, raw);
+        }
+    }
+}

@@ -62,7 +62,16 @@ pub enum IdentityDecision {
 ///   runs of `-`, `_`, `.` to one `-`) and npm names lower-cased, so the
 ///   same package meets whichever source spelled it.
 /// - `distro`: `vendor/package`, lower-case (`redhat/usbredir`).
+///
+/// A key that would not normalize to itself again is refused, so a stored
+/// key never splits one identity into two rows (`www.www.`, an escaped `:`
+/// inside a CPE part).
 pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
+    let key = normalize_once(kind, raw)?;
+    (normalize_once(kind, &key).as_deref() == Some(key.as_str())).then_some(key)
+}
+
+fn normalize_once(kind: IdKind, raw: &str) -> Option<String> {
     let raw = raw.trim();
     match kind {
         IdKind::Cpe => {
@@ -81,7 +90,9 @@ pub fn normalize_key(kind: IdKind, raw: &str) -> Option<String> {
                 },
             };
             let ok = |s: &str| !s.is_empty() && s != "*" && s != "-";
-            (ok(&vendor) && ok(&product)).then(|| format!("{vendor}:{product}"))
+            // `:` and `\` stay escaped, so the key splits back into the same two parts.
+            let esc = |s: &str| s.replace('\\', "\\\\").replace(':', "\\:");
+            (ok(&vendor) && ok(&product)).then(|| format!("{}:{}", esc(&vendor), esc(&product)))
         }
         IdKind::Cna => {
             let (vendor, product) = raw.split_once('/')?;
@@ -561,7 +572,9 @@ mod tests {
         assert_eq!(n("glibc"), None);
         assert_eq!(n(":glibc"), None);
         assert_eq!(n("cpe:2.3:a:gtk:gtk\\+:4.0:*:*:*:*:*:*:*").as_deref(), Some("gtk:gtk+"));
-        assert_eq!(n("cpe:2.3:a:foo\\:bar:baz:1:*:*:*:*:*:*:*").as_deref(), Some("foo:bar:baz"));
+        assert_eq!(n("cpe:2.3:a:foo\\:bar:baz:1:*:*:*:*:*:*:*").as_deref(), Some("foo\\:bar:baz"));
+        assert_eq!(n("foo\\:bar:baz").as_deref(), Some("foo\\:bar:baz"));
+        assert_eq!(n("cpe:2.3:a:a\\\\b:c:*").as_deref(), Some("a\\\\b:c"));
     }
 
     #[test]
