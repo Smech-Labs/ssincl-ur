@@ -216,7 +216,7 @@ materialized into a fresh `data/designer/candidates/<name>/<ulid>/`,
 designer's own staging area and the one location the data-root rule
 exempts (a directory designer just wrote is by construction an
 isolated copy, not an alias of anything canonical), and the submit
-proceeds from there unchanged -- same NVR dedup, same name check, same
+proceeds from there unchanged -- same N-V-R+content dedup, same name check, same
 reopen. designer-mcp fills `files` in
 automatically when a caller passes `recipe_path`, reading the
 directory on the *caller's* side, so the agent-facing spelling stays

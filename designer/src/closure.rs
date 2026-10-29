@@ -1071,11 +1071,28 @@ pub struct SubmitOutcome {
     /// dedup.
     pub candidate_dir: PathBuf,
     /// True when the closure already held a same-name target whose
-    /// current candidate has the same version+release: nothing was
-    /// cloned or reopened, the existing target is the answer.
+    /// current candidate has the same version+release and content:
+    /// nothing was cloned or reopened, the existing target is the answer.
     pub deduped: bool,
     pub reopened: bool,
     pub prior_state: Option<String>,
+}
+
+/// Whether `target` already built `version`-`release`: a passing attempt
+/// at that version+release, or a state past the build. A changed recipe
+/// may reuse a release that only failed; one that built would mint a
+/// second payload under an N-V-R that already has one.
+fn built_at(journal: &Journal, target: &Target, version: &str, release: i64) -> Result<bool, Error> {
+    if matches!(
+        target.state,
+        TargetState::Proposed | TargetState::Accepted | TargetState::Promoted
+    ) {
+        return Ok(true);
+    }
+    Ok(journal.list_attempts_for_target(&target.id)?.iter().any(|a| {
+        a.verdict == Some(crate::model::AttemptVerdict::Pass)
+            && recipe_nvr(Path::new(&a.recipe_path)).is_ok_and(|(_, v, r)| v == version && r == release)
+    }))
 }
 
 /// `[recipe]` name/version/release of the recipe.toml in `dir`.
@@ -1127,10 +1144,12 @@ pub(crate) fn recipe_nvr(dir: &Path) -> Result<(String, String, i64), Error> {
 /// [`redo_into_closure`] with no release bump -- the producer
 /// already stamped the version/release it wants built. Designer-side
 /// idempotency: when the closure already holds a same-name target
-/// whose current candidate carries the same version+release, the
-/// submission is a no-op returning that target (`deduped = true`),
-/// so a producer that re-submits after losing its own state never
-/// stacks duplicate work or resets an in-flight target.
+/// whose current candidate has the same version+release and the same
+/// content, the submission is a no-op returning that target
+/// (`deduped = true`), so a producer that re-submits after losing its
+/// own state never stacks duplicate work or resets an in-flight
+/// target. Changed content at that version+release re-files, unless
+/// the release already built: that is refused.
 pub fn submit_candidate_into_closure(
     dirs: &DataDirs,
     journal: &Journal,
@@ -1168,14 +1187,30 @@ pub fn submit_candidate_into_closure(
             if let Some(existing_dir) = target.recipe_path.as_deref() {
                 if let Ok((_, v, r)) = recipe_nvr(Path::new(existing_dir)) {
                     if v == version && r == release {
-                        return Ok(SubmitOutcome {
-                            closure_id: closure.id,
-                            target_id: target.id,
-                            candidate_dir: PathBuf::from(existing_dir),
-                            deduped: true,
-                            reopened: false,
-                            prior_state: Some(target.state.as_str().to_string()),
-                        });
+                        // Same N-V-R: an identical recipe is a re-submission;
+                        // a changed one re-files at this release unless the
+                        // release already built.
+                        let unchanged = crate::promote::recipe_dir_digest(Path::new(existing_dir)).ok()
+                            == Some(crate::promote::recipe_dir_digest(src_recipe_dir)?);
+                        if unchanged {
+                            return Ok(SubmitOutcome {
+                                closure_id: closure.id,
+                                target_id: target.id,
+                                candidate_dir: PathBuf::from(existing_dir),
+                                deduped: true,
+                                reopened: false,
+                                prior_state: Some(target.state.as_str().to_string()),
+                            });
+                        }
+                        if built_at(journal, &target, &v, r)? {
+                            return Err(Error::ConfigInvalid {
+                                field: "recipe.toml [recipe].release",
+                                reason: format!(
+                                    "{name} {v}-{r} already built in closure {closure_name}; \
+                                     a changed recipe needs a new release"
+                                ),
+                            });
+                        }
                     }
                 }
             }
@@ -1691,6 +1726,78 @@ upstream = "u2"
         let out = submit("84.2.0", "anitya");
         assert!(out.reopened);
         assert_eq!(j.get_target(&out.target_id).unwrap().unwrap().upstream, "anitya");
+    }
+
+    /// Files `body` as cb 1.0-1 into closure "fix".
+    fn submit_cb(dirs: &DataDirs, j: &Journal, src: &Path, body: &str) -> Result<SubmitOutcome, Error> {
+        std::fs::write(
+            src.join("recipe.toml"),
+            format!("[recipe]\nname = \"cb\"\nversion = \"1.0\"\nrelease = 1\n{body}"),
+        )
+        .unwrap();
+        submit_candidate_into_closure(dirs, j, "fix", "cb", src, "", &crate::model::Attribution::operator())
+    }
+
+    fn fix_closure(tmp: &Path) -> (DataDirs, Journal, PathBuf) {
+        let dirs = DataDirs::at(tmp.join("designer"));
+        let j = Journal::open_in_memory().unwrap();
+        j.insert_closure(&NewClosure { name: "fix".to_string(), spec_path: String::new() }).unwrap();
+        let src = tmp.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        (dirs, j, src)
+    }
+
+    /// One finished attempt on `out`'s candidate.
+    fn finish(j: &Journal, out: &SubmitOutcome, verdict: crate::model::AttemptVerdict) {
+        let a = j
+            .insert_attempt(&crate::rows::NewAttempt {
+                target_id: out.target_id.clone(),
+                parent_id: None,
+                recipe_path: out.candidate_dir.display().to_string(),
+                mutation: String::new(),
+                budget_class: None,
+            })
+            .unwrap();
+        j.attempt_finish(&a, verdict, None, None).unwrap();
+    }
+
+    #[test]
+    fn an_identical_resubmission_dedups() {
+        let tmp = tempdir().unwrap();
+        let (dirs, j, src) = fix_closure(tmp.path());
+        let first = submit_cb(&dirs, &j, &src, "").unwrap();
+        let again = submit_cb(&dirs, &j, &src, "").unwrap();
+        assert!(again.deduped);
+        assert_eq!(again.candidate_dir, first.candidate_dir);
+    }
+
+    #[test]
+    fn a_changed_recipe_refiles_at_a_release_that_only_failed() {
+        let tmp = tempdir().unwrap();
+        let (dirs, j, src) = fix_closure(tmp.path());
+        let first = submit_cb(&dirs, &j, &src, "").unwrap();
+        finish(&j, &first, crate::model::AttemptVerdict::FailCompile);
+        j.advance_target_state(&first.target_id, TargetState::Blocked).unwrap();
+
+        let fixed = submit_cb(&dirs, &j, &src, "\n[env]\nX = \"1\"\n").unwrap();
+        assert!(!fixed.deduped);
+        assert!(fixed.reopened);
+        assert_ne!(fixed.candidate_dir, first.candidate_dir);
+        let text = std::fs::read_to_string(fixed.candidate_dir.join("recipe.toml")).unwrap();
+        assert!(text.contains("X = \"1\""));
+    }
+
+    #[test]
+    fn a_changed_recipe_at_a_release_that_built_is_refused() {
+        let tmp = tempdir().unwrap();
+        let (dirs, j, src) = fix_closure(tmp.path());
+        let first = submit_cb(&dirs, &j, &src, "").unwrap();
+        finish(&j, &first, crate::model::AttemptVerdict::Pass);
+
+        let err = submit_cb(&dirs, &j, &src, "\n[env]\nX = \"1\"\n").err().unwrap();
+        assert!(err.to_string().contains("needs a new release"), "{err}");
+        j.advance_target_state(&first.target_id, TargetState::Proposed).unwrap();
+        assert!(submit_cb(&dirs, &j, &src, "\n[env]\nX = \"2\"\n").is_err());
     }
 
     /// The exemption is exactly candidates/ -- anywhere else under the
