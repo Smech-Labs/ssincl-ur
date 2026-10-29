@@ -21,14 +21,14 @@ Each command's full contract is its man page under [`docs/man/pkg/`](../man/pkg/
 pkg install <spec>...              # <spec> may be a package or a +set (see below)
 pkg remove <name>...               # <name> may be a package or a +set
 pkg autoremove                     # remove what no selection root reaches
-pkg upgrade [<name>...]
+pkg upgrade [<name|+set>...]
 pkg upgrade --to <pins.toml|image.json>   # converge onto one published build
 pkg check-update [<name>...]       # exit 100 when updates are available, 0 when none
-pkg stage-update [<name>...] [--prune]    # pre-download what upgrade would install
+pkg stage-update [<name|+set>...] [--prune]  # pre-download what upgrade would install
 pkg search <query>                 # names + capabilities (--provides/--requires/--conflicts)
 pkg search --file <path>           # which package ships this path -- repo chain AND installed
 pkg query <name>
-pkg verify <name>
+pkg verify --all | <name|+set>...
 pkg repair <name>                  # re-lay files verify reports drifted
 pkg info <name>
 pkg license [<spec>]               # declared licenses; --check against [license] policy
@@ -41,7 +41,7 @@ pkg list-sets [--all]              # installed sets (selection roots); --all add
 pkg set list                       # older spelling of `pkg list-sets --all`
 pkg set show +<name>               # union members + contributing repo + resolved N-V-R
 
-pkg repo list [--all]              # configured repos in chain order; --all adds disabled ones
+pkg repo list [--all]              # configured repos in chain order; --all adds disabled and provenance-only ones
 pkg repo add <base-url>            # fetch anchor, verify, confirm, write the drop-in
 pkg repo remove <name>             # drop the drop-in, its anchor and its trust floor
 pkg repo enable | disable <name>
@@ -73,12 +73,14 @@ pkg verify-sig <pkg-meta>
 
 pkg keygen [--force]                       # -> $XDG_CONFIG_HOME/pkg/build.key
 pkg build <recipe-dir> --out <repo-dir>    # local build into a signed local repo
-pkg provenance verify <name|pkg-meta>      # record signed, output bound, inputs intact
-pkg provenance rebuild <name|pkg-meta>     # verifying replay of a published build
-pkg provenance download-sources <name|pkg-meta> --out <dir>
+pkg provenance verify <name|pkg-meta> [--with-extra-repo FILE]   # record signed, output bound, inputs intact
+pkg provenance rebuild <name|pkg-meta> [--with-extra-repo FILE]  # verifying replay of a published build
+pkg provenance download-sources <name|pkg-meta> --out <dir> [--with-extra-repo FILE]
 ```
 
 Output: human-readable by default; `--json` for structured output (machine consumption, CI integrations, pkg-cli embedded in scripts). Tracing goes to stderr under `-v`/`-vv`/`-vvv` (outcome / progress / per-item waterfall) so stdout stays parseable at any level; the contract and the per-command map are in `pkg-cli/VERBOSITY.md`.
+
+Network settings (proxy) come from `pkg.toml`'s `[network]` table, pkg.toml(5). A command that opens with a metadata walk first prints `pkg-<version> starting, fetching <repos>` (not under `--json`), and every failure ends with `version: pkg-<version>` (`"version"` in the `--json` envelope); see `pkg-cli/VERBOSITY.md` and `pkg-cli/JSON.md`.
 
 **`--collapse` is global, and one rule.** A package is split into subpackages by autobuilder-classify; an operator names packages. Every human listing therefore faces the same choice, so one flag makes it for all of them and one implementation carries it out (`common::collapse`, shared by the listing, the plan, the closure and search -- a row folded in one must mean what a row folded in another means). `main` (the default everywhere but `pkg list`) folds each package's runtime subpackages into one row carrying the classes in brackets and leaves non-runtime ones (dev, man, doc, lang, server, debug, debugsrc, source) on their own `name/subpkg` row; `none` is one row per subpackage. It reaches the transaction plan (`install`, `upgrade`, `remove`, `autoremove`, `bundle install`, `offline upgrade` -- all one plan printer), the closure `compose` prints, `search`'s name and capability hits, the fetch progress lines (a folded row is one fetch, finished when its last payload lands), and `list`. Presentation only: JSON is always the flat per-subpkg list.
 
