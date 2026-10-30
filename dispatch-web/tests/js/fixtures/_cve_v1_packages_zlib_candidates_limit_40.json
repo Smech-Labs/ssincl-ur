@@ -1,0 +1,45 @@
+{
+ "path": "/cve/v1/packages/zlib/candidates?limit=40",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "kind": "Cna",
+   "key": "madler/zlib",
+   "why": [
+    "the product name spells zlib"
+   ],
+   "records": 12,
+   "claims": [],
+   "state": "Proposed",
+   "opinion": {
+    "id": "01M6OPIN0000000000000000AA",
+    "source_name": "zlib",
+    "kind": "Cna",
+    "key": "madler/zlib",
+    "verdict": "SameProject",
+    "confidence": 0.9,
+    "rationale": "Mark Adler is the zlib author",
+    "model": "m",
+    "filed_by": "opinion-bot",
+    "filed_at": "2026-10-29T00:00:00.000Z"
+   }
+  },
+  {
+   "kind": "Cpe",
+   "key": "zlib:zlib",
+   "why": [
+    "derived row: CPE dictionary reference https://zlib.net/"
+   ],
+   "records": 30,
+   "claims": [
+    {
+     "source_name": "zlib",
+     "state": "Derived"
+    }
+   ],
+   "state": "Derived",
+   "opinion": null
+  }
+ ]
+}

@@ -171,6 +171,11 @@ const check = (ok, what) => { if (!ok) failures.push(what); };
 const errorText = (main) =>
   main.querySelectorAll("div.err").map((e) => e.textContent).filter(Boolean);
 
+// Lets panels that fill after the route returns finish their fetches.
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+}
+
 async function render(win, hash) {
   win.location.hash = hash;
   await win.__dw.route();
@@ -238,7 +243,11 @@ async function main() {
     "#/closures/<name> target tally",
   );
   const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
+  await settle();
   t = v2.textContent;
+  has(t, "identity decision needed", "v2 detail: decision panel for a derived-only package");
+  has(t, "madler/zlib", "v2 detail: candidate");
+  has(t, "same project 90%", "v2 detail: candidate opinion");
   has(t, "conflicting", "v2 detail tier");
   has(t, "1 unversioned, not KEV-listed (not blocking)", "v2 detail: non-blocking unversioned held back");
   has(t, "recommended: ", "v2 detail recommendation");
@@ -255,12 +264,19 @@ async function main() {
   t = (await render(win, "#/cve/groups/01M51CVEV1GROUP0000000000B")).textContent;
   has(t, "osv aliases", "v1 detail keeps the alias editor");
   has(t, "affected", "v1 detail applicability tier");
-  t = (await render(win, "#/cve/identities")).textContent;
+  const idq = await render(win, "#/cve/identities");
+  await settle();
+  t = idq.textContent;
   has(t, "unmapped packages (2+)", "identity queue: unmapped page with more");
   has(t, "proposed (not matching) (1)", "identity queue: proposed");
   has(t, "derived (matching, unconfirmed) (1)", "identity queue: derived");
   has(t, "find a package", "identity queue: package filter");
-  t = (await render(win, "#/cve/packages/zlib")).textContent;
+  has(t, "exact keys (1)", "identity queue: exact keys");
+  has(t, "confirm all 1", "identity queue: exact-key confirm");
+  const pkgView = await render(win, "#/cve/packages/zlib");
+  await settle();
+  t = pkgView.textContent;
+  has(t, "identity decision needed", "package view: decision panel");
   has(t, "zlib:zlib", "package view: identities");
   has(t, "add identity", "package view: add identity");
   has(t, "groups (1)", "package view: groups");

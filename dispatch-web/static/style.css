@@ -902,6 +902,11 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-idstate-derived { color: var(--fg); }
 .cve-idstate-proposed { color: var(--warn); }
 .cve-idstate-rejected { color: var(--fg-mute); text-decoration: line-through; }
+.cve-opinion { font-family: var(--mono); }
+.cve-opinion-sameproject { color: var(--ok); }
+.cve-opinion-different { color: var(--fail); }
+.cve-opinion-unsure, .cve-opinion-firstparty { color: var(--warn); }
+.cve-decision { border-left: 3px solid var(--warn); padding-left: 0.8em; }
 .cve-review-new { color: var(--warn); font-weight: 700; }
 .cve-review-done > td { opacity: 0.5; }
 .cve-review-done > td.actions { opacity: 1; }

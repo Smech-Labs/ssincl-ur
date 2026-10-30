@@ -14706,6 +14706,86 @@
   // A group scanned by the identity matcher: per vulnerability the tier and
   // what each source said, the package's identities and coverage, earlier
   // rulings on the same vulnerabilities, and any recommendation.
+  const CVE_OPINION_LABEL = { SameProject: "same project", Different: "different", Unsure: "unsure", FirstParty: "first party" };
+  function cveOpinionCell(o) {
+    if (!o) return h("td", { class: "muted" }, "--");
+    return h(
+      "td",
+      { title: `${o.model}, filed by ${o.filed_by} ${o.filed_at}` },
+      h("span", { class: `cve-opinion cve-opinion-${String(o.verdict).toLowerCase()}` }, CVE_OPINION_LABEL[o.verdict] || o.verdict),
+      ` ${Math.round((o.confidence || 0) * 100)}% `,
+      h("span", { class: "muted" }, o.rationale),
+    );
+  }
+
+  // The decision the gate waits for on a package with no confirmed
+  // identity: its candidates with their opinions, confirm / reject each,
+  // then add an identity or untrack. Nothing when the package is mapped or
+  // untracked already.
+  function cveIdentityDecisionPanel(source) {
+    const slot = h("div");
+    const enc = encodeURIComponent(source);
+    (async () => {
+      let p;
+      let cands;
+      try {
+        [p, cands] = await Promise.all([
+          apiGet(`/cve/v1/packages/${enc}`),
+          apiGet(`/cve/v1/packages/${enc}/candidates?limit=40`),
+        ]);
+      } catch (e) {
+        slot.appendChild(renderError(e));
+        return;
+      }
+      if (!p || p.coverage === "Mapped" || p.coverage === "Untracked") return;
+      const sec = h("div", { class: "license-section cve-decision" });
+      sec.appendChild(h("h3", null, "identity decision needed"));
+      sec.appendChild(
+        h(
+          "p",
+          { class: "note" },
+          `${source} is `,
+          cveCoverageBadge(p.coverage),
+          ": the promotion gate refuses it until an identity other than a Red Hat name is confirmed, or it is untracked. " +
+            "Candidates are ranked by opinion, then by how many records carry them.",
+        ),
+      );
+      const fp = (p.opinions || []).find((o) => o.verdict === "FirstParty" && !o.kind);
+      if (fp) {
+        sec.appendChild(h("p", { class: "note" }, "opinion on the package: ", h("strong", null, "first party"), ` ${Math.round(fp.confidence * 100)}% `, fp.rationale));
+      }
+      const rows = (cands || []).map((c) => {
+        const others = (c.claims || []).filter((x) => x.source_name !== source);
+        return h(
+          "tr",
+          null,
+          h("td", { class: "mono" }, String(c.kind).toLowerCase()),
+          h("td", { class: "mono" }, c.key),
+          h("td", { class: "mono" }, String(c.records)),
+          h("td", { class: "muted" }, (c.why || []).join("; ")),
+          h("td", { class: "muted" }, others.map((x) => `${x.source_name} (${String(x.state).toLowerCase()})`).join(", ") || "--"),
+          cveOpinionCell(c.opinion),
+          h(
+            "td",
+            { class: "actions" },
+            cveIdentityDecideBtn(source, c.kind, c.key, "confirm"),
+            c.state ? cveIdentityDecideBtn(source, c.kind, c.key, "reject") : null,
+          ),
+        );
+      });
+      if (rows.length) {
+        const t = licenseSection("candidates", rows.length, ["kind", "key", "records", "why", "held by", "opinion", ""], rows);
+        t.classList.remove("license-section");
+        sec.appendChild(t);
+      } else {
+        sec.appendChild(h("p", { class: "note" }, "no candidate found: search the records with add identity, or untrack a first-party package."));
+      }
+      sec.appendChild(h("p", { class: "actions" }, cveMapIdentityBtn(source), " ", cveUntrackBtn(source, false)));
+      slot.appendChild(sec);
+    })();
+    return slot;
+  }
+
   function renderCveGroupDetailV2(g) {
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
@@ -14726,6 +14806,7 @@
         ],
       ),
     );
+    wrap.appendChild(cveIdentityDecisionPanel(g.source_name));
     const rec = cveLatestRecommendation(g);
     if (g.status !== "Clean") {
       const form = renderCveVerdictForm(g);
@@ -15256,6 +15337,7 @@
     root.appendChild(h("p", null, h("a", { href: "#/cve/identities" }, "<- CVE identities")));
     root.appendChild(h("h1", null, `CVE: ${source}`));
     const p = (await apiGet(`/cve/v1/packages/${encodeURIComponent(source)}`)) || {};
+    root.appendChild(h("div", { class: "license-corpus" }, cveIdentityDecisionPanel(source)));
     root.appendChild(h("div", { class: "license-corpus" }, renderCveIdentities(source, p.coverage, p.identities || [], null)));
     const groups = p.groups || [];
     const rows = groups.map((g) =>
@@ -15279,6 +15361,82 @@
       ),
     );
     return root;
+  }
+
+  // Derived osv / repo rows no other package holds: keys that can only name
+  // their package, confirmed as one decision on the count shown.
+  function cveExactKeys() {
+    const sec = h("div", { class: "license-section" }, h("h3", null, "exact keys"), renderLoading());
+    (async () => {
+      let rows;
+      try {
+        rows = (await apiGet("/cve/v1/identities/exact")) || [];
+      } catch (e) {
+        clear(sec);
+        sec.appendChild(renderError(e));
+        return;
+      }
+      clear(sec);
+      sec.appendChild(h("h3", null, `exact keys (${rows.length})`));
+      if (!rows.length) {
+        sec.appendChild(h("p", { class: "note" }, "none: every derived registry or repository key is decided or shared."));
+        return;
+      }
+      sec.appendChild(
+        h(
+          "p",
+          { class: "note" },
+          "Derived osv and repo identities taken from the recipe's own registry package or source repository, held by no other package. " +
+            "Each can only name its package; confirming them all is one decision.",
+        ),
+      );
+      const n = rows.length;
+      sec.appendChild(
+        h(
+          "p",
+          { class: "actions" },
+          decideBtn(`confirm all ${n}`, "ok", async () => {
+            const v = await modalForm({
+              title: `confirm ${n} exact-key identities`,
+              submitLabel: `confirm ${n}`,
+              fields: [
+                {
+                  key: "note",
+                  label: "note (required)",
+                  kind: "textarea",
+                  rows: 2,
+                  required: true,
+                  canned: [{ text: "exact key: the recipe's own registry package or source repository, held by no other package", node: "exact key" }],
+                  autofill: true,
+                },
+              ],
+            });
+            if (!v) return false;
+            return apiPost("/cve/v1/identities/exact/confirm", { expect: n, note: v.note.trim() });
+          }),
+        ),
+      );
+      const shown = rows.slice(0, 300).map((i) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(i.source_name)}` }, i.source_name)),
+          h("td", { class: "mono" }, String(i.kind).toLowerCase()),
+          h("td", { class: "mono" }, i.key),
+          h("td", { class: "muted" }, i.basis),
+        ),
+      );
+      const table = h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, ["package", "kind", "key", "basis"].map((x) => h("th", null, x)))), h("tbody", null, shown));
+      sec.appendChild(
+        h(
+          "details",
+          null,
+          h("summary", null, n > shown.length ? `the rows (first ${shown.length} of ${n})` : "the rows"),
+          table,
+        ),
+      );
+    })();
+    return sec;
   }
 
   // Package names containing what was typed, each opening its package view;
@@ -15367,6 +15525,7 @@
         ),
       );
     root.appendChild(h("div", { class: "license-corpus" }, cvePackageFilter()));
+    root.appendChild(h("div", { class: "license-corpus" }, cveExactKeys()));
     const idHeaders = ["package", "kind", "key", "basis", "by", ""];
     const sections = [
       cvePagedTable(

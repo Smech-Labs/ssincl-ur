@@ -1,0 +1,16 @@
+{
+ "path": "/cve/v1/identities/exact",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "source_name": "rust-serde",
+   "kind": "Osv",
+   "key": "crates.io/serde",
+   "state": "Derived",
+   "basis": "recipe source https://crates.io/api/v1/crates/serde/1.0.0/download",
+   "set_by": "cve-watcher",
+   "set_at": "2026-10-23T10:00:00.000Z"
+  }
+ ]
+}

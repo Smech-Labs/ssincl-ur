@@ -4,13 +4,13 @@
  "status": 200,
  "json": {
   "source_name": "zlib",
-  "coverage": "Mapped",
+  "coverage": "Derived",
   "identities": [
    {
     "source_name": "zlib",
     "kind": "Cpe",
     "key": "zlib:zlib",
-    "state": "Confirmed",
+    "state": "Derived",
     "basis": "NVD product for zlib",
     "set_by": "sofar",
     "set_at": "2026-10-29T00:00:00.000Z"
@@ -40,6 +40,7 @@
     "scanned_at": "2026-10-29T00:00:00.000Z"
    }
   ],
-  "open_exposures": []
+  "open_exposures": [],
+  "opinions": []
  }
 }
