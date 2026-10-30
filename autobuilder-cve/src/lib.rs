@@ -31,9 +31,9 @@ mod version;
 
 pub use error::Error;
 pub use candidates::{
-    IdentityCandidate, IdentityOpinion, IdentityOpinionIn, OpinionVerdict, RecordSample, SHARED_HOSTS,
-    confirm_exact_derived,
-    exact_derived_identities, file_identity_opinion, host_path, identity_candidates, identity_opinions_for,
+    GateQueueEntry, IdentityCandidate, IdentityOpinion, IdentityOpinionIn, OpinionVerdict, RecordSample,
+    SHARED_HOSTS, confirm_exact_derived, confirm_opinion_backed, exact_derived_identities, file_identity_opinion,
+    gate_queue, host_path, identity_candidates, identity_opinions_for, opinion_backed_identities,
 };
 pub use evidence::{EvidenceRow, Evaluated, combine, evaluate};
 pub use id::GroupId;

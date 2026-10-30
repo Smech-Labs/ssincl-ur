@@ -12,11 +12,12 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::identity::{
+    coverage_for,
     IdentityDecision, KeyClaim, PkgIdentity, checked_key, decide_identity, identities_for, invalid, like_pattern,
     propose_identity, require_text, row_state,
 };
 use crate::journal::{NOW, write_txn};
-use crate::model::{IdKind, IdentityState};
+use crate::model::{Coverage, IdKind, IdentityState};
 
 /// Hosts that serve many projects: on these only a repo-like `host/a/b`
 /// path says which project a URL is.
@@ -455,4 +456,129 @@ pub fn confirm_exact_derived(
             .map(|i| decide_identity(conn, &i.source_name, i.kind, &i.key, IdentityDecision::Confirm, note, decided_by))
             .collect()
     })
+}
+
+/// Pending rows of packages the gate would refuse whose newest opinion is
+/// `same_project` at `min_confidence` or above, keyed by nothing another
+/// package holds. Each comes with that opinion.
+pub fn opinion_backed_identities(
+    conn: &Connection,
+    min_confidence: f64,
+) -> Result<Vec<(PkgIdentity, IdentityOpinion)>, Error> {
+    if !min_confidence.is_finite() || !(0.0..=1.0).contains(&min_confidence) {
+        return Err(invalid("*", format!("confidence {min_confidence} is not within 0..1")));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT source_name FROM cve_pkg_identity i
+         WHERE state IN ('derived', 'proposed') AND id_kind <> 'distro'
+           AND NOT EXISTS (SELECT 1 FROM cve_pkg_identity o
+                           WHERE o.id_kind = i.id_kind AND o.id_key = i.id_key
+                             AND o.source_name <> i.source_name AND o.state <> 'rejected')
+         ORDER BY source_name",
+    )?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut held = conn.prepare_cached(
+        "SELECT 1 FROM cve_pkg_identity WHERE id_kind = ?1 AND id_key = ?2
+           AND source_name <> ?3 AND state <> 'rejected'",
+    )?;
+    let mut out = Vec::new();
+    for src in names {
+        if matches!(coverage_for(conn, &src)?, Coverage::Mapped | Coverage::Untracked) {
+            continue;
+        }
+        let opinions = identity_opinions_for(conn, &src)?;
+        for i in identities_for(conn, &src)? {
+            if !matches!(i.state, IdentityState::Derived | IdentityState::Proposed) || i.kind == IdKind::Distro {
+                continue;
+            }
+            let Some(o) = opinions.iter().find(|o| o.kind == Some(i.kind) && o.key.as_deref() == Some(&i.key)) else {
+                continue;
+            };
+            if o.verdict != OpinionVerdict::SameProject || o.confidence < min_confidence {
+                continue;
+            }
+            if held.exists(params![i.kind.as_str(), i.key, src])? {
+                continue;
+            }
+            out.push((i, o.clone()));
+        }
+    }
+    Ok(out)
+}
+
+/// Confirm every [`opinion_backed_identities`] row at `min_confidence`,
+/// refusing unless the set is still `expect` rows long.
+pub fn confirm_opinion_backed(
+    conn: &Connection,
+    min_confidence: f64,
+    expect: usize,
+    note: &str,
+    decided_by: &str,
+) -> Result<Vec<PkgIdentity>, Error> {
+    require_text("note", note)?;
+    write_txn(conn, || {
+        let rows = opinion_backed_identities(conn, min_confidence)?;
+        if rows.len() != expect {
+            return Err(invalid(
+                "*",
+                format!("{} opinion-backed rows now, {expect} were shown; reload and decide again", rows.len()),
+            ));
+        }
+        rows.iter()
+            .map(|(i, _)| {
+                decide_identity(conn, &i.source_name, i.kind, &i.key, IdentityDecision::Confirm, note, decided_by)
+            })
+            .collect()
+    })
+}
+
+/// A package the identity gate would refuse, with what there is to decide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateQueueEntry {
+    pub source_name: String,
+    pub coverage: Coverage,
+    /// The newest scanned group, which the group page opens on.
+    pub group_id: String,
+    pub version: String,
+    pub needs_review: u64,
+    /// `derived` and `proposed` rows.
+    pub pending: Vec<PkgIdentity>,
+    pub opinions: Vec<IdentityOpinion>,
+}
+
+/// Every scanned package whose coverage is neither mapped nor untracked,
+/// name order.
+pub fn gate_queue(conn: &Connection) -> Result<Vec<GateQueueEntry>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT g.source_name, g.id, g.version,
+                (SELECT count(*) FROM cve_groups n WHERE n.source_name = g.source_name AND n.status = 'NeedsReview')
+         FROM cve_groups g
+         WHERE g.rowid = (SELECT h.rowid FROM cve_groups h WHERE h.source_name = g.source_name
+                          ORDER BY h.scanned_at DESC, h.rowid DESC LIMIT 1)
+         ORDER BY g.source_name",
+    )?;
+    let groups = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::new();
+    for (src, group_id, version, needs_review) in groups {
+        let coverage = coverage_for(conn, &src)?;
+        if matches!(coverage, Coverage::Mapped | Coverage::Untracked) {
+            continue;
+        }
+        let pending = identities_for(conn, &src)?
+            .into_iter()
+            .filter(|i| matches!(i.state, IdentityState::Derived | IdentityState::Proposed))
+            .collect();
+        out.push(GateQueueEntry {
+            opinions: identity_opinions_for(conn, &src)?,
+            source_name: src,
+            coverage,
+            group_id,
+            version,
+            needs_review: u64::try_from(needs_review).unwrap_or(0),
+            pending,
+        });
+    }
+    Ok(out)
 }

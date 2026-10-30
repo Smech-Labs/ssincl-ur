@@ -2,8 +2,9 @@
 
 use autobuilder_cve::{
     Coverage, IdKind, IdentityDecision, IdentityOpinionIn, IdentityState, OpinionVerdict, confirm_exact_derived,
-    coverage_for, decide_identity, exact_derived_identities, file_identity_opinion, identities_for,
-    identity_candidates, identity_opinions_for, open_in_memory, propose_identity,
+    confirm_opinion_backed, coverage_for, decide_identity, exact_derived_identities, file_identity_opinion,
+    gate_queue, identities_for, identity_candidates, identity_opinions_for, open_in_memory,
+    opinion_backed_identities, propose_identity, set_untracked,
 };
 use rusqlite::{Connection, params};
 
@@ -193,4 +194,80 @@ fn exact_derived_keys_confirm_in_one_decision() {
     assert_eq!(coverage_for(&conn, "rust-serde").unwrap(), Coverage::Mapped);
     assert_eq!(coverage_for(&conn, "llvm").unwrap(), Coverage::Derived);
     assert!(exact_derived_identities(&conn).unwrap().is_empty());
+}
+
+fn group(conn: &Connection, id: &str, src: &str, version: &str, status: &str, at: &str) {
+    conn.execute(
+        "INSERT INTO cve_groups (id, source_name, version, purl, cve_ids, osv_ids, max_severity, max_cvss,
+             summary, status, scanned_at)
+         VALUES (?1, ?2, ?3, 'pkg:generic/x', '[]', '[]', 'None', 0.0, '', ?4, ?5)",
+        params![id, src, version, status, at],
+    )
+    .unwrap();
+}
+
+#[test]
+fn opinion_backed_rows_confirm_at_a_threshold() {
+    let conn = open_in_memory().unwrap();
+    let said = |src: &str, kind: IdKind, key: &str, verdict: OpinionVerdict, confidence: f64| {
+        file_identity_opinion(&conn, &IdentityOpinionIn { confidence, ..opinion(src, Some(kind), Some(key), verdict) }, "bot")
+            .unwrap();
+    };
+    said("unbound", IdKind::Cpe, "nlnetlabs:unbound", OpinionVerdict::SameProject, 0.95);
+    said("chrony", IdKind::Cpe, "tuxfamily:chrony", OpinionVerdict::SameProject, 0.8);
+    said("mail", IdKind::Cpe, "apple:mail", OpinionVerdict::Different, 0.99);
+    propose_identity(&conn, "mail", IdKind::Cpe, "apple:mail", IdentityState::Proposed, "spells it", "bot").unwrap();
+    said("llvm", IdKind::Repo, "github.com/llvm/llvm-project", OpinionVerdict::SameProject, 0.99);
+    said("clang", IdKind::Repo, "github.com/llvm/llvm-project", OpinionVerdict::SameProject, 0.99);
+    said("curl", IdKind::Cpe, "haxx:curl", OpinionVerdict::SameProject, 0.99);
+    set_untracked(&conn, "curl", true, "first party", "sofar").unwrap();
+    propose_identity(&conn, "pdns", IdKind::Cpe, "powerdns:recursor", IdentityState::Derived, "rule", "w").unwrap();
+    said("pdns", IdKind::Cpe, "powerdns:recursor", OpinionVerdict::SameProject, 0.99);
+    said("pdns", IdKind::Cpe, "powerdns:recursor", OpinionVerdict::Unsure, 0.99);
+
+    let keys = |min| -> Vec<String> {
+        opinion_backed_identities(&conn, min).unwrap().into_iter().map(|(i, _)| i.source_name).collect()
+    };
+    assert_eq!(keys(0.9), ["unbound"], "shared, untracked, different and superseded opinions stay out");
+    assert_eq!(keys(0.8), ["chrony", "unbound"]);
+    assert!(opinion_backed_identities(&conn, 1.5).is_err());
+
+    assert!(confirm_opinion_backed(&conn, 0.8, 1, "reader agrees", "sofar").is_err(), "a stale count");
+    assert_eq!(keys(0.8).len(), 2, "and nothing changed");
+    let done = confirm_opinion_backed(&conn, 0.8, 2, "reader agrees", "sofar").unwrap();
+    assert!(done.iter().all(|i| i.state == IdentityState::Confirmed));
+    assert_eq!(coverage_for(&conn, "chrony").unwrap(), Coverage::Mapped);
+    assert!(keys(0.0).is_empty());
+}
+
+#[test]
+fn the_gate_queue_lists_what_the_gate_refuses() {
+    let conn = open_in_memory().unwrap();
+    group(&conn, "G1", "unbound", "1.20", "Clean", "2026-01-01T00:00:00.000Z");
+    group(&conn, "G2", "unbound", "1.21", "NeedsReview", "2026-02-01T00:00:00.000Z");
+    group(&conn, "G3", "unbound", "1.19", "NeedsReview", "2025-12-01T00:00:00.000Z");
+    group(&conn, "G4", "curl", "8.2", "Clean", "2026-01-01T00:00:00.000Z");
+    group(&conn, "G5", "zlib", "1.3", "Clean", "2026-01-01T00:00:00.000Z");
+    group(&conn, "G6", "ur-tool", "0.1", "Clean", "2026-01-01T00:00:00.000Z");
+    propose_identity(&conn, "unbound", IdKind::Cpe, "nlnetlabs:unbound", IdentityState::Derived, "rule", "w").unwrap();
+    propose_identity(&conn, "unbound", IdKind::Distro, "redhat/unbound", IdentityState::Derived, "rh", "w").unwrap();
+    decide_identity(&conn, "unbound", IdKind::Distro, "redhat/unbound", IdentityDecision::Confirm, "rh", "sofar").unwrap();
+    file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cpe), Some("nlnetlabs:unbound"), OpinionVerdict::SameProject),
+        "bot",
+    )
+    .unwrap();
+    propose_identity(&conn, "curl", IdKind::Cpe, "haxx:curl", IdentityState::Derived, "rule", "w").unwrap();
+    decide_identity(&conn, "curl", IdKind::Cpe, "haxx:curl", IdentityDecision::Confirm, "n", "sofar").unwrap();
+    set_untracked(&conn, "ur-tool", true, "first party", "sofar").unwrap();
+
+    let q = gate_queue(&conn).unwrap();
+    let names: Vec<&str> = q.iter().map(|e| e.source_name.as_str()).collect();
+    assert_eq!(names, ["unbound", "zlib"]);
+    let u = &q[0];
+    assert_eq!((u.coverage, u.group_id.as_str(), u.version.as_str(), u.needs_review), (Coverage::Derived, "G2", "1.21", 2));
+    assert_eq!(u.pending.len(), 1, "the confirmed distro row is not pending");
+    assert_eq!(u.opinions.len(), 1);
+    assert_eq!((q[1].coverage, q[1].pending.len()), (Coverage::Unmapped, 0));
 }
