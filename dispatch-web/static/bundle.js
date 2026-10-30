@@ -1251,6 +1251,43 @@
     return null;
   }
 
+  function explainCveGroups(p) {
+    if (p.field !== "cve_groups") return null;
+    const goto = (id, note) =>
+      h("div", { class: "err-goto" }, h("a", { class: "act ok", href: `#/cve/groups/${encodeURIComponent(id)}` }, "take me to the CVE group"), h("span", { class: "err-goto-note" }, note));
+    const noid = /^'([^']+)' (\S+) \(([^)]*)\) has no decided CVE identity \(coverage (\w+)\).*?#\/cve\/groups\/([0-9A-Za-z]+)/s.exec(p.detail);
+    if (noid) {
+      const [, name, version, was, coverage, group] = noid;
+      return {
+        reason: ` ${name} ${version} has no decided CVE identity, so nothing says which vulnerability records are about it.`,
+        facts: [
+          ["coverage", coverage],
+          ["version", `${version} (${was})`],
+        ],
+        next: ["Confirm one of its candidates, or untrack it if it is first-party, on ", h("a", { href: `#/cve/groups/${encodeURIComponent(group)}` }, "its CVE group"), ", then accept again."],
+        tip: "Confirm an identity or untrack the package on its CVE group, then accept again.",
+        goto: goto(group, `coverage ${coverage}`),
+        raw: p.raw,
+      };
+    }
+    const nr = /^'([^']+)' (\S+) \(([^)]*)\) has (\d+) unreviewed CVE\(s\), max severity (\w+)\. Decide group (\S+) /s.exec(p.detail);
+    if (nr) {
+      const [, name, version, , count, severity, group] = nr;
+      return {
+        reason: ` ${name} ${version} has ${count} unreviewed CVE${count === "1" ? "" : "s"}, and a curator has to decide its group first.`,
+        facts: [
+          ["unreviewed", count],
+          ["max severity", severity],
+        ],
+        next: ["Decide ", h("a", { href: `#/cve/groups/${encodeURIComponent(group)}` }, "the CVE group"), ", then accept again."],
+        tip: "Decide the CVE group, then accept again.",
+        goto: goto(group, `${count} CVE(s), max severity ${severity}`),
+        raw: p.raw,
+      };
+    }
+    return null;
+  }
+
   // Auth is the other refusal an operator hits routinely, and the
   // server's wording ("forbidden") does not say what to do about it.
   function explainAuth(p) {
@@ -1299,6 +1336,7 @@
       explainRustlibAbi,
       explainLicenseScan,
       explainMalwareScan,
+      explainCveGroups,
     ]) {
       let spec = null;
       try {
@@ -14988,8 +15026,11 @@
   }
 
   // Curator: confirm or reject one identity, with a mandatory note.
-  function cveIdentityDecideBtn(source, kind, key, decision, label, hint) {
+  // `opts.note` puts a canned note first and fills it; `opts.after` runs
+  // in place of re-rendering the page.
+  function cveIdentityDecideBtn(source, kind, key, decision, label, hint, opts) {
     const confirm = decision === "confirm";
+    const lead = opts && opts.note ? [{ text: opts.note, node: "opinion" }] : [];
     return decideBtn(
       label || decision,
       confirm ? "ok" : "no",
@@ -15006,12 +15047,15 @@
               rows: 3,
               required: true,
               hint: hint ? h("div", { class: "field-hint" }, hint) : undefined,
-              canned: confirm
-                ? [{ text: "upstream project confirmed from its homepage and source repository", node: "upstream" }]
-                : [
-                    { text: "names a different product of the same name", node: "different product" },
-                    { text: "another package owns this key (monorepo / shared tarball)", node: "other owner" },
-                  ],
+              canned: lead.concat(
+                confirm
+                  ? [{ text: "upstream project confirmed from its homepage and source repository", node: "upstream" }]
+                  : [
+                      { text: "names a different product of the same name", node: "different product" },
+                      { text: "another package owns this key (monorepo / shared tarball)", node: "other owner" },
+                    ],
+              ),
+              autofill: lead.length > 0,
               live: confirm ? () => cveIdentityPreview(source, String(kind).toLowerCase(), key) : undefined,
             },
           ],
@@ -15025,7 +15069,7 @@
           note: v.note.trim(),
         });
       },
-      undefined,
+      opts && opts.after,
       confirm
         ? "Confirm: matches through this identity count as curator-backed. Shows what it matches before you submit."
         : "Reject: the identity never matches and derivation never proposes it again for this package.",
@@ -15113,7 +15157,7 @@
   }
 
   // Curator: record that a package has no external identity, or undo it.
-  function cveUntrackBtn(source, untracked) {
+  function cveUntrackBtn(source, untracked, after) {
     if (untracked) {
       return decideBtn("track again", "", async () => {
         const ok = await modalConfirm({
@@ -15146,7 +15190,7 @@
         if (!v) return false;
         return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/untrack`, { rationale: v.rationale.trim() });
       },
-      undefined,
+      after,
       "Record that this package has no external identity, so it is untracked rather than unmapped.",
     );
   }
@@ -15365,6 +15409,313 @@
 
   // Derived osv / repo rows no other package holds: keys that can only name
   // their package, confirmed as one decision on the count shown.
+  // The pending row to decide first: one the reader called the same project
+  // (most confident first), then unjudged, unsure, and different last; a
+  // distro row last of all, since it cannot satisfy the gate.
+  function cveGateBest(e) {
+    const op = new Map((e.opinions || []).filter((o) => o.kind).map((o) => [`${String(o.kind).toLowerCase()}|${o.key}`, o]));
+    const rank = (o) => (!o ? 1 : o.verdict === "SameProject" ? 0 : o.verdict === "Different" ? 3 : 2);
+    const rows = (e.pending || [])
+      .filter((i) => !i.decided)
+      .map((i) => ({ i, o: op.get(`${String(i.kind).toLowerCase()}|${i.key}`) || null }));
+    rows.sort(
+      (a, b) =>
+        (String(a.i.kind).toLowerCase() === "distro") - (String(b.i.kind).toLowerCase() === "distro") ||
+        rank(a.o) - rank(b.o) ||
+        ((b.o && b.o.confidence) || 0) - ((a.o && a.o.confidence) || 0) ||
+        a.i.key.localeCompare(b.i.key),
+    );
+    return rows;
+  }
+
+  function cveOpinionNote(o) {
+    if (!o || o.verdict === "Unsure") return null;
+    return `reader (${o.model}, ${Math.round((o.confidence || 0) * 100)}%): ${o.rationale}`;
+  }
+
+  // Package names the designer gate refuses for their CVE group, from the
+  // pending proposals' gate preview; empty when designer cannot be read.
+  async function cveGateRefusedNames() {
+    const out = new Map();
+    try {
+      const r = await apiGet("/designer/v1/proposal-gates");
+      for (const g of (r && r.gates) || []) {
+        if (g.field !== "cve_groups") continue;
+        const m = /'([^']+)'/.exec(String(g.reason || ""));
+        const name = (m && m[1]) || g.target_name;
+        if (name) out.set(name, /no decided CVE identity/.test(String(g.reason || "")) ? "identity" : "review");
+      }
+    } catch (_e) {
+      // Unknown reads as not refused: the queue still works by name.
+    }
+    return out;
+  }
+
+  // #/cve/identities, first: every package the identity gate would refuse,
+  // one row each, decided in place.
+  const CVE_GATE_SHOWN = 100;
+  // Survive the re-render a decision in an expanded panel triggers.
+  const cveGateOpen = new Set();
+  let cveGateFilter = "";
+  function cveGateQueue() {
+    const sec = h("div", { class: "license-section" }, h("h3", null, "gate queue"), renderLoading());
+    (async () => {
+      let all;
+      let refused;
+      try {
+        [all, refused] = await Promise.all([apiGet("/cve/v1/identities/gate"), cveGateRefusedNames()]);
+      } catch (e) {
+        clear(sec);
+        sec.appendChild(renderError(e));
+        return;
+      }
+      all = all || [];
+      clear(sec);
+      if (!all.length) {
+        sec.appendChild(h("h3", null, "gate queue (0)"));
+        sec.appendChild(h("p", { class: "note" }, "none: every scanned package is mapped or untracked."));
+        return;
+      }
+      all.sort(
+        (a, b) =>
+          refused.has(b.source_name) - refused.has(a.source_name) ||
+          (b.needs_review || 0) - (a.needs_review || 0) ||
+          a.source_name.localeCompare(b.source_name),
+      );
+      const head = h("h3");
+      const stats = h("p", { class: "note" });
+      const filter = h("input", { type: "search", class: "mono", placeholder: "filter by package name", value: cveGateFilter });
+      const body = h("tbody");
+      const more = h("p", { class: "actions" });
+      let shown = CVE_GATE_SHOWN;
+      const open = cveGateOpen;
+      sec.append(
+        head,
+        stats,
+        h("p", null, filter),
+        h(
+          "table",
+          { class: "cve-review" },
+          h("thead", null, h("tr", null, ["package", "coverage", "group", "decide first", "opinion", ""].map((c) => h("th", null, c)))),
+          body,
+        ),
+        more,
+      );
+
+      const paintRow = (e, tr, detail) => {
+        clear(tr);
+        tr.classList.toggle("cve-review-done", !!e.done);
+        const name = h("a", { href: `#/cve/packages/${encodeURIComponent(e.source_name)}` }, e.source_name);
+        const flag = refused.get(e.source_name);
+        tr.appendChild(
+          h(
+            "td",
+            { class: "mono" },
+            name,
+            flag
+              ? h("span", { class: "cve-gate-refused", title: flag === "identity" ? "a pending proposal is refused for this" : "a pending proposal is refused on its CVE group" }, " refused")
+              : null,
+          ),
+        );
+        tr.appendChild(h("td", null, e.done ? h("span", { class: "muted" }, e.done) : cveCoverageBadge(e.coverage)));
+        tr.appendChild(
+          h(
+            "td",
+            { class: "mono" },
+            h("a", { href: `#/cve/groups/${encodeURIComponent(e.group_id)}` }, e.version),
+            e.needs_review ? h("span", { class: "muted" }, ` ${e.needs_review} to review`) : null,
+          ),
+        );
+        const after = (what) => () => {
+          e.done = what;
+          paint();
+        };
+        const best = e.done ? [] : cveGateBest(e);
+        const top = best[0];
+        if (top) {
+          const k = String(top.i.kind).toLowerCase();
+          tr.appendChild(
+            h(
+              "td",
+              { class: "mono", title: top.i.basis || "" },
+              `${k} ${top.i.key}`,
+              best.length > 1 ? h("span", { class: "muted" }, `  +${best.length - 1}`) : null,
+            ),
+          );
+          tr.appendChild(cveOpinionCell(top.o));
+        } else {
+          tr.appendChild(h("td", { class: "muted" }, e.done ? "" : "no pending row: expand for candidates"));
+          tr.appendChild(h("td", { class: "muted" }, "--"));
+        }
+        const acts = h("td", { class: "actions" });
+        if (!e.done) {
+          if (top) {
+            const note = cveOpinionNote(top.o);
+            const k = String(top.i.kind).toLowerCase();
+            acts.appendChild(
+              cveIdentityDecideBtn(e.source_name, k, top.i.key, "confirm", null, null, {
+                note: top.o && top.o.verdict === "SameProject" ? note : null,
+                after: k === "distro" ? () => { top.i.decided = true; paint(); } : after("mapped"),
+              }),
+            );
+            acts.appendChild(
+              cveIdentityDecideBtn(e.source_name, k, top.i.key, "reject", null, null, {
+                note: top.o && top.o.verdict === "Different" ? note : null,
+                after: () => {
+                  top.i.decided = true;
+                  paint();
+                },
+              }),
+            );
+          }
+          acts.appendChild(cveUntrackBtn(e.source_name, false, after("untracked")));
+        }
+        acts.appendChild(
+          h(
+            "button",
+            {
+              class: "act",
+              onclick: () => {
+                if (open.has(e.source_name)) open.delete(e.source_name);
+                else open.add(e.source_name);
+                paint();
+              },
+            },
+            open.has(e.source_name) ? "less" : "all candidates",
+          ),
+        );
+        tr.appendChild(acts);
+        clear(detail);
+        if (open.has(e.source_name)) {
+          detail.appendChild(h("td", { colspan: "6" }, cveIdentityDecisionPanel(e.source_name)));
+        }
+      };
+
+      const paint = () => {
+        const q = String(filter.value || "").trim().toLowerCase();
+        const list = q ? all.filter((e) => e.source_name.toLowerCase().includes(q)) : all;
+        const left = all.filter((e) => !e.done);
+        head.textContent = `gate queue (${left.length})`;
+        clear(stats);
+        stats.append(
+          `${left.length} package${left.length === 1 ? "" : "s"} the promotion gate would refuse at their next version`,
+          refused.size ? `; ${all.filter((e) => !e.done && refused.has(e.source_name)).length} with a pending proposal refused now, listed first` : "",
+          ". Confirm needs an identity other than a Red Hat name; a reader's opinion fills the note.",
+        );
+        clear(body);
+        for (const e of list.slice(0, shown)) {
+          const tr = h("tr");
+          const detail = h("tr", { class: "cve-gate-detail" });
+          paintRow(e, tr, detail);
+          body.append(tr, detail);
+        }
+        clear(more);
+        if (list.length > shown) {
+          more.appendChild(
+            h(
+              "button",
+              {
+                class: "act",
+                onclick: () => {
+                  shown += CVE_GATE_SHOWN;
+                  paint();
+                },
+              },
+              `show ${Math.min(CVE_GATE_SHOWN, list.length - shown)} more of ${list.length - shown}`,
+            ),
+          );
+        }
+      };
+      filter.addEventListener("input", () => {
+        cveGateFilter = filter.value;
+        shown = CVE_GATE_SHOWN;
+        paint();
+      });
+      paint();
+    })();
+    return sec;
+  }
+
+  // Pending rows the reader judged the same project at a chosen
+  // confidence, held by no other package: one decision for all of them.
+  const CVE_BACKED_MINS = ["0.95", "0.9", "0.8"];
+  function cveOpinionBacked() {
+    const sec = h("div", { class: "license-section" });
+    let min = "0.9";
+    const load = async () => {
+      clear(sec);
+      sec.append(h("h3", null, "opinion-backed keys"), renderLoading());
+      let rows;
+      try {
+        rows = (await apiGet(`/cve/v1/identities/backed?min=${encodeURIComponent(min)}`)) || [];
+      } catch (e) {
+        clear(sec);
+        sec.appendChild(renderError(e));
+        return;
+      }
+      clear(sec);
+      sec.appendChild(h("h3", null, `opinion-backed keys (${rows.length})`));
+      const pick = h(
+        "select",
+        { onchange: (ev) => { min = ev.target.value; load(); } },
+        CVE_BACKED_MINS.map((m) => h("option", m === min ? { value: m, selected: "selected" } : { value: m }, `${Math.round(Number(m) * 100)}% or more`)),
+      );
+      sec.appendChild(
+        h(
+          "p",
+          { class: "note" },
+          "Pending identities of packages the gate refuses, which the opinion reader judged the same project at ",
+          pick,
+          ", on keys no other package holds. Read the rationales; confirming them all is one decision.",
+        ),
+      );
+      if (!rows.length) return;
+      const n = rows.length;
+      sec.appendChild(
+        h(
+          "p",
+          { class: "actions" },
+          decideBtn(`confirm all ${n}`, "ok", async () => {
+            const v = await modalForm({
+              title: `confirm ${n} opinion-backed identities`,
+              submitLabel: `confirm ${n}`,
+              fields: [
+                {
+                  key: "note",
+                  label: "note (required)",
+                  kind: "textarea",
+                  rows: 2,
+                  required: true,
+                  canned: [{ text: `the opinion reader judged each the same project at ${Math.round(Number(min) * 100)}% or more; rationales read`, node: "opinion-backed" }],
+                  autofill: true,
+                },
+              ],
+            });
+            if (!v) return false;
+            return apiPost("/cve/v1/identities/backed/confirm", { min: Number(min), expect: n, note: v.note.trim() });
+          }),
+        ),
+      );
+      const shown = rows.slice(0, 300).map((r) =>
+        h(
+          "tr",
+          null,
+          h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(r.source_name)}` }, r.source_name)),
+          h("td", { class: "mono" }, String(r.kind).toLowerCase()),
+          h("td", { class: "mono" }, r.key),
+          h("td", { class: "muted" }, String(r.state).toLowerCase()),
+          cveOpinionCell(r.opinion),
+        ),
+      );
+      const t = licenseSection("rows", n, ["package", "kind", "key", "state", "opinion"], shown);
+      t.classList.remove("license-section");
+      sec.appendChild(t);
+      if (n > shown.length) sec.appendChild(h("p", { class: "muted" }, `first ${shown.length} of ${n} shown`));
+    };
+    load();
+    return sec;
+  }
+
   function cveExactKeys() {
     const sec = h("div", { class: "license-section" }, h("h3", null, "exact keys"), renderLoading());
     (async () => {
@@ -15525,7 +15876,9 @@
         ),
       );
     root.appendChild(h("div", { class: "license-corpus" }, cvePackageFilter()));
+    root.appendChild(h("div", { class: "license-corpus" }, cveGateQueue()));
     root.appendChild(h("div", { class: "license-corpus" }, cveExactKeys()));
+    root.appendChild(h("div", { class: "license-corpus" }, cveOpinionBacked()));
     const idHeaders = ["package", "kind", "key", "basis", "by", ""];
     const sections = [
       cvePagedTable(
@@ -15979,7 +16332,8 @@
       if (!peers.has(k)) peers.set(k, []);
       peers.get(k).push(i);
     }
-    const linked = (ids) => ids.some((i) => (i.state === "Confirmed" || i.state === "Derived") && String(i.kind).toLowerCase() !== "distro");
+    // What the gate accepts: a derived row matches but no longer counts.
+    const linked = (ids) => ids.some((i) => i.state === "Confirmed" && String(i.kind).toLowerCase() !== "distro");
     const pkgs = [...byPkg.entries()]
       .map(([name, ids]) => ({ name, ids, pending: ids.filter((i) => i.state === "Proposed").sort((a, b) => cveReviewRank(b) - cveReviewRank(a)) }))
       .filter((p) => p.pending.length);

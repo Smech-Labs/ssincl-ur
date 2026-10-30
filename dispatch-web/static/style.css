@@ -2968,3 +2968,5 @@ button.chip mark.booked-term { font-size: inherit; }
 
 /* A federated base sync in flight (federation tab). */
 .federation-syncing { color: var(--warn); font-weight: 600; }
+.cve-gate-refused { color: var(--fail); font-size: 0.85em; }
+.cve-gate-detail > td { padding: 0 0 0.8em 1.5em; }

@@ -1,0 +1,28 @@
+{
+ "path": "/cve/v1/identities/backed?min=0.9",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "source_name": "zlib",
+   "kind": "Cpe",
+   "key": "zlib:zlib",
+   "state": "Derived",
+   "basis": "dictionary references zlib.net",
+   "set_by": "cve-watcher",
+   "set_at": "2026-10-23T10:00:00.000Z",
+   "opinion": {
+    "id": "01M6OPIN0000000000000000AB",
+    "source_name": "zlib",
+    "kind": "Cpe",
+    "key": "zlib:zlib",
+    "verdict": "SameProject",
+    "confidence": 0.95,
+    "rationale": "zlib.net is the recipe homepage",
+    "model": "m",
+    "filed_by": "opinion-bot",
+    "filed_at": "2026-10-29T00:00:00.000Z"
+   }
+  }
+ ]
+}

@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -273,6 +273,10 @@ async function main() {
   has(t, "find a package", "identity queue: package filter");
   has(t, "exact keys (1)", "identity queue: exact keys");
   has(t, "confirm all 1", "identity queue: exact-key confirm");
+  has(t, "gate queue (2)", "identity queue: gate queue");
+  has(t, "same project 95%", "gate queue: the best row's opinion");
+  has(t, "no pending row", "gate queue: an unmapped package");
+  has(t, "opinion-backed keys (1)", "identity queue: opinion-backed keys");
   const pkgView = await render(win, "#/cve/packages/zlib");
   await settle();
   t = pkgView.textContent;
@@ -282,6 +286,15 @@ async function main() {
   has(t, "groups (1)", "package view: groups");
 
   const d = win.__dw;
+  const noid = d.explainSpec(
+    d.parseGateRefusal({
+      field: "cve_groups",
+      reason:
+        "promote: 'curl' 8.2 (a change from 8.1) has no decided CVE identity (coverage Derived). Confirm one of its candidates, or untrack it, on its CVE group page (#/cve/groups/01M51CVEV2GROUP0000000000A) before this candidate can be approved.",
+    }),
+    new Map(),
+  );
+  check(noid.goto && noid.goto.querySelector("a").getAttribute("href") === "#/cve/groups/01M51CVEV2GROUP0000000000A", "a NoIdentity refusal links its group");
   check(d.safeUrl("javascript:alert(1)") === null, "safeUrl let javascript: through");
   check(d.safeUrl("data:text/html,x") === null, "safeUrl let data: through");
   check(d.safeUrl("https://nvd.nist.gov/x") === "https://nvd.nist.gov/x", "safeUrl refused https");
