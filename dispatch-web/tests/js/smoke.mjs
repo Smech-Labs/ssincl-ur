@@ -29,6 +29,7 @@ const ROUTES = [
   "#/topology", "#/license", "#/cve", "#/malware", "#/reference", "#/recipes/new",
   "#/closures/common-bumps", "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
   "#/cve/identities", "#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/groups/01M51CVEV1GROUP0000000000B",
+  "#/cve/packages/zlib",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
@@ -258,6 +259,11 @@ async function main() {
   has(t, "unmapped packages (2+)", "identity queue: unmapped page with more");
   has(t, "proposed (not matching) (1)", "identity queue: proposed");
   has(t, "derived (matching, unconfirmed) (1)", "identity queue: derived");
+  has(t, "find a package", "identity queue: package filter");
+  t = (await render(win, "#/cve/packages/zlib")).textContent;
+  has(t, "zlib:zlib", "package view: identities");
+  has(t, "add identity", "package view: add identity");
+  has(t, "groups (1)", "package view: groups");
 
   const d = win.__dw;
   check(d.safeUrl("javascript:alert(1)") === null, "safeUrl let javascript: through");

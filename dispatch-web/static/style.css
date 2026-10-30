@@ -1990,6 +1990,15 @@ button.chip {
   cursor: pointer;
 }
 button.chip:hover { border-color: var(--fg-mute); color: var(--fg); }
+.cve-key-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 16em;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+.cve-key-hits > div { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 /* A path suggestion is long and has no spaces to wrap at, so let it break
    inside the chip rather than push the dialog sideways. */
 button.chip.mono {

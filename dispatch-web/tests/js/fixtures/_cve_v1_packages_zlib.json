@@ -1,0 +1,45 @@
+{
+ "path": "/cve/v1/packages/zlib",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "source_name": "zlib",
+  "coverage": "Mapped",
+  "identities": [
+   {
+    "source_name": "zlib",
+    "kind": "Cpe",
+    "key": "zlib:zlib",
+    "state": "Confirmed",
+    "basis": "NVD product for zlib",
+    "set_by": "sofar",
+    "set_at": "2026-10-29T00:00:00.000Z"
+   }
+  ],
+  "line": null,
+  "groups": [
+   {
+    "id": "01M51CVEV2GROUP0000000000A",
+    "source_name": "zlib",
+    "version": "1.3.2",
+    "status": "NeedsReview",
+    "cve_ids": [
+     "CVE-2026-7000"
+    ],
+    "confirmed_count": 1,
+    "conflicting_count": 0,
+    "unversioned_count": 0,
+    "coverage": "Mapped",
+    "max_severity": "High",
+    "max_cvss": 8.1,
+    "max_epss": 0.0,
+    "kev_count": 0,
+    "fixed_version": "1.3.3",
+    "has_recommendation": false,
+    "applicable_count": 1,
+    "scanned_at": "2026-10-29T00:00:00.000Z"
+   }
+  ],
+  "open_exposures": []
+ }
+}

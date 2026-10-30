@@ -388,9 +388,11 @@
   // `derive(values)` makes a field read-only and recomputed from the other
   // fields on every keystroke: for a value that is not the operator's to
   // choose, showing it live beats asking for it and beats hiding it.
-  // `live(values)` is an async check shown under the field, re-run
+  // `live(values, fill)` is an async check shown under the field, re-run
   // (debounced) as the form changes; it resolves to a node, a string, or
-  // null for nothing. Only the newest call's answer is painted.
+  // null for nothing. Only the newest call's answer is painted. `fill(key,
+  // value)` sets another field as if picked, so a search result can fill
+  // the fields it answers.
   // Enter submits from a text input; required fields block submit
   // until non-blank.
   function modalForm(opts) {
@@ -398,6 +400,14 @@
       const shell = dialogShell(opts.title, () => resolve(null));
       const entries = [];
       const chipText = (item) => (typeof item === "string" ? item : item.text);
+      const fill = (key, value) => {
+        const target = entries.find((x) => x.field.key === key);
+        if (!target) return;
+        target.set(value);
+        target.touched = true;
+        if (target.input) target.input.classList.remove("invalid");
+        recompute();
+      };
       // Refresh visibility, chips and derived values from the current values
       // of the rest. Each result feeds forward, so a field may build on
       // another as long as it is declared after it.
@@ -432,7 +442,7 @@
             e.liveTimer = setTimeout(async () => {
               let out;
               try {
-                out = await field.live(snapshot);
+                out = await field.live(snapshot, fill);
               } catch (err) {
                 out = h("span", { class: "s-failed" }, String(err.message || err));
               }
@@ -4851,6 +4861,7 @@
           },
           "edit in closure...",
         ),
+        h("a", { class: "btn", href: `#/cve/packages/${encodeURIComponent(recipeName)}`, title: "CVE coverage and identities of this package" }, "CVE identities"),
       ),
     );
     const slot = h("div");
@@ -14942,6 +14953,41 @@
 
   // Curator: map a package to an identity directly (a confirmed row), with
   // the preview of what it would match shown live under the key.
+  // The keys vulnerability records use that contain `q`, each a button that
+  // fills the add form's kind and key, with its record count and holders.
+  async function cveKeySearch(q, fill) {
+    const term = (q || "").trim();
+    if (term.length < 3) return term ? "type 3 or more characters" : null;
+    const hits = (await apiGet(`/cve/v1/identities/keys?${new URLSearchParams({ q: term, limit: "25" }).toString()}`)) || [];
+    if (!hits.length) return `no record uses a key containing "${term}"`;
+    return h(
+      "div",
+      { class: "cve-key-hits" },
+      hits.map((k) => {
+        const kind = String(k.kind).toLowerCase();
+        const held = (k.claims || []).map((c) => `${c.source_name} (${String(c.state).toLowerCase()})`).join(", ");
+        return h(
+          "div",
+          null,
+          h(
+            "button",
+            {
+              type: "button",
+              class: "chip mono",
+              title: "fill kind and key",
+              onclick: () => {
+                fill("kind", kind);
+                fill("key", k.key);
+              },
+            },
+            `${kind} ${k.key}`,
+          ),
+          h("span", { class: "muted" }, ` ${k.records} record${k.records === 1 ? "" : "s"}${held ? `; held by ${held}` : ""}`),
+        );
+      }),
+    );
+  }
+
   function cveMapIdentityBtn(source) {
     return decideBtn(
       "add identity",
@@ -14951,6 +14997,14 @@
           title: `identity for ${source}`,
           submitLabel: "confirm",
           fields: [
+            {
+              key: "search",
+              label: "find the name the records use",
+              kind: "text",
+              mono: true,
+              hint: h("div", { class: "field-hint" }, "a vendor, product or project name; pick a result to fill kind and key"),
+              live: (vals, fill) => cveKeySearch(vals.search, fill),
+            },
             { key: "kind", label: "kind", kind: "choice", options: CVE_ID_KINDS },
             {
               key: "key",
@@ -15194,6 +15248,94 @@
 
   const CVE_QUEUE_PAGE = 100;
 
+  // #/cve/packages/<source>: one package's coverage, identities and groups.
+  // Works for a package never scanned too, so an identity can be set up
+  // before its first gate.
+  async function viewCvePackage(source) {
+    const root = h("section");
+    root.appendChild(h("p", null, h("a", { href: "#/cve/identities" }, "<- CVE identities")));
+    root.appendChild(h("h1", null, `CVE: ${source}`));
+    const p = (await apiGet(`/cve/v1/packages/${encodeURIComponent(source)}`)) || {};
+    root.appendChild(h("div", { class: "license-corpus" }, renderCveIdentities(source, p.coverage, p.identities || [], null)));
+    const groups = p.groups || [];
+    const rows = groups.map((g) =>
+      h(
+        "tr",
+        null,
+        h("td", { class: "mono" }, h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, g.version)),
+        h("td", null, cveStatusBadge(g.status)),
+        h("td", { class: "mono" }, String((g.cve_ids || []).length)),
+        h("td", null, cveSevBadge(g.max_severity)),
+        h("td", { class: "muted" }, g.scanned_at || ""),
+      ),
+    );
+    root.appendChild(
+      h(
+        "div",
+        { class: "license-corpus" },
+        groups.length
+          ? licenseSection("groups", groups.length, ["version", "status", "cves", "severity", "scanned"], rows)
+          : h("div", { class: "license-section" }, h("h3", null, "groups (0)"), h("p", { class: "note" }, "not scanned yet")),
+      ),
+    );
+    return root;
+  }
+
+  // Package names containing what was typed, each opening its package view;
+  // the typed name itself always opens, for a package not scanned yet.
+  function cvePackageFilter() {
+    const out = h("div", { class: "cve-key-hits" });
+    let seq = 0;
+    let timer;
+    const input = h("input", {
+      type: "text",
+      class: "mono",
+      placeholder: "package name",
+      oninput: () => {
+        clearTimeout(timer);
+        const term = input.value.trim();
+        const mine = ++seq;
+        timer = setTimeout(async () => {
+          let found = [];
+          if (term.length >= 3) {
+            try {
+              found = (await apiGet(`/cve/v1/packages?${new URLSearchParams({ q: term, limit: "25" }).toString()}`)) || [];
+            } catch (e) {
+              if (mine !== seq) return;
+              clear(out);
+              out.appendChild(renderError(e));
+              return;
+            }
+          }
+          if (mine !== seq) return;
+          clear(out);
+          if (!term) return;
+          const link = (name, coverage) =>
+            h(
+              "div",
+              null,
+              h("a", { class: "mono", href: `#/cve/packages/${encodeURIComponent(name)}` }, name),
+              " ",
+              coverage ? cveCoverageBadge(coverage) : h("span", { class: "muted" }, "not scanned"),
+            );
+          found.forEach((r) => out.appendChild(link(r.source_name, r.coverage)));
+          if (!found.some((r) => r.source_name === term)) out.appendChild(link(term, null));
+        }, 250);
+      },
+      onkeydown: (ev) => {
+        if (ev.key === "Enter" && input.value.trim()) location.hash = `#/cve/packages/${encodeURIComponent(input.value.trim())}`;
+      },
+    });
+    return h(
+      "div",
+      { class: "license-section" },
+      h("h3", null, "find a package"),
+      input,
+      h("p", { class: "note" }, "opens any package, mapped or not, to add or decide its identities"),
+      out,
+    );
+  }
+
   // #/cve/identities: the curation queue. Unmapped packages first (they
   // have no CVE data at all), then proposed rows (weak guesses that match
   // nothing until confirmed), then derived rows (matching, unconfirmed).
@@ -15212,7 +15354,7 @@
       h(
         "tr",
         null,
-        h("td", { class: "mono" }, i.source_name),
+        h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(i.source_name)}` }, i.source_name)),
         h("td", { class: "mono" }, String(i.kind).toLowerCase()),
         h("td", { class: "mono" }, i.key),
         h("td", { class: "muted" }, i.basis),
@@ -15224,6 +15366,7 @@
           i.state !== "Rejected" ? cveIdentityDecideBtn(i.source_name, i.kind, i.key, "reject") : null,
         ),
       );
+    root.appendChild(h("div", { class: "license-corpus" }, cvePackageFilter()));
     const idHeaders = ["package", "kind", "key", "basis", "by", ""];
     const sections = [
       cvePagedTable(
@@ -15234,7 +15377,7 @@
             h(
               "tr",
               null,
-              h("td", { class: "mono" }, name),
+              h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(name)}` }, name)),
               h("td", { class: "actions" }, cveMapIdentityBtn(name), " ", cveUntrackBtn(name, false)),
             ),
           ),
@@ -17830,6 +17973,8 @@
       } else if (parts[0] === "cve") {
         if (parts.length >= 3 && parts[1] === "groups") {
           view = await viewCveGroupDetail(parts[2]);
+        } else if (parts.length >= 3 && parts[1] === "packages") {
+          view = await viewCvePackage(parts[2]);
         } else if (parts.length >= 2 && parts[1] === "identities") {
           view = await viewCveIdentities();
         } else if (parts.length >= 2 && parts[1] === "review") {
