@@ -61,7 +61,21 @@ pub const SHARED_HOSTS: &[&str] = &[
     "mozilla.org",
     "archive.mozilla.org",
     "python.org",
+    "metacpan.org",
+    "cpan.metacpan.org",
+    "cpan.org",
+    "search.cpan.org",
+    "rubygems.org",
+    "pkg.go.dev",
+    "proxy.golang.org",
+    "hackage.haskell.org",
+    "static.crates.io",
+    "pypi.io",
 ];
+
+/// A reference location this many dictionary products share is a hosting
+/// site, not a project: it names none of them.
+const HOSTING_SITE_PRODUCTS: usize = 10;
 
 /// Host (lower-cased, without user or `www.`) and path of a URL.
 pub fn host_path(url: &str) -> Option<(String, String)> {
@@ -340,9 +354,13 @@ pub fn identity_candidates(
     let mut repo_seen =
         conn.prepare_cached("SELECT 1 FROM vuln_evidence WHERE id_kind = 'repo' AND id_key = ?1 LIMIT 1")?;
     for loc in url_locations(urls) {
-        for row in by_ref.query_map([like_pattern(&loc)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-            let (vendor, product) = row?;
-            add(IdKind::Cpe, format!("{vendor}:{product}"), format!("CPE dictionary references {loc}"));
+        let products = by_ref
+            .query_map([like_pattern(&loc)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if products.len() < HOSTING_SITE_PRODUCTS {
+            for (vendor, product) in products {
+                add(IdKind::Cpe, format!("{vendor}:{product}"), format!("CPE dictionary references {loc}"));
+            }
         }
         if loc.matches('/').count() == 2 && repo_seen.exists([&loc])? {
             add(IdKind::Repo, loc.clone(), "records name the recipe's source repository".to_string());

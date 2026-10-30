@@ -296,3 +296,26 @@ fn a_key_lists_its_holders_and_its_newest_records() {
     let none = key_detail(&conn, IdKind::Repo, "example.org/nothing", 10).unwrap();
     assert_eq!((none.records, none.holders.len(), none.vulns.len()), (0, 0, 0));
 }
+
+#[test]
+fn a_hosting_site_reference_gathers_no_cpe_candidates() {
+    let conn = unbound();
+    for (vendor, product) in (0..12).map(|i| (format!("v{i}"), format!("mod{i}"))) {
+        conn.execute(
+            "INSERT INTO cpe_dict (vendor, product, title, \"references\")
+             VALUES (?1, ?2, 't', '[\"https://metacpan.org/release/X\", \"https://example.net/hub/\"]')",
+            params![vendor, product],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO cpe_dict (vendor, product, title, \"references\")
+         VALUES ('perl', 'dbi', 't', '[\"https://metacpan.org/dist/DBI\"]')",
+        [],
+    )
+    .unwrap();
+    let urls = ["https://metacpan.org/dist/DBI", "https://example.net/hub/DBI-1.656.tgz"];
+    let c = identity_candidates(&conn, "perl-DBI", &urls, 50).unwrap();
+    let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["perl:dbi"], "only the path that names the project");
+}
