@@ -235,7 +235,19 @@ pub struct IdentityCandidate {
     /// This package's row for the key, if it has one.
     pub state: Option<IdentityState>,
     pub opinion: Option<IdentityOpinion>,
+    /// The newest few records carrying the key, to judge it by.
+    pub samples: Vec<RecordSample>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordSample {
+    pub vuln_id: String,
+    pub summary: Option<String>,
+}
+
+/// Records sampled per candidate, and the summary characters kept of each.
+const SAMPLES: i64 = 3;
+const SAMPLE_CHARS: usize = 400;
 
 fn fold(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
@@ -349,6 +361,11 @@ pub fn identity_candidates(
     let mut claims = conn.prepare_cached(
         "SELECT source_name, state FROM cve_pkg_identity WHERE id_kind = ?1 AND id_key = ?2 ORDER BY source_name",
     )?;
+    let mut sample = conn.prepare_cached(
+        "SELECT v.vuln_id, v.summary FROM vuln v
+         WHERE v.vuln_id IN (SELECT vuln_id FROM vuln_evidence WHERE id_kind = ?1 AND id_key = ?2)
+         ORDER BY v.published DESC, v.vuln_id DESC LIMIT ?3",
+    )?;
     let mut out = Vec::new();
     for ((kind, key), reasons) in why {
         let state = row_state(conn, source_name, kind, &key)?;
@@ -366,6 +383,12 @@ pub fn identity_candidates(
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let opinion = opinions.get(&(Some(kind), Some(key.clone()))).cloned();
+        let samples = sample
+            .query_map(params![kind.as_str(), key, SAMPLES], |r| {
+                let summary: Option<String> = r.get(1)?;
+                Ok(RecordSample { vuln_id: r.get(0)?, summary: summary.map(|s| s.chars().take(SAMPLE_CHARS).collect()) })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         out.push(IdentityCandidate {
             kind,
             key,
@@ -374,6 +397,7 @@ pub fn identity_candidates(
             claims: held,
             state,
             opinion,
+            samples,
         });
     }
     let rank = |c: &IdentityCandidate| match c.opinion.as_ref().map(|o| o.verdict) {

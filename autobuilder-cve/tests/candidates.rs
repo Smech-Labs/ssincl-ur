@@ -67,6 +67,9 @@ fn candidates_spell_the_name_and_follow_the_recipe_urls() {
         ]
     );
     assert!(c[0].why[0].contains("spells unbound"));
+    let ids: Vec<&str> = c[0].samples.iter().map(|s| s.vuln_id.as_str()).collect();
+    assert_eq!(ids, ["CVE-2026-3", "CVE-2026-2", "CVE-2026-1"], "newest first, three at most");
+    assert!(c[3].samples.is_empty());
     assert!(c[3].why[0].contains("nlnetlabs.nl"));
     assert!(identity_candidates(&conn, "unbound", &[], 50).unwrap().iter().all(|c| c.kind != IdKind::Repo));
 }
