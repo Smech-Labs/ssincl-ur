@@ -1,0 +1,193 @@
+//! Identity candidates, opinions and the exact-key bulk confirm.
+
+use autobuilder_cve::{
+    Coverage, IdKind, IdentityDecision, IdentityOpinionIn, IdentityState, OpinionVerdict, confirm_exact_derived,
+    coverage_for, decide_identity, exact_derived_identities, file_identity_opinion, identities_for,
+    identity_candidates, identity_opinions_for, open_in_memory, propose_identity,
+};
+use rusqlite::{Connection, params};
+
+fn ev(conn: &Connection, id: &str, source: &str, kind: &str, key: &str) {
+    conn.execute(
+        "INSERT OR IGNORE INTO vuln (vuln_id, aliases, state, summary) VALUES (?1, '[]', 'PUBLISHED', 's')",
+        params![id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO vuln_evidence (vuln_id, source, id_kind, id_key, status, refreshed_at)
+         VALUES (?1, ?2, ?3, ?4, 'affected', 'now')",
+        params![id, source, kind, key],
+    )
+    .unwrap();
+}
+
+fn opinion(src: &str, kind: Option<IdKind>, key: Option<&str>, verdict: OpinionVerdict) -> IdentityOpinionIn {
+    IdentityOpinionIn {
+        source_name: src.into(),
+        kind,
+        key: key.map(Into::into),
+        verdict,
+        confidence: 0.9,
+        rationale: "the records describe the DNS resolver".into(),
+        model: "test-model".into(),
+    }
+}
+
+fn unbound() -> Connection {
+    let conn = open_in_memory().unwrap();
+    for i in 1..=3 {
+        ev(&conn, &format!("CVE-2026-{i}"), "nvd", "cpe", "nlnetlabs:unbound");
+    }
+    ev(&conn, "CVE-2026-1", "cve5", "cna", "nlnet labs/unbound");
+    ev(&conn, "CVE-2026-4", "cve5", "cna", "acme/libunbound");
+    ev(&conn, "CVE-2026-5", "cve5", "cna", "acme/unbound-ish");
+    ev(&conn, "CVE-2026-6", "cve5", "repo", "github.com/nlnetlabs/unbound");
+    conn.execute(
+        "INSERT INTO cpe_dict (vendor, product, title, \"references\")
+         VALUES ('nlnet', 'resolver', 't', '[\"https://nlnetlabs.nl/projects/unbound/about/\"]')",
+        [],
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn candidates_spell_the_name_and_follow_the_recipe_urls() {
+    let conn = unbound();
+    let urls = ["https://nlnetlabs.nl/projects/unbound/", "https://github.com/NLnetLabs/unbound/archive/x.tar.gz"];
+    let c = identity_candidates(&conn, "unbound", &urls, 50).unwrap();
+    let keys: Vec<(IdKind, &str, u64)> = c.iter().map(|c| (c.kind, c.key.as_str(), c.records)).collect();
+    assert_eq!(
+        keys,
+        [
+            (IdKind::Cpe, "nlnetlabs:unbound", 3),
+            (IdKind::Repo, "github.com/nlnetlabs/unbound", 1),
+            (IdKind::Cna, "nlnet labs/unbound", 1),
+            (IdKind::Cpe, "nlnet:resolver", 0),
+        ]
+    );
+    assert!(c[0].why[0].contains("spells unbound"));
+    assert!(c[3].why[0].contains("nlnetlabs.nl"));
+    assert!(identity_candidates(&conn, "unbound", &[], 50).unwrap().iter().all(|c| c.kind != IdKind::Repo));
+}
+
+#[test]
+fn decided_rows_drop_out_and_opinions_rank() {
+    let conn = unbound();
+    decide_identity(&conn, "unbound", IdKind::Cna, "nlnet labs/unbound", IdentityDecision::Reject, "n", "sofar")
+        .unwrap();
+    file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cpe), Some("nlnetlabs:unbound"), OpinionVerdict::Different),
+        "bot",
+    )
+    .unwrap();
+    propose_identity(&conn, "unbound", IdKind::Cpe, "acme:dns", IdentityState::Proposed, "a guess", "bot").unwrap();
+    file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cpe), Some("acme:dns"), OpinionVerdict::SameProject),
+        "bot",
+    )
+    .unwrap();
+    let c = identity_candidates(&conn, "unbound", &[], 50).unwrap();
+    let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["acme:dns", "nlnetlabs:unbound"], "same_project first, different last, rejected gone");
+    assert_eq!(c[0].state, Some(IdentityState::Proposed));
+    assert_eq!(c[1].opinion.as_ref().unwrap().verdict, OpinionVerdict::Different);
+}
+
+#[test]
+fn an_opinion_proposes_only_a_key_the_package_lacks() {
+    let conn = unbound();
+    let o = file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cpe), Some("cpe:2.3:a:NLnetLabs:Unbound:*"), OpinionVerdict::SameProject),
+        "bot",
+    )
+    .unwrap();
+    assert_eq!(o.key.as_deref(), Some("nlnetlabs:unbound"), "the key is normalized");
+    let rows = identities_for(&conn, "unbound").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, IdentityState::Proposed);
+    assert!(rows[0].basis.starts_with("opinion (test-model, 0.90): "));
+
+    propose_identity(
+        &conn,
+        "unbound",
+        IdKind::Cna,
+        "nlnet labs/unbound",
+        IdentityState::Derived,
+        "rule",
+        "cve-watcher",
+    )
+    .unwrap();
+    file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cna), Some("nlnet labs/unbound"), OpinionVerdict::SameProject),
+        "bot",
+    )
+    .unwrap();
+    let cna = identities_for(&conn, "unbound").unwrap().into_iter().find(|i| i.kind == IdKind::Cna).unwrap();
+    assert_eq!((cna.state, cna.basis.as_str()), (IdentityState::Derived, "rule"), "an existing row is left alone");
+
+    file_identity_opinion(
+        &conn,
+        &opinion("unbound", Some(IdKind::Cpe), Some("nlnetlabs:unbound"), OpinionVerdict::Unsure),
+        "bot",
+    )
+    .unwrap();
+    let newest = identity_opinions_for(&conn, "unbound").unwrap();
+    assert_eq!(newest.len(), 2, "one per key");
+    let cpe = newest.iter().find(|o| o.kind == Some(IdKind::Cpe)).unwrap();
+    assert_eq!(cpe.verdict, OpinionVerdict::Unsure, "the newest opinion wins");
+}
+
+#[test]
+fn malformed_opinions_are_refused() {
+    let conn = unbound();
+    let bad = [
+        opinion("unbound", Some(IdKind::Cpe), Some("nlnetlabs:unbound"), OpinionVerdict::FirstParty),
+        opinion("unbound", None, None, OpinionVerdict::SameProject),
+        opinion("unbound", Some(IdKind::Cpe), None, OpinionVerdict::Unsure),
+        opinion("unbound", Some(IdKind::Cpe), Some("unbound"), OpinionVerdict::Unsure),
+        IdentityOpinionIn { confidence: 1.5, ..opinion("unbound", None, None, OpinionVerdict::FirstParty) },
+        IdentityOpinionIn { confidence: f64::NAN, ..opinion("unbound", None, None, OpinionVerdict::FirstParty) },
+        IdentityOpinionIn { rationale: " ".into(), ..opinion("unbound", None, None, OpinionVerdict::FirstParty) },
+        IdentityOpinionIn { model: "".into(), ..opinion("unbound", None, None, OpinionVerdict::FirstParty) },
+    ];
+    for o in &bad {
+        assert!(file_identity_opinion(&conn, o, "bot").is_err(), "{o:?}");
+    }
+    let fp = file_identity_opinion(&conn, &opinion("pkg", None, None, OpinionVerdict::FirstParty), "bot").unwrap();
+    assert_eq!((fp.kind, fp.key), (None, None));
+    assert!(identities_for(&conn, "pkg").unwrap().is_empty(), "first_party writes no identity");
+}
+
+#[test]
+fn exact_derived_keys_confirm_in_one_decision() {
+    let conn = open_in_memory().unwrap();
+    let derive = |src: &str, kind: IdKind, key: &str| {
+        propose_identity(&conn, src, kind, key, IdentityState::Derived, "rule", "cve-watcher").unwrap();
+    };
+    derive("rust-serde", IdKind::Osv, "crates.io/serde");
+    derive("curl", IdKind::Repo, "github.com/curl/curl");
+    derive("curl", IdKind::Cpe, "haxx:curl");
+    derive("llvm", IdKind::Repo, "github.com/llvm/llvm-project");
+    derive("clang", IdKind::Repo, "github.com/llvm/llvm-project");
+    let rows = exact_derived_identities(&conn).unwrap();
+    let keys: Vec<(&str, &str)> = rows.iter().map(|i| (i.source_name.as_str(), i.key.as_str())).collect();
+    assert_eq!(
+        keys,
+        [("curl", "github.com/curl/curl"), ("rust-serde", "crates.io/serde")],
+        "shared and fuzzy keys stay"
+    );
+
+    assert!(confirm_exact_derived(&conn, 3, "exact keys", "sofar").is_err(), "a stale count is refused");
+    assert_eq!(exact_derived_identities(&conn).unwrap().len(), 2, "and changes nothing");
+    assert!(confirm_exact_derived(&conn, 2, " ", "sofar").is_err(), "a note is required");
+    let done = confirm_exact_derived(&conn, 2, "exact keys", "sofar").unwrap();
+    assert!(done.iter().all(|i| i.state == IdentityState::Confirmed && i.set_by == "sofar"));
+    assert_eq!(coverage_for(&conn, "rust-serde").unwrap(), Coverage::Mapped);
+    assert_eq!(coverage_for(&conn, "llvm").unwrap(), Coverage::Derived);
+    assert!(exact_derived_identities(&conn).unwrap().is_empty());
+}

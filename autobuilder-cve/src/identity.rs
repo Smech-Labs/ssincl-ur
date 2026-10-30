@@ -180,23 +180,23 @@ pub fn cna_key(vendor: &str, product: &str) -> Option<String> {
     (!junk(&vendor) && !junk(&product)).then(|| format!("{vendor}/{product}"))
 }
 
-fn invalid(source_name: &str, message: impl Into<String>) -> Error {
+pub(crate) fn invalid(source_name: &str, message: impl Into<String>) -> Error {
     Error::InvalidIdentity { source_name: source_name.to_string(), message: message.into() }
 }
 
-fn checked_key(source_name: &str, kind: IdKind, key: &str) -> Result<String, Error> {
+pub(crate) fn checked_key(source_name: &str, kind: IdKind, key: &str) -> Result<String, Error> {
     normalize_key(kind, key)
         .ok_or_else(|| invalid(source_name, format!("{key:?} is not a {} key", kind.as_str())))
 }
 
-fn require_text(what: &'static str, text: &str) -> Result<(), Error> {
+pub(crate) fn require_text(what: &'static str, text: &str) -> Result<(), Error> {
     if text.trim().is_empty() {
         return Err(Error::BasisRequired { what });
     }
     Ok(())
 }
 
-fn row_state(
+pub(crate) fn row_state(
     conn: &Connection,
     source_name: &str,
     kind: IdKind,
@@ -451,7 +451,7 @@ pub struct KeyHit {
     pub claims: Vec<KeyClaim>,
 }
 
-fn like_pattern(q: &str) -> String {
+pub(crate) fn like_pattern(q: &str) -> String {
     format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 

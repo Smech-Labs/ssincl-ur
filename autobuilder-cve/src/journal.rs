@@ -30,7 +30,7 @@ use crate::{
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -40,6 +40,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_pkg_aliases.sql")),
     (6, include_str!("../migrations/0006_bump_requests.sql")),
     (7, include_str!("../migrations/0007_vulnerability_data.sql")),
+    (8, include_str!("../migrations/0008_identity_opinions.sql")),
 ];
 
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -299,7 +300,7 @@ pub fn scan(
 
 // Read-modify-write under one write lock, so a concurrent decide(Rejected)
 // cannot land between the status read and the write that overwrites it.
-fn write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+pub(crate) fn write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     if !conn.is_autocommit() {
         return f();
     }
