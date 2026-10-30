@@ -62,14 +62,14 @@ pub const SHARED_HOSTS: &[&str] = &[
     "python.org",
 ];
 
-/// Lower-cased host and path of a URL, without scheme, user or `www.`.
+/// Host (lower-cased, without user or `www.`) and path of a URL.
 pub fn host_path(url: &str) -> Option<(String, String)> {
     let rest = url.trim().split_once("://")?.1;
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     let host = host.rsplit('@').next().unwrap_or(host).to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
-    (!host.is_empty()).then(|| (host, path.to_ascii_lowercase()))
+    (!host.is_empty()).then(|| (host, path.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +276,7 @@ fn url_locations(urls: &[&str]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for u in urls {
         let Some((host, path)) = host_path(u) else { continue };
+        let path = path.to_ascii_lowercase();
         if SHARED_HOSTS.contains(&host.as_str()) {
             let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
             if segs.len() == 2 {
