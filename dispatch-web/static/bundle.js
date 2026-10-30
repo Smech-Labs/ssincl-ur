@@ -13571,6 +13571,16 @@
   // same as license/designer). The scan that produces groups runs at
   // build time in autobuilder-core; this is the curation surface.
 
+  // A CVE table cell for anything that can grow -- a key, a basis, a
+  // rationale, a summary: it wraps to four lines at most, and the whole
+  // text is the tooltip.
+  function clampTd(attrs, ...kids) {
+    const inner = h("div", { class: "cell-clamp" }, ...kids);
+    const a = Object.assign({}, attrs || {});
+    if (!a.title) a.title = String(inner.textContent || "").trim() || null;
+    return h("td", a, inner);
+  }
+
   function cveSevBadge(sev) {
     const s = String(sev || "Unknown");
     return h("span", { class: `cve-sev cve-sev-${s.toLowerCase()}` }, s);
@@ -14326,7 +14336,7 @@
   }
 
   async function viewCveGroups() {
-    const root = h("section");
+    const root = h("section", { class: "cve-page" });
     root.appendChild(h("h1", null, "CVE"));
     root.appendChild(
       h(
@@ -14548,7 +14558,7 @@
   }
 
   async function viewCveGroupDetail(id) {
-    const root = h("section");
+    const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
     const slot = h("div");
     root.appendChild(slot);
@@ -14693,7 +14703,7 @@
                 : h("span", { class: "muted", title: String(r.url || "") }, r.type || "ref"),
             ]),
           ),
-          h("td", { class: "muted cve-summary", title: m.summary }, m.summary),
+          clampTd({ class: "muted" }, m.summary),
         );
       const headers = ["cve", "tier", "source", "identity matcher", "cvss", "epss", "fixed", "refs", "summary"];
       wrap.appendChild(shadowNote);
@@ -14728,7 +14738,7 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(v.status)),
-            h("td", null, v.rationale),
+            clampTd(null, v.rationale),
             h("td", { class: "muted" }, v.decided_by),
             whenCell(v.decided_at),
           ),
@@ -14748,11 +14758,12 @@
   const CVE_OPINION_LABEL = { SameProject: "same project", Different: "different", Unsure: "unsure", FirstParty: "first party" };
   function cveOpinionCell(o) {
     if (!o) return h("td", { class: "muted" }, "--");
-    return h(
-      "td",
-      { title: `${o.model}, filed by ${o.filed_by} ${o.filed_at}` },
-      h("span", { class: `cve-opinion cve-opinion-${String(o.verdict).toLowerCase()}` }, CVE_OPINION_LABEL[o.verdict] || o.verdict),
-      ` ${Math.round((o.confidence || 0) * 100)}% `,
+    const pct = `${Math.round((o.confidence || 0) * 100)}%`;
+    const label = CVE_OPINION_LABEL[o.verdict] || o.verdict;
+    return clampTd(
+      { title: `${label} ${pct}: ${o.rationale}\n(${o.model}, filed by ${o.filed_by} ${o.filed_at})` },
+      h("span", { class: `cve-opinion cve-opinion-${String(o.verdict).toLowerCase()}` }, label),
+      ` ${pct} `,
       h("span", { class: "muted" }, o.rationale),
     );
   }
@@ -14793,33 +14804,33 @@
       if (fp) {
         sec.appendChild(h("p", { class: "note" }, "opinion on the package: ", h("strong", null, "first party"), ` ${Math.round(fp.confidence * 100)}% `, fp.rationale));
       }
+      sec.appendChild(h("p", { class: "actions" }, cveMapIdentityBtn(source), " ", cveUntrackBtn(source, false)));
       const rows = (cands || []).map((c) => {
         const others = (c.claims || []).filter((x) => x.source_name !== source);
         return h(
           "tr",
           null,
-          h("td", { class: "mono" }, String(c.kind).toLowerCase()),
-          h("td", { class: "mono" }, c.key),
-          h("td", { class: "mono" }, String(c.records)),
-          h("td", { class: "muted" }, (c.why || []).join("; ")),
-          h("td", { class: "muted" }, others.map((x) => `${x.source_name} (${String(x.state).toLowerCase()})`).join(", ") || "--"),
-          cveOpinionCell(c.opinion),
           h(
             "td",
             { class: "actions" },
             cveIdentityDecideBtn(source, c.kind, c.key, "confirm"),
             c.state ? cveIdentityDecideBtn(source, c.kind, c.key, "reject") : null,
           ),
+          h("td", { class: "mono" }, String(c.kind).toLowerCase()),
+          clampTd({ class: "mono" }, c.key),
+          h("td", { class: "mono" }, String(c.records)),
+          clampTd({ class: "muted" }, (c.why || []).join("; ")),
+          clampTd({ class: "muted" }, others.map((x) => `${x.source_name} (${String(x.state).toLowerCase()})`).join(", ") || "--"),
+          cveOpinionCell(c.opinion),
         );
       });
       if (rows.length) {
-        const t = licenseSection("candidates", rows.length, ["kind", "key", "records", "why", "held by", "opinion", ""], rows);
+        const t = licenseSection("candidates", rows.length, ["", "kind", "key", "records", "why", "held by", "opinion"], rows);
         t.classList.remove("license-section");
         sec.appendChild(t);
       } else {
         sec.appendChild(h("p", { class: "note" }, "no candidate found: search the records with add identity, or untrack a first-party package."));
       }
-      sec.appendChild(h("p", { class: "actions" }, cveMapIdentityBtn(source), " ", cveUntrackBtn(source, false)));
       slot.appendChild(sec);
     })();
     return slot;
@@ -14890,10 +14901,10 @@
           "td",
           null,
           (c.statements || []).length
-            ? c.statements.map((st, i) => [i ? " " : null, cveStatementChip(st)])
+            ? h("div", { class: "cell-clamp" }, c.statements.map((st, i) => [i ? " " : null, cveStatementChip(st)]))
             : h("span", { class: "muted" }, "--"),
         ),
-        cveViaCell(g.source_name, cveViaOf(c), counts),
+        cveViaCell(cveViaOf(c)),
         h(
           "td",
           { class: "mono", title: [c.cvss_vector, c.cvss_source && `from ${c.cvss_source}`].filter(Boolean).join("\n") },
@@ -14915,7 +14926,7 @@
               : h("span", { class: "muted", title: String(r.url || "") }, r.type || "ref"),
           ]),
         ),
-        h("td", { class: "muted cve-summary", title: c.summary }, c.summary),
+        clampTd({ class: "muted" }, c.summary),
       );
     };
     const headers = ["vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "refs", "summary"];
@@ -14927,7 +14938,7 @@
         { class: "note" },
         "sources: red affected, green unaffected, grey no version data; ",
         h("span", { class: "cve-unconfirmed" }, "?"),
-        " marks a statement reached through an identity no curator has confirmed. Hover a source for its range.",
+        " marks a statement reached through an identity no curator has confirmed. Hover a source for its range; reject a wrong identity in the identities table below.",
       ),
     );
     wrap.appendChild(licenseSection("vulnerabilities", live.length, headers, live.map(vulnRow)));
@@ -14937,7 +14948,7 @@
       details.appendChild(licenseSection("unversioned", quiet.length, headers, quiet.map(vulnRow)));
       wrap.appendChild(details);
     }
-    wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || [], counts.hits));
+    wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || [], counts));
     wrap.appendChild(renderCveLineEditor(g));
     const prior = g.prior_rulings || [];
     if (prior.length) {
@@ -14947,8 +14958,8 @@
           null,
           h("td", { class: "actions" }, h("a", { href: `#/cve/groups/${encodeURIComponent(p.group_id)}` }, p.version)),
           h("td", null, cveStatusBadge(p.verdict.status)),
-          h("td", { class: "mono" }, (p.shared || []).join(", ")),
-          h("td", null, p.verdict.rationale),
+          clampTd({ class: "mono" }, (p.shared || []).join(", ")),
+          clampTd(null, p.verdict.rationale),
           h("td", { class: "muted" }, p.verdict.decided_by),
           whenCell(p.verdict.decided_at),
         ),
@@ -14972,7 +14983,7 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(r.status)),
-            h("td", null, r.rationale),
+            clampTd(null, r.rationale),
             h("td", { class: "muted" }, r.recommended_by),
             whenCell(r.recommended_at),
           ),
@@ -14991,7 +15002,7 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(v.status)),
-            h("td", null, v.rationale),
+            clampTd(null, v.rationale),
             h("td", { class: "muted" }, v.decided_by),
             whenCell(v.decided_at),
           ),
@@ -15383,27 +15394,21 @@
     }
     return { hits, only, total: rows.length };
   }
-  // One row's identities, each with a reject that says what it drops.
-  function cveViaCell(source, via, counts) {
+  // One row's identities, names only: rejecting one is a decision on the
+  // package, made once in its identities table, not once per row.
+  function cveViaCell(via) {
     if (!via.length) return h("td", { class: "muted" }, "--");
-    return h("td", { class: "cve-via" }, cveViaList(source, via, counts));
+    return clampTd({ class: "cve-via" }, cveViaList(via));
   }
-  function cveViaList(source, via, counts) {
-    return via.map((i) => {
-        const k = cveViaKey(i);
-        const drops = counts.only.get(k) || 0;
-        const hint =
-          `${counts.hits.get(k) || 0} of ${counts.total} vulnerabilities on this page match through ${k}; ` +
-          `rejecting it drops ${drops}, the rest match through another identity too.`;
-        return h(
-          "div",
-          { class: "cve-via-id" },
-          h("span", { class: "mono", title: `${String(i.state).toLowerCase()} identity` }, k),
-          String(i.state) === "Confirmed" ? null : h("span", { class: "cve-unconfirmed" }, "?"),
-          " ",
-          String(i.state) === "Rejected" ? null : cveIdentityDecideBtn(source, i.kind, i.key, "reject", drops ? `reject (-${drops})` : "reject", hint),
-        );
-      });
+  function cveViaList(via) {
+    return via.map((i) =>
+      h(
+        "div",
+        { class: "cve-via-id" },
+        h("span", { class: "mono" }, cveViaKey(i)),
+        String(i.state) === "Confirmed" ? null : h("span", { class: "cve-unconfirmed", title: `${String(i.state).toLowerCase()} identity` }, "?"),
+      ),
+    );
   }
 
   // A schema-6 group read against the identity matcher: which rows it
@@ -15432,8 +15437,7 @@
       }
       seen.add(hit.vuln_id);
       td.classList.add("cve-via");
-      td.appendChild(cveV2TierBadge(hit.tier));
-      cveViaList(g.source_name, hit.via || [], counts).forEach((n) => td.appendChild(n));
+      td.appendChild(h("div", { class: "cell-clamp" }, cveV2TierBadge(hit.tier), cveViaList(hit.via || [])));
     }
     const added = matches.filter((m) => !seen.has(m.vuln_id)).map((m) => m.vuln_id);
     const kept = seen.size;
@@ -15444,35 +15448,43 @@
           (added.length ? `; adds ${added.length} the name match misses: ${added.join(", ")}` : "") +
           ". Reject an identity to drop what matches only through it.";
     clear(idSlot);
-    idSlot.appendChild(renderCveIdentities(g.source_name, set.coverage, g.identities || [], counts.hits));
+    idSlot.appendChild(renderCveIdentities(g.source_name, set.coverage, g.identities || [], counts));
   }
 
   // A package's identities with their state and basis; derived and proposed
-  // rows carry confirm / reject, a confirmed one reject.
-  function renderCveIdentities(source, coverage, identities, hits) {
-    const rows = identities.map((i) =>
-      h(
+  // rows carry confirm / reject, a confirmed one reject. With `counts` (the
+  // vulnerabilities on a group page) each says how many match through it,
+  // and its reject how many would drop.
+  function renderCveIdentities(source, coverage, identities, counts) {
+    const rows = identities.map((i) => {
+      const k = cveViaKey(i);
+      const drops = counts ? counts.only.get(k) || 0 : 0;
+      const hint = counts
+        ? `${counts.hits.get(k) || 0} of ${counts.total} vulnerabilities on this page match through ${k}; ` +
+          `rejecting it drops ${drops}, the rest match through another identity too.`
+        : undefined;
+      return h(
         "tr",
         null,
-        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
-        h("td", { class: "mono" }, i.key),
-        h("td", null, cveIdentityStateBadge(i.state)),
-        hits ? h("td", { class: "mono" }, String(hits.get(cveViaKey(i)) || 0)) : null,
-        h("td", { class: "muted" }, i.basis),
-        h("td", { class: "muted" }, i.set_by),
         h(
           "td",
           { class: "actions" },
           i.state !== "Confirmed" ? cveIdentityDecideBtn(source, i.kind, i.key, "confirm") : null,
-          i.state !== "Rejected" ? cveIdentityDecideBtn(source, i.kind, i.key, "reject") : null,
+          i.state !== "Rejected" ? cveIdentityDecideBtn(source, i.kind, i.key, "reject", drops ? `reject (-${drops})` : "reject", hint) : null,
         ),
-      ),
-    );
+        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
+        clampTd({ class: "mono" }, i.key),
+        h("td", null, cveIdentityStateBadge(i.state)),
+        counts ? h("td", { class: "mono" }, String(counts.hits.get(k) || 0)) : null,
+        clampTd({ class: "muted" }, i.basis),
+        h("td", { class: "muted" }, i.set_by),
+      );
+    });
     const section = identities.length
       ? licenseSection(
           "identities",
           identities.length,
-          ["kind", "key", "state", hits ? "matches here" : null, "basis", "by", ""].filter((x) => x !== null),
+          ["", "kind", "key", "state", counts ? "matches here" : null, "basis", "by"].filter((x) => x !== null),
           rows,
         )
       : h("div", { class: "license-section" }, h("h3", null, "identities (0)"));
@@ -15540,7 +15552,7 @@
   // Works for a package never scanned too, so an identity can be set up
   // before its first gate.
   async function viewCvePackage(source) {
-    const root = h("section");
+    const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve/identities" }, "<- CVE identities")));
     root.appendChild(h("h1", null, `CVE: ${source}`));
     const p = (await apiGet(`/cve/v1/packages/${encodeURIComponent(source)}`)) || {};
@@ -15659,7 +15671,7 @@
         h(
           "table",
           { class: "cve-review" },
-          h("thead", null, h("tr", null, ["package", "coverage", "group", "decide first", "opinion", ""].map((c) => h("th", null, c)))),
+          h("thead", null, h("tr", null, ["", "package", "coverage", "group", "decide first", "opinion"].map((c) => h("th", null, c)))),
           body,
         ),
         more,
@@ -15668,6 +15680,8 @@
       const paintRow = (e, tr, detail) => {
         clear(tr);
         tr.classList.toggle("cve-review-done", !!e.done);
+        const acts = h("td", { class: "actions" });
+        tr.appendChild(acts);
         const name = h("a", { href: `#/cve/packages/${encodeURIComponent(e.source_name)}` }, e.source_name);
         const flag = refused.get(e.source_name);
         tr.appendChild(
@@ -15698,9 +15712,8 @@
         if (top) {
           const k = String(top.i.kind).toLowerCase();
           tr.appendChild(
-            h(
-              "td",
-              { class: "mono", title: top.i.basis || "" },
+            clampTd(
+              { class: "mono", title: `${k} ${top.i.key}${top.i.basis ? `\n${top.i.basis}` : ""}` },
               `${k} ${top.i.key}`,
               best.length > 1 ? h("span", { class: "muted" }, `  +${best.length - 1}`) : null,
             ),
@@ -15710,7 +15723,6 @@
           tr.appendChild(h("td", { class: "muted" }, e.done ? "" : "no pending row: expand for candidates"));
           tr.appendChild(h("td", { class: "muted" }, "--"));
         }
-        const acts = h("td", { class: "actions" });
         if (!e.done) {
           if (top) {
             const note = cveOpinionNote(top.o);
@@ -15747,7 +15759,6 @@
             open.has(e.source_name) ? "less" : "all candidates",
           ),
         );
-        tr.appendChild(acts);
         clear(detail);
         if (open.has(e.source_name)) {
           detail.appendChild(h("td", { colspan: "6" }, cveIdentityDecisionPanel(e.source_name)));
@@ -15865,7 +15876,7 @@
           null,
           h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(r.source_name)}` }, r.source_name)),
           h("td", { class: "mono" }, String(r.kind).toLowerCase()),
-          h("td", { class: "mono" }, r.key),
+          clampTd({ class: "mono" }, r.key),
           h("td", { class: "muted" }, String(r.state).toLowerCase()),
           cveOpinionCell(r.opinion),
         ),
@@ -15936,8 +15947,8 @@
           null,
           h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(i.source_name)}` }, i.source_name)),
           h("td", { class: "mono" }, String(i.kind).toLowerCase()),
-          h("td", { class: "mono" }, i.key),
-          h("td", { class: "muted" }, i.basis),
+          clampTd({ class: "mono" }, i.key),
+          clampTd({ class: "muted" }, i.basis),
         ),
       );
       const table = h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, ["package", "kind", "key", "basis"].map((x) => h("th", null, x)))), h("tbody", null, shown));
@@ -16012,7 +16023,7 @@
   // have no CVE data at all), then proposed rows (weak guesses that match
   // nothing until confirmed), then derived rows (matching, unconfirmed).
   async function viewCveIdentities() {
-    const root = h("section");
+    const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
     root.appendChild(h("h1", null, "CVE identities"));
     root.appendChild(
@@ -16026,23 +16037,23 @@
       h(
         "tr",
         null,
-        h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(i.source_name)}` }, i.source_name)),
-        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
-        h("td", { class: "mono" }, i.key),
-        h("td", { class: "muted" }, i.basis),
-        h("td", { class: "muted" }, i.set_by),
         h(
           "td",
           { class: "actions" },
           i.state !== "Confirmed" ? cveIdentityDecideBtn(i.source_name, i.kind, i.key, "confirm") : null,
           i.state !== "Rejected" ? cveIdentityDecideBtn(i.source_name, i.kind, i.key, "reject") : null,
         ),
+        h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(i.source_name)}` }, i.source_name)),
+        h("td", { class: "mono" }, String(i.kind).toLowerCase()),
+        clampTd({ class: "mono" }, i.key),
+        clampTd({ class: "muted" }, i.basis),
+        h("td", { class: "muted" }, i.set_by),
       );
     root.appendChild(h("div", { class: "license-corpus" }, cvePackageFilter()));
     root.appendChild(h("div", { class: "license-corpus" }, cveGateQueue()));
     root.appendChild(h("div", { class: "license-corpus" }, cveExactKeys()));
     root.appendChild(h("div", { class: "license-corpus" }, cveOpinionBacked()));
-    const idHeaders = ["package", "kind", "key", "basis", "by", ""];
+    const idHeaders = ["", "package", "kind", "key", "basis", "by"];
     const sections = [
       cvePagedTable(
         "unmapped packages",
@@ -16052,11 +16063,11 @@
             h(
               "tr",
               null,
-              h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(name)}` }, name)),
               h("td", { class: "actions" }, cveMapIdentityBtn(name), " ", cveUntrackBtn(name, false)),
+              h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(name)}` }, name)),
             ),
           ),
-        ["package", ""],
+        ["", "package"],
       ),
       cvePagedTable(
         "proposed (not matching)",
@@ -16363,6 +16374,7 @@
         h(
           "div",
           { class: "cve-review-head" },
+          actions,
           h(
             "div",
             null,
@@ -16375,10 +16387,8 @@
             }),
             h("br"),
             h("span", { class: adds.length ? "cve-review-new" : "muted" }, cveReviewImpact(source, adds, already)),
-            h("br"),
-            h("span", { class: "muted" }, `proposed because: ${it.basis || "--"} (by ${it.set_by})`),
+            h("div", { class: "muted cell-clamp", title: `${it.basis || "--"} (by ${it.set_by})` }, `proposed because: ${it.basis || "--"} (by ${it.set_by})`),
           ),
-          actions,
         ),
       );
       const settle = (d) => {
@@ -16457,7 +16467,7 @@
   }
 
   async function viewCveReview() {
-    const root = h("section");
+    const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE"), "  ", h("a", { href: "#/cve/identities" }, "identity queue")));
     root.appendChild(h("h1", null, "CVE name review"));
     root.appendChild(
@@ -16515,7 +16525,7 @@
         const nowCell = showNow ? h("td") : null;
         const nextCell = h("td");
         const actCell = h("td", { class: "actions" });
-        const row = h("tr", null, h("td", { class: "mono", title: p.name }, p.name), nowCell, nextCell, actCell);
+        const row = h("tr", null, actCell, h("td", { class: "mono", title: p.name }, p.name), nowCell, nextCell);
         const paint = () => {
           if (nowCell) {
             clear(nowCell);
@@ -16566,7 +16576,7 @@
       return h(
         "table",
         { class: "cve-review" },
-        h("thead", null, h("tr", null, (showNow ? ["our package", "linked now", "suggested name", ""] : ["our package", "suggested name", ""]).map((c) => h("th", null, c)))),
+        h("thead", null, h("tr", null, (showNow ? ["", "our package", "linked now", "suggested name"] : ["", "our package", "suggested name"]).map((c) => h("th", null, c)))),
         body,
       );
     };

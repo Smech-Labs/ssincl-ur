@@ -285,6 +285,21 @@ async function main() {
   has(t, "add identity", "package view: add identity");
   has(t, "groups (1)", "package view: groups");
 
+  // Every CVE table keeps its dispositions in the first column, and no
+  // other cell carries a button: a row's decision never scrolls off.
+  for (const hash of ["#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/identities", "#/cve/packages/zlib"]) {
+    const page = await render(win, hash);
+    await settle();
+    check(page.querySelectorAll("section.cve-page").length + (page.matches && page.matches("section.cve-page") ? 1 : 0) > 0, `${hash}: no cve-page root`);
+    for (const tr of page.querySelectorAll("tr")) {
+      const cells = tr.children.filter((c) => c.tagName === "TD");
+      cells.forEach((td, i) => {
+        if (td.classList.contains("actions")) check(i === 0, `${hash}: an actions cell in column ${i + 1}: ${tr.textContent.slice(0, 80)}`);
+        else if (!td.getAttribute("colspan")) check(!td.querySelectorAll("button").length, `${hash}: a button outside the actions cell: ${tr.textContent.slice(0, 80)}`);
+      });
+    }
+  }
+
   const d = win.__dw;
   const noid = d.explainSpec(
     d.parseGateRefusal({

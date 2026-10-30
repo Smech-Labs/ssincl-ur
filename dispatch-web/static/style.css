@@ -848,11 +848,6 @@ table.malware-scans td:first-child { max-width: 20em; }
 /* A corroborated CVE (multiple sources) is higher-confidence: keep it
    plain but let the single-source tail read as muted by contrast. */
 .license-corpus tr.cve-corroborated > td:first-child { border-left: 2px solid var(--ok); }
-/* Group-detail summary is free text; cap it so the table sizes to content,
-   full text on hover via the title attribute. */
-.license-corpus table.license-patterns td.cve-summary {
-  max-width: 32em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 .cve-status { font-family: var(--mono); }
 /* CVE status colors -- shared by the CVE SPA and the target review overview
    (unscoped). Unified state semantic: yellow = needs action, green =
@@ -892,9 +887,8 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-stmt-unaffected { color: var(--ok); border-color: var(--ok); }
 .cve-stmt-unknown { color: var(--fg-mute); border-style: dashed; }
 .cve-unconfirmed { color: var(--warn); font-weight: 700; margin-left: 0.15em; }
-/* Group detail "through" column: one line per identity with its reject. */
-.cve-via-id { white-space: nowrap; font-size: 0.85em; }
-.cve-via-id .act { padding: 0 0.4em; font-size: 0.9em; }
+/* Group detail "through" column: one identity name per line. */
+.cve-via-id { font-size: 0.85em; }
 .cve-via .cve-tier { margin-right: 0.4em; }
 .cve-rec { font-family: var(--mono); color: var(--link); }
 .cve-idstate { font-family: var(--mono); }
@@ -910,13 +904,13 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-review-new { color: var(--warn); font-weight: 700; }
 .cve-review-done > td { opacity: 0.5; }
 .cve-review-done > td.actions { opacity: 1; }
-.cve-review th:nth-child(1) { width: 14em; }
-.cve-review th:last-child { width: 12em; }
 .modal-cve-review { width: 75vw; height: 100%; }
 .cve-review-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0.5em 1em 1em; }
 .cve-review-group { border: 1px solid var(--border); border-radius: 4px; padding: 0.5em 0.75em; margin: 0.75em 0; }
 .cve-review-group.cve-review-done { opacity: 0.6; }
-.cve-review-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1em; }
+.cve-review-head { display: flex; justify-content: flex-start; align-items: flex-start; gap: 1em; }
+.cve-review-head > .actions { flex: none; white-space: nowrap; }
+.cve-review-head > div { min-width: 0; overflow-wrap: anywhere; }
 .cve-review-cve { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 0.75em 0; }
 .cve-review-cve p { margin: 0.2em 0; }
 .cve-review-summary {
@@ -2970,3 +2964,21 @@ button.chip mark.booked-term { font-size: inherit; }
 .federation-syncing { color: var(--warn); font-weight: 600; }
 .cve-gate-refused { color: var(--fail); font-size: 0.85em; }
 .cve-gate-detail > td { padding: 0 0 0.8em 1.5em; }
+
+/* CVE pages: no table pushes the page sideways. Cells wrap (the universal
+   single-line rule is what made one long key widen a whole table), long
+   tokens -- keys, CPE names, URLs -- break anywhere, free text clamps at
+   four lines with the full text on hover (clampTd), and the dispositions
+   sit in the first column where they never scroll away. */
+.cve-page, .cve-review-body { overflow-wrap: anywhere; }
+.cve-page td { white-space: normal; overflow: visible; }
+.cve-page td.actions { white-space: nowrap; width: 1%; }
+.cell-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 6ch;
+}
