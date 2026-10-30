@@ -160,6 +160,18 @@ pub fn identity_opinions_for(conn: &Connection, source_name: &str)
 pub fn exact_derived_identities(conn: &Connection) -> Result<Vec<PkgIdentity>, Error>;
 pub fn confirm_exact_derived(conn: &Connection, expect: usize, note: &str, decided_by: &str)
     -> Result<Vec<PkgIdentity>, Error>;
+/// Pending (`derived` or `proposed`, not `distro`) rows of packages the
+/// gate would refuse, whose newest opinion is `same_project` at
+/// `min_confidence` or above and whose key no other package holds; and
+/// their confirmation, refused unless the set is still `expect` rows.
+pub fn opinion_backed_identities(conn: &Connection, min_confidence: f64)
+    -> Result<Vec<(PkgIdentity, IdentityOpinion)>, Error>;
+pub fn confirm_opinion_backed(conn: &Connection, min_confidence: f64, expect: usize,
+                              note: &str, decided_by: &str) -> Result<Vec<PkgIdentity>, Error>;
+/// Every scanned package whose coverage is neither `mapped` nor
+/// `untracked`, name order: its coverage, newest group (id, version),
+/// count of `NeedsReview` groups, pending rows and newest opinions.
+pub fn gate_queue(conn: &Connection) -> Result<Vec<GateQueueEntry>, Error>;
 /// An advisory verdict suggestion; never changes status or the gate.
 pub fn recommend(conn: &Connection, group_id: &GroupId, status: CveStatus,
                  rationale: &str, recommended_by: &str) -> Result<Recommendation, Error>;
