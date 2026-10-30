@@ -3,7 +3,8 @@
 
 use autobuilder_cve::{
     Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
-    get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate, propose_identity, scan,
+    PromotionBlocked, get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate,
+    propose_identity, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -282,10 +283,10 @@ fn v1_waived_group(conn: &Connection) -> autobuilder_cve::GroupId {
     .unwrap();
     let id = scan(conn, "zlib", "1.3.2", "p").unwrap().group.unwrap().id;
     decide(conn, &id, CveStatus::Waived, "reviewed upstream", "sofar").unwrap();
-    set_matcher_v2(conn, true, "test").unwrap();
-    confirm(conn, "zlib", IdKind::Cpe, "zlib:zlib");
     vuln(conn, "CVE-2026-10", "PUBLISHED", 7.5);
     ev(conn, "CVE-2026-10", "nvd", "cpe", "zlib:zlib", "affected", None, Some("1.3.3"));
+    set_matcher_v2(conn, true, "test").unwrap();
+    confirm(conn, "zlib", IdKind::Cpe, "zlib:zlib");
     id
 }
 
@@ -563,4 +564,35 @@ fn package_search_lists_scanned_names_with_coverage() {
     );
     assert!(autobuilder_cve::search_packages(&conn, "ph", 10).unwrap().is_empty());
     assert_eq!(autobuilder_cve::search_packages(&conn, "p_p", 10).unwrap(), [], "_ is literal");
+}
+
+/// perl-DBD-MariaDB: a confirmed identity left its group at the coverage
+/// and CVE list of its last scan, so the gate read Clean over records the
+/// new identity matched.
+#[test]
+fn an_identity_decision_rescans_the_packages_groups() {
+    let conn = journal();
+    let id = scan(&conn, "zlib", "1.3.2", "p").unwrap().scan_id;
+    vuln(&conn, "CVE-2026-20", "PUBLISHED", 7.5);
+    ev(&conn, "CVE-2026-20", "nvd", "cpe", "zlib:zlib", "affected", None, Some("1.3.3"));
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    assert_eq!((g.status, g.coverage), (CveStatus::Clean, Some(Coverage::Unmapped)));
+
+    confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    assert_eq!((g.status, g.coverage), (CveStatus::NeedsReview, Some(Coverage::Mapped)));
+    assert_eq!(g.vuln_ids, ["CVE-2026-20"]);
+    assert!(matches!(promotion_gate(&conn, "zlib", "1.3.2"), Err(PromotionBlocked::NeedsReview { .. })));
+
+    decide_identity(&conn, "zlib", IdKind::Cpe, "zlib:zlib", IdentityDecision::Reject, "namesake", "sofar").unwrap();
+    let g = get_group(&conn, &id).unwrap().unwrap();
+    assert_eq!((g.status, g.coverage), (CveStatus::Clean, Some(Coverage::Unmapped)));
+
+    set_untracked(&conn, "zlib", true, "first party", "sofar").unwrap();
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().coverage, Some(Coverage::Untracked));
+    set_untracked(&conn, "zlib", false, "", "sofar").unwrap();
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().coverage, Some(Coverage::Unmapped));
+
+    propose_identity(&conn, "zlib", IdKind::Cna, "madler/zlib", IdentityState::Derived, "rule", "w").unwrap();
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().coverage, Some(Coverage::Derived), "a new derived row too");
 }

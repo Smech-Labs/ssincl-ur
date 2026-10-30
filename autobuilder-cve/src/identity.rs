@@ -14,7 +14,7 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::id::GroupId;
-use crate::journal::NOW;
+use crate::journal::{NOW, rescan_package, write_txn};
 use crate::model::{Coverage, CveStatus, IdKind, IdentityState};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,7 +245,8 @@ pub fn propose_identity(
         matches!(cur, IdentityState::Confirmed | IdentityState::Rejected)
             || (cur == IdentityState::Derived && state == IdentityState::Proposed)
     };
-    if let Some(cur) = row_state(conn, source_name, kind, &key)?.filter(|c| blocks(*c)) {
+    let before = row_state(conn, source_name, kind, &key)?;
+    if let Some(cur) = before.filter(|c| blocks(*c)) {
         return Err(refused(cur));
     }
     // The same rule in SQL, so a row another writer changed after the read
@@ -263,6 +264,9 @@ pub fn propose_identity(
     if wrote == 0 {
         let cur = row_state(conn, source_name, kind, &key)?.unwrap_or(IdentityState::Rejected);
         return Err(refused(cur));
+    }
+    if state == IdentityState::Derived && before != Some(IdentityState::Derived) {
+        rescan_package(conn, source_name)?;
     }
     stored(conn, source_name, kind, &key)
 }
@@ -307,7 +311,11 @@ pub fn decide_identity(
         IdentityDecision::Confirm => IdentityState::Confirmed,
         IdentityDecision::Reject => IdentityState::Rejected,
     };
-    upsert(conn, source_name, kind, &key, state, note, decided_by)
+    write_txn(conn, || {
+        let row = upsert(conn, source_name, kind, &key, state, note, decided_by)?;
+        rescan_package(conn, source_name)?;
+        Ok(row)
+    })
 }
 
 fn upsert(
@@ -538,20 +546,24 @@ pub fn set_untracked(
     rationale: &str,
     set_by: &str,
 ) -> Result<(), Error> {
-    if !untracked {
-        conn.execute("DELETE FROM cve_pkg_untracked WHERE source_name = ?1", params![source_name])?;
-        return Ok(());
+    if untracked {
+        require_text("rationale", rationale)?;
     }
-    require_text("rationale", rationale)?;
-    conn.execute(
-        &format!(
-            "INSERT INTO cve_pkg_untracked (source_name, rationale, set_by, set_at)
-             VALUES (?1, ?2, ?3, {NOW})
-             ON CONFLICT(source_name) DO UPDATE SET rationale=?2, set_by=?3, set_at={NOW}"
-        ),
-        params![source_name, rationale.trim(), set_by],
-    )?;
-    Ok(())
+    write_txn(conn, || {
+        if untracked {
+            conn.execute(
+                &format!(
+                    "INSERT INTO cve_pkg_untracked (source_name, rationale, set_by, set_at)
+                     VALUES (?1, ?2, ?3, {NOW})
+                     ON CONFLICT(source_name) DO UPDATE SET rationale=?2, set_by=?3, set_at={NOW}"
+                ),
+                params![source_name, rationale.trim(), set_by],
+            )?;
+        } else {
+            conn.execute("DELETE FROM cve_pkg_untracked WHERE source_name = ?1", params![source_name])?;
+        }
+        rescan_package(conn, source_name)
+    })
 }
 
 /// Attach an advisory verdict suggestion to a group. Never changes the

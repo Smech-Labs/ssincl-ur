@@ -310,6 +310,24 @@ pub(crate) fn write_txn<T>(conn: &Connection, f: impl FnOnce() -> Result<T, Erro
     Ok(out)
 }
 
+/// Re-scan every recorded group of `source_name` under the identity
+/// matcher, after a write that changed what it matches or its coverage.
+pub(crate) fn rescan_package(conn: &Connection, source_name: &str) -> Result<(), Error> {
+    if !matcher_v2(conn)? {
+        return Ok(());
+    }
+    let groups: Vec<(String, String)> = conn
+        .prepare_cached("SELECT version, purl FROM cve_groups WHERE source_name = ?1")?
+        .query_map(params![source_name], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    write_txn(conn, || {
+        for (version, purl) in &groups {
+            scan_locked(conn, source_name, version, purl)?;
+        }
+        Ok(())
+    })
+}
+
 fn scan_locked(
     conn: &Connection,
     source_name: &str,
