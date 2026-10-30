@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveKeySuggestions, cveBasisSuggestions };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -294,6 +294,21 @@ async function main() {
     }),
     new Map(),
   );
+  const uf = (u) => JSON.stringify(d.cveUrlFacts(u));
+  check(uf("https://github.com/NLnetLabs/unbound/archive/x.tar.gz") === '{"repo":"github.com/nlnetlabs/unbound","owner":"nlnetlabs","name":"unbound"}', `forge url: ${uf("https://github.com/NLnetLabs/unbound/archive/x.tar.gz")}`);
+  check(uf("https://cpan.metacpan.org/authors/id/H/HM/HMBRAND/DBI-1.656.tgz") === '{"osv":"CPAN/DBI"}', "cpan url");
+  check(uf("https://files.pythonhosted.org/packages/ab/cd/Zope.Interface-7.2.tar.gz") === '{"osv":"PyPI/Zope.Interface"}', "pypi url");
+  check(uf("https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.4.0.zip") === '{"osv":"Go/github.com/BurntSushi/toml"}', "go url");
+  check(uf("https://download.gnome.org/sources/glib/2.86/glib-2.86.0.tar.xz") === '{"repo":"gitlab.gnome.org/gnome/glib","owner":"gnome","name":"glib"}', "gnome url");
+  check(uf("https://zlib.net/zlib-1.3.2.tar.gz") === "{}", "plain url");
+  const sg = d.cveKeySuggestions("perl-DBD-MariaDB", ["https://cpan.metacpan.org/authors/id/D/DV/DVEEDEN/DBD-MariaDB-1.24.tar.gz"], [
+    { kind: "Cpe", key: "mariadb:mariadb", records: 430, why: ["the product name spells mariadb"] },
+  ]);
+  check(sg.osv[0].key === "CPAN/DBD-MariaDB", `osv suggestion: ${JSON.stringify(sg.osv)}`);
+  check(sg.cpe[0].key === "mariadb:mariadb" && sg.cpe.some((x) => x.key === "dbd-mariadb:dbd-mariadb"), `cpe suggestions: ${JSON.stringify(sg.cpe)}`);
+  check(sg.distro[0].key === "redhat/perl-dbd-mariadb", "distro suggestion");
+  const bs = d.cveBasisSuggestions("osv", "CPAN/DBD-MariaDB", sg, []);
+  check(bs[0].startsWith("osv CPAN/DBD-MariaDB: recipe source https://cpan.metacpan.org/"), `basis: ${bs[0]}`);
   check(noid.goto && noid.goto.querySelector("a").getAttribute("href") === "#/cve/groups/01M51CVEV2GROUP0000000000A", "a NoIdentity refusal links its group");
   check(d.safeUrl("javascript:alert(1)") === null, "safeUrl let javascript: through");
   check(d.safeUrl("data:text/html,x") === null, "safeUrl let data: through");

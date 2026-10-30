@@ -572,6 +572,7 @@
                     {
                       type: "button",
                       class: field.mono ? "chip mono" : "chip",
+                      title: typeof item === "string" ? null : item.title || null,
                       onclick: () => {
                         // A chip is a choice, not a keystroke: it leaves the
                         // field free to keep tracking the rest of the form.
@@ -15113,11 +15114,158 @@
     );
   }
 
+  // A package's recipe homepage and source URLs: the canonical recipe,
+  // else the newest candidate filed for it. Empty when neither is found.
+  async function cveRecipeUrls(source) {
+    let dir = null;
+    const found = await localGet(`/local/search?q=${encodeURIComponent(source)}&kind=recipe_name&limit=20`);
+    if (found.ok) {
+      for (const g of found.data.groups || []) {
+        const hit = (g.hits || []).find((x) => x.package === source && x.source_key);
+        if (hit) dir = hit.source_key.replace(/\/recipe\.toml$/, "");
+        if (dir) break;
+      }
+    }
+    if (!dir) {
+      const c = await localGet("/local/candidates");
+      const newest = ((c.ok && c.data.candidates) || [])
+        .filter((x) => x.name === source)
+        .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
+      if (newest) {
+        try {
+          const t = await apiGet(`/designer/v1/targets/${encodeURIComponent(newest.target_id)}`);
+          dir = (t && t.recipe_path) || null;
+        } catch (_e) {
+          dir = null;
+        }
+      }
+    }
+    if (!dir) return [];
+    try {
+      const r = await fetch(`/local/recipe-toml?path=${encodeURIComponent(dir)}`, { headers: { Accept: "text/plain" } });
+      if (!r.ok) return [];
+      const text = await r.text();
+      const urls = [];
+      for (const m of text.matchAll(/^\s*(?:homepage|url)\s*=\s*"(https?:\/\/[^"]+)"/gm)) {
+        if (!urls.includes(m[1])) urls.push(m[1]);
+      }
+      return urls;
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  const CVE_FORGES = ["github.com", "gitlab.com", "codeberg.org", "gitlab.gnome.org", "gitlab.freedesktop.org", "invent.kde.org", "bitbucket.org"];
+  const CVE_PKG_PREFIXES = ["rust-", "python-", "python3-", "perl-", "ruby-", "golang-", "lua-"];
+
+  // What each URL says the package is: a forge repository, a registry
+  // package, or nothing. Mirrors cve-watcher's derive rules.
+  function cveUrlFacts(url) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch (_e) {
+      return {};
+    }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const segs = u.pathname.split("/").filter(Boolean);
+    const sdist = (file) => {
+      const m = /^(.+?)-\d/.exec(file || "");
+      return m ? m[1] : null;
+    };
+    if (CVE_FORGES.includes(host) && segs.length >= 2) {
+      const repo = segs[1].replace(/\.git$/, "");
+      return { repo: `${host}/${segs[0]}/${repo}`.toLowerCase(), owner: segs[0].toLowerCase(), name: repo.toLowerCase() };
+    }
+    if (host === "download.gnome.org" && segs[0] === "sources" && segs[1]) {
+      return { repo: `gitlab.gnome.org/gnome/${segs[1]}`.toLowerCase(), owner: "gnome", name: segs[1].toLowerCase() };
+    }
+    if ((host === "static.crates.io" && segs[0] === "crates" && segs[1]) || (host === "crates.io" && segs[2] === "crates" && segs[3])) {
+      return { osv: `crates.io/${host === "crates.io" ? segs[3] : segs[1]}` };
+    }
+    if (["files.pythonhosted.org", "pypi.io", "pypi.org"].includes(host)) {
+      const n = segs[0] === "packages" && segs[1] === "source" ? segs[3] : sdist(segs[segs.length - 1]);
+      return n ? { osv: `PyPI/${n}` } : {};
+    }
+    if (host === "registry.npmjs.org" && segs.includes("-")) {
+      return { osv: `npm/${segs.slice(0, segs.indexOf("-")).join("/")}` };
+    }
+    if (host === "proxy.golang.org" && u.pathname.includes("/@v/")) {
+      return { osv: `Go/${u.pathname.split("/@v/")[0].replace(/^\//, "").replace(/!([a-z])/g, (_m, c) => c.toUpperCase())}` };
+    }
+    if (["cpan.metacpan.org", "cpan.org"].includes(host) && segs[0] === "authors" && segs[1] === "id") {
+      const n = sdist(segs[segs.length - 1]);
+      return n ? { osv: `CPAN/${n}` } : {};
+    }
+    return {};
+  }
+
+  // Suggested keys per kind, each {key, why}: the package's candidates
+  // (most records first), then what the recipe URLs and the name spell.
+  function cveKeySuggestions(source, urls, cands) {
+    const out = { cpe: [], cna: [], repo: [], osv: [], distro: [] };
+    const add = (kind, key, why) => {
+      if (key && !out[kind].some((x) => x.key === key)) out[kind].push({ key, why });
+    };
+    for (const c of cands || []) {
+      add(String(c.kind).toLowerCase(), c.key, `${c.records} record${c.records === 1 ? "" : "s"}; ${(c.why || []).join("; ")}`);
+    }
+    const lower = source.toLowerCase();
+    const names = [lower];
+    for (const p of CVE_PKG_PREFIXES) if (lower.startsWith(p)) names.push(lower.slice(p.length));
+    for (const url of urls) {
+      const f = cveUrlFacts(url);
+      if (f.repo) {
+        add("repo", f.repo, `recipe URL ${url}`);
+        add("cpe", `${f.owner}:${f.name}`, `forge owner and repository of ${url}`);
+        add("cna", `${f.owner}/${f.name}`, `forge owner and repository of ${url}`);
+      }
+      if (f.osv) add("osv", f.osv, `recipe source ${url}`);
+    }
+    for (const n of names) {
+      add("cpe", `${n}:${n}`, "vendor and product both spell the package");
+      add("cna", `${n}/${n}`, "vendor and product both spell the package");
+    }
+    add("distro", `redhat/${lower}`, "Red Hat package of the same name");
+    return out;
+  }
+
+  function cveBasisSuggestions(kind, key, sugg, urls) {
+    const hit = ((sugg && sugg[kind]) || []).find((x) => x.key === key);
+    const home = urls[0] || "the recipe homepage";
+    const out = [];
+    if (hit) out.push(`${kind} ${key}: ${hit.why}`);
+    const byKind = {
+      cpe: [
+        `NVD files this project as ${key || "vendor:product"}; the CPE dictionary references ${home}`,
+        "the CPE vendor and product name the upstream project; checked against its homepage",
+      ],
+      cna: [
+        `CNA records name this project as ${key || "vendor/product"}; checked against upstream`,
+        "same project; the CNA spells it differently",
+      ],
+      repo: [`the recipe's own source repository${key ? ` ${key}` : ""}`],
+      osv: [`the recipe's own registry package${key ? ` ${key}` : ""}, as its source URL names it`],
+      distro: ["Red Hat ships this upstream under its own package name"],
+    };
+    out.push(...(byKind[kind] || []), "upstream project confirmed from its homepage and source repository");
+    return out;
+  }
+
   function cveMapIdentityBtn(source) {
     return decideBtn(
       "add identity",
       "",
       async () => {
+        const urls = await cveRecipeUrls(source);
+        let cands = [];
+        try {
+          const q = urls.map((u) => `url=${encodeURIComponent(u)}`).concat(["limit=40"]).join("&");
+          cands = (await apiGet(`/cve/v1/packages/${encodeURIComponent(source)}/candidates?${q}`)) || [];
+        } catch (_e) {
+          cands = [];
+        }
+        const sugg = cveKeySuggestions(source, urls, cands);
         const v = await modalForm({
           title: `identity for ${source}`,
           submitLabel: "confirm",
@@ -15137,9 +15285,24 @@
               kind: "text",
               mono: true,
               required: true,
+              // Picked, never pre-filled: the top candidate can be a namesake.
+              canned: (vals) => (sugg[vals.kind] || []).slice(0, 8).map((x) => ({ text: x.key, node: x.key, title: x.why })),
               live: (vals) => (vals.key.trim() ? cveIdentityPreview(source, vals.kind, vals.key.trim()) : null),
             },
-            { key: "note", label: "basis (required): what shows this is the package", kind: "textarea", rows: 3, required: true },
+            {
+              key: "note",
+              label: "basis (required): what shows this is the package",
+              kind: "textarea",
+              rows: 3,
+              required: true,
+              canned: (vals) =>
+                cveBasisSuggestions(vals.kind, vals.key.trim(), sugg, urls).map((t) => ({
+                  text: t,
+                  node: t.length > 60 ? `${t.slice(0, 57)}...` : t,
+                  title: t,
+                })),
+              autofill: true,
+            },
           ],
         });
         if (!v) return false;
