@@ -1,0 +1,34 @@
+{
+ "path": "/cve/v1/identities/key?kind=cpe&key=zlib%3Azlib",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "kind": "Cpe",
+  "key": "zlib:zlib",
+  "records": 2,
+  "holders": [
+   {
+    "source_name": "zlib",
+    "kind": "Cpe",
+    "key": "zlib:zlib",
+    "state": "Derived",
+    "basis": "vendor and product both spell the package",
+    "set_by": "cve-watcher",
+    "set_at": "2026-10-23T10:00:00.000Z",
+    "coverage": "Derived"
+   }
+  ],
+  "vulns": [
+   {
+    "vuln_id": "CVE-2026-7001",
+    "aliases": ["GHSA-aaaa-bbbb-cccc"],
+    "published": "2026-10-01T00:00:00Z",
+    "summary": "inflate overflow in a crafted stream",
+    "cvss_score": 7.5,
+    "evidence": [
+     {"source": "nvd", "kind": "Cpe", "key": "zlib:zlib", "status": "Affected", "start": null, "start_incl": true, "end": "1.3.2", "end_incl": false, "default_status": null}
+    ]
+   }
+  ]
+ }
+}

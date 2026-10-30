@@ -26,6 +26,7 @@
      different axis (who held the token), so they are not vars here. */
   --c-repo:     #0f5a2a;   /* dark green */
   --c-registry: #2fa64f;   /* green, lighter than repo */
+  --c-cve-key:  #13834f;   /* green -- a CVE identity key (cpe, cna, repo, osv, distro) */
   --c-remote:   #0a8fa5;   /* cyan -- federated (synced remote) repo */
   --c-floor:    #e07b1a;   /* orange -- floor (buildroot_repo) edges */
   --c-package:  var(--link); /* blue */
@@ -2972,7 +2973,12 @@ button.chip mark.booked-term { font-size: inherit; }
    sit in the first column where they never scroll away. */
 .cve-page, .cve-review-body { overflow-wrap: anywhere; }
 .cve-page td { white-space: normal; overflow: visible; }
+.cve-page table { table-layout: auto; }
+.cve-page th { white-space: nowrap; }
 .cve-page td.actions { white-space: nowrap; width: 1%; }
+a.cve-key, span.cve-key { color: var(--c-cve-key); font-family: var(--mono); }
+a.cve-key:hover { text-decoration: underline; }
+.cve-refs { font-size: 0.85em; margin-top: 0.2em; }
 .cell-clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2982,3 +2988,6 @@ button.chip mark.booked-term { font-size: inherit; }
   overflow-wrap: anywhere;
   min-width: 6ch;
 }
+
+/* Book every open unknown whose opinion reaches a chosen confidence. */
+.scan-opinion-bulk { display: flex; gap: 0.6em; align-items: center; flex-wrap: wrap; }

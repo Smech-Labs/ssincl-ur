@@ -29,7 +29,7 @@ const ROUTES = [
   "#/topology", "#/license", "#/cve", "#/malware", "#/reference", "#/recipes/new",
   "#/closures/common-bumps", "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
   "#/cve/identities", "#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/groups/01M51CVEV1GROUP0000000000B",
-  "#/cve/packages/zlib",
+  "#/cve/packages/zlib", "#/cve/keys/cpe/zlib%3Azlib",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
@@ -253,6 +253,11 @@ async function main() {
   has(t, "recommended: ", "v2 detail recommendation");
   has(t, "earlier rulings on the same vulnerabilities (1)", "v2 detail prior rulings");
   has(t, "zlib:minizip", "v2 detail identities");
+  check(
+    v2.querySelectorAll("a.cve-key").some((a) => String(a.getAttribute("href")).startsWith("#/cve/keys/cpe/")),
+    "v2 detail: identity keys are not key links",
+  );
+  check(!v2.querySelectorAll("th").some((th) => th.textContent === "refs"), "v2 detail: refs still a column");
   check(!t.includes("osv aliases"), "v2 detail still shows the alias editor");
   const chips = v2.querySelectorAll("span.cve-stmt-unaffected");
   check(chips.length === 1, `v2 detail: ${chips.length} unaffected source chips, want 1`);
@@ -272,7 +277,8 @@ async function main() {
   has(t, "derived (matching, unconfirmed) (1)", "identity queue: derived");
   has(t, "find a package", "identity queue: package filter");
   has(t, "exact keys (1)", "identity queue: exact keys");
-  has(t, "confirm all 1", "identity queue: exact-key confirm");
+  has(t, "confirm this page (1)", "identity queue: exact-key page confirm");
+  check(!t.includes("confirm all"), "identity queue: a whole-list confirm is back");
   has(t, "gate queue (2)", "identity queue: gate queue");
   has(t, "same project 95%", "gate queue: the best row's opinion");
   has(t, "no pending row", "gate queue: an unmapped package");
@@ -284,10 +290,15 @@ async function main() {
   has(t, "zlib:zlib", "package view: identities");
   has(t, "add identity", "package view: add identity");
   has(t, "groups (1)", "package view: groups");
+  t = (await render(win, "#/cve/keys/cpe/zlib%3Azlib")).textContent;
+  has(t, "held by (1)", "key page: holders");
+  has(t, "records (2)", "key page: record count");
+  has(t, "newest 1 of 2 shown", "key page: records cut");
+  has(t, "nvd: affected < 1.3.2", "key page: what the record says");
 
   // Every CVE table keeps its dispositions in the first column, and no
   // other cell carries a button: a row's decision never scrolls off.
-  for (const hash of ["#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/identities", "#/cve/packages/zlib"]) {
+  for (const hash of ["#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/identities", "#/cve/packages/zlib", "#/cve/keys/cpe/zlib%3Azlib"]) {
     const page = await render(win, hash);
     await settle();
     check(page.querySelectorAll("section.cve-page").length + (page.matches && page.matches("section.cve-page") ? 1 : 0) > 0, `${hash}: no cve-page root`);
