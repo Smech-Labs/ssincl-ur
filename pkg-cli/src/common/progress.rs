@@ -57,6 +57,10 @@ static FOLD: AtomicBool = AtomicBool::new(true);
 /// The animating startup line, while it is up.
 static STARTUP: Mutex<Option<Spinner>> = Mutex::new(None);
 
+/// The text a [`Busy`] stands for, put back up whenever the fetch line goes
+/// idle under it.
+static BUSY: Mutex<Option<String>> = Mutex::new(None);
+
 struct Spinner {
     stop: std::sync::mpsc::Sender<()>,
     thread: std::thread::JoinHandle<()>,
@@ -194,6 +198,9 @@ impl Board {
         self.last_paint = Some(Instant::now());
         if self.active.is_empty() {
             clear();
+            if let Some(text) = lock(&BUSY).clone() {
+                spin(text);
+            }
         } else {
             paint(&self.live_line());
         }
@@ -256,6 +263,36 @@ pub fn startup(text: String) {
         eprintln!("{text}...");
         return;
     }
+    spin(text);
+}
+
+/// `text...`, animated like [`startup`], for as long as the returned guard
+/// lives: the stretch after the last payload lands where a transaction
+/// extracts, promotes and commits with nothing else to show, and reads as a
+/// hang. A fetch the apply still makes takes the line over and hands it
+/// back when it finishes. Silent without progress: a log needs no such line.
+pub fn busy(text: impl Into<String>) -> Busy {
+    let text = text.into();
+    if enabled() {
+        *lock(&BUSY) = Some(text.clone());
+        spin(text);
+    }
+    Busy
+}
+
+#[must_use = "the line comes down when the guard is dropped"]
+pub struct Busy;
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        if lock(&BUSY).take().is_some() {
+            clear();
+        }
+    }
+}
+
+fn spin(text: String) {
+    stop_startup();
     let (stop, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         for dots in (1..=3).cycle() {

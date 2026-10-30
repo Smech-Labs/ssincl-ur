@@ -362,9 +362,11 @@ pub(crate) fn apply_goals_with(
     if let Some(c) = &run.context {
         options.context = c.clone();
     }
+    let busy = crate::common::progress::busy(format!("Applying {}", applying(run.op)));
     let result = engine
         .apply_with(plan, options)?;
     drop(engine);
+    drop(busy);
     // The transaction is committed whatever the caller's check says, so its
     // result, triggers, history and reclaim all still happen; the check's
     // error is returned last.
@@ -381,6 +383,20 @@ pub(crate) fn apply_goals_with(
     // retry that is about to want them.
     reclaim_staged(ctx, run.keep_staged);
     refused.map_or(Ok(()), Err)
+}
+
+/// What the line under a running transaction says it is applying.
+fn applying(op: crate::common::confirm::Op) -> &'static str {
+    use crate::common::confirm::Op;
+    match op {
+        Op::Install => "install",
+        Op::Upgrade => "upgrade",
+        Op::Remove => "removal",
+        Op::Autoremove => "autoremove",
+        Op::Repair => "repair",
+        Op::Compose => "compose",
+        Op::Rollback => "rollback",
+    }
 }
 
 /// [`reclaim_staged`] without the stdout line, for a command whose operator
