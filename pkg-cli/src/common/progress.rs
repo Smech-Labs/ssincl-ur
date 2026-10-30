@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 /// times a second; the eye wants about ten.
 const REPAINT_EVERY: Duration = Duration::from_millis(100);
 
-/// How often the startup line's dots step.
+/// How often a spinner's dots step.
 const SPIN_EVERY: Duration = Duration::from_millis(300);
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -54,7 +54,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Fold runtime subpackages into one row per name; off for `--collapse=none`.
 static FOLD: AtomicBool = AtomicBool::new(true);
 
-/// The animating startup line, while it is up.
+/// The animating spinner, [`startup`]'s or [`busy`]'s, while it is up.
 static STARTUP: Mutex<Option<Spinner>> = Mutex::new(None);
 
 /// The text a [`Busy`] stands for, put back up whenever the fetch line goes
@@ -662,7 +662,7 @@ fn print_line(text: &str) {
 }
 
 /// One line to stderr, with the live line taken down first: what a warning
-/// or note goes through, so it never smears over a bar or the startup row.
+/// or note goes through, so it never smears over a bar or a spinner.
 pub fn eprint_line(text: impl std::fmt::Display) {
     clear();
     eprintln!("{text}");
