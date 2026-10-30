@@ -19,4 +19,10 @@ opt-level = 3
 incremental = false
 codegen-units = 1
 
+# lzma-rs 0.3.0 adds 1 to the xz footer's backward size unchecked
+# (decode/xz.rs:52); a shipped release build wraps and refuses the index,
+# so build it as it ships rather than fuzz an upstream debug panic.
+[profile.fuzz.package.lzma-rs]
+overflow-checks = false
+
 [workspace]
