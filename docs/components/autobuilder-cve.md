@@ -212,6 +212,9 @@ pub fn recommendations_for(conn, group_id: &GroupId) -> Result<Vec<Recommendatio
 pub fn unmapped_packages(conn, after: Option<&str>, limit: usize) -> Result<Vec<String>, Error>;
 /// Packages a vulnerability ties to through confirmed/derived identities.
 pub fn vuln_packages(conn, vuln_id: &str) -> Result<Vec<PkgIdentity>, Error>;
+/// One key: every package row holding it (any state) and the newest
+/// `limit` records carrying it, each with its evidence under the key.
+pub fn key_detail(conn, kind: IdKind, key: &str, limit: usize) -> Result<KeyDetail, Error>;
 /// Latest verdicts on other versions of the package sharing ids with the group.
 pub fn prior_rulings(conn, id: &GroupId) -> Result<Vec<PriorRuling>, Error>;
 pub fn matcher_v2(conn) -> Result<bool, Error>;

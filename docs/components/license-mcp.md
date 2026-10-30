@@ -556,7 +556,12 @@ proposal.
 - **Advisory only.** Nothing books, resolves, or aggregates from
   an opinion. The review surface offers it first (the book-as
   field opens on it, the resolve form offers it as a chip); a
-  human still clicks.
+  human still clicks. The scan detail offers one shorthand: pick a
+  confidence (95, 90 or 80% and up) and book every open unknown
+  whose opinion reaches it as that opinion says -- the SPDX it names,
+  or "no license" (exclude) for a null one -- after a confirm that
+  lists what each would book. Each is still its own book or exclude
+  call, attributed to the curator.
 - **The reader.** `license-opinion run` is an operator-side
   client, installed as a per-user systemd timer
   (`contrib/systemd/user/`) under the account whose Claude login
