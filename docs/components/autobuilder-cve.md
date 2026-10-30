@@ -153,6 +153,12 @@ pub fn file_identity_opinion(conn: &Connection, opinion: &IdentityOpinionIn, fil
 /// The newest opinion per key of a package.
 pub fn identity_opinions_for(conn: &Connection, source_name: &str)
     -> Result<Vec<IdentityOpinion>, Error>;
+/// Derived `osv` and `repo` rows -- exact by construction -- whose key no
+/// other package holds; and their confirmation as one curator decision,
+/// refused unless the set is still the `expect` rows the curator was shown.
+pub fn exact_derived_identities(conn: &Connection) -> Result<Vec<PkgIdentity>, Error>;
+pub fn confirm_exact_derived(conn: &Connection, expect: usize, note: &str, decided_by: &str)
+    -> Result<Vec<PkgIdentity>, Error>;
 /// An advisory verdict suggestion; never changes status or the gate.
 pub fn recommend(conn: &Connection, group_id: &GroupId, status: CveStatus,
                  rationale: &str, recommended_by: &str) -> Result<Recommendation, Error>;
