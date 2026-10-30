@@ -19,7 +19,7 @@ use crate::error::Error;
 use crate::id::GroupId;
 use version_line::{DEFAULT_LINE, compare, validate as validate_line};
 
-use crate::identity::{matcher_v2, recommendations_for};
+use crate::identity::{coverage_for, matcher_v2, recommendations_for};
 use crate::matcher::matches_v2;
 use crate::model::{Applicability, Coverage, CveStatus, Severity, Tier, ecosystem_is_authoritative};
 use crate::version::{applicability, range_matches};
@@ -707,6 +707,14 @@ pub fn promotion_gate(
         Some(v) => v,
         None => return Err(PromotionBlocked::NoScan),
     };
+
+    let unreadable_any = |e: Error| PromotionBlocked::JournalUnreadable { message: e.to_string() };
+    if matcher_v2(conn).map_err(unreadable_any)? {
+        let coverage = coverage_for(conn, source_name).map_err(unreadable_any)?;
+        if !matches!(coverage, Coverage::Mapped | Coverage::Untracked) {
+            return Err(PromotionBlocked::NoIdentity { group_id: id, coverage });
+        }
+    }
 
     let status = CveStatus::parse(&status_str).unwrap_or(CveStatus::NeedsReview);
     if status.passes_gate() {

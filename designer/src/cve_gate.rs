@@ -47,6 +47,12 @@ pub fn refuse_on_cve_group(
     Err(Error::Refused {
         gate: "cve_groups",
         reason: match blocked {
+            PromotionBlocked::NoIdentity { group_id, coverage } => format!(
+                "promote: '{name}' {candidate_version} ({was}) has no decided CVE identity \
+                 (coverage {}). Confirm one of its candidates, or untrack it, on its CVE \
+                 group page (#/cve/groups/{group_id}) before this candidate can be approved.",
+                coverage.as_str()
+            ),
             PromotionBlocked::NoScan => format!(
                 "promote: no CVE scan recorded for '{name}' {candidate_version} ({was}). \
                  The build worker scans every build once cve-watcher has created the \
@@ -138,6 +144,18 @@ mod tests {
         assert!(reason(refuse_on_cve_group(Some(&j), "curl", "8.2", Some("8.1"))).contains("REJECTED"));
         let (_d, j) = journal_with(None);
         assert!(reason(refuse_on_cve_group(Some(&j), "curl", "8.2", Some("8.1"))).contains("no CVE scan"));
+    }
+
+    #[test]
+    fn a_package_without_a_decided_identity_is_refused_with_its_group() {
+        let (_d, j) = journal_with(Some("Clean"));
+        let conn = autobuilder_cve::open_or_init(&j).unwrap();
+        autobuilder_cve::set_matcher_v2(&conn, true, "test").unwrap();
+        let r = reason(refuse_on_cve_group(Some(&j), "curl", "8.2", Some("8.1")));
+        assert!(r.contains("no decided CVE identity (coverage Unmapped)"), "{r}");
+        assert!(r.contains("#/cve/groups/01J0000000000000000000000G"), "{r}");
+        autobuilder_cve::set_untracked(&conn, "curl", true, "first party", "sofar").unwrap();
+        assert!(refuse_on_cve_group(Some(&j), "curl", "8.2", Some("8.1")).is_ok());
     }
 
     #[test]

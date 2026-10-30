@@ -66,7 +66,52 @@ fn an_unmapped_package_matches_nothing_even_with_evidence_under_its_name() {
     assert_eq!((g.status, g.coverage), (CveStatus::Clean, Some(Coverage::Unmapped)));
     assert_eq!(group_for(&conn, "zlib", "1.3.2").unwrap(), Some(g));
     assert_eq!(group_for(&conn, "zlib", "1.3.1").unwrap(), None);
-    assert!(promotion_gate(&conn, "zlib", "1.3.2").is_ok());
+    assert!(
+        matches!(
+            promotion_gate(&conn, "zlib", "1.3.2"),
+            Err(autobuilder_cve::PromotionBlocked::NoIdentity { coverage: Coverage::Unmapped, .. })
+        ),
+        "a clean scan with no identity still needs the identity decided"
+    );
+}
+
+#[test]
+fn the_gate_wants_a_decided_identity() {
+    use autobuilder_cve::PromotionBlocked::{NeedsReview, NoIdentity, NoScan};
+    let conn = journal();
+    for pkg in ["derived", "mapped", "untracked", "unmapped"] {
+        scan(&conn, pkg, "1.0", "p").unwrap();
+    }
+    propose_identity(&conn, "derived", IdKind::Repo, "github.com/a/derived", IdentityState::Derived, "rule", "w")
+        .unwrap();
+    propose_identity(&conn, "mapped", IdKind::Repo, "github.com/a/mapped", IdentityState::Derived, "rule", "w").unwrap();
+    confirm(&conn, "mapped", IdKind::Cpe, "a:mapped");
+    set_untracked(&conn, "untracked", true, "first party", "sofar").unwrap();
+    confirm(&conn, "unmapped", IdKind::Distro, "redhat/unmapped");
+
+    let g = group_for(&conn, "derived", "1.0").unwrap().unwrap();
+    match promotion_gate(&conn, "derived", "1.0") {
+        Err(e @ NoIdentity { .. }) => {
+            assert_eq!(e, NoIdentity { group_id: g.id.clone(), coverage: Coverage::Derived });
+            assert!(e.to_string().contains(&format!("group {}", g.id)), "{e}");
+        }
+        other => panic!("derived-only: {other:?}"),
+    }
+    assert!(promotion_gate(&conn, "mapped", "1.0").is_ok());
+    assert!(promotion_gate(&conn, "untracked", "1.0").is_ok());
+    assert!(
+        matches!(promotion_gate(&conn, "unmapped", "1.0"), Err(NoIdentity { coverage: Coverage::Unmapped, .. })),
+        "a Red Hat name alone is not a decided identity"
+    );
+    assert_eq!(promotion_gate(&conn, "never", "1.0"), Err(NoScan));
+
+    vuln(&conn, "CVE-2026-90", "PUBLISHED", 9.8);
+    ev(&conn, "CVE-2026-90", "nvd", "cpe", "a:mapped", "affected", None, Some("2.0"));
+    scan(&conn, "mapped", "1.0", "p").unwrap();
+    assert!(matches!(promotion_gate(&conn, "mapped", "1.0"), Err(NeedsReview { .. })), "then the status decides");
+
+    set_matcher_v2(&conn, false, "test").unwrap();
+    assert!(promotion_gate(&conn, "derived", "1.0").is_ok(), "the schema-6 matcher has no identities to want");
 }
 
 #[test]

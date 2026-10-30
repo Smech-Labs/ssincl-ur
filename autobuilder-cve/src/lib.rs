@@ -276,6 +276,9 @@ pub struct Exposure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromotionBlocked {
+    /// Under the identity matcher, the package has no decided identity:
+    /// coverage neither mapped nor untracked. Checked before the status.
+    NoIdentity { group_id: GroupId, coverage: Coverage },
     /// Hits present with no settling verdict (or new CVEs since the last
     /// verdict reset the group).
     NeedsReview {
@@ -308,6 +311,11 @@ impl std::fmt::Display for PromotionBlocked {
             PromotionBlocked::Rejected { group_id, rationale } => {
                 write!(f, "group {group_id} rejected: {rationale}")
             }
+            PromotionBlocked::NoIdentity { group_id, coverage } => write!(
+                f,
+                "no decided CVE identity (coverage {}): confirm one or untrack the package on group {group_id}",
+                coverage.as_str()
+            ),
             PromotionBlocked::NoScan => write!(f, "package has never been CVE-scanned"),
             PromotionBlocked::JournalUnreadable { message } => {
                 write!(f, "CVE journal unreadable: {message}")
