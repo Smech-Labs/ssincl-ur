@@ -3,7 +3,7 @@
 use autobuilder_cve::{
     Coverage, IdKind, IdentityDecision, IdentityOpinionIn, IdentityState, OpinionVerdict, confirm_exact_derived,
     confirm_opinion_backed, coverage_for, decide_identity, exact_derived_identities, file_identity_opinion,
-    gate_queue, identities_for, identity_candidates, identity_opinions_for, open_in_memory,
+    gate_queue, identities_for, identity_candidates, identity_opinions_for, key_detail, open_in_memory,
     opinion_backed_identities, propose_identity, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -270,4 +270,29 @@ fn the_gate_queue_lists_what_the_gate_refuses() {
     assert_eq!(u.pending.len(), 1, "the confirmed distro row is not pending");
     assert_eq!(u.opinions.len(), 1);
     assert_eq!((q[1].coverage, q[1].pending.len()), (Coverage::Unmapped, 0));
+}
+
+#[test]
+fn a_key_lists_its_holders_and_its_newest_records() {
+    let conn = unbound();
+    conn.execute("UPDATE vuln SET published = '2026-0' || substr(vuln_id, -1) || '-01'", []).unwrap();
+    propose_identity(&conn, "unbound", IdKind::Cpe, "nlnetlabs:unbound", IdentityState::Derived, "spelled", "w").unwrap();
+    propose_identity(&conn, "libunbound", IdKind::Cpe, "nlnetlabs:unbound", IdentityState::Proposed, "guess", "w").unwrap();
+    decide_identity(&conn, "libunbound", IdKind::Cpe, "nlnetlabs:unbound", IdentityDecision::Reject, "namesake", "c")
+        .unwrap();
+
+    let d = key_detail(&conn, IdKind::Cpe, "nlnetlabs:unbound", 2).unwrap();
+    assert_eq!(d.records, 3);
+    let held: Vec<_> = d.holders.iter().map(|i| (i.source_name.as_str(), i.state)).collect();
+    assert_eq!(held, [("libunbound", IdentityState::Rejected), ("unbound", IdentityState::Derived)]);
+    let ids: Vec<_> = d.vulns.iter().map(|v| v.vuln_id.as_str()).collect();
+    assert_eq!(ids, ["CVE-2026-3", "CVE-2026-2"], "newest first, cut at the limit");
+    assert!(d.vulns.iter().all(|v| v.evidence.len() == 1 && v.evidence[0].key == "nlnetlabs:unbound"));
+
+    let cve1 = key_detail(&conn, IdKind::Cpe, "nlnetlabs:unbound", 10).unwrap();
+    let one = cve1.vulns.iter().find(|v| v.vuln_id == "CVE-2026-1").unwrap();
+    assert_eq!(one.evidence.len(), 1, "the record's cna row is not under this key");
+
+    let none = key_detail(&conn, IdKind::Repo, "example.org/nothing", 10).unwrap();
+    assert_eq!((none.records, none.holders.len(), none.vulns.len()), (0, 0, 0));
 }

@@ -346,9 +346,9 @@ fn stored(conn: &Connection, source_name: &str, kind: IdKind, key: &str) -> Resu
         .expect("row just written"))
 }
 
-const IDENTITY_COLS: &str = "source_name, id_kind, id_key, state, basis, set_by, set_at";
+pub(crate) const IDENTITY_COLS: &str = "source_name, id_kind, id_key, state, basis, set_by, set_at";
 
-fn map_identity(r: &rusqlite::Row<'_>) -> rusqlite::Result<PkgIdentity> {
+pub(crate) fn map_identity(r: &rusqlite::Row<'_>) -> rusqlite::Result<PkgIdentity> {
     let kind: String = r.get(1)?;
     let state: String = r.get(3)?;
     Ok(PkgIdentity {

@@ -48,7 +48,7 @@ pub use journal::{
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
-pub use index::{CpeProduct, VulnRecord, cpe_search, get_vuln};
+pub use index::{CpeProduct, KeyDetail, KeyVuln, VulnRecord, cpe_search, get_vuln, key_detail};
 pub use matcher::{
     IdentityRef, MatchSet, SourceStatement, VulnMatch, identity_preview, matches_v2,
 };
