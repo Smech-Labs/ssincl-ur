@@ -56,6 +56,12 @@ fn run_patch(
         .arg("--input")
         .arg(&input)
         .arg("--batch")
+        // `--batch` alone takes a patch whose change is already in the tree
+        // for a reversed one, applies it backwards and exits 0, so a fix
+        // upstream merged would be silently undone by the recipe still
+        // carrying it. `--forward` skips it and fails instead; on a rollback
+        // it fails a patch that is not applied rather than applying it.
+        .arg("--forward")
         .arg("--no-backup-if-mismatch")
         .arg("--reject-file=-");
     if reverse {

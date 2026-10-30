@@ -148,6 +148,35 @@ fn failing_patch_rolls_back_previously_applied() {
 }
 
 #[test]
+fn a_patch_already_in_the_tree_fails_instead_of_reversing() {
+    // A backported fix that upstream merged: the tree already reads the way
+    // the patch would leave it. Plain `--batch` "assumed -R" and put the old
+    // line back with exit 0, in the dry run and the real run alike.
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("src");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("hello.txt"), "Hello, ur!\n").unwrap();
+    write(
+        dir.path().join("0001.patch"),
+        "--- a/hello.txt\n\
+         +++ b/hello.txt\n\
+         @@ -1 +1 @@\n\
+         -Hello, World!\n\
+         +Hello, ur!\n",
+    );
+    let parsed = series_of(dir.path(), &[("0001.patch", PatchStage::Build, 1)]);
+    let err = apply_stage(&parsed, PatchStage::Build, &source).unwrap_err();
+    match &err {
+        Error::PatchFailed { file, stderr, .. } => {
+            assert!(file.ends_with("0001.patch"));
+            assert!(stderr.contains("previously applied"), "{stderr}");
+        }
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+    assert_eq!(fs::read_to_string(source.join("hello.txt")).unwrap(), "Hello, ur!\n");
+}
+
+#[test]
 fn series_order_preserved_within_stage() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("src");
