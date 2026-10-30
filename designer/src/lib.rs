@@ -18,6 +18,8 @@ pub mod cve_gate;
 pub mod decision;
 pub mod dispatcher;
 pub mod error;
+#[cfg(feature = "fuzz")]
+pub mod fuzz;
 pub mod http;
 pub mod id;
 pub mod journal;

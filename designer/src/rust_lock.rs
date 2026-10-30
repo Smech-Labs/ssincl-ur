@@ -1312,7 +1312,7 @@ fn workspace_subdir(workspace_root: &str, manifest_path: &str) -> Option<Option<
 
 /// Extract crate `.crate` sha256s from a `Cargo.lock`, keyed `"<name> <version>"`.
 /// Entries without a checksum (the root/path members) are skipped.
-fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>, Error> {
+pub(crate) fn parse_lock_checksums(lock_text: &str) -> Result<BTreeMap<String, String>, Error> {
     let doc: toml::Value =
         toml::from_str(lock_text).map_err(|e| Error::RustLock(format!("parse Cargo.lock: {e}")))?;
     let mut out = BTreeMap::new();

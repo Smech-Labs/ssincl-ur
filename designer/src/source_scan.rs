@@ -25,9 +25,9 @@ pub const XZ_DECOMPRESS_CEILING: u64 = 32 << 30;
 pub const MAX_ARCHIVE_ENTRIES: usize = 2_000_000;
 
 #[derive(Debug, Clone, Copy)]
-struct WalkLimits {
-    xz_bytes: u64,
-    entries: usize,
+pub(crate) struct WalkLimits {
+    pub(crate) xz_bytes: u64,
+    pub(crate) entries: usize,
 }
 
 const LIMITS: WalkLimits = WalkLimits {
@@ -296,7 +296,7 @@ pub fn for_each_archive_entry_capped(
     walk_archive(path, work_dir, cap, LIMITS, sink)
 }
 
-fn walk_archive(
+pub(crate) fn walk_archive(
     path: &Path,
     work_dir: &Path,
     cap: ReadCap<'_>,

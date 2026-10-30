@@ -105,6 +105,11 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 # workspace lock.
 spdx = { version = "0.13", default-features = false, features = ["std"] }
 
+[features]
+# Byte-slice entry points for the test-fuzz harnesses; never enabled in
+# a shipped build.
+fuzz = []
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # Test-only: mint a fresh PGP keypair at test setup so the

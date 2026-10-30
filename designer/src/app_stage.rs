@@ -15,9 +15,9 @@ pub const MAX_APP_TARBALL_BYTES: u64 = 512 << 20;
 /// The compressed cap says nothing about the expanded tree: 512 MiB of xz
 /// or zstd unpacks to hundreds of GB.
 #[derive(Clone, Copy, Debug)]
-struct Limits {
-    bytes: u64,
-    entries: u64,
+pub(crate) struct Limits {
+    pub(crate) bytes: u64,
+    pub(crate) entries: u64,
 }
 
 const LIMITS: Limits = Limits { bytes: 4 << 30, entries: 250_000 };
@@ -193,7 +193,7 @@ impl<W: std::io::Write> std::io::Write for Capped<W> {
 
 /// tar-rs's own unpack loop, directories last so a 0555 one cannot block
 /// its children, with an entry count and a byte budget on the stream.
-fn untar(reader: impl Read, dest: &Path, limits: Limits) -> Result<(), String> {
+pub(crate) fn untar(reader: impl Read, dest: &Path, limits: Limits) -> Result<(), String> {
     let mut capped = Capped { inner: reader, left: limits.bytes };
     let result = (|| {
         let mut archive = tar::Archive::new(&mut capped);
