@@ -145,7 +145,7 @@ FACTORYDIR    ?= $(DATADIR)/factory
 DOCDIR        ?= $(DATADIR)/doc/dispatcher
 
 BINS := dispatch dispatch-cli dispatch-tui dispatch-web designer \
-        designer-api designer-mcp license-api license-mcp license-opinion cve-api cve-mcp \
+        designer-api designer-mcp license-api license-mcp license-opinion cve-api cve-mcp cve-identity-opinion \
         malware-api malware-mcp upstream-resolver-api upstream-resolver-mcp \
         cve-watcher bump-watcher upstream-watcher repo-search
 
