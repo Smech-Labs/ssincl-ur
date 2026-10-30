@@ -1168,7 +1168,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "uds-http",
+ "ureq",
  "version-stamp",
 ]
 
