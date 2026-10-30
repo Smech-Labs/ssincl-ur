@@ -143,7 +143,8 @@ pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
 /// confirmed identity: index keys whose product spells the package or a
 /// repository name in `urls`, CPE products whose dictionary references name
 /// a host or path in `urls`, and the package's derived and proposed rows;
-/// each with record count, holders and filed opinions. Read-only.
+/// each with record count, holders, filed opinions and the newest three
+/// records carrying it (id, summary). Read-only.
 pub fn identity_candidates(conn: &Connection, source_name: &str, urls: &[&str], limit: usize)
     -> Result<Vec<IdentityCandidate>, Error>;
 /// File an advisory opinion on a key (or, with `key: None`, on the package:
