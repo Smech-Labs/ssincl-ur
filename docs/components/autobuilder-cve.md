@@ -208,6 +208,13 @@ pub fn cna_key(vendor: &str, product: &str) -> Option<String>;
 pub fn coverage_for(conn, source_name: &str) -> Result<Coverage, Error>;
 pub fn set_untracked(conn, source_name: &str, untracked: bool,
                      rationale: &str, set_by: &str) -> Result<(), Error>;
+/// Rule `vuln_id` not affected for every version of the package (the
+/// matcher drops it whatever the sources say), or revoke the ruling; both
+/// re-scan the package's groups. A ruling needs a rationale.
+pub fn rule_not_affected(conn, source_name: &str, vuln_id: &str,
+                         rationale: &str, set_by: &str) -> Result<VulnRuling, Error>;
+pub fn revoke_ruling(conn, source_name: &str, vuln_id: &str) -> Result<bool, Error>;
+pub fn rulings_for(conn, source_name: &str) -> Result<Vec<VulnRuling>, Error>;
 pub fn recommendations_for(conn, group_id: &GroupId) -> Result<Vec<Recommendation>, Error>;
 /// Scanned packages with no matching identity and not untracked (the curation queue).
 pub fn unmapped_packages(conn, after: Option<&str>, limit: usize) -> Result<Vec<String>, Error>;
@@ -246,7 +253,12 @@ pub struct CveGroup {
     verdicts: Vec<CveVerdict>,                    // oldest first
     recommendations: Vec<Recommendation>,         // oldest first
 }
-pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch> }
+pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch>,
+    ruled: Vec<RuledMatch> /* matched, but ruled not affected */ }
+pub struct RuledMatch { vuln_id, cve_ids, tier: Tier /* what the sources say */,
+    ruling: VulnRuling }
+pub struct VulnRuling { source_name, vuln_id, rationale, set_by, set_at,
+    record_modified: Option<String> /* the record's modified date when newer */ }
 pub struct VulnMatch { vuln_id, cve_ids, tier: Tier, fixed: Option<String>,
     statements: Vec<SourceStatement>, cvss: f32, kev: bool, summary: Option<String> }
 // blocks(): Confirmed | Conflicting | (Unversioned && kev)
