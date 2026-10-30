@@ -422,3 +422,33 @@ engine          = "afl"
 cumulative_per_week = 86400          # 24h
 max_run_seconds     = 3600           # 1h per CI invocation
 description     = "test_mutation_gate::fuzz::parse_schedule on ci/schedule.toml (UTF-8 only): an accepted schedule is non-empty, unique by id, and every kill_rate_target is in 0..=100."
+
+[[harness]]
+id              = "designer-source-scan-archive"
+crate           = "harnesses/designer-source-scan-archive"
+target          = "walk_archive"
+seed_corpus     = "harnesses/designer-source-scan-archive/seed_corpus/walk_archive"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "designer::source_scan archive walk (tar, gzip, bzip2, zstd, xz, zip) the license and malware gates run on upstream tarballs; every body stays within the read cap."
+
+[[harness]]
+id              = "designer-app-stage-untar"
+crate           = "harnesses/designer-app-stage-untar"
+target          = "untar"
+seed_corpus     = "harnesses/designer-app-stage-untar/seed_corpus/untar"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "designer::app_stage untar of a rust_plan release tarball; nothing lands outside the destination."
+
+[[harness]]
+id              = "designer-rust-lock-parse"
+crate           = "harnesses/designer-rust-lock-parse"
+target          = "parse_lock_checksums"
+seed_corpus     = "harnesses/designer-rust-lock-parse/seed_corpus/parse_lock_checksums"
+engine          = "afl"
+cumulative_per_week = 86400          # 24h
+max_run_seconds     = 3600           # 1h per CI invocation
+description     = "designer::rust_lock .crate checksum read from a caller-supplied Cargo.lock; keys are \"<name> <version>\"."
