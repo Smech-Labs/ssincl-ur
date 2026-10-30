@@ -314,7 +314,18 @@ fn a_hosting_site_reference_gathers_no_cpe_candidates() {
         [],
     )
     .unwrap();
-    let urls = ["https://metacpan.org/dist/DBI", "https://example.net/hub/DBI-1.656.tgz"];
+    conn.execute(
+        "INSERT INTO cpe_dict (vendor, product, title, \"references\")
+         VALUES ('bestpractical', 'rt-extension-mobileui', 't',
+                 '[\"https://cpan.metacpan.org/authors/id/A/AL/ALEXMV/RT-Extension-MobileUI-1.04.tar.gz\"]')",
+        [],
+    )
+    .unwrap();
+    let urls = [
+        "https://metacpan.org/dist/DBI",
+        "https://example.net/hub/DBI-1.656.tgz",
+        "https://cpan.metacpan.org/authors/id/H/HM/HMBRAND/DBI-1.656.tgz",
+    ];
     let c = identity_candidates(&conn, "perl-DBI", &urls, 50).unwrap();
     let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys, ["perl:dbi"], "only the path that names the project");

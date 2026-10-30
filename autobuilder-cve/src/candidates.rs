@@ -73,6 +73,10 @@ pub const SHARED_HOSTS: &[&str] = &[
     "pypi.io",
 ];
 
+/// First path segments of a registry's download tree on a shared host
+/// (CPAN `authors/id/...`, PyPI `packages/source/...`): never a project.
+const DOWNLOAD_TREES: &[&str] = &["authors", "packages"];
+
 /// A reference location this many dictionary products share is a hosting
 /// site, not a project: it names none of them.
 const HOSTING_SITE_PRODUCTS: usize = 10;
@@ -306,7 +310,7 @@ fn url_locations(urls: &[&str]) -> BTreeSet<String> {
         let path = path.to_ascii_lowercase();
         if SHARED_HOSTS.contains(&host.as_str()) {
             let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).take(2).collect();
-            if segs.len() == 2 {
+            if segs.len() == 2 && !DOWNLOAD_TREES.contains(&segs[0]) {
                 out.insert(format!("{host}/{}/{}", segs[0], segs[1].trim_end_matches(".git")));
             }
         } else {
