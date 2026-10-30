@@ -139,6 +139,20 @@ pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluat
 pub fn combine<'a>(statements: impl IntoIterator<Item = (&'a str, Statement)>) -> Tier;
 pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
               rationale: &str, decided_by: &str) -> Result<CveGroup, Error>;
+/// The keys worth a curator's judgement for a package without a
+/// confirmed identity: index keys whose product spells the package or a
+/// repository name in `urls`, CPE products whose dictionary references name
+/// a host or path in `urls`, and the package's derived and proposed rows;
+/// each with record count, holders and filed opinions. Read-only.
+pub fn identity_candidates(conn: &Connection, source_name: &str, urls: &[&str], limit: usize)
+    -> Result<Vec<IdentityCandidate>, Error>;
+/// File an advisory opinion on a key (or, with `key: None`, on the package:
+/// `first_party`). Append-only; never changes an identity or the gate.
+pub fn file_identity_opinion(conn: &Connection, opinion: &IdentityOpinionIn, filed_by: &str)
+    -> Result<IdentityOpinion, Error>;
+/// The newest opinion per key of a package.
+pub fn identity_opinions_for(conn: &Connection, source_name: &str)
+    -> Result<Vec<IdentityOpinion>, Error>;
 /// An advisory verdict suggestion; never changes status or the gate.
 pub fn recommend(conn: &Connection, group_id: &GroupId, status: CveStatus,
                  rationale: &str, recommended_by: &str) -> Result<Recommendation, Error>;
@@ -259,6 +273,7 @@ pub enum CveStatus {
     Rejected,        // blocks promotion
 }
 pub enum PromotionBlocked {
+    NoIdentity  { coverage: Coverage },     // neither mapped nor untracked; checked first
     NeedsReview { group_id, cve_count: usize, max_severity: Severity },
     Rejected    { group_id, rationale: String },
     NoScan,      // never scanned; blocks
@@ -449,6 +464,20 @@ CREATE TABLE cve_recommendations (
     recommended_at TEXT NOT NULL
 );
 
+CREATE TABLE cve_identity_opinions (   -- migration 0008, append-only
+    id          TEXT PRIMARY KEY,       -- ULID
+    source_name TEXT NOT NULL,
+    id_kind     TEXT,                   -- NULL with id_key: an opinion on the package
+    id_key      TEXT,
+    verdict     TEXT NOT NULL,          -- same_project | different | unsure | first_party
+    confidence  REAL NOT NULL,          -- 0..1
+    rationale   TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    filed_by    TEXT NOT NULL,
+    filed_at    TEXT NOT NULL
+);
+CREATE INDEX cve_identity_opinions_pkg ON cve_identity_opinions(source_name, id_kind, id_key);
+
 CREATE TABLE cve_exposures (
     id TEXT PRIMARY KEY, source_name, version, purl, vuln_id, cve_ids,
     tier TEXT NOT NULL, severity, cvss_vector, cvss_score, epss_score,
@@ -549,8 +578,16 @@ reads as clean.
   `Rejected` survives every re-scan. The verdict history is retained.
 - **KEV always reaches review.** A KEV-listed match blocks in every tier
   but `NotAffected`, including `Unversioned`.
+- **Coverage gates promotion.** Under the identity matcher,
+  `promotion_gate()` returns `NoIdentity` before reading the group when the
+  package's coverage is `derived` or `unmapped`; only `mapped` and
+  `untracked` go on to the group's status. Same scope as the group check:
+  a version change.
+- **An opinion is not a decision.** `file_identity_opinion()` writes only
+  `cve_identity_opinions`; no identity state, coverage or gate reads it.
 - **Only identities match.** No query compares a package name with a
-  record's name; a package without a `confirmed` or `derived` identity has
+  record's name (`identity_candidates` does, to suggest keys, and matches
+  nothing); a package without a `confirmed` or `derived` identity has
   no matches and is `unmapped`, never `Clean` without qualification.
 - **A recommendation is not a verdict.** `recommend()` never changes a
   group's status, and `promotion_gate()` never reads recommendations.
