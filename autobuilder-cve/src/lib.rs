@@ -32,10 +32,10 @@ pub use error::Error;
 pub use evidence::{EvidenceRow, Evaluated, combine, evaluate};
 pub use id::GroupId;
 pub use identity::{
-    IdentityDecision, PkgIdentity, Recommendation, cna_key, coverage_for, decide_identity,
-    identities_for, list_identities, matcher_v2, normalize_key, propose_identity,
-    recommend, recommendations_for, set_matcher_v2, set_untracked, unmapped_packages,
-    vuln_packages, withdraw_proposed,
+    IdentityDecision, KeyClaim, KeyHit, PkgIdentity, Recommendation, SEARCH_MIN_CHARS, cna_key,
+    coverage_for, decide_identity, identities_for, list_identities, matcher_v2, normalize_key,
+    propose_identity, recommend, recommendations_for, search_identity_keys, search_packages,
+    set_matcher_v2, set_untracked, unmapped_packages, vuln_packages, withdraw_proposed,
 };
 pub use journal::{
     CveMatch, SCHEMA_VERSION, add_alias, prior_rulings, aliases_for, clear_line_spec, decide, get_group, group_for,

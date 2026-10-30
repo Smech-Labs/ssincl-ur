@@ -430,6 +430,91 @@ pub fn unmapped_packages(conn: &Connection, after: Option<&str>, limit: usize) -
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Shortest query [`search_identity_keys`] and [`search_packages`] answer;
+/// anything shorter matches most of the index.
+pub const SEARCH_MIN_CHARS: usize = 3;
+
+/// A package that holds an identity key, and in which state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyClaim {
+    pub source_name: String,
+    pub state: IdentityState,
+}
+
+/// An identity key the indexed records use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyHit {
+    pub kind: IdKind,
+    pub key: String,
+    /// Distinct vulnerability records carrying the key.
+    pub records: u64,
+    pub claims: Vec<KeyClaim>,
+}
+
+fn like_pattern(q: &str) -> String {
+    format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+}
+
+/// Keys in `vuln_evidence` containing `query` (ASCII case-insensitive), an
+/// exact key first, then by record count. Empty below
+/// [`SEARCH_MIN_CHARS`].
+pub fn search_identity_keys(
+    conn: &Connection,
+    query: &str,
+    kind: Option<IdKind>,
+    limit: usize,
+) -> Result<Vec<KeyHit>, Error> {
+    let q = query.trim();
+    if q.chars().count() < SEARCH_MIN_CHARS {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id_kind, id_key, count(DISTINCT vuln_id) n FROM vuln_evidence
+         WHERE (?1 IS NULL OR id_kind = ?1) AND id_key LIKE ?2 ESCAPE '\\'
+         GROUP BY id_kind, id_key
+         ORDER BY lower(id_key) = lower(?3) DESC, n DESC, id_kind, id_key LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![kind.map(IdKind::as_str), like_pattern(q), q, i64::try_from(limit).unwrap_or(i64::MAX)],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)),
+    )?;
+    let mut claims = conn.prepare_cached(
+        "SELECT source_name, state FROM cve_pkg_identity WHERE id_kind = ?1 AND id_key = ?2
+         ORDER BY source_name",
+    )?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (kind, key, n) = row?;
+        let Some(kind) = IdKind::parse(&kind) else { continue };
+        let held = claims
+            .query_map(params![kind.as_str(), key], |r| {
+                let state: String = r.get(1)?;
+                let state = IdentityState::parse(&state).unwrap_or(IdentityState::Rejected);
+                Ok(KeyClaim { source_name: r.get(0)?, state })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.push(KeyHit { kind, key, records: u64::try_from(n).unwrap_or(0), claims: held });
+    }
+    Ok(out)
+}
+
+/// Scanned package names containing `query`, an exact name first, each with
+/// its coverage. Empty below [`SEARCH_MIN_CHARS`].
+pub fn search_packages(conn: &Connection, query: &str, limit: usize) -> Result<Vec<(String, Coverage)>, Error> {
+    let q = query.trim();
+    if q.chars().count() < SEARCH_MIN_CHARS {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT source_name FROM cve_groups WHERE source_name LIKE ?1 ESCAPE '\\'
+         ORDER BY lower(source_name) = lower(?2) DESC, source_name LIMIT ?3",
+    )?;
+    let names = stmt
+        .query_map(params![like_pattern(q), q, i64::try_from(limit).unwrap_or(i64::MAX)], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    names.into_iter().map(|n| coverage_for(conn, &n).map(|c| (n, c))).collect()
+}
+
 /// Packages tied to a vulnerability through a matching identity, with the
 /// identities that tie them.
 pub fn vuln_packages(conn: &Connection, vuln_id: &str) -> Result<Vec<PkgIdentity>, Error> {

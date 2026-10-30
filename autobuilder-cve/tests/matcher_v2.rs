@@ -468,3 +468,54 @@ fn which_tiers_block() {
         }
     }
 }
+
+#[test]
+fn identity_key_search_finds_the_keys_records_use_with_their_holders() {
+    let conn = journal();
+    for (id, key) in [("CVE-2026-71", "postgresql/postgresql"), ("CVE-2026-72", "postgresql/postgresql")] {
+        vuln(&conn, id, "PUBLISHED", 5.0);
+        ev(&conn, id, "cve5", "cna", key, "affected", None, Some("18.1"));
+    }
+    vuln(&conn, "CVE-2026-73", "PUBLISHED", 5.0);
+    ev(&conn, "CVE-2026-73", "cve5", "cna", "dalibo/postgresql anonymizer", "affected", None, None);
+    ev(&conn, "CVE-2026-73", "nvd", "cpe", "postgresql:postgresql", "affected", None, None);
+    confirm(&conn, "postgresql", IdKind::Cpe, "postgresql:postgresql");
+
+    let hits = autobuilder_cve::search_identity_keys(&conn, "PostgreSQL", None, 10).unwrap();
+    let keys: Vec<_> = hits.iter().map(|h| (h.kind, h.key.as_str(), h.records)).collect();
+    assert_eq!(
+        keys,
+        [
+            (IdKind::Cna, "postgresql/postgresql", 2),
+            (IdKind::Cna, "dalibo/postgresql anonymizer", 1),
+            (IdKind::Cpe, "postgresql:postgresql", 1),
+        ]
+    );
+    assert!(hits[0].claims.is_empty());
+    assert_eq!(hits[2].claims[0].source_name, "postgresql");
+    assert_eq!(hits[2].claims[0].state, IdentityState::Confirmed);
+
+    let exact = autobuilder_cve::search_identity_keys(&conn, "postgresql:postgresql", None, 10).unwrap();
+    assert_eq!(exact[0].key, "postgresql:postgresql", "an exact key sorts first");
+    let cpe = autobuilder_cve::search_identity_keys(&conn, "postgres", Some(IdKind::Cpe), 10).unwrap();
+    assert_eq!(cpe.len(), 1);
+    assert!(autobuilder_cve::search_identity_keys(&conn, "po", None, 10).unwrap().is_empty());
+    assert!(autobuilder_cve::search_identity_keys(&conn, "100%", None, 10).unwrap().is_empty(), "% is literal");
+    assert_eq!(autobuilder_cve::search_identity_keys(&conn, "postgres", None, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn package_search_lists_scanned_names_with_coverage() {
+    let conn = journal();
+    for pkg in ["postgresql", "postgresql-jdbc", "libpq", "php"] {
+        scan(&conn, pkg, "1.0", "p").unwrap();
+    }
+    confirm(&conn, "postgresql-jdbc", IdKind::Cpe, "postgresql:postgresql_jdbc_driver");
+    let found = autobuilder_cve::search_packages(&conn, "POSTGRESQL", 10).unwrap();
+    assert_eq!(
+        found,
+        [("postgresql".to_string(), Coverage::Unmapped), ("postgresql-jdbc".to_string(), Coverage::Mapped)]
+    );
+    assert!(autobuilder_cve::search_packages(&conn, "ph", 10).unwrap().is_empty());
+    assert_eq!(autobuilder_cve::search_packages(&conn, "p_p", 10).unwrap(), [], "_ is literal");
+}
