@@ -4,7 +4,7 @@
 use autobuilder_cve::{
     Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
     PromotionBlocked, get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate,
-    propose_identity, scan,
+    propose_identity, revoke_ruling, rule_not_affected, rulings_for, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -595,4 +595,37 @@ fn an_identity_decision_rescans_the_packages_groups() {
 
     propose_identity(&conn, "zlib", IdKind::Cna, "madler/zlib", IdentityState::Derived, "rule", "w").unwrap();
     assert_eq!(get_group(&conn, &id).unwrap().unwrap().coverage, Some(Coverage::Derived), "a new derived row too");
+}
+
+#[test]
+fn a_ruling_clears_a_vulnerability_for_every_version_once() {
+    let conn = journal();
+    confirm(&conn, "linux", IdKind::Cna, "linux/linux");
+    vuln(&conn, "CVE-2021-28688", "PUBLISHED", 7.8);
+    ev(&conn, "CVE-2021-28688", "cve5", "cna", "linux/linux", "affected", Some("3.11"), None);
+    let old = scan(&conn, "linux", "7.2.14", "p").unwrap().scan_id;
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
+
+    assert!(matches!(
+        rule_not_affected(&conn, "linux", "CVE-2021-28688", " ", "sofar"),
+        Err(Error::BasisRequired { .. })
+    ));
+    assert!(matches!(rule_not_affected(&conn, "linux", "CVE-1999-1", "x", "sofar"), Err(Error::VulnNotFound { .. })));
+    let r = rule_not_affected(&conn, "linux", "GHSA-xxxx", "open range nobody closed", "sofar").unwrap();
+    assert_eq!(r.vuln_id, "CVE-2021-28688", "an alias rules the record");
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::Clean, "the existing group rescans");
+
+    let next = scan(&conn, "linux", "7.3.1", "p").unwrap();
+    assert!(next.group.is_none(), "a later version is clean too");
+    let m = matches_v2(&conn, "linux", "7.3.1").unwrap();
+    assert!(m.matches.is_empty());
+    assert_eq!((m.ruled[0].vuln.vuln_id.as_str(), m.ruled[0].vuln.tier), ("CVE-2021-28688", Tier::Confirmed));
+    assert!(matches_v2(&conn, "other", "7.3.1").unwrap().ruled.is_empty(), "per package");
+
+    conn.execute("UPDATE vuln SET modified = '2999-01-01T00:00:00.000Z'", []).unwrap();
+    assert_eq!(rulings_for(&conn, "linux").unwrap()[0].record_modified.as_deref(), Some("2999-01-01T00:00:00.000Z"));
+
+    assert!(revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
+    assert!(!revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
 }

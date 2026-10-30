@@ -255,8 +255,7 @@ pub struct CveGroup {
 }
 pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch>,
     ruled: Vec<RuledMatch> /* matched, but ruled not affected */ }
-pub struct RuledMatch { vuln_id, cve_ids, tier: Tier /* what the sources say */,
-    ruling: VulnRuling }
+pub struct RuledMatch { vuln: VulnMatch /* as the sources make it */, ruling: VulnRuling }
 pub struct VulnRuling { source_name, vuln_id, rationale, set_by, set_at,
     record_modified: Option<String> /* the record's modified date when newer */ }
 pub struct VulnMatch { vuln_id, cve_ids, tier: Tier, fixed: Option<String>,

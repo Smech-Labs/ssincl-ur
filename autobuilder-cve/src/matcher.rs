@@ -13,6 +13,7 @@ use crate::evidence::{EvidenceRow, combine, evaluate};
 use crate::identity::{coverage_for, identities_for, normalize_key};
 use crate::journal::line_spec_for;
 use crate::model::{Coverage, IdKind, IdentityState, Statement, Tier};
+use crate::ruling::{VulnRuling, rulings_for};
 
 /// The identity a source's evidence matched through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +75,17 @@ pub struct MatchSet {
     pub coverage: Coverage,
     /// Every vulnerability that is not NotAffected, vuln_id order.
     pub matches: Vec<VulnMatch>,
+    /// Matched vulnerabilities a curator ruled not affected for the package.
+    #[serde(default)]
+    pub ruled: Vec<RuledMatch>,
+}
+
+/// A vulnerability the sources match but a curator ruled not affected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuledMatch {
+    /// The match as the sources make it, ruling aside.
+    pub vuln: VulnMatch,
+    pub ruling: VulnRuling,
 }
 
 struct VulnInfo {
@@ -125,7 +137,7 @@ fn matches_with(
 ) -> Result<MatchSet, Error> {
     let mut coverage = coverage_for(conn, source_name)?;
     if coverage == Coverage::Untracked {
-        return Ok(MatchSet { coverage, matches: Vec::new() });
+        return Ok(MatchSet { coverage, matches: Vec::new(), ruled: Vec::new() });
     }
     let mut identities: Vec<IdentityRef> = identities_for(conn, source_name)?
         .into_iter()
@@ -201,7 +213,10 @@ fn matches_with(
         }
     }
 
+    let mut rulings: BTreeMap<String, VulnRuling> =
+        rulings_for(conn, source_name)?.into_iter().map(|r| (r.vuln_id.clone(), r)).collect();
     let mut matches = Vec::new();
+    let mut ruled = Vec::new();
     for (vuln_id, sources) in by_vuln {
         let statements: Vec<SourceStatement> = sources
             .into_iter()
@@ -230,7 +245,7 @@ fn matches_with(
         let vi = &info[&vuln_id];
         let cve_ids = cve_ids_of(&vuln_id, &vi.aliases);
         let kev = any_kev(conn, &cve_ids)?;
-        matches.push(VulnMatch {
+        let m = VulnMatch {
             cvss: vi.cvss.unwrap_or(0.0) as f32,
             summary: vi.summary.clone(),
             vuln_id,
@@ -239,9 +254,13 @@ fn matches_with(
             fixed,
             statements,
             kev,
-        });
+        };
+        match rulings.remove(&m.vuln_id) {
+            Some(ruling) => ruled.push(RuledMatch { vuln: m, ruling }),
+            None => matches.push(m),
+        }
     }
-    Ok(MatchSet { coverage, matches })
+    Ok(MatchSet { coverage, matches, ruled })
 }
 
 fn any_kev(conn: &Connection, cve_ids: &[String]) -> Result<bool, Error> {

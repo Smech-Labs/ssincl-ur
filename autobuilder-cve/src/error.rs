@@ -21,6 +21,9 @@ pub enum Error {
     #[error("exposure {id} not found")]
     ExposureNotFound { id: String },
 
+    #[error("vulnerability {id} not found")]
+    VulnNotFound { id: String },
+
     /// `decide` requires a non-empty rationale. A permanent block or an
     /// accepted risk with no recorded justification is never useful.
     #[error("decide requires a non-empty rationale for group {id}")]

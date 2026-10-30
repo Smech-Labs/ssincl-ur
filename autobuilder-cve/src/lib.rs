@@ -27,6 +27,7 @@ mod index;
 mod journal;
 mod matcher;
 mod model;
+mod ruling;
 mod version;
 
 pub use error::Error;
@@ -50,8 +51,9 @@ pub use journal::{
 };
 pub use index::{CpeProduct, KeyDetail, KeyVuln, VulnRecord, cpe_search, get_vuln, key_detail};
 pub use matcher::{
-    IdentityRef, MatchSet, SourceStatement, VulnMatch, identity_preview, matches_v2,
+    IdentityRef, MatchSet, RuledMatch, SourceStatement, VulnMatch, identity_preview, matches_v2,
 };
+pub use ruling::{VulnRuling, revoke_ruling, rule_not_affected, rulings_for};
 pub use model::{
     Applicability, Coverage, CveStatus, IdKind, IdentityState, Severity, Statement, Tier,
     ecosystem_is_authoritative,
