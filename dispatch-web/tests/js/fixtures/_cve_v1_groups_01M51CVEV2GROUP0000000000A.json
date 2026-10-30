@@ -227,6 +227,30 @@
     }
    }
   ],
-  "source_note": "see recipe [[source]] for tarball URL and build options"
+  "source_note": "see recipe [[source]] for tarball URL and build options",
+  "ruled": [
+   {
+    "vuln": {
+     "vuln_id": "CVE-2021-28688",
+     "cve_ids": [
+      "CVE-2021-28688"
+     ],
+     "tier": "Confirmed",
+     "fixed": null,
+     "statements": [],
+     "cvss": 7.8,
+     "kev": false,
+     "summary": "xen"
+    },
+    "ruling": {
+     "source_name": "zlib",
+     "vuln_id": "CVE-2021-28688",
+     "rationale": "open-ended range from an old record",
+     "set_by": "sofar",
+     "set_at": "2026-10-30T23:00:00.000Z",
+     "record_modified": "2026-10-31T01:00:00.000Z"
+    }
+   }
+  ]
  }
 }

@@ -2979,6 +2979,7 @@ button.chip mark.booked-term { font-size: inherit; }
 a.cve-key, span.cve-key { color: var(--c-cve-key); font-family: var(--mono); }
 a.cve-key:hover { text-decoration: underline; }
 .cve-refs { font-size: 0.85em; margin-top: 0.2em; }
+.cve-ruling-stale { color: var(--warn); font-size: 0.85em; }
 .cell-clamp {
   display: -webkit-box;
   -webkit-box-orient: vertical;

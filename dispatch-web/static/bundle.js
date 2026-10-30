@@ -14880,6 +14880,7 @@
       return h(
         "tr",
         { class: c.kev || (c.epss_score || 0) > 0.5 ? "cve-flagged" : null },
+        h("td", { class: "actions" }, cveRuleBtn(g.source_name, c.osv_id)),
         h(
           "td",
           { class: "mono", title: aliases.length ? `also ${aliases.join(", ")}` : null },
@@ -14909,7 +14910,7 @@
         cveSummaryTd(c.summary, c.refs),
       );
     };
-    const headers = ["vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "summary"];
+    const headers = ["", "vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "summary"];
     const live = cves.filter(blocking);
     const quiet = cves.filter((c) => !blocking(c));
     wrap.appendChild(
@@ -14928,6 +14929,7 @@
       details.appendChild(licenseSection("unversioned", quiet.length, headers, quiet.map(vulnRow)));
       wrap.appendChild(details);
     }
+    if ((g.ruled || []).length) wrap.appendChild(renderCveRulings(g.source_name, g.ruled.map((r) => ({ ...r.ruling, tier: r.vuln.tier }))));
     wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || [], counts));
     wrap.appendChild(renderCveLineEditor(g));
     const prior = g.prior_rulings || [];
@@ -14992,6 +14994,81 @@
       );
     }
     return wrap;
+  }
+
+  // A curator's ruling that a vulnerability affects no version of a package:
+  // made once, it holds for every later version and rescan.
+  const CVE_RULING_NOTES = [
+    { text: "open-ended range from an old record: the fix shipped long ago and the record never closed it", node: "open range" },
+    { text: "the record is missing its mainline fix, and our version is past it", node: "missing mainline fix" },
+    { text: "the affected code is not in our version (removed upstream, or not built)", node: "code not present" },
+    { text: "the record is about another component that shares the name", node: "other component" },
+  ];
+  function cveRuleBtn(source, vulnId) {
+    return decideBtn(
+      "not affected",
+      "no",
+      async () => {
+        const v = await modalForm({
+          title: `rule ${vulnId} not affected for ${source}`,
+          submitLabel: "rule not affected",
+          fields: [
+            {
+              key: "rationale",
+              label: "why (required)",
+              kind: "textarea",
+              rows: 3,
+              required: true,
+              canned: CVE_RULING_NOTES,
+              hint: h("div", { class: "field-hint" }, `Holds for every version of ${source}, now and later; revoke it from the package page.`),
+            },
+          ],
+        });
+        if (!v) return false;
+        return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/rulings`, { vuln_id: vulnId, rationale: v.rationale.trim() });
+      },
+      null,
+      `Rule ${vulnId} not affected for every version of ${source}: it never blocks a group of ${source} again.`,
+    );
+  }
+
+  // A package's rulings, each with revoke; `tier` (what the sources say
+  // now) when shown on a group page.
+  function renderCveRulings(source, rulings) {
+    const rows = rulings.map((r) =>
+      h(
+        "tr",
+        null,
+        h(
+          "td",
+          { class: "actions" },
+          decideBtn("revoke", "", async () => {
+            const ok = await modalConfirm({
+              title: `revoke the ruling on ${r.vuln_id}`,
+              message: `${r.vuln_id} matches ${source} again wherever its sources say so.`,
+              confirmLabel: "revoke",
+              danger: true,
+            });
+            if (!ok) return false;
+            return apiDelete(`/cve/v1/packages/${encodeURIComponent(source)}/rulings/${encodeURIComponent(r.vuln_id)}`);
+          }),
+        ),
+        h(
+          "td",
+          { class: "mono" },
+          r.vuln_id,
+          r.record_modified
+            ? h("span", { class: "cve-ruling-stale", title: `the record changed ${r.record_modified}, after this ruling` }, " record changed")
+            : null,
+        ),
+        r.tier ? h("td", null, cveV2TierBadge(r.tier)) : null,
+        clampTd(null, r.rationale),
+        h("td", { class: "muted" }, r.set_by),
+        whenCell(r.set_at),
+      ),
+    );
+    const headers = ["", "vulnerability", rulings.some((r) => r.tier) ? "sources say" : null, "why", "by", "when"].filter((x) => x !== null);
+    return licenseSection("ruled not affected, every version", rulings.length, headers, rows);
   }
 
   const CVE_ID_KINDS = [
@@ -15580,6 +15657,7 @@
     const p = (await apiGet(`/cve/v1/packages/${encodeURIComponent(source)}`)) || {};
     root.appendChild(h("div", { class: "license-corpus" }, cveIdentityDecisionPanel(source)));
     root.appendChild(h("div", { class: "license-corpus" }, renderCveIdentities(source, p.coverage, p.identities || [], null)));
+    if ((p.rulings || []).length) root.appendChild(h("div", { class: "license-corpus" }, renderCveRulings(source, p.rulings)));
     const groups = p.groups || [];
     const rows = groups.map((g) =>
       h(

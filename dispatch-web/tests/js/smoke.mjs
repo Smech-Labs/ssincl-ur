@@ -258,6 +258,9 @@ async function main() {
     "v2 detail: identity keys are not key links",
   );
   check(!v2.querySelectorAll("th").some((th) => th.textContent === "refs"), "v2 detail: refs still a column");
+  has(t, "ruled not affected, every version (1)", "v2 detail: ruled vulnerabilities");
+  has(t, "record changed", "v2 detail: a ruling whose record changed after it");
+  check(v2.querySelectorAll("button").some((b) => b.textContent === "not affected"), "v2 detail: no not-affected disposition");
   check(!t.includes("osv aliases"), "v2 detail still shows the alias editor");
   const chips = v2.querySelectorAll("span.cve-stmt-unaffected");
   check(chips.length === 1, `v2 detail: ${chips.length} unaffected source chips, want 1`);
