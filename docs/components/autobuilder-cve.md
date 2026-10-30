@@ -280,7 +280,7 @@ pub enum CveStatus {
     Rejected,        // blocks promotion
 }
 pub enum PromotionBlocked {
-    NoIdentity  { coverage: Coverage },     // neither mapped nor untracked; checked first
+    NoIdentity  { group_id, coverage: Coverage }, // neither mapped nor untracked; before the status
     NeedsReview { group_id, cve_count: usize, max_severity: Severity },
     Rejected    { group_id, rationale: String },
     NoScan,      // never scanned; blocks
@@ -586,9 +586,10 @@ reads as clean.
 - **KEV always reaches review.** A KEV-listed match blocks in every tier
   but `NotAffected`, including `Unversioned`.
 - **Coverage gates promotion.** Under the identity matcher,
-  `promotion_gate()` returns `NoIdentity` before reading the group when the
-  package's coverage is `derived` or `unmapped`; only `mapped` and
-  `untracked` go on to the group's status. Same scope as the group check:
+  `promotion_gate()` returns `NoIdentity` for a scanned package whose
+  coverage, read when the gate runs, is `derived` or `unmapped`, before the
+  group's status is looked at; only `mapped` and `untracked` go on to it.
+  Never-scanned is still `NoScan`. Same scope as the group check:
   a version change.
 - **An opinion is not a decision.** `file_identity_opinion()` writes only
   `cve_identity_opinions`; no identity state, coverage or gate reads it.
