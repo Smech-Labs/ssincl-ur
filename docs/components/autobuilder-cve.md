@@ -142,7 +142,8 @@ pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
 /// The keys worth a curator's judgement for a package without a
 /// confirmed identity: index keys whose product spells the package or a
 /// repository name in `urls`, CPE products whose dictionary references name
-/// a host or path in `urls`, and the package's derived and proposed rows;
+/// a host or path in `urls` (one referenced by ten or more products names
+/// none of them), and the package's derived and proposed rows;
 /// each with record count, holders, filed opinions and the newest three
 /// records carrying it (id, summary). Read-only.
 pub fn identity_candidates(conn: &Connection, source_name: &str, urls: &[&str], limit: usize)
