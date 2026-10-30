@@ -184,6 +184,11 @@ pub fn get_vuln(conn, vuln_id: &str) -> Result<Option<VulnRecord>, Error>;
 pub fn list_exposures(conn, filter: &ExposureFilter, page: Page) -> Result<Vec<Exposure>, Error>;
 
 // Curation: per-source line projection, identities, coverage.
+// Under the identity matcher, every write that changes what a package
+// matches or its coverage -- a decision, (un)tracking, a new `derived`
+// row -- re-scans the package's recorded groups in the same transaction,
+// so a group's CVE list, status and coverage never lag a decision the
+// gate already reads.
 pub fn line_spec_for / set_line_spec / clear_line_spec / list_line_specs;
 pub fn identities_for(conn, source_name: &str) -> Result<Vec<PkgIdentity>, Error>;
 /// Data path (derivation, agents): Derived or Proposed only; refused on a
