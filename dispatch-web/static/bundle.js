@@ -1265,8 +1265,8 @@
           ["coverage", coverage],
           ["version", `${version} (${was})`],
         ],
-        next: ["Confirm one of its candidates, or untrack it if it is first-party, on ", h("a", { href: `#/cve/groups/${encodeURIComponent(group)}` }, "its CVE group"), ", then accept again."],
-        tip: "Confirm an identity or untrack the package on its CVE group, then accept again.",
+        next: ["Confirm one of its candidates, or mark it first party if it is ours, on ", h("a", { href: `#/cve/groups/${encodeURIComponent(group)}` }, "its CVE group"), ", then accept again."],
+        tip: "Confirm an identity, or mark the package first party, on its CVE group, then accept again.",
         goto: goto(group, `coverage ${coverage}`),
         raw: p.raw,
       };
@@ -14786,15 +14786,23 @@
           { class: "note" },
           `${source} is `,
           cveCoverageBadge(p.coverage),
-          ": the promotion gate refuses it until an identity other than a Red Hat name is confirmed, or it is untracked. " +
+          ": the promotion gate refuses it until an identity other than a Red Hat name is confirmed, or it is marked first party. " +
             "Candidates are ranked by opinion, then by how many records carry them.",
         ),
       );
-      const fp = (p.opinions || []).find((o) => o.verdict === "FirstParty" && !o.kind);
+      const fp = cveFirstPartyOpinion(p.opinions);
       if (fp) {
-        sec.appendChild(h("p", { class: "note" }, "opinion on the package: ", h("strong", null, "first party"), ` ${Math.round(fp.confidence * 100)}% `, fp.rationale));
+        sec.appendChild(
+          h(
+            "p",
+            { class: "actions" },
+            cveFirstPartyBtn(source, fp),
+            " ",
+            h("span", { class: "muted" }, `the opinion reader: ${fp.rationale}`),
+          ),
+        );
       }
-      sec.appendChild(h("p", { class: "actions" }, cveMapIdentityBtn(source), " ", cveUntrackBtn(source, false)));
+      sec.appendChild(h("p", { class: "actions" }, cveMapIdentityBtn(source), " ", fp ? null : cveUntrackBtn(source, false)));
       const rows = (cands || []).map((c) => {
         const others = (c.claims || []).filter((x) => x.source_name !== source);
         return h(
@@ -14819,7 +14827,7 @@
         t.classList.remove("license-section");
         sec.appendChild(t);
       } else {
-        sec.appendChild(h("p", { class: "note" }, "no candidate found: search the records with add identity, or untrack a first-party package."));
+        sec.appendChild(h("p", { class: "note" }, "no candidate found: search the records with add identity, or mark the package first party if it is ours."));
       }
       slot.appendChild(sec);
     })();
@@ -15401,20 +15409,23 @@
       });
     }
     return decideBtn(
-      "untrack",
+      "first party",
       "",
       async () => {
         const v = await modalForm({
-          title: `untrack ${source}`,
-          submitLabel: "untrack",
+          title: `mark ${source} first party`,
+          submitLabel: "first party",
           fields: [
             {
               key: "rationale",
-              label: "rationale (required)",
+              label: "why (required)",
               kind: "textarea",
               rows: 3,
               required: true,
-              canned: [{ text: "first-party Ur Project tool; no upstream vulnerability records exist", node: "first party" }],
+              canned: [
+                { text: "first-party Ur Project code; no outside vulnerability records exist", node: "Ur Project code" },
+                { text: "no upstream of its own: data, configuration or generated content only", node: "no upstream" },
+              ],
             },
           ],
         });
@@ -15422,7 +15433,28 @@
         return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/untrack`, { rationale: v.rationale.trim() });
       },
       after,
-      "Record that this package has no external identity, so it is untracked rather than unmapped.",
+      FIRST_PARTY_TITLE,
+    );
+  }
+
+  const FIRST_PARTY_TITLE =
+    "First party: ours, or no outside CVE source names it. The gate passes it and CVE matching skips it (coverage untracked); Ur Project advisories cover it. Undo with track again.";
+
+  // The reader's package-level first-party opinion, if any.
+  function cveFirstPartyOpinion(opinions) {
+    return (opinions || []).find((o) => o.verdict === "FirstParty" && !o.kind) || null;
+  }
+  function cveFirstPartyRationale(o) {
+    return `first party, per the opinion reader (${o.model}, ${Math.round((o.confidence || 0) * 100)}%): ${o.rationale}`;
+  }
+  // One click: first party, the opinion as the rationale.
+  function cveFirstPartyBtn(source, o, after) {
+    return decideBtn(
+      `first party (${Math.round((o.confidence || 0) * 100)}%)`,
+      "ok",
+      () => apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/untrack`, { rationale: cveFirstPartyRationale(o) }),
+      after,
+      `${FIRST_PARTY_TITLE}\nThe reader: ${o.rationale}`,
     );
   }
 
@@ -15873,9 +15905,13 @@
           e.done = what;
           paint();
         };
-        const best = e.done ? [] : cveGateBest(e);
+        const fp = e.done ? null : cveFirstPartyOpinion(e.opinions);
+        const best = e.done || fp ? [] : cveGateBest(e);
         const top = best[0];
-        if (top) {
+        if (fp) {
+          tr.appendChild(h("td", null, "first party"));
+          tr.appendChild(cveOpinionCell(fp));
+        } else if (top) {
           const k = String(top.i.kind).toLowerCase();
           tr.appendChild(
             clampTd(
@@ -15889,7 +15925,8 @@
           tr.appendChild(h("td", { class: "muted" }, e.done ? "" : "no pending row: expand for candidates"));
           tr.appendChild(h("td", { class: "muted" }, "--"));
         }
-        if (!e.done) {
+        if (fp) acts.appendChild(cveFirstPartyBtn(e.source_name, fp, after("first party")));
+        if (!e.done && !fp) {
           if (top) {
             const note = cveOpinionNote(top.o);
             const k = String(top.i.kind).toLowerCase();
@@ -15976,11 +16013,12 @@
     return sec;
   }
 
-  // A bulk list worked fifty rows at a time: each row confirms or rejects
-  // alone, and "confirm this page" confirms the page's undecided rows with
-  // one note. `noteOf(row)` is the canned note a row's own decision offers.
+  // A bulk list worked fifty rows at a time: each row is decided alone, and
+  // the page button decides the page's undecided rows. `opts.acts(r, done)`
+  // gives a row's buttons (`done(what)` marks it); `opts.page` is
+  // {label, run(rows)}, where `run` decides them all or returns false.
   const CVE_BULK_PAGE = 50;
-  function cveBulkPages(rows, headers, cellsOf, noteOf, pageNote) {
+  function cveBulkPages(rows, headers, cellsOf, opts) {
     const wrap = h("div");
     let page = 0;
     const paint = () => {
@@ -15990,10 +16028,36 @@
       const on = rows.slice(page * CVE_BULK_PAGE, (page + 1) * CVE_BULK_PAGE);
       const open = on.filter((r) => !r.done);
       const go = (to, label) => h("button", { class: "act", disabled: to < 0 || to >= pages, onclick: () => { page = to; paint(); } }, label);
-      const confirmPage = decideBtn(
-        `confirm this page (${open.length})`,
-        "ok",
-        async () => {
+      const pageBtn = decideBtn(`${opts.page.label} (${open.length})`, "ok", () => opts.page.run(open), paint, opts.page.title);
+      if (!open.length) pageBtn.disabled = true;
+      wrap.appendChild(h("p", { class: "actions" }, pageBtn, pages > 1 ? [" ", go(page - 1, "<"), ` page ${page + 1} of ${pages} `, go(page + 1, ">")] : null));
+      const body = on.map((r) => {
+        const done = (what) => () => {
+          r.done = what;
+          paint();
+        };
+        const acts = h("td", { class: "actions" }, r.done ? h("span", { class: "muted" }, r.done) : opts.acts(r, done));
+        return h("tr", { class: r.done ? "cve-review-done" : null }, acts, cellsOf(r));
+      });
+      wrap.appendChild(
+        h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, ["", ...headers].map((x) => h("th", null, x)))), h("tbody", null, body)),
+      );
+    };
+    paint();
+    return wrap;
+  }
+
+  // Confirm or reject per row, and "confirm this page" with one note.
+  function cveIdentityBulkOpts(noteOf, pageNote) {
+    return {
+      acts: (r, done) => [
+        cveIdentityDecideBtn(r.source_name, r.kind, r.key, "confirm", null, null, { note: noteOf(r), after: done("confirmed") }),
+        cveIdentityDecideBtn(r.source_name, r.kind, r.key, "reject", null, null, { after: done("rejected") }),
+      ],
+      page: {
+        label: "confirm this page",
+        title: "Confirm every undecided row on this page, one decision per row with the same note.",
+        run: async (open) => {
           const v = await modalForm({
             title: `confirm ${open.length} identities on this page`,
             submitLabel: `confirm ${open.length}`,
@@ -16005,32 +16069,71 @@
             r.done = "confirmed";
           }
         },
-        paint,
-        "Confirm every undecided row on this page, one decision per row with the same note.",
+      },
+    };
+  }
+
+  // Gate-queue packages the reader judged first party at a chosen
+  // confidence, marked so a row or a page at a time.
+  function cveFirstPartyOpinions() {
+    const sec = h("div", { class: "license-section" });
+    let min = "0.9";
+    const load = async () => {
+      clear(sec);
+      sec.append(h("h3", null, "first-party opinions"), renderLoading());
+      let rows;
+      try {
+        rows = ((await apiGet("/cve/v1/identities/gate")) || [])
+          .map((e) => ({ source_name: e.source_name, opinion: cveFirstPartyOpinion(e.opinions) }))
+          .filter((r) => r.opinion && (r.opinion.confidence || 0) >= Number(min));
+      } catch (e) {
+        clear(sec);
+        sec.appendChild(renderError(e));
+        return;
+      }
+      clear(sec);
+      sec.appendChild(h("h3", null, `first-party opinions (${rows.length})`));
+      const pick = h(
+        "select",
+        { onchange: (ev) => { min = ev.target.value; load(); } },
+        OPINION_MINS.map((m) => h("option", m === min ? { value: m, selected: "selected" } : { value: m }, `${Math.round(Number(m) * 100)}% or more`)),
       );
-      if (!open.length) confirmPage.disabled = true;
-      wrap.appendChild(h("p", { class: "actions" }, confirmPage, pages > 1 ? [" ", go(page - 1, "<"), ` page ${page + 1} of ${pages} `, go(page + 1, ">")] : null));
-      const body = on.map((r) => {
-        const decided = (what) => () => {
-          r.done = what;
-          paint();
-        };
-        const acts = r.done
-          ? h("td", { class: "actions" }, h("span", { class: "muted" }, r.done))
-          : h(
-              "td",
-              { class: "actions" },
-              cveIdentityDecideBtn(r.source_name, r.kind, r.key, "confirm", null, null, { note: noteOf(r), after: decided("confirmed") }),
-              cveIdentityDecideBtn(r.source_name, r.kind, r.key, "reject", null, null, { after: decided("rejected") }),
-            );
-        return h("tr", { class: r.done ? "cve-review-done" : null }, acts, cellsOf(r));
-      });
-      wrap.appendChild(
-        h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, ["", ...headers].map((x) => h("th", null, x)))), h("tbody", null, body)),
+      sec.appendChild(
+        h(
+          "p",
+          { class: "note" },
+          "Packages the gate refuses which the opinion reader judged first party (ours, no outside CVE source) at ",
+          pick,
+          ". First party passes the gate; Ur Project advisories cover these.",
+        ),
+      );
+      if (!rows.length) return;
+      sec.appendChild(
+        cveBulkPages(
+          rows,
+          ["package", "opinion"],
+          (r) => [
+            h("td", { class: "mono" }, h("a", { href: `#/cve/packages/${encodeURIComponent(r.source_name)}` }, r.source_name)),
+            cveOpinionCell(r.opinion),
+          ],
+          {
+            acts: (r, done) => [cveFirstPartyBtn(r.source_name, r.opinion, done("first party"))],
+            page: {
+              label: "first party, this page",
+              title: "Mark every undecided package on this page first party, each with its opinion as the rationale.",
+              run: async (open) => {
+                for (const r of open) {
+                  await apiPost(`/cve/v1/packages/${encodeURIComponent(r.source_name)}/untrack`, { rationale: cveFirstPartyRationale(r.opinion) });
+                  r.done = "first party";
+                }
+              },
+            },
+          },
+        ),
       );
     };
-    paint();
-    return wrap;
+    load();
+    return sec;
   }
 
   // Pending rows the reader judged the same project at a chosen
@@ -16079,8 +16182,7 @@
             h("td", { class: "muted" }, String(r.state).toLowerCase()),
             cveOpinionCell(r.opinion),
           ],
-          (r) => cveOpinionNote(r.opinion),
-          `the opinion reader judged each the same project at ${pct}% or more; rationales read`,
+          cveIdentityBulkOpts((r) => cveOpinionNote(r.opinion), `the opinion reader judged each the same project at ${pct}% or more; rationales read`),
         ),
       );
     };
@@ -16128,8 +16230,7 @@
               clampTd(null, cveKeyLink(i.kind, i.key, i.key)),
               clampTd({ class: "muted" }, i.basis),
             ],
-            () => exact,
-            exact,
+            cveIdentityBulkOpts(() => exact, exact),
           ),
         ),
       );
@@ -16225,6 +16326,7 @@
     root.appendChild(h("div", { class: "license-corpus" }, cvePackageFilter()));
     root.appendChild(h("div", { class: "license-corpus" }, cveGateQueue()));
     root.appendChild(h("div", { class: "license-corpus" }, cveExactKeys()));
+    root.appendChild(h("div", { class: "license-corpus" }, cveFirstPartyOpinions()));
     root.appendChild(h("div", { class: "license-corpus" }, cveOpinionBacked()));
     const idHeaders = ["", "package", "kind", "key", "basis", "by"];
     const sections = [

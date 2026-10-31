@@ -43,6 +43,28 @@
    "needs_review": 0,
    "pending": [],
    "opinions": []
+  },
+  {
+   "source_name": "rust-ur-web",
+   "coverage": "Unmapped",
+   "group_id": "01M51CVEV2GROUP0000000000D",
+   "version": "0.0.109",
+   "needs_review": 0,
+   "pending": [],
+   "opinions": [
+    {
+     "id": "01M6OPIN0000000000000000FP",
+     "source_name": "rust-ur-web",
+     "kind": null,
+     "key": null,
+     "verdict": "FirstParty",
+     "confidence": 0.97,
+     "rationale": "homepage ur.foo-projects.org; source is the ur-project archive",
+     "model": "m",
+     "filed_by": "cve-identity-opinion",
+     "filed_at": "2026-10-30T00:00:00.000Z"
+    }
+   ]
   }
  ]
 }

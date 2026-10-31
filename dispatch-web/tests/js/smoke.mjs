@@ -282,7 +282,13 @@ async function main() {
   has(t, "exact keys (1)", "identity queue: exact keys");
   has(t, "confirm this page (1)", "identity queue: exact-key page confirm");
   check(!t.includes("confirm all"), "identity queue: a whole-list confirm is back");
-  has(t, "gate queue (2)", "identity queue: gate queue");
+  has(t, "gate queue (3)", "identity queue: gate queue");
+  has(t, "first-party opinions (1)", "identity queue: first-party opinions");
+  check(
+    idq.querySelectorAll("button").filter((b) => b.textContent === "first party (97%)").length === 2,
+    "identity queue: one-click first party in the gate queue and the first-party list",
+  );
+  check(!t.includes("untrack"), "identity queue: still says untrack");
   has(t, "same project 95%", "gate queue: the best row's opinion");
   has(t, "no pending row", "gate queue: an unmapped package");
   has(t, "opinion-backed keys (1)", "identity queue: opinion-backed keys");
