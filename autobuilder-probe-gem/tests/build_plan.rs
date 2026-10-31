@@ -1,0 +1,121 @@
+use std::path::PathBuf;
+
+use autobuilder_core::fixtures::build_env as env;
+use autobuilder_core::{Probe, ProbePolicy};
+use autobuilder_probe_gem::probe;
+use pkg_build::Phase;
+use pkg_sandbox::NetMode;
+
+fn plan() -> pkg_build::BuildPlan {
+    probe().build_plan(&PathBuf::from("/src/foo"), &env())
+}
+
+/// The install phase is a wrapper: `/bin/sh -c <script>`.
+fn install_script(p: &pkg_build::BuildPlan) -> String {
+    let cmd = match &p.phases[0] {
+        Phase::Install(c) => c,
+        _ => unreachable!(),
+    };
+    assert_eq!(cmd.program, PathBuf::from("/bin/sh"));
+    assert_eq!(cmd.args[0], "-c");
+    cmd.args[1].clone()
+}
+
+#[test]
+fn plan_is_install_only() {
+    let p = plan();
+    assert_eq!(p.phases.len(), 1);
+    assert!(matches!(p.phases[0], Phase::Install(_)));
+}
+
+#[test]
+fn plan_validates() {
+    plan().validate().unwrap();
+}
+
+#[test]
+fn plan_net_is_none() {
+    assert!(matches!(plan().net, NetMode::None));
+}
+
+/// Member order is the .gem's own; the optional members join only when
+/// present, and the re-tar pins every header field a build could vary.
+#[test]
+fn install_retars_the_members_reproducibly_into_the_build_dir() {
+    let s = install_script(&plan());
+    assert!(s.starts_with("cd '/src/foo' && set -- metadata.gz data.tar.gz && "), "{s}");
+    assert!(s.contains("for f in checksums.yaml.gz *.sig; do test -e \"$f\" && set -- \"$@\" \"$f\"; done;"), "{s}");
+    assert!(s.contains(
+        "tar --format=ustar --mtime=@'1700000000' --owner=0 --group=0 --numeric-owner \
+         -cf '/src/foo/build'/source.gem \"$@\" && exec "
+    ), "{s}");
+}
+
+#[test]
+fn install_runs_gem_install_locally_into_the_build_root() {
+    let s = install_script(&plan());
+    let exec = s.split(" && exec ").nth(1).expect(&s);
+    assert_eq!(
+        exec,
+        "'/usr/bin/gem' 'install' '--local' '--ignore-dependencies' '--no-document' \
+         '--no-user-install' '--build-root' '/staging' '/src/foo/build/source.gem' '--'"
+    );
+}
+
+#[test]
+fn probe_args_reach_every_extconf_after_the_separator() {
+    let mut e = env();
+    e.probe_args = vec!["--use-system-libraries".to_string()];
+    let s = install_script(&probe().build_plan(&PathBuf::from("/src/foo"), &e));
+    assert!(s.ends_with("'--' '--use-system-libraries'"), "{s}");
+}
+
+/// mkmf merges CFLAGS/LDFLAGS from the environment into the Makefile it
+/// writes, so the exported floor is the whole lever for a C extension.
+#[test]
+fn plan_env_exports_the_floor_mkmf_reads() {
+    let p = plan();
+    let get = |k: &str| {
+        p.env
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let cflags = get("CFLAGS");
+    assert!(cflags.contains("-frandom-seed=0"), "{cflags}");
+    assert!(cflags.contains("-fstack-protector-strong"), "{cflags}");
+    assert!(get("LDFLAGS").contains("--build-id=sha1"), "{}", get("LDFLAGS"));
+    assert!(!p.env.iter().any(|(k, _)| k == "MAKEFLAGS"), "MAKEFLAGS breaks rubygems' make call");
+}
+
+#[test]
+fn plan_propagates_source_date_epoch() {
+    assert!(plan()
+        .env
+        .iter()
+        .any(|(k, v)| k == "SOURCE_DATE_EPOCH" && v == "1700000000"));
+}
+
+/// A .gem ships no test suite to run against the installed tree.
+#[test]
+fn declares_no_check_phase() {
+    assert!(ProbePolicy::active()
+        .check_phase_for("gem", &PathBuf::from("/src/foo"), &env())
+        .is_none());
+}
+
+#[test]
+fn ranks_just_above_make() {
+    let order = ProbePolicy::active().probe_order();
+    let rank = |n: &str| order.iter().position(|o| o == n).expect(n);
+    assert_eq!(rank("gem") + 1, rank("make"));
+}
+
+#[test]
+fn plan_is_deterministic() {
+    let a = plan();
+    let b = plan();
+    assert_eq!(a.env, b.env);
+    assert_eq!(install_script(&a), install_script(&b));
+}

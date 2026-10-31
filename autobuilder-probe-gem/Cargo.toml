@@ -1,0 +1,19 @@
+[package]
+name = "autobuilder-probe-gem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "RubyGems (released .gem) build-system probe for the Ur Project autobuilder."
+
+[lib]
+
+[dependencies]
+autobuilder-core = { path = "../autobuilder-core" }
+pkg-build = { path = "../pkg-build" }
+pkg-sandbox = { path = "../pkg-sandbox" }
+
+[dev-dependencies]
+autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+tempfile = { workspace = true }
