@@ -63,4 +63,4 @@ pub use repro_delta::{DivergedFile, diverged_files, repro_delta};
 pub use result::{BuildResult, CheckPlanned, UsedLicenseRef, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};
 pub use tree::{LuaScript, UpstreamTree};
-pub use unpack::{is_gem_member_set, unpack, GEM_DATA};
+pub use unpack::unpack;

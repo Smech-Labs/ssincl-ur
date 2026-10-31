@@ -144,29 +144,6 @@ fn decompress_to_spool(
     })
 }
 
-const GEM_SPEC: &str = "metadata.gz";
-/// The member of a released .gem that holds its files.
-pub const GEM_DATA: &str = "data.tar.gz";
-
-/// Whether a plain tar's entries, as `(path, is regular file)` with pax records left out, are a
-/// released .gem: only top-level regular files from its member set, the spec and the data among them.
-pub fn is_gem_member_set<'a>(members: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
-    let (mut spec, mut data) = (false, false);
-    for (name, regular) in members {
-        if !regular {
-            return false;
-        }
-        match name {
-            GEM_SPEC => spec = true,
-            GEM_DATA => data = true,
-            "checksums.yaml.gz" => {}
-            n if n.ends_with(".sig") && !n.contains('/') => {}
-            _ => return false,
-        }
-    }
-    spec && data
-}
-
 fn is_gem(file: &fs::File, archive: &Path) -> Result<bool, Error> {
     let mut ar = rewound(file, archive)?;
     let mut members: Vec<(String, bool)> = Vec::new();
@@ -188,7 +165,7 @@ fn is_gem(file: &fs::File, archive: &Path) -> Result<bool, Error> {
         let Some(name) = path.to_str() else { return Ok(false) };
         members.push((name.to_string(), entry.header().entry_type() == tar::EntryType::Regular));
     }
-    Ok(is_gem_member_set(members.iter().map(|(n, r)| (n.as_str(), *r))))
+    Ok(gem_format::is_member_set(members.iter().map(|(n, r)| (n.as_str(), *r))))
 }
 
 static GEM_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -200,7 +177,7 @@ fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error>
     fs::create_dir(&members).map_err(|source| Error::Read { path: members.clone(), source })?;
     let result = (|| {
         unpack_tar(file, archive, &members, false)?;
-        let data = members.join(GEM_DATA);
+        let data = members.join(gem_format::DATA);
         let data_file = fs::File::open(&data).map_err(|source| Error::Read {
             path: data.clone(),
             source,
@@ -212,7 +189,7 @@ fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error>
             dest,
             decompress_limit(&data)?,
         )?;
-        let spec = dest.join(GEM_SPEC);
+        let spec = dest.join(gem_format::SPEC);
         if fs::symlink_metadata(&spec).is_ok() {
             return Err(Error::UnpackDecompress {
                 path: archive.to_path_buf(),
@@ -226,7 +203,7 @@ fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error>
                 message: "the gem's data.tar.gz ships its own top-level metadata.gz".into(),
             });
         }
-        fs::rename(members.join(GEM_SPEC), &spec).map_err(|source| Error::Read { path: spec.clone(), source })
+        fs::rename(members.join(gem_format::SPEC), &spec).map_err(|source| Error::Read { path: spec.clone(), source })
     })();
     let cleanup = fs::remove_dir_all(&members).map_err(|source| Error::Read { path: members.clone(), source });
     result.and(cleanup)
@@ -959,19 +936,6 @@ mod tests {
                 assert_eq!(read(&dest.join(name)), *body, "{shape:?}");
             }
         }
-    }
-
-    #[test]
-    fn the_gem_member_set() {
-        let set = |m: &[(&str, bool)]| is_gem_member_set(m.iter().copied());
-        assert!(set(&[("metadata.gz", true), ("data.tar.gz", true)]));
-        assert!(set(&[("data.tar.gz", true), ("checksums.yaml.gz", true), ("metadata.gz", true), ("a.sig", true)]));
-        assert!(!set(&[]));
-        assert!(!set(&[("metadata.gz", true)]));
-        assert!(!set(&[("data.tar.gz", true)]));
-        assert!(!set(&[("metadata.gz", true), ("data.tar.gz", false)]));
-        assert!(!set(&[("metadata.gz", true), ("data.tar.gz", true), ("x/a.sig", true)]));
-        assert!(!set(&[("metadata.gz", true), ("data.tar.gz", true), ("README", true)]));
     }
 
     #[test]

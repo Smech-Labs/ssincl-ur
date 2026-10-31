@@ -242,6 +242,7 @@ dependencies = [
  "deploy-env",
  "elf-read",
  "flate2",
+ "gem-format",
  "hex",
  "lzma-rs",
  "net-proxy",
@@ -1852,6 +1853,10 @@ dependencies = [
  "pin-utils",
  "slab",
 ]
+
+[[package]]
+name = "gem-format"
+version = "0.0.0"
 
 [[package]]
 name = "generic-array"

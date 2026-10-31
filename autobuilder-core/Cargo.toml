@@ -41,6 +41,7 @@ net-proxy = { path = "../net-proxy" }
 tar = { workspace = true }
 zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+gem-format = { path = "../gem-format" }
 lzma-rs = { version = "0.3", default-features = false }
 bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
