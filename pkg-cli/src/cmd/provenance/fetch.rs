@@ -278,6 +278,81 @@ pub(super) fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error
     })
 }
 
+/// Copy source `sha` from the sources/ store at `blob` to `dst`, streamed and
+/// hashed on the way: a source tarball is often the largest file a command
+/// here reads, and is never held in memory. `dst` appears only once it matched.
+pub(super) fn copy_source(blob: &Path, sha: &str, dst: &Path) -> Result<(), Error> {
+    let missing =
+        |e: String| prov(format!("source {} MISSING from sources/ ({}): {e}", abbrev(sha), blob.display()));
+    let mut src = match open_fetched(blob) {
+        Ok(Some(f)) => f,
+        Ok(None) => std::fs::File::open(blob).map_err(|e| missing(e.to_string()))?,
+        Err(e) => return Err(missing(e.to_string())),
+    };
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Io { path, source }
+    };
+    let (tmp, mut out) = crate::common::cache::temp_beside(dst).map_err(io(dst))?;
+    let result = (|| {
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match src.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io(blob)(e)),
+            };
+            h.update(&buf[..n]);
+            std::io::Write::write_all(&mut out, &buf[..n]).map_err(io(&tmp))?;
+        }
+        let got = hex::encode(h.finalize());
+        if got != sha {
+            return Err(prov(format!(
+                "source {} in sources/ hashes to {} (corrupt)",
+                abbrev(sha),
+                abbrev(&got)
+            )));
+        }
+        std::fs::rename(&tmp, dst).map_err(io(dst))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// The sha256 of the file at `path`, streamed, fetching a cache-tree miss. A
+/// digest-named cache-tree file was just hashed to its own name by
+/// [`open_fetched`], so that name is the answer rather than a second pass.
+pub(super) fn sha256_of(path: &Path) -> Result<String, Error> {
+    let mut f = match open_fetched(path)? {
+        Some(f) => match sha_named(path) {
+            Some(sha) => return Ok(sha),
+            None => f,
+        },
+        None => std::fs::File::open(path).map_err(|source| Error::Io { path: path.to_path_buf(), source })?,
+    };
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).map_err(|source| Error::Io { path: path.to_path_buf(), source })?;
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Run a provenance subcommand, then trim the fetch cache it filled to
+/// `budget`, whether it succeeded or not.
+pub(super) fn with_cache_trim<T>(budget: u64, run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let result = run();
+    let (n, freed) = crate::common::cache::trim_tree_to_budget(&[&provenance_cache_dir()], budget);
+    if n > 0 {
+        crate::common::verbose::log(
+            1,
+            format!("provenance cache: dropped {n} file(s) ({})", crate::common::units::human_bytes(freed)),
+        );
+    }
+    result
+}
+
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, Error> {
     if let Some(bytes) = ensure_fetched_bytes(path)? {
         return Ok(bytes);

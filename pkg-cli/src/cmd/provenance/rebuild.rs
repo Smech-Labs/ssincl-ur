@@ -184,65 +184,8 @@ pub(super) fn record_target_arch(outputs: &[pkg_format::provenance::OutputRef]) 
 /// each rebuilt payload against the record's signed `[[output]]`. The
 /// sysroot gets its account tables from `pkg_build::build_users`, as the
 /// worker's does.
-/// Copy source `sha` from the sources/ store at `blob` to `dst`, streamed and
-/// hashed on the way: a source tarball is often the largest file a rebuild
-/// reads, and is never held in memory. `dst` appears only once it matched.
-pub(super) fn seed_source(blob: &Path, sha: &str, dst: &Path) -> Result<(), Error> {
-    let missing =
-        |e: String| prov(format!("source {} MISSING from sources/ ({}): {e}", abbrev(sha), blob.display()));
-    let mut src = match open_fetched(blob) {
-        Ok(Some(f)) => f,
-        Ok(None) => std::fs::File::open(blob).map_err(|e| missing(e.to_string()))?,
-        Err(e) => return Err(missing(e.to_string())),
-    };
-    let io = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source| Error::Io { path, source }
-    };
-    let (tmp, mut out) = crate::common::cache::temp_beside(dst).map_err(io(dst))?;
-    let result = (|| {
-        let mut h = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = match src.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(io(blob)(e)),
-            };
-            h.update(&buf[..n]);
-            std::io::Write::write_all(&mut out, &buf[..n]).map_err(io(&tmp))?;
-        }
-        let got = hex::encode(h.finalize());
-        if got != sha {
-            return Err(prov(format!(
-                "source {} in sources/ hashes to {} (corrupt)",
-                abbrev(sha),
-                abbrev(&got)
-            )));
-        }
-        std::fs::rename(&tmp, dst).map_err(io(dst))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
-    let budget = args.cache_size;
-    let result = rebuild_in(ctx, args);
-    let (n, freed) = crate::common::cache::trim_tree_to_budget(&[&provenance_cache_dir()], budget);
-    if n > 0 {
-        verbose::log(
-            1,
-            format!(
-                "provenance cache: dropped {n} file(s) ({})",
-                crate::common::units::human_bytes(freed)
-            ),
-        );
-    }
-    result
+    with_cache_trim(args.cache_size, || rebuild_in(ctx, args))
 }
 
 fn rebuild_in(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
@@ -365,7 +308,7 @@ fn rebuild_in(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
             .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
         let dst = autobuilder_core::cache_path(&cache_root, &sha)
             .map_err(|e| prov(format!("source cache path for {sha}: {e}")))?;
-        seed_source(&blob, &sha, &dst)?;
+        copy_source(&blob, &sha, &dst)?;
     }
 
     let eu_strip_present = sysroot.join("usr/bin/eu-strip").exists();

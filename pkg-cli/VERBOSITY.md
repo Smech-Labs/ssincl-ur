@@ -132,7 +132,8 @@ seam when it builds one.
 | `repo remove` | the drop-in removed | -- | -- |
 | `repo enable` / `repo disable` | the drop-in flipped, or "already enabled/disabled" | -- | -- |
 | `repo list` | repo count, or "no configured repos" | -- | -- |
-| `provenance verify` | -- | record signed, N pinned inputs checked | each input, each `GET <url>` |
+| `provenance verify` | `provenance cache: dropped N file(s) (size)` when the `--cache-size` trim removed any | record signed, N pinned inputs checked | each input, each `GET <url>` |
+| `provenance download-sources` | `provenance cache: dropped N file(s) (size)` when the `--cache-size` trim removed any | -- | each `GET` of a cache miss |
 | `provenance rebuild` | `provenance cache: dropped N file(s) (size)` when the `--cache-size` trim removed any | sysroot floor + overlay counts, per-input cached/fetched | floor/overlay pass headers, each `sysroot +=` input, each `GET` of a cache miss |
 | `build` | key + scratch path, detect probe (winner), resolve buildroot (goal + package counts), trust key counts, compose sysroot, publish (subpackage count); `download cache: dropped N entries (size)` when the `--cache-size` trim removed any | announcements | each buildroot closure member, each blob opened (`<- build-cache` for a cached one) |
 | `keygen` | -- | -- | -- |
@@ -149,7 +150,7 @@ seam when it builds one.
   (`progress::expect_fetches` / `expect_closure`); a fetch through a path that
   registers nothing still reports its own bytes and rate, but cannot say which
   of how many it is.
-- **`provenance` has no `-v` tier.** Its lines are all 2 and 3; the outcome
-  tier was never filled in. It predates this contract and is otherwise
-  well-behaved, so it is left as-is rather than churned.
+- **`provenance`'s `-v` tier is only the cache trim.** Its other lines are all
+  2 and 3; the outcome tier was never filled in. It predates this contract and
+  is otherwise well-behaved, so it is left as-is rather than churned.
 - **No per-phase memory or I/O accounting.** Durations and counts only.

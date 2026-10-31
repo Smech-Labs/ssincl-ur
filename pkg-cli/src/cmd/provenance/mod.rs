@@ -286,6 +286,10 @@ fn load_verified_record(root: &Path, meta_path: &Path, anchor: &Anchor) -> Resul
 }
 
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
+    with_cache_trim(args.cache_size, || verify_in(ctx, args))
+}
+
+fn verify_in(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
     let ctx = &with_extra_repos(ctx, &args.with_extra_repo)?;
     let target = resolve_target(ctx, &args.target, args.input_base.as_deref())?;
     let root = &target.root;
@@ -308,9 +312,8 @@ pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
 
         // Payload blob (content-addressed under the input's repo).
         match repo_layout::data_path(&input_root, &input.payload_sha256) {
-            Ok(dp) => match read(&dp) {
-                Ok(bytes) => {
-                    let got = sha256_hex(&bytes);
+            Ok(dp) => match sha256_of(&dp) {
+                Ok(got) => {
                     if got != input.payload_sha256 {
                         problems.push(format!(
                             "{}:{}/{} payload corrupt: want {} got {}",
@@ -551,6 +554,10 @@ fn record_sources(record: &pkg_format::provenance::Record) -> Vec<(String, Strin
 /// output-bound record as [`verify`], each source blob sha-verified before it
 /// is written into `--out`.
 pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
+    with_cache_trim(args.cache_size, || download_sources_in(ctx, args))
+}
+
+fn download_sources_in(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), Error> {
     let ctx = &with_extra_repos(ctx, &args.with_extra_repo)?;
     let target = resolve_target(ctx, &args.target, None)?;
     let root = &target.root;
@@ -575,21 +582,6 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
     for (name, sha) in &sources {
         let blob_path = repo_layout::sources_path(root, sha)
             .map_err(|e| prov(format!("sources path for {sha}: {e}")))?;
-        let bytes = read(&blob_path).map_err(|_| {
-            prov(format!(
-                "source {} MISSING from sources/ ({})",
-                abbrev(sha),
-                blob_path.display()
-            ))
-        })?;
-        let got = sha256_hex(&bytes);
-        if got != *sha {
-            return Err(prov(format!(
-                "source {name} corrupt: want {} got {}",
-                abbrev(sha),
-                abbrev(&got)
-            )));
-        }
         // Prefer the recipe source name; fall back to the sha on a collision or
         // an empty/unsafe name so two sources never clobber one file.
         let fname = if !name.is_empty()
@@ -601,10 +593,7 @@ pub fn download_sources(ctx: &Ctx, args: ProvDownloadSourcesArgs) -> Result<(), 
             sha.clone()
         };
         let dest = args.out.join(&fname);
-        std::fs::write(&dest, &bytes).map_err(|source| Error::Io {
-            path: dest.clone(),
-            source,
-        })?;
+        copy_source(&blob_path, sha, &dest)?;
         written.push((name.clone(), sha.clone(), dest));
     }
 
@@ -1417,12 +1406,12 @@ mod tests {
         .unwrap();
 
         let ctx = Ctx::for_test(&root);
-        verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
+        verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 })
             .unwrap_or_else(|e| panic!("clean record should verify: {e}"));
 
         // Tamper the input payload -> reproduction-incomplete.
         std::fs::write(&dp, b"tampered").unwrap();
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() }).unwrap_err();
+        let err = verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 }).unwrap_err();
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("INCOMPLETE") && m.contains("corrupt")),
             "{err:?}"
@@ -1464,7 +1453,7 @@ mod tests {
         .unwrap();
 
         let ctx = Ctx::for_test(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
+        let err = verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 })
             .expect_err("a newer schema must be refused");
         let msg = format!("{err:?}");
         // Both numbers, so the reader knows which side is behind.
@@ -1505,7 +1494,7 @@ mod tests {
         .unwrap();
 
         let ctx = Ctx::for_test(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() });
+        let err = verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 });
         if let Err(e) = &err {
             let m = format!("{e:?}");
             assert!(!m.contains("understands at most"), "bound must not fire here: {m}");
@@ -1543,7 +1532,7 @@ mod tests {
         .unwrap();
 
         let ctx = Ctx::for_test(&root);
-        let err = verify(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new() })
+        let err = verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 })
             .expect_err("a record carrying unsigned content must not verify");
         assert!(
             matches!(&err, Error::Provenance(m) if m.contains("does not round-trip")),
@@ -1932,7 +1921,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(shard).unwrap().count(), 0);
     }
 
-    fn seed_fixture(stored: &[u8], named: &[u8]) -> (tempfile::TempDir, PathBuf, String, PathBuf) {
+    fn source_fixture(stored: &[u8], named: &[u8]) -> (tempfile::TempDir, PathBuf, String, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let sha = sha256_hex(named);
         let blob = repo_layout::sources_path(&tmp.path().join("repo"), &sha).unwrap();
@@ -1943,26 +1932,35 @@ mod tests {
     }
 
     #[test]
-    fn a_seeded_source_lands_whole_and_alone() {
-        let (_t, blob, sha, dst) = seed_fixture(b"tarball", b"tarball");
-        seed_source(&blob, &sha, &dst).unwrap();
+    fn a_copied_source_lands_whole_and_alone() {
+        let (_t, blob, sha, dst) = source_fixture(b"tarball", b"tarball");
+        copy_source(&blob, &sha, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"tarball");
         assert_eq!(std::fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]
-    fn a_corrupt_stored_source_seeds_nothing() {
-        let (_t, blob, sha, dst) = seed_fixture(b"tampered", b"tarball");
-        let err = seed_source(&blob, &sha, &dst).unwrap_err().to_string();
+    fn a_corrupt_stored_source_copies_nothing() {
+        let (_t, blob, sha, dst) = source_fixture(b"tampered", b"tarball");
+        let err = copy_source(&blob, &sha, &dst).unwrap_err().to_string();
         assert!(err.contains("corrupt"), "{err}");
         assert_eq!(std::fs::read_dir(dst.parent().unwrap()).unwrap().count(), 0);
     }
 
+    // verify reports a mismatch rather than failing, so a local payload's
+    // real digest has to come back, whatever its name says.
+    #[test]
+    fn a_local_payload_hashes_to_its_bytes_not_its_name() {
+        let (_t, blob, sha, _dst) = source_fixture(b"tampered", b"payload");
+        assert_eq!(sha256_of(&blob).unwrap(), sha256_hex(b"tampered"));
+        assert_ne!(sha256_of(&blob).unwrap(), sha);
+    }
+
     #[test]
     fn a_missing_stored_source_is_named_missing() {
-        let (_t, blob, sha, dst) = seed_fixture(b"tarball", b"tarball");
+        let (_t, blob, sha, dst) = source_fixture(b"tarball", b"tarball");
         std::fs::remove_file(&blob).unwrap();
-        let err = seed_source(&blob, &sha, &dst).unwrap_err().to_string();
+        let err = copy_source(&blob, &sha, &dst).unwrap_err().to_string();
         assert!(err.contains("MISSING"), "{err}");
     }
 
@@ -2239,13 +2237,14 @@ mod tests {
 
         let ctx = Ctx::for_test(&root);
         let out = tmp.path().join("srcout");
-        download_sources(
+        download_sources_in(
             &ctx,
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out: out.clone(),
                 with_extra_repo: Vec::new(),
+                cache_size: 0,
             },
         )
         .unwrap();
@@ -2255,13 +2254,14 @@ mod tests {
         // Tamper the source blob -> sha-verify fails.
         let sp = repo_layout::sources_path(&root, &src_sha).unwrap();
         std::fs::write(&sp, b"tampered").unwrap();
-        let err = download_sources(
+        let err = download_sources_in(
             &ctx,
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out,
                 with_extra_repo: Vec::new(),
+                cache_size: 0,
             },
         )
         .unwrap_err();
@@ -2280,13 +2280,14 @@ mod tests {
         // Remove the published source blob.
         std::fs::remove_file(repo_layout::sources_path(&root, &src_sha).unwrap()).unwrap();
 
-        let err = download_sources(
+        let err = download_sources_in(
             &Ctx::for_test(&root),
             ProvDownloadSourcesArgs {
                 target: out_meta.display().to_string(),
                 trust_key: test_trust(),
                 out: tmp.path().join("srcout"),
                 with_extra_repo: Vec::new(),
+                cache_size: 0,
             },
         )
         .unwrap_err();

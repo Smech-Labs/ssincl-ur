@@ -492,6 +492,10 @@ const PROV_INPUT_BASE_HELP: &str = "Where to fetch pinned inputs from a repo no 
     names, such as the Buildroot-N.R floor a Base package was built on: <URL>/<repo name>/... . \
     Every input is hash-checked against the signed record, so this names a location, not a trust \
     root. Default: beside the repo serving the target.";
+const PROV_CACHE_SIZE_HELP: &str = "What the fetch cache ($XDG_CACHE_HOME/pkg/provenance) may \
+    hold after the command, least recently used trimmed first. Bytes or K/M/G/T; \
+    0 keeps nothing";
+
 const PROV_EXTRA_REPO_HELP: &str = "A repo drop-in (the repos.d format) to add to the configured \
     repos for this command only, below every configured repo. Repeatable. Its enabled key is \
     ignored. Lets a record's inputs resolve to a repo this machine does not configure, such as a \
@@ -528,6 +532,15 @@ pub struct ProvVerifyArgs {
         help = PROV_EXTRA_REPO_HELP
     )]
     pub with_extra_repo: Vec<PathBuf>,
+
+    #[arg(
+        long = "cache-size",
+        value_name = "SIZE",
+        default_value = "10G",
+        value_parser = crate::common::units::parse_size,
+        help = PROV_CACHE_SIZE_HELP
+    )]
+    pub cache_size: u64,
 }
 
 #[derive(Args, Debug)]
@@ -562,6 +575,15 @@ pub struct ProvDownloadSourcesArgs {
         help = PROV_EXTRA_REPO_HELP
     )]
     pub with_extra_repo: Vec<PathBuf>,
+
+    #[arg(
+        long = "cache-size",
+        value_name = "SIZE",
+        default_value = "10G",
+        value_parser = crate::common::units::parse_size,
+        help = PROV_CACHE_SIZE_HELP
+    )]
+    pub cache_size: u64,
 }
 
 #[derive(Args, Debug)]
@@ -639,9 +661,7 @@ pub struct ProvRebuildArgs {
         value_name = "SIZE",
         default_value = "10G",
         value_parser = crate::common::units::parse_size,
-        help = "What the fetch cache ($XDG_CACHE_HOME/pkg/provenance) may hold \
-                after the rebuild, least recently used trimmed first. Bytes or \
-                K/M/G/T; 0 keeps nothing"
+        help = PROV_CACHE_SIZE_HELP
     )]
     pub cache_size: u64,
 }
