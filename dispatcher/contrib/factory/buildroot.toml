@@ -83,3 +83,6 @@ rustcrate = ["rust"]
 make = []
 setuptools = ["setuptools", "pip"]
 pep517 = ["setuptools", "pip"]
+# ruby carries /usr/bin/gem (rubygems is bundled). A C-extension gem also
+# names ruby in [build_deps] for its ruby/dev headers.
+gem = ["ruby"]
