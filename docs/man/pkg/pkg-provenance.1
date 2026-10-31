@@ -6,13 +6,13 @@ pkg\-provenance \- verify, reproduce, or fetch the sources of a published build
 
 .SH "SYNOPSIS"
 .PP
-\f[CR]pkg provenance verify\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
+\f[CR]pkg provenance verify\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-cache\-size\f[R] \f[I]SIZE\f[R]]
 .PP
 \f[CR]pkg provenance rebuild\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-recipe\f[R] \f[I]DIR\f[R]]
 [\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-license\-corpus\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-cache\-size\f[R] \f[I]SIZE\f[R]]
 .PP
 \f[CR]pkg provenance download\-sources\f[R] \f[I]target\f[R] \f[CR]\-\-out\f[R] \f[I]DIR\f[R]
-[\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
+[\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-cache\-size\f[R] \f[I]SIZE\f[R]]
 
 .SH "DESCRIPTION"
 .PP
@@ -201,7 +201,8 @@ Rebuilding needs a sandbox with user namespaces\. On a kernel without
 .PP
 Downloads the upstream source archives the package was built from\. They're
 found through the signed record, fetched from the repository's \f[I]sources/\f[R]
-store, and checked against their sha256 before they're written\.
+store, and checked against their sha256 as they're written\. An archive
+that doesn't match is never left in \f[CR]\-\-out\f[R]\.
 .RS
 .PP
 .nf
@@ -230,6 +231,13 @@ All three subcommands\. Can be repeated\. A repository drop\-in, in the
 command\. Its \f[CR]enabled\f[R] key is ignored\. Use it to point at a buildroot
 floor, or at another distribution's repositories, without configuring
 them on this machine\. A floor's drop\-in should set \f[CR]provenance_only = true\f[R] (see pkg\-repos\.d(5)), so no other command can install from it\.
+.TP
+\f[B]\f[CB]\-\-cache\-size\f[B] \f[BI]SIZE\f[B]\f[R]
+All three subcommands\. How much the fetch cache under
+\f[I]$XDG_CACHE_HOME/pkg/provenance\f[R] may hold once the command is done, in
+bytes or with a \f[CR]K\f[R], \f[CR]M\f[R], \f[CR]G\f[R] or \f[CR]T\f[R] suffix (powers of 1024)\. The default
+is \f[CR]10G\f[R]\. The files used least recently go first\. \f[CR]0\f[R] keeps nothing, so
+the next run fetches every input again\.
 
 .SS "rebuild"
 .TP
@@ -259,12 +267,6 @@ A fallback SPDX reference\-text corpus, for schema\-1 records from before
 license references were pinned\. Schema\-2 and later records carry the
 license texts they used and build the corpus from the repository
 themselves, ignoring this flag\.
-.TP
-\f[B]\f[CB]\-\-cache\-size\f[B] \f[BI]SIZE\f[B]\f[R]
-How much the fetch cache under \f[I]$XDG_CACHE_HOME/pkg/provenance\f[R] may hold
-once the rebuild is done, in bytes or with a \f[CR]K\f[R], \f[CR]M\f[R], \f[CR]G\f[R] or \f[CR]T\f[R] suffix
-(powers of 1024)\. The default is \f[CR]10G\f[R]\. The files used least recently go
-first\. \f[CR]0\f[R] keeps nothing, so the next run fetches every input again\.
 
 .SS "download\-sources"
 .TP
@@ -288,7 +290,8 @@ before it's used, and so is every payload, file by file, as it's
 extracted\. A download lands only once all of it arrived and its digest
 matched, and only a regular file is ever read from the cache: a symlink
 or a special file in its place is replaced, never followed\.
-\f[CR]rebuild\f[R] trims it to \f[CR]\-\-cache\-size\f[R] when it's done\.
+Every subcommand trims it to \f[CR]\-\-cache\-size\f[R] when it's done, whether it
+succeeded or not\.
 
 .SH "EXAMPLES"
 

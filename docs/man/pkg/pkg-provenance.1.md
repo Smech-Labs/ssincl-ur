@@ -7,13 +7,13 @@ pkg-provenance - verify, reproduce, or fetch the sources of a published build
 
 # SYNOPSIS
 
-`pkg provenance verify` *target* [`--trust-key` *HEX*]...
+`pkg provenance verify` *target* [`--trust-key` *HEX*]... [`--cache-size` *SIZE*]
 
 `pkg provenance rebuild` *target* [`--trust-key` *HEX*]... [`--recipe` *DIR*]
 [`--work` *DIR*] [`--keep`] [`--license-corpus` *DIR*] [`--cache-size` *SIZE*]
 
 `pkg provenance download-sources` *target* `--out` *DIR*
-[`--trust-key` *HEX*]...
+[`--trust-key` *HEX*]... [`--cache-size` *SIZE*]
 
 # DESCRIPTION
 
@@ -186,7 +186,8 @@ Rebuilding needs a sandbox with user namespaces. On a kernel without
 
 Downloads the upstream source archives the package was built from. They're
 found through the signed record, fetched from the repository's *sources/*
-store, and checked against their sha256 before they're written.
+store, and checked against their sha256 as they're written. An archive
+that doesn't match is never left in `--out`.
 
     downloaded 2 source(s) to /tmp/gzip-src
       main             b41c8e...  -> /tmp/gzip-src/main
@@ -212,6 +213,13 @@ store, and checked against their sha256 before they're written.
     floor, or at another distribution's repositories, without configuring
     them on this machine. A floor's drop-in should set `provenance_only =
     true` (see pkg-repos.d(5)), so no other command can install from it.
+
+`--cache-size` *SIZE*
+:   All three subcommands. How much the fetch cache under
+    *$XDG_CACHE_HOME/pkg/provenance* may hold once the command is done, in
+    bytes or with a `K`, `M`, `G` or `T` suffix (powers of 1024). The default
+    is `10G`. The files used least recently go first. `0` keeps nothing, so
+    the next run fetches every input again.
 
 ## rebuild
 
@@ -242,12 +250,6 @@ store, and checked against their sha256 before they're written.
     license texts they used and build the corpus from the repository
     themselves, ignoring this flag.
 
-`--cache-size` *SIZE*
-:   How much the fetch cache under *$XDG_CACHE_HOME/pkg/provenance* may hold
-    once the rebuild is done, in bytes or with a `K`, `M`, `G` or `T` suffix
-    (powers of 1024). The default is `10G`. The files used least recently go
-    first. `0` keeps nothing, so the next run fetches every input again.
-
 ## download-sources
 
 `--out` *DIR*
@@ -270,7 +272,8 @@ store, and checked against their sha256 before they're written.
     extracted. A download lands only once all of it arrived and its digest
     matched, and only a regular file is ever read from the cache: a symlink
     or a special file in its place is replaced, never followed.
-    `rebuild` trims it to `--cache-size` when it's done.
+    Every subcommand trims it to `--cache-size` when it's done, whether it
+    succeeded or not.
 
 # EXAMPLES
 
