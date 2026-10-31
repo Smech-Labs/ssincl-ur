@@ -14,18 +14,19 @@ pub(crate) enum ArchiveFormat {
     TarXz,
     TarBzip2,
     TarZstd,
+    Tar,
     Zip,
 }
 
 /// Identify an archive by reading its first few bytes. The magic
 /// numbers are stable across container versions.
 pub(crate) fn detect_format(path: &Path) -> Result<ArchiveFormat, Error> {
-    let mut head = Vec::with_capacity(8);
+    let mut head = Vec::with_capacity(TAR_MAGIC_END);
     let f = fs::File::open(path).map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    f.take(8).read_to_end(&mut head).map_err(|source| Error::Read {
+    f.take(TAR_MAGIC_END as u64).read_to_end(&mut head).map_err(|source| Error::Read {
         path: path.to_path_buf(),
         source,
     })?;
@@ -33,6 +34,11 @@ pub(crate) fn detect_format(path: &Path) -> Result<ArchiveFormat, Error> {
         path: path.to_path_buf(),
     })
 }
+
+// POSIX "ustar\0" and GNU "ustar  " share these five bytes; a pre-POSIX v7 tar has no magic and stays unknown.
+const TAR_MAGIC: &[u8] = b"ustar";
+const TAR_MAGIC_AT: usize = 257;
+const TAR_MAGIC_END: usize = TAR_MAGIC_AT + TAR_MAGIC.len();
 
 fn detect_format_bytes(head: &[u8]) -> Option<ArchiveFormat> {
     match head {
@@ -48,6 +54,7 @@ fn detect_format_bytes(head: &[u8]) -> Option<ArchiveFormat> {
         [0x50, 0x4b, 0x03, 0x04, ..]
         | [0x50, 0x4b, 0x05, 0x06, ..]
         | [0x50, 0x4b, 0x07, 0x08, ..] => Some(ArchiveFormat::Zip),
+        _ if head.get(TAR_MAGIC_AT..TAR_MAGIC_END) == Some(TAR_MAGIC) => Some(ArchiveFormat::Tar),
         _ => None,
     }
 }
@@ -85,6 +92,9 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
         path: archive.to_path_buf(),
         source,
     })?;
+    if fmt == ArchiveFormat::Tar {
+        return unpack_tar(&file, archive, dest);
+    }
     let mut out = CappedWriter::new(io::BufWriter::new(open_spool(dest)?), limit);
     match fmt {
         ArchiveFormat::TarGzip => spool(flate2::read::GzDecoder::new(file), &mut out, archive)?,
@@ -111,7 +121,7 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
                 }
             }
         }
-        ArchiveFormat::Zip => unreachable!(),
+        ArchiveFormat::Tar | ArchiveFormat::Zip => unreachable!(),
     }
     let spooled = out.into_inner().into_inner().map_err(|e| Error::Read {
         path: dest.to_path_buf(),
@@ -630,6 +640,29 @@ mod tests {
     }
 
     #[test]
+    fn detect_plain_tar_by_ustar_magic() {
+        let tar = build_tar(&[("metadata.gz", b"x")]);
+        assert_eq!(detect_format_bytes(&tar), Some(ArchiveFormat::Tar));
+        let mut posix = vec![0u8; TAR_MAGIC_END + 1];
+        posix[TAR_MAGIC_AT..].copy_from_slice(b"ustar\0");
+        assert_eq!(detect_format_bytes(&posix), Some(ArchiveFormat::Tar));
+    }
+
+    #[test]
+    fn a_compression_magic_outranks_a_stray_ustar() {
+        let mut gz = vec![0u8; TAR_MAGIC_END];
+        gz[..2].copy_from_slice(&[0x1f, 0x8b]);
+        gz[TAR_MAGIC_AT..].copy_from_slice(TAR_MAGIC);
+        assert_eq!(detect_format_bytes(&gz), Some(ArchiveFormat::TarGzip));
+    }
+
+    #[test]
+    fn detect_magic_short_of_the_tar_offset_is_unknown() {
+        assert_eq!(detect_format_bytes(&vec![0u8; TAR_MAGIC_END - 1]), None);
+        assert_eq!(detect_format_bytes(&vec![0u8; 512]), None);
+    }
+
+    #[test]
     fn detect_unknown() {
         assert_eq!(detect_format_bytes(&[0xff, 0xff, 0xff]), None);
         assert_eq!(detect_format_bytes(&[]), None);
@@ -719,6 +752,49 @@ mod tests {
         unpack(&archive, &dest).unwrap();
         assert_eq!(read(&dest.join("hello.txt")), b"hi\n");
         assert_eq!(read(&dest.join("dir").join("file")), b"abc");
+    }
+
+    // A .gem is exactly this: three members, no common top directory, so nothing is stripped.
+    #[test]
+    fn unpack_plain_tar_in_place_without_stripping() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("rake-13.3.1.gem");
+        write(
+            &archive,
+            &build_tar(&[
+                ("metadata.gz", b"m"),
+                ("data.tar.gz", b"d"),
+                ("checksums.yaml.gz", b"c"),
+            ]),
+        );
+        let dest = tmp.path().join("out");
+        assert_eq!(unpack(&archive, &dest).unwrap(), None);
+        assert_eq!(read(&dest.join("metadata.gz")), b"m");
+        assert_eq!(read(&dest.join("data.tar.gz")), b"d");
+        assert_eq!(read(&dest.join("checksums.yaml.gz")), b"c");
+        let mut names: Vec<_> = fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["checksums.yaml.gz", "data.tar.gz", "metadata.gz"], "no spool left behind");
+    }
+
+    #[test]
+    fn unpack_plain_tar_strips_a_common_top_directory() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("foo-1.0.tar");
+        write(&archive, &build_tar(&[("foo-1.0/a", b"a"), ("foo-1.0/b/c", b"c")]));
+        let dest = tmp.path().join("out");
+        assert_eq!(unpack(&archive, &dest).unwrap().as_deref(), Some("foo-1.0"));
+        assert_eq!(read(&dest.join("b").join("c")), b"c");
+    }
+
+    #[test]
+    fn unpack_plain_tar_is_not_held_to_the_decompress_cap() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("t.tar");
+        write(&archive, &build_tar(&[("big", &[7u8; 4096])]));
+        let dest = tmp.path().join("out");
+        unpack_with_limit(&archive, &dest, 1).unwrap();
+        assert_eq!(read(&dest.join("big")).len(), 4096);
     }
 
     // -- decompressed-size cap (compression-bomb guard) --
