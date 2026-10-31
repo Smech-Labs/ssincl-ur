@@ -44,6 +44,7 @@ members = [
     "dispatch-web",
     "elf-read",
     "fixed-point",
+    "gem-format",
     "license-mcp",
     "malware-mcp",
     "mcp-api-client",
