@@ -7,7 +7,7 @@ pkg\-build \- build a recipe directory into a signed local repository
 .SH "SYNOPSIS"
 .PP
 \f[CR]pkg build\f[R] \f[I]recipe\-dir\f[R] \f[CR]\-\-out\f[R] \f[I]DIR\f[R] [\f[CR]\-\-with\f[R] \f[I]SPEC\f[R]]\.\.\. [\f[CR]\-\-trust\-key\f[R]
-\f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-replace\f[R]]
+\f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-replace\f[R]] [\f[CR]\-\-cache\-size\f[R] \f[I]SIZE\f[R]]
 
 .SH "DESCRIPTION"
 .PP
@@ -44,6 +44,8 @@ Run the recipe's configure, build and install phases once, sandboxed
 against that sysroot, and split the result into subpackages\.
 .IP 6. 4
 Publish every subpackage into \f[CR]\-\-out\f[R], signed with the build key\.
+.IP 7. 4
+Trim the download cache to \f[CR]\-\-cache\-size\f[R]; see THE DOWNLOAD CACHE\.
 .RE
 
 .SS "Is it the same package the distribution ships?"
@@ -157,6 +159,35 @@ asks for \f[CR]glibc/dev\f[R], while the rest of glibc stays at host content\.
 .PP
 \f[CR]\-\-with\f[R] only takes those two forms\. \f[CR]+\f[R]\f[I]set\f[R] and \f[I]name\f[R]=\f[I]version\f[R] aren't
 accepted there\.
+
+.SH "THE DOWNLOAD CACHE"
+.PP
+A buildroot runs to hundreds of packages, and fetching all of them again for
+every attempt would make iterating on a recipe slow\. So \f[CR]pkg build\f[R] keeps what
+it downloads, outside the scratch directory, where the next build finds it:
+.TP
+\f[B]\f[BI]$XDG_CACHE_HOME/pkg/blobs/\f[B]\f[R]
+Buildroot payloads fetched from a remote repository, stored by digest\.
+Payloads from a local repository directory aren't copied\. They're
+already on this disk, and they're read where they are\.
+.TP
+\f[B]\f[BI]$XDG_CACHE_HOME/pkg/sources/\f[B]\f[R]
+Upstream source archives, stored by digest\.
+.PP
+A download only becomes a cache entry once all of it arrived and its SHA\-256
+matches\. An interrupted or wrong download leaves nothing behind\. A cached
+payload is checked again before it's used, and one that no longer matches is
+thrown away and fetched again\. None of this is what makes the sysroot
+trustworthy, though: every payload is verified against its signed manifest
+whichever way it arrived\.
+.PP
+Both directories share one budget, \f[CR]\-\-cache\-size\f[R]\. After every build,
+successful or not, the entries used least recently are removed until the
+total fits\. Removing either directory by hand is always safe; the next build
+just downloads again\.
+.PP
+Payloads staged by pkg\-stage\-update(1) are used too, before anything is
+fetched\. \f[CR]pkg build\f[R] reads that directory and never writes to it\.
 
 .SH "THE OUTPUT REPOSITORY"
 .PP
@@ -275,7 +306,7 @@ packages and your own build key\. You need it on a machine that has
 nothing installed from the chain it builds against\.
 .TP
 \f[B]\f[CB]\-\-work\f[B] \f[BI]DIR\f[B]\f[R]
-Scratch directory for the sysroot, the source cache and the build tree\.
+Scratch directory for the sysroot and the build tree\.
 Defaults to \f[I]$XDG_CACHE_HOME/pkg/build/<name>\-<version>\-<release>\f[R], or
 \f[I]~/\.cache/pkg/build/\.\.\.\f[R] without it\. As root, it's
 \f[I]/var/cache/pkg/build/\.\.\.\f[R], whatever the environment says\. A sysroot runs
@@ -293,6 +324,11 @@ keeps it, and tells you where\.
 \f[B]\f[CB]\-\-replace\f[B]\f[R]
 Retract a build of the same N\-V\-R from \f[CR]\-\-out\f[R] before publishing, instead
 of refusing the new one\.
+.TP
+\f[B]\f[CB]\-\-cache\-size\f[B] \f[BI]SIZE\f[B]\f[R]
+How much the download cache may hold once the build is done, in bytes or
+with a \f[CR]K\f[R], \f[CR]M\f[R], \f[CR]G\f[R] or \f[CR]T\f[R] suffix (powers of 1024)\. The default is \f[CR]10G\f[R]\.
+\f[CR]0\f[R] keeps nothing, so every build downloads its buildroot again\.
 .PP
 All global options apply; see pkg(1)\. \f[CR]\-v\f[R] reports each phase with its counts\.
 The build log itself always goes to stderr\.
@@ -411,8 +447,8 @@ failed build phase, or a refused publish\.
 Where the build key lives\. Falls back to \f[I]~/\.config\f[R]\.
 .TP
 \f[B]\f[CB]XDG_CACHE_HOME\f[B]\f[R]
-Base for the scratch directory\. Falls back to \f[I]~/\.cache\f[R]\. Ignored when
-running as root\.
+Base for the scratch directory and the download cache\. Falls back to
+\f[I]~/\.cache\f[R]\. Ignored when running as root\.
 .TP
 \f[B]\f[CB]UR_SYSUSERS_BIN\f[B]\f[R]
 The \f[CR]systemd\-sysusers\f[R] binary to run against the sysroot\. The build host
@@ -426,6 +462,10 @@ The build key\. See pkg\-keygen(1)\.
 \f[B]\f[BI]$XDG_CACHE_HOME/pkg/build/\f[B]\f[R]
 Default scratch space, one directory per N\-V\-R\. \f[I]/var/cache/pkg/build/\f[R]
 for root\.
+.TP
+\f[B]\f[BI]$XDG_CACHE_HOME/pkg/blobs/\f[B], \f[BI]$XDG_CACHE_HOME/pkg/sources/\f[B]\f[R]
+The download cache; see THE DOWNLOAD CACHE\. Under \f[I]/var/cache/pkg/\f[R] for
+root\.
 .TP
 \f[B]\f[BI]<out>/metadata/1\.root\.json\f[B]\f[R]
 The output repository's trust anchor\.

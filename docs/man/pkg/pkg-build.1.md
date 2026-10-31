@@ -8,7 +8,7 @@ pkg-build - build a recipe directory into a signed local repository
 # SYNOPSIS
 
 `pkg build` *recipe-dir* `--out` *DIR* [`--with` *SPEC*]... [`--trust-key`
-*HEX*]... [`--work` *DIR*] [`--keep`] [`--replace`]
+*HEX*]... [`--work` *DIR*] [`--keep`] [`--replace`] [`--cache-size` *SIZE*]
 
 # DESCRIPTION
 
@@ -44,6 +44,8 @@ names the package, version and release that come out.
    against that sysroot, and split the result into subpackages.
 
 6. Publish every subpackage into `--out`, signed with the build key.
+
+7. Trim the download cache to `--cache-size`; see THE DOWNLOAD CACHE.
 
 ## Is it the same package the distribution ships?
 
@@ -144,6 +146,35 @@ stages its buildroots by, so a recipe builds the same way in both places:
 
 `--with` only takes those two forms. `+`*set* and *name*=*version* aren't
 accepted there.
+
+# THE DOWNLOAD CACHE
+
+A buildroot runs to hundreds of packages, and fetching all of them again for
+every attempt would make iterating on a recipe slow. So `pkg build` keeps what
+it downloads, outside the scratch directory, where the next build finds it:
+
+*$XDG_CACHE_HOME/pkg/blobs/*
+:   Buildroot payloads fetched from a remote repository, stored by digest.
+    Payloads from a local repository directory aren't copied. They're
+    already on this disk, and they're read where they are.
+
+*$XDG_CACHE_HOME/pkg/sources/*
+:   Upstream source archives, stored by digest.
+
+A download only becomes a cache entry once all of it arrived and its SHA-256
+matches. An interrupted or wrong download leaves nothing behind. A cached
+payload is checked again before it's used, and one that no longer matches is
+thrown away and fetched again. None of this is what makes the sysroot
+trustworthy, though: every payload is verified against its signed manifest
+whichever way it arrived.
+
+Both directories share one budget, `--cache-size`. After every build,
+successful or not, the entries used least recently are removed until the
+total fits. Removing either directory by hand is always safe; the next build
+just downloads again.
+
+Payloads staged by pkg-stage-update(1) are used too, before anything is
+fetched. `pkg build` reads that directory and never writes to it.
 
 # THE OUTPUT REPOSITORY
 
@@ -250,7 +281,7 @@ named. Silently carrying some other build would be worse.
     nothing installed from the chain it builds against.
 
 `--work` *DIR*
-:   Scratch directory for the sysroot, the source cache and the build tree.
+:   Scratch directory for the sysroot and the build tree.
     Defaults to *$XDG_CACHE_HOME/pkg/build/\<name>-\<version>-\<release>*, or
     *~/.cache/pkg/build/...* without it. As root, it's
     */var/cache/pkg/build/...*, whatever the environment says. A sysroot runs
@@ -268,6 +299,11 @@ named. Silently carrying some other build would be worse.
 `--replace`
 :   Retract a build of the same N-V-R from `--out` before publishing, instead
     of refusing the new one.
+
+`--cache-size` *SIZE*
+:   How much the download cache may hold once the build is done, in bytes or
+    with a `K`, `M`, `G` or `T` suffix (powers of 1024). The default is `10G`.
+    `0` keeps nothing, so every build downloads its buildroot again.
 
 All global options apply; see pkg(1). `-v` reports each phase with its counts.
 The build log itself always goes to stderr.
@@ -350,8 +386,8 @@ failed build phase, or a refused publish.
 :   Where the build key lives. Falls back to *~/.config*.
 
 `XDG_CACHE_HOME`
-:   Base for the scratch directory. Falls back to *~/.cache*. Ignored when
-    running as root.
+:   Base for the scratch directory and the download cache. Falls back to
+    *~/.cache*. Ignored when running as root.
 
 `UR_SYSUSERS_BIN`
 :   The `systemd-sysusers` binary to run against the sysroot. The build host
@@ -365,6 +401,10 @@ failed build phase, or a refused publish.
 *$XDG_CACHE_HOME/pkg/build/*
 :   Default scratch space, one directory per N-V-R. */var/cache/pkg/build/*
     for root.
+
+*$XDG_CACHE_HOME/pkg/blobs/*, *$XDG_CACHE_HOME/pkg/sources/*
+:   The download cache; see THE DOWNLOAD CACHE. Under */var/cache/pkg/* for
+    root.
 
 *\<out>/metadata/1.root.json*
 :   The output repository's trust anchor.
