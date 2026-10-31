@@ -10,7 +10,7 @@ pkg-provenance - verify, reproduce, or fetch the sources of a published build
 `pkg provenance verify` *target* [`--trust-key` *HEX*]...
 
 `pkg provenance rebuild` *target* [`--trust-key` *HEX*]... [`--recipe` *DIR*]
-[`--work` *DIR*] [`--keep`] [`--license-corpus` *DIR*]
+[`--work` *DIR*] [`--keep`] [`--license-corpus` *DIR*] [`--cache-size` *SIZE*]
 
 `pkg provenance download-sources` *target* `--out` *DIR*
 [`--trust-key` *HEX*]...
@@ -242,6 +242,12 @@ store, and checked against their sha256 before they're written.
     license texts they used and build the corpus from the repository
     themselves, ignoring this flag.
 
+`--cache-size` *SIZE*
+:   How much the fetch cache under *$XDG_CACHE_HOME/pkg/provenance* may hold
+    once the rebuild is done, in bytes or with a `K`, `M`, `G` or `T` suffix
+    (powers of 1024). The default is `10G`. The files used least recently go
+    first. `0` keeps nothing, so the next run fetches every input again.
+
 ## download-sources
 
 `--out` *DIR*
@@ -256,6 +262,15 @@ store, and checked against their sha256 before they're written.
     out like the repository itself. Falls back to *~/.cache/pkg/provenance/*;
     root always uses */var/cache/pkg/provenance/*. It's a cache: deleting it
     costs a re-fetch, nothing more.
+
+    Nothing in it is trusted for being there. A file named by its sha256 is
+    hashed again whenever it's read, and one that no longer matches is
+    fetched again. Everything else is checked against the signed record
+    before it's used, and so is every payload, file by file, as it's
+    extracted. A download lands only once all of it arrived and its digest
+    matched, and only a regular file is ever read from the cache: a symlink
+    or a special file in its place is replaced, never followed.
+    `rebuild` trims it to `--cache-size` when it's done.
 
 # EXAMPLES
 

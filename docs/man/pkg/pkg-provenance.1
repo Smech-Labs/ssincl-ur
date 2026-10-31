@@ -9,7 +9,7 @@ pkg\-provenance \- verify, reproduce, or fetch the sources of a published build
 \f[CR]pkg provenance verify\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
 .PP
 \f[CR]pkg provenance rebuild\f[R] \f[I]target\f[R] [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\. [\f[CR]\-\-recipe\f[R] \f[I]DIR\f[R]]
-[\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-license\-corpus\f[R] \f[I]DIR\f[R]]
+[\f[CR]\-\-work\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-keep\f[R]] [\f[CR]\-\-license\-corpus\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-cache\-size\f[R] \f[I]SIZE\f[R]]
 .PP
 \f[CR]pkg provenance download\-sources\f[R] \f[I]target\f[R] \f[CR]\-\-out\f[R] \f[I]DIR\f[R]
 [\f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]]\.\.\.
@@ -259,6 +259,12 @@ A fallback SPDX reference\-text corpus, for schema\-1 records from before
 license references were pinned\. Schema\-2 and later records carry the
 license texts they used and build the corpus from the repository
 themselves, ignoring this flag\.
+.TP
+\f[B]\f[CB]\-\-cache\-size\f[B] \f[BI]SIZE\f[B]\f[R]
+How much the fetch cache under \f[I]$XDG_CACHE_HOME/pkg/provenance\f[R] may hold
+once the rebuild is done, in bytes or with a \f[CR]K\f[R], \f[CR]M\f[R], \f[CR]G\f[R] or \f[CR]T\f[R] suffix
+(powers of 1024)\. The default is \f[CR]10G\f[R]\. The files used least recently go
+first\. \f[CR]0\f[R] keeps nothing, so the next run fetches every input again\.
 
 .SS "download\-sources"
 .TP
@@ -274,6 +280,15 @@ Manifests, records and inputs fetched from a configured repository, laid
 out like the repository itself\. Falls back to \f[I]~/\.cache/pkg/provenance/\f[R];
 root always uses \f[I]/var/cache/pkg/provenance/\f[R]\. It's a cache: deleting it
 costs a re\-fetch, nothing more\.
+.IP
+Nothing in it is trusted for being there\. A file named by its sha256 is
+hashed again whenever it's read, and one that no longer matches is
+fetched again\. Everything else is checked against the signed record
+before it's used, and so is every payload, file by file, as it's
+extracted\. A download lands only once all of it arrived and its digest
+matched, and only a regular file is ever read from the cache: a symlink
+or a special file in its place is replaced, never followed\.
+\f[CR]rebuild\f[R] trims it to \f[CR]\-\-cache\-size\f[R] when it's done\.
 
 .SH "EXAMPLES"
 
