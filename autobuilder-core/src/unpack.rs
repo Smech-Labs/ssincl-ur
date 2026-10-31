@@ -93,8 +93,23 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
         source,
     })?;
     if fmt == ArchiveFormat::Tar {
-        return unpack_tar(&file, archive, dest);
+        if is_gem(&file, archive)? {
+            unpack_gem(&file, archive, dest)?;
+            return Ok(None);
+        }
+        return unpack_tar(&file, archive, dest, true);
     }
+    let spooled = decompress_to_spool(fmt, file, archive, dest, limit)?;
+    unpack_tar(&spooled, archive, dest, true)
+}
+
+fn decompress_to_spool(
+    fmt: ArchiveFormat,
+    file: fs::File,
+    archive: &Path,
+    dest: &Path,
+    limit: u64,
+) -> Result<fs::File, Error> {
     let mut out = CappedWriter::new(io::BufWriter::new(open_spool(dest)?), limit);
     match fmt {
         ArchiveFormat::TarGzip => spool(flate2::read::GzDecoder::new(file), &mut out, archive)?,
@@ -123,11 +138,88 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
         }
         ArchiveFormat::Tar | ArchiveFormat::Zip => unreachable!(),
     }
-    let spooled = out.into_inner().into_inner().map_err(|e| Error::Read {
+    out.into_inner().into_inner().map_err(|e| Error::Read {
         path: dest.to_path_buf(),
         source: e.into_error(),
-    })?;
-    unpack_tar(&spooled, archive, dest)
+    })
+}
+
+const GEM_SPEC: &str = "metadata.gz";
+const GEM_DATA: &str = "data.tar.gz";
+
+/// Only top-level regular files from a .gem's member set, the spec and the data among them.
+fn is_gem(file: &fs::File, archive: &Path) -> Result<bool, Error> {
+    let mut ar = rewound(file, archive)?;
+    let (mut spec, mut data) = (false, false);
+    for entry in ar.entries_with_seek().map_err(|source| Error::Read {
+        path: archive.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|source| Error::Read {
+            path: archive.to_path_buf(),
+            source,
+        })?;
+        if is_pax_metadata(&entry) {
+            continue;
+        }
+        if entry.header().entry_type() != tar::EntryType::Regular {
+            return Ok(false);
+        }
+        let path = entry.path().map_err(|source| Error::Read {
+            path: archive.to_path_buf(),
+            source,
+        })?;
+        let Some(name) = path.to_str() else { return Ok(false) };
+        match name {
+            GEM_SPEC => spec = true,
+            GEM_DATA => data = true,
+            "checksums.yaml.gz" => {}
+            n if n.ends_with(".sig") && !n.contains('/') => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(spec && data)
+}
+
+static GEM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// The payload is the source tree; the checksums and signatures cover the original data.tar.gz, which the gem probe rebuilds.
+fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error> {
+    let seq = GEM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let members = dest.join(format!(".unpack-gem-{}-{seq}", std::process::id()));
+    fs::create_dir(&members).map_err(|source| Error::Read { path: members.clone(), source })?;
+    let result = (|| {
+        unpack_tar(file, archive, &members, false)?;
+        let data = members.join(GEM_DATA);
+        let data_file = fs::File::open(&data).map_err(|source| Error::Read {
+            path: data.clone(),
+            source,
+        })?;
+        let spooled = decompress_to_spool(
+            ArchiveFormat::TarGzip,
+            data_file,
+            &data,
+            dest,
+            decompress_limit(&data)?,
+        )?;
+        let spec = dest.join(GEM_SPEC);
+        if fs::symlink_metadata(&spec).is_ok() {
+            return Err(Error::UnpackDecompress {
+                path: archive.to_path_buf(),
+                message: format!("{} already exists before the gem's own spec lands", spec.display()),
+            });
+        }
+        unpack_tar(&spooled, &data, dest, false)?;
+        if fs::symlink_metadata(&spec).is_ok() {
+            return Err(Error::UnpackDecompress {
+                path: archive.to_path_buf(),
+                message: "the gem's data.tar.gz ships its own top-level metadata.gz".into(),
+            });
+        }
+        fs::rename(members.join(GEM_SPEC), &spec).map_err(|source| Error::Read { path: spec.clone(), source })
+    })();
+    let cleanup = fs::remove_dir_all(&members).map_err(|source| Error::Read { path: members.clone(), source });
+    result.and(cleanup)
 }
 
 static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -236,8 +328,10 @@ fn unpack_tar(
     spooled: &fs::File,
     archive: &Path,
     dest: &Path,
+    may_strip: bool,
 ) -> Result<Option<String>, Error> {
-    let (strip, prefix) = detect_strip_components(spooled, archive)?;
+    let (strip, prefix) =
+        if may_strip { detect_strip_components(spooled, archive)? } else { (0, None) };
     let mut ar = rewound(spooled, archive)?;
     // Hard links carry an archive-root-relative target; they must be
     // stripped and rebased onto `dest` exactly like the entry path,
@@ -754,27 +848,131 @@ mod tests {
         assert_eq!(read(&dest.join("dir").join("file")), b"abc");
     }
 
-    // A .gem is exactly this: three members, no common top directory, so nothing is stripped.
     #[test]
-    fn unpack_plain_tar_in_place_without_stripping() {
+    fn unpack_plain_tar_in_place_without_a_common_top() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("t.tar");
+        write(&archive, &build_tar(&[("a", b"a"), ("b/c", b"c"), ("d", b"d")]));
+        let dest = tmp.path().join("out");
+        assert_eq!(unpack(&archive, &dest).unwrap(), None);
+        assert_eq!(read(&dest.join("b").join("c")), b"c");
+        let mut names: Vec<_> = fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["a", "b", "d"], "no spool left behind");
+    }
+
+    fn gem(payload: &[(&str, &[u8])], extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let data = gzip(&build_tar(payload));
+        let mut members: Vec<(&str, &[u8])> = vec![("metadata.gz", b"spec"), ("data.tar.gz", &data)];
+        members.extend_from_slice(extra);
+        build_tar(&members)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut n: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn a_gem_unpacks_to_its_payload_beside_the_spec() {
         let tmp = tempdir().unwrap();
         let archive = tmp.path().join("rake-13.3.1.gem");
         write(
             &archive,
-            &build_tar(&[
-                ("metadata.gz", b"m"),
-                ("data.tar.gz", b"d"),
-                ("checksums.yaml.gz", b"c"),
-            ]),
+            &gem(
+                &[("LICENSE", b"MIT"), ("lib/rake.rb", b"module Rake; end"), ("bin/rake", b"#!")],
+                &[("checksums.yaml.gz", b"c"), ("data.tar.gz.sig", b"s"), ("metadata.gz.sig", b"s")],
+            ),
         );
         let dest = tmp.path().join("out");
         assert_eq!(unpack(&archive, &dest).unwrap(), None);
-        assert_eq!(read(&dest.join("metadata.gz")), b"m");
+        assert_eq!(names(&dest), ["LICENSE", "bin", "lib", "metadata.gz"]);
+        assert_eq!(read(&dest.join("metadata.gz")), b"spec");
+        assert_eq!(read(&dest.join("lib").join("rake.rb")), b"module Rake; end");
+    }
+
+    /// A payload that is all one directory is still the gem's layout, not a tarball top.
+    #[test]
+    fn a_gem_payload_is_never_stripped() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &gem(&[("lib/x.rb", b"x"), ("lib/x/y.rb", b"y")], &[]));
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("lib").join("x").join("y.rb")), b"y");
+    }
+
+    #[test]
+    fn a_gem_payload_shipping_its_own_spec_is_refused_and_cleaned_up() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &gem(&[("metadata.gz", b"evil"), ("lib/x.rb", b"x")], &[]));
+        let dest = tmp.path().join("out");
+        match unpack(&archive, &dest) {
+            Err(Error::UnpackDecompress { message, .. }) => assert!(message.contains("own top-level metadata.gz"), "{message}"),
+            other => panic!("expected UnpackDecompress, got {other:?}"),
+        }
+        assert!(!names(&dest).iter().any(|n| n.starts_with(".unpack-")), "{:?}", names(&dest));
+    }
+
+    #[test]
+    fn a_gem_into_a_dest_that_already_has_a_spec_is_refused() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &gem(&[("lib/x.rb", b"x")], &[]));
+        let dest = tmp.path().join("out");
+        write(&dest.join("metadata.gz"), b"other source");
+        assert!(matches!(unpack(&archive, &dest), Err(Error::UnpackDecompress { .. })));
+        assert_eq!(read(&dest.join("metadata.gz")), b"other source");
+    }
+
+    /// Anything beyond the member set is an ordinary tar that happens to hold the names.
+    #[test]
+    fn near_gem_shapes_unpack_as_plain_tars() {
+        let shapes: &[&[(&str, &[u8])]] = &[
+            &[("metadata.gz", b"m")],
+            &[("data.tar.gz", b"d")],
+            &[("metadata.gz", b"m"), ("data.tar.gz", b"d"), ("README", b"r")],
+            &[("metadata.gz", b"m"), ("data.tar.gz", b"d"), ("sub/a.sig", b"s")],
+        ];
+        for shape in shapes {
+            let tmp = tempdir().unwrap();
+            let archive = tmp.path().join("t.tar");
+            write(&archive, &build_tar(shape));
+            let dest = tmp.path().join("out");
+            unpack(&archive, &dest).unwrap();
+            for (name, body) in *shape {
+                assert_eq!(read(&dest.join(name)), *body, "{shape:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_set_with_a_directory_entry_is_not_a_gem() {
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        for (name, body) in [("metadata.gz", &b"m"[..]), ("data.tar.gz", &b"d"[..])] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            ar.append_data(&mut h, name, body).unwrap();
+        }
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_size(0);
+        h.set_mode(0o755);
+        h.set_cksum();
+        ar.append_data(&mut h, "checksums.yaml.gz", &[][..]).unwrap();
+        let archive = tmp.path().join("t.tar");
+        write(&archive, &ar.into_inner().unwrap());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
         assert_eq!(read(&dest.join("data.tar.gz")), b"d");
-        assert_eq!(read(&dest.join("checksums.yaml.gz")), b"c");
-        let mut names: Vec<_> = fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
-        names.sort();
-        assert_eq!(names, ["checksums.yaml.gz", "data.tar.gz", "metadata.gz"], "no spool left behind");
     }
 
     #[test]
