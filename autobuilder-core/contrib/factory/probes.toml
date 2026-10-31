@@ -36,6 +36,10 @@ order = [
     "maven",
     "yarn",
     "npm",
+    # A released .gem's members never sit beside another build system's
+    # marker; only a stray Makefile could co-apply, and extconf.rb writes
+    # the real one.
+    "gem",
     "make",
 ]
 
@@ -561,3 +565,40 @@ args = ["assemble", "--offline", "--no-daemon", "--no-watch-fs", "-Dorg.gradle.p
 [probe.gradle.install]
 command = "/usr/bin/gradle"
 args = ["installDist", "--offline", "--no-daemon", "--no-watch-fs", "-Dorg.gradle.parallel=false"]
+
+# ---- gem (RubyGems) --------------------------------------------------
+# A released .gem is a plain tar of metadata.gz + data.tar.gz (+
+# checksums.yaml.gz, *.sig), so the unpacked source tree is those members.
+# Not an upstream checkout's *.gemspec: a gemspec commonly lists its files
+# with `git ls-files`, and without git that is an empty gem.
+#
+# The wrapper re-tars the members in that order with fixed ustar metadata
+# back into the .gem `gem install` reads -- rubygems keeps a copy in
+# cache/, which is then byte-stable too. --build-root stages under
+# $staging while every path inside the payload (gem dir, bindir, extension
+# dir) is the interpreter's own version-scoped Gem.default_dir.
+# $probe_args reach every extconf.rb, after the `--`.
+#
+# No flag lever: mkmf merges the environment's CFLAGS/LDFLAGS into the
+# Makefile it writes, so inject_floor alone gives a C extension the full
+# floor and build-id. A MAKEFLAGS override of optflags/dldflags breaks
+# rubygems' own make invocation.
+[probe.gem]
+phases = ["install"]
+inject_repro = true
+inject_floor = true
+
+[probe.gem.install]
+wrapper = "cd $src && set -- metadata.gz data.tar.gz && for f in checksums.yaml.gz *.sig; do test -e \"$$f\" && set -- \"$$@\" \"$$f\"; done; mkdir -p $build_dir && tar --format=ustar --mtime=@$source_date_epoch --owner=0 --group=0 --numeric-owner -cf $build_dir/source.gem \"$$@\" && exec {command} {args}"
+command = "/usr/bin/gem"
+args = [
+    "install",
+    "--local",
+    "--ignore-dependencies",
+    "--no-document",
+    "--no-user-install",
+    "--build-root", "$staging",
+    "$build_dir/source.gem",
+    "--",
+    "$probe_args",
+]

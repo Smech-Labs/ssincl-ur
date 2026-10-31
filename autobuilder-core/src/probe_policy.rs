@@ -1017,7 +1017,7 @@ args = ["$jobs_flag"]
             p.probe_order(),
             [
                 "cargo", "meson", "cmake", "autotools", "go", "perl", "pep517", "setuptools",
-                "gradle", "maven", "yarn", "npm", "make",
+                "gradle", "maven", "yarn", "npm", "gem", "make",
             ]
         );
     }
