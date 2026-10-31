@@ -455,6 +455,7 @@ fn default_probes_contains_all_build_systems() {
         "yarn",
         "maven",
         "gradle",
+        "gem",
         "make",
     ]
     .iter()

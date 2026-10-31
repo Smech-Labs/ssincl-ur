@@ -18,7 +18,7 @@ use tempfile::{TempDir, tempdir};
 const MIN_CASES: usize = 10;
 
 // Too few live packages build with these to reach the minimum; their per-probe tests stay synthetic.
-const NO_LIVE_POSITIVES: &[&str] = &["go", "gradle", "maven", "npm", "setuptools", "yarn"];
+const NO_LIVE_POSITIVES: &[&str] = &["gem", "go", "gradle", "maven", "npm", "setuptools", "yarn"];
 
 #[derive(Deserialize)]
 struct Index {

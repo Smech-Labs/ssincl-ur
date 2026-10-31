@@ -15,6 +15,7 @@ autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
 autobuilder-probe-cargo = { path = "../autobuilder-probe-cargo" }
 autobuilder-probe-rustcrate = { path = "../autobuilder-probe-rustcrate" }
 autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
+autobuilder-probe-gem = { path = "../autobuilder-probe-gem" }
 autobuilder-probe-go = { path = "../autobuilder-probe-go" }
 autobuilder-probe-gradle = { path = "../autobuilder-probe-gradle" }
 autobuilder-probe-make = { path = "../autobuilder-probe-make" }

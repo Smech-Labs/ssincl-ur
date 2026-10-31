@@ -375,6 +375,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "autobuilder-probe-gem"
+version = "0.0.0"
+dependencies = [
+ "autobuilder-core",
+ "pkg-build",
+ "pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "autobuilder-probe-go"
 version = "0.0.0"
 dependencies = [
@@ -491,6 +501,7 @@ dependencies = [
  "autobuilder-probe-autotools",
  "autobuilder-probe-cargo",
  "autobuilder-probe-cmake",
+ "autobuilder-probe-gem",
  "autobuilder-probe-go",
  "autobuilder-probe-gradle",
  "autobuilder-probe-make",

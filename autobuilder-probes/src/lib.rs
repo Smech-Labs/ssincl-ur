@@ -18,6 +18,7 @@ pub fn default_probes() -> Vec<Box<dyn Probe>> {
         Box::new(autobuilder_probe_yarn::probe()),
         Box::new(autobuilder_probe_maven::probe()),
         Box::new(autobuilder_probe_gradle::probe()),
+        Box::new(autobuilder_probe_gem::probe()),
         Box::new(autobuilder_probe_make::probe()),
     ]
 }
@@ -40,7 +41,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "autotools", "cargo", "cmake", "go", "gradle", "make", "maven", "meson", "npm",
+                "autotools", "cargo", "cmake", "gem", "go", "gradle", "make", "maven", "meson", "npm",
                 "pep517", "perl", "rustcrate", "setuptools", "yarn",
             ]
         );
