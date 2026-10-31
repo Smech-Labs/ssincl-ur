@@ -1932,6 +1932,40 @@ mod tests {
         assert_eq!(std::fs::read_dir(shard).unwrap().count(), 0);
     }
 
+    fn seed_fixture(stored: &[u8], named: &[u8]) -> (tempfile::TempDir, PathBuf, String, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let sha = sha256_hex(named);
+        let blob = repo_layout::sources_path(&tmp.path().join("repo"), &sha).unwrap();
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, stored).unwrap();
+        let dst = autobuilder_core::cache_path(&tmp.path().join("work/cache"), &sha).unwrap();
+        (tmp, blob, sha, dst)
+    }
+
+    #[test]
+    fn a_seeded_source_lands_whole_and_alone() {
+        let (_t, blob, sha, dst) = seed_fixture(b"tarball", b"tarball");
+        seed_source(&blob, &sha, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"tarball");
+        assert_eq!(std::fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_corrupt_stored_source_seeds_nothing() {
+        let (_t, blob, sha, dst) = seed_fixture(b"tampered", b"tarball");
+        let err = seed_source(&blob, &sha, &dst).unwrap_err().to_string();
+        assert!(err.contains("corrupt"), "{err}");
+        assert_eq!(std::fs::read_dir(dst.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_missing_stored_source_is_named_missing() {
+        let (_t, blob, sha, dst) = seed_fixture(b"tarball", b"tarball");
+        std::fs::remove_file(&blob).unwrap();
+        let err = seed_source(&blob, &sha, &dst).unwrap_err().to_string();
+        assert!(err.contains("MISSING"), "{err}");
+    }
+
     /// Sign `record` with `sk` (or leave it unsigned), publish its blob and
     /// point `out_meta`'s stub at it. Returns the record sha.
     fn seal(root: &Path, out_meta: &Path, record: &mut Record, sk: Option<&pkg_sign::PrivateKey>) -> String {
