@@ -310,6 +310,95 @@ fn malware_gaps_scans_a_tarball_from_the_dispatcher_cache() {
     assert!(stdout(&out).contains("1 scanned"), "{}", stdout(&out));
 }
 
+/// A license-api on the socket `init` configures under `root`, sending
+/// each request's path and chunk labels down the channel. Every finish
+/// reports ISC.
+fn license_api(root: &Path) -> std::sync::mpsc::Receiver<(String, Vec<String>)> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let socket = root.join("run/license-api/license-api.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { continue };
+            let mut r = BufReader::new(conn);
+            let mut line = String::new();
+            let _ = r.read_line(&mut line);
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = r.read_exact(&mut body);
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let labels = body["submissions"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|s| s["label"].as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let resp = match path.as_str() {
+                "/license/v1/scan/begin" => serde_json::json!({ "session_id": "S1" }),
+                "/license/v1/scan/finish" => serde_json::json!({
+                    "scan_id": "01STUBSCAN",
+                    "aggregate": { "spdx": "ISC" },
+                    "stats": { "submitted": 1, "low_confidence": 0 },
+                }),
+                _ => serde_json::json!({}),
+            }
+            .to_string();
+            let _ = tx.send((path, labels));
+            let _ = write!(
+                r.into_inner(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                resp.len()
+            );
+        }
+    });
+    rx
+}
+
+/// T3 (review 2026-10-27): --scan streams a recipe's sources, here held
+/// only in a topology stage repo, through license-api and records the
+/// verdict, so the next plain run counts the recipe covered.
+#[test]
+fn license_gaps_scan_records_a_verdict_from_a_stage_repo_store() {
+    let t = tempfile::tempdir().unwrap();
+    init(t.path());
+    let (bytes, sha) = tiny_tar();
+    let repo = t.path().join("repos/stage");
+    let held = repo_layout::sources_path(&repo, &sha).unwrap();
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    std::fs::write(&held, &bytes).unwrap();
+    let gone = format!("file://{}/gone.tar", t.path().display());
+    let reg = registry(t.path(), &[("app", &format!("name = \"main\"\nurl = \"{gone}\"\nsha256 = \"{sha}\""))]);
+    let topology = serde_json::json!({
+        "registries": [{ "name": "base", "local_path": reg }],
+        "repos": [{ "name": "stage", "root": repo, "realizes": "base", "primary": true }],
+    });
+    topology_dispatcher(t.path(), topology.to_string());
+    let calls = license_api(t.path());
+    let reg = reg.to_str().unwrap();
+
+    let out = run_in(t.path(), &["license-gaps", "--registry", reg, "--scan"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("app                      scanned -> ISC (auto)"), "{}", stdout(&out));
+    let calls: Vec<_> = calls.try_iter().collect();
+    let paths: Vec<&str> = calls.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["/license/v1/scan/begin", "/license/v1/scan/chunk", "/license/v1/scan/finish"]);
+    assert!(calls[1].1.iter().any(|l| l.ends_with("app-1/a.c")), "{:?}", calls[1].1);
+
+    let out = run_in(t.path(), &["license-gaps", "--registry", reg]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("1 covered, 0 scanned now, 0 gap(s)"), "{}", stdout(&out));
+}
+
 #[test]
 fn malware_gaps_usage_errors() {
     usage_error(&["malware-gaps", "--bogus"], "unknown flag");
