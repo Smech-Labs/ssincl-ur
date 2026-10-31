@@ -26,7 +26,7 @@ A probe identifies whether its build system applies to a given source tree and e
 | `autobuilder-probe-yarn` | Node / yarn |
 | `autobuilder-probe-maven` | Java / Maven |
 | `autobuilder-probe-gradle` | Java / Gradle |
-| `autobuilder-probe-gem` | RubyGems: a released `.gem` (top-level `metadata.gz` + `data.tar.gz`), installed with `gem install --build-root` |
+| `autobuilder-probe-gem` | RubyGems: a released `.gem`, which unpack lays out as its payload plus the top-level `metadata.gz` spec; repacked and installed with `gem install --build-root` |
 | `autobuilder-probe-make` | plain top-level `GNUmakefile` / `makefile` / `Makefile` with an install rule (catch-all, lowest precedence) |
 
 ## Position in architecture
@@ -100,8 +100,8 @@ When more than one probe's `applies()` is true for a single source tree, exactly
 
 ```toml
 order = [
-    "cargo", "meson", "cmake", "autotools", "go", "perl",
-    "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "gem", "make",
+    "gem", "cargo", "meson", "cmake", "autotools", "go", "perl",
+    "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "make",
 ]
 ```
 
@@ -111,7 +111,7 @@ Array index is precedence; index 0 is highest. The bias is "prefer the modern, e
 
 The `perl` rung is placed deliberately. Below the C trio, because a `Makefile.PL` sitting beside a `configure` / `CMakeLists.txt` / `meson.build` is a C project that also builds perl bindings, not a CPAN distribution -- the C build system is the one that owns the tree. Above `make`, because a distribution that happens to ship a `Makefile` of its own must still go through `Makefile.PL`, which is what generates the real one. A distribution needing the opposite answer says `[probes] preferred = "perl"`.
 
-The `gem` rung only has to sit above `make`. Its marker is the inside of a released `.gem` -- `metadata.gz` and `data.tar.gz` at the top of the tree, the members of the plain tar rubygems.org serves -- which no other build system's tree carries, so it never co-applies with anything but a stray `Makefile`, and it never should: the gem's own `extconf.rb` writes the Makefile its extensions build with. The probe deliberately builds from the released `.gem`, not from an upstream checkout's `*.gemspec`: a gemspec commonly computes `files` with `git ls-files`, which in a sandbox without git yields a silently empty gem.
+The `gem` rung is first. A released `.gem` is a plain tar of `metadata.gz` (the gzipped YAML `Gem::Specification`), `data.tar.gz` (the gem's files) and optional checksums and signatures; unpack extracts `data.tar.gz` in place and keeps only `metadata.gz` beside it, so the source tree is the gem's own files -- what the license, malware and CVE scans read and what a recipe patch edits. Those files can carry any other ecosystem's marker (a `Rakefile`-driving `Makefile`, a `Cargo.toml` for a Rust extension, a vendored `configure`), and none of them is how a gem builds, while the marker -- a top-level `metadata.gz` that decompresses to a `Gem::Specification` -- is never an accident. The probe deliberately builds from the released `.gem`, not from an upstream checkout's `*.gemspec`: a gemspec commonly computes `files` with `git ls-files`, which in a sandbox without git yields a silently empty gem.
 
 The policy is baked into autobuilder-core (via `include_str!`, exposed as `ProbePolicy::builtin()`) so a missing on-disk file never bricks the pipeline; the dispatcher loads `/etc/dispatcher/probes.toml` at startup and installs it with the set-once `ProbePolicy::set_active`, which means a distro can reorder precedence without a recompile. A malformed `/etc` copy is a hard error, never a silent fallback to the builtin. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
 

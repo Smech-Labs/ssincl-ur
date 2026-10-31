@@ -414,11 +414,14 @@ args    = ["DESTDIR=$staging", "OPTIMIZE=$$(UR_CFLAGS)",
 ```
 
 ```toml
-# gem: a released .gem is a plain tar of metadata.gz + data.tar.gz (+
-# checksums.yaml.gz, *.sig), which unpack lays out at the top of the
-# source tree. The wrapper re-tars those members, in that order and with
-# fixed ustar metadata, back into the .gem that `gem install` reads; the
-# copy rubygems keeps in cache/ is then byte-stable too. --build-root
+# gem: unpack lays a released .gem out as its payload (data.tar.gz,
+# extracted in place) plus the top-level metadata.gz spec, so patches and
+# every scan see the gem's real files. The wrapper rebuilds data.tar.gz
+# from that tree -- every file and symlink except metadata.gz and its own
+# .gem-build dir, sorted, fixed ustar metadata, gzip -n -- and the .gem
+# around it; the copy rubygems keeps in cache/ is then byte-stable too.
+# checksums.yaml.gz and *.sig are not carried: they cover the original
+# data.tar.gz, and a patched tree no longer matches it. --build-root
 # stages under $staging while every path inside the payload (gem dir,
 # bindir, extension dir) stays the interpreter's own version-scoped
 # Gem.default_dir. $probe_args go after `--` to every extconf.rb.
@@ -434,11 +437,11 @@ inject_repro = true
 inject_floor = true
 
 [probe.gem.install]
-wrapper = "cd $src && set -- metadata.gz data.tar.gz && for f in checksums.yaml.gz *.sig; do test -e \"$$f\" && set -- \"$$@\" \"$$f\"; done; mkdir -p $build_dir && tar --format=ustar --mtime=@$source_date_epoch --owner=0 --group=0 --numeric-owner -cf $build_dir/source.gem \"$$@\" && exec {command} {args}"
+wrapper = "cd $src && mkdir .gem-build && find . -path ./.gem-build -prune -o -path ./metadata.gz -o \\( -type f -o -type l \\) -print | sed 's,^[.]/,,' | LC_ALL=C sort > .gem-build/files && tar --format=ustar --no-recursion --verbatim-files-from --mtime=@$source_date_epoch --owner=0 --group=0 --numeric-owner -cf .gem-build/data.tar -T .gem-build/files && gzip -9n .gem-build/data.tar && tar --format=ustar --mtime=@$source_date_epoch --owner=0 --group=0 --numeric-owner -cf .gem-build/source.gem metadata.gz -C .gem-build data.tar.gz && exec {command} {args}"
 command = "/usr/bin/gem"
 args    = ["install", "--local", "--ignore-dependencies", "--no-document",
            "--no-user-install", "--build-root", "$staging",
-           "$build_dir/source.gem", "--", "$probe_args"]
+           "$src/.gem-build/source.gem", "--", "$probe_args"]
 ```
 
 ```toml

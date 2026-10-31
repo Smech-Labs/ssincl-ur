@@ -1231,7 +1231,11 @@ extracts anything: tar entries are read in memory, so nothing the
 archive says touches the filesystem (no path traversal, hardlink
 rebase or permission bits). xz is the one exception -- its decoder is
 whole-stream, so it decompresses to a private temp file under the work
-dir, read as a plain tar and then deleted. Zip has its own walk (the
+dir, read as a plain tar and then deleted. A `.gem` (a plain tar of only
+top-level `metadata.gz`, `data.tar.gz`, `checksums.yaml.gz` and `*.sig`)
+is walked into: its `data.tar.gz` is streamed through gzip and its
+entries reported under their own paths, the tree autobuilder-core
+unpacks, while the outer members are reported as they are. Zip has its own walk (the
 directory sits at the end of the file) but hands the sinks the same
 `(label, meta, bytes)` shape, with `autobuilder_malware::EntryMeta` as
 the header vocabulary rather than a local copy.

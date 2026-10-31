@@ -143,6 +143,13 @@ model.
   An uncompressed tar (ustar magic at offset 257 -- a RubyGems `.gem` is
   one) needs no spool: it is already on disk at its full size, so both
   walks read the archive in place and the cap does not apply.
+- A `.gem` unpacks to its payload. A plain tar whose entries are all
+  top-level regular files from `metadata.gz`, `data.tar.gz`,
+  `checksums.yaml.gz` and `*.sig`, with the first two present, extracts
+  `data.tar.gz` into the destination (capped like any compressed tar,
+  never stripped) and keeps only `metadata.gz` beside it. A payload that
+  ships its own top-level `metadata.gz`, or a destination that already
+  holds one, fails as `UnpackDecompress`.
 - Best-probe-wins: when several probes `applies()`, only the
   highest-precedence one runs and the rest are ignored (since 2026-06-02;
   there is no blanket overlap-is-error). Precedence is the `order` key in
