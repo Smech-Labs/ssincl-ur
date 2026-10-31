@@ -1,18 +1,22 @@
 //! Payload stores: where `apply` pulls blob bytes from.
 //!
 //! [`FilesystemStore`] and [`MultiHttpStore`] are pass-through: bytes stream
-//! straight into extraction and are never retained. [`StagedStore`] layers a
-//! local content-addressed cache in front, populated only by
-//! `pkg stage-update` (see `cmd::stage_update`) -- so nothing is
-//! kept unless an operator asked for it.
+//! straight into extraction and are never retained. Two layers keep bytes:
+//! [`StagedStore`] reads a cache only `pkg stage-update` writes, so an
+//! install keeps nothing unless an operator asked for it; [`WriteThroughStore`]
+//! keeps what `pkg build` fetched over a network, so the next build's
+//! buildroot does not cross it again (pkg-build(1), "THE DOWNLOAD CACHE").
 //!
 //! The staged cache has no disk budget; `stage-update --prune` bounds it
-//! (pkg-stage-update(1), "BOUNDING THE CACHE").
+//! (pkg-stage-update(1), "BOUNDING THE CACHE"). The build cache is trimmed to
+//! `--cache-size` after each build.
 
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read};
-use std::path::PathBuf;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
 
 use pkg_install::PayloadStore;
 
@@ -261,7 +265,7 @@ impl PayloadStore for MultiHttpStore {
 /// only decides cost, and a stat is cheaper than a request.
 pub struct MixedStore {
     pub local: MultiFsStore,
-    pub remote: MultiHttpStore,
+    pub remote: Box<dyn PayloadStore + Sync>,
 }
 
 impl PayloadStore for MixedStore {
@@ -277,6 +281,159 @@ impl PayloadStore for MixedStore {
                 std::io::Error::new(e.kind(), format!("{e}; locally: {local}"))
             }
         })
+    }
+}
+
+/// A content-addressed cache in front of `inner`, filled from it as a miss
+/// streams past.
+///
+/// A miss is copied into a unique temp file beside its entry while the caller
+/// reads, hashed on the way, and renamed into place only once the body ended
+/// and hashed to the digest it was opened by: a torn, short or wrong body
+/// never becomes a hit, and concurrent builds never write the same file. A
+/// failure on the cache side only ever stops the copy; the caller's stream
+/// carries on.
+///
+/// A hit is hashed before it is served, because a stale wrong entry cannot be
+/// fallen through from once extraction has begun reading it: one that does
+/// not match is removed and fetched again. That costs one local read, and the
+/// stores worth caching are the ones where the alternative is a download.
+pub struct WriteThroughStore<S> {
+    pub cache: FilesystemStore,
+    pub inner: S,
+}
+
+impl<S: PayloadStore> PayloadStore for WriteThroughStore<S> {
+    fn open(&self, sha256: &str) -> std::io::Result<Box<dyn Read + '_>> {
+        let Ok(entry) = self.cache.canonical_path(sha256) else {
+            return self.inner.open(sha256);
+        };
+        if let Some(f) = cached(&entry, sha256) {
+            blob(sha256, "build-cache");
+            return Ok(Box::new(f));
+        }
+        let r = self.inner.open(sha256)?;
+        Ok(match temp_beside(&entry) {
+            Some((tmp, file)) => Box::new(Tee {
+                inner: r,
+                copy: Some(Pending { file, tmp, entry, sha256: sha256.to_string(), hasher: Sha256::new() }),
+            }),
+            None => r,
+        })
+    }
+}
+
+/// A verified cache hit, rewound and marked used; `None` for anything that
+/// should be fetched instead.
+fn cached(entry: &Path, sha256: &str) -> Option<std::fs::File> {
+    use std::io::Seek;
+    let mut f = std::fs::File::open(entry).ok()?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).ok()?;
+    if hex::encode(h.finalize()) != sha256 {
+        let _ = std::fs::remove_file(entry);
+        return None;
+    }
+    f.rewind().ok()?;
+    let now = std::time::SystemTime::now();
+    if let Ok(w) = std::fs::File::options().write(true).open(entry) {
+        let _ = w.set_times(std::fs::FileTimes::new().set_modified(now));
+    }
+    Some(f)
+}
+
+/// How much of a body the caller left unread a drop will still pull through
+/// to complete an entry. Extraction can stop at the end of the archive with
+/// the transport's end-of-body still unseen; more than that is an abandoned
+/// read, not worth a download.
+const DRAIN_ON_DROP: u64 = 1 << 20;
+
+struct Tee<'a> {
+    inner: Box<dyn Read + 'a>,
+    copy: Option<Pending>,
+}
+
+struct Pending {
+    file: std::fs::File,
+    tmp: PathBuf,
+    entry: PathBuf,
+    sha256: String,
+    hasher: Sha256,
+}
+
+/// A temp file beside `entry` that no other writer, in this process or any
+/// other, can be holding.
+fn temp_beside(entry: &Path) -> Option<(PathBuf, std::fs::File)> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let shard = entry.parent()?;
+    std::fs::create_dir_all(shard).ok()?;
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = shard.join(format!(
+        "{}.{}.{seq}.partial",
+        entry.file_name()?.to_str()?,
+        std::process::id()
+    ));
+    let file = std::fs::File::options().write(true).create_new(true).open(&tmp).ok()?;
+    Some((tmp, file))
+}
+
+impl Tee<'_> {
+    fn abandon(&mut self) {
+        if let Some(c) = self.copy.take() {
+            let _ = std::fs::remove_file(&c.tmp);
+        }
+    }
+
+    fn finish(&mut self) {
+        let Some(c) = self.copy.take() else { return };
+        let ok = hex::encode(c.hasher.finalize()) == c.sha256;
+        drop(c.file);
+        if !ok || std::fs::rename(&c.tmp, &c.entry).is_err() {
+            let _ = std::fs::remove_file(&c.tmp);
+        }
+    }
+}
+
+impl Read for Tee<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = match self.inner.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                if e.kind() != ErrorKind::Interrupted {
+                    self.abandon();
+                }
+                return Err(e);
+            }
+        };
+        if n == 0 {
+            self.finish();
+        } else if let Some(c) = &mut self.copy {
+            c.hasher.update(&buf[..n]);
+            if c.file.write_all(&buf[..n]).is_err() {
+                self.abandon();
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Drop for Tee<'_> {
+    fn drop(&mut self) {
+        if self.copy.is_none() {
+            return;
+        }
+        let mut rest = Vec::new();
+        let drained = (&mut self.inner)
+            .take(DRAIN_ON_DROP + 1)
+            .read_to_end(&mut rest)
+            .is_ok_and(|n| n as u64 <= DRAIN_ON_DROP);
+        if let (true, Some(c)) = (drained, &mut self.copy) {
+            c.hasher.update(&rest);
+            if c.file.write_all(&rest).is_ok() {
+                self.finish();
+            }
+        }
+        self.abandon();
     }
 }
 
@@ -327,6 +484,159 @@ mod tests {
         let mut v = Vec::new();
         r.read_to_end(&mut v).unwrap();
         v
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    fn through(cache: &Path, repo: &Path) -> WriteThroughStore<FilesystemStore> {
+        WriteThroughStore {
+            cache: FilesystemStore { dir: cache.to_path_buf() },
+            inner: FilesystemStore { dir: repo.to_path_buf() },
+        }
+    }
+
+    /// Every file under `dir`, so a test can say "nothing but the entry".
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_miss_read_to_the_end_becomes_the_next_hit() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let sha = digest(b"payload");
+        write_canonical(repo.path(), &sha, b"payload");
+        let s = through(cache.path(), repo.path());
+        assert_eq!(read_all(s.open(&sha).unwrap()), b"payload");
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        assert_eq!(files(cache.path()), vec![entry.clone()]);
+        std::fs::remove_file(repo_layout::data_path(repo.path(), &sha).unwrap()).unwrap();
+        assert_eq!(read_all(s.open(&sha).unwrap()), b"payload");
+    }
+
+    #[test]
+    fn a_body_that_does_not_hash_to_its_digest_is_never_kept() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_canonical(repo.path(), SHA, b"not those bytes");
+        let s = through(cache.path(), repo.path());
+        assert_eq!(read_all(s.open(SHA).unwrap()), b"not those bytes");
+        assert!(files(cache.path()).is_empty());
+    }
+
+    // Extraction may stop at the archive's end before the transport reports
+    // end-of-body; a small unread tail is pulled through on drop.
+    #[test]
+    fn a_reader_dropped_short_of_a_small_tail_still_completes_the_entry() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let body = vec![7u8; 4096];
+        let sha = digest(&body);
+        write_canonical(repo.path(), &sha, &body);
+        let s = through(cache.path(), repo.path());
+        let mut r = s.open(&sha).unwrap();
+        let mut head = [0u8; 100];
+        r.read_exact(&mut head).unwrap();
+        drop(r);
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        assert_eq!(std::fs::read(&entry).unwrap(), body);
+    }
+
+    #[test]
+    fn an_abandoned_read_leaves_nothing_behind() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let body = vec![1u8; (DRAIN_ON_DROP as usize) * 2];
+        let sha = digest(&body);
+        write_canonical(repo.path(), &sha, &body);
+        let s = through(cache.path(), repo.path());
+        let mut r = s.open(&sha).unwrap();
+        let mut head = [0u8; 10];
+        r.read_exact(&mut head).unwrap();
+        drop(r);
+        assert!(files(cache.path()).is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_entry_is_dropped_and_fetched_again() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let sha = digest(b"good");
+        write_canonical(repo.path(), &sha, b"good");
+        write_canonical(cache.path(), &sha, b"rotten");
+        let s = through(cache.path(), repo.path());
+        assert_eq!(read_all(s.open(&sha).unwrap()), b"good");
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        assert_eq!(std::fs::read(entry).unwrap(), b"good");
+    }
+
+    struct FailsMidway;
+
+    impl Read for FailsMidway {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            Err(std::io::Error::new(ErrorKind::ConnectionReset, "reset"))
+        }
+    }
+
+    struct Flaky;
+
+    impl PayloadStore for Flaky {
+        fn open(&self, _: &str) -> std::io::Result<Box<dyn Read + '_>> {
+            Ok(Box::new(std::io::Cursor::new(b"half".to_vec()).chain(FailsMidway)))
+        }
+    }
+
+    #[test]
+    fn a_transport_error_is_the_callers_and_leaves_no_temp_file() {
+        let cache = tempfile::tempdir().unwrap();
+        let s = WriteThroughStore {
+            cache: FilesystemStore { dir: cache.path().to_path_buf() },
+            inner: Flaky,
+        };
+        let mut v = Vec::new();
+        let err = s.open(SHA).unwrap().read_to_end(&mut v).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ConnectionReset);
+        assert!(files(cache.path()).is_empty());
+    }
+
+    #[test]
+    fn an_unwritable_cache_still_serves_the_payload() {
+        let (parent, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let not_a_dir = parent.path().join("blobs");
+        std::fs::write(&not_a_dir, b"a file").unwrap();
+        let sha = digest(b"payload");
+        write_canonical(repo.path(), &sha, b"payload");
+        let s = through(&not_a_dir, repo.path());
+        assert_eq!(read_all(s.open(&sha).unwrap()), b"payload");
+    }
+
+    #[test]
+    fn a_hit_is_marked_used() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let sha = digest(b"payload");
+        write_canonical(cache.path(), &sha, b"payload");
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86400);
+        std::fs::File::options()
+            .write(true)
+            .open(&entry)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let s = through(cache.path(), repo.path());
+        assert_eq!(read_all(s.open(&sha).unwrap()), b"payload");
+        assert!(std::fs::metadata(&entry).unwrap().modified().unwrap() > old);
     }
 
     #[test]
@@ -508,7 +818,7 @@ mod tests {
                     dir: local.path().to_path_buf(),
                 }],
             },
-            remote: unreachable_remote(),
+            remote: Box::new(unreachable_remote()),
         };
         assert_eq!(read_all(s.open(SHA).unwrap()), b"built here");
     }
@@ -522,7 +832,7 @@ mod tests {
                     dir: local.path().to_path_buf(),
                 }],
             },
-            remote: unreachable_remote(),
+            remote: Box::new(unreachable_remote()),
         };
         let err = s.open(SHA).err().expect("neither side has the blob");
         // The remote answered, not the local miss.
@@ -562,7 +872,7 @@ mod tests {
             return;
         }
         let (_a, _b, local) = unreadable_blob_in_second_of_two();
-        let s = MixedStore { local, remote: unreachable_remote() };
+        let s = MixedStore { local, remote: Box::new(unreachable_remote()) };
         let err = s.open(SHA).err().expect("neither side serves it");
         assert!(err.to_string().contains("locally: repo dir #1"), "{err}");
     }

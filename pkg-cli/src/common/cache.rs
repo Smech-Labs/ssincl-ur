@@ -292,9 +292,149 @@ pub fn drop_staged(state_root: &Path, digests: &[String]) -> (usize, u64) {
     (dropped, freed)
 }
 
+/// Buildroot payloads `pkg build` fetched over a network, in the repo
+/// `data/<xx>/<yy>/<sha256>` layout. Per user, unlike [`blobs_dir`]: a build
+/// runs as whoever builds, against no state root.
+pub fn build_blobs_dir() -> PathBuf {
+    base().join("blobs")
+}
+
+/// Upstream source archives, addressed as `autobuilder_core::cache_path` does.
+pub fn sources_dir() -> PathBuf {
+    base().join("sources")
+}
+
+/// Remove the least recently modified entries under `dirs` until what is left
+/// fits in `budget` bytes. Returns `(entries, bytes)` removed.
+///
+/// An entry is a regular file named by its 64-hex digest. Anything else is a
+/// writer's temp file: left alone while a live build could still be renaming
+/// it, removed once it is older than any build could be holding it open, and
+/// never counted against the budget. Symlinks are never followed or removed.
+pub fn trim_to_budget(dirs: &[&Path], budget: u64) -> (usize, u64) {
+    trim_at(dirs, budget, std::time::SystemTime::now())
+}
+
+fn trim_at(dirs: &[&Path], budget: u64, now: std::time::SystemTime) -> (usize, u64) {
+    let mut entries = Vec::new();
+    let mut stack: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let path = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let digest = e
+                .file_name()
+                .to_str()
+                .is_some_and(repo_layout::is_valid_sha256_hex);
+            if digest {
+                entries.push((mtime, meta.len(), path));
+            } else if now.duration_since(mtime).unwrap_or_default() > STALE_TMP_AGE {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let mut total: u64 = entries.iter().map(|(_, len, _)| len).sum();
+    entries.sort();
+    let (mut n, mut freed) = (0usize, 0u64);
+    for (_, len, path) in entries {
+        if total <= budget {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+            n += 1;
+            freed += len;
+        }
+    }
+    (n, freed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file_at(p: &Path, len: usize, age_secs: u64, now: std::time::SystemTime) -> PathBuf {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![0u8; len]).unwrap();
+        let f = std::fs::File::options().write(true).open(p).unwrap();
+        let mtime = now - std::time::Duration::from_secs(age_secs);
+        f.set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+        p.to_path_buf()
+    }
+
+    fn entry(dir: &Path, sha: &str, len: usize, age_secs: u64, now: std::time::SystemTime) -> PathBuf {
+        file_at(&dir.join(&sha[..2]).join(&sha[2..4]).join(sha), len, age_secs, now)
+    }
+
+    #[test]
+    fn trim_drops_the_oldest_until_the_total_fits() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let now = std::time::SystemTime::now();
+        let oldest = entry(a.path(), &"aa".repeat(32), 100, 300, now);
+        let middle = entry(b.path(), &"bb".repeat(32), 100, 200, now);
+        let newest = entry(a.path(), &"cc".repeat(32), 100, 100, now);
+        assert_eq!(trim_at(&[a.path(), b.path()], 150, now), (2, 200));
+        assert!(!oldest.exists() && !middle.exists());
+        assert!(newest.exists());
+    }
+
+    #[test]
+    fn trim_within_budget_removes_nothing() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let p = entry(a.path(), &"aa".repeat(32), 100, 300, now);
+        assert_eq!(trim_at(&[a.path()], 100, now), (0, 0));
+        assert!(p.exists());
+    }
+
+    #[test]
+    fn a_zero_budget_empties_the_cache() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        entry(a.path(), &"aa".repeat(32), 1, 1, now);
+        entry(a.path(), &"bb".repeat(32), 1, 2, now);
+        assert_eq!(trim_at(&[a.path()], 0, now), (2, 2));
+    }
+
+    // A live writer's temp file is neither an entry to evict nor budget to
+    // count; one older than any build could hold open is litter.
+    #[test]
+    fn temp_files_are_spared_while_fresh_and_swept_once_stale() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let fresh = file_at(&a.path().join("aa/aa/fresh.partial"), 1000, 1, now);
+        let stale = file_at(&a.path().join("aa/aa/stale.partial"), 1000, 2 * 3600, now);
+        assert_eq!(trim_at(&[a.path()], 0, now), (0, 0));
+        assert!(fresh.exists());
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn trim_never_follows_or_removes_a_symlink() {
+        let (a, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let now = std::time::SystemTime::now();
+        let target = entry(outside.path(), &"aa".repeat(32), 100, 300, now);
+        let link = a.path().join("bb".repeat(32));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(trim_at(&[a.path()], 0, now), (0, 0));
+        assert!(target.exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+
+    #[test]
+    fn a_missing_cache_dir_is_nothing_to_trim() {
+        let a = tempfile::tempdir().unwrap();
+        assert_eq!(trim_to_budget(&[&a.path().join("absent")], 0), (0, 0));
+    }
 
     // The cache must never land under the root-owned state root, or an
     // unprivileged check-update cannot write it.

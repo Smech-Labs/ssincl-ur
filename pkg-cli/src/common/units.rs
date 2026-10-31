@@ -35,9 +35,52 @@ fn render(bytes: u64, exact: bool) -> String {
     }
 }
 
+/// A size as an operator writes it: bytes, or a `K`/`M`/`G`/`T` suffix in
+/// powers of 1024. For clap's `value_parser`.
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let (digits, shift) = match s.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => {
+            let shift = match c.to_ascii_uppercase() {
+                'K' => 10,
+                'M' => 20,
+                'G' => 30,
+                'T' => 40,
+                _ => return Err(format!("unknown size suffix {c:?}: use K, M, G or T")),
+            };
+            (&s[..i], shift)
+        }
+        _ => (s, 0),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| format!("not a size: {s:?} (bytes, or a number with K, M, G or T)"))?;
+    n.checked_mul(1u64 << shift).ok_or_else(|| format!("size too large: {s}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_parse_in_powers_of_1024() {
+        assert_eq!(parse_size("0"), Ok(0));
+        assert_eq!(parse_size("1500"), Ok(1500));
+        assert_eq!(parse_size("4K"), Ok(4096));
+        assert_eq!(parse_size("10G"), Ok(10 << 30));
+        assert_eq!(parse_size("2t"), Ok(2 << 40));
+        assert_eq!(parse_size(" 3M "), Ok(3 << 20));
+    }
+
+    #[test]
+    fn a_bad_size_is_refused_by_name() {
+        assert!(parse_size("").is_err());
+        assert!(parse_size("G").is_err());
+        assert!(parse_size("10X").unwrap_err().contains("suffix"));
+        assert!(parse_size("1.5G").is_err());
+        assert!(parse_size("-1").is_err());
+        assert!(parse_size("99999999999T").unwrap_err().contains("too large"));
+    }
 
     #[test]
     fn human_sizes_read_naturally() {

@@ -22,7 +22,9 @@ use repo_server::{PinSet, PublishItem, PublishOutcome};
 
 use crate::cli::BuildArgs;
 use crate::cmd::{Ctx, Error};
-use crate::common::{build_chain, payload_store_for, repo::Facet, subpkg::split_subpkg, verbose};
+use crate::common::{
+    build_chain, cache, payload_store_for_build, repo::Facet, subpkg::split_subpkg, verbose,
+};
 
 const FLOOR_SET: &str = "build";
 /// The dispatcher stages this into every stripping build; eu-strip lives in it.
@@ -97,6 +99,7 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
     }
 
     let result = build_in(ctx, &args, &tree, key, &work);
+    keep_downloads_in_budget(&tree, args.cache_size);
     if work.exists() {
         match (&result, args.keep) {
             (Ok(_), false) => {
@@ -132,9 +135,7 @@ fn build_in(
     let sysroot = work.join("sysroot");
     let sysroot_state = work.join("sysroot-state");
     let build_root = work.join("build");
-    let cache_root = work.join("cache");
-    // A kept or failed earlier run leaves these behind; the source cache
-    // alone is worth reusing.
+    let cache_root = cache::sources_dir();
     for d in [&detect_root, &sysroot, &sysroot_state, &build_root] {
         remove_tree(d).map_err(io(d))?;
     }
@@ -207,7 +208,8 @@ fn build_in(
     let p = verbose::phase(format!("compose sysroot {}", sysroot.display()));
     let own = pkg_sign::encode_pubkey(&key.public_key());
     let trusted = trusted_keys(ctx, &own, &args.trust_key)?;
-    let store = payload_store_for(ctx)?;
+    let blob_cache = (args.cache_size > 0).then(cache::build_blobs_dir);
+    let store = payload_store_for_build(ctx, blob_cache)?;
     crate::common::progress::expect_closure(&idx, closure.install.iter());
     let composer = compose_fhs::FhsComposer::open_at(&sysroot_state, &sysroot, &idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
@@ -267,6 +269,36 @@ fn build_in(
 /// `--work`: a relative one failed inside sandbox setup ("staging must be an
 /// absolute path") rather than where the path was given. The sandbox also
 /// pivots, so a path relative to the caller's cwd means nothing once inside.
+/// Mark this recipe's sources used, then trim both download caches to
+/// `budget`. A source hit inside `autobuilder_core::fetch` leaves the mtime
+/// alone, and without the touch the archive a build just used would be the
+/// first thing evicted. Best-effort: a cache that cannot be trimmed costs disk,
+/// never the build.
+fn keep_downloads_in_budget(tree: &UpstreamTree, budget: u64) {
+    let sources = cache::sources_dir();
+    let now = std::time::SystemTime::now();
+    for s in &tree.recipe.sources.sources {
+        let Ok(p) = autobuilder_core::cache_path(&sources, &s.sha256) else {
+            continue;
+        };
+        if let Ok(f) = std::fs::File::options().write(true).open(&p) {
+            let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
+        }
+    }
+    let blobs = cache::build_blobs_dir();
+    let (n, freed) = cache::trim_to_budget(&[&blobs, &sources], budget);
+    if n > 0 {
+        verbose::log(
+            1,
+            format!(
+                "download cache: dropped {n} entr{} ({})",
+                if n == 1 { "y" } else { "ies" },
+                crate::common::units::human_bytes(freed)
+            ),
+        );
+    }
+}
+
 fn absolute_paths(mut args: BuildArgs) -> Result<BuildArgs, Error> {
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: PathBuf::from("."),
@@ -907,6 +939,7 @@ mod tests {
             work: work.map(Into::into),
             keep: false,
             replace: false,
+            cache_size: 0,
         }
     }
 

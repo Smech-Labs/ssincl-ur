@@ -1672,7 +1672,7 @@ pub struct BuildArgs {
 
     #[arg(
         long,
-        help = "Scratch dir for the sysroot, source cache and build tree. Defaults \
+        help = "Scratch dir for the sysroot and build tree. Defaults \
                 to $XDG_CACHE_HOME/pkg/build/<name>-<version>-<release> (else \
                 ~/.cache/pkg/build/...) -- never /tmp, which a sysroot would overflow. \
                 Removed after a successful build unless --keep, so a directory named \
@@ -1692,6 +1692,17 @@ pub struct BuildArgs {
                 instead of refusing the new one"
     )]
     pub replace: bool,
+
+    #[arg(
+        long = "cache-size",
+        value_name = "SIZE",
+        default_value = "10G",
+        value_parser = crate::common::units::parse_size,
+        help = "What the download cache (buildroot payloads fetched over a network, \
+                upstream sources) may hold after the build, least recently used \
+                trimmed first. Bytes or K/M/G/T; 0 keeps nothing"
+    )]
+    pub cache_size: u64,
 }
 
 #[cfg(test)]

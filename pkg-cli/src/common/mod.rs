@@ -50,7 +50,32 @@ use crate::cmd::{Ctx, Error};
 /// boxes the chosen variant so the engine doesn't care which
 /// transport landed the bytes.
 pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>, Error> {
-    let inner = payload_store_uncached(ctx)?;
+    staged_over(ctx, payload_store_uncached(ctx)?)
+}
+
+/// [`payload_store_for`] with every network fetch kept in `cache`, for
+/// `pkg build`; `None` keeps nothing. Local repo dirs are read in place and
+/// never copied, so only the remote half is wrapped.
+pub fn payload_store_for_build(
+    ctx: &Ctx,
+    cache: Option<std::path::PathBuf>,
+) -> Result<Box<dyn PayloadStore + Sync>, Error> {
+    let Some(dir) = cache else {
+        return payload_store_for(ctx);
+    };
+    let inner = payload_store_with(ctx, |remote| {
+        Box::new(store::WriteThroughStore {
+            cache: store::FilesystemStore { dir },
+            inner: remote,
+        })
+    })?;
+    staged_over(ctx, inner)
+}
+
+fn staged_over(
+    ctx: &Ctx,
+    inner: Box<dyn PayloadStore + Sync>,
+) -> Result<Box<dyn PayloadStore + Sync>, Error> {
     // Blobs staged by `pkg stage-update` short-circuit the fetch. The
     // directory only exists if something deliberately populated it, so this
     // costs one stat on the miss path and nothing otherwise.
@@ -67,6 +92,15 @@ pub fn payload_store_for(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>, Erro
 /// The store without the staged-blob layer: what actually reaches the repo.
 /// `stage-update` populates the cache and so must not read from it.
 pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>, Error> {
+    payload_store_with(ctx, |remote| Box::new(remote))
+}
+
+type RemoteStore = Box<dyn PayloadStore + Sync>;
+
+fn payload_store_with(
+    ctx: &Ctx,
+    wrap: impl FnOnce(store::MultiHttpStore) -> RemoteStore,
+) -> Result<Box<dyn PayloadStore + Sync>, Error> {
     let urls = blob_urls(ctx);
     if urls.is_empty() {
         // Every configured local repo, in chain order, not just the first: a
@@ -90,12 +124,12 @@ pub fn payload_store_uncached(ctx: &Ctx) -> Result<Box<dyn PayloadStore + Sync>,
             .map_err(|e| Error::InvalidArg(e.to_string()))?;
         stores.push((url, store));
     }
-    let remote = store::MultiHttpStore { stores };
+    let remote = wrap(store::MultiHttpStore { stores });
     // `--repo-url` overrides the configured set, so this only ever sees the
     // local repos of a configured chain that also has remote ones.
     let dirs = local_payload_dirs(ctx);
     if !ctx.repo_url.is_empty() || dirs.is_empty() {
-        return Ok(Box::new(remote));
+        return Ok(remote);
     }
     Ok(Box::new(store::MixedStore {
         local: store::MultiFsStore {
