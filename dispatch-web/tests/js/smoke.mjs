@@ -325,7 +325,7 @@ async function main() {
     d.parseGateRefusal({
       field: "cve_groups",
       reason:
-        "promote: 'curl' 8.2 (a change from 8.1) has no decided CVE identity (coverage Derived). Confirm one of its candidates, or untrack it, on its CVE group page (#/cve/groups/01M51CVEV2GROUP0000000000A) before this candidate can be approved.",
+        "promote: 'curl' 8.2 (a change from 8.1) has no decided CVE identity (coverage Derived). Confirm one of its candidates, or mark it first party if it is ours, on its CVE group page (#/cve/groups/01M51CVEV2GROUP0000000000A) before this candidate can be approved.",
     }),
     new Map(),
   );

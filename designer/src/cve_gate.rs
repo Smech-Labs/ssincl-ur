@@ -49,8 +49,9 @@ pub fn refuse_on_cve_group(
         reason: match blocked {
             PromotionBlocked::NoIdentity { group_id, coverage } => format!(
                 "promote: '{name}' {candidate_version} ({was}) has no decided CVE identity \
-                 (coverage {}). Confirm one of its candidates, or untrack it, on its CVE \
-                 group page (#/cve/groups/{group_id}) before this candidate can be approved.",
+                 (coverage {}). Confirm one of its candidates, or mark it first party if it is \
+                 ours, on its CVE group page (#/cve/groups/{group_id}) before this candidate \
+                 can be approved.",
                 coverage.as_str()
             ),
             PromotionBlocked::NoScan => format!(
