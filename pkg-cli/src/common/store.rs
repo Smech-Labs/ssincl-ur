@@ -325,9 +325,15 @@ impl<S: PayloadStore> PayloadStore for WriteThroughStore<S> {
 
 /// A verified cache hit, rewound and marked used; `None` for anything that
 /// should be fetched instead.
+///
+/// Only a regular file at the entry itself counts: a symlink is never
+/// followed, and a FIFO or device is never read, since either could block or
+/// never end before a hash said no. The fetch that follows renames a real
+/// entry over whatever was there. This hash only saves a refetch; the bytes
+/// served are verified again by extraction against the signed manifest.
 fn cached(entry: &Path, sha256: &str) -> Option<std::fs::File> {
     use std::io::Seek;
-    let mut f = std::fs::File::open(entry).ok()?;
+    let mut f = crate::common::cache::open_entry(entry)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h).ok()?;
     if hex::encode(h.finalize()) != sha256 {
@@ -335,10 +341,7 @@ fn cached(entry: &Path, sha256: &str) -> Option<std::fs::File> {
         return None;
     }
     f.rewind().ok()?;
-    let now = std::time::SystemTime::now();
-    if let Ok(w) = std::fs::File::options().write(true).open(entry) {
-        let _ = w.set_times(std::fs::FileTimes::new().set_modified(now));
-    }
+    crate::common::cache::mark_used(&f);
     Some(f)
 }
 
@@ -619,6 +622,74 @@ mod tests {
         write_canonical(repo.path(), &sha, b"payload");
         let s = through(&not_a_dir, repo.path());
         assert_eq!(read_all(s.open(&sha).unwrap()), b"payload");
+    }
+
+    /// `open` on its own thread, so a cache entry that blocks fails the test
+    /// instead of hanging it.
+    fn open_within_a_second(cache: &Path, repo: &Path, sha: &str) -> Vec<u8> {
+        let (cache, repo, sha) = (cache.to_path_buf(), repo.to_path_buf(), sha.to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let s = through(&cache, &repo);
+            let _ = tx.send(read_all(s.open(&sha).unwrap()));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(1))
+            .expect("a cache entry that is not a regular file must not block the open")
+    }
+
+    #[test]
+    fn a_fifo_in_the_cache_is_a_miss_not_a_hang() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let sha = digest(b"payload");
+        write_canonical(repo.path(), &sha, b"payload");
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, &entry, rustix::fs::Mode::from_raw_mode(0o600))
+            .unwrap();
+        assert_eq!(open_within_a_second(cache.path(), repo.path(), &sha), b"payload");
+    }
+
+    #[test]
+    fn a_symlinked_entry_is_never_followed() {
+        let (cache, repo, elsewhere) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let sha = digest(b"payload");
+        write_canonical(repo.path(), &sha, b"payload");
+        let target = elsewhere.path().join("matching-bytes");
+        std::fs::write(&target, b"payload").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86400);
+        std::fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &entry).unwrap();
+        let s = through(cache.path(), repo.path());
+        let mut r = s.open(&sha).unwrap();
+        let mut got = Vec::new();
+        r.read_to_end(&mut got).unwrap();
+        drop(r);
+        assert_eq!(got, b"payload");
+        assert_eq!(std::fs::metadata(&target).unwrap().modified().unwrap(), old);
+        let meta = std::fs::symlink_metadata(&entry).unwrap();
+        assert!(meta.is_file(), "the link is replaced by a real entry");
+    }
+
+    #[test]
+    fn a_link_to_an_endless_device_is_a_miss_not_a_hang() {
+        let (cache, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let sha = digest(b"payload");
+        write_canonical(repo.path(), &sha, b"payload");
+        let entry = repo_layout::data_path(cache.path(), &sha).unwrap();
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &entry).unwrap();
+        assert_eq!(open_within_a_second(cache.path(), repo.path(), &sha), b"payload");
     }
 
     #[test]

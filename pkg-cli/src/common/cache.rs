@@ -304,6 +304,25 @@ pub fn sources_dir() -> PathBuf {
     base().join("sources")
 }
 
+/// A download-cache entry opened for reading, only if it is a regular file
+/// at `path` itself: a symlink is never followed, and a FIFO or device, which
+/// could block or never end, is never read.
+pub fn open_entry(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let f = std::fs::File::options()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .ok()?;
+    f.metadata().ok()?.is_file().then_some(f)
+}
+
+/// Mark an entry used, so [`trim_to_budget`] keeps it; best-effort.
+pub fn mark_used(f: &std::fs::File) {
+    let _ = f.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()));
+}
+
 /// Remove the least recently modified entries under `dirs` until what is left
 /// fits in `budget` bytes. Returns `(entries, bytes)` removed.
 ///
@@ -428,6 +447,32 @@ mod tests {
         assert_eq!(trim_at(&[a.path()], 0, now), (0, 0));
         assert!(target.exists());
         assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+
+    #[test]
+    fn only_a_regular_file_opens_as_an_entry() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let real = entry(a.path(), &"aa".repeat(32), 1, 1, now);
+        assert!(open_entry(&real).is_some());
+        let link = a.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_entry(&link).is_none());
+        let fifo = a.path().join("fifo");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
+        assert!(open_entry(&fifo).is_none());
+        assert!(open_entry(a.path()).is_none());
+        assert!(open_entry(&a.path().join("absent")).is_none());
+    }
+
+    #[test]
+    fn mark_used_refreshes_the_mtime_trim_reads() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let p = entry(a.path(), &"aa".repeat(32), 1, 86400, now);
+        mark_used(&open_entry(&p).unwrap());
+        let m = std::fs::metadata(&p).unwrap().modified().unwrap();
+        assert!(now.duration_since(m).unwrap_or_default() < std::time::Duration::from_secs(60));
     }
 
     #[test]

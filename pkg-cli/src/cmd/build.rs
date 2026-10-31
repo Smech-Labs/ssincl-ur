@@ -276,13 +276,12 @@ fn build_in(
 /// never the build.
 fn keep_downloads_in_budget(tree: &UpstreamTree, budget: u64) {
     let sources = cache::sources_dir();
-    let now = std::time::SystemTime::now();
     for s in &tree.recipe.sources.sources {
         let Ok(p) = autobuilder_core::cache_path(&sources, &s.sha256) else {
             continue;
         };
-        if let Ok(f) = std::fs::File::options().write(true).open(&p) {
-            let _ = f.set_times(std::fs::FileTimes::new().set_modified(now));
+        if let Some(f) = cache::open_entry(&p) {
+            cache::mark_used(&f);
         }
     }
     let blobs = cache::build_blobs_dir();
