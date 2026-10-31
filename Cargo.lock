@@ -379,6 +379,7 @@ name = "autobuilder-probe-gem"
 version = "0.0.0"
 dependencies = [
  "autobuilder-core",
+ "flate2",
  "pkg-build",
  "pkg-sandbox",
  "tempfile",

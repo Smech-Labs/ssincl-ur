@@ -38,17 +38,25 @@ fn plan_net_is_none() {
     assert!(matches!(plan().net, NetMode::None));
 }
 
-/// Member order is the .gem's own; the optional members join only when
-/// present, and the re-tar pins every header field a build could vary.
+/// data.tar.gz is rebuilt from the (patched) tree: every file and symlink
+/// but the spec and the scratch dir, sorted, with every header field a
+/// build could vary pinned; checksums and signatures are not carried.
 #[test]
-fn install_retars_the_members_reproducibly_into_the_build_dir() {
+fn install_rebuilds_the_gem_from_the_tree_reproducibly() {
     let s = install_script(&plan());
-    assert!(s.starts_with("cd '/src/foo' && set -- metadata.gz data.tar.gz && "), "{s}");
-    assert!(s.contains("for f in checksums.yaml.gz *.sig; do test -e \"$f\" && set -- \"$@\" \"$f\"; done;"), "{s}");
-    assert!(s.contains(
-        "tar --format=ustar --mtime=@'1700000000' --owner=0 --group=0 --numeric-owner \
-         -cf '/src/foo/build'/source.gem \"$@\" && exec "
-    ), "{s}");
+    let (pack, _) = s.split_once(" && exec ").expect(&s);
+    assert_eq!(
+        pack,
+        "cd '/src/foo' && mkdir .gem-build && \
+         find . -path ./.gem-build -prune -o -path ./metadata.gz -o \\( -type f -o -type l \\) -print \
+         | sed 's,^[.]/,,' | LC_ALL=C sort > .gem-build/files && \
+         tar --format=ustar --no-recursion --verbatim-files-from --mtime=@'1700000000' \
+         --owner=0 --group=0 --numeric-owner -cf .gem-build/data.tar -T .gem-build/files && \
+         gzip -9n .gem-build/data.tar && \
+         tar --format=ustar --mtime=@'1700000000' --owner=0 --group=0 --numeric-owner \
+         -cf .gem-build/source.gem metadata.gz -C .gem-build data.tar.gz"
+    );
+    assert!(!s.contains("checksums.yaml.gz") && !s.contains(".sig"), "{s}");
 }
 
 #[test]
@@ -58,7 +66,7 @@ fn install_runs_gem_install_locally_into_the_build_root() {
     assert_eq!(
         exec,
         "'/usr/bin/gem' 'install' '--local' '--ignore-dependencies' '--no-document' \
-         '--no-user-install' '--build-root' '/staging' '/src/foo/build/source.gem' '--'"
+         '--no-user-install' '--build-root' '/staging' '/src/foo/.gem-build/source.gem' '--'"
     );
 }
 
@@ -105,11 +113,10 @@ fn declares_no_check_phase() {
         .is_none());
 }
 
+/// First, because a gem's payload can carry any other probe's marker.
 #[test]
-fn ranks_just_above_make() {
-    let order = ProbePolicy::active().probe_order();
-    let rank = |n: &str| order.iter().position(|o| o == n).expect(n);
-    assert_eq!(rank("gem") + 1, rank("make"));
+fn ranks_first() {
+    assert_eq!(ProbePolicy::active().probe_order().first().map(String::as_str), Some("gem"));
 }
 
 #[test]
