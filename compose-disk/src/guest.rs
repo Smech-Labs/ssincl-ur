@@ -262,7 +262,7 @@ impl Default for GuestConfig {
             root_shell: "/bin/bash".into(),
             dhcp: true,
             esp_label: "ESP".into(),
-            boot_timeout: 5,
+            boot_timeout: 2,
             boot_extra: 3,
             seed_boot_entries: true,
             root: RootShape::WritableExt4,
@@ -324,13 +324,21 @@ pub fn cmdline_for(shape: RootShape) -> String {
 /// If the persistence partition cannot be found or mounted, live-init falls
 /// back to a tmpfs upper and the system boots forgetful rather than not at
 /// all. `ur.volatile` asks for that deliberately.
+///
+/// The live medium boots quiet so the firmware logo and the boot loader's
+/// title hold until the desktop (lowerthird DESIGN 3.2); [`QUIET_CMDLINE`].
 pub fn live_cmdline() -> String {
     format!(
         "root=PARTUUID={ROOT_PARTUUID} ro rootfstype=erofs \
-         ur.persist=PARTUUID={PERSIST_PARTUUID} console=ttyS0,115200 console=tty0 \
-         systemd.firstboot=off audit=0"
+         ur.persist=PARTUUID={PERSIST_PARTUUID} {QUIET_CMDLINE} \
+         console=ttyS0,115200 console=tty0 systemd.firstboot=off audit=0"
     )
 }
+
+/// Kernel and systemd options that keep the screen clear from the firmware
+/// logo to the first graphical frame.
+pub const QUIET_CMDLINE: &str =
+    "quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 vt.global_cursor_default=0";
 
 /// The ISO volume id an ISO carries when the descriptor names none.
 pub const DEFAULT_ISO_LABEL: &str = "UR_LIVE";
@@ -1047,6 +1055,8 @@ mod tests {
         assert!(c.contains("rootfstype=erofs"), "{c}");
         assert!(c.contains(" ro "), "a compressed erofs cannot be mounted rw: {c}");
         assert!(!c.contains(" rw "), "{c}");
+        assert!(c.contains(QUIET_CMDLINE), "the live medium boots quiet: {c}");
+        assert!(c.ends_with("console=tty0 systemd.firstboot=off audit=0"), "{c}");
     }
 
     fn live_cfg() -> GuestConfig {
