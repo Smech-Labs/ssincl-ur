@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveKeySuggestions, cveBasisSuggestions, pageModalLink };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -353,6 +353,10 @@ async function main() {
   check(uf("https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.4.0.zip") === '{"osv":"Go/github.com/BurntSushi/toml"}', "go url");
   check(uf("https://download.gnome.org/sources/glib/2.86/glib-2.86.0.tar.xz") === '{"repo":"gitlab.gnome.org/gnome/glib","owner":"gnome","name":"glib"}', "gnome url");
   check(uf("https://zlib.net/zlib-1.3.2.tar.gz") === "{}", "plain url");
+  const rk = (u) => d.cveSourceRepoKey(u);
+  check(rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/pyside-setup-everywhere-src-6.11.3.tar.xz") === "download.qt.io/official_releases/qtforpython/pyside6", `source repo key: ${rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/x-6.11.3.tar.xz")}`);
+  check(rk("https://code.qt.io/pyside/pyside-setup.git") === "code.qt.io/pyside/pyside-setup", "git url repo key");
+  check(rk("https://zlib.net/zlib-1.3.2.tar.gz") === null, "a file at the host root has no repo key");
   const sg = d.cveKeySuggestions("perl-DBD-MariaDB", ["https://cpan.metacpan.org/authors/id/D/DV/DVEEDEN/DBD-MariaDB-1.24.tar.gz"], [
     { kind: "Cpe", key: "mariadb:mariadb", records: 430, why: ["the product name spells mariadb"] },
   ]);

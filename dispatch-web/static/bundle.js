@@ -15365,6 +15365,27 @@
     return {};
   }
 
+  // A repo key for any recipe URL: a git URL as written, a download URL
+  // up to the directory above its file and version directories.
+  function cveSourceRepoKey(url) {
+    let u;
+    try {
+      u = new URL(url);
+    } catch (_e) {
+      return null;
+    }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const segs = u.pathname.split("/").filter(Boolean);
+    const last = segs[segs.length - 1] || "";
+    if (last.endsWith(".git")) {
+      segs[segs.length - 1] = last.slice(0, -4);
+    } else {
+      if (/\.(tar|tgz|tbz2?|txz|zip|gz|xz|bz2|zst|lz|7z|crate|gem|whl|jar)$/i.test(last)) segs.pop();
+      while (segs.length && /\d[._]\d/.test(segs[segs.length - 1])) segs.pop();
+    }
+    return segs.length ? `${host}/${segs.join("/")}`.toLowerCase() : null;
+  }
+
   // Suggested keys per kind, each {key, why}: the package's candidates
   // (most records first), then what the recipe URLs and the name spell.
   function cveKeySuggestions(source, urls, cands) {
@@ -15384,6 +15405,8 @@
         add("repo", f.repo, `recipe URL ${url}`);
         add("cpe", `${f.owner}:${f.name}`, `forge owner and repository of ${url}`);
         add("cna", `${f.owner}/${f.name}`, `forge owner and repository of ${url}`);
+      } else {
+        add("repo", cveSourceRepoKey(url), `recipe URL ${url}`);
       }
       if (f.osv) add("osv", f.osv, `recipe source ${url}`);
     }
