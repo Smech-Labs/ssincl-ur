@@ -200,10 +200,11 @@ handles a shell shim; optional `[[probe.<name>.env]]` entries hold
 ordered fixed env vars; `inject_repro`, `inject_floor` and
 `inject_link` (all default false) opt a probe into the shared
 `[env.repro]` injection and the `[env.baseline]` + `[env.contract]` +
-`[env.hardening]` floor. autotools, cmake, meson, make and perl are the `inject_repro` +
-`inject_floor` set -- every probe that drives a C/C++ compile. (perl is
-in that set for XS modules, which compile C against the interpreter; a
-pure-perl distribution has no compile step and ignores the flags.)
+`[env.hardening]` floor. autotools, cmake, meson, make, perl and gem are the `inject_repro` +
+`inject_floor` set -- every probe that drives a C/C++ compile. (perl and
+gem are in that set for XS modules and C extensions, which compile C
+against the interpreter; a pure-perl or pure-ruby package has no compile
+step and ignores the flags.)
 
 `inject_link` is the **link half on its own**: the `[env.repro]`
 `ldflags_prepend` (the build-id) plus the floor's ldflags --
@@ -410,6 +411,34 @@ args    = ["$jobs_flag", "OPTIMIZE=$$(UR_CFLAGS)",
 command = "/usr/bin/make"
 args    = ["DESTDIR=$staging", "OPTIMIZE=$$(UR_CFLAGS)",
            "OTHERLDFLAGS=$$(UR_LDFLAGS)", "install"]
+```
+
+```toml
+# gem: a released .gem is a plain tar of metadata.gz + data.tar.gz (+
+# checksums.yaml.gz, *.sig), which unpack lays out at the top of the
+# source tree. The wrapper re-tars those members, in that order and with
+# fixed ustar metadata, back into the .gem that `gem install` reads; the
+# copy rubygems keeps in cache/ is then byte-stable too. --build-root
+# stages under $staging while every path inside the payload (gem dir,
+# bindir, extension dir) stays the interpreter's own version-scoped
+# Gem.default_dir. $probe_args go after `--` to every extconf.rb.
+#
+# The floor needs no lever here: mkmf merges the environment's CFLAGS and
+# LDFLAGS into the Makefile it writes, so an extension gets the full
+# floor and build-id from inject_floor alone. A MAKEFLAGS override of
+# optflags/dldflags is what NOT to do -- it breaks rubygems' own make
+# invocation.
+[probe.gem]
+phases       = ["install"]
+inject_repro = true
+inject_floor = true
+
+[probe.gem.install]
+wrapper = "cd $src && set -- metadata.gz data.tar.gz && for f in checksums.yaml.gz *.sig; do test -e \"$$f\" && set -- \"$$@\" \"$$f\"; done; mkdir -p $build_dir && tar --format=ustar --mtime=@$source_date_epoch --owner=0 --group=0 --numeric-owner -cf $build_dir/source.gem \"$$@\" && exec {command} {args}"
+command = "/usr/bin/gem"
+args    = ["install", "--local", "--ignore-dependencies", "--no-document",
+           "--no-user-install", "--build-root", "$staging",
+           "$build_dir/source.gem", "--", "$probe_args"]
 ```
 
 ```toml

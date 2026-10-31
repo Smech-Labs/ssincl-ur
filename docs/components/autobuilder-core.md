@@ -140,6 +140,9 @@ model.
   during extraction and is reclaimed when unpack returns. The decompressed
   size is capped at `min(max(256 MiB, 100 x compressed), 32 GiB)`; zip
   entries share the same total cap. Exceeding it is `UnpackTooLarge`.
+  An uncompressed tar (ustar magic at offset 257 -- a RubyGems `.gem` is
+  one) needs no spool: it is already on disk at its full size, so both
+  walks read the archive in place and the cap does not apply.
 - Best-probe-wins: when several probes `applies()`, only the
   highest-precedence one runs and the rest are ignored (since 2026-06-02;
   there is no blanket overlap-is-error). Precedence is the `order` key in

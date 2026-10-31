@@ -26,12 +26,13 @@ A probe identifies whether its build system applies to a given source tree and e
 | `autobuilder-probe-yarn` | Node / yarn |
 | `autobuilder-probe-maven` | Java / Maven |
 | `autobuilder-probe-gradle` | Java / Gradle |
+| `autobuilder-probe-gem` | RubyGems: a released `.gem` (top-level `metadata.gz` + `data.tar.gz`), installed with `gem install --build-root` |
 | `autobuilder-probe-make` | plain top-level `GNUmakefile` / `makefile` / `Makefile` with an install rule (catch-all, lowest precedence) |
 
 ## Position in architecture
 
 - **Probe crates depend on:** autobuilder-core (the `Probe` trait, `BuildEnv`, `ProbePolicy`), pkg-build (`BuildPlan`). `autobuilder-probe-rustcrate` also depends on autobuilder-crate (the single-crate rustc planner).
-- **`autobuilder-probes` depends on:** autobuilder-core and all 14 `autobuilder-probe-*` crates. No external dependencies.
+- **`autobuilder-probes` depends on:** autobuilder-core and all 15 `autobuilder-probe-*` crates. No external dependencies.
 - **Depended on by:** `autobuilder-probes` is consumed by dispatcher (the worker; `dispatcher::default_probes()` delegates to it) and pkg-cli (`pkg build` offline-repro verifier and provenance checks). Both pass the set to `autobuilder_core::run` / `detect`, which select and run the winner.
 
 The aggregator exists to break a cycle: every probe crate depends on autobuilder-core for the trait, so the code that instantiates them all cannot live in autobuilder-core. Keeping one list shared by producer (dispatcher) and verifier (`pkg build`) is what guarantees both detect with the identical set and pick the same winner on replay.
@@ -44,7 +45,7 @@ The aggregator exists to break a cycle: every probe crate depends on autobuilder
 pub fn default_probes() -> Vec<Box<dyn autobuilder_core::Probe>>;
 ```
 
-It returns all 14 probes (autotools, cmake, meson, cargo, rustcrate, go, setuptools, pep517, perl, npm, yarn, maven, gradle, make). List position is not precedence; precedence comes from the policy `order` key (below).
+It returns all 15 probes (autotools, cmake, meson, cargo, rustcrate, go, setuptools, pep517, perl, npm, yarn, maven, gradle, gem, make). List position is not precedence; precedence comes from the policy `order` key (below).
 
 The `Probe` trait, defined in autobuilder-core:
 
@@ -100,7 +101,7 @@ When more than one probe's `applies()` is true for a single source tree, exactly
 ```toml
 order = [
     "cargo", "meson", "cmake", "autotools", "go", "perl",
-    "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "make",
+    "pep517", "setuptools", "gradle", "maven", "yarn", "npm", "gem", "make",
 ]
 ```
 
@@ -109,6 +110,8 @@ Array index is precedence; index 0 is highest. The bias is "prefer the modern, e
 `rustcrate` is deliberately absent from `order` (it has no `[probe.rustcrate]` table; it reads only `[env.repro] rustflags_prepend` from the policy). An applying probe missing from `order` ranks below every ranked probe, ties broken by input position. For a `[rust] crate_type = "lib"` recipe the pipeline drops `cargo` from the applying set (`filter_lib_recipe`), so rustcrate builds the library instead of cargo outranking it.
 
 The `perl` rung is placed deliberately. Below the C trio, because a `Makefile.PL` sitting beside a `configure` / `CMakeLists.txt` / `meson.build` is a C project that also builds perl bindings, not a CPAN distribution -- the C build system is the one that owns the tree. Above `make`, because a distribution that happens to ship a `Makefile` of its own must still go through `Makefile.PL`, which is what generates the real one. A distribution needing the opposite answer says `[probes] preferred = "perl"`.
+
+The `gem` rung only has to sit above `make`. Its marker is the inside of a released `.gem` -- `metadata.gz` and `data.tar.gz` at the top of the tree, the members of the plain tar rubygems.org serves -- which no other build system's tree carries, so it never co-applies with anything but a stray `Makefile`, and it never should: the gem's own `extconf.rb` writes the Makefile its extensions build with. The probe deliberately builds from the released `.gem`, not from an upstream checkout's `*.gemspec`: a gemspec commonly computes `files` with `git ls-files`, which in a sandbox without git yields a silently empty gem.
 
 The policy is baked into autobuilder-core (via `include_str!`, exposed as `ProbePolicy::builtin()`) so a missing on-disk file never bricks the pipeline; the dispatcher loads `/etc/dispatcher/probes.toml` at startup and installs it with the set-once `ProbePolicy::set_active`, which means a distro can reorder precedence without a recompile. A malformed `/etc` copy is a hard error, never a silent fallback to the builtin. On load, `ProbePolicy::parse` asserts `order` names exactly its own set of `[probe.*]` tables -- an unranked probe table, or an order entry with no matching table, is a hard error. Adding a probe to the policy without ranking it fails loudly rather than silently producing an undefined winner.
 
