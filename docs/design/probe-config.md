@@ -335,6 +335,7 @@ args = [
   "-DCMAKE_INSTALL_SYSCONFDIR=$sysconfdir",
   "-DCMAKE_INSTALL_LOCALSTATEDIR=$localstatedir",
   "-DCMAKE_INSTALL_LIBDIR=$libdir",
+  "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON",   # PCH .gch varies per build
   "$probe_args",
 ]
 

@@ -57,6 +57,7 @@ fn configure_passes_fhs_prefixes_and_build_dir() {
             "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
             "-DCMAKE_INSTALL_LOCALSTATEDIR=/var",
             "-DCMAKE_INSTALL_LIBDIR=lib",
+            "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON",
         ]
     );
     assert_eq!(cmd.cwd, None);

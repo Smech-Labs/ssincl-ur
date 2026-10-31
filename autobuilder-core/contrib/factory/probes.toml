@@ -320,6 +320,9 @@ phases = ["configure", "build", "install"]
 inject_repro = true
 inject_floor = true
 
+# A precompiled header is a gcc memory image that differs on every build,
+# and some images change .debug_loclists for identical code. Before
+# $probe_args, so a recipe can still pass =OFF.
 [probe.cmake.configure]
 command = "/usr/bin/cmake"
 args = [
@@ -330,6 +333,7 @@ args = [
     "-DCMAKE_INSTALL_SYSCONFDIR=$sysconfdir",
     "-DCMAKE_INSTALL_LOCALSTATEDIR=$localstatedir",
     "-DCMAKE_INSTALL_LIBDIR=$libdir",
+    "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON",
     "$probe_args",
 ]
 
