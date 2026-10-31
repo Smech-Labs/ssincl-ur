@@ -323,6 +323,23 @@ pub fn mark_used(f: &std::fs::File) {
     let _ = f.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()));
 }
 
+/// A temp file beside `entry`, for a download that is renamed over it only
+/// once it verified. Unique across processes and threads, and created fresh,
+/// so it is never one another writer holds or a link someone planted.
+pub fn temp_beside(entry: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let shard = entry.parent().ok_or_else(invalid)?;
+    let name = entry.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+    std::fs::create_dir_all(shard)?;
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = shard.join(format!("{name}.{}.{seq}{TEMP_SUFFIX}", std::process::id()));
+    let file = std::fs::File::options().write(true).create_new(true).open(&tmp)?;
+    Ok((tmp, file))
+}
+
+const TEMP_SUFFIX: &str = ".partial";
+
 /// Remove the least recently modified entries under `dirs` until what is left
 /// fits in `budget` bytes. Returns `(entries, bytes)` removed.
 ///
@@ -331,10 +348,24 @@ pub fn mark_used(f: &std::fs::File) {
 /// it, removed once it is older than any build could be holding it open, and
 /// never counted against the budget. Symlinks are never followed or removed.
 pub fn trim_to_budget(dirs: &[&Path], budget: u64) -> (usize, u64) {
-    trim_at(dirs, budget, std::time::SystemTime::now())
+    trim_at(dirs, budget, std::time::SystemTime::now(), repo_layout::is_valid_sha256_hex)
 }
 
-fn trim_at(dirs: &[&Path], budget: u64, now: std::time::SystemTime) -> (usize, u64) {
+/// [`trim_to_budget`] for a cache mirroring a repo tree, where manifests and
+/// records are named, not digested: every regular file is an entry except a
+/// writer's temp file, which includes the `.fetch-tmp` older clients wrote.
+pub fn trim_tree_to_budget(dirs: &[&Path], budget: u64) -> (usize, u64) {
+    trim_at(dirs, budget, std::time::SystemTime::now(), |name| {
+        !name.ends_with(TEMP_SUFFIX) && !name.ends_with(".fetch-tmp")
+    })
+}
+
+fn trim_at(
+    dirs: &[&Path],
+    budget: u64,
+    now: std::time::SystemTime,
+    is_entry: fn(&str) -> bool,
+) -> (usize, u64) {
     let mut entries = Vec::new();
     let mut stack: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
     while let Some(d) = stack.pop() {
@@ -350,11 +381,7 @@ fn trim_at(dirs: &[&Path], budget: u64, now: std::time::SystemTime) -> (usize, u
                 continue;
             }
             let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            let digest = e
-                .file_name()
-                .to_str()
-                .is_some_and(repo_layout::is_valid_sha256_hex);
-            if digest {
+            if e.file_name().to_str().is_some_and(is_entry) {
                 entries.push((mtime, meta.len(), path));
             } else if now.duration_since(mtime).unwrap_or_default() > STALE_TMP_AGE {
                 let _ = std::fs::remove_file(&path);
@@ -401,7 +428,7 @@ mod tests {
         let oldest = entry(a.path(), &"aa".repeat(32), 100, 300, now);
         let middle = entry(b.path(), &"bb".repeat(32), 100, 200, now);
         let newest = entry(a.path(), &"cc".repeat(32), 100, 100, now);
-        assert_eq!(trim_at(&[a.path(), b.path()], 150, now), (2, 200));
+        assert_eq!(trim_at(&[a.path(), b.path()], 150, now, DIGESTED), (2, 200));
         assert!(!oldest.exists() && !middle.exists());
         assert!(newest.exists());
     }
@@ -411,7 +438,7 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let now = std::time::SystemTime::now();
         let p = entry(a.path(), &"aa".repeat(32), 100, 300, now);
-        assert_eq!(trim_at(&[a.path()], 100, now), (0, 0));
+        assert_eq!(trim_at(&[a.path()], 100, now, DIGESTED), (0, 0));
         assert!(p.exists());
     }
 
@@ -421,7 +448,7 @@ mod tests {
         let now = std::time::SystemTime::now();
         entry(a.path(), &"aa".repeat(32), 1, 1, now);
         entry(a.path(), &"bb".repeat(32), 1, 2, now);
-        assert_eq!(trim_at(&[a.path()], 0, now), (2, 2));
+        assert_eq!(trim_at(&[a.path()], 0, now, DIGESTED), (2, 2));
     }
 
     // A live writer's temp file is neither an entry to evict nor budget to
@@ -432,7 +459,7 @@ mod tests {
         let now = std::time::SystemTime::now();
         let fresh = file_at(&a.path().join("aa/aa/fresh.partial"), 1000, 1, now);
         let stale = file_at(&a.path().join("aa/aa/stale.partial"), 1000, 2 * 3600, now);
-        assert_eq!(trim_at(&[a.path()], 0, now), (0, 0));
+        assert_eq!(trim_at(&[a.path()], 0, now, DIGESTED), (0, 0));
         assert!(fresh.exists());
         assert!(!stale.exists());
     }
@@ -444,9 +471,53 @@ mod tests {
         let target = entry(outside.path(), &"aa".repeat(32), 100, 300, now);
         let link = a.path().join("bb".repeat(32));
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(trim_at(&[a.path()], 0, now), (0, 0));
+        assert_eq!(trim_at(&[a.path()], 0, now, DIGESTED), (0, 0));
         assert!(target.exists());
         assert!(std::fs::symlink_metadata(&link).is_ok());
+    }
+
+    const DIGESTED: fn(&str) -> bool = repo_layout::is_valid_sha256_hex;
+
+    #[test]
+    fn a_tree_trim_counts_named_files_and_spares_fresh_temps() {
+        let a = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now();
+        let meta = file_at(&a.path().join("Base/pkgs/x/bin/1/1/x86_64/pkg-meta"), 100, 300, now);
+        let blob = entry(&a.path().join("Base/data"), &"aa".repeat(32), 100, 100, now);
+        let fresh = file_at(&a.path().join("Base/data/aa/aa/t.1.0.partial"), 100, 1, now);
+        let legacy = file_at(&a.path().join("Base/pkgs/old.fetch-tmp"), 100, 2 * 3600, now);
+        assert_eq!(trim_tree_to_budget(&[a.path()], 150), (1, 100));
+        assert!(!meta.exists(), "the oldest named file goes first");
+        assert!(blob.exists() && fresh.exists());
+        assert!(!legacy.exists(), "a stale temp from an older client is swept");
+    }
+
+    #[test]
+    fn temp_files_beside_one_entry_never_collide() {
+        let a = tempfile::tempdir().unwrap();
+        let entry = a.path().join("aa/aa").join("aa".repeat(32));
+        let (t1, _f1) = temp_beside(&entry).unwrap();
+        let (t2, _f2) = temp_beside(&entry).unwrap();
+        assert_ne!(t1, t2);
+        assert_eq!(t1.parent(), entry.parent());
+        assert!(t1.to_str().unwrap().ends_with(".partial"));
+    }
+
+    #[test]
+    fn a_temp_file_is_never_opened_through_a_planted_link() {
+        let (a, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let entry = a.path().join("pkg-meta");
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        for seq in 0..64 {
+            let name = format!("pkg-meta.{}.{seq}.partial", std::process::id());
+            let _ = std::os::unix::fs::symlink(&victim, a.path().join(name));
+        }
+        if let Ok((tmp, mut f)) = temp_beside(&entry) {
+            std::io::Write::write_all(&mut f, b"new").unwrap();
+            assert!(std::fs::symlink_metadata(&tmp).unwrap().is_file());
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
     }
 
     #[test]

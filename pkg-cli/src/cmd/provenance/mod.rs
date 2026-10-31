@@ -1808,6 +1808,130 @@ mod tests {
         assert!(matches!(err, Error::Io { .. }), "{err:?}");
     }
 
+    /// A loopback server answering every GET with `body`, counting requests.
+    fn serve_always(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = req.respond(tiny_http::Response::from_data(body.clone()));
+            }
+        });
+        (url, hits)
+    }
+
+    /// Read `rel` under a fresh cache tree through the fetcher, on a thread of
+    /// its own (the fetcher is thread-local) so an entry that blocks fails the
+    /// test instead of hanging it. `plant` lays out the cache first.
+    fn read_through_cache(
+        body: &[u8],
+        rel: &str,
+        plant: impl FnOnce(&Path) + Send + 'static,
+    ) -> (Vec<u8>, usize, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+        let target = tree_root.join(rel);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        plant(&target);
+        let (url, hits) = serve_always(body.to_vec());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _guard = set_fetcher(Fetcher { tree_root, base_url: url, repo_urls: BTreeMap::new() });
+            let _ = tx.send(read(&target).map_err(|e| e.to_string()));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("a cache entry that is not a regular file must not block the read")
+            .expect("read through the cache");
+        (got, hits.load(std::sync::atomic::Ordering::SeqCst), tmp)
+    }
+
+    fn blob_rel(body: &[u8]) -> String {
+        let sha = sha256_hex(body);
+        format!("Base/data/{}/{}/{}", &sha[..2], &sha[2..4], sha)
+    }
+
+    #[test]
+    fn a_verified_hit_is_served_without_a_request() {
+        let body = b"payload".to_vec();
+        let planted = body.clone();
+        let (got, hits, _tmp) = read_through_cache(&body, &blob_rel(&body), move |t| {
+            std::fs::write(t, &planted).unwrap();
+        });
+        assert_eq!(got, body);
+        assert_eq!(hits, 0);
+    }
+
+    #[test]
+    fn a_blob_linked_to_an_endless_device_is_refetched_not_read() {
+        let body = b"payload".to_vec();
+        let (got, hits, tmp) = read_through_cache(&body, &blob_rel(&body), |t| {
+            std::os::unix::fs::symlink("/dev/zero", t).unwrap();
+        });
+        assert_eq!(got, body);
+        assert_eq!(hits, 1);
+        let entry = tmp.path().join("cache").join(blob_rel(&body));
+        assert!(std::fs::symlink_metadata(entry).unwrap().is_file());
+    }
+
+    #[test]
+    fn a_fifo_in_place_of_a_manifest_is_refetched_not_opened() {
+        let rel = "Base/pkgs/x/bin/1/1/x86_64/pkg-meta";
+        let (got, hits, _tmp) = read_through_cache(b"manifest", rel, |t| {
+            rustix::fs::mkfifoat(rustix::fs::CWD, t, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
+        });
+        assert_eq!(got, b"manifest");
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
+    fn a_symlinked_manifest_is_never_followed() {
+        let rel = "Base/pkgs/x/bin/1/1/x86_64/pkg-meta";
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("elsewhere");
+        std::fs::write(&victim, b"planted").unwrap();
+        let link_to = victim.clone();
+        let (got, hits, _tmp) = read_through_cache(b"manifest", rel, move |t| {
+            std::os::unix::fs::symlink(&link_to, t).unwrap();
+        });
+        assert_eq!(got, b"manifest");
+        assert_eq!(hits, 1);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"planted");
+    }
+
+    #[test]
+    fn open_fetched_hands_back_the_descriptor_it_verified() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+        let body = b"payload".to_vec();
+        let target = tree_root.join(blob_rel(&body));
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"rotten").unwrap();
+        let (url, hits) = serve_always(body.clone());
+        let _guard = set_fetcher(Fetcher { tree_root, base_url: url, repo_urls: BTreeMap::new() });
+        let mut f = open_fetched(&target).unwrap().expect("inside the cache tree");
+        let mut got = Vec::new();
+        f.read_to_end(&mut got).unwrap();
+        assert_eq!(got, body);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(open_fetched(&tmp.path().join("work/x")).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_rejected_transfer_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree_root = tmp.path().join("cache");
+        let target = tree_root.join(blob_rel(b"the real bytes"));
+        let (url, _hits) = serve_always(b"something else".to_vec());
+        let f = Fetcher { tree_root, base_url: url, repo_urls: BTreeMap::new() };
+        assert!(matches!(f.fetch(&target), Err(FetchError::Other(m)) if m.contains("corrupt")));
+        let shard = target.parent().unwrap();
+        assert_eq!(std::fs::read_dir(shard).unwrap().count(), 0);
+    }
+
     /// Sign `record` with `sk` (or leave it unsigned), publish its blob and
     /// point `out_meta`'s stub at it. Returns the record sha.
     fn seal(root: &Path, out_meta: &Path, record: &mut Record, sk: Option<&pkg_sign::PrivateKey>) -> String {

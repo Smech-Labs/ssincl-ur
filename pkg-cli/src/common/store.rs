@@ -313,12 +313,12 @@ impl<S: PayloadStore> PayloadStore for WriteThroughStore<S> {
             return Ok(Box::new(f));
         }
         let r = self.inner.open(sha256)?;
-        Ok(match temp_beside(&entry) {
-            Some((tmp, file)) => Box::new(Tee {
+        Ok(match crate::common::cache::temp_beside(&entry) {
+            Ok((tmp, file)) => Box::new(Tee {
                 inner: r,
                 copy: Some(Pending { file, tmp, entry, sha256: sha256.to_string(), hasher: Sha256::new() }),
             }),
-            None => r,
+            Err(_) => r,
         })
     }
 }
@@ -362,22 +362,6 @@ struct Pending {
     entry: PathBuf,
     sha256: String,
     hasher: Sha256,
-}
-
-/// A temp file beside `entry` that no other writer, in this process or any
-/// other, can be holding.
-fn temp_beside(entry: &Path) -> Option<(PathBuf, std::fs::File)> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let shard = entry.parent()?;
-    std::fs::create_dir_all(shard).ok()?;
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = shard.join(format!(
-        "{}.{}.{seq}.partial",
-        entry.file_name()?.to_str()?,
-        std::process::id()
-    ));
-    let file = std::fs::File::options().write(true).create_new(true).open(&tmp).ok()?;
-    Some((tmp, file))
 }
 
 impl Tee<'_> {

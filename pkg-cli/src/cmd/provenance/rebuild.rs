@@ -185,6 +185,22 @@ pub(super) fn record_target_arch(outputs: &[pkg_format::provenance::OutputRef]) 
 /// sysroot gets its account tables from `pkg_build::build_users`, as the
 /// worker's does.
 pub fn rebuild(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
+    let budget = args.cache_size;
+    let result = rebuild_in(ctx, args);
+    let (n, freed) = crate::common::cache::trim_tree_to_budget(&[&provenance_cache_dir()], budget);
+    if n > 0 {
+        verbose::log(
+            1,
+            format!(
+                "provenance cache: dropped {n} file(s) ({})",
+                crate::common::units::human_bytes(freed)
+            ),
+        );
+    }
+    result
+}
+
+fn rebuild_in(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Target is a pkg-meta PATH when it names an existing file, else an
     // installed package NAME whose build we locate -- locally under --repo, or
     // fetched on demand from a configured repo server. That is what makes
@@ -787,16 +803,18 @@ pub(super) fn extract_input(
         )));
     }
 
-    // Content-addressed payload blob. Streamed from a File (not loaded whole),
-    // so fetch-on-demand it explicitly first -- the read helpers cover the
-    // in-memory reads but this open bypasses them.
+    // Content-addressed payload blob, streamed from a File rather than loaded
+    // whole. From the cache tree it is the descriptor that was verified, not
+    // a second open of the path.
     let dp = repo_layout::data_path(&input_root, &input.payload_sha256)
         .map_err(|e| prov(format!("{}:{}/{} payload path: {e}", input.repo, input.name, input.subpkg)))?;
-    ensure_fetched(&dp)?;
-    let f = std::fs::File::open(&dp).map_err(|source| Error::Io {
-        path: dp.clone(),
-        source,
-    })?;
+    let f = match open_fetched(&dp)? {
+        Some(f) => f,
+        None => std::fs::File::open(&dp).map_err(|source| Error::Io {
+            path: dp.clone(),
+            source,
+        })?,
+    };
     let pend = pkg_payload::open(f, &imani)
         .extract_to_deferred_dir_chmod(
             sysroot,

@@ -1,6 +1,8 @@
 //! Fetch-on-demand: provenance inputs pulled into a content-addressed cache
 //! as a verify or rebuild first reads them.
 
+use std::io::Write;
+
 use super::*;
 
 // Provenance reads a `/data/repo`-shaped tree: the target pkg-meta, its stub,
@@ -71,58 +73,66 @@ impl Fetcher {
         Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), repo_layout::url_path(&parts.join("/"))))
     }
 
+    /// GET `path`'s URL into the cache. The body streams into a unique temp
+    /// file beside `path`, hashed on the way past, and is renamed into place
+    /// only once it ended and, for a content-addressed name, hashed to that
+    /// name: a truncated or corrupt transfer fails HERE with a clear message
+    /// instead of a downstream "incomplete frame" at zstd time, is never cached
+    /// as a poisoned blob, and a payload of gigabytes is never held in memory.
     pub(super) fn fetch(&self, path: &Path) -> Result<(), FetchError> {
         let url = self.url_for(path)?;
         crate::common::verbose::log(3, format!("GET {url}"));
         let agent = pkg_fetch_blob::http_agent(&url).map_err(|e| FetchError::Other(e.to_string()))?;
-        let bytes = match agent.get(&url).call() {
-            Ok(resp) => {
-                // A rebuild pulls source tarballs and payloads, which are the
-                // large fetches in this command; Content-Length is what turns
-                // the line into a percentage rather than a rising number.
-                let size = resp
-                    .header("Content-Length")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(0);
-                let label = url.rsplit('/').next().unwrap_or("").to_string();
-                let mut buf = Vec::new();
-                crate::common::progress::named_reader(label, size, resp.into_reader())
-                    .read_to_end(&mut buf)
-                    .map_err(|e| FetchError::Other(format!("read body {url}: {e}")))?;
-                buf
-            }
+        let resp = match agent.get(&url).call() {
+            Ok(resp) => resp,
             Err(ureq::Error::Status(404, _)) => return Err(FetchError::NotFound),
             Err(e) => return Err(FetchError::Other(format!("GET {url}: {e}"))),
         };
-        // A content-addressed store file (data/, provenance/, sources/,
-        // recipes/) is named by its sha256; verify the fetched bytes hash to it
-        // so a truncated or corrupt transfer fails HERE with a clear message
-        // instead of a downstream "incomplete frame" at zstd time -- and never
-        // gets cached as a poisoned blob.
-        if let Some(expected) = sha_named(path) {
-            let got = sha256_hex(&bytes);
-            if got != expected {
-                return Err(FetchError::Other(format!(
-                    "{url}: fetched {} bytes hashing to {} but the store names it {} \
-                     (truncated or corrupt transfer)",
-                    bytes.len(),
-                    abbrev(&got),
-                    abbrev(&expected)
-                )));
+        // A rebuild pulls source tarballs and payloads, which are the large
+        // fetches in this command; Content-Length is what turns the line into a
+        // percentage rather than a rising number.
+        let size = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let label = url.rsplit('/').next().unwrap_or("").to_string();
+        let (tmp, mut file) = crate::common::cache::temp_beside(path)
+            .map_err(|e| FetchError::Other(format!("cache write beside {}: {e}", path.display())))?;
+        let result = (|| {
+            let mut body = crate::common::progress::named_reader(label, size, resp.into_reader());
+            let mut hasher = Sha256::new();
+            let mut len: u64 = 0;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match body.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(FetchError::Other(format!("read body {url}: {e}"))),
+                };
+                hasher.update(&buf[..n]);
+                file.write_all(&buf[..n])
+                    .map_err(|e| FetchError::Other(format!("cache write {}: {e}", tmp.display())))?;
+                len += n as u64;
             }
+            if let Some(expected) = sha_named(path) {
+                let got = hex::encode(hasher.finalize());
+                if got != expected {
+                    return Err(FetchError::Other(format!(
+                        "{url}: fetched {len} bytes hashing to {} but the store names it {} \
+                         (truncated or corrupt transfer)",
+                        abbrev(&got),
+                        abbrev(&expected)
+                    )));
+                }
+            }
+            std::fs::rename(&tmp, path)
+                .map_err(|e| FetchError::Other(format!("cache commit {}: {e}", path.display())))
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                FetchError::Other(format!("cache dir {}: {e}", parent.display()))
-            })?;
-        }
-        // Atomic: write a sibling temp then rename, so an interrupted fetch
-        // never leaves a partial file a later run would trust.
-        let tmp = path.with_extension("fetch-tmp");
-        std::fs::write(&tmp, &bytes)
-            .map_err(|e| FetchError::Other(format!("cache write {}: {e}", tmp.display())))?;
-        std::fs::rename(&tmp, path)
-            .map_err(|e| FetchError::Other(format!("cache commit {}: {e}", path.display())))
+        result
     }
 }
 
@@ -165,67 +175,106 @@ impl Drop for FetcherGuard {
     }
 }
 
-/// If a fetcher is installed and `path` is an absent file UNDER the cache tree,
-/// fetch it. Paths outside the tree (scratch sysroot, work dir) are left to the
-/// natural filesystem read, so rebuild's non-repo reads are unaffected. A
-/// content-addressed cache entry that no longer hashes to its name (a
-/// truncated blob left by an older client) is dropped and re-fetched, so a
-/// poisoned cache self-heals rather than failing every run.
+/// Make sure the cache-tree file at `path` is present and verified, fetching
+/// it if not. Paths outside the tree (scratch sysroot, work dir), or any path
+/// with no fetcher installed, are left to the natural filesystem read.
 pub(super) fn ensure_fetched(path: &Path) -> Result<(), Error> {
-    ensure_fetched_bytes(path).map(|_| ())
+    open_fetched(path).map(|_| ())
 }
 
-/// The body of [`ensure_fetched`], handing back the bytes when the integrity
-/// check had to read them anyway.
-///
-/// A content-addressed cache entry is re-hashed on every read, which means
-/// reading it; the caller then read it a second time. That doubles the I/O of
-/// every verify, and on a package whose pinned inputs run to gigabytes --
-/// anything floored on clang or llvm -- it is the difference between seconds
-/// and minutes. Returning the bytes costs an allocation the caller was about
-/// to make regardless.
-///
-/// `None` means "not read here, read it yourself": no fetcher, a path outside
-/// the cache tree, a name that is not a content address (a pkg-meta), or a
-/// blob that was just fetched.
 pub(super) fn only_normal_components(rel: &Path) -> bool {
     rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-pub(super) fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+/// Run `f` for a path under the installed fetcher's cache tree; `None` when
+/// there is no fetcher or the path lies outside it.
+fn in_cache_tree<T>(path: &Path, f: impl FnOnce(&Fetcher) -> Result<T, Error>) -> Result<Option<T>, Error> {
     FETCHER.with(|slot| {
         let borrow = slot.borrow();
-        let Some(f) = borrow.as_ref().filter(|f| path.starts_with(&f.tree_root)) else {
+        let Some(fetcher) = borrow.as_ref().filter(|f| path.starts_with(&f.tree_root)) else {
             return Ok(None);
         };
-        if !path.strip_prefix(&f.tree_root).is_ok_and(only_normal_components) {
+        if !path.strip_prefix(&fetcher.tree_root).is_ok_and(only_normal_components) {
             return Err(prov(format!(
                 "path {} climbs out of the provenance cache root",
                 path.display()
             )));
         }
-        if path.exists() {
-            match sha_named(path) {
-                Some(expected) => match std::fs::read(path) {
-                    Ok(bytes) if sha256_hex(&bytes) == expected => return Ok(Some(bytes)),
-                    // Unreadable or no longer hashing to its own name: a
-                    // truncated blob from an older client. Drop it and refetch
-                    // rather than failing every run from here on.
-                    _ => {
-                        let _ = std::fs::remove_file(path);
-                    }
-                },
-                None => return Ok(None),
+        f(fetcher).map(Some)
+    })
+}
+
+/// Fetch `path` and open what landed. The fetch verified the bytes as they
+/// streamed; callers hash them again on read, since the file is reopened.
+fn fetch_and_open(f: &Fetcher, path: &Path) -> Result<std::fs::File, Error> {
+    f.fetch(path).map_err(|e| match e {
+        FetchError::NotFound => Error::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "not on repo server"),
+        },
+        FetchError::Other(m) => prov(m),
+    })?;
+    crate::common::cache::open_entry(path)
+        .ok_or_else(|| prov(format!("{} is not a regular file after its fetch", path.display())))
+}
+
+/// `file` rewound, if it is what `path` names: a content-addressed name must
+/// hash to itself; a named file (pkg-meta, provenance.toml) is checked by its
+/// reader against the signed record instead.
+fn verified(mut file: std::fs::File, path: &Path) -> Option<std::fs::File> {
+    use std::io::Seek;
+    if let Some(expected) = sha_named(path) {
+        let mut h = Sha256::new();
+        std::io::copy(&mut file, &mut h).ok()?;
+        if hex::encode(h.finalize()) != expected {
+            return None;
+        }
+        file.rewind().ok()?;
+    }
+    Some(file)
+}
+
+/// The cache-tree file at `path`, opened, verified and marked used, fetching
+/// it on a miss. Only a regular file at `path` itself is ever read: a symlink
+/// is never followed and a FIFO or device never opened, since either could
+/// block or never end. Anything else there -- a truncated blob from an older
+/// client, a link, a special file -- is a miss, and the fetch renames a real
+/// file over it, so a poisoned cache self-heals rather than failing every run.
+///
+/// `None` means "not ours, open it yourself": no fetcher, or a path outside
+/// the cache tree.
+pub(super) fn open_fetched(path: &Path) -> Result<Option<std::fs::File>, Error> {
+    in_cache_tree(path, |f| {
+        if let Some(file) = crate::common::cache::open_entry(path).and_then(|file| verified(file, path)) {
+            crate::common::cache::mark_used(&file);
+            return Ok(file);
+        }
+        let file = fetch_and_open(f, path)?;
+        verified(file, path).ok_or_else(|| prov(format!("{} changed after its fetch", path.display())))
+    })
+}
+
+/// [`open_fetched`], read whole. The digest is checked on the bytes in hand
+/// rather than by a second pass over the file: on a package whose pinned
+/// inputs run to gigabytes, reading every entry twice is the difference
+/// between seconds and minutes.
+pub(super) fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let read_whole = |mut file: std::fs::File| -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        sha_named(path)
+            .is_none_or(|expected| sha256_hex(&bytes) == expected)
+            .then_some(bytes)
+    };
+    in_cache_tree(path, |f| {
+        if let Some(file) = crate::common::cache::open_entry(path) {
+            crate::common::cache::mark_used(&file);
+            if let Some(bytes) = read_whole(file) {
+                return Ok(bytes);
             }
         }
-        f.fetch(path).map_err(|e| match e {
-            FetchError::NotFound => Error::Io {
-                path: path.to_path_buf(),
-                source: std::io::Error::new(std::io::ErrorKind::NotFound, "not on repo server"),
-            },
-            FetchError::Other(m) => prov(m),
-        })?;
-        Ok(None)
+        read_whole(fetch_and_open(f, path)?)
+            .ok_or_else(|| prov(format!("{} changed after its fetch", path.display())))
     })
 }
 

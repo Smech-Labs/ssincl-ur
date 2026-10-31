@@ -633,6 +633,17 @@ pub struct ProvRebuildArgs {
                 from the repo automatically, ignoring this flag."
     )]
     pub license_corpus: Option<PathBuf>,
+
+    #[arg(
+        long = "cache-size",
+        value_name = "SIZE",
+        default_value = "10G",
+        value_parser = crate::common::units::parse_size,
+        help = "What the fetch cache ($XDG_CACHE_HOME/pkg/provenance) may hold \
+                after the rebuild, least recently used trimmed first. Bytes or \
+                K/M/G/T; 0 keeps nothing"
+    )]
+    pub cache_size: u64,
 }
 
 #[derive(Args, Debug)]
