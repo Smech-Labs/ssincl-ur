@@ -345,10 +345,68 @@ pub(crate) fn walk_archive(
             result
         }
         Container::Zip => walk_zip(path, cap, limits.entries, sink),
+        Container::PlainTar if is_gem(path)? => walk_gem(path, cap, limits.entries, sink),
         Container::PlainTar => {
             walk_tar(BufReader::new(File::open(path)?), cap, limits.entries, sink)
         }
     }
+}
+
+// gem-format is the rule autobuilder-core unpacks by too, so a scan reads the tree the build sees.
+fn is_gem(path: &Path) -> Result<bool, Error> {
+    let mut archive = tar::Archive::new(BufReader::new(File::open(path)?));
+    let mut members: Vec<(String, bool)> = Vec::new();
+    for entry in archive.entries()? {
+        let entry = entry?;
+        if entry_kind(entry.header().entry_type()).is_none() {
+            continue;
+        }
+        let regular = entry.header().entry_type() == tar::EntryType::Regular;
+        let Some(name) = entry.path()?.to_str().map(str::to_string) else { return Ok(false) };
+        members.push((name, regular));
+    }
+    Ok(gem_format::is_member_set(members.iter().map(|(n, r)| (n.as_str(), *r))))
+}
+
+/// A .gem's files, walked from its data.tar.gz in that member's place; the other members are
+/// reported as they are. The entry ceiling covers both levels together.
+fn walk_gem(
+    path: &Path,
+    cap: ReadCap<'_>,
+    max_entries: usize,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
+    let mut archive = tar::Archive::new(BufReader::new(File::open(path)?));
+    let mut count = 0usize;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry_kind(entry.header().entry_type()).is_none() {
+            continue;
+        }
+        let label = entry.path()?.to_string_lossy().into_owned();
+        if label == gem_format::DATA {
+            let data = flate2::read::GzDecoder::new(&mut entry);
+            count += walk_tar_after(data, cap, max_entries, count, sink)?;
+            continue;
+        }
+        if count >= max_entries {
+            return Err(too_many_entries(max_entries));
+        }
+        let parsed_mode = entry.header().mode();
+        let size = entry.size();
+        let mut bytes = Vec::new();
+        entry.by_ref().take(cap(&label) as u64).read_to_end(&mut bytes)?;
+        let meta = EntryMeta {
+            mode: parsed_mode.as_ref().map_or(0, |m| *m),
+            mode_unparseable: parsed_mode.is_err(),
+            kind: EntryKind::Regular,
+            link_target: None,
+            size,
+        };
+        sink(label, meta, bytes)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Sparse and contiguous files are regular: the tar reader hands back their logical contents.
@@ -373,10 +431,21 @@ fn walk_tar(
     max_entries: usize,
     sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
 ) -> Result<usize, Error> {
+    walk_tar_after(reader, cap, max_entries, 0, sink)
+}
+
+/// [`walk_tar`] for a tar nested in an archive whose walk has already seen `before` entries.
+fn walk_tar_after(
+    reader: impl Read,
+    cap: ReadCap<'_>,
+    max_entries: usize,
+    before: usize,
+    sink: &mut dyn FnMut(String, EntryMeta, Vec<u8>) -> Result<(), Error>,
+) -> Result<usize, Error> {
     let mut archive = tar::Archive::new(reader);
     let mut count = 0usize;
     for (seen, entry) in archive.entries()?.enumerate() {
-        if seen >= max_entries {
+        if before + seen >= max_entries {
             return Err(too_many_entries(max_entries));
         }
         let mut entry = entry?;
@@ -1202,6 +1271,88 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1);
         assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    }
+
+    fn gem_bytes(payload: &[(&str, &[u8])], extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&tar_bytes(payload)).unwrap();
+        let data = enc.finish().unwrap();
+        let mut members: Vec<(&str, &[u8])> = vec![("metadata.gz", b"spec"), ("data.tar.gz", &data)];
+        members.extend_from_slice(extra);
+        tar_bytes(&members)
+    }
+
+    /// The scans read the tree autobuilder-core unpacks: the payload in data.tar.gz's place.
+    #[test]
+    fn a_gem_is_walked_into_its_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gem = tmp.path().join("asciidoctor-2.0.26.gem");
+        std::fs::write(
+            &gem,
+            gem_bytes(
+                &[("LICENSE", b"MIT License"), ("lib/asciidoctor.rb", b"module Asciidoctor; end")],
+                &[("checksums.yaml.gz", b"sums")],
+            ),
+        )
+        .unwrap();
+        let files = collect(&gem, tmp.path());
+        let labels: Vec<&str> = files.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["metadata.gz", "LICENSE", "lib/asciidoctor.rb", "checksums.yaml.gz"]);
+        assert_eq!(files[1].1, b"MIT License");
+        assert_eq!(files[0].1, b"spec");
+    }
+
+    #[test]
+    fn a_gem_payload_keeps_its_entry_metadata_and_the_read_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gem = tmp.path().join("x.gem");
+        let big = vec![b'x'; 64];
+        std::fs::write(&gem, gem_bytes(&[("bin/x", &big)], &[])).unwrap();
+        let mut seen = Vec::new();
+        walk_archive(&gem, tmp.path(), &|_| 8, LIMITS, &mut |label, meta, bytes| {
+            seen.push((label, meta.kind, meta.size, bytes.len()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            [("metadata.gz".to_string(), EntryKind::Regular, 4, 4), ("bin/x".to_string(), EntryKind::Regular, 64, 8)]
+        );
+    }
+
+    #[test]
+    fn a_gem_payload_counts_against_the_entry_ceiling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gem = tmp.path().join("x.gem");
+        std::fs::write(&gem, gem_bytes(&[("a", b"1"), ("b", b"2"), ("c", b"3")], &[])).unwrap();
+        let limits = WalkLimits { entries: 3, ..LIMITS };
+        let err = walk_archive(&gem, tmp.path(), &license_read_cap, limits, &mut |_, _, _| Ok(())).unwrap_err();
+        assert!(err.to_string().contains("more than 3 entries"), "{err}");
+        let limits = WalkLimits { entries: 4, ..LIMITS };
+        let n = walk_archive(&gem, tmp.path(), &license_read_cap, limits, &mut |_, _, _| Ok(())).unwrap();
+        assert_eq!(n, 4);
+    }
+
+    /// A plain tar that only resembles a gem keeps its data.tar.gz as a file.
+    #[test]
+    fn a_near_gem_tar_is_walked_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("t.tar");
+        std::fs::write(
+            &tarball,
+            tar_bytes(&[("metadata.gz", b"m"), ("data.tar.gz", b"d"), ("README", b"r")]),
+        )
+        .unwrap();
+        let labels: Vec<String> = collect(&tarball, tmp.path()).into_iter().map(|(l, _)| l).collect();
+        assert_eq!(labels, ["metadata.gz", "data.tar.gz", "README"]);
+    }
+
+    #[test]
+    fn a_gem_with_a_corrupt_payload_fails_without_panicking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gem = tmp.path().join("x.gem");
+        std::fs::write(&gem, tar_bytes(&[("metadata.gz", b"m"), ("data.tar.gz", b"not gzip")])).unwrap();
+        assert!(for_each_archive_file(&gem, tmp.path(), &mut |_, _| Ok(())).is_err());
     }
 
     #[test]

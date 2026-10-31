@@ -98,6 +98,9 @@ bzip2 = "0.4"
 # download), and the scan gate fails closed on anything it cannot
 # enumerate. Same pin and features as autobuilder-core's unpack stack.
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# What a .gem is, shared with autobuilder-core's unpack so the scans walk
+# the tree the build sees. Workspace leaf, no dependencies.
+gem-format = { path = "../gem-format" }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 # recipe_lint L12: validate [recipe].license_hint as a real SPDX
 # expression at authoring time. Same pin as autobuilder-license /

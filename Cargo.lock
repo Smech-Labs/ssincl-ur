@@ -1368,6 +1368,7 @@ dependencies = [
  "dispatch-token",
  "ed25519-dalek",
  "flate2",
+ "gem-format",
  "hex",
  "libc",
  "lzma-rs",
