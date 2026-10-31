@@ -6,7 +6,8 @@
 //!
 //!   1. [`prune`] drops entries that should simply not ship -- the
 //!      built-in [`DEFAULT_PRUNE`] turds (`.packlist`, `perllocal.pod`,
-//!      libtool `.la` archives, the generated info `dir` index) plus
+//!      libtool `.la` archives, the generated info `dir` index, rubygems'
+//!      extension build logs) plus
 //!      the recipe's own `[package] exclude` globs. A dropped entry
 //!      leaves both the manifest file table and the payload (the
 //!      payload is built from the entry list). This is the `%exclude`
@@ -64,6 +65,8 @@ pub const DEFAULT_PRUNE: &[&str] = &[
     "**/perllocal.pod",    // ExtUtils per-install registration pod
     "**/*.la",             // libtool archives: leak build paths/RPATHs; modern linking uses .pc/.so
     "/usr/share/info/dir", // generated info index; conflicts across texinfo packages
+    "**/extensions/**/gem_make.out", // rubygems extension build log; names a per-run temp dir
+    "**/extensions/**/mkmf.log",     // mkmf configure log beside it, same leak
 ];
 
 /// One row of the policy gate: a glob with a stable code and an
@@ -742,6 +745,28 @@ mod tests {
             ..Default::default()
         })]));
         assert_eq!(codes(&v), vec!["usr-local"]);
+    }
+
+    #[test]
+    fn default_prune_drops_gem_extension_build_logs_only() {
+        let ext = "/usr/lib/ruby/gems/4.0.0/extensions/x86_64-linux/4.0.0/json-2.15.2";
+        let mut m = pkg(vec![
+            reg(&format!("{ext}/gem.build_complete")),
+            reg(&format!("{ext}/gem_make.out")),
+            reg(&format!("{ext}/json/ext/parser.so")),
+            reg(&format!("{ext}/mkmf.log")),
+            reg("/usr/lib/ruby/gems/4.0.0/gems/json-2.15.2/ext/json/ext/parser/extconf.rb"),
+        ]);
+        let dropped = prune(&mut m, &[]);
+        assert_eq!(dropped, vec![format!("{ext}/gem_make.out"), format!("{ext}/mkmf.log")]);
+        assert_eq!(
+            paths(&m),
+            vec![
+                format!("{ext}/gem.build_complete"),
+                format!("{ext}/json/ext/parser.so"),
+                "/usr/lib/ruby/gems/4.0.0/gems/json-2.15.2/ext/json/ext/parser/extconf.rb".to_string(),
+            ]
+        );
     }
 
     #[test]
