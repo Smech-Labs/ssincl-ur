@@ -2168,6 +2168,11 @@ a.act:hover { border-color: var(--fg-mute); }
 /* Scan-evidence modal: windowed snippet tabs, one panel at a time.
    Tall on purpose -- the snippet is the work surface. */
 .modal-scan-detail { width: 75vw; height: 100%; }
+/* Another page in a dialog (a proposal's CVE group or malware scan):
+   closing it is the way back to the proposal. */
+.modal-page { width: 85vw; height: 100%; }
+.modal-page-full { margin: 0.4em 1.5em 0; font-size: 0.9em; }
+.modal-page-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 1.5em 1em; }
 .scan-detail-body {
   flex: 1;
   min-height: 0;

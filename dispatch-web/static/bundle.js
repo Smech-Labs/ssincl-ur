@@ -10377,6 +10377,48 @@
     ];
   }
 
+  // Another page's content in a dialog over this one, so closing it is the
+  // way back. A decision made inside re-renders the page under it, and the
+  // dialog with it (see route). A plain or modified click on the link
+  // itself still opens the page.
+  const pageModalRefreshers = new Set();
+  function pageModal(title, href, build) {
+    const body = h("div", { class: "modal-page-body" });
+    const refresh = async () => {
+      let node;
+      try {
+        node = await build();
+      } catch (e) {
+        node = renderError(e);
+      }
+      const y = body.scrollTop;
+      clear(body);
+      body.appendChild(node);
+      body.scrollTop = y;
+    };
+    const shell = dialogShell(title, () => pageModalRefreshers.delete(refresh), { cls: "modal-page", bare: true, anchored: false });
+    shell.dialog.appendChild(h("p", { class: "modal-page-full" }, h("a", { href }, "open as a page")));
+    shell.dialog.appendChild(body);
+    body.appendChild(renderLoading());
+    pageModalRefreshers.add(refresh);
+    refresh();
+  }
+  function pageModalLink(label, title, href, build) {
+    return h(
+      "a",
+      {
+        href,
+        title: `${title} (opens over this page)`,
+        onclick: (ev) => {
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button === 1) return;
+          ev.preventDefault();
+          pageModal(title, href, build);
+        },
+      },
+      label,
+    );
+  }
+
   function review5Row(title, dispo, state, detail, freeform) {
     return h(
       "tr",
@@ -10620,7 +10662,9 @@
       cveState = h("span", { class: "empty" }, "not scanned");
     } else {
       cveState = cveStatusBadge(g.status);
-      cveDetail = h("a", { href: `#/cve/groups/${encodeURIComponent(g.id)}` }, "group");
+      cveDetail = pageModalLink("group", `CVE group: ${g.source_name} ${g.version}`, `#/cve/groups/${encodeURIComponent(g.id)}`, async () =>
+        h("div", { class: "cve-page" }, renderCveGroupDetail(await apiGet(`/cve/v1/groups/${encodeURIComponent(g.id)}`))),
+      );
       if (g.status === "Clean" && (g.coverage === "Unmapped" || g.coverage === "Untracked")) {
         cveState = cveCoverageBadge(g.coverage);
         cveFree = h("span", { class: "muted", title: CVE_COVERAGE[g.coverage] }, "no CVE data for this package");
@@ -10673,10 +10717,8 @@
       );
     } else {
       malState = malStatusBadge(ms.status);
-      malDetail = h(
-        "a",
-        { href: `#/malware/scans/${encodeURIComponent(ms.id)}` },
-        "scan",
+      malDetail = pageModalLink("scan", `malware scan: ${t.name}`, `#/malware/scans/${encodeURIComponent(ms.id)}`, async () =>
+        renderMalwareScanDetail(await apiGet(`/malware/v1/scans/${encodeURIComponent(ms.id)}`)),
       );
       // What is still open after waivers, not what the scan recorded --
       // this line stands next to a promote button, and the gate answers
@@ -19127,6 +19169,7 @@
     main.appendChild(view);
     paintedGen = gen;
     sweepDetached();
+    for (const refresh of pageModalRefreshers) refresh();
     if (keepScroll || soft) window.scrollTo(0, y);
     const af = main.querySelector("[autofocus]");
     if (af) af.focus();

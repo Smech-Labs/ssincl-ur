@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveKeySuggestions, cveBasisSuggestions };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveKeySuggestions, cveBasisSuggestions, pageModalLink };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -321,6 +321,23 @@ async function main() {
   }
 
   const d = win.__dw;
+  {
+    let builds = 0;
+    const link = d.pageModalLink("group", "CVE group: zlib 1.3.1", "#/cve/groups/X", async () => win.document.createElement("p").appendChild(win.document.createTextNode(`built ${++builds}`)).parentNode);
+    win.document.body.appendChild(link);
+    link.click();
+    await settle();
+    const dlg = win.document.querySelectorAll(".modal-page");
+    check(dlg.length === 1, `page modal: ${dlg.length} dialogs open, want 1`);
+    check(dlg.length && dlg[0].textContent.includes("built 1"), "page modal: the content was not built");
+    check(dlg.length && dlg[0].querySelectorAll("a").some((a) => a.getAttribute("href") === "#/cve/groups/X"), "page modal: no open-as-a-page link");
+    await d.route({ keepScroll: true });
+    await settle();
+    check(win.document.querySelectorAll(".modal-page").some((m) => m.textContent.includes("built 2")), "page modal: a re-render did not refresh it");
+    win.document.dispatchEvent(Object.assign(new win.Event("keydown"), { key: "Escape" }));
+    check(!win.document.querySelectorAll(".modal-page").length, "page modal: Escape did not close it");
+    link.remove();
+  }
   const noid = d.explainSpec(
     d.parseGateRefusal({
       field: "cve_groups",
