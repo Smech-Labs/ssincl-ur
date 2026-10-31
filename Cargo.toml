@@ -13,6 +13,7 @@ members = [
     "autobuilder-probe-autotools",
     "autobuilder-probe-cargo",
     "autobuilder-probe-cmake",
+    "autobuilder-probe-gem",
     "autobuilder-probe-go",
     "autobuilder-probe-gradle",
     "autobuilder-probe-make",
