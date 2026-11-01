@@ -876,6 +876,9 @@ mod tests {
 
     fn cfg_with(pkg: PathBuf) -> ComposeConfig {
         ComposeConfig {
+            // Beside the stub, in its temp dir: the default is the empty
+            // path, which would put the repos.d tree in the crate directory.
+            repos_dir_root: pkg.with_file_name("compose-repos.d"),
             pkg_binary: pkg,
             ..ComposeConfig::default()
         }
@@ -1131,6 +1134,8 @@ EOF"#,
   *--help*) echo '      --sbom <FORMAT>'; exit 0 ;;
 esac
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+# The --version probe has no --output; recording it would land in the cwd.
+[ -n "$out" ] || exit 0
 printf '%s\n' "$*" > "$(dirname "$out")/argv"
 touch "$out" "$out.spdx.json" "$out.cdx.json" "$out.licenses.json"
 exit 0"#,
@@ -1220,6 +1225,8 @@ exit 0"#,
   *--help*) echo '      --sbom <FORMAT>'; exit 0 ;;
 esac
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+# The --version probe has no --output; recording it would land in the cwd.
+[ -n "$out" ] || exit 0
 printf '%s\n' "$*" > "$(dirname "$out")/argv"
 touch "$out"
 exit 0"#,
