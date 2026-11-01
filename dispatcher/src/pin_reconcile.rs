@@ -330,8 +330,8 @@ pub(crate) fn advance_pins(
 }
 
 /// Read the repo's built N-V-Rs from `metadata/archive.json` -- the FULL
-/// published history (its `pkgs/` target keys), which is the authority for
-/// "what has this repo built". Under the current/archive split, `targets.json`
+/// published history (its `pkgs/` target keys) less evicted builds, which is
+/// the authority for "what has this repo built". Under the current/archive split, `targets.json`
 /// carries only the pinned CURRENT set, so it is NOT the built set; archive.json
 /// is. Reads our OWN repo, so no signature verification -- just the keys.
 ///
@@ -360,7 +360,11 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
             message: format!("{}: no targets object", path.display()),
         });
     };
-    for key in targets.keys() {
+    for (key, target) in targets {
+        // An evicted build's payload is gone: pinning it would serve a 404.
+        if target.pointer(&format!("/custom/{}", repo_layout::TARGET_CUSTOM_EVICTED)).is_some() {
+            continue;
+        }
         if let Some(t) = repo_layout::parse_pkgs_target_key(key) {
             if let Ok(rel) = t.release.parse::<u32>() {
                 out.entry(t.name).or_default().insert((t.version, rel));
@@ -1123,6 +1127,26 @@ mod tests {
         assert!(b["acl"].contains(&("2.3.2".to_string(), 7)));
         assert!(b["attr"].contains(&("2.5.2".to_string(), 3)));
         assert!(!b.contains_key("provisional_pins.json"));
+    }
+
+    #[test]
+    fn built_nvrs_leaves_out_an_evicted_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("metadata")).unwrap();
+        let doc = serde_json::json!({
+            "schema": 1,
+            "targets": {
+                "pkgs/acl/bin/2.3.2/6/x86_64/pkg-meta": {"custom": {"evicted": "2026-10-31T00:00:00Z"}},
+                "pkgs/acl/bin/2.3.2/7/x86_64/pkg-meta": {"custom": {"payload_size": 1}},
+            }
+        });
+        std::fs::write(
+            tmp.path().join(repo_server::ARCHIVE_FILE),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let b = built_nvrs(tmp.path()).unwrap();
+        assert_eq!(b["acl"], [("2.3.2".to_string(), 7)].into());
     }
 
     #[test]
