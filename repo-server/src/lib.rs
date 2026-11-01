@@ -186,6 +186,10 @@ pub struct ValidateReport {
     /// Record-rooted auxiliary stores: `recipes/`, `license-refs/`,
     /// `policies/`. Empty vectors when a store has no directory yet.
     pub aux_stores: Vec<AuxStoreReport>,
+    /// For orphan `data/` and `provenance/` blobs, what still describes each:
+    /// an evicted pkg-meta, a record's output or input, or for a record the
+    /// build it attests. A blob nothing on disk names has no entry.
+    pub orphan_labels: BTreeMap<String, String>,
     /// Whether [`RESOLVE_INDEX_FILE`] agrees with the manifests it summarizes.
     /// `None` for a repo that publishes no index (it predates one, or has
     /// never rolled). See [`ResolveIndexCheck`].
@@ -300,6 +304,18 @@ pub struct GcStore {
     pub reap_bytes: u64,
     pub young: usize,
     pub held: usize,
+    /// What `reap` counts, one per blob, so a plan can say what it deletes.
+    pub items: Vec<GcItem>,
+}
+
+/// One blob gc deletes (or, in a plan, would).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GcItem {
+    pub sha256: String,
+    pub size: u64,
+    /// What still describes it, when anything does: an evicted pkg-meta, a
+    /// record's output or input, or for a record the build it attests.
+    pub label: Option<String>,
 }
 
 impl GcStats {
@@ -659,6 +675,7 @@ impl Repo {
             })?,
         ];
 
+        let orphan_labels = orphan_labels(&manifests, &parsed, &orphan_blobs, &orphan_records);
         Ok(ValidateReport {
             manifests: manifests.len(),
             evicted_manifests,
@@ -680,6 +697,7 @@ impl Repo {
             orphan_sources,
             missing_sources,
             aux_stores,
+            orphan_labels,
             resolve_index: self.check_resolve_index(),
         })
     }
@@ -1122,7 +1140,7 @@ impl Repo {
         for (name, orphans) in short {
             let mut t = store(name);
             for orphan in orphans {
-                reap_orphan(orphan, now, min_age, delete, &mut t)?;
+                reap_orphan(orphan, now, min_age, delete, &report.orphan_labels, &mut t)?;
             }
             stores.push(t);
         }
@@ -1136,7 +1154,7 @@ impl Repo {
                 records.held += 1;
                 continue;
             }
-            reap_orphan(orphan, now, min_age, delete, &mut records)?;
+            reap_orphan(orphan, now, min_age, delete, &report.orphan_labels, &mut records)?;
         }
         stores.push(records);
         Ok(stores)
@@ -1384,6 +1402,56 @@ fn ensure_signer_enrolled_if_rooted(root: &Path, signer: &pkg_tuf::Signer) -> Re
 
 /// `name/subpkg/version/release/arch` -- the coordinate used to match a
 /// record `[[output]]` against a published pkg-meta.
+/// Names for the orphans gc would reap, from whatever on disk still mentions
+/// them. First found wins, most specific first: a pkg-meta (only an evicted one
+/// can name an orphan payload), then a record's outputs, then its inputs.
+fn orphan_labels(
+    manifests: &[(PathBuf, Manifest)],
+    records: &[(PathBuf, pkg_format::provenance::Record)],
+    orphan_blobs: &[OrphanBlob],
+    orphan_records: &[OrphanBlob],
+) -> BTreeMap<String, String> {
+    let wanted: BTreeSet<&str> = orphan_blobs.iter().map(|b| b.sha256.as_str()).collect();
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut name = |sha: &str, label: String| {
+        if wanted.contains(sha) {
+            out.entry(sha.to_string()).or_insert(label);
+        }
+    };
+    for (_, m) in manifests {
+        let p = &m.package;
+        name(&m.payload.sha256, format!("{}/{} {}-{} {}, evicted", p.name, p.subpkg, p.version, p.release, p.arch));
+    }
+    for (_, rec) in records {
+        for o in &rec.output {
+            name(
+                &o.payload_sha256,
+                format!("{}/{} {}-{} {}, retracted", o.name, o.subpkg, o.version, o.release, o.arch),
+            );
+        }
+    }
+    for (_, rec) in records {
+        for i in &rec.input {
+            name(
+                &i.payload_sha256,
+                format!(
+                    "{}/{} {}-{} {} from {}, an input of {} {}-{}",
+                    i.name, i.subpkg, i.version, i.release, i.arch, i.repo, rec.recipe.name, rec.recipe.version, rec.recipe.release
+                ),
+            );
+        }
+    }
+    let orphan_records: BTreeSet<&str> = orphan_records.iter().map(|b| b.sha256.as_str()).collect();
+    for (path, rec) in records {
+        let Some(sha) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if orphan_records.contains(sha) {
+            let r = &rec.recipe;
+            out.insert(sha.to_string(), format!("record of {} {}-{}, build {}", r.name, r.version, r.release, rec.buildroot.build_id));
+        }
+    }
+    out
+}
+
 fn pkg_coord(name: &str, subpkg: &str, version: &str, release: u32, arch: &str) -> String {
     format!("{name}/{subpkg}/{version}/{release}/{arch}")
 }
@@ -1421,6 +1489,7 @@ fn reap_orphan(
     now: SystemTime,
     min_age: Duration,
     delete: bool,
+    labels: &BTreeMap<String, String>,
     tally: &mut GcStore,
 ) -> Result<(), Error> {
     let age = now
@@ -1438,6 +1507,11 @@ fn reap_orphan(
     }
     tally.reap += 1;
     tally.reap_bytes = tally.reap_bytes.saturating_add(orphan.size);
+    tally.items.push(GcItem {
+        sha256: orphan.sha256.clone(),
+        size: orphan.size,
+        label: labels.get(&orphan.sha256).cloned(),
+    });
     Ok(())
 }
 

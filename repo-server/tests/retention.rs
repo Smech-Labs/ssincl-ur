@@ -348,3 +348,27 @@ fn current_inputs_name_only_the_asked_repos() {
     let inputs = f.repo.current_inputs(&["Sandcastle-Base"]).unwrap();
     assert_eq!(inputs, ["b1".to_string()].into());
 }
+
+#[test]
+fn a_gc_plan_names_what_it_would_reap() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    f.publish("xz", "5", 1, OLD_KEY, &[("bin", b"x1")], &[("zlib", "1.3", 2)]);
+    f.publish("xz", "5", 2, OLD_KEY, &[("bin", b"x2")], &[("zlib", "1.3", 2), ("xz", "5", 2)]);
+    f.attest(("xz", "5", 1), &["bin"], 1, "Buildroot-6.4", &[]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    f.repo.retract_package_nvra(&f.signer, "xz", "5", 1, "x86_64").unwrap();
+
+    let plan = f.repo.gc_plan(Duration::ZERO).unwrap();
+    let labels = |store: &str| -> Vec<String> {
+        let s = plan.iter().find(|s| s.store == store).unwrap();
+        assert_eq!(s.items.len(), s.reap, "{store}: one item per reaped blob");
+        s.items.iter().map(|i| i.label.clone().unwrap_or_else(|| format!("? {}", i.sha256))).collect()
+    };
+    let mut data = labels("data");
+    data.sort();
+    assert_eq!(data[1], "zlib/bin 1.3-1 x86_64, evicted");
+    assert!(data[0].starts_with("? "), "a retracted payload no record lists has no name: {data:?}");
+    assert_eq!(labels("provenance"), ["record of xz 5-1, build xz-1"]);
+}
