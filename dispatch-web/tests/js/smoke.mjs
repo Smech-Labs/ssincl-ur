@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinState, renderCveGroups };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -357,6 +357,14 @@ async function main() {
   pinMap.pins = new Map([["zlib", new Map([["1.3.2", ["Sandcastle/Common"]]])], ["openssl", new Map([["3.0.7", ["Sandcastle/Base"]]])]]);
   check(d.cvePinState("zlib", "1.3.1", pinMap) === "old" && d.cvePinState("openssl", "3.0.7", pinMap) === "pinned", "pin state");
   check(d.cvePinState("ourtool", "0.1", pinMap) === null, "an unpinned name has no pin state");
+  const brPins = d.cvePinMap([
+    { name: "libxml2", version: "2.15.4", pinnedIn: ["Sandcastle/Common"] },
+    { name: "libxml2", version: "2.15.3", pinnedIn: ["Buildroot-2.5"] },
+    { name: "gcc", version: "15.2", pinnedIn: ["Buildroot-7.4"] },
+  ]);
+  const brMap = Object.assign(new Map(), { pins: brPins });
+  check(d.cvePinState("libxml2", "2.15.4", brMap) === "pinned" && d.cvePinState("libxml2", "2.15.3", brMap) === "old", "a buildroot pin is not a current version");
+  check(d.cvePinState("gcc", "15.2", brMap) === null, "a buildroot-only pin has no pin state");
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;

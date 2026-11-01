@@ -13729,16 +13729,13 @@
   // the package. Best-effort: returns an empty map if the repo read fails.
   async function cveBuildPkgMap() {
     const map = new Map();
-    // name -> {version -> repos pinning it}; a name absent here has no pin.
     map.pins = new Map();
     try {
       const res = await fetchPackages(null);
       if (!res.ok) return map;
-      for (const b of flattenBuilds(res.data.packages)) {
-        if (b.pinnedIn.length) {
-          if (!map.pins.has(b.name)) map.pins.set(b.name, new Map());
-          map.pins.get(b.name).set(b.version, b.pinnedIn);
-        }
+      const builds = flattenBuilds(res.data.packages);
+      map.pins = cvePinMap(builds);
+      for (const b of builds) {
         const key = `${b.name}@${b.version}`;
         const prev = map.get(key);
         if (!prev || cmpNvr(b.version, b.release, prev.version, prev.release) > 0) {
@@ -13749,6 +13746,19 @@
       // best-effort; rows fall back to an unlinked n-v label
     }
     return map;
+  }
+  // name -> {version -> stream repos pinning it}; a name absent here has no
+  // pin. A Buildroot-<g>.<r> pin is a frozen build floor, not a shipped
+  // version.
+  function cvePinMap(builds) {
+    const pins = new Map();
+    for (const b of builds) {
+      const streams = b.pinnedIn.filter((r) => !r.startsWith("Buildroot-"));
+      if (!streams.length) continue;
+      if (!pins.has(b.name)) pins.set(b.name, new Map());
+      pins.get(b.name).set(b.version, streams);
+    }
+    return pins;
   }
   // "pinned" when a repo pins this version, "old" when the name is pinned at
   // another one, null when nothing says (unpublished, or no pin map).
