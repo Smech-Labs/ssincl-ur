@@ -269,9 +269,13 @@ pub mod fuzz {
   transaction is in flight (an unreadable staging area, a plan it cannot
   parse) it errors rather than silently falling back to the raw tree.
   A commit can also start, settle or be retired while the reader is walking
-  `installed/`; the reader stamps the staging area (its ctime plus each
-  transaction's plan and marker) before and after, and takes the read again
-  if the stamp moved, a bounded number of times. A manifest or directory that
+  `installed/`; the reader stamps the staging area (its ctime plus, for each
+  transaction, its directory's ctime and whether it holds a plan and a
+  marker) before and after, and takes the read again if the stamp moved, a
+  bounded number of times. The flags alone repeat: a transaction that has not
+  written its plan yet and one that retire is tearing down both have neither,
+  so a whole commit fits between two equal sets of flags. Every write or
+  unlink in a transaction directory moves its ctime. A manifest or directory that
   vanishes mid-walk is a commit in flight and counts as absent: the overlay
   replays that transaction back to its pre-state either way.
 - **History readers tolerate a settle or a prune under them.** `history`
