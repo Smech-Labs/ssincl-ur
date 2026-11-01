@@ -548,6 +548,8 @@ impl Rollback {
             }
             let (state, colour) = if r.complete() {
                 ("whole", term::GREEN)
+            } else if r.evicted() {
+                ("evicted", term::GREY)
             } else if r.archived() {
                 ("incomplete", term::RED)
             } else {

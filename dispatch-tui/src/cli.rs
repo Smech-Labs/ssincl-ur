@@ -5,6 +5,7 @@ use crate::ops::compare;
 use crate::ops::gc;
 use crate::ops::key::{self, Need};
 use crate::ops::maint::{self, Action};
+use crate::ops::retain;
 use crate::ops::retract::{self, Nvra, Scope};
 use crate::ops::services;
 use crate::ops::topology;
@@ -96,6 +97,15 @@ usage: dispatch-tui [--root PATH] [<command>]
                         retraction left behind, once older than the min-age
                         (default 24h, floor 1h). A retraction restarts its
                         payload's age. Prints the plan and stops unless --yes.
+  retain <repo> [--signed-before-root N] [--before YYYY-MM-DD]
+         [--no-provenance] [--buildroot-below G] [--superseded]
+         [--keep K] [--budget <N>G|<N>builds]
+                        plan a payload eviction pass: whole superseded builds
+                        matching every selector, oldest first, never the
+                        current build, the newest K superseded per name
+                        (default 2) or an input of another repo's current
+                        build, up to the budget (default 50G). --yes marks
+                        them evicted in one roll; the next gc frees them.
   version
 
 Every maintenance verb prints its plan and stops. Add --yes to run it, and
@@ -148,6 +158,7 @@ pub fn run(
         "seal" => seal_cmd(api.as_layout(), rest, io),
         "retract-missing" => retract_missing(api.as_layout(), layout, rest, io),
         "gc" => gc_cmd(layout, rest, io),
+        "retain" => retain_cmd(api.as_layout(), layout, rest, io),
         "compare" => compare_rounds(layout, rest, io),
         "bless" => bless_generation(api, layout, rest, io),
         "maint" => maint_list(api, io),
@@ -657,10 +668,11 @@ fn verify(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
 
     let c = &report.counts;
     outln!(io, 
-        "\n{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files, in {:.1}s",
+        "\n{} roots, {} manifests ({} hash-pinned, {} evicted), {} payloads, {}, {} files, in {:.1}s",
         c.roots,
         c.manifests,
         c.pinned,
+        c.evicted,
         c.payloads,
         human(c.payload_bytes),
         c.files,
@@ -1227,6 +1239,181 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
             ExitCode::FAILURE
         }
     }
+}
+
+fn retain_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
+    let f = match parse_flags(
+        "retain",
+        rest,
+        &["--yes", "--no-provenance", "--superseded"],
+        &[
+            ("--signed-before-root", "a root version"),
+            ("--before", "a date"),
+            ("--buildroot-below", "a generation"),
+            ("--keep", "a count"),
+            ("--budget", "a size or build count"),
+        ],
+    ) {
+        Ok(f) => f,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let [repo] = f.positional.as_slice() else {
+        errln!(io, "dispatch-tui: retain needs <repo> and a selector; see --help");
+        return ExitCode::FAILURE;
+    };
+    let ask = match retain_ask(&f) {
+        Ok(a) => a,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let plan = match topology::read(layout).and_then(|topo| retain::plan(&topo, layout, repo, &ask)) {
+        Ok(p) => p,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_retain_plan(&plan, io);
+    if plan.plan.builds.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    if !f.has("--yes") {
+        outln!(io, "\nnothing done. add --yes to run it.");
+        return ExitCode::SUCCESS;
+    }
+    let seed = match api.snapshot().and_then(|s| retract::seed_path(&s, repo)) {
+        Ok(s) => s,
+        Err(e) => {
+            errln!(io, "dispatch-tui: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match retain::apply(&plan, &seed) {
+        Ok(out) => {
+            outln!(
+                io,
+                "retain {}: evicted {} pkg-meta key(s) of {} build(s){}. Run `dispatch-tui gc {}` \
+                 once the min-age has passed to free the payloads.",
+                plan.repo,
+                out.evicted_keys.len(),
+                plan.plan.builds.len(),
+                if out.already_evicted > 0 {
+                    format!(", {} already evicted", out.already_evicted)
+                } else {
+                    String::new()
+                },
+                plan.repo
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            errln!(io, "dispatch-tui: retain {}: {e}", plan.repo);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn retain_ask(f: &Flags) -> Result<retain::Ask, String> {
+    fn number<T: std::str::FromStr>(f: &Flags, flag: &str) -> Result<Option<T>, String> {
+        f.value(flag)
+            .map(|v| v.parse().map_err(|_| format!("{flag} '{v}' is not a number")))
+            .transpose()
+    }
+    Ok(retain::Ask {
+        signed_before_root: number(f, "--signed-before-root")?,
+        before: f.value("--before").map(retain::parse_date).transpose().map_err(|e| e.to_string())?,
+        no_provenance: f.has("--no-provenance"),
+        buildroot_below: number(f, "--buildroot-below")?,
+        keep: number(f, "--keep")?.unwrap_or(retain::DEFAULT_KEEP),
+        budget: f
+            .value("--budget")
+            .map(retain::parse_budget)
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
+        superseded: f.has("--superseded"),
+    })
+}
+
+fn print_retain_plan(plan: &retain::Plan, io: &mut Io) {
+    let ask = &plan.ask;
+    let mut what = Vec::new();
+    if let Some(n) = ask.signed_before_root {
+        let short: Vec<String> = plan.keys.iter().map(|k| format!("{}...", &k[..k.len().min(8)])).collect();
+        what.push(format!("signed by a key only roots before {n} enroll ({})", short.join(", ")));
+    }
+    if let Some(t) = ask.before {
+        what.push(format!("published before {}", day(t)));
+    }
+    if ask.no_provenance {
+        what.push("no provenance record".to_string());
+    }
+    if let Some(g) = ask.buildroot_below {
+        what.push(format!("built on Buildroot below {g}"));
+    }
+    if what.is_empty() {
+        what.push("every superseded build".to_string());
+    }
+    let budget = match ask.budget {
+        retain::Budget::Bytes(b) => human(b),
+        retain::Budget::Builds(n) => format!("{n} builds"),
+    };
+    let p = &plan.plan;
+    outln!(io, "retain {}: {}; keep {}, budget {budget}", plan.repo, what.join(", "), ask.keep);
+    outln!(
+        io,
+        "  matched {} superseded build(s); kept {} as the newest {} of their name, {} as inputs of \
+         another repo's current build ({} payload(s) guarded)",
+        p.matched,
+        p.kept_newest,
+        ask.keep,
+        p.kept_protected,
+        plan.protected
+    );
+    if p.already_evicted > 0 {
+        outln!(io, "  {} build(s) already evicted", p.already_evicted);
+    }
+    let (Some(first), Some(last)) = (p.builds.first(), p.builds.last()) else {
+        outln!(io, "  nothing to evict");
+        return;
+    };
+    outln!(
+        io,
+        "  evicts {} build(s) published {} to {}; the next gc frees {} in {} blob(s)",
+        p.builds.len(),
+        day(first.published),
+        day(last.published),
+        human(p.frees_bytes),
+        p.frees_blobs
+    );
+    if p.over_budget > 0 {
+        outln!(io, "  {} more build(s) are past the budget and wait for a later pass", p.over_budget);
+    }
+    let mut largest: Vec<&repo_server::PlannedBuild> = p.builds.iter().collect();
+    largest.sort_by_key(|b| std::cmp::Reverse(b.frees_bytes));
+    outln!(io, "  largest:");
+    for b in largest.iter().take(15) {
+        outln!(io, "    {:<40} {:>8}  {}", b.build.to_string(), human(b.frees_bytes), day(b.published));
+    }
+    if largest.len() > 15 {
+        outln!(io, "    ... {} more", largest.len() - 15);
+    }
+    outln!(
+        io,
+        "  - one roll: archive.json marks every subpackage of each build evicted; \
+         pkg-meta, stubs and records stay"
+    );
+    outln!(io, "  - re-signs targets, snapshot and timestamp with the repo's gated seed");
+    outln!(io, "  - takes the repo lock every publish takes, so the daemon can stay up");
+}
+
+fn day(t: std::time::SystemTime) -> String {
+    pkg_tuf::format_expires(t)[..10].to_string()
 }
 
 fn gc_store_line(s: &gc::Store, hours: u64) -> Option<String> {

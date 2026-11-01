@@ -32,6 +32,8 @@ fixed-point = { path = "../fixed-point" }
 pkg-payload = { path = "../pkg-payload" }
 # Retract and gc under the dispatcher's own repo lock, not a second writer.
 repo-server = { path = "../repo-server" }
+# The evicted target custom key, the one contract retain and verify read.
+repo-layout = { path = "../repo-layout" }
 # The rollback commit, through the same guarded private index promotions use.
 registry-git = { path = "../registry-git" }
 sha2 = { workspace = true }

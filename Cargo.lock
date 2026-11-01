@@ -1460,6 +1460,7 @@ dependencies = [
  "pkg-sign",
  "pkg-tuf",
  "registry-git",
+ "repo-layout",
  "repo-server",
  "rustix",
  "serde",

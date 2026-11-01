@@ -526,7 +526,7 @@ fn verify_presets_and_a_clean_empty_deployment() {
     for preset in [&["verify"][..], &["verify", "quick"], &["verify", "pins"], &["verify", "full", "--contents"]] {
         let r = run(preset, &api, &l);
         assert!(r.ok(), "{preset:?}: {}", r.err);
-        assert!(r.out.starts_with("\n0 roots, 0 manifests (0 hash-pinned), 0 payloads, 0.0B, 0 files"), "{}", r.out);
+        assert!(r.out.starts_with("\n0 roots, 0 manifests (0 hash-pinned, 0 evicted), 0 payloads, 0.0B, 0 files"), "{}", r.out);
         assert!(r.out.ends_with("clean\n"), "{}", r.out);
     }
 }

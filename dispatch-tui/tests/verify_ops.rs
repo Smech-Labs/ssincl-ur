@@ -573,6 +573,25 @@ fn a_manifest_signed_by_a_retired_clerk_still_verifies() {
     assert_eq!(report.repos[0].counts.manifests, 2);
 }
 
+#[test]
+fn an_evicted_build_needs_no_payload() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let (old, _) = repo.publish("zstd", b"zstd binary", repo.seed);
+    let new = repo.publish("xz", b"xz binary", repo.seed);
+    let archive = serde_json::to_vec(&serde_json::json!({"schema": 1, "targets": {
+        &old: {"length": 1, "hashes": {"sha256": "00"}, "custom": {"evicted": "2026-10-31T00:00:00Z"}},
+    }}))
+    .unwrap();
+    std::fs::write(repo.root.join("metadata/archive.json"), &archive).unwrap();
+    std::fs::remove_file(repo.blob(&repo.manifest(&old).payload.sha256)).unwrap();
+    repo.roll(vec![new, ("metadata/archive.json".to_string(), archive)]);
+
+    let report = repo.verify(Options::full());
+    assert!(report.clean(), "{:?}", details(&report));
+    assert_eq!(report.repos[0].counts.evicted, 1);
+}
+
 /// An anchor advanced past a clerk: every client installing it refuses
 /// that clerk's builds, so a current one is the "already broken" alarm.
 #[test]
@@ -894,6 +913,7 @@ fn the_report_totals_every_repo_count() {
         payload_bytes: size,
         files: 1,
         before_anchor: 0,
+        evicted: 0,
     };
     assert_eq!(report.repos[0].counts, want);
     assert_eq!(report.counts, want);

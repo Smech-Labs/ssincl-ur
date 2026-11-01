@@ -61,6 +61,9 @@ pub struct Subpkg {
     /// Listed in `archive.json`, the only place repo-server's retract
     /// matches a key.
     pub archived: bool,
+    /// Marked evicted in `archive.json`: the pkg-meta stays, the payload is
+    /// gone or going.
+    pub evicted: bool,
 }
 
 impl Subpkg {
@@ -91,6 +94,7 @@ impl Build {
 /// state on disk.
 pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
     let archive = pkg_meta_keys(&root.join(ARCHIVE), &["targets"])?;
+    let evicted = evicted_keys(root)?;
     // Judged by the file, not an empty result: a genuinely empty current set is not a pre-split repo.
     let current_path = root.join(CURRENT);
     let current = if current_path.exists() {
@@ -111,6 +115,7 @@ pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
             on_disk: root.join(key).exists(),
             current: current.contains(key),
             archived: archive.contains(key),
+            evicted: evicted.contains(key),
         });
     }
     Ok(builds
@@ -136,6 +141,28 @@ pub(crate) fn pkg_meta_keys(path: &Path, at: &[&str]) -> Result<BTreeSet<String>
             o.keys()
                 .filter(|k| segments(k).is_some())
                 .cloned()
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The `archive.json` keys whose target carries `custom.evicted`.
+pub(crate) fn evicted_keys(root: &Path) -> Result<BTreeSet<String>, Error> {
+    let path = root.join(ARCHIVE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(Error::io(&path, e)),
+    };
+    let doc: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| Error::Wire(format!("{}: {e}", path.display())))?;
+    let at = format!("/custom/{}", repo_layout::TARGET_CUSTOM_EVICTED);
+    Ok(doc["targets"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .filter(|(_, t)| t.pointer(&at).is_some())
+                .map(|(k, _)| k.clone())
                 .collect()
         })
         .unwrap_or_default())
@@ -195,18 +222,7 @@ pub fn plan(
              a mirror holds no key to re-sign it with; retract at the source."
         )));
     }
-    let seed_path = snap
-        .repos
-        .iter()
-        .find(|r| r.name == repo)
-        .and_then(|r| r.trust.signing_key_path.as_ref())
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            Error::refused(format!(
-                "the daemon reports no gated seed path for {repo}, so there is \
-                 no key file for this tool to re-sign with."
-            ))
-        })?;
+    let seed_path = seed_path(snap, repo)?;
 
     let build = lookup(&t.root, &nvra.name)?
         .into_iter()
@@ -345,7 +361,22 @@ pub fn apply(plan: &Plan) -> Result<Outcome, Error> {
     })
 }
 
-fn signer(seed_path: &Path) -> Result<pkg_tuf::Signer, Error> {
+/// The gated seed the daemon reports for `repo`.
+pub(crate) fn seed_path(snap: &Snapshot, repo: &str) -> Result<PathBuf, Error> {
+    snap.repos
+        .iter()
+        .find(|r| r.name == repo)
+        .and_then(|r| r.trust.signing_key_path.as_ref())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::refused(format!(
+                "the daemon reports no gated seed path for {repo}, so there is \
+                 no key file for this tool to re-sign with."
+            ))
+        })
+}
+
+pub(crate) fn signer(seed_path: &Path) -> Result<pkg_tuf::Signer, Error> {
     let seed = std::fs::read_to_string(seed_path).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => Error::refused(format!(
             "{} is not readable by this process. The seed belongs to the \
@@ -366,7 +397,7 @@ fn signer(seed_path: &Path) -> Result<pkg_tuf::Signer, Error> {
 /// The newest root, walked from `1.root.json` the way a client walks it, has
 /// to enroll this key for every role the retraction re-signs. repo-server
 /// does not check, and a wrong key leaves the repo unverifiable to everyone.
-fn enrolled(meta: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
+pub(crate) fn enrolled(meta: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
     let mut root: Option<pkg_tuf::Root> = None;
     for n in 1u64.. {
         let Ok(bytes) = std::fs::read(meta.join(format!("{n}.root.json"))) else {

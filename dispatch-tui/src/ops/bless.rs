@@ -303,7 +303,7 @@ fn attested(witness_root: &Path, stage1: &str, stage2: &str) -> Result<bool, Err
     Ok(false)
 }
 
-fn read_blessed(path: &Path) -> Result<Vec<String>, Error> {
+pub(crate) fn read_blessed(path: &Path) -> Result<Vec<String>, Error> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

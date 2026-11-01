@@ -124,6 +124,9 @@ pub struct Counts {
     /// Superseded manifests signed by a clerk the installed anchor's chain
     /// no longer enrolls: installable only with `pkg --trust-key`.
     pub before_anchor: usize,
+    /// Manifests whose build is evicted: kept for history, their payload
+    /// not checked.
+    pub evicted: usize,
 }
 
 impl Counts {
@@ -135,6 +138,7 @@ impl Counts {
         self.payload_bytes += o.payload_bytes;
         self.files += o.files;
         self.before_anchor += o.before_anchor;
+        self.evicted += o.evicted;
     }
 }
 
@@ -474,6 +478,17 @@ fn describe_advance(repo: &str, adv: &Advance) -> String {
         names.join(", "),
         if more > 0 { format!(" and {more} more") } else { String::new() }
     )
+}
+
+/// The targets keys each root version enrolled, version 1 first, or what is
+/// wrong with the chain.
+pub(crate) fn enrolled_targets_keys(meta: &Path, repo: &str) -> Result<Vec<Vec<String>>, Vec<Finding>> {
+    let mut findings = Vec::new();
+    let chain = verify_root_chain(meta, repo, &mut findings, &mut Counts::default());
+    match chain {
+        Some((_, keys)) if findings.is_empty() => Ok(keys),
+        _ => Err(findings),
+    }
 }
 
 /// Walk every root hop, returning the newest root and the targets keys each
@@ -1085,8 +1100,13 @@ fn verify_payloads(
 ) {
     // One blob may back many manifests -- Sandcastle/Base has 20k manifests
     // over 6k blobs -- so hash each once, then hold every owner to it.
+    let evicted = crate::ops::retract::evicted_keys(root_dir).unwrap_or_default();
     let mut want: BTreeMap<&str, Vec<&Scoped>> = BTreeMap::new();
     for s in manifests {
+        if evicted.contains(&s.key) {
+            counts.evicted += 1;
+            continue;
+        }
         want.entry(s.manifest.payload.sha256.as_str()).or_default().push(s);
     }
     let total = want.len() as u64;

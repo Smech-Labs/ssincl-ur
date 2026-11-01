@@ -4,6 +4,7 @@ pub mod compare;
 pub mod gc;
 pub mod key;
 pub mod maint;
+pub mod retain;
 pub mod retract;
 pub mod rollback;
 pub mod services;

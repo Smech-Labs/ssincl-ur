@@ -461,11 +461,12 @@ impl Verify {
                 ));
                 out.push_str(&term::line(
                     &format!(
-                        "{}{} roots, {} manifests ({} hash-pinned), {} payloads, {}, {} files",
+                        "{}{} roots, {} manifests ({} hash-pinned, {} evicted), {} payloads, {}, {} files",
                         term::DIM,
                         c.roots,
                         c.manifests,
                         c.pinned,
+                        c.evicted,
                         c.payloads,
                         human(c.payload_bytes),
                         c.files
@@ -708,6 +709,7 @@ mod tests {
                     on_disk: false,
                     current: false,
                     archived: true,
+                    evicted: false,
                 }],
             },
             scope: Scope::Missing,

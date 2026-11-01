@@ -43,14 +43,15 @@ impl Release {
             .collect()
     }
 
-    /// Every subpackage archived and on disk: something a pin can stand on.
+    /// Every subpackage archived, on disk and not evicted: something a pin
+    /// can stand on.
     pub fn complete(&self) -> bool {
         !self.builds.is_empty()
             && self
                 .builds
                 .iter()
                 .flat_map(|b| &b.subpkgs)
-                .all(|s| s.archived && s.on_disk)
+                .all(|s| s.archived && s.on_disk && !s.evicted)
     }
 
     pub fn archived(&self) -> bool {
@@ -58,6 +59,14 @@ impl Release {
             .iter()
             .flat_map(|b| &b.subpkgs)
             .any(|s| s.archived)
+    }
+
+    /// Any subpackage evicted: the metadata stays, the payload does not.
+    pub fn evicted(&self) -> bool {
+        self.builds
+            .iter()
+            .flat_map(|b| &b.subpkgs)
+            .any(|s| s.evicted)
     }
 }
 
@@ -297,8 +306,11 @@ pub fn plan(
             .flat_map(|b| {
                 b.subpkgs
                     .iter()
-                    .filter(|s| !(s.archived && s.on_disk))
-                    .map(move |s| format!("{} ({})", s.name(), b.nvra.arch))
+                    .filter(|s| !(s.archived && s.on_disk && !s.evicted))
+                    .map(move |s| {
+                        let why = if s.evicted { ", evicted" } else { "" };
+                        format!("{} ({}{why})", s.name(), b.nvra.arch)
+                    })
             })
             .collect();
         return Err(Error::refused(format!(
