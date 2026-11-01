@@ -5,9 +5,10 @@
 //! `/usr/<libdir>/ruby/gems/<V>/specifications/` (ruby's own default gems one
 //! level down, in `default/`). Each spec provides `gem:<name>`, its version
 //! carried as the provide's `abi`, and each runtime dependency it declares
-//! becomes an unconstrained `gem:<dep>` require on the same subpackage.
+//! becomes a `gem:<dep>` require on the same subpackage, its requirement
+//! translated to pkg's constraint form.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use pkg_format::{Capability, FileEntry, Manifest, Namespace, ProvideAttrs};
@@ -18,7 +19,8 @@ const GEM_SPEC_MAX_BYTES: u64 = 1024 * 1024;
 struct GemSpec {
     name: String,
     version: String,
-    runtime_deps: BTreeSet<String>,
+    /// Dependency name -> pkg constraint (`""` for any version).
+    runtime_deps: BTreeMap<String, String>,
 }
 
 /// Stamp `gem:` provides and requires onto the emitted manifests. A require
@@ -38,9 +40,12 @@ pub fn apply_gem_autodep(manifests: &mut [Manifest], staging_root: &Path) {
                     abi: Some(spec.version.clone()),
                 },
             );
-            for dep in &spec.runtime_deps {
+            for (dep, constraint) in &spec.runtime_deps {
                 if !package_gems.contains(dep.as_str()) {
-                    m.deps.requires.entry(gem(dep)).or_default();
+                    m.deps
+                        .requires
+                        .entry(gem(dep))
+                        .or_insert_with(|| constraint.clone());
                 }
             }
         }
@@ -99,19 +104,15 @@ fn is_spec_path(path: &str) -> bool {
 fn parse_spec(text: &str) -> Option<GemSpec> {
     let mut name = None;
     let mut version = None;
-    let mut runtime_deps = BTreeSet::new();
+    let mut runtime_deps = BTreeMap::new();
     for line in text.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix("s.name = ") {
             name = name.or(frozen_string(rest));
         } else if let Some(rest) = line.strip_prefix("s.version = ") {
             version = version.or(frozen_string(rest));
         } else if let Some(rest) = line.strip_prefix("s.add_runtime_dependency(%q<") {
-            if let Some(dep) = rest
-                .split_once('>')
-                .map(|(d, _)| d)
-                .filter(|d| is_gem_name(d))
-            {
-                runtime_deps.insert(dep.to_string());
+            if let Some((dep, reqs)) = rest.split_once('>').filter(|(d, _)| is_gem_name(d)) {
+                runtime_deps.insert(dep.to_string(), constraint(reqs));
             }
         }
     }
@@ -122,6 +123,61 @@ fn parse_spec(text: &str) -> Option<GemSpec> {
         version,
         runtime_deps,
     })
+}
+
+/// The requirement list after the dependency name (`.freeze, ["~> 2.0".freeze])`)
+/// as a pkg constraint. One requirement pkg cannot express drops the whole
+/// list to any version: a looser edge, never a wrong one.
+fn constraint(rest: &str) -> String {
+    let list = rest
+        .split_once('[')
+        .and_then(|(_, r)| r.split_once(']'))
+        .map(|(l, _)| l);
+    let atoms: Option<Vec<String>> = list.and_then(|l| {
+        l.split(',')
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(|r| frozen_string(r).and_then(|req| requirement(&req)))
+            .collect::<Option<Vec<Vec<String>>>>()
+            .map(|v| v.into_iter().flatten().collect())
+    });
+    atoms.map(|a| a.join(", ")).unwrap_or_default()
+}
+
+/// One rubygems requirement as pkg atoms; `>= 0` is no atom at all.
+fn requirement(req: &str) -> Option<Vec<String>> {
+    let (op, version) = ["~>", ">=", "<=", "!=", ">", "<", "="]
+        .iter()
+        .find_map(|op| req.strip_prefix(op).map(|v| (*op, v.trim())))
+        .unwrap_or(("=", req.trim()));
+    if !is_gem_name(version) || !version.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(match op {
+        ">=" if version.split('.').all(|s| s == "0") => vec![],
+        "~>" => vec![format!(">={version}"), format!("<{}", bump(version)?)],
+        _ => vec![format!("{op}{version}")],
+    })
+}
+
+/// `Gem::Version#bump`: drop any prerelease tail and the last segment
+/// (unless it is the only one), then increment what is left.
+fn bump(version: &str) -> Option<String> {
+    let mut segs: Vec<u64> = version
+        .split('.')
+        .take_while(|s| s.chars().all(|c| c.is_ascii_digit()))
+        .map(|s| s.parse().ok())
+        .collect::<Option<_>>()?;
+    if segs.len() > 1 {
+        segs.pop();
+    }
+    *segs.last_mut()? += 1;
+    Some(
+        segs.iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join("."),
+    )
 }
 
 fn frozen_string(rest: &str) -> Option<String> {
@@ -271,16 +327,20 @@ end
             Some(GemSpec {
                 name: "asciidoctor".into(),
                 version: "2.0.26".into(),
-                runtime_deps: BTreeSet::new(),
+                runtime_deps: BTreeMap::new(),
             })
         );
         let irb = parse_spec(IRB).unwrap();
         assert_eq!(
             irb.runtime_deps
                 .iter()
-                .map(String::as_str)
+                .map(|(d, c)| (d.as_str(), c.as_str()))
                 .collect::<Vec<_>>(),
-            ["pp", "rdoc", "reline"]
+            [
+                ("pp", ">=0.6.0"),
+                ("rdoc", ">=4.0.0"),
+                ("reline", ">=0.4.2")
+            ]
         );
     }
 
@@ -335,7 +395,7 @@ end
     }
 
     #[test]
-    fn runtime_deps_are_unconstrained_requires() {
+    fn runtime_deps_carry_their_requirement() {
         let root = TempDir::new().unwrap();
         let f = write(root.path(), &format!("{SPECS}/irb-1.16.0.gemspec"), IRB);
         let mut ms = vec![manifest("data", vec![f])];
@@ -343,9 +403,9 @@ end
         assert_eq!(
             requires(&ms[0]),
             [
-                ("gem:pp".into(), String::new()),
-                ("gem:rdoc".into(), String::new()),
-                ("gem:reline".into(), String::new()),
+                ("gem:pp".into(), ">=0.6.0".into()),
+                ("gem:rdoc".into(), ">=4.0.0".into()),
+                ("gem:reline".into(), ">=0.4.2".into()),
             ]
         );
     }
@@ -403,5 +463,58 @@ end
         let mut ms = vec![m];
         apply_gem_autodep(&mut ms, root.path());
         assert!(requires(&ms[0]).contains(&("gem:rdoc".into(), ">= 6".into())));
+    }
+
+    #[test]
+    fn requirements_translate_to_pkg_constraints() {
+        let c = |reqs: &str| constraint(&format!(".freeze, [{reqs}])"));
+        assert_eq!(c(r#"">= 0".freeze"#), "");
+        assert_eq!(c(r#"">= 0.0".freeze"#), "");
+        assert_eq!(c(r#""~> 2.0".freeze"#), ">=2.0, <3");
+        assert_eq!(c(r#""~> 2.0.1".freeze"#), ">=2.0.1, <2.1");
+        assert_eq!(c(r#""~> 2".freeze"#), ">=2, <3");
+        assert_eq!(c(r#""~> 1.0.0.beta".freeze"#), ">=1.0.0.beta, <1.1");
+        assert_eq!(c(r#"">= 3.4.4".freeze"#), ">=3.4.4");
+        assert_eq!(
+            c(r#"">= 2.7.0".freeze, "< 4.0.0".freeze"#),
+            ">=2.7.0, <4.0.0"
+        );
+        assert_eq!(c(r#""= 1.2".freeze"#), "=1.2");
+        assert_eq!(c(r#""1.2".freeze"#), "=1.2");
+        assert_eq!(c(r#""!= 1.5".freeze"#), "!=1.5");
+        assert_eq!(c(r#""> 1".freeze, "<= 2".freeze"#), ">1, <=2");
+    }
+
+    #[test]
+    fn an_inexpressible_requirement_drops_the_list_to_any_version() {
+        let c = |reqs: &str| constraint(&format!(".freeze, [{reqs}])"));
+        assert_eq!(c(r#"">= 1".freeze, "~> x".freeze"#), "");
+        assert_eq!(c(r#""=~ 1".freeze"#), "");
+        assert_eq!(c(r#""~> a".freeze"#), "");
+        assert_eq!(c(r#"requirement"#), "");
+        assert_eq!(constraint(".freeze)"), "");
+    }
+
+    #[test]
+    fn every_translated_constraint_parses_and_matches_like_rubygems() {
+        let cases = [
+            ("~> 2.0", "2.5.2", true),
+            ("~> 2.0", "3.0", false),
+            ("~> 2.0", "1.9", false),
+            ("~> 2.0.1", "2.0.9", true),
+            ("~> 2.0.1", "2.1.0", false),
+            ("~> 2", "2.99", true),
+            ("~> 2", "3.0", false),
+            (">= 3.4.4", "3.4.4", true),
+            (">= 3.4.4", "3.4.10", true),
+            (">= 3.4.4", "3.4.3", false),
+            ("!= 1.5", "1.5", false),
+            ("= 1.2", "1.2", true),
+        ];
+        for (req, version, want) in cases {
+            let pkg = constraint(&format!(".freeze, [\"{req}\".freeze])"));
+            let parsed = pkg_resolve::VersionConstraint::parse(&pkg).unwrap();
+            assert_eq!(parsed.matches(version), want, "{req} vs {version} -> {pkg}");
+        }
     }
 }

@@ -58,3 +58,5 @@ elf-read = { path = "../elf-read", features = ["fixtures"] }
 autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
 autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
 autobuilder-probes = { path = "../autobuilder-probes" }
+# The gem-autodep constraints must mean to pkg what they mean to rubygems.
+pkg-resolve = { path = "../pkg-resolve" }

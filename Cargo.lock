@@ -250,6 +250,7 @@ dependencies = [
  "pkg-format",
  "pkg-lua",
  "pkg-payload",
+ "pkg-resolve",
  "pkg-sandbox",
  "pkg-sign",
  "proptest",
