@@ -127,7 +127,7 @@ right choice for batch work.
   `(name, version, release)` and silently returns the existing target
   otherwise, so bump `[recipe].release` when you re-file a fix for a
   candidate that already failed.
-- **`seed_attach_upstream(target_id, upstream_url, decided_by, license_hint, ...)`**
+- **`seed_attach_upstream(target_id, upstream_url, license_hint, ...)`**
   -- for a target that has no recipe yet (an open `upstream_url_missing`
   block): fetch + verify the tarball, write a stub candidate, and return
   the target to building. `license_hint` is required and must be a real

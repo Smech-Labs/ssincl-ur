@@ -410,9 +410,8 @@ the rest. Collect the ids with `journal_query` first. Do not fan out
 one call per target, and on a designer-mcp that rejects `ids` (not
 redeployed yet) batch the single calls in a script, not in your turns.
 
-Tool arguments named `decided_by` / `resolved_by` are required by the
-schema; pass your account name. The server records your token's
-subject regardless.
+No tool takes an account name: the server records your token's
+subject as the actor.
 
 ## Diagnosing a failed build
 
