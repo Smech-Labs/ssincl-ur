@@ -250,32 +250,54 @@ time same as patterns.
 
 ## MCP tool surface
 
-Read-only tools (idempotent, safe for ad-hoc agent inspection):
+Every tool is one or more `license-api` requests made with the
+binary's token, so a tool needs the role of the route behind it (see
+the route table below). Roles do not form a single ladder: Admin
+satisfies every role here; Curator satisfies Submitter and Viewer but
+not Operator; Operator and Submitter satisfy only Viewer. A Submitter
+or Viewer token can therefore use the read tools and nothing else.
 
-| Tool | Args | Returns |
-|---|---|---|
-| `scan` | `submissions: [{label: string, bytes_base64: string}], policy?: {extra_skip?, extra_include?, override_aggregate?}` | `{scan_id, aggregate, stats, unknowns_persisted, unknowns_files, unknowns_discarded_no_signal}`; not the per-file report. Unknowns land in the journal, grouped by notice; read them with `unknown_group_list` |
-| `unknown_group_list` | `limit?: int` (default 200) | the unresolved queue, one entry per distinct notice, most files first: `representative` (the unknown id the decide tools take), `notice` (<= 400 chars), `label`, `snippet_head` (<= 1200 chars), the scanner's suggestion, any advisory `opinion` |
-| `pattern_list` | `status?: candidate|proposed|curated|retired` | `{count, patterns: [{id, spdx, status, hit_count, created_by, created_at, decided_by, decided_at, retire_reason, snippet_head, retired_from?}]}`, oldest first |
-| `pattern_inspect` | `id: string` | full pattern row including snippet text + its `pattern_events` history |
-| `corpus_stats` | -- | pattern counts per status plus `total` |
-| `blacklist_list` / `translation_list` | `include_retired?: bool` | the curated lists, active-only by default |
+Read-only tools (no journal writes; Viewer):
 
-Decide / mutate tools:
+| Tool | Role | Args | Returns |
+|---|---|---|---|
+| `unknown_group_list` | viewer | `limit?: int` (default 200, 0 = no cap) | the unresolved queue, one entry per distinct notice, most files first: `representative` (the unknown id the decide tools take), `notice` (<= 400 chars), `label`, `snippet_head` (<= 1200 chars), the scanner's suggestion, any advisory `opinion` |
+| `pattern_list` | viewer | `status?: candidate|proposed|curated|retired` | `{count, patterns: [{id, spdx, status, hit_count, created_by, created_at, decided_by, decided_at, retire_reason, snippet_head, retired_from?}]}`, oldest first |
+| `pattern_inspect` | viewer | `id: string` | full pattern row including snippet text + its `pattern_events` history |
+| `corpus_stats` | viewer | -- | pattern counts per status plus `total` |
+| `blacklist_list` / `translation_list` | viewer | `include_retired?: bool` | the curated lists, active-only by default |
 
-| Tool | Args | Returns |
-|---|---|---|
-| `resolve_unknown` | `unknown_id, spdx, decided_by, snippet?` | inserts the snippet as a Candidate pattern and stamps the unknown resolved; the pattern matches only after `pattern_promote` |
-| `exclude_unknown` | `unknown_id, decided_by` | the "no license" disposition (see below): suppresses the unknown's exact snippet; books no pattern, no SPDX |
-| `pattern_promote` | `id, decided_by, note?` | candidate -> proposed -> curated lifecycle step |
-| `pattern_retire` | `id, decided_by, reason` | marks the pattern retired; future scans skip it but past reports replay deterministically |
-| `blacklist_add` / `blacklist_retire` | `token, decided_by` (+ `reason` to retire) | edits the curated blacklist |
-| `translation_add` / `translation_retire` | `from_string, to_string, decided_by` / `from_string, decided_by, reason` | edits the curated translations map |
+The scan tool (writes; Operator):
+
+| Tool | Role | Args | Returns |
+|---|---|---|---|
+| `scan` | operator | `submissions: [{label: string, bytes_base64: string}], policy?: {extra_skip?, extra_include?, override_aggregate?}` | `{scan_id, aggregate, stats, unknowns_persisted, unknowns_files, unknowns_discarded_no_signal}`; not the per-file report |
+
+`scan` is not read-only and not safe for ad-hoc agent use: it runs a
+`scan/begin` -> `scan/chunk` (16 submissions per chunk) ->
+`scan/finish` session, and finish writes a `scans` row, one
+`unknowns` row per distinct notice, and bumps tier-3 `hit_count`s
+(which feed the curated promotion gate). A failed chunk sends
+`scan/abort`. All four routes are Operator-gated, so a Submitter,
+Viewer or Curator token is refused with 403. Read the queued
+unknowns with `unknown_group_list`.
+
+Decide / mutate tools (write the journal; Curator):
+
+| Tool | Role | Args | Returns |
+|---|---|---|---|
+| `resolve_unknown` | curator | `unknown_id, spdx, decided_by, snippet?` | inserts the snippet as a Candidate pattern and stamps the unknown resolved; the pattern matches only after `pattern_promote` |
+| `exclude_unknown` | curator | `unknown_id, decided_by` | the "no license" disposition (see below): suppresses the unknown's exact snippet; books no pattern, no SPDX |
+| `pattern_promote` | curator | `id, decided_by, note?` | candidate -> proposed -> curated lifecycle step |
+| `pattern_retire` | curator | `id, decided_by, reason` | marks the pattern retired; future scans skip it but past reports replay deterministically |
+| `blacklist_add` / `blacklist_retire` | curator | `token, decided_by` (+ `reason` to retire) | edits the curated blacklist |
+| `translation_add` / `translation_retire` | curator | `from_string, to_string, decided_by` / `from_string, decided_by, reason` | edits the curated translations map |
 
 The schemas still require `decided_by`, but every decide call is a
 `license-api` request and the server stamps the actor from the token's
 `sub`; a `decided_by` in the body is ignored. Reversing an exclusion
-(`POST /license/v1/excluded/{id}/retire`) is HTTP-only.
+(`POST /license/v1/excluded/{id}/retire`), filing an opinion, scan
+detail and the reference routes are HTTP-only.
 
 Source of truth is the SQLite journal at
 `/var/lib/dispatcher/license/journal.sqlite`. Only `license-api` opens it; the
@@ -362,26 +384,37 @@ never the request body.
 
 | Method + path | Role | Purpose |
 |---|---|---|
-| `GET /license/v1/healthz` | public | liveness |
+| `GET /license/v1/healthz` | public | liveness (no token) |
 | `GET /license/v1/corpus_stats` | viewer | counts per status + total |
-| `GET /license/v1/patterns` | viewer | all patterns (summary: id, spdx, status, hit_count, snippet_head) |
+| `GET /license/v1/patterns` | viewer | patterns oldest first, optional `?status=`; summary rows (id, spdx, status, hit_count, who/when, retire_reason, snippet_head, `retired_from` on a retired one) |
 | `GET /license/v1/patterns/{id}` | viewer | one pattern, full snippet + event history |
-| `POST /license/v1/patterns/{id}/promote` | curator | candidate -> proposed -> curated (same hit-count gate as the MCP boundary) |
+| `POST /license/v1/patterns/{id}/promote` | curator | candidate -> proposed -> curated (proposed -> curated needs `hit_count` >= 5); optional `note` |
 | `POST /license/v1/patterns/{id}/retire` | curator | retire with a mandatory `reason` |
+| `GET /license/v1/scans/{id}` | viewer | one scan's record: the counts row plus the unknowns it emitted (label, snippet, suggestion, resolution state, opinion) |
+| `GET /license/v1/unknowns/groups` | viewer | the unresolved queue grouped by notice, most files first; `?limit=` (default 200, 0 = no cap) |
+| `POST /license/v1/unknowns/{id}/resolve` | curator | `{spdx, snippet?}` -- book the unknown: translate, blacklist, validate, seed a Candidate pattern, stamp the unknown resolved |
 | `POST /license/v1/unknowns/{id}/exclude` | curator | the "no license" disposition: suppress this unknown's exact snippet (no pattern, no SPDX); clears every queued row carrying it |
+| `POST /license/v1/unknowns/{id}/opinion` | submitter | file an advisory opinion on the unknown's snippet: `{spdx: string or null, confidence, rationale, model}`; the SPDX goes through the booking policy (translate, blacklist, validate); `null` reads "not a license grant" |
 | `GET /license/v1/excluded` | viewer | active "no license" suppressions (id, snippet head, label, who/when) |
 | `POST /license/v1/excluded/{id}/retire` | curator | lift a suppression with a mandatory `reason` |
-| `POST /license/v1/scan/begin` | operator | open a chunked scan session; snapshots the custom corpus (one frozen store per session) |
-| `POST /license/v1/scan/chunk` | operator | `{session_id, submissions: [{label, bytes_base64}]}` -- run the ladder over one chunk; same 1 MiB per-file cap as the MCP scan tool |
-| `POST /license/v1/scan/finish` | operator | aggregate (optional `policy`), persist the scans row + unknowns, bump tier-3 hit counts; returns `{scan_id, aggregate, stats, unknowns}` |
-| `POST /license/v1/scan/abort` | operator | drop a session without persisting |
+| `GET /license/v1/blacklist` | viewer | blacklist tokens; `?include_retired=true` adds retired ones |
+| `POST /license/v1/blacklist` | curator | `{token}` -- add (or un-retire) a blacklist token |
+| `POST /license/v1/blacklist/retire` | curator | `{token, reason}` -- retire a blacklist token |
+| `GET /license/v1/translations` | viewer | translation rules; `?include_retired=true` adds retired ones |
+| `POST /license/v1/translations` | curator | `{from_string, to_string}` -- add (or un-retire) a rule; `to_string` must parse as SPDX |
+| `POST /license/v1/translations/retire` | curator | `{from_string, reason}` -- retire a rule |
+| `GET /license/v1/reference` | viewer | reference ids: `licenses` (bundled, most common first) and `extra` (seeded on-disk texts) |
 | `GET /license/v1/reference/{id}` | viewer | reference text for an SPDX id or expression (percent-encoded); an expression returns every component's body under a `==== <id> ====` banner; ids resolve case-insensitively, `+` as `-or-later`, and through SPDX's `deprecated_` copies |
-| `POST /license/v1/reference/rank` | viewer | the review picker's candidate shortlist for a snippet |
-| `POST /license/v1/unknowns/{id}/opinion` | submitter | file an advisory opinion on the unknown's snippet: `{spdx: string or null, confidence, rationale, model}`; the SPDX goes through the booking policy (translate, blacklist, validate); `null` reads "not a license grant" |
+| `POST /license/v1/reference/rank` | viewer | `{snippet, limit?}` -- the review picker's candidate shortlist for a snippet |
+| `POST /license/v1/scan/begin` | operator | open a chunked scan session; snapshots the custom corpus and the active exclusions (one frozen set per session) |
+| `POST /license/v1/scan/chunk` | operator | `{session_id, submissions: [{label, bytes_base64}]}` -- run the ladder over one chunk; 1 MiB per-file cap |
+| `POST /license/v1/scan/finish` | operator | aggregate (optional `policy`), persist the scans row + one unknown per distinct notice, bump tier-3 hit counts; returns `{scan_id, aggregate, stats, unknowns_persisted, unknowns_files, unknowns_discarded_no_signal}` |
+| `POST /license/v1/scan/abort` | operator | `{session_id}` -- drop a session without persisting |
 
-The pattern routes are the read+decide subset the human gate needs;
-the richer agent-only curation operations (resolve_unknown,
-blacklist/translation curation) stay on the MCP surface. The
+Every MCP tool maps onto one of these routes (`scan` onto the four
+`scan/*` routes); `license-mcp` holds no curation logic of its own.
+The opinion, scan-detail, excluded-retire and reference routes have no
+MCP tool. The
 `scan/*` session routes are the machine-caller surface: designer's
 daemon scans whole source trees through them chunk by chunk (one
 JSON POST cannot carry a gcc-sized tree). Sessions accumulate
@@ -524,8 +557,11 @@ versioned, same protocol as designer's journal. Tables:
 - `pattern_events`: append-only audit log of status transitions
 - `scans`: `id, started_at, finished_at, submission_count,
    matched_count, unknown_count, summary_json`
-- `unknowns`: `scan_id, label, snippet, resolved_by_pattern_id,
-   resolved_at`
+- `unknowns`: `id, scan_id, label, snippet, created_at,
+   suggested_spdx, suggested_score, occurrences, group_key,
+   resolved_by_pattern_id, resolved_at, resolved_by_tier,
+   resolved_spdx` -- one row per distinct notice per scan, the
+   rest counted in `occurrences`
 - `blacklist`: `token, decided_by, decided_at, retired_at,
    retire_reason`
 - `translations`: `from, to, decided_by, decided_at, retired_at,
