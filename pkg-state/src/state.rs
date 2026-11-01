@@ -314,7 +314,11 @@ fn classify_txn(txn_dir: &Path) -> Result<TxnState, Error> {
     if !present(&plan_path)? {
         return Ok(TxnState::NotStarted);
     }
-    Ok(TxnState::Interrupted(Plan::read(&plan_path)?))
+    // A lockless reader can lose the plan to a commit retiring it after the check.
+    match unless_gone(&plan_path, fs::read(&plan_path))? {
+        Some(bytes) => Ok(TxnState::Interrupted(Plan::parse(&plan_path, &bytes)?)),
+        None => Ok(TxnState::NotStarted),
+    }
 }
 
 enum PreCommitStep {
