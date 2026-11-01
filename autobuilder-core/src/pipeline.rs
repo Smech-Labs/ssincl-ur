@@ -696,6 +696,10 @@ pub fn run_with_progress(
     // no-op unless the build staged pkgconfig files. See SYS-SYSTEMDEPS.
     crate::pkgconfig_autodep::apply_pkgconfig_autodep(&mut manifests, &merged_root);
 
+    // gem autodep: each installed gemspec provides gem:<name> and requires
+    // its runtime dependencies. See docs/design/autobuilder.md "Ruby gems".
+    crate::gem_autodep::apply_gem_autodep(&mut manifests, &merged_root);
+
     // Naming gate: a rustlib-only crate library package (a `rustlib` subpackage
     // and no `bin`) must carry the `rust-` prefix so compiled crate packages are
     // namespaced away from non-Rust ones (rust-libc the crate vs a libc C

@@ -20,6 +20,7 @@ mod dlopen_autodep;
 mod elf;
 mod error;
 mod fetch;
+mod gem_autodep;
 mod license_install;
 mod lua_classify;
 mod manifest_lint;
