@@ -210,6 +210,25 @@ a seed/from-source swap never dangles.
    dependency is a real runtime edge -- `use File::ShareDir` fails at load,
    not at build -- so it resolves, and fails when unprovided, in every
    mode. It carries no version: whoever ships the `.pm` satisfies it.
+
+   **Ruby gems are implemented too**, in the `gem` namespace, and need no
+   source scan: rubygems writes every installed gem's spec into
+   `/usr/<libdir>/ruby/gems/<V>/specifications/` (`default/` below it for
+   the gems ruby itself carries), and that generated file states both
+   halves. Its `s.name` provides `gem:<name>`, with `s.version` as the
+   provide's `abi`; each `add_runtime_dependency` / `add_dependency`
+   requires `gem:<dep>`. Development dependencies are not edges. ruby's
+   own payload ships some 85 specs, so `gem:json` resolves to ruby the
+   same way `perl:Carp` does, and a require some spec in the package
+   itself provides is dropped. The gem probe installs with
+   `--ignore-dependencies`, so this edge is the only check that a gem's
+   dependencies exist.
+
+   The require carries no constraint yet. The resolver's default rule
+   compares a constraint with the provider's package version, which for
+   ruby's default gems is ruby's own 4.0.9, not the gem's; honouring
+   `~> 3.2` needs a `gem` rule that matches the provide's `abi`, landed
+   in the client a roll before any manifest carries one.
 4. **ELF dlopen note.** Read the `.note.dlopen` note (vendor `FDO`,
    type `0x407c0c0a`) from each shipped ELF object and emit a requires
    for each soname it declares. This is the FDO dlopen-metadata spec
