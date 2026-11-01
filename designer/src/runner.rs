@@ -259,8 +259,8 @@ impl Runner {
     /// `config.dispatcher_socket` may be absolute or relative.
     /// Relative paths are resolved against the *current working
     /// directory*, matching how the dispatcher itself interprets its
-    /// own config: invoking designer from the workspace root with a
-    /// config that says `data/state/api.sock` Just Works.
+    /// own config. `designer init` writes the absolute deployment-layout
+    /// path, so this only matters for a hand-edited config.
     pub fn open(data_dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dirs = DataDirs::at(data_dir);
         let config = Config::read(&dirs.config_path)?;

@@ -1,10 +1,11 @@
 //! `designer` -- the autonomous agent binary.
 //!
-//! Scaffold scope: `designer init <path>` lays out `data/designer/`
-//! and creates the journal; `designer status <path>` reports schema
-//! version + row counts; `designer run <path>` is a stub that prints
-//! "loop not implemented" and exits non-zero. The design loop lands
-//! in the implementing phase.
+//! Operator CLI over designer's state dir (`/var/lib/dispatcher/designer`,
+//! fixed by the deployment layout): `designer init` lays out the dir and
+//! creates the journal, `designer status` reports schema version + row
+//! counts, `designer run` drives the design loop, and the rest file and
+//! manage closures and targets. See `USAGE` below and
+//! docs/components/designer.md.
 
 use std::process::ExitCode;
 
@@ -81,9 +82,12 @@ fn main() -> ExitCode {
 const USAGE: &str = "\
 designer -- autonomous recipe-crafting agent for the Ur Project
 
-The designer works under /var/lib/dispatcher/designer, fixed by the
-deployment layout -- there is no data-root argument. Config is
-/etc/dispatcher. See docs/design/deployment-layout.md.
+The designer works under /var/lib/dispatcher/designer (<data-dir>
+below), fixed by the deployment layout -- there is no data-root
+argument. Config is /etc/dispatcher. A registry's recipes live under
+<registry-root>/recipes/, the root coming from the dispatcher topology
+(e.g. /var/lib/dispatcher/recipes/dev/). See
+docs/design/deployment-layout.md.
 
 usage:
     designer init                                     create the journal + config.toml
@@ -107,7 +111,7 @@ usage:
                                                       (building) once every target is filed --
                                                       pass --paused to leave it paused for review
                                                       instead. A synthesized closure.toml is
-                                                      written under data/designer/closures/<closure>/.
+                                                      written under <data-dir>/closures/<closure>/.
                                                       Refuses if the closure name already exists.
     designer create <closure> [--registry REPO] [--active] [--note TEXT]
                                                       allocate a new, empty closure. --registry
@@ -143,7 +147,7 @@ usage:
                                                       closure if absent (scratchpad mode).
                                                       --from-url fetches + verifies the source
                                                       via pkg-fetch and writes a stub recipe
-                                                      under data/designer/candidates/<name>/<id>/.
+                                                      under <data-dir>/candidates/<name>/<id>/.
                                                       --license is REQUIRED with --from-url
                                                       (SPDX expression; no placeholder accepted).
                                                       --description is one line of END-USER text:
@@ -157,12 +161,12 @@ usage:
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
-                                                      data/recipes/<reg>/recipes/<pkg>/), or
+                                                      <registry-root>/recipes/<pkg>/), or
                                                       that directory's recipe.toml -- either
                                                       spelling resolves to the same recipe;
                                                       the recipe is cloned into a fresh
                                                       candidate dir under
-                                                      data/designer/candidates/<name>/ with
+                                                      <data-dir>/candidates/<name>/ with
                                                       [recipe].release bumped +1 (so the
                                                       rebuild supersedes the already-built
                                                       N-V-R), and a new target row is filed
@@ -190,8 +194,9 @@ usage:
                                                       write the journal's license-scan verdicts
                                                       as a portable TOML bundle. Default
                                                       destination is the shared exchange folder
-                                                      data/knowledge/license-scans.toml; --out
-                                                      overrides (use /dev/stdout to pipe).
+                                                      beside <data-dir>:
+                                                      /var/lib/dispatcher/knowledge/license-scans.toml;
+                                                      --out overrides (use /dev/stdout to pipe).
                                                       Verdicts travel with full provenance
                                                       (status, resolver, timestamps) keyed by
                                                       (recipe, source sha-set), so an importing
@@ -204,8 +209,9 @@ usage:
     designer license-import [--trust] [bundle.toml | dir]
                                                       load license-scan verdict bundle(s) into the
                                                       journal. With no path, ingests every *.toml in
-                                                      the shared exchange folder data/knowledge/
-                                                      (run after untarring a `make export`); a path
+                                                      the shared exchange folder beside <data-dir>,
+                                                      /var/lib/dispatcher/knowledge/ (run after
+                                                      untarring a `make export`); a path
                                                       may be a single bundle or a directory. A
                                                       carried-in verdict with no local row is
                                                       inserted with its provenance preserved; a
@@ -1305,12 +1311,11 @@ fn add_seed<I: Iterator<Item = String>>(args: I) -> ExitCode {
     }
 }
 
-/// `designer redo <data-root> <closure> <name> --recipe-path PATH`
-/// subcommand body.
+/// `designer redo <closure> <name> --recipe-path PATH` subcommand body.
 ///
 /// Re-run designer over an existing curated recipe. Clones the
 /// canonical recipe into a fresh candidate dir (designer never
-/// mutates outside data/designer/), then files a new target in the
+/// mutates outside `<data-dir>/`), then files a new target in the
 /// named closure. The operator iterates as for any other designer
 /// target -- `designer run`, review proposals, promote.
 fn redo<I: Iterator<Item = String>>(args: I) -> ExitCode {
@@ -1546,10 +1551,9 @@ fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     // silently create it and export nothing.
     if !dirs.journal_path.exists() {
         eprintln!(
-            "designer license-export: no journal at {} -- wrong data dir? \
-             designer's journal usually lives at data/designer (you gave {:?}).",
-            dirs.journal_path.display(),
-            data_dir
+            "designer license-export: no journal at {} -- has `designer init` \
+             been run on this host?",
+            dirs.journal_path.display()
         );
         return ExitCode::from(1);
     }
@@ -1573,8 +1577,7 @@ fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
     if bundle.scan_count() == 0 {
         eprintln!(
             "designer license-export: 0 exportable license scans in the journal at {} -- \
-             nothing to export.\n  Wrong data dir? designer's journal usually lives at \
-             data/designer.\n  (needs_review rows are excluded by default; \
+             nothing to export.\n  (needs_review rows are excluded by default; \
              --include-needs-review carries them too.)",
             dirs.journal_path.display()
         );
@@ -1588,7 +1591,8 @@ fn license_export<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
     // Default destination is the shared exchange folder's snapshot
-    // file (data/knowledge/license-scans.toml). --out overrides with
+    // file (knowledge/license-scans.toml beside the data dir,
+    // /var/lib/dispatcher/knowledge/ on a deployed host). --out overrides with
     // an explicit path; use `--out /dev/stdout` to pipe.
     let out_file = match out_path {
         Some(p) => PathBuf::from(p),
@@ -1651,7 +1655,7 @@ fn license_import<I: Iterator<Item = String>>(args: I) -> ExitCode {
         }
     };
     // No path -> ingest every *.toml in the shared exchange folder
-    // (data/knowledge); foreign-format bundles like rules.toml are
+    // (knowledge/ beside the data dir); foreign-format bundles like rules.toml are
     // skipped. An explicit path may be a single bundle or a directory.
     let result = match explicit {
         None => designer::import_license_dir(

@@ -41,11 +41,12 @@ pub const FORMAT_TAG: &str = "designer-license-scan-bundle";
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Filename for a full-journal export snapshot inside the bundle
-/// dir (data/knowledge/).
+/// dir (`/var/lib/dispatcher/knowledge/` on a deployed host).
 pub const SNAPSHOT_FILE: &str = "license-scans.toml";
 
 /// The exchange folder: a sibling `knowledge/` directory next to the
-/// designer data dir (so `data/designer` yields `data/knowledge`). Kept
+/// designer data dir (so `/var/lib/dispatcher/designer` yields
+/// `/var/lib/dispatcher/knowledge`). Kept
 /// outside the per-machine data dir on purpose -- bundles there are
 /// meant to travel between hosts. Falls back to a bare `knowledge/`
 /// when the data dir has no parent component.

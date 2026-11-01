@@ -1,4 +1,6 @@
-//! `data/designer/` directory layout.
+//! `<data-dir>/` directory layout: designer's state dir,
+//! `/var/lib/dispatcher/designer` on a deployed host
+//! (`deploy_env::Layout::component("designer")`).
 //!
 //! Tracked subtrees are intent (closures, proposals);
 //! untracked subtrees are iteration (candidates, journal, logs).
@@ -8,26 +10,26 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 
-/// All paths designer reads/writes, anchored at `data/designer/`.
+/// All paths designer reads/writes, anchored at `<data-dir>/`.
 #[derive(Debug, Clone)]
 pub struct DataDirs {
-    /// `data/designer/`
+    /// `<data-dir>/`
     pub root: PathBuf,
-    /// `data/designer/config.toml`
+    /// `<data-dir>/config.toml`
     pub config_path: PathBuf,
-    /// `data/designer/closures/`
+    /// `<data-dir>/closures/`
     pub closures: PathBuf,
-    /// `data/designer/proposals/`
+    /// `<data-dir>/proposals/`
     pub proposals: PathBuf,
-    /// `data/designer/candidates/`
+    /// `<data-dir>/candidates/`
     pub candidates: PathBuf,
-    /// `data/designer/work/`
+    /// `<data-dir>/work/`
     pub work: PathBuf,
-    /// `data/designer/logs/`
+    /// `<data-dir>/logs/`
     pub logs: PathBuf,
-    /// `data/designer/journal.sqlite`
+    /// `<data-dir>/journal.sqlite`
     pub journal_path: PathBuf,
-    /// `data/designer/designer.pid` -- written by `designer run`
+    /// `<data-dir>/designer.pid` -- written by `designer run`
     /// while the loop is active; read by designer-mcp to wake the
     /// loop via SIGUSR1 after a decide-class call.
     pub pid_path: PathBuf,

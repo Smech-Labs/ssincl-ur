@@ -259,26 +259,36 @@ usage:
         falling back to auth-dev.pub.hex.
     designer-api version
 
-Endpoints (RBAC-gated; actor = token sub):
-    viewer   GET closures, closures/{name}, proposals, proposals/{id},
-             blocks, blocks/{id}, targets/{id}, attempts/{id},
-             attempts/{id}/log, attempts/{id}/payload,
-             attempts/{id}/repro, source-diff,
-             closure-test-diff, proposal-gates, license-scans,
-             attempts/{id}/diff, proposals/{id}/diff,
-             closures/{name}/reclaimable,
-             candidates/{closure}/{name}/files
-             POST journal/query (read-only SQL), recipes/lint,
-             recipes/format, recipes/complete
-    curator  POST proposals/{id}/decide, blocks/{id}/resolve,
-             test-verdicts/{id}/decide,
-             closures/{name}/{create,pause,resume,abandon,reap,
-             stage-mode,flush,revert-staged},
-             targets/{id}/{retry,revert-accept,abandon,attach-upstream},
-             candidates/{closure}/{name}/save, candidates/submit,
-             recipes/redo, rust-plan,
-             recipes/seed-from-url, license-scans/{id}/resolve
-    public   GET healthz
+Endpoints (RBAC-gated; actor = token sub, never a body field):
+    viewer     GET closures, closures/{name}, closures/{name}/reclaimable,
+               closures/{name}/rustlib-drift, closures/{name}/images,
+               closures/{name}/images/{composition}/{build},
+               compositions, compositions/{name},
+               runs/{run_id}/compose-log, proposals, proposals/{id},
+               proposals/{id}/diff, proposal-gates, blocks, blocks/{id},
+               targets/{id}, attempts/{id}, attempts/{id}/log,
+               attempts/{id}/payload, attempts/{id}/repro,
+               attempts/{id}/diff, source-diff, closure-test-diff,
+               build-floor, license-scans,
+               candidates/{closure}/{name}/files
+               POST journal/query (read-only SQL), recipes/lint,
+               recipes/format, recipes/complete
+    submitter  viewer + POST closures/{name}/create, rust-plan, and
+               inside closures its sub created:
+               closures/{name}/{pause,resume,reap,compose,images/gc},
+               closures/{name}/abandon (not force), recipes/redo,
+               recipes/seed-from-url, candidates/submit,
+               candidates/{closure}/{name}/save,
+               targets/{id}/{retry,attach-upstream}, targets/retry,
+               blocks/{id}/resolve (not abandon),
+               proposals/{id}/decide (withdraw only)
+    curator    submitter in any closure + POST proposals/{id}/decide,
+               blocks/{id}/resolve, closures/{name}/abandon (force),
+               closures/{name}/{stage-mode,flush,revert-staged},
+               targets/{id}/{abandon,revert-accept}, targets/abandon,
+               test-verdicts/{id}/decide, license-scans/{id}/resolve
+    admin      curator
+    public     GET healthz
 
 See docs/design/rbac.md for the role/scope model.
 ";

@@ -1,6 +1,6 @@
 //! Closure-spec parsing + journal application.
 //!
-//! A **closure spec** is `data/designer/closures/<name>/closure.toml`:
+//! A **closure spec** is `<data-dir>/closures/<name>/closure.toml`:
 //! the named goal designer commits to ("build everything in gnome").
 //! The on-disk TOML carries the intent; this module parses it and
 //! turns it into a `closures` row plus N `targets` rows in the
@@ -174,9 +174,10 @@ fn is_valid_name(s: &str) -> bool {
 }
 
 /// Hard guard: a closure seed or operator-submitted candidate must
-/// point at a recipe OUTSIDE the data root. A path inside
-/// `UR_DATA_ROOT` means the "candidate" is, or aliases, a recipe in
-/// the canonical tree (`data/recipes/.../recipes/<name>`), so designer
+/// point at a recipe OUTSIDE designer's data dir (`<data-dir>`,
+/// `/var/lib/dispatcher/designer` on a deployed host). A path inside it
+/// means the "candidate" is, or aliases, a recipe in the canonical tree
+/// (`<registry-root>/recipes/<name>`), so designer
 /// would dispatch and reconcile the canonical recipe in place instead of
 /// an isolated copy -- exactly the footgun that let an unreviewed in-tree
 /// edit get treated as a build candidate and auto-advanced. There is no
@@ -203,7 +204,7 @@ pub fn reject_recipe_path_in_data_root(recipe_path: &str, data_root: &Path) -> R
             field: "seed.recipe_path",
             reason: format!(
                 "recipe path {recipe_path:?} is inside the data root {}; a closure seed or \
-                 submitted candidate must point at a recipe OUTSIDE UR_DATA_ROOT -- \
+                 submitted candidate must point at a recipe OUTSIDE designer's data dir -- \
                  designer works on an isolated copy, never the canonical tree in place",
                 root.display()
             ),
@@ -471,7 +472,7 @@ pub fn replan_closure_ranks(
 pub struct ImportOutcome {
     pub closure_id: ClosureId,
     pub closure_name: String,
-    /// The synthesized `closure.toml` written under `data/designer/`.
+    /// The synthesized `closure.toml` written under `<data-dir>/closures/`.
     pub spec_path: PathBuf,
     /// Recipes filed as `Pending` targets.
     pub recipes: usize,

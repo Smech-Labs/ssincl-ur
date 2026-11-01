@@ -1,5 +1,5 @@
 //! The design journal -- a SQLite database under
-//! `data/designer/journal.sqlite`.
+//! `<data-dir>/journal.sqlite`.
 //!
 //! Two layers:
 //!

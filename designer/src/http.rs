@@ -11,7 +11,7 @@
 //!
 //! 1. The bearer PASETO is verified against the issuer key.
 //! 2. The token's role must satisfy the endpoint's minimum role
-//!    (viewer < curator < admin; see the permission matrix), and the
+//!    (viewer < submitter < curator < admin; see the permission matrix), and the
 //!    token's registry scope must include this instance's registry.
 //! 3. The decision's actor is stamped from the verified token `sub`
 //!    -- never from the request body. This is what makes the audit
