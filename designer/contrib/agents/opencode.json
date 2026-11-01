@@ -8,6 +8,24 @@
       "enabled": true,
       "timeout": 15000
     },
+    "license": {
+      "type": "local",
+      "command": ["/usr/bin/license-mcp", "serve"],
+      "enabled": true,
+      "timeout": 15000
+    },
+    "cve": {
+      "type": "local",
+      "command": ["/usr/bin/cve-mcp", "serve"],
+      "enabled": true,
+      "timeout": 15000
+    },
+    "malware": {
+      "type": "local",
+      "command": ["/usr/bin/malware-mcp", "serve"],
+      "enabled": true,
+      "timeout": 15000
+    },
     "upstream-resolver": {
       "type": "local",
       "command": ["/usr/bin/upstream-resolver-mcp", "serve"],
