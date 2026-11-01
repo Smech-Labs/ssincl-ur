@@ -188,6 +188,7 @@ fn a_fresh_orphan_is_kept_by_the_window() {
             reap_bytes: 0,
             young: 2,
             held: 0,
+            items: Vec::new(),
         }
     );
     assert!(plan.is_empty());

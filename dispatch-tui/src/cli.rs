@@ -91,15 +91,16 @@ usage: dispatch-tui [--root PATH] [<command>]
                         pkg-meta are all gone from disk. A build with any
                         subpackage still on disk is refused, not taken.
                         Prints the plans and stops unless --yes.
-  gc <repo> [--min-age <N>h|<N>d]
+  gc <repo> [--min-age <N>h|<N>d] [-v]
                         delete the payload, source and record blobs nothing
                         in <repo> references any more, such as what a
                         retraction left behind, once older than the min-age
                         (default 24h, floor 1h). A retraction restarts its
-                        payload's age. Prints the plan and stops unless --yes.
+                        payload's age. Prints the plan and stops unless --yes;
+                        -v lists every blob and what still names it.
   retain <repo> [--signed-before-root N] [--before YYYY-MM-DD]
          [--no-provenance] [--buildroot-below G] [--superseded]
-         [--keep K] [--budget <N>G|<N>builds]
+         [--keep K] [--budget <N>G|<N>builds] [-v]
                         plan a payload eviction pass: whole superseded builds
                         matching every selector, oldest first, never the
                         current build, the newest K superseded per name
@@ -1180,7 +1181,7 @@ fn retract_missing(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[Str
 }
 
 fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
-    let f = match parse_flags("gc", rest, &["--yes"], &[("--min-age", "a value")]) {
+    let f = match parse_flags("gc", &short_verbose(rest), &["--yes", "--verbose"], &[("--min-age", "a value")]) {
         Ok(f) => f,
         Err(e) => {
             errln!(io, "dispatch-tui: {e}");
@@ -1214,6 +1215,11 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
     for line in plan.stores.iter().filter_map(|s| gc_store_line(s, hours)) {
         outln!(io, "{line}");
     }
+    if f.has("--verbose") {
+        for line in gc_items(&plan.stores) {
+            outln!(io, "{line}");
+        }
+    }
     if plan.is_empty() {
         outln!(io, "  nothing to delete");
         return ExitCode::SUCCESS;
@@ -1244,8 +1250,8 @@ fn gc_cmd(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
 fn retain_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode {
     let f = match parse_flags(
         "retain",
-        rest,
-        &["--yes", "--no-provenance", "--superseded"],
+        &short_verbose(rest),
+        &["--yes", "--no-provenance", "--superseded", "--verbose"],
         &[
             ("--signed-before-root", "a root version"),
             ("--before", "a date"),
@@ -1278,7 +1284,7 @@ fn retain_cmd(api: &dyn LayoutApi, layout: &deploy_env::Layout, rest: &[String],
             return ExitCode::FAILURE;
         }
     };
-    print_retain_plan(&plan, io);
+    print_retain_plan(&plan, f.has("--verbose"), io);
     if plan.plan.builds.is_empty() {
         return ExitCode::SUCCESS;
     }
@@ -1340,7 +1346,7 @@ fn retain_ask(f: &Flags) -> Result<retain::Ask, String> {
     })
 }
 
-fn print_retain_plan(plan: &retain::Plan, io: &mut Io) {
+fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
     let ask = &plan.ask;
     let mut what = Vec::new();
     if let Some(n) = ask.signed_before_root {
@@ -1395,13 +1401,19 @@ fn print_retain_plan(plan: &retain::Plan, io: &mut Io) {
         outln!(io, "  {} more build(s) are past the budget and wait for a later pass", p.over_budget);
     }
     let mut largest: Vec<&repo_server::PlannedBuild> = p.builds.iter().collect();
-    largest.sort_by_key(|b| std::cmp::Reverse(b.frees_bytes));
-    outln!(io, "  largest:");
-    for b in largest.iter().take(15) {
+    let shown = if all {
+        outln!(io, "  every build, oldest first:");
+        p.builds.len()
+    } else {
+        largest.sort_by_key(|b| std::cmp::Reverse(b.frees_bytes));
+        outln!(io, "  largest (-v lists every build):");
+        15
+    };
+    for b in largest.iter().take(shown) {
         outln!(io, "    {:<40} {:>8}  {}", b.build.to_string(), human(b.frees_bytes), day(b.published));
     }
-    if largest.len() > 15 {
-        outln!(io, "    ... {} more", largest.len() - 15);
+    if largest.len() > shown {
+        outln!(io, "    ... {} more", largest.len() - shown);
     }
     outln!(
         io,
@@ -1414,6 +1426,28 @@ fn print_retain_plan(plan: &retain::Plan, io: &mut Io) {
 
 fn day(t: std::time::SystemTime) -> String {
     pkg_tuf::format_expires(t)[..10].to_string()
+}
+
+/// `-v` is `--verbose`, the one short flag the listing verbs take.
+fn short_verbose(rest: &[String]) -> Vec<String> {
+    rest.iter()
+        .map(|a| if a == "-v" { "--verbose".to_string() } else { a.clone() })
+        .collect()
+}
+
+/// Every blob gc would delete, largest first within each store.
+fn gc_items(stores: &[gc::Store]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in stores.iter().filter(|s| !s.items.is_empty()) {
+        let mut items: Vec<&repo_server::GcItem> = s.items.iter().collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.size));
+        out.push(format!("  {}/:", s.store));
+        for i in items {
+            let label = i.label.as_deref().unwrap_or("named by nothing left on disk");
+            out.push(format!("    {}  {:>8}  {}", &i.sha256[..i.sha256.len().min(12)], human(i.size), label));
+        }
+    }
+    out
 }
 
 fn gc_store_line(s: &gc::Store, hours: u64) -> Option<String> {
@@ -1490,7 +1524,7 @@ fn need_word(n: Need) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{gc_store_line, human, parse_bless_args, services_report, Io};
+    use super::{gc_store_line, gc_items, short_verbose, human, parse_bless_args, services_report, Io};
     use crate::ops::{gc, services};
     use std::path::PathBuf;
     use std::process::ExitCode;
@@ -1502,7 +1536,29 @@ mod tests {
             reap_bytes: 2048,
             young,
             held,
+            items: Vec::new(),
         }
+    }
+
+    #[test]
+    fn gc_items_list_each_store_largest_first_and_say_when_nothing_names_one() {
+        let item = |sha: &str, size, label: Option<&str>| repo_server::GcItem {
+            sha256: sha.repeat(64),
+            size,
+            label: label.map(str::to_string),
+        };
+        let mut s = store(2, 0, 0);
+        s.items = vec![item("a", 10, None), item("b", 4096, Some("zlib/bin 1.3-1 x86_64, evicted"))];
+        assert_eq!(
+            gc_items(&[s, store(0, 1, 0)]),
+            [
+                "  data/:".to_string(),
+                format!("    {}      4.0K  zlib/bin 1.3-1 x86_64, evicted", "b".repeat(12)),
+                format!("    {}     10.0B  named by nothing left on disk", "a".repeat(12)),
+            ]
+        );
+        let args = ["x".to_string(), "-v".to_string()];
+        assert_eq!(short_verbose(&args), ["x", "--verbose"]);
     }
 
     #[test]
