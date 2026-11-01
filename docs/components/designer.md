@@ -1,12 +1,24 @@
 # designer
 
-> **Crate name:** `designer`. **Companion binary:** `designer-mcp` (read-mostly
-> MCP server). All operator-facing references use `designer`; crate-name
-> references use `designer`. The companion binary is always named `designer-mcp`.
+> **Crate name:** `designer`. **Binaries:** `designer` (CLI and the
+> `designer run` loop), `designer-api` (RBAC-gated HTTP over a Unix
+> socket) and `designer-mcp` (read-mostly MCP server, a client of
+> designer-api). All operator-facing references use `designer`; crate-name
+> references use `designer`. The companion binaries are always named
+> `designer-api` and `designer-mcp`.
 
 **Layer:** Recipe-authoring infrastructure
 **Sizing:** XL (~12-16 weeks across multiple slices; first usable slice ~4 weeks)
-**Status:** Design (this document is the spec; no code yet).
+**Status:** Implementing (see [`designer/STATUS.toml`](../../designer/STATUS.toml)).
+This document is the spec; the code is in [`designer/`](../../designer/).
+
+**Paths.** `<data-dir>` below is designer's state directory,
+`/var/lib/dispatcher/designer` on a deployed host (`deploy_env::Layout::component("designer")`,
+fixed by [`deployment-layout.md`](../design/deployment-layout.md); the
+binaries take no data-root argument). A registry's canonical recipe
+tree is `<registry-root>/recipes/<name>/`, where the registry root comes
+from the dispatcher topology (the node's own `dev` registry is
+`/var/lib/dispatcher/recipes/dev/`).
 
 ## Purpose
 
@@ -26,21 +38,33 @@ recipe tree always requires human review (see [Autonomy tiers]
 just the winners -- so the negative space is mineable when tuning
 the autonomy slider later.
 
-The integration story has three pieces:
+The integration story has four pieces:
 
-- **`designer`** -- the long-lived agent process. Owns the design
-  loop, the SQLite journal, and the candidate working tree.
-- **`designer-mcp`** -- a separate, lightweight MCP server. Holds a
-  read-only handle on the journal SQLite and exposes the
-  inspection + decision surface defined in
-  [MCP tool surface](#mcp-tool-surface). Survives designer
-  crashes (read-only inspection always works) and queues
-  decide-class calls in the journal for designer to pick up.
+- **`designer`** -- the CLI, and `designer run`, the long-lived
+  agent loop. Owns the design loop and the candidate working tree,
+  and writes the SQLite journal (`<data-dir>/journal.sqlite`).
+- **`designer-api`** -- a separate service that opens the same
+  journal and serves the RBAC-gated `/designer/v1/*` HTTP API on
+  `/run/designer-api/designer-api.sock` (see
+  [`design/rbac.md`](../design/rbac.md)). Every read and decision,
+  from the web UI or from MCP, goes through it; the actor on every
+  decision is the verified token `sub`. It wakes `designer run`
+  after a decide-class write (see
+  [designer-mcp <-> designer interaction](#designer-mcp---designer-interaction)).
+- **`designer-mcp`** -- a lightweight MCP server and an HTTP
+  client of designer-api, built on the shared `mcp-api-client`
+  crate. It holds a socket and a bearer token
+  (`~/.config/dispatch/designer-token`), never the journal, and
+  exposes the inspection + decision surface defined in
+  [MCP tool surface](#mcp-tool-surface). It does not need
+  `designer run` to be up; it does need designer-api.
 - **Dispatch UI proposal review** -- the human-side workflow,
-  living in dispatch's CLI/UI, where you review proposals and
-  promote a winning candidate from `data/designer/candidates/`
-  into `data/recipes/<registry>/recipes/<name>/`. The
-  copy-and-git-add is mechanical; the `git commit` is yours.
+  living in dispatch-web (which proxies `/designer/v1/*` to
+  designer-api), where a curator reviews proposals and
+  promotes a winning candidate from `<data-dir>/candidates/`
+  into `<registry-root>/recipes/<name>/`. The copy and, for a
+  committing registry, the commit authored by the approver are
+  mechanical (see [Promotion commits](#promotion-commits)).
 
 The interactive "tap into an agent when stuck" pattern works like
 this: when designer creates a `blocks` row, a human starts an
@@ -58,18 +82,26 @@ Tier 5 (above dispatcher, autobuilder-core, autobuilder-deps;
 consumer of every Tier 1-4 piece).
 
 ```
-human <-> agent session <-> designer-mcp ---read--> data/designer/journal.sqlite
-                                  \                      ^
-                                   \                     |
-                                    \--signal/UDS---> designer ----HTTP---> dispatcher
-                                                          |
-                                                          v
-                                                  data/designer/candidates/
-                                                  data/designer/closures/
+human <-> agent session <-MCP/stdio-> designer-mcp
+                                          |  HTTP/UDS + bearer token
+browser <-> dispatch-web --/designer/v1/*-+
+                                          v
+                                    designer-api ----------------------> <data-dir>/journal.sqlite
+                                    (RBAC; actor = token sub)                   ^
+                                          |                                     |
+                                          | SIGUSR1 via <data-dir>/designer.pid |
+                                          v                                     |
+                                    designer run -------------------------------+
+                                          |  \
+                                          |   \----HTTP/UDS---> dispatcher
+                                          v
+                                    <data-dir>/candidates/
+                                    <data-dir>/closures/
 ```
 
-Reads upstream sources, writes only inside `data/designer/`.
-Cannot touch `data/recipes/.../` (canonical tree), nor `target/`,
+Reads upstream sources, writes only inside `<data-dir>/`, except
+that promotion writes the canonical tree (`<registry-root>/recipes/...`).
+Cannot touch the canonical tree otherwise, nor `target/`,
 nor Rust source. Cannot start or stop the dispatcher; cannot
 publish to stage repos; cannot delete journal rows. The only
 ambient capability designer has on the wider system is calling
@@ -94,7 +126,7 @@ tier has a different gate:
 
 | Tier | Scope                                          | Gate                         |
 |------|------------------------------------------------|------------------------------|
-| 1    | Recipe-only edits in `data/designer/candidates/` | Autonomous within attempt budget |
+| 1    | Recipe-only edits in `<data-dir>/candidates/` | Autonomous within attempt budget |
 | 2    | Promotion: candidate -> canonical recipe tree   | Human review in dispatch UI; the approval is the commit |
 | 3    | Rust changes (probes, autobuilder-core, pkg-sandbox, ...) | Block-and-wait; human + agent session resolves |
 
@@ -105,14 +137,14 @@ does not rewrite a failing recipe itself; a failure opens a block,
 and the fix arrives as a resubmitted candidate or a `TryMutation`
 resolution. Cap is the per-target attempt budget
 ([Attempt budget](#attempt-budget)). Tier 1 writes never touch
-files outside `data/designer/`.
+files outside `<data-dir>/`.
 
 **Tier 2 (human-gated promotion)** turns a winning Tier-1
 candidate into a row in the canonical recipe tree. Designer
 writes a `proposals` row pointing at the winning attempt; a human
 reviews via the dispatch UI's proposal surface; on approve, the
 candidate directory is copied to
-`data/recipes/<registry>/recipes/<name>/` and, when that registry
+`<registry-root>/recipes/<name>/` and, when that registry
 commits (see [Promotion commits](#promotion-commits)), the paths
 that write touched become one commit authored by the approver.
 The gate is unchanged and still human: designer never decides to
@@ -128,7 +160,7 @@ commits, and calls `block_resolve(id, Retry)`. Designer re-enters
 the loop and uses whatever's on disk now.
 
 The cleanest invariant: **designer never writes a Rust file**,
-**designer never writes inside `data/recipes/.../recipes/`
+**designer never writes inside `<registry-root>/recipes/`
 except through the promote path**, and **designer performs no git
 operation except through `registry-git`** -- which commits only
 inside a configured registry root, stages only the paths that
@@ -156,11 +188,12 @@ canonical) and leave-proposed (a genuine redo awaiting human review).
 A **closure** is a long-lived goal: a named set of packages
 designer is committed to building, plus the topological order in
 which to attempt them. A closure spec lives at
-`data/designer/closures/<name>/closure.toml` and is committed to
-the repo (the goal is a project artifact; the iteration is not).
+`<data-dir>/closures/<name>/closure.toml` (`designer load-closure`
+takes the path; `designer import-registry` writes a synthesized one
+there).
 
 ```toml
-# data/designer/closures/gnome/closure.toml
+# <data-dir>/closures/gnome/closure.toml
 [closure]
 name        = "gnome"
 description = "Full GNOME desktop atop stage1"
@@ -185,13 +218,13 @@ path must resolve OUTSIDE the designer's data dir
 (`reject_recipe_path_in_data_root`). A seed's `recipe_path`
 is used verbatim as the target's recipe path -- it is not copied -- so a
 path inside the data root would make the "candidate" *be*, or alias, a
-recipe in the canonical tree (`data/recipes/.../recipes/<name>`).
+recipe in the canonical tree (`<registry-root>/recipes/<name>`).
 Designer would then dispatch and reconcile the canonical recipe in
 place instead of an isolated copy: an unreviewed in-tree edit would be
 picked up as a build target. Seeds come from outside the data tree
 (a git checkout, an export dir); `redo` is the separate path that
 re-files an *existing* canonical recipe, and it clones into a fresh
-candidate under `data/designer/candidates/` rather than pointing at the
+candidate under `<data-dir>/candidates/` rather than pointing at the
 canonical tree. There is no exemption for a "test" or "verify" closure
 -- every closure is real.
 
@@ -212,7 +245,7 @@ So `candidate_submit` also accepts the recipe as **content**:
 `files: [{name, text}]`, or `{name, b64}` for a sidecar that is not
 UTF-8 -- the same shape the editor's candidate-save endpoint takes.
 Exactly one of `files` or `recipe_path` may be given. Content is
-materialized into a fresh `data/designer/candidates/<name>/<ulid>/`,
+materialized into a fresh `<data-dir>/candidates/<name>/<ulid>/`,
 designer's own staging area and the one location the data-root rule
 exempts (a directory designer just wrote is by construction an
 isolated copy, not an alias of anything canonical), and the submit
@@ -366,7 +399,7 @@ dispatcher: see dispatch.toml(5), ENVIRONMENT.
 ## Attempt budget
 
 Designer's per-target attempt budget is a config knob, not a
-hardcoded constant. Lives in `data/designer/config.toml`:
+hardcoded constant. Lives in `<data-dir>/config.toml`:
 
 ```toml
 [explore_budget]
@@ -410,7 +443,7 @@ is refused at dispatch rather than published somewhere else. Without a
 reachable dispatcher the set is empty.
 
 The default registry -- what a closure with no `registry` uses -- is
-the optional `default_registry` in `data/designer/config.toml` while
+the optional `default_registry` in `<data-dir>/config.toml` while
 the topology still lists it; failing that, the only registry when there
 is exactly one; otherwise there is no default, and a closure with no
 `registry` is refused rather than routed to a registry that no longer
@@ -451,46 +484,50 @@ the read-only review-diff / `source_diff` / `redo` canonical
 baselines. Both are correct for single-registry instances and
 default-registry closures; per-closure refinement is additive.
 
-## data/designer/ layout
+## Data directory layout
 
-Tracked (committed to the repo):
+`<data-dir>` is `/var/lib/dispatcher/designer` on a deployed host, a
+state directory, not a git checkout. `designer init` creates the
+subdirectories, the journal and `config.toml`; designer-api also
+creates the journal on start if it is missing. `src/layout.rs` (`DataDirs`) is the
+authoritative list.
 
 ```
-data/designer/
+<data-dir>/
     config.toml                # attempt budgets, dispatcher endpoint,
                                # closure parallelism limit (no
                                # registries: those are the topology's)
-    closures/<name>/
-        closure.toml           # goal spec
-    proposals/<id>.toml        # recipe proposals awaiting review
-```
-
-Untracked (gitignored; per-clone working state):
-
-```
-data/designer/
+    designer.pid               # written by `designer run`; designer-api
+                               # signals it to wake the loop
     journal.sqlite             # the design journal (WAL mode)
     journal.sqlite-wal
     journal.sqlite-shm
-    candidates/<name>/<attempt-id>/
-        recipe.toml
-        patches/                # patch blobs referenced by [[patch]]
-        upstream-key.asc        # optional
+    closures/<name>/
+        closure.toml           # goal spec
     closures/<name>/store/     # the closure's builds (closure-resolution.md)
     closures/<name>/images/    # closure images, an image store
                                # (design/image-store.md); reaped with
                                # the closure
+    proposals/                 # created by init; proposals themselves
+                               # are journal rows
+    candidates/<name>/<attempt-id>/
+        recipe.toml
+        patches/                # patch blobs referenced by [[patch]]
+        upstream-key.asc        # optional
     work/                      # transient; ULID-named scratch
     logs/                      # full build logs (the journal stores
                                # only excerpts; pointers to files here)
 ```
 
-The split mirrors the recipe model: proven intent is committed
-(closures, proposals), iteration is not (attempts, candidates, logs).
+The split mirrors the recipe model: closures are intent, everything
+else is iteration (attempts, candidates, logs). Neither is committed
+anywhere; what reaches git is a promoted recipe, through
+[Promotion commits](#promotion-commits).
 
 `designer license-export` / `license-import` move settled license-scan
-verdicts between hosts through `data/knowledge/license-scans.toml`, an
-exchange folder beside `data/designer/` rather than inside it:
+verdicts between hosts through `knowledge/license-scans.toml` (on a
+deployed host `/var/lib/dispatcher/knowledge/license-scans.toml`), an
+exchange folder beside `<data-dir>/` rather than inside it:
 per-machine journal state does not transfer, but a verdict keyed by
 source sha-set does. A carried-in verdict with no local row is inserted
 with its provenance. Nothing authenticates a bundle, so a settled
@@ -552,7 +589,7 @@ pointed into it.
 CREATE TABLE closures (
     id          TEXT PRIMARY KEY,           -- ULID
     name        TEXT NOT NULL UNIQUE,
-    spec_path   TEXT NOT NULL,              -- data/designer/closures/<name>/closure.toml
+    spec_path   TEXT NOT NULL,              -- <data-dir>/closures/<name>/closure.toml
     state       TEXT NOT NULL,              -- active | paused | completed | abandoned
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
@@ -595,7 +632,7 @@ CREATE TABLE attempts (
     id            TEXT PRIMARY KEY,
     target_id     TEXT NOT NULL REFERENCES targets(id),
     parent_id     TEXT REFERENCES attempts(id),       -- retry ladder
-    recipe_path   TEXT NOT NULL,            -- data/designer/candidates/<name>/<id>/
+    recipe_path   TEXT NOT NULL,            -- <data-dir>/candidates/<name>/<id>/
     mutation      TEXT NOT NULL,            -- JSON: diff vs parent
     run_id        TEXT,                     -- dispatcher run id (NULL pre-dispatch)
     started_at    TEXT,
@@ -605,7 +642,7 @@ CREATE TABLE attempts (
                                             -- | fail_classify | fail_dep_missing
                                             -- | timeout | error
     error_excerpt TEXT,                     -- <=4KB
-    log_path      TEXT,                     -- data/designer/logs/<id>.log
+    log_path      TEXT,                     -- <data-dir>/logs/<id>.log
     budget_class  TEXT,                     -- "default" (older rows may carry a
                                             -- retired per-rule class)
     created_at    TEXT NOT NULL,
@@ -713,10 +750,26 @@ Two intentional design choices:
 ## MCP tool surface
 
 `designer-mcp` is a separate binary, started independently from
-`designer`. It holds a read-only handle on
-`data/designer/journal.sqlite` plus a small notify channel (Unix
-socket or SIGUSR1 + pidfile) it uses to wake `designer` when a
-decision lands.
+`designer`, by the agent harness (`designer-mcp serve`, MCP over
+stdio). It is a client of designer-api and never opens the journal:
+the shared `mcp-api-client` crate holds the Unix socket
+(`/run/designer-api/designer-api.sock`, `--socket` to override), the
+bearer token (`~/.config/dispatch/designer-token`, `--token-file` to
+override) and the JSON-RPC glue, and `designer::mcp_client` supplies
+the tool -> endpoint routes from the one tool table in
+`src/mcp/tools.rs` (schemas in `src/mcp/schema.rs`). Startup is
+fail-closed: an unreachable socket or a token designer-api rejects
+(probed with `GET /designer/v1/closures`) ends the process. The
+calling account needs only the `designer-client` group for the
+socket, not access to `/var/lib/dispatcher`.
+
+What a session may do is what its token's role allows, enforced by
+designer-api (see [`design/rbac.md`](../design/rbac.md)), and every
+write is attributed to the token's `sub`. Some tool schemas still
+carry an actor argument (`decided_by`, `resolved_by`, `reverted_by`);
+designer-api ignores it and stamps the verified `sub`. Waking
+`designer run` after a decide-class write is designer-api's job (see
+[designer-mcp <-> designer interaction](#designer-mcp---designer-interaction)).
 
 `designer-mcp call TOOL key=string key:=json ...` makes one tool call from a
 shell over the same route table and prints the JSON result. It runs as the
@@ -726,11 +779,13 @@ recipe in a 0700 home files without being copied anywhere the dispatch user
 can read. The `call` front end lives in `mcp-api-client`, shared by every
 `*-mcp` binary.
 
-Three categories of tool:
+Tool categories. `attempt_replay` needs a dispatcher handle designer-api
+does not hold, so designer-mcp hides it from `tools/list`; every other
+tool below has a designer-api route.
 
 ```rust
-// ---- read (always available, even if designer is down) ----
-closure_list()                              -> Vec<ClosureSummary>  // per-state counts, registry, note
+// ---- read (Viewer; available whenever designer-api is up) ----
+closure_list(state, name, created_by, limit) -> Vec<ClosureSummary> // per-state counts, registry, note
 closure_status(name: &str)                  -> ClosureStatus       // counts, plans, open blocks, and
                                                                    // in_flight: each dispatched, unfinished
                                                                    // attempt with its job state and, while the
@@ -744,13 +799,18 @@ attempt_repro(id: &AttemptId, path: Option<&str>) -> ReproFiles    // a fail_rep
 attempt_log_tail(id: &AttemptId, bytes: u32) -> String             // full-log tail
 proposal_list(state: ProposalState)         -> Vec<ProposalSummary>
 proposal_inspect(id: &ProposalId)           -> ProposalDetail      // diff + rationale + alternatives
+proposal_gates(closure: Option<&str>)       -> GatePreview         // which pending proposals approve would refuse
+source_diff(proposal_id | target_id, path: Option<&str>) -> SourceDiff // upstream tarball diff vs canonical
+rustlib_drift(name: &str)                   -> RustlibDrift        // rustlib: requires that no longer resolve
 closure_test_diff(baseline: &str, current: &str) -> TestDiff       // per-package check delta between two closures
 block_list(state: BlockState)               -> Vec<BlockSummary>
 block_inspect(id: &BlockId)                 -> BlockDetail         // ladder + log + tried
 build_floor(repo: Option<&str>)             -> BuildFloor          // what every build already stages; per floor
                                                                    // package, what naming it in [build_deps] adds
+recipe_lint(text | path)                    -> Diagnostics         // canonical-format check; a path is read
+                                                                   // by designer-mcp and sent as content
 
-// ---- decide (writes to journal + signals designer) ----
+// ---- decide (designer-api writes the journal and signals designer) ----
 proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
 //   designer-api's decide body also takes `abi_override` (approve only,
 //   non-empty reason): it bypasses the abi-cascade, rustlib-abi and
@@ -759,20 +819,22 @@ proposal_decide(id: &ProposalId, decision: Decision, note: Option<String>) -> ()
 //   the target back to building so designer tries again;
 //   Withdraw retires the proposal without a rebuild and abandons its
 //   target (re-filing reopens it). Neither writes
-//   outside `data/designer/`.
+//   outside `<data-dir>/`. Withdraw is open to a Submitter on its own
+//   closure; reject needs a Curator.
 //   Decision::Approve (promotion into the canonical recipe tree) is
-//   a HUMAN-ONLY action and is NOT callable over MCP -- the agent
-//   surface carries no caller identity. Approve lives solely on the
-//   RBAC-gated dispatch-web -> designer-api path (Role::Curator,
-//   actor stamped from the verified token sub), which runs the
-//   mechanical copy + registry append. Designer is not in the git
-//   workflow; the human does the commit.
+//   a HUMAN-ONLY action and is not in the MCP tool schema. It is
+//   Curator-gated on designer-api (actor stamped from the verified
+//   token sub), reached from the dispatch-web approval view, and runs
+//   the mechanical copy + registry append and, for a committing
+//   registry, the commit authored by the approver. An agent's
+//   Submitter token cannot approve.
 
 block_resolve(id: &BlockId, instruction: BlockInstruction) -> ()
 //   BlockInstruction variants:
 //     Retry                  -- "I edited code; just retry"
 //     TryMutation(toml)      -- "apply this specific mutation, then retry"
-//     Abandon(reason)        -- "this target is hopeless"
+//     Abandon(reason)        -- "this target is hopeless" (Curator)
+//   Retry and TryMutation are open to a Submitter on its own closure.
 
 // license_attach -- RETIRED. The agent-callable attach path let the
 //   submitting agent fabricate an aggregate (or attach one
@@ -782,13 +844,26 @@ block_resolve(id: &BlockId, instruction: BlockInstruction) -> ()
 //   `designer license-gaps --scan` backfill sweep. Agents query
 //   status via journal_query / the dispatch-web License view.
 
-// ---- control (rare; for operator) ----
+// ---- author (Submitter, inside closures its sub created) ----
+closure_create(name: &str, registry: Option<&str>, paused: bool, note: Option<String>) -> ()
+candidate_submit(closure: &str, name: &str, files | recipe_path, ...) -> TargetId // file a recipe as a target;
+                                                                   // designer-mcp reads recipe_path and sends files
+redo(closure: &str, registry: &str, name | names, ...) -> TargetId  // re-file a canonical recipe as a candidate
+rust_plan(closure: &str, registry: &str, app_dir | app_url + app_sha256, ...) -> Plan
+                                                                   // cargo metadata runs in designer-mcp,
+                                                                   // designer-api only plans from it
+seed_attach_upstream(target_id, upstream_url, license_hint, ...) -> () // resolve an UpstreamUrlMissing block
+
+// ---- control (Submitter on its own closure unless noted) ----
 closure_pause(name: &str)                   -> ()
 closure_resume(name: &str)                  -> ()
-closure_abandon(name: &str, reason: String) -> ()
-target_abandon(id: &TargetId, reason: String) -> ()
-target_retry(id: &TargetId)                 -> ()                   // re-enter loop
-attempt_replay(id: &AttemptId)              -> RunId                // re-dispatch same recipe
+closure_abandon(name: &str, reason: String, force: bool) -> ()     // force: Curator
+closure_reap(name: &str)                    -> ()                   // reclaim a terminal closure's disk
+target_abandon(id | ids, reason: String)    -> ()                   // Curator
+target_retry(id | ids)                      -> ()                   // re-enter loop
+target_revert_accept(id: &TargetId, note: Option<String>) -> ()     // Curator; staged accept -> proposed
+attempt_replay(id: &AttemptId)              -> RunId                // re-dispatch same recipe; in-process
+                                                                   // only, not served by designer-mcp
 
 // ---- closure images (design/image-store.md "Closure images") ----
 composition_list()                          -> Vec<CompositionSummary> // every composition the dispatcher holds
@@ -801,7 +876,7 @@ closure_images_gc(name: &str, composition: Option<&str>, build_id: Option<&str>,
                                             -> Vec<RemovedImage>    // the dispatcher removes; see below
 
 // ---- audit ----
-journal_query(sql: &str) -> QueryResult                              // read-only escape hatch
+journal_query(sql: &str, limit: Option<u32>) -> QueryResult         // read-only escape hatch (Viewer)
 ```
 
 `journal_query` runs on its own read-only, `query_only` connection to the
@@ -830,9 +905,10 @@ patch") is passed through as text: the dispatcher parses and checks it,
 and its refusal comes back as the tool's error. Compose and GC are closure writes (a Submitter on its own
 closure, a Curator on any); the reads are Viewer.
 
-The MCP surface intentionally does **not** include recipe-editing
-or code-editing tools. Those edits happen through the human's
-regular agent session against the workspace files:
+The MCP surface intentionally does **not** include tools that edit
+a recipe or code in place. A recipe is written in the agent's own
+files and filed as content with `candidate_submit`; code edits happen
+through the human's regular agent session against the workspace files:
 `block_inspect` reads the situation, you switch to editing `autobuilder-probe-autotools/src/lib.rs` (or whatever),
 commit through normal git, then `block_resolve(id, Retry)`. The
 journal records *that* a Rust-change-needed block was resolved
@@ -1052,23 +1128,26 @@ direct human interaction may set a target to `promoted`" still holds.
 ## designer-mcp <-> designer interaction
 
 ```
-agent session        --MCP-->  designer-mcp  ----read----> journal.sqlite
-                                       |                       ^
-                                       |                       |
-                                       +--write decision row-->+
-                                       |                       |
-                                       +--SIGUSR1/UDS notify-->+
-                                                               |
-                                                          designer (woke up)
+agent session --MCP/stdio--> designer-mcp --HTTP/UDS + token--> designer-api
+                                                                   |
+                                         +--write decision row-----+--> journal.sqlite
+                                         |                                    ^
+                                         +--SIGUSR1 (designer.pid)--+         |
+                                                                    v         |
+                                                          designer run (woke up)
                                                           1. Picks up new decisions
                                                           2. Resumes paused target(s)
                                                           3. Continues design loop
 ```
 
-When designer is down, `decide` calls succeed: the row is durably
-queued in the journal. Designer picks it up on next start. Read
-calls always succeed because `designer-mcp` never depends on
-designer for them.
+designer-mcp holds no journal handle and no pidfile: it forwards each
+tool call to designer-api, which checks the token's role and closure
+ownership, writes the decision with the token `sub` as its actor, and
+does the wake. When `designer run` is down, `decide` calls still
+succeed: the row is durably queued in the journal and designer picks
+it up on next start. Read calls need designer-api, not `designer run`.
+When designer-api is down, designer-mcp refuses to start, and a
+running session's calls fail.
 
 The wake is an optimization only; the loop polls the journal anyway,
 and every wake failure is silent. `designer run` ignores SIGUSR1 (or,
@@ -1311,8 +1390,9 @@ refuse promotion; warnings advise.
 
 ## Key invariants
 
-- **Designer never writes outside `data/designer/`.** Any path
-  starting with `data/recipes/`, `target/`, or any Rust source
+- **Designer never writes outside `<data-dir>/`** except through
+  promotion. Any path in a canonical recipe tree (outside promotion),
+  `target/`, or any Rust source
   tree is off limits at the syscall level (enforced via Linux
   landlock when run under a sandbox, and asserted in every
   file-writing helper).
@@ -1355,16 +1435,17 @@ Designer is a complex stateful component; per
 - **Crash tolerance** -- killing designer mid-attempt does not
   corrupt the journal; restart resumes cleanly.
 - **Block-and-resolve flow** -- a synthetic novel failure
-  creates a block, an MCP `block_resolve(Retry)` wakes
-  designer, the target progresses.
+  creates a block, an MCP `block_resolve(Retry)` (through
+  designer-api) wakes designer, the target progresses.
 
 ## Acceptance criteria for MVP
 
 A first MVP slice that proves the architecture without trying
 to be production:
 
-- [ ] `designer` crate + `designer-mcp` binary compile and ship a
-      basic CLI: `designer init`, `designer run`, `designer-mcp serve`.
+- [x] `designer` crate + `designer-api` and `designer-mcp` binaries
+      compile and ship a basic CLI: `designer init`, `designer run`,
+      `designer-api serve`, `designer-mcp serve`.
 - [ ] One closure (`stage1-core`, a curated 20-package set) can be
       submitted and worked through to completion (every target
       ends in `proposed` or `blocked`, no panics, no journal
@@ -1372,13 +1453,14 @@ to be production:
 - [ ] MCP tool surface implemented for `read` + `decide` (control
       + audit can come later).
 - [ ] Designer hits the autonomy invariants: no writes outside
-      `data/designer/`, no git calls.
+      `<data-dir>/` except promotion, no git calls outside
+      `registry-git`.
 - [ ] Tier 2 promotion: approve is a human-only action reachable
       solely through the RBAC-gated dispatch-web -> designer-api
-      surface (Role::Curator); it is NOT exposed over MCP. The
+      surface (Role::Curator); it is not in the MCP tool schema. The
       promote ceremony produces the mechanical copy + registry
-      append. Commit is operator-driven; designer makes no `git`
-      calls.
+      append and, for a committing registry, one commit through
+      `registry-git` authored by the approver.
 - [ ] Coverage >=90%.
 
 Post-MVP slices:
@@ -1415,14 +1497,15 @@ Post-MVP slices:
 - **Cross-machine parallelism.** A single designer process on a
   single host is fine for v0. Sharding across machines is a
   post-MVP question if scale demands it.
-- **Web UI.** dispatch CLI is enough; a future web UI consumes
-  the same MCP surface.
+- **A web UI of designer's own.** dispatch-web is the web UI: it
+  proxies `/designer/v1/*` to designer-api, the same API designer-mcp
+  calls.
 
 ## Phase exits (mirror STATUS.toml)
 
 - **design -> scaffolded** (~1 week): crate skeleton + `STATUS.toml`
   + this doc + journal schema migrations land; `designer init`
-  creates `data/designer/` layout; `cargo build` green.
+  creates `<data-dir>/` layout; `cargo build` green.
 - **scaffolded -> implementing** (~4 weeks): the autonomous design
   loop runs end-to-end against synthetic recipes; one real
   closure can submit; MCP `read`-class tools work.

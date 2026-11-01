@@ -223,30 +223,40 @@ instance is not safe; split them across instances.
 
 ## Topology
 
-Designer gains a thin HTTP API; `dispatch-web` proxies to it exactly
-as it proxies the dispatcher's UDS today.
+Designer gains a thin HTTP API, served by the `designer-api` binary;
+`dispatch-web` proxies to it exactly as it proxies the dispatcher's
+UDS today, and `designer-mcp` is a direct client of the same API.
 
 ```
 browser SPA
    |  (per-user PASETO in Authorization header)
    v
 dispatch-web  --/api/v1/* ----------> dispatcher UDS   (jobs, registries)
-              --/designer/v1/* ------> designer UDS     (the 15 decisions)
+              --/designer/v1/* ------> designer-api UDS (the 15 decisions)
               --/local/* ------------> read-only journal/catalog projections
+
+agent session --MCP/stdio--> designer-mcp --/designer/v1/*--> designer-api UDS
+                             (bearer token from ~/.config/dispatch/designer-token)
 ```
 
-- **Designer's HTTP handlers are a second adapter** over the same
-  `designer/src/journal.rs` mutation functions the MCP tools already
-  call. The MCP path and the HTTP path are two thin front ends over
-  one core; no journal-mutation logic is duplicated, and designer
-  remains the **sole writer** of `journal.sqlite` (single-writer
-  discipline preserved). `dispatch-web` never writes the journal --
+- **Designer's HTTP handlers are an adapter** over the decision core
+  (`designer/src/decision.rs`) and the `designer/src/journal.rs`
+  mutation functions. designer-mcp is not a second front end over
+  the journal: it is an HTTP client of designer-api (via the shared
+  `mcp-api-client` crate) and never opens `journal.sqlite`, so every
+  MCP call passes the same role, scope and ownership checks as a web
+  request. No journal-mutation logic is duplicated, and the designer
+  crate's own processes (`designer run` and designer-api) are the
+  only writers of `journal.sqlite`. `dispatch-web` never writes the journal --
   it only reads projections (`/local/*`) and proxies decisions
   (`/designer/v1/*`).
-- The designer API binds a **Unix domain socket** under the data
-  tree (e.g. `<data-dir>/state/designer-api.sock`), matching the
-  dispatcher's UDS pattern, so it is not network-exposed and
-  `dispatch-web` is the only gateway. A designer instance is scoped
+- The designer API listens on a **Unix domain socket**,
+  `/run/designer-api/designer-api.sock` (bound by `designer-api.socket`
+  with `SocketGroup=designer-client`; see
+  [`deployment-layout.md`](deployment-layout.md)), so it is not
+  network-exposed. `dispatch-web` is the only network gateway; a local
+  account in `designer-client` reaches it through designer-mcp with
+  its own token. A designer instance is scoped
   by its **default registry** (see [Scope semantics](#scope-semantics));
   fronting registries that need distinct operator scopes means one
   designer UDS per instance, and `dispatch-web` routes `/designer/v1/*`
@@ -289,9 +299,12 @@ Two enforcement points, both in designer's HTTP layer:
    it turns the existing free-text actor fields into a trustworthy
    audit trail.
 
-The **MCP path** keeps accepting a caller-supplied actor for now --
-it is a trusted local maintainer session over stdio -- but should
-converge on token-derived identity once MCP sessions carry a token.
+The **MCP path** gets the same treatment, because it is the same
+path: designer-mcp sends each tool call to designer-api with the
+bearer token from its token file, and the actor is that token's
+verified `sub`. Some MCP tool schemas still list an actor argument
+(`decided_by`, `resolved_by`, `reverted_by`); designer-api ignores
+whatever the caller puts there.
 The **TUI** is gone: it could not name a human, which stopped being
 tolerable once a promotion started producing a git commit.
 
@@ -366,6 +379,3 @@ currency.
   maintainer's own publishing step is where a signature would carry
   weight; a signing key inside a long-running service is a separate
   trust decision.
-- **MCP identity convergence.** When should the MCP path stop
-  accepting a caller-supplied actor and require a token like the
-  HTTP path? Deferred until MCP sessions routinely carry a token.
