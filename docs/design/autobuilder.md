@@ -224,11 +224,11 @@ a seed/from-source swap never dangles.
    `--ignore-dependencies`, so this edge is the only check that a gem's
    dependencies exist.
 
-   The require carries no constraint yet. The resolver's default rule
-   compares a constraint with the provider's package version, which for
-   ruby's default gems is ruby's own 4.0.9, not the gem's; honouring
-   `~> 3.2` needs a `gem` rule that matches the provide's `abi`, landed
-   in the client a roll before any manifest carries one.
+   The require carries no constraint yet. The resolver matches a
+   constraint on a versioned provide's `abi` (ruby's default gems are not
+   at ruby's own 4.0.9), but a client from before that rule compares the
+   provider's package version instead; the constraint is emitted only
+   once that rule has rolled to clients.
 4. **ELF dlopen note.** Read the `.note.dlopen` note (vendor `FDO`,
    type `0x407c0c0a`) from each shipped ELF object and emit a requires
    for each soname it declares. This is the FDO dlopen-metadata spec
