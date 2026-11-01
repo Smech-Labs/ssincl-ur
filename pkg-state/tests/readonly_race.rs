@@ -47,7 +47,16 @@ fn open_readonly_never_sees_a_torn_swap() {
     let (just_a, just_z) = (only("a"), only("z"));
     let mut reads = 0;
     while !done.load(Ordering::Acquire) {
-        let s = pkg_state::open_readonly(&root).expect("a racing read must not fail");
+        // Back-to-back commits under a loaded host can outlast every retry;
+        // that refusal is the designed answer, a torn view is not.
+        let s = match pkg_state::open_readonly(&root) {
+            Err(pkg_state::Error::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::ResourceBusy =>
+            {
+                continue;
+            }
+            r => r.expect("a racing read must not fail"),
+        };
         let ids: BTreeSet<PackageId> = s.list().map(|(id, _)| id.clone()).collect();
         assert!(ids == just_a || ids == just_z, "torn read: {ids:?}");
         reads += 1;

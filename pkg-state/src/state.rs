@@ -199,11 +199,13 @@ const READONLY_ATTEMPTS: usize = 10;
 
 // A read is coherent if no transaction began, settled or disappeared while
 // it ran: an in-flight one is replayed back by overlay_pre_commit either way.
-// The staging dir's ctime catches a whole commit that came and went.
+// The staging dir's ctime catches a whole commit that came and went. A txn
+// dir's own ctime catches one that ran inside it: begun-without-plan and
+// mid-retire show the same flags.
 #[derive(PartialEq)]
 struct StagingStamp {
     ctime: (i64, i64),
-    txns: Vec<(PathBuf, bool, bool)>,
+    txns: Vec<(PathBuf, Option<(i64, i64)>, bool, bool)>,
 }
 
 fn staging_stamp(staging: &Path) -> Result<Option<StagingStamp>, Error> {
@@ -216,9 +218,10 @@ fn staging_stamp(staging: &Path) -> Result<Option<StagingStamp>, Error> {
     let txns = txn_dirs(staging)?
         .into_iter()
         .map(|t| {
+            let ctime = unless_gone(&t, fs::metadata(&t))?.map(|m| (m.ctime(), m.ctime_nsec()));
             let applied = present(&t.join(APPLIED_MARKER))?;
             let planned = present(&t.join(PLAN_FILE))?;
-            Ok((t, applied, planned))
+            Ok((t, ctime, applied, planned))
         })
         .collect::<Result<_, Error>>()?;
     Ok(Some(StagingStamp {
