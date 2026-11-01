@@ -238,7 +238,9 @@ A require is matched per namespace:
   an absolute path exactly, a bare name by basename under `/usr/bin` or
   `/usr/sbin`. The constraint is ignored.
 - `pkgconfig`, `perl`: presence of the provide is the whole contract.
-- anything else: the provider's package version against the constraint.
+- anything else: the provide's own version (its `abi` attribute) against
+  the constraint, else the provider's package version. ruby ships
+  `gem:json` at json's version, not ruby's.
 
 **Choosing a provider.** When nothing already chosen provides a virtual
 capability, the walk picks a provider in two steps: first the package

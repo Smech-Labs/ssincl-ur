@@ -954,7 +954,12 @@ fn provides(m: &Manifest, cap: &Capability, constraint: &VersionConstraint) -> b
         },
         // Shipping the module is the whole contract; no version relates.
         "pkgconfig" | "perl" => true,
-        _ => constraint.matches(&m.package.version),
+        // A provide that states its own version is matched on it: ruby ships
+        // gem:json at json's version, not ruby's.
+        _ => match m.deps.provides.get(cap).and_then(|a| a.abi.as_deref()) {
+            Some(abi) => constraint.matches(abi),
+            None => constraint.matches(&m.package.version),
+        },
     }
 }
 

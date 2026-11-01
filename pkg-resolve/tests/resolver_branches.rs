@@ -412,3 +412,59 @@ fn a_perl_module_require_ignores_the_provider_package_version() {
     let closure = Resolver::from_repo(&repo).resolve(&[install("app")]).unwrap();
     assert_eq!(closure.install, vec![sel("app", "bin", "1.0"), sel("perl-foo-bar", "lib", "1.0")]);
 }
+
+// provides fallback arm: a provide's own `abi` version, not the provider's
+// package version, meets the constraint -- ruby ships gem:json at json's.
+fn gem(name: &str) -> Capability {
+    Capability::new(pkg_format::Namespace::new("gem").unwrap(), name)
+}
+
+fn gem_app(constraint: &str) -> pkg_format::Manifest {
+    let mut app = simple("app", "bin", "1.0");
+    app.deps.requires.insert(gem("json"), constraint.into());
+    app
+}
+
+fn gem_provider(package_version: &str, abi: Option<&str>) -> pkg_format::Manifest {
+    let mut ruby = simple("ruby", "data", package_version);
+    ruby.deps.provides.insert(gem("json"), ProvideAttrs { abi: abi.map(str::to_string) });
+    ruby
+}
+
+#[test]
+fn a_versioned_provide_is_matched_on_its_own_version() {
+    let mut repo = RepoIndex::new();
+    repo.insert(gem_app(">=2.7"));
+    repo.insert(gem_provider("4.0.9", Some("2.18.0")));
+    let closure = Resolver::from_repo(&repo).resolve(&[install("app")]).unwrap();
+    assert_eq!(closure.install, vec![sel("app", "bin", "1.0"), sel("ruby", "data", "4.0.9")]);
+
+    let mut repo = RepoIndex::new();
+    repo.insert(gem_app("<3"));
+    repo.insert(gem_provider("4.0.9", Some("2.18.0")));
+    assert!(Resolver::from_repo(&repo).resolve(&[install("app")]).is_ok());
+}
+
+#[test]
+fn a_versioned_provide_below_the_floor_is_refused_and_named() {
+    let mut repo = RepoIndex::new();
+    repo.insert(gem_app(">=3"));
+    repo.insert(gem_provider("4.0.9", Some("2.18.0")));
+    let resolver = Resolver::from_repo(&repo);
+    let err = resolver.resolve(&[install("app")]).unwrap_err();
+    let msg = resolver.explain_failure(&err);
+    assert!(msg.contains("ruby/data at 2.18.0"), "{msg}");
+}
+
+#[test]
+fn an_unversioned_provide_still_answers_with_the_package_version() {
+    let mut repo = RepoIndex::new();
+    repo.insert(gem_app(">=4"));
+    repo.insert(gem_provider("4.0.9", None));
+    assert!(Resolver::from_repo(&repo).resolve(&[install("app")]).is_ok());
+
+    let mut repo = RepoIndex::new();
+    repo.insert(gem_app(">=5"));
+    repo.insert(gem_provider("4.0.9", None));
+    assert!(Resolver::from_repo(&repo).resolve(&[install("app")]).is_err());
+}
