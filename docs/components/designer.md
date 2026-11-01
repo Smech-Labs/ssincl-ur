@@ -42,9 +42,9 @@ The integration story has three pieces:
   into `data/recipes/<registry>/recipes/<name>/`. The
   copy-and-git-add is mechanical; the `git commit` is yours.
 
-The interactive "tap into Claude when stuck" pattern works like
-this: when designer creates a `blocks` row, a human starts a
-Claude Code session, attaches to `designer-mcp` over MCP, browses
+The interactive "tap into an agent when stuck" pattern works like
+this: when designer creates a `blocks` row, a human starts an
+agent session in whatever harness they run, attaches to `designer-mcp` over MCP, browses
 the block detail (full attempt ladder + log excerpts + what was
 tried), then either resolves the block with an instruction
 (`block_resolve(id, instruction)`) or edits Rust code in the
@@ -58,7 +58,7 @@ Tier 5 (above dispatcher, autobuilder-core, autobuilder-deps;
 consumer of every Tier 1-4 piece).
 
 ```
-human <-> Claude Code <-> designer-mcp ---read--> data/designer/journal.sqlite
+human <-> agent session <-> designer-mcp ---read--> data/designer/journal.sqlite
                                   \                      ^
                                    \                     |
                                     \--signal/UDS---> designer ----HTTP---> dispatcher
@@ -96,7 +96,7 @@ tier has a different gate:
 |------|------------------------------------------------|------------------------------|
 | 1    | Recipe-only edits in `data/designer/candidates/` | Autonomous within attempt budget |
 | 2    | Promotion: candidate -> canonical recipe tree   | Human review in dispatch UI; the approval is the commit |
-| 3    | Rust changes (probes, autobuilder-core, pkg-sandbox, ...) | Block-and-wait; human + Claude Code session resolves |
+| 3    | Rust changes (probes, autobuilder-core, pkg-sandbox, ...) | Block-and-wait; human + agent session resolves |
 
 **Tier 1 (autonomous)** covers the iteration inner loop: write
 `recipe.toml` plus optional `patches/` blobs to a candidate
@@ -123,7 +123,7 @@ mutating non-recipe code: a probe needs a new build-system
 detector, autobuilder-core needs a new phase, pkg-sandbox needs a
 new mount, etc. Designer writes a `blocks` row with full context,
 sets the target state to `blocked`, and waits. A human (often with
-a Claude Code session over `designer-mcp`) reviews, edits Rust,
+an agent session over `designer-mcp`) reviews, edits Rust,
 commits, and calls `block_resolve(id, Retry)`. Designer re-enters
 the loop and uses whatever's on disk now.
 
@@ -381,7 +381,7 @@ per-rule classes remain readable. A config that still carries
 
 When the budget is exhausted without resolution, designer creates
 a `blocks` row with `kind = "budget_exhausted"` and the full
-ladder. The connected Claude session sees every attempt tried
+ladder. The connected agent session sees every attempt tried
 plus its log excerpt in one MCP call.
 
 ## Registry routing
@@ -631,7 +631,7 @@ CREATE TABLE proposals (
     state               TEXT NOT NULL,      -- pending | approved | rejected | withdrawn
     created_at          TEXT NOT NULL,
     decided_at          TEXT,
-    decided_by          TEXT,               -- "auke" or "claude-session-<id>"
+    decided_by          TEXT,               -- the deciding token's sub
     decision_note       TEXT
 );
 
@@ -707,7 +707,7 @@ Two intentional design choices:
   removed.
 - **Decisions are first-class rows with attribution.** `proposals.
   decided_by` and `blocks.resolved_by` capture who clicked
-  through, distinguishing autonomous-Claude-decisions from
+  through, distinguishing autonomous agent decisions from
   BDFL-decisions when the autonomy slider is tuned later.
 
 ## MCP tool surface
@@ -832,9 +832,8 @@ closure, a Curator on any); the reads are Viewer.
 
 The MCP surface intentionally does **not** include recipe-editing
 or code-editing tools. Those edits happen through the human's
-regular Claude Code session against the workspace files:
-`block_inspect` reads the situation, you switch to Edit/Write
-against `autobuilder-probe-autotools/src/lib.rs` (or whatever),
+regular agent session against the workspace files:
+`block_inspect` reads the situation, you switch to editing `autobuilder-probe-autotools/src/lib.rs` (or whatever),
 commit through normal git, then `block_resolve(id, Retry)`. The
 journal records *that* a Rust-change-needed block was resolved
 with Retry, but not *what* was changed -- the git log already
@@ -1053,7 +1052,7 @@ direct human interaction may set a target to `promoted`" still holds.
 ## designer-mcp <-> designer interaction
 
 ```
-Claude Code session  --MCP-->  designer-mcp  ----read----> journal.sqlite
+agent session        --MCP-->  designer-mcp  ----read----> journal.sqlite
                                        |                       ^
                                        |                       |
                                        +--write decision row-->+
@@ -1396,8 +1395,8 @@ Post-MVP slices:
 
 - **Designer writing Rust code.** Probe / autobuilder / sandbox
   extensions are always human-authored. Designer surfaces
-  prose context in a block; the human (with or without a
-  Claude session) does the actual edit + commit.
+  prose context in a block; the human (with or without an
+  agent session) does the actual edit + commit.
 - **Designer pushing.** A promotion commit lands on the
   checked-out branch of a local registry and stops there.
   Publishing it is the maintainer's, and needs a human who can

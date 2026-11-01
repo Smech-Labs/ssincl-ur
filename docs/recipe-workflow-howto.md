@@ -8,7 +8,8 @@ in the design docs linked at the bottom; when this runbook and a design
 doc disagree, the design doc wins and this file gets corrected.
 
 Audience: an agent driving the `designer-mcp`, `license-mcp`, and
-`upstream-resolver-mcp` servers from a Claude Code session.
+`upstream-resolver-mcp` servers from an agent session in any MCP-capable
+harness.
 
 ## Two rules that never bend
 

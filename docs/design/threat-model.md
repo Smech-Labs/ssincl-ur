@@ -84,8 +84,8 @@ July's B1-B8 stand; B6 and B7 changed shape; B9-B11 are new.
   repo into a local view (`base_sync`) and pin its root
   (`POST /layout/repos/{name}/trust-root`). Pinned by root fingerprint; no
   peer is configured today, so this ranks low until one is.
-- **B11 -- LLM agents** *(new)*. Agent sessions (Claude Code) act on the
-  build host as `sofar`, and designer, upstream-resolver and license agents
+- **B11 -- LLM agents** *(new)*. Agent sessions (any harness; Claude Code
+  today) act on the build host as `sofar`, and designer, upstream-resolver and license agents
   read upstream-authored text while filing candidates, attaching URLs and
   resolving license groups. Hostile text in a README, changelog, test corpus
   or scan snippet is a prompt-injection path into the recipe funnel and into
