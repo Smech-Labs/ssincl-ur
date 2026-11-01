@@ -84,7 +84,9 @@ fn a_failed_run_garbage_and_silence_are_errors() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let cmd = fake(tmp.path(), "model", body);
-        let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", "p").unwrap_err();
+        // Larger than a pipe buffer, so a command that never reads it
+        // fails the write rather than deadlocking it.
+        let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", &"x".repeat(1 << 20)).unwrap_err();
         assert!(e.contains(want), "{body}: {e}");
     }
     let tmp = tempfile::tempdir().unwrap();
@@ -96,11 +98,14 @@ fn a_failed_run_garbage_and_silence_are_errors() {
 #[test]
 fn a_run_that_outlives_its_timeout_is_killed() {
     let tmp = tempfile::tempdir().unwrap();
-    let cmd = fake(tmp.path(), "model", "sleep 30");
+    let pidfile = tmp.path().join("pid");
+    let cmd = fake(tmp.path(), "model", &format!("echo $$ > {}\nexec sleep 60", pidfile.display()));
     let t = std::time::Instant::now();
     let e = ask(&llm(Backend::Exec, cmd, None, 1), "S", "{}", "p").unwrap_err();
     assert!(e.contains("timed out after 1s"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(10));
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} survived");
 }
 
 #[test]
