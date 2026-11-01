@@ -2,9 +2,10 @@
 //! review item of the license scans awaiting review.
 //!
 //! An operator-side client, run from a user timer under the account
-//! whose Claude login pays for it. It reads designer-api for the
-//! needs_review scans and license-api for their evidence, asks
-//! `claude -p` in batches, and files each answer through license-api's
+//! whose model access pays for it. It reads designer-api for the
+//! needs_review scans and license-api for their evidence, asks a
+//! tool-less model (`opinion_llm`) in batches, and files each answer
+//! through license-api's
 //! Submitter-gated opinion endpoint. license-api itself never calls a
 //! model, and nothing an opinion says is booked without a human.
 
@@ -29,9 +30,7 @@ struct Opts {
     designer_token_file: Option<PathBuf>,
     max: usize,
     batch: usize,
-    model: Option<String>,
-    claude: String,
-    timeout: std::time::Duration,
+    llm: opinion_llm::Llm,
     dry_run: bool,
 }
 
@@ -74,13 +73,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         designer_token_file: None,
         max: 60,
         batch: 6,
-        model: None,
-        claude: "claude".into(),
-        timeout: std::time::Duration::from_secs(300),
+        llm: opinion_llm::Llm::from_env(std::time::Duration::from_secs(300))?,
         dry_run: false,
     };
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
+        if o.llm.take_flag(&a, &mut val)? {
+            continue;
+        }
         let num = |v: String| v.parse::<usize>().map_err(|_| format!("{v:?} is not a count"));
         match a.as_str() {
             "--socket" => o.socket = val()?.into(),
@@ -89,9 +89,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--designer-token-file" => o.designer_token_file = Some(val()?.into()),
             "--max" => o.max = num(val()?)?,
             "--batch" => o.batch = num(val()?)?.max(1),
-            "--model" => o.model = Some(val()?),
-            "--claude" => o.claude = val()?,
-            "--timeout" => o.timeout = std::time::Duration::from_secs(num(val()?)?.max(1) as u64),
+            "--timeout" => o.llm.timeout = std::time::Duration::from_secs(num(val()?)?.max(1) as u64),
             "--dry-run" => o.dry_run = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -105,7 +103,8 @@ fn connect(socket: &std::path::Path, file: Option<&PathBuf>, name: &str, probe: 
 }
 
 fn ask(o: &Opts, prompt: &str, batch: usize) -> Result<(String, Vec<opinion::Answer>), String> {
-    opinion::parse_reply(&opinion::ask_claude(&o.claude, o.model.as_deref(), prompt, o.timeout)?, batch)
+    let reply = o.llm.ask(&opinion::system_prompt(), &opinion::reply_schema(), prompt)?;
+    Ok((reply.model, opinion::parse_reply(&reply.output, batch)?))
 }
 
 fn run(o: &Opts) -> Result<(), String> {
@@ -241,18 +240,23 @@ fn run(o: &Opts) -> Result<(), String> {
 const USAGE: &str = "\
 license-opinion -- advisory LLM opinions on the license review queue
 
-For every needs_review license scan (designer-api), asks `claude -p`
-about each open review item that has no opinion yet, and files the
+For every needs_review license scan (designer-api), asks a tool-less
+model about each open review item that has no opinion yet, and files the
 answer with license-api. Advisory only: nothing is booked.
 
 usage:
-    license-opinion run [--max N] [--batch N] [--model M] [--claude PATH] [--timeout S] [--dry-run]
+    license-opinion run [--max N] [--batch N] [--timeout S] [--dry-run]
+                        [--llm exec|claude] [--llm-cmd CMD] [--model M]
                         [--socket PATH] [--token-file PATH]
                         [--designer-socket PATH] [--designer-token-file PATH]
         --max        items per run (default 60)
-        --batch      items per claude call (default 6)
-        --model      passed to claude --model (default: claude's own)
-        --timeout    seconds before a claude call is killed (default 300)
+        --batch      items per model call (default 6)
+        --timeout    seconds before a model call is killed (default 300)
+        --llm        exec: any command, prompt on stdin, JSON on stdout;
+                     claude: the Claude Code CLI (default; env UR_LLM)
+        --llm-cmd    the command, split on whitespace, {model} replaced
+                     (default for claude: claude; env UR_LLM_CMD)
+        --model      the model to ask for (env UR_LLM_MODEL)
         --dry-run    print the prompts; ask and file nothing
         tokens default to license-token / designer-token under
         $XDG_CONFIG_HOME/dispatch (or ~/.config/dispatch)
@@ -271,9 +275,8 @@ mod tests {
         let o = opts(&[]).unwrap();
         assert_eq!(o.socket, PathBuf::from(LICENSE_SOCKET));
         assert_eq!(o.designer_socket, PathBuf::from(DESIGNER_SOCKET));
-        assert_eq!((o.max, o.batch, o.timeout.as_secs()), (60, 6, 300));
-        assert!(o.model.is_none() && o.token_file.is_none() && o.designer_token_file.is_none());
-        assert_eq!(o.claude, "claude");
+        assert_eq!((o.max, o.batch, o.llm.timeout.as_secs()), (60, 6, 300));
+        assert!(o.token_file.is_none() && o.designer_token_file.is_none());
         assert!(!o.dry_run);
     }
 
@@ -282,23 +285,23 @@ mod tests {
         let o = opts(&[
             "--socket", "/s", "--token-file", "/t", "--designer-socket", "/ds",
             "--designer-token-file", "/dt", "--max", "7", "--batch", "3", "--model", "m",
-            "--claude", "/bin/c", "--timeout", "9", "--dry-run",
+            "--llm", "exec", "--llm-cmd", "/bin/c", "--timeout", "9", "--dry-run",
         ])
         .unwrap();
         assert_eq!(o.socket, PathBuf::from("/s"));
         assert_eq!(o.token_file, Some(PathBuf::from("/t")));
         assert_eq!(o.designer_socket, PathBuf::from("/ds"));
         assert_eq!(o.designer_token_file, Some(PathBuf::from("/dt")));
-        assert_eq!((o.max, o.batch, o.timeout.as_secs()), (7, 3, 9));
-        assert_eq!(o.model.as_deref(), Some("m"));
-        assert_eq!(o.claude, "/bin/c");
+        assert_eq!((o.max, o.batch, o.llm.timeout.as_secs()), (7, 3, 9));
+        assert_eq!(o.llm.model.as_deref(), Some("m"));
+        assert_eq!((o.llm.backend, o.llm.cmd.as_deref()), (opinion_llm::Backend::Exec, Some("/bin/c")));
         assert!(o.dry_run);
     }
 
     #[test]
     fn a_zero_batch_or_timeout_is_clamped_to_one() {
         let o = opts(&["--batch", "0", "--timeout", "0"]).unwrap();
-        assert_eq!((o.batch, o.timeout.as_secs()), (1, 1));
+        assert_eq!((o.batch, o.llm.timeout.as_secs()), (1, 1));
     }
 
     #[test]

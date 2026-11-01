@@ -2391,6 +2391,7 @@ dependencies = [
  "flate2",
  "hex",
  "mcp-api-client",
+ "opinion-llm",
  "rusqlite",
  "serde",
  "serde_json",

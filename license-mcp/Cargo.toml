@@ -20,7 +20,7 @@ path = "src/bin/license-mcp.rs"
 name = "license-api"
 path = "src/bin/license-api.rs"
 
-# Operator-side client: files advisory LLM opinions (via `claude -p`)
+# Operator-side client: files advisory LLM opinions (via opinion-llm)
 # through license-api. The server binaries never call a model.
 [[bin]]
 name = "license-opinion"
@@ -55,6 +55,8 @@ uds-http = { path = "../uds-http" }
 dispatch-token = { path = "../dispatch-token" }
 # JSON-RPC stdio transport shared by the workspace's MCP servers.
 mcp-api-client = { path = "../mcp-api-client" }
+# license-opinion's model call: any command, or the Claude CLI.
+opinion-llm = { path = "../opinion-llm" }
 autobuilder-api = { path = "../autobuilder-api" }
 # Detection engine. Same version as autobuilder-license uses;
 # the two crates will share a Store API down the line.

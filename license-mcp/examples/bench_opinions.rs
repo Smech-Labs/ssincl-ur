@@ -6,7 +6,11 @@
 //! suggested: [spdx, score] | null, candidates: [[spdx, score]],
 //! truth: spdx | null}` (null truth: the snippet grants no license).
 //!
-//!     cargo run -p license-mcp --example bench_opinions -- set.jsonl haiku sonnet opus
+//!     cargo run -p license-mcp --example bench_opinions -- set.jsonl model-a model-b
+//!
+//! Each model is asked through `opinion_llm` as `--model`, with the
+//! backend and command from `UR_LLM` and `UR_LLM_CMD` (default: the
+//! Claude CLI). Cost is reported where the backend gives one.
 //!
 //! Writes every answer to `<set>.<model>.jsonl` and prints, per model:
 //! exact matches, near misses (right license family, wrong variant or
@@ -109,11 +113,12 @@ fn run_model(model: &str, cases: &[Case], set: &str) -> (String, Vec<Value>, f64
         let prompt = opinion::batch_prompt(&items);
         let mut answers = vec![None; chunk.len()];
         let mut served_by = String::new();
-        match opinion::ask_claude("claude", Some(model), &prompt, std::time::Duration::from_secs(300))
-            .and_then(|r| {
-                cost += r["total_cost_usd"].as_f64().unwrap_or(0.0);
-                opinion::parse_reply(&r, chunk.len())
-            }) {
+        let mut llm = opinion_llm::Llm::from_env(std::time::Duration::from_secs(300)).expect("UR_LLM");
+        llm.model = Some(model.to_string());
+        match llm.ask(&opinion::system_prompt(), &opinion::reply_schema(), &prompt).and_then(|r| {
+            cost += r.cost_usd.unwrap_or(0.0);
+            Ok((r.model, opinion::parse_reply(&r.output, chunk.len())?))
+        }) {
             Ok((m, got)) => {
                 served_by = m;
                 for a in got {

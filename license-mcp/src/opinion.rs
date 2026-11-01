@@ -1,6 +1,7 @@
 //! The pure half of `license-opinion`: which review items to ask
 //! about, how to ask, and how to read the answer. The binary does the
-//! I/O (designer-api, license-api, the `claude` subprocess).
+//! I/O (designer-api, license-api, the model call through
+//! `opinion_llm`).
 //!
 //! The reader is an operator-side client, not part of license-api:
 //! the server never calls a model. An opinion is advisory and is filed
@@ -181,7 +182,7 @@ pub fn retry_prompt(items: &[Item], refusals: &[String]) -> String {
     p
 }
 
-/// The JSON schema `claude -p --json-schema` validates the reply against.
+/// The JSON schema the reply is held to.
 pub fn reply_schema() -> String {
     json!({
         "type": "object",
@@ -232,33 +233,11 @@ pub fn batch_prompt(items: &[Item]) -> String {
     p
 }
 
-/// Read `claude -p --output-format json` output: the model that answered
-/// and the answers, each checked against the batch size. An answer for
-/// an item number outside the batch, or a second answer for one item,
-/// is dropped rather than trusted.
-pub fn parse_reply(reply: &Value, batch: usize) -> Result<(String, Vec<Answer>), String> {
-    if reply["is_error"].as_bool() == Some(true) {
-        return Err(format!("claude reported an error: {}", reply["result"]));
-    }
-    // A helper model can sit beside the one that answered; the answer
-    // is the bulk of the output.
-    let model = reply["modelUsage"]
-        .as_object()
-        .and_then(|m| {
-            m.iter()
-                .fold(None, |best: Option<(&String, f64)>, (name, usage)| {
-                    let out = usage["outputTokens"].as_f64().unwrap_or(0.0);
-                    match best {
-                        Some((_, b)) if b >= out => best,
-                        _ => Some((name, out)),
-                    }
-                })
-                .map(|(name, _)| name.clone())
-        })
-        .unwrap_or_else(|| "claude".to_string());
-    let opinions = reply["structured_output"]["opinions"]
-        .as_array()
-        .ok_or("reply carries no structured_output.opinions")?;
+/// Read the model's answers, each checked against the batch size. An
+/// answer for an item number outside the batch, or a second answer for
+/// one item, is dropped rather than trusted.
+pub fn parse_reply(reply: &Value, batch: usize) -> Result<Vec<Answer>, String> {
+    let opinions = reply["opinions"].as_array().ok_or("reply carries no opinions")?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for o in opinions {
@@ -274,73 +253,7 @@ pub fn parse_reply(reply: &Value, batch: usize) -> Result<(String, Vec<Answer>),
             rationale: o["rationale"].as_str().unwrap_or("").trim().to_string(),
         });
     }
-    Ok((model, out))
-}
-
-/// One `claude -p` call returning its JSON output. The prompt goes in
-/// on stdin; the run is tool-less, keeps no session, reads no MCP
-/// servers, and starts in an empty directory so no project CLAUDE.md
-/// is loaded. `model` None leaves the choice to claude's own default.
-/// A run still going after `timeout` is killed, so a hung login or
-/// network stall cannot wedge the timer that drives this.
-pub fn ask_claude(
-    claude: &str,
-    model: Option<&str>,
-    prompt: &str,
-    timeout: std::time::Duration,
-) -> Result<Value, String> {
-    use std::io::{Read as _, Write as _};
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new(claude);
-    cmd.current_dir(std::env::temp_dir())
-        .args(["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"])
-        .args(["--strict-mcp-config", "--system-prompt", &system_prompt()])
-        .args(["--json-schema", &reply_schema()]);
-    if let Some(m) = model {
-        cmd.args(["--model", m]);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("spawn {claude}: {e}"))?;
-    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    };
-    let stdout = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
-    let stderr = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
-    let mut stdin = child.stdin.take().ok_or("no stdin")?;
-    let written = stdin.write_all(prompt.as_bytes());
-    drop(stdin);
-
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{claude} timed out after {}s", timeout.as_secs()));
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(e) => return Err(format!("wait: {e}")),
-        }
-    };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    if !status.success() {
-        return Err(format!(
-            "{claude} exited {status}: {}",
-            String::from_utf8_lossy(&stderr).trim()
-        ));
-    }
-    written.map_err(|e| format!("write prompt: {e}"))?;
-    serde_json::from_slice(&stdout).map_err(|e| format!("reply is not JSON: {e}"))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -416,118 +329,19 @@ mod tests {
 
     #[test]
     fn replies_are_checked_against_the_batch() {
-        let reply = json!({
-            "is_error": false,
-            "modelUsage": { "claude-opus-5-5": {} },
-            "structured_output": { "opinions": [
-                { "item": 1, "spdx": "Apache-2.0", "confidence": 0.9, "rationale": " the appendix " },
-                { "item": 1, "spdx": "MIT", "confidence": 0.9, "rationale": "dup" },
-                { "item": 2, "spdx": null, "confidence": 1.4, "rationale": "a pointer" },
-                { "item": 3, "spdx": "MIT", "confidence": 0.5, "rationale": "out of range" },
-                { "item": 0, "spdx": "MIT", "confidence": 0.5, "rationale": "zero" }
-            ]}
-        });
-        let (model, answers) = parse_reply(&reply, 2).unwrap();
-        assert_eq!(model, "claude-opus-5-5");
+        let reply = json!({ "opinions": [
+            { "item": 1, "spdx": "Apache-2.0", "confidence": 0.9, "rationale": " the appendix " },
+            { "item": 1, "spdx": "MIT", "confidence": 0.9, "rationale": "dup" },
+            { "item": 2, "spdx": null, "confidence": 1.4, "rationale": "a pointer" },
+            { "item": 3, "spdx": "MIT", "confidence": 0.5, "rationale": "out of range" },
+            { "item": 0, "spdx": "MIT", "confidence": 0.5, "rationale": "zero" }
+        ]});
+        let answers = parse_reply(&reply, 2).unwrap();
         assert_eq!(answers.len(), 2);
         assert_eq!(answers[0], Answer { item: 0, spdx: Some("Apache-2.0".into()), confidence: 0.9, rationale: "the appendix".into() });
         assert_eq!(answers[1].spdx, None);
         assert_eq!(answers[1].confidence, 1.0);
-        assert!(parse_reply(&json!({ "is_error": true, "result": "x" }), 2).is_err());
-        assert!(parse_reply(&json!({ "is_error": false }), 2).is_err());
-    }
-
-    #[test]
-    fn the_opinion_is_credited_to_the_model_that_wrote_most_of_the_output() {
-        let reply = |usage: Value| {
-            json!({ "is_error": false, "modelUsage": usage, "structured_output": { "opinions": [] } })
-        };
-        let two = reply(json!({
-            "claude-haiku-4": { "outputTokens": 40 },
-            "claude-opus-5-5": { "outputTokens": 900 }
-        }));
-        assert_eq!(parse_reply(&two, 1).unwrap().0, "claude-opus-5-5");
-        let helper_last = reply(json!({
-            "claude-a": { "outputTokens": 900 },
-            "claude-b": { "outputTokens": 40 }
-        }));
-        assert_eq!(parse_reply(&helper_last, 1).unwrap().0, "claude-a");
-        assert_eq!(parse_reply(&reply(json!({})), 1).unwrap().0, "claude");
-    }
-
-    /// A stand-in `claude`: a shell script in its own temp dir.
-    fn fake_claude(dir: &std::path::Path, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join("claude");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_string()
-    }
-
-    /// Another test thread forking while the script was open for
-    /// writing makes the exec fail with ETXTBSY; that is not ours.
-    fn ask(claude: &str, model: Option<&str>, prompt: &str, secs: u64) -> Result<Value, String> {
-        for _ in 0..20 {
-            match ask_claude(claude, model, prompt, std::time::Duration::from_secs(secs)) {
-                Err(e) if e.contains("Text file busy") => {
-                    std::thread::sleep(std::time::Duration::from_millis(50))
-                }
-                other => return other,
-            }
-        }
-        panic!("{claude} stayed busy")
-    }
-
-    #[test]
-    fn ask_claude_runs_tool_less_and_feeds_the_prompt_on_stdin() {
-        let tmp = tempfile::tempdir().unwrap();
-        let d = tmp.path().display();
-        let claude = fake_claude(
-            tmp.path(),
-            &format!(
-                "for a in \"$@\"; do printf '[%s]\\n' \"$a\" >> {d}/args; done\n\
-                 cat > {d}/stdin\nprintf '{{\"ok\": true}}'"
-            ),
-        );
-        let reply = ask(&claude, Some("m-1"), "the prompt", 30).unwrap();
-        assert_eq!(reply["ok"], true);
-        let args = std::fs::read_to_string(tmp.path().join("args")).unwrap();
-        for want in ["[-p]", "[--tools]\n[]", "[--no-session-persistence]", "[--strict-mcp-config]", "[--model]\n[m-1]"] {
-            assert!(args.contains(want), "{want} missing from {args}");
-        }
-        assert_eq!(std::fs::read_to_string(tmp.path().join("stdin")).unwrap(), "the prompt");
-    }
-
-    #[test]
-    fn ask_claude_reports_a_failed_run_and_a_garbage_reply() {
-        let tmp = tempfile::tempdir().unwrap();
-        let failing = fake_claude(tmp.path(), "cat > /dev/null\necho 'not logged in' >&2\nexit 1");
-        let e = ask(&failing, None, "p", 30).unwrap_err();
-        assert!(e.contains("not logged in"), "{e}");
-        let other = tempfile::tempdir().unwrap();
-        let garbage = fake_claude(other.path(), "cat > /dev/null\necho 'hello there'");
-        let e = ask(&garbage, None, "p", 30).unwrap_err();
-        assert!(e.contains("not JSON"), "{e}");
-        let third = tempfile::tempdir().unwrap();
-        let deaf = fake_claude(third.path(), "exit 3");
-        let e = ask(&deaf, None, &"x".repeat(1 << 20), 30).unwrap_err();
-        assert!(e.contains("exited"), "{e}");
-    }
-
-    #[test]
-    fn ask_claude_kills_a_run_that_outlives_its_timeout() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pidfile = tmp.path().join("pid");
-        let claude = fake_claude(
-            tmp.path(),
-            &format!("cat > /dev/null\necho $$ > {}\nexec sleep 60", pidfile.display()),
-        );
-        let started = std::time::Instant::now();
-        let e = ask(&claude, None, "p", 1).unwrap_err();
-        assert!(e.contains("timed out"), "{e}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(30), "{:?}", started.elapsed());
-        let pid = std::fs::read_to_string(&pidfile).unwrap();
-        assert!(!std::path::Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} survived");
+        assert!(parse_reply(&json!({}), 2).is_err());
     }
 
     #[test]

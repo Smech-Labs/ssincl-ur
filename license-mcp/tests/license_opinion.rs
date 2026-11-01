@@ -1,7 +1,8 @@
 //! The license-opinion binary end to end against stub designer-api and
-//! license-api sockets and a stand-in `claude`. One test function: the
-//! fake claude is a script, and a concurrent fork while it is open for
-//! writing would make its exec fail with ETXTBSY.
+//! license-api sockets and a stand-in model command, both as `claude`
+//! and as a plain `exec` command. One test function: the fake is a
+//! script, and a concurrent fork while it is open for writing would make
+//! its exec fail with ETXTBSY.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt as _;
@@ -111,7 +112,9 @@ fn run(r: &Rig, claude: &str, extra: &[&str]) -> (i32, String, String) {
         .args(["--token-file", tok.to_str().unwrap()])
         .args(["--designer-socket", d.join("designer.sock").to_str().unwrap()])
         .args(["--designer-token-file", tok.to_str().unwrap()])
-        .args(["--claude", claude, "--timeout", "30"])
+        .args(["--llm-cmd", claude, "--timeout", "30"])
+        .env_remove("UR_LLM")
+        .env_remove("UR_LLM_MODEL")
         .args(extra)
         .output()
         .unwrap();
@@ -170,4 +173,21 @@ fn license_opinion_files_answers_and_spends_nothing_on_a_dry_run() {
     assert!(err.contains("filed 0, failed 2"), "{err}");
     assert!(err.contains("no opinion could be filed"), "{err}");
     assert!(opinions_filed(&broken).is_empty());
+
+    // Any model command: the answer in prose around a fenced block, the
+    // system prompt and schema on stdin with the items, and the model
+    // credited as the one asked for.
+    let exec_dir = tempfile::Builder::new().prefix("lope").tempdir_in("/tmp").unwrap();
+    let plain = fake_claude(
+        exec_dir.path(),
+        "Here you go:\n```json\n{\"opinions\":[{\"item\":1,\"spdx\":\"MIT\",\"confidence\":0.7,\"rationale\":\"MIT text\"}]}\n```\n",
+    );
+    let exec = rig();
+    let (code, _out, err) = run(&exec, &plain, &["--llm", "exec", "--model", "qwen3", "--batch", "1", "--max", "1"]);
+    assert_eq!(code, 0, "{err}");
+    let filed = opinions_filed(&exec);
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!((filed[0].1["spdx"].as_str(), filed[0].1["model"].as_str()), (Some("MIT"), Some("qwen3")));
+    let prompt = std::fs::read_to_string(exec_dir.path().join("prompt")).unwrap();
+    assert!(prompt.contains("JSON schema") && prompt.contains("\"opinions\"") && prompt.contains("Frobnitz"), "{prompt}");
 }
