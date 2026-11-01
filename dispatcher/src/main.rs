@@ -774,7 +774,7 @@ fn worker(args: &[String]) -> Result<(), Error> {
 /// Usage:
 ///
 /// ```text
-/// dispatch base-sync [--config <path>]
+/// dispatch base-sync [--force]
 /// ```
 fn base_sync(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
@@ -835,7 +835,7 @@ fn base_sync(args: &[String]) -> Result<(), Error> {
 /// Usage:
 ///
 /// ```text
-/// dispatch federation-gc [--config <path>]
+/// dispatch federation-gc
 /// ```
 fn federation_gc(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
@@ -860,7 +860,7 @@ fn federation_gc(args: &[String]) -> Result<(), Error> {
 /// Usage:
 ///
 /// ```text
-/// dispatch gc --config <path> [--dry-run]
+/// dispatch gc [--dry-run]
 /// ```
 fn gc(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
@@ -911,7 +911,7 @@ fn gc(args: &[String]) -> Result<(), Error> {
 /// Usage:
 ///
 /// ```text
-/// dispatch reconcile-pins --config <path> [--check]
+/// dispatch reconcile-pins [--check | --dry-run]
 /// ```
 fn reconcile_pins(args: &[String]) -> Result<(), Error> {
     let layout = layout_of(args);
@@ -1154,8 +1154,6 @@ fn stage_repo(args: &[String]) -> Result<(), Error> {
 /// `stage-repo retract` subcommand body.
 ///
 /// Args (all required except `--dry-run`):
-///   --config <path>      dispatcher config (locates the stage repo
-///                        root + signing key seed)
 ///   --stage-repo <name>  which stage repo to retract from
 ///   --name <pkg>         package name (e.g. `patch`)
 ///   --version <v>        package version (e.g. `2.8`)

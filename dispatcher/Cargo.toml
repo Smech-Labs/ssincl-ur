@@ -21,9 +21,8 @@ autobuilder-core = { path = "../autobuilder-core" }
 net-proxy = { path = "../net-proxy" }
 pkg-build = { path = "../pkg-build" }
 dispatch-token = { path = "../dispatch-token" }
-# Omitted --config defaults to <data-root>/config/dispatch.toml, the
-# root resolving like the systemd units (UR_DATA_ROOT /
-# ~/.config/ur/deploy.env).
+# The fixed deployment paths (/etc, /var/lib, /var/cache, /run) every
+# subcommand reads its config and state from.
 deploy-env = { path = "../deploy-env" }
 # systemd socket activation for the dispatch-client socket.
 uds-http = { path = "../uds-http" }
