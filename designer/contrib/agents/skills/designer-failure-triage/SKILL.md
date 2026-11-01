@@ -1,6 +1,6 @@
 ---
 name: designer-failure-triage
-description: Work the queue of failed designer builds -- find the targets that are actually stuck, sort them by cause, and dispatch one agent per fixable package to file a fix into its own closure. Invoke when builds have failed, for a sweep of the open blocks on http://localhost:8081/#/designer, or to make sure no failure is forgotten. Wrap in /loop to keep sweeping.
+description: Work the queue of failed designer builds -- find the targets that are actually stuck, sort them by cause, and dispatch one agent per fixable package to file a fix into its own closure. Invoke when builds have failed, for a sweep of the open blocks on http://localhost:8081/#/designer, or to make sure no failure is forgotten. Run it on a schedule to keep sweeping.
 ---
 
 # Designer failure triage
@@ -121,11 +121,13 @@ Report the classes and their counts before dispatching.
 
 ## 4. Dispatch one agent per fixable package
 
-Launch one `general-purpose` subagent per package, all of a batch in a
-single message so they run concurrently, in the background. Five at a
-time is plenty; build capacity, not agents, is the limit. Put a family
-finding in every prompt it applies to, so one discovery is not paid for
-five times.
+Give each fixable package to its own agent: a sub-agent if your
+harness has them, run concurrently and in the background where it
+can, otherwise a separate one-shot run of your agent CLI with the
+prompt below, or the packages one after another in this session. Five
+at a time is plenty; build capacity, not agents, is the limit. Put a
+family finding in every prompt it applies to, so one discovery is not
+paid for five times.
 
 Each prompt carries, self-contained:
 
@@ -161,10 +163,11 @@ End with a short summary, in this order:
    watcher targets to clear (and the collateral each one unblocks),
    track predicates to set, packages to hold, maintainer-kind blocks.
 
-## Under /loop
+## Sweeping on a schedule
 
-Each sweep starts from step 1; step 2 is what keeps a sweep from
-re-fixing what the last one filed. Builds take minutes to hours and
+Whether a loop in your harness or a timer starting a fresh run, each
+sweep starts from step 1; step 2 is what keeps a sweep from re-fixing
+what the last one filed. Builds take minutes to hours and
 blocks arrive as the watchers file bumps, so an hour between sweeps is
 about right. A sweep that finds nothing new reports that in one line.
 

@@ -317,8 +317,10 @@ original block and your closure.
    automatically. Resume only a paused closure: on an active one the
    answer is a 409 that reads `not found or not in ["paused"]`, which
    means "already running". Builds take minutes to hours. Wait with
-   one Monitor running a loop that exits when nothing in your closure
-   is still moving, never with `sleep` or a hand-rolled poller:
+   one blocking loop that exits when nothing in your closure is still
+   moving -- in your harness's background or watch facility if it has
+   one, else as a plain shell command with a long enough timeout --
+   rather than with repeated short sleeps or a poller of your own:
 
    ```
    until ! curl -s localhost:8081/local/candidates \
