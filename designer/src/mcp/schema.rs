@@ -187,10 +187,9 @@ pub(crate) fn tools_list_result() -> Value {
                     "properties": {
                         "id":       { "type": "string" },
                         "decision": { "type": "string", "enum": ["reject", "withdraw"] },
-                        "decided_by": { "type": "string" },
                         "note":     { "type": "string" }
                     },
-                    "required": ["id", "decision", "decided_by"],
+                    "required": ["id", "decision"],
                     "additionalProperties": false
                 }
             },
@@ -203,11 +202,10 @@ pub(crate) fn tools_list_result() -> Value {
                     "properties": {
                         "id":                 { "type": "string" },
                         "instruction":        { "type": "string", "enum": ["retry", "try_mutation", "abandon"] },
-                        "resolved_by":        { "type": "string" },
                         "mutation":           { "type": "string" },
                         "reason":             { "type": "string" }
                     },
-                    "required": ["id", "instruction", "resolved_by"],
+                    "required": ["id", "instruction"],
                     "additionalProperties": false
                 }
             },
@@ -287,10 +285,9 @@ pub(crate) fn tools_list_result() -> Value {
                     "properties": {
                         "id":     { "type": "string" },
                         "ids":    { "type": "array", "items": { "type": "string" } },
-                        "reason": { "type": "string" },
-                        "resolved_by": { "type": "string" }
+                        "reason": { "type": "string" }
                     },
-                    "required": ["reason", "resolved_by"],
+                    "required": ["reason"],
                     "additionalProperties": false
                 }
             },
@@ -301,11 +298,9 @@ pub(crate) fn tools_list_result() -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "id":          { "type": "string" },
-                        "ids":         { "type": "array", "items": { "type": "string" } },
-                        "resolved_by": { "type": "string" }
+                        "id":  { "type": "string" },
+                        "ids": { "type": "array", "items": { "type": "string" } }
                     },
-                    "required": ["resolved_by"],
                     "additionalProperties": false
                 }
             },
@@ -316,18 +311,17 @@ pub(crate) fn tools_list_result() -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "id":          { "type": "string" },
-                        "reverted_by": { "type": "string" },
-                        "note":        { "type": "string" }
+                        "id":   { "type": "string" },
+                        "note": { "type": "string" }
                     },
-                    "required": ["id", "reverted_by"],
+                    "required": ["id"],
                     "additionalProperties": false
                 }
             },
             {
                 "name": "redo",
                 "description":
-                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under data/designer/candidates/<name>/<ulid>/, bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. Requires the server to be started with a data dir and a configured canonical_recipes_root.",
+                    "Re-file an existing canonical recipe as a fresh build target. Clones the recipe from `registry`'s `recipes/<name>/` into a new candidate under <data-dir>/candidates/<name>/<ulid>/ (designer's state dir, /var/lib/dispatcher/designer), bumps its [recipe].release by +1 (unless no_release_bump=true), and files it into the named closure, which must already exist -- create it first with closure_create (paused by default); redo no longer auto-creates a missing closure and will error if you skip that step. If a same-name target already exists in the closure -- including a terminal `promoted` one -- it is reopened against the new candidate instead of inserted (the (closure_id, name) key is unique). The release bump is what actually forces a rebuild: convergence skips an already-built N-V-R, so without it the target would no-op. The canonical recipe is never modified -- only the candidate clone is bumped (canonical changes stay human-gated via proposal_decide approve). Optional description/homepage/summary overwrite the candidate's [recipe] metadata (description one line, summary multi-line; omitted fields keep the recipe's existing values). All metadata is END-USER text answering 'what does this package do' -- functionality only; provenance, GPG/sha verification notes, TOFU dates, and dep-rationale belong in [[source]] comments or the commit message (docs/design/recipes.md L10/L11). Designer is best-effort woken via SIGUSR1. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. `registry` names a registry in the dispatcher topology; its root (e.g. /var/lib/dispatcher/recipes/dev/) holds `recipes/<name>/`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -349,7 +343,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "candidate_submit",
                 "description":
-                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under data/designer/candidates/<name>/<ulid>/ verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release AND the same files, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. Changed files at the same version+release re-file onto the target when that release only failed, so a fix needs no release bump; when that release already built (a passing attempt, or the target is proposed/accepted/promoted) the submission is refused: bump the release. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. Designer is best-effort woken via SIGUSR1. Requires the server to be started with a data dir.",
+                    "File an externally-produced candidate recipe as a build target (the upstream-watcher version-bump handoff). Give the recipe as EITHER `files` (recommended, and what designer-mcp sends) -- the recipe dir's contents as [{name, text}] or [{name, b64}] for non-UTF-8, relative names like \"patches/0001-x.patch\", and recipe.toml is required -- OR `recipe_path`, an absolute dir on THE SERVER'S filesystem. Exactly one. Prefer `files`: designer-api runs with ProtectHome/PrivateTmp/ProtectSystem=strict, so a `recipe_path` under /home or /tmp is invisible to it and fails as \"recipe.toml not found\" no matter how readable it is to you; only a producer running as the dispatch user can use it. designer-mcp reads `recipe_path` on the CALLER's side and converts it to `files` automatically, so callers keep passing `recipe_path`. Either way the recipe is cloned into a fresh candidate under <data-dir>/candidates/<name>/<ulid>/ (designer's state dir, /var/lib/dispatcher/designer) verbatim -- no release bump, the producer already stamped the version/release it wants built. The [recipe].name must match `name`. Files the clone into the named closure, which must already exist -- create it first with closure_create (paused by default); candidate_submit no longer auto-creates a missing closure and will error if you skip that step. A same-name target is reopened against the new candidate. Designer-side idempotency: if the closure's same-name target already carries a candidate with the same version+release AND the same files, nothing is cloned or reopened and the existing target is returned with deduped=true -- safe for producers that re-submit after losing their own dedup state. Changed files at the same version+release re-file onto the target when that release only failed, so a fix needs no release bump; when that release already built (a passing attempt, or the target is proposed/accepted/promoted) the submission is refused: bump the release. `upstream` (optional) records free-text provenance on the target row. Attribution (both optional, and one fact -- a re-file overwrites both): `origin` is who filed this (operator | upstream-watcher | cve-watcher | abi | converger; an unknown value is a hard error, never a silent relabel to operator), `cause` is the machine-shaped fact behind it that the promotion proposal's rationale prints -- CVE ids (\"CVE-2026-0001,CVE-2026-0134 [KEV]\"), the ABI capability vector (\"libhogweed.so.6 -> libhogweed.so.8 from nettle\"), or the consumer a dep was expanded for (\"of gnutls\"). Omit both for a hand-filed operator recipe. The submitted dir is read-only input; promotion into the canonical tree stays human-gated via proposal_decide. Designer is best-effort woken via SIGUSR1.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -401,13 +395,12 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "seed_attach_upstream",
                 "description":
-                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under data/designer/candidates/<name>/<ulid>/, point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Over designer-api, upstream_url and sig_url must be http:// or https://. Designer-mcp must be started with a data dir.",
+                    "Resolve an UpstreamUrlMissing block: fetch + verify the source tarball, write a stub recipe under <data-dir>/candidates/<name>/<ulid>/ (designer's state dir, /var/lib/dispatcher/designer), point target.recipe_path at it, set target.upstream to the URL, resolve the open block on the target (returning it to building), and wake designer. Refuses if the target is missing, in a terminal state, or already has a recipe_path. license_hint is required (SPDX expression) and lands verbatim in the generated recipe.toml -- there is no 'UNKNOWN' placeholder; supply a real value sourced from upstream's COPYING / LICENSE / README. verify is 'auto' (sibling .sha256 / SHA256SUMS), 'gpg' (detached signature; requires `pubkey` arg with the maintainer's ASCII-armored public key -- it lands inside the candidate dir as upstream-key.asc so re-verification is self-contained), or 'none'; when sha256 is supplied it takes precedence. sig_url defaults to <upstream_url>.sig when verify='gpg'. Over designer-api, upstream_url and sig_url must be http:// or https://.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "target_id":    { "type": "string" },
                         "upstream_url": { "type": "string" },
-                        "decided_by":   { "type": "string" },
                         "license_hint": { "type": "string" },
                         "sha256":       { "type": "string" },
                         "verify":       { "type": "string" },
@@ -416,7 +409,7 @@ pub(crate) fn tools_list_result() -> Value {
                         "version":      { "type": "string" },
                         "description":  { "type": "string" }
                     },
-                    "required": ["target_id", "upstream_url", "decided_by", "license_hint"],
+                    "required": ["target_id", "upstream_url", "license_hint"],
                     "additionalProperties": false
                 }
             },

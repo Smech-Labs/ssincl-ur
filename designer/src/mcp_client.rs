@@ -257,9 +257,9 @@ mod tests {
 
     #[test]
     fn a_list_of_ids_routes_to_the_bulk_endpoint() {
-        let c = route("target_abandon", &json!({ "ids": ["A", "B"], "reason": "r", "resolved_by": "me" })).unwrap();
+        let c = route("target_abandon", &json!({ "ids": ["A", "B"], "reason": "r" })).unwrap();
         assert_eq!(c.path, "/designer/v1/targets/abandon");
-        let c = route("target_retry", &json!({ "id": "A", "resolved_by": "me" })).unwrap();
+        let c = route("target_retry", &json!({ "id": "A" })).unwrap();
         assert_eq!(c.path, "/designer/v1/targets/A/retry");
     }
 
