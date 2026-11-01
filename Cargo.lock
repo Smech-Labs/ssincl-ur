@@ -1177,6 +1177,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "mcp-api-client",
+ "opinion-llm",
  "proptest",
  "rusqlite",
  "serde",
