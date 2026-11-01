@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
@@ -134,8 +133,9 @@ impl Plan {
         repo_layout::atomic_write(path, s.as_bytes()).map_err(|e| Error::io(path, e))
     }
 
+    #[cfg(test)]
     pub(crate) fn read(path: &Path) -> Result<Self, Error> {
-        let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
+        let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
         Self::parse(path, &bytes)
     }
 
