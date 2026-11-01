@@ -1,0 +1,350 @@
+//! `Repo::evict`, `Repo::retention_plan` and `Repo::current_inputs`, and how
+//! validate and gc treat an evicted build.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use common::{fresh_signer, sha256_hex};
+use repo_server::{BuildId, Error, Nvr, PinSet, PublishItem, Repo, RetentionPolicy};
+
+mod common;
+
+const OLD_KEY: &str = "aa";
+const NEW_KEY: &str = "bb";
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    repo: Repo,
+    signer: pkg_tuf::Signer,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = Repo::open(tmp.path()).unwrap();
+        Fixture { tmp, repo, signer: fresh_signer() }
+    }
+
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    /// Publish `name` `version`-`release` with one subpackage per payload, and
+    /// pin `pin` (name -> version-release) in the same roll.
+    fn publish(&self, name: &str, version: &str, release: u32, key: &str, subs: &[(&str, &[u8])], pin: &[(&str, &str, u64)]) {
+        let items: Vec<PublishItem> = subs
+            .iter()
+            .map(|(sub, payload)| {
+                let mut m = common::manifest(name, sub, version, &sha256_hex(payload), payload.len() as u64);
+                m.package.release = release;
+                m.signature.public_key = key.repeat(32);
+                common::item_for(self.root(), &m, payload)
+            })
+            .collect();
+        let pins = PinSet {
+            current: pin
+                .iter()
+                .map(|(n, v, r)| ((*n).to_string(), Nvr { version: (*v).to_string(), release: *r }))
+                .collect(),
+            ..Default::default()
+        };
+        self.repo.publish_layer(&items, Some(&pins), Some(&self.signer)).unwrap();
+    }
+
+    fn meta(&self, name: &str, sub: &str, version: &str, release: u32) -> PathBuf {
+        self.root().join(format!("pkgs/{name}/{sub}/{version}/{release}/x86_64/pkg-meta"))
+    }
+
+    fn blob(&self, payload: &[u8]) -> PathBuf {
+        let sha = sha256_hex(payload);
+        self.root().join("data").join(&sha[..2]).join(&sha[2..4]).join(sha)
+    }
+
+    fn archive(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.root().join(repo_server::ARCHIVE_FILE)).unwrap()).unwrap()
+    }
+
+    fn evicted_mark(&self, key: &str) -> Option<String> {
+        self.archive()["targets"][key]["custom"]["evicted"].as_str().map(str::to_string)
+    }
+
+    fn targets_version(&self) -> u64 {
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.root().join("metadata/targets.json")).unwrap()).unwrap();
+        v["signed"]["version"].as_u64().unwrap()
+    }
+
+    /// A record beside each subpackage of a build, published at `published`,
+    /// built on `buildroot`, taking `inputs` (repo, payload sha) as inputs.
+    fn attest(&self, (name, version, release): (&str, &str, u32), subs: &[&str], published: u64, buildroot: &str, inputs: &[(&str, &str)]) {
+        use pkg_format::provenance::*;
+        let rec = Record {
+            buildroot: Header {
+                kind: KIND.into(),
+                schema: SCHEMA,
+                build_id: format!("{name}-{release}"),
+                registry: "r".into(),
+                registry_sha: "s".into(),
+                buildroot_repo: buildroot.into(),
+                source_date_epoch: 1,
+                published,
+                env_fingerprint: "e".into(),
+                winning_probe: "make".into(),
+                builder: "ur".into(),
+                builder_version: "v0-test".into(),
+                probe_policy_sha256: String::new(),
+            },
+            recipe: RecipeSection {
+                name: name.into(),
+                version: version.into(),
+                release,
+                source_sha256: "x".into(),
+                recipe_bundle_sha256: None,
+            },
+            input: inputs
+                .iter()
+                .map(|(repo, sha)| InputRef {
+                    repo: (*repo).into(),
+                    name: "dep".into(),
+                    subpkg: "bin".into(),
+                    version: "1".into(),
+                    release: 1,
+                    arch: "x86_64".into(),
+                    payload_sha256: (*sha).into(),
+                    manifest_sha256: "m".into(),
+                    file_count: 1,
+                    origin: "build_dep".into(),
+                })
+                .collect(),
+            output: Vec::new(),
+            sources: Vec::new(),
+            license_ref: Vec::new(),
+            signature: None,
+        };
+        let bytes = rec.signed_bytes();
+        let sha = sha256_hex(&bytes);
+        let p = repo_layout::provenance_path(self.root(), &sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &bytes).unwrap();
+        for sub in subs {
+            std::fs::write(
+                self.meta(name, sub, version, release).with_file_name("provenance.toml"),
+                stub_bytes("b", &format!("sha256:{sha}")),
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn build(name: &str, version: &str, release: u64) -> BuildId {
+    BuildId { name: name.into(), version: version.into(), release }
+}
+
+fn names(plan: &repo_server::RetentionPlan) -> Vec<String> {
+    plan.builds.iter().map(|b| b.build.to_string()).collect()
+}
+
+#[test]
+fn evict_marks_every_subpackage_keeps_the_metadata_and_gc_reaps_the_payload() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1-bin"), ("lib", b"z1-lib")], &[("zlib", "1.3", 1)]);
+    f.publish("zlib", "1.3", 2, NEW_KEY, &[("bin", b"z2-bin"), ("lib", b"z2-lib")], &[("zlib", "1.3", 2)]);
+
+    let out = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    assert_eq!(out.evicted_keys.len(), 2);
+    for sub in ["bin", "lib"] {
+        let key = format!("pkgs/zlib/{sub}/1.3/1/x86_64/pkg-meta");
+        assert!(f.evicted_mark(&key).is_some_and(|t| t.ends_with('Z')), "{key} marked");
+        assert!(f.meta("zlib", sub, "1.3", 1).is_file(), "pkg-meta kept");
+    }
+    assert!(f.evicted_mark("pkgs/zlib/bin/1.3/2/x86_64/pkg-meta").is_none());
+
+    let report = f.repo.validate().unwrap();
+    assert_eq!(report.evicted_manifests, 2);
+    assert_eq!(report.orphan_blobs.len(), 2, "both evicted payloads orphaned");
+
+    // Eviction restarted their mtime: a day's window keeps them.
+    assert_eq!(f.repo.gc(Duration::from_secs(86_400)).unwrap().deleted, 0);
+    f.repo.gc(Duration::ZERO).unwrap();
+    assert!(!f.blob(b"z1-bin").exists() && !f.blob(b"z1-lib").exists());
+    assert!(f.blob(b"z2-bin").is_file());
+
+    let report = f.repo.validate().unwrap();
+    assert!(report.missing_blobs.is_empty(), "an evicted payload is not missing");
+}
+
+#[test]
+fn evict_refuses_a_current_build_and_writes_nothing() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[("zlib", "1.3", 1)]);
+    let before = f.targets_version();
+    let err = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap_err();
+    assert!(matches!(err, Error::EvictCurrent { .. }), "{err}");
+    assert_eq!(f.targets_version(), before);
+    assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
+}
+
+#[test]
+fn evict_refuses_an_unknown_build_before_marking_any() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    let err = f
+        .repo
+        .evict(&f.signer, &[build("zlib", "1.3", 1), build("zlib", "9", 1)])
+        .unwrap_err();
+    assert!(matches!(err, Error::EvictNoMatch { .. }), "{err}");
+    assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
+}
+
+#[test]
+fn evicting_again_rolls_nothing() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    let before = f.targets_version();
+    let out = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    assert_eq!((out.evicted_keys.len(), out.already_evicted), (0, 1));
+    assert_eq!(f.targets_version(), before);
+}
+
+#[test]
+fn a_payload_a_live_build_shares_survives_gc() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"same")], &[]);
+    f.publish("zlib", "1.3", 2, NEW_KEY, &[("bin", b"same")], &[("zlib", "1.3", 2)]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    f.repo.gc(Duration::ZERO).unwrap();
+    assert!(f.blob(b"same").is_file());
+}
+
+#[test]
+fn republishing_an_evicted_build_clears_the_mark() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, NEW_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    f.repo.gc(Duration::ZERO).unwrap();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[("zlib", "1.3", 2)]);
+    assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
+    assert!(f.blob(b"z1").is_file());
+}
+
+#[test]
+fn an_evicted_build_record_stops_rooting_its_inputs() {
+    let f = Fixture::new();
+    f.publish("dep", "1", 1, NEW_KEY, &[("bin", b"dep-1")], &[]);
+    f.publish("dep", "1", 2, NEW_KEY, &[("bin", b"dep-2")], &[("dep", "1", 2)]);
+    f.publish("app", "1", 1, NEW_KEY, &[("bin", b"app-1")], &[("dep", "1", 2)]);
+    f.publish("app", "1", 2, NEW_KEY, &[("bin", b"app-2")], &[("dep", "1", 2), ("app", "1", 2)]);
+    let dep1 = sha256_hex(b"dep-1");
+    f.attest(("app", "1", 1), &["bin"], 1, "Buildroot-6.4", &[("Sandcastle-Base", &dep1)]);
+
+    // dep-1 is superseded but app-1's record still takes it as an input.
+    f.repo.evict(&f.signer, &[build("dep", "1", 1)]).unwrap();
+    f.repo.gc(Duration::ZERO).unwrap();
+    assert!(f.blob(b"dep-1").is_file(), "a live record roots its input");
+
+    f.repo.evict(&f.signer, &[build("app", "1", 1)]).unwrap();
+    f.repo.gc(Duration::ZERO).unwrap();
+    assert!(!f.blob(b"dep-1").exists(), "an evicted build's record roots nothing");
+    let report = f.repo.validate().unwrap();
+    assert_eq!(report.orphan_records.len(), 0, "the record stays: its stub does");
+}
+
+#[test]
+fn plan_keeps_the_current_build_and_the_newest_k_and_goes_oldest_first() {
+    let f = Fixture::new();
+    for rel in 1..=5u32 {
+        let payload = format!("z{rel}");
+        f.publish("zlib", "1.3", rel, OLD_KEY, &[("bin", payload.as_bytes())], &[("zlib", "1.3", u64::from(rel))]);
+        f.attest(("zlib", "1.3", rel), &["bin"], 1_000 + u64::from(rel), "Buildroot-4.5", &[]);
+    }
+    let policy = RetentionPolicy { keep: 2, ..Default::default() };
+    let plan = f.repo.retention_plan(&policy, &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["zlib 1.3-1", "zlib 1.3-2"]);
+    assert_eq!((plan.matched, plan.kept_newest), (4, 2));
+    assert_eq!(plan.frees_blobs, 2);
+    assert_eq!(plan.frees_bytes, 4);
+}
+
+#[test]
+fn plan_selectors_are_anded() {
+    let f = Fixture::new();
+    f.publish("a", "1", 1, OLD_KEY, &[("bin", b"a1")], &[]);
+    f.publish("a", "1", 2, NEW_KEY, &[("bin", b"a2")], &[]);
+    f.publish("a", "1", 3, OLD_KEY, &[("bin", b"a3")], &[]);
+    f.publish("a", "1", 9, NEW_KEY, &[("bin", b"a9")], &[("a", "1", 9)]);
+    f.attest(("a", "1", 3), &["bin"], 10, "Buildroot-6.4", &[]);
+
+    let old: BTreeSet<String> = [OLD_KEY.repeat(32)].into();
+    let by_key = RetentionPolicy { signed_by: Some(old.clone()), ..Default::default() };
+    let plan = f.repo.retention_plan(&by_key, &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["a 1-3", "a 1-1"], "oldest first: a stub-less build's mtime is newer than 1970");
+
+    let key_and_bare = RetentionPolicy { signed_by: Some(old), without_provenance: true, ..Default::default() };
+    let plan = f.repo.retention_plan(&key_and_bare, &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["a 1-1"]);
+
+    let floor = RetentionPolicy { buildroot_below: Some(7), ..Default::default() };
+    assert_eq!(names(&f.repo.retention_plan(&floor, &BTreeSet::new()).unwrap()), ["a 1-3"]);
+    let floor = RetentionPolicy { buildroot_below: Some(6), ..Default::default() };
+    assert!(f.repo.retention_plan(&floor, &BTreeSet::new()).unwrap().builds.is_empty());
+
+    let before = RetentionPolicy { published_before: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(11)), ..Default::default() };
+    assert_eq!(names(&f.repo.retention_plan(&before, &BTreeSet::new()).unwrap()), ["a 1-3"]);
+}
+
+#[test]
+fn plan_skips_a_build_another_repo_takes_as_an_input() {
+    let f = Fixture::new();
+    f.publish("a", "1", 1, OLD_KEY, &[("bin", b"a1")], &[]);
+    f.publish("a", "1", 2, OLD_KEY, &[("bin", b"a2")], &[]);
+    f.publish("a", "1", 3, OLD_KEY, &[("bin", b"a3")], &[("a", "1", 3)]);
+    let protected: BTreeSet<String> = [sha256_hex(b"a1")].into();
+    let plan = f.repo.retention_plan(&RetentionPolicy::default(), &protected).unwrap();
+    assert_eq!(names(&plan), ["a 1-2"]);
+    assert_eq!(plan.kept_protected, 1);
+}
+
+#[test]
+fn plan_stops_at_the_budget_and_skips_what_is_already_evicted() {
+    let f = Fixture::new();
+    for rel in 1..=4u32 {
+        let payload = vec![b'x'; 10 * rel as usize];
+        f.publish("a", "1", rel, OLD_KEY, &[("bin", &payload)], &[("a", "1", u64::from(rel))]);
+        f.attest(("a", "1", rel), &["bin"], u64::from(rel), "Buildroot-4.5", &[]);
+    }
+    f.repo.evict(&f.signer, &[build("a", "1", 1)]).unwrap();
+    let policy = RetentionPolicy { budget_bytes: Some(15), ..Default::default() };
+    let plan = f.repo.retention_plan(&policy, &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["a 1-2"], "the build crossing the budget is the last");
+    assert_eq!((plan.already_evicted, plan.over_budget), (1, 1));
+    let policy = RetentionPolicy { budget_builds: Some(1), ..Default::default() };
+    let plan = f.repo.retention_plan(&policy, &BTreeSet::new()).unwrap();
+    assert_eq!((plan.builds.len(), plan.over_budget), (1, 1));
+}
+
+#[test]
+fn a_shared_payload_frees_nothing_until_its_last_holder_goes() {
+    let f = Fixture::new();
+    f.publish("a", "1", 1, OLD_KEY, &[("bin", b"same"), ("doc", b"d1")], &[]);
+    f.publish("a", "1", 2, OLD_KEY, &[("bin", b"same"), ("doc", b"d2")], &[]);
+    f.publish("a", "1", 3, OLD_KEY, &[("bin", b"new")], &[("a", "1", 3)]);
+    let plan = f.repo.retention_plan(&RetentionPolicy::default(), &BTreeSet::new()).unwrap();
+    let freed: Vec<usize> = plan.builds.iter().map(|b| b.frees_blobs).collect();
+    assert_eq!(freed, [1, 2], "the first frees its doc, the second its doc and the shared bin");
+}
+
+#[test]
+fn current_inputs_name_only_the_asked_repos() {
+    let f = Fixture::new();
+    f.publish("app", "1", 1, NEW_KEY, &[("bin", b"app-1")], &[]);
+    f.publish("app", "1", 2, NEW_KEY, &[("bin", b"app-2")], &[("app", "1", 2)]);
+    f.attest(("app", "1", 1), &["bin"], 1, "Sandcastle-Base", &[("Sandcastle-Base", "old")]);
+    f.attest(("app", "1", 2), &["bin"], 2, "Sandcastle-Base", &[("Sandcastle-Base", "b1"), ("Buildroot-7.4", "r1")]);
+    let inputs = f.repo.current_inputs(&["Sandcastle-Base"]).unwrap();
+    assert_eq!(inputs, ["b1".to_string()].into());
+}

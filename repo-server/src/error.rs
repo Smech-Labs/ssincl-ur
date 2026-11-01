@@ -53,6 +53,16 @@ pub enum Error {
         arch: String,
     },
 
+    #[error("no targets for build {name} {version}-{release} in archive.json")]
+    EvictNoMatch {
+        name: String,
+        version: String,
+        release: u64,
+    },
+
+    #[error("{key} is in the current set; a current build is never evicted")]
+    EvictCurrent { key: String },
+
     #[error("tuf: {0}")]
     Tuf(String),
 

@@ -4,6 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod error;
+mod retention;
+
+pub use retention::{BuildId, EvictOutcome, PlannedBuild, RetentionPlan, RetentionPolicy};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -120,6 +123,9 @@ pub struct Refreshed {
 pub struct ValidateReport {
     /// Number of `pkg-meta` files parsed successfully.
     pub manifests: usize,
+    /// Of `manifests`, how many are evicted (`archive.json` `custom.evicted`):
+    /// on disk for history, rooting no payload.
+    pub evicted_manifests: usize,
     /// Number of distinct payload sha256 values referenced by the
     /// manifest tree.
     pub referenced_blobs: usize,
@@ -441,9 +447,18 @@ impl Repo {
     pub fn validate(&self) -> Result<ValidateReport, Error> {
         let manifests = walk_pkg_metas(&self.root)?;
         let blobs_on_disk = walk_sharded_blobs(&self.root, "data")?;
+        // Unreadable reads as nothing evicted: every manifest then roots its
+        // payload, which can only keep too much.
+        let evicted = retention::evicted_keys(&self.root).unwrap_or_default();
+        let is_evicted = |path: &Path| retention::is_evicted_path(&self.root, &evicted, path);
 
         let mut referenced: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut evicted_manifests = 0usize;
         for (path, m) in &manifests {
+            if is_evicted(path) {
+                evicted_manifests += 1;
+                continue;
+            }
             referenced
                 .entry(m.payload.sha256.clone())
                 .or_insert_with(|| path.clone());
@@ -468,21 +483,59 @@ impl Repo {
         }
 
         // Buildroot-attestation record store. Two roles:
-        //   (a) every record's input payload_sha256 is an additional GC
+        //   (a) a LIVE record's input payload_sha256 is an additional GC
         //       root for the PAYLOAD store, so a `data/` blob some local
         //       record needs (an overlay / same-stage input) is not reaped.
-        //       Cross-repo inputs whose payloads live elsewhere are simply
-        //       absent from this repo's data/, so this is a no-op for them;
-        //       their retention is the buildroot repo's concern -- a chain
-        //       property single-repo gc cannot enforce.
+        //       Live means a non-evicted pkg-meta's stub points at it: a
+        //       record held for its source window, or kept because its build
+        //       was evicted, holds no binaries. Cross-repo inputs whose
+        //       payloads live elsewhere are simply absent from this repo's
+        //       data/, so this is a no-op for them; their retention is the
+        //       buildroot repo's concern -- a chain property single-repo gc
+        //       cannot enforce.
         //   (b) record blobs are themselves rooted on the per-output stubs;
         //       a record no stub points at is a provenance-orphan.
         let provenance_blobs = walk_sharded_blobs(&self.root, "provenance")?;
         let provenance_shas: BTreeSet<String> =
             provenance_blobs.iter().map(|b| b.sha256.clone()).collect();
 
-        // Parse each record once: fold its input shas into the GC roots
-        // (role (a)) and keep the parsed record for the completeness checks.
+        // Record-store roots + dangling-stub detection. The record sha each
+        // output's provenance.toml stub points at; stubs sit beside pkg-meta,
+        // so derive their paths from the manifests already walked. A stub
+        // pointing at a sha with no record blob is a missing-record gap.
+        let mut referenced_records: BTreeSet<String> = BTreeSet::new();
+        let mut live_records: BTreeSet<String> = BTreeSet::new();
+        let mut missing_records = Vec::new();
+        let mut malformed_stubs = Vec::new();
+        for (mpath, _) in &manifests {
+            let stub_path = mpath.with_file_name("provenance.toml");
+            let stub = match std::fs::read_to_string(&stub_path) {
+                // Legacy outputs carry no stub.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => None,
+                Ok(s) => pkg_format::provenance::parse_stub(&s).ok(),
+            };
+            let Some(stub) = stub else {
+                malformed_stubs.push(stub_path);
+                continue;
+            };
+            if let Some(sha) = stub.provenance.record_sha() {
+                referenced_records.insert(sha.to_string());
+                if !is_evicted(mpath) {
+                    live_records.insert(sha.to_string());
+                }
+                if !provenance_shas.contains(sha) {
+                    missing_records.push(MissingRecord {
+                        record_sha: sha.to_string(),
+                        stub_path: stub_path.clone(),
+                    });
+                }
+            }
+        }
+
+        // Parse each record once: fold a live one's input shas into the GC
+        // roots (role (a)) and keep every parsed record for the completeness
+        // checks.
         let mut record_input_shas: BTreeSet<String> = BTreeSet::new();
         let mut malformed_records = Vec::new();
         let mut parsed: Vec<(PathBuf, pkg_format::provenance::Record)> = Vec::new();
@@ -492,8 +545,10 @@ impl Repo {
                 .and_then(|s| pkg_format::provenance::parse_record(&s).ok())
             {
                 Some(rec) => {
-                    for inp in &rec.input {
-                        record_input_shas.insert(inp.payload_sha256.clone());
+                    if live_records.contains(&blob.sha256) {
+                        for inp in &rec.input {
+                            record_input_shas.insert(inp.payload_sha256.clone());
+                        }
                     }
                     parsed.push((blob.path.clone(), rec));
                 }
@@ -545,35 +600,6 @@ impl Repo {
             }
         }
 
-        // Record-store roots + dangling-stub detection. The record sha each
-        // output's provenance.toml stub points at; stubs sit beside pkg-meta,
-        // so derive their paths from the manifests already walked. A stub
-        // pointing at a sha with no record blob is a missing-record gap.
-        let mut referenced_records: BTreeSet<String> = BTreeSet::new();
-        let mut missing_records = Vec::new();
-        let mut malformed_stubs = Vec::new();
-        for (mpath, _) in &manifests {
-            let stub_path = mpath.with_file_name("provenance.toml");
-            let stub = match std::fs::read_to_string(&stub_path) {
-                // Legacy outputs carry no stub.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => None,
-                Ok(s) => pkg_format::provenance::parse_stub(&s).ok(),
-            };
-            let Some(stub) = stub else {
-                malformed_stubs.push(stub_path);
-                continue;
-            };
-            if let Some(sha) = stub.provenance.record_sha() {
-                referenced_records.insert(sha.to_string());
-                if !provenance_shas.contains(sha) {
-                    missing_records.push(MissingRecord {
-                        record_sha: sha.to_string(),
-                        stub_path: stub_path.clone(),
-                    });
-                }
-            }
-        }
         let orphan_records: Vec<OrphanBlob> = provenance_blobs
             .iter()
             .filter(|b| !referenced_records.contains(&b.sha256))
@@ -635,6 +661,7 @@ impl Repo {
 
         Ok(ValidateReport {
             manifests: manifests.len(),
+            evicted_manifests,
             referenced_blobs: referenced.len(),
             blobs_on_disk: blobs_on_disk.len(),
             orphan_blobs,
