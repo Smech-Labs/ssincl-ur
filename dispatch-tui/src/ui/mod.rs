@@ -3,6 +3,7 @@
 pub mod bless;
 pub mod compare;
 pub mod maint;
+pub mod retain;
 pub mod rollback;
 pub mod services;
 pub mod tokens;
@@ -25,6 +26,7 @@ enum Tab {
     Bless,
     Tokens,
     Rollback,
+    Retain,
 }
 
 pub struct App<'a> {
@@ -37,6 +39,7 @@ pub struct App<'a> {
     services: services::Services,
     tokens: tokens::Tokens,
     rollback: rollback::Rollback,
+    retain: retain::Retain,
     layout: deploy_env::Layout,
     socket: String,
     rows: Vec<RepoTrust>,
@@ -83,6 +86,7 @@ impl<'a> App<'a> {
             services: services::Services::new(),
             tokens: tokens::Tokens::new(),
             rollback: rollback::Rollback::new(layout.clone()),
+            retain: retain::Retain::new(layout.clone()),
             layout,
             socket,
             rows: Vec::new(),
@@ -129,6 +133,7 @@ impl<'a> App<'a> {
             self.compare.pump();
             self.bless.pump(self.api);
             self.rollback.pump();
+            self.retain.pump();
             if self.tab == Tab::Services {
                 self.services.tick(&self.layout);
             }
@@ -155,6 +160,7 @@ impl<'a> App<'a> {
             || self.compare.running()
             || self.bless.running()
             || self.rollback.running()
+            || self.retain.running()
     }
 
     /// Act on one key; true when it quits the console.
@@ -178,7 +184,8 @@ impl<'a> App<'a> {
                     Tab::Compare => Tab::Bless,
                     Tab::Bless => Tab::Tokens,
                     Tab::Tokens => Tab::Rollback,
-                    Tab::Rollback => Tab::Services,
+                    Tab::Rollback => Tab::Retain,
+                    Tab::Retain => Tab::Services,
                 };
                 self.enter_tab();
                 return false;
@@ -217,6 +224,11 @@ impl<'a> App<'a> {
             }
             Key::Char('8') => {
                 self.tab = Tab::Rollback;
+                self.enter_tab();
+                return false;
+            }
+            Key::Char('9') => {
+                self.tab = Tab::Retain;
                 self.enter_tab();
                 return false;
             }
@@ -276,6 +288,15 @@ impl<'a> App<'a> {
             }
             return false;
         }
+        if self.tab == Tab::Retain {
+            match k {
+                // The dialog's own n/Esc closes it first, so a quit
+                // keystroke can never double as consent to evict.
+                Key::Char('q') | Key::Esc if !self.retain.running() && !self.retain.armed() => return true,
+                _ => self.retain.key(k, self.api.as_layout()),
+            }
+            return false;
+        }
         if self.tab == Tab::Bless {
             match k {
                 // The dialog's own n/Esc closes it first, so a quit
@@ -327,6 +348,7 @@ impl<'a> App<'a> {
             Tab::Compare => self.compare.enter(),
             Tab::Bless => self.bless.enter(),
             Tab::Rollback => self.rollback.enter(),
+            Tab::Retain => self.retain.enter(),
             _ => {}
         }
     }
@@ -441,6 +463,11 @@ impl<'a> App<'a> {
         if self.tab == Tab::Bless {
             self.bless.frame(cols, rows, &mut s);
             s.push_str(&format!("\r\n{}\r\n", self.bless.keys(w)));
+            return s;
+        }
+        if self.tab == Tab::Retain {
+            self.retain.frame(cols, rows, &mut s);
+            s.push_str(&format!("\r\n{}\r\n", self.retain.keys(w)));
             return s;
         }
         if self.tab == Tab::Rollback {
@@ -588,6 +615,7 @@ impl<'a> App<'a> {
             (Tab::Bless, "6 bless"),
             (Tab::Tokens, "7 tokens"),
             (Tab::Rollback, "8 rollback"),
+            (Tab::Retain, "9 retention"),
         ]
         .into_iter()
         .map(|(tab, name)| (name, self.tab == tab))
@@ -2282,6 +2310,7 @@ mod shell_tests {
             Tab::Bless,
             Tab::Tokens,
             Tab::Rollback,
+            Tab::Retain,
             Tab::Services,
             Tab::Maint,
             Tab::Signing,
@@ -2297,6 +2326,7 @@ mod shell_tests {
             ('5', Tab::Compare),
             ('6', Tab::Bless),
             ('8', Tab::Rollback),
+            ('9', Tab::Retain),
             // Last: the tokens form takes the digits as input.
             ('7', Tab::Tokens),
         ] {

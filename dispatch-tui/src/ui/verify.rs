@@ -640,7 +640,7 @@ fn bar((done, total): (u64, u64), width: usize) -> String {
     crate::style::bar(done as f64 / total as f64, &format!("{done}/{total}"), width)
 }
 
-fn human(bytes: u64) -> String {
+pub(super) fn human(bytes: u64) -> String {
     const U: [&str; 5] = ["B", "K", "M", "G", "T"];
     let mut v = bytes as f64;
     let mut i = 0;
