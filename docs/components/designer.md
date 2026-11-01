@@ -918,8 +918,9 @@ captures that.
 ## Promotion ceremony
 
 Approving a proposal (`POST /designer/v1/proposals/{id}/decide`
-with `verb = "approve"`, Curator-gated, reached from dispatch-web
-or from designer-mcp) drives the full promotion ceremony when a
+with `verb = "approve"`, Curator-gated, reached from dispatch-web;
+designer-mcp refuses an approve before it reaches designer-api,
+whatever token it holds) drives the full promotion ceremony when a
 canonical registry is configured (see [Registry
 routing](#registry-routing)).
 Three gates run first, each refusing the promotion outright:

@@ -5866,7 +5866,8 @@ mod tests {
                 for (k, spec) in props {
                     match spec.get("type").and_then(Value::as_str) {
                         Some("string") => {
-                            args.insert(k.clone(), json!("x"));
+                            let v = spec.get("enum").and_then(|e| e.get(0)).cloned();
+                            args.insert(k.clone(), v.unwrap_or_else(|| json!("x")));
                         }
                         // See the note in mcp_client's twin of this helper.
                         Some("array") => {

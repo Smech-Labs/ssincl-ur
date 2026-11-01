@@ -182,6 +182,8 @@ mod tests {
                 // (candidate_submit) without touching the filesystem.
                 if ty == "array" {
                     args.insert(k.clone(), json!([]));
+                } else if let Some(first) = spec.get("enum").and_then(|e| e.get(0)) {
+                    args.insert(k.clone(), first.clone());
                 } else if ty == "string" {
                     args.insert(k.clone(), json!("x"));
                 }
@@ -300,10 +302,22 @@ mod tests {
 
     #[test]
     fn decisions_post_their_arguments_as_the_body() {
-        let c = route("proposal_decide", &json!({ "id": "p1", "decision": "approve" })).unwrap();
+        let c = route("proposal_decide", &json!({ "id": "p1", "decision": "reject", "note": "n" })).unwrap();
         assert_eq!(c.method, "POST");
         assert_eq!(c.path, "/designer/v1/proposals/p1/decide");
-        assert_eq!(c.body.unwrap()["decision"], "approve");
+        assert_eq!(c.body.unwrap()["note"], "n");
+    }
+
+    /// Whatever the token behind designer-mcp, an approve never leaves it.
+    #[test]
+    fn an_approve_is_refused_before_it_reaches_designer_api() {
+        for d in ["approve", "Approve", "accept"] {
+            match route("proposal_decide", &json!({ "id": "p1", "decision": d })) {
+                Err(RouteError::Arg(m)) => assert!(m.contains("refused"), "{d}: {m}"),
+                other => panic!("{d:?} routed: {other:?}"),
+            }
+        }
+        assert!(route("proposal_decide", &json!({ "id": "p1", "decision": "withdraw" })).is_ok());
     }
 
     /// Regression: `candidate_submit` used to route to the web editor's

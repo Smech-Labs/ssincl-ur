@@ -31,6 +31,21 @@ fn listing(a: &Value, brief: bool) -> Value {
     a
 }
 
+/// `proposal_decide`, refused here for anything but reject and withdraw.
+/// Approving promotes a recipe, and that is a human's call from dispatch-web
+/// whatever token designer-mcp was started with; designer-api's role check
+/// alone would let a curator token through.
+fn proposal_decide_route(a: &Value) -> Result<Call, RouteError> {
+    let decision = req(a, "decision")?;
+    if decision != "reject" && decision != "withdraw" {
+        return Err(RouteError::Arg(format!(
+            "proposal_decide: decision {decision:?} refused: designer-mcp only rejects or \
+             withdraws. Approving a proposal is a human action in dispatch-web."
+        )));
+    }
+    post(format!("{V1}/proposals/{}/decide", enc(&req(a, "id")?)), a)
+}
+
 /// A tool designer-api answers from its own state (the gate cache, the
 /// promotion context); designer-mcp only ever reaches it over the API.
 fn api_only(_ctx: &Context<'_>, _a: &Value) -> Result<Value, String> {
@@ -137,7 +152,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "proposal_decide",
         call: tool_proposal_decide,
-        route: Some(|a| post(format!("{V1}/proposals/{}/decide", enc(&req(a, "id")?)), a)),
+        route: Some(proposal_decide_route),
     },
     Tool {
         name: "block_resolve",
