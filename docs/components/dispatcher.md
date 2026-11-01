@@ -115,8 +115,8 @@ Tier 4 in the dependency graph.
     choices land alongside the implementing phase, not the scaffold.
 - **Depended on by:**
   - `signing-farm-controller` (consumes published artefacts).
-  - Clients of the API: `dispatch-cli` (planned), TUI (planned),
-    web UI (planned).
+  - Clients of the API: `dispatch-cli`, `dispatch-tui`,
+    `dispatch-web`.
   - Off-host consumers via HTTP exposure (post-v0).
 
 ## Subcomponents
@@ -196,38 +196,78 @@ logic doesn't escape to another crate.
 
 ## CLI surface (binary subcommands)
 
-The single binary `dispatch` dispatches by subcommand:
+The single binary `dispatch` dispatches by subcommand. Paths are
+fixed by `deploy-env` -- there is no `--config`, `--socket` or
+`--state-dir`; every command reads `/etc/dispatcher/dispatch.toml`
+(operator-owned) and `/var/lib/dispatcher/topology.toml`
+(machine-written), with the state store in `/var/lib/dispatcher/state`
+(`state_dir`), keys in `/var/lib/dispatcher/keys`, and regenerable
+data under `/var/cache/dispatcher` (`cache_dir`). Run every command as
+the service account (`sudo -u dispatch dispatch ...`); `subids` is the
+one that needs root. `help`, `-h` or `--help` anywhere on the line
+prints the usage and exits 0. An unknown subcommand, an unknown flag
+or a stray positional exits 2 before anything runs. Every subcommand
+also accepts a hidden `--root DIR` that re-roots the whole tree
+(`deploy_env::Layout::under`); it exists for the test harnesses, and
+deployed invocations pass nothing.
 
 ```
-dispatch serve [--config PATH] [--socket PATH] [--state-dir PATH]
-    Run the orchestrator daemon. Foreground. Reads TOML config from
-    --config; falls back to /etc/dispatch/dispatch.toml. Binds an
-    HTTP server on the Unix socket (default /run/dispatch/api.sock
-    in v0).
+dispatch subids [--user NAME] [--count N]
+    First-run, as root (dispatcher-init.service runs it before init).
+    Append a subordinate range for NAME (default dispatch) of N ids
+    (default 65536) to /etc/subuid and /etc/subgid, starting above
+    every range already granted. An existing entry for NAME is left
+    as it is.
 
-dispatch worker --job ID --config PATH
-    Per-build subprocess entrypoint. Spawned by the daemon for one
-    recipe build. Reads the job record from the state store
-    (located via the config's state_dir), looks up the recipe's
-    registry, runs the autobuilder-core pipeline behind the
-    reproducibility gate, and publishes via FilesystemPublisher.
-    A compose job execs `pkg compose` instead. Exits on
+dispatch init
+    First-run provisioning (dispatcher-init.service). Idempotent:
+    every step skips what exists. Mints keys/auth.seed and the
+    image-signing seed, rewrites their auth.pub.hex / images.pub.hex
+    on every run; writes topology.toml from /etc/pkg/repos.d (an
+    existing non-empty topology is left untouched) and mints the Dev
+    repo's seed; derives <repo>.pub.hex for each native repo; pins
+    each federated repo's trust root from the /etc/pkg copy (never
+    overwrites a pin); lays down the dev registry (registry.toml, a
+    git repo); mints keys/designer.token (operator, ten years); runs
+    `license-api seed-reference --if-empty` (best effort); and loads
+    dispatch.toml when it is present.
+
+dispatch serve
+    Run the orchestrator daemon. Foreground. Binds the HTTP API on
+    /run/dispatcher/api.sock, and also serves a socket-activated
+    listener (dispatcher.socket, /run/dispatch-api/dispatch-api.sock)
+    when systemd passes one. Loads /etc/dispatcher/probes.toml (or
+    the built-in default) as the probe policy, and persists layout
+    API changes to topology.toml.
+
+dispatch worker --job ID
+    Per-job subprocess entrypoint. Spawned by the daemon for one job
+    (it appends a `--config` the worker ignores). Loads the same
+    config, reads the job record from the state store, and for a
+    build job runs the autobuilder-core pipeline behind the
+    reproducibility gate and publishes via FilesystemPublisher. A
+    compose job execs `pkg compose` instead. Exits on
     success/failure.
 
-dispatch check-config PATH
-    Parse and validate a daemon TOML config without starting the
-    daemon. Exits 0 on success, prints a diagnostic on failure.
+dispatch check-config
+    Load dispatch.toml and the topology as the daemon would, check
+    state_dir is a directory, the trust keys overlay and the auth
+    verification key parses. Prints `ok: <path>` or the error.
 
-dispatch token-mint --auth-key-hex SEED [--role ROLE] [--sub SUB]
-                    [--exp-secs N]
-    Mint a PASETO v4 public token signed by an Ed25519 private
-    key. Dev / operator aid until a separate offline minter
-    lands; the daemon's `auth_verify_key_hex` is the matching
-    public half.
+dispatch token-mint [--role ROLE] [--sub SUB] [--name NAME]
+                    [--email EMAIL] [--exp-secs N]
+                    [--auth-key-hex SEED]
+    Mint a PASETO v4 public token on stdout; a summary goes to
+    stderr. ROLE is admin (default), operator, curator, submitter,
+    viewer, signer or tester. SUB defaults to `dev`; a tester token's
+    SUB must be a host name. --name/--email are the git author of
+    promotions a curator or admin token approves. --exp-secs
+    defaults to 8640000 (100 days). The signing seed is read from
+    /var/lib/dispatcher/keys; --auth-key-hex overrides it, for
+    minting against a key that is not this deployment's.
 
-dispatch stage-repo retract --config PATH --stage-repo NAME
-                            --name PKG --version V --release R
-                            --arch A [--dry-run]
+dispatch stage-repo retract --stage-repo NAME --name PKG --version V
+                            --release R --arch A [--dry-run]
     Retract every `pkgs/<name>/<sub>/<v>/<r>/<arch>/pkg-meta`
     target (including `lang/<locale>` and other multi-segment
     subpkg variants) from a stage repo. Removes the pkg-meta
@@ -236,11 +276,25 @@ dispatch stage-repo retract --config PATH --stage-repo NAME
     point, matching the publish path). Content-addressed data
     blobs are intentionally left in place (shareable; orphan
     sweep belongs to a separate GC pass). `--dry-run` lists the
-    target keys + on-disk files without writing.
+    target keys + on-disk files without writing. Needs the stage
+    repo's signing seed unless `--dry-run`.
 
-dispatch gc --config PATH [--dry-run]
-    Reclaim builder scratch space under the config's state_dir:
-    per-job work trees (<state_dir>/work/<job-id>/) and per-job logs
+dispatch base-sync [--force]
+    Mirror every federated stage repo (one with a `url`) now:
+    TUF-verify its metadata against the pinned root into the upstream
+    cache (<cache_dir>/upstream) and its per-upstream view; payload
+    blobs stay on demand. The daemon also polls. Without --force a
+    repo whose upstream timestamp.json version has not advanced is
+    skipped. Every remote is attempted; exits non-zero if any failed.
+
+dispatch federation-gc
+    One sweep of the upstream blob cache
+    (/var/cache/dispatcher/upstream) under the [federation] policy.
+    The manual trigger for the daemon's periodic federation GC.
+
+dispatch gc [--dry-run]
+    Reclaim builder scratch space: per-job work trees
+    (<cache_dir>/work/<job-id>/) and per-job logs
     (<state_dir>/logs/<job-id>.log). Applies the [gc] retention policy
     (see "Builder garbage collection"). --dry-run prints the work dirs
     and logs that would be removed plus an estimated byte total without
@@ -249,7 +303,16 @@ dispatch gc --config PATH [--dry-run]
     which sweeps orphan content-addressed data/ blobs in a stage repo;
     this sweeps the builder's transient per-job trees.
 
-dispatch version
+dispatch reconcile-pins [--check | --dry-run]
+    Bring each registry's primary stage repo's
+    metadata/provisional_pins.json in line with the registry's pins
+    and publish the pkg-sets -- the pass the daemon runs on the
+    convergence interval, on demand. Needs the stage repos' signing
+    keys. --check (alias --dry-run) is read-only: prints each drifted
+    repo's `observed -> desired` names and exits non-zero on any
+    drift.
+
+dispatch version          (also -V, --version)
     Print the crate version. Used by clients to discover the daemon
     version when API_VERSION (the wire version) is insufficient.
 ```
@@ -517,7 +580,7 @@ dropped from the comparison.
 ## Builder garbage collection
 
 Each build job materialises a work tree at
-`<state_dir>/work/<job-id>/` holding `build-1/`, `build-2/`, a
+`<cache_dir>/work/<job-id>/` holding `build-1/`, `build-2/`, a
 `build` symlink, and an assembled `sysroot/` (the stage0 buildroot,
 ~250 MB) -- 250 MB to ~1 GB per job. Left uncollected these fill the
 filesystem and surface as spurious `No space left on device` failures
