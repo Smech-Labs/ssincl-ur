@@ -158,8 +158,10 @@ one binary:
   true` when it is the N-V-R that repo's pin file (`pins.json`,
   else `provisional_pins.json`) names as current, and the
   top-level `repos_included` lists the sources. The CVE page
-  uses the flag to set every group of a version no repo pins
-  apart as an old version. The endpoint
+  uses the flag to set every group of a version no stream repo
+  pins apart as an old version; a `Buildroot-<g>.<r>` pin is the
+  build floor's snapshot, not a shipped version, and does not
+  count. The endpoint
   accepts `?repo=<name>` to narrow to one repo. The SPA
   flattens that tree into one row per (name, version,
   release) -- the unit of package identity in RPM-shaped
