@@ -39,8 +39,8 @@ with an MCP-driven curation loop:
 The model maps onto the clear-linux `clr-license` shape (2018):
 HTTP-submitted candidate files, LLM-classified headers, curated
 corpus, false-positive feedback loop. License-mcp is the Ur Project
-rebuild of that pattern, expressed as an MCP server with a Claude
-agent (or any MCP client) as the inference partner.
+rebuild of that pattern, expressed as an MCP server with whatever
+agent the operator runs (any MCP client) as the inference partner.
 
 ## Position in architecture
 
@@ -52,7 +52,7 @@ caller (designer at scaffold time;
                                                      | resolve_unknown                |
                                                      v                                |
                                                  connected agent                      |
-                                                 (Claude via MCP)                     |
+                                                 (any MCP client)                     |
                                                      |                                |
                                                      +--decides SPDX, returns---------+
 ```
@@ -564,13 +564,15 @@ proposal.
   call, attributed to the curator.
 - **The reader.** `license-opinion run` is an operator-side
   client, installed as a per-user systemd timer
-  (`contrib/systemd/user/`) under the account whose Claude login
+  (`contrib/systemd/user/`) under the account whose model access
   pays for it. For each needs_review scan designer-api lists, it
   collects the open items -- one per distinct snippet, grant
   language present, in a file the default policy keeps, no
-  opinion yet -- and asks `claude -p` in batches: tool-less, no
-  session, no MCP servers, no project CLAUDE.md, reply validated
-  against a JSON schema. Each answer is filed through the opinion
+  opinion yet -- and asks a model in batches through
+  [`opinion-llm`](opinion-llm.md): any stdin-to-stdout command the
+  operator names, or the Claude CLI by default; tool-less, no
+  session, no MCP servers, no project instructions, the reply held
+  to a JSON schema and every field checked again here. Each answer is filed through the opinion
   route, which is Submitter-gated: the least role that writes
   without deciding. The timer runs with its own tokens -- Submitter
   for license-api, Viewer for designer-api -- so it cannot book,
@@ -583,7 +585,7 @@ proposal.
 - Re-validating askalono's verdicts. license-mcp trusts the
   detector; if askalono is wrong on a builtin template, that's
   an askalono bug, not a license-mcp one.
-- Calling out to Claude / LLMs directly. The server binaries
+- Calling a model from a server. The server binaries
   (license-api, license-mcp) never call a model; license-mcp
   talks MCP and the agent on the other end is whatever the
   operator runs. The one model-backed path is the operator-side
