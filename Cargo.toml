@@ -50,6 +50,7 @@ members = [
     "mcp-api-client",
     "mcp-stdio",
     "net-proxy",
+    "opinion-llm",
     "system-tls",
     "pkg-build",
     "pkg-cli",
