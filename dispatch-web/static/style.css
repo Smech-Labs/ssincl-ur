@@ -892,6 +892,8 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-via-id { font-size: 0.85em; }
 .cve-via .cve-tier { margin-right: 0.4em; }
 .cve-rec { font-family: var(--mono); color: var(--link); }
+.cve-pin { font-size: 0.8em; padding: 0 0.3em; border-radius: 3px; background: var(--c-cve-key, #13834f); color: #fff; }
+.cve-old { font-size: 0.8em; padding: 0 0.3em; border-radius: 3px; border: 1px solid var(--muted, #888); color: var(--muted, #888); }
 .cve-idstate { font-family: var(--mono); }
 .cve-idstate-confirmed { color: var(--ok); }
 .cve-idstate-derived { color: var(--fg); }

@@ -11665,10 +11665,12 @@
               subpackages: new Set(),
               arches: new Set(),
               repos: new Set(),
+              pinnedIn: new Set(),
             };
             byKey.set(key, b);
           }
           b.subpackages.add(sub.name);
+          if (v.pinned && v.repo) b.pinnedIn.add(v.repo);
           if (v.arch) b.arches.add(v.arch);
           if (v.repo) b.repos.add(v.repo);
         }
@@ -11682,6 +11684,7 @@
         subpackages: [...b.subpackages].sort(compareSubpkgNames),
         arches: [...b.arches].sort(),
         repos: [...b.repos].sort(),
+        pinnedIn: [...b.pinnedIn].sort(),
       }))
       .sort((a, b) =>
         a.name.localeCompare(b.name) ||
@@ -13726,10 +13729,16 @@
   // the package. Best-effort: returns an empty map if the repo read fails.
   async function cveBuildPkgMap() {
     const map = new Map();
+    // name -> {version -> repos pinning it}; a name absent here has no pin.
+    map.pins = new Map();
     try {
       const res = await fetchPackages(null);
       if (!res.ok) return map;
       for (const b of flattenBuilds(res.data.packages)) {
+        if (b.pinnedIn.length) {
+          if (!map.pins.has(b.name)) map.pins.set(b.name, new Map());
+          map.pins.get(b.name).set(b.version, b.pinnedIn);
+        }
         const key = `${b.name}@${b.version}`;
         const prev = map.get(key);
         if (!prev || cmpNvr(b.version, b.release, prev.version, prev.release) > 0) {
@@ -13741,6 +13750,25 @@
     }
     return map;
   }
+  // "pinned" when a repo pins this version, "old" when the name is pinned at
+  // another one, null when nothing says (unpublished, or no pin map).
+  function cvePinState(name, version, pkgMap) {
+    const pins = pkgMap && pkgMap.pins && pkgMap.pins.get(name);
+    if (!pins) return null;
+    return pins.has(version) ? "pinned" : "old";
+  }
+  function cvePinTag(name, version, pkgMap) {
+    const st = cvePinState(name, version, pkgMap);
+    if (st === "pinned") {
+      return h("span", { class: "cve-pin", title: `the current version in ${pkgMap.pins.get(name).get(version).join(", ")}` }, "pinned");
+    }
+    if (st === "old") {
+      const cur = [...pkgMap.pins.get(name).keys()].join(", ");
+      return h("span", { class: "cve-old", title: `superseded: the repo pins ${cur}` }, "old");
+    }
+    return null;
+  }
+
   // One package-identity cell. `release` is the authoritative R when known
   // (exposures carry it); otherwise resolve the active release from the repo
   // map. With a release we link to the package detail; without one we show a
@@ -13755,18 +13783,12 @@
         repo = e.repo;
       }
     }
-    if (rel == null) {
-      return h(
-        "span",
-        { class: "mono", title: "no promoted release in the local repo" },
-        `${name}-${version}`,
-      );
-    }
-    return h(
-      "a",
-      { class: "id-package", href: nvrHref(name, version, rel, repo) },
-      `${name}-${version}-${rel}`,
-    );
+    const tag = cvePinTag(name, version, pkgMap);
+    const label =
+      rel == null
+        ? h("span", { class: "mono", title: "no promoted release in the local repo" }, `${name}-${version}`)
+        : h("a", { class: "id-package", href: nvrHref(name, version, rel, repo) }, `${name}-${version}-${rel}`);
+    return tag ? h("span", null, label, " ", tag) : label;
   }
   // Sort by exploitation urgency, not just severity: KEV (actively
   // exploited) first, then EPSS, then CVSS. A CVSS 9.8 with EPSS 0.01% is
@@ -14476,9 +14498,10 @@
   function renderCveGroups(groups, pkgMap) {
     const wrap = h("div", { class: "license-corpus" });
     const audit = h("div", { class: "license-corpus" });
-    const open = groups
-      .filter((g) => g.status === "NeedsReview")
-      .sort(cveUrgencySort);
+    const isOld = (g) => cvePinState(g.source_name, g.version, pkgMap) === "old";
+    const openAll = groups.filter((g) => g.status === "NeedsReview").sort(cveUrgencySort);
+    const open = openAll.filter((g) => !isOld(g));
+    const openOld = openAll.filter(isOld);
     const settled = groups
       .filter(
         (g) =>
@@ -14501,7 +14524,7 @@
       h(
         "p",
         { class: "corpus-stats" },
-        `groups: needs review ${open.length}  |  fixed on branch ${fixedOnBranch.length}` +
+        `groups: needs review ${open.length} (+${openOld.length} old)  |  fixed on branch ${fixedOnBranch.length}` +
           `  |  settled ${settled.length}  |  clean ${clean - noData}  |  no CVE data ${noData}  |  total ${groups.length}`,
       ),
     );
@@ -14514,37 +14537,41 @@
           h("p", { class: "empty" }, "no open CVE groups -- queue clear"),
         ),
       );
-    } else {
-      const rows = open.map((g) =>
+    }
+    const reviewRow = (g) =>
+      h(
+        "tr",
+        { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
+        h("td", { class: "actions" }, cveGroupLink(g, "review")),
+        h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
+        h("td", null, cveCoverageBadge(g.coverage)),
+        cveIsV2(g) ? cveTierCountsCell(g) : cveLiveCountCell(g),
+        h("td", null, cveSevBadge(g.max_severity)),
+        h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
+        h("td", null, cveKevCell(g.kev_count || 0)),
+        h("td", { class: "mono" }, g.fixed_version || "--"),
         h(
-          "tr",
-          { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
-          h("td", { class: "actions" }, cveGroupLink(g, "review")),
-          h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
-          h("td", null, cveCoverageBadge(g.coverage)),
-          cveIsV2(g) ? cveTierCountsCell(g) : cveLiveCountCell(g),
-          h("td", null, cveSevBadge(g.max_severity)),
-          h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
-          h("td", null, cveKevCell(g.kev_count || 0)),
-          h("td", { class: "mono" }, g.fixed_version || "--"),
-          h(
-            "td",
-            null,
-            g.has_recommendation
-              ? h("span", { class: "cve-rec", title: "a recommendation is attached; open the group to read it" }, "rec")
-              : h("span", { class: "muted" }, "--"),
-          ),
-          whenCell(g.scanned_at),
+          "td",
+          null,
+          g.has_recommendation
+            ? h("span", { class: "cve-rec", title: "an agent's recommendation is attached; open the group to read it" }, "advice")
+            : h("span", { class: "muted" }, "--"),
         ),
+        whenCell(g.scanned_at),
       );
-      wrap.appendChild(
-        licenseSection(
-          "needs review",
-          open.length,
-          ["", "package", "coverage", "matches", "highest sev", "highest epss", "kev", "fixed", "rec", "scanned"],
-          rows,
-        ),
+    const reviewHead = [
+      "", "package", "coverage", "matches", "highest sev", "highest epss", "kev", "fixed",
+      h("span", { title: "an agent (cve-mcp group_recommend) left a recommendation on the group; advisory, it never moves the gate" }, "advice"),
+      "scanned",
+    ];
+    if (open.length) wrap.appendChild(licenseSection("needs review", open.length, reviewHead, open.map(reviewRow)));
+    if (openOld.length) {
+      const sec = licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow));
+      sec.insertBefore(
+        h("p", { class: "note" }, "Superseded: a repo pins a newer version of each. Nothing gates on these; a CVE that also hits the pinned version shows on its group above."),
+        sec.childNodes[1] || null,
       );
+      wrap.appendChild(h("details", { class: "cve-old-groups" }, h("summary", null, `needs review, old versions (${openOld.length})`), sec));
     }
     if (fixedOnBranch.length) {
       const rows = fixedOnBranch.map((g) =>

@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinState, renderCveGroups };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -227,7 +227,7 @@ async function main() {
   let t = (await render(win, "#/cve")).textContent;
   has(t, "no CVE data 1", "#/cve stats: an unmapped clean group is not counted clean");
   has(t, "unmapped", "#/cve coverage column");
-  has(t, "rec", "#/cve recommendation badge");
+  has(t, "advice", "#/cve recommendation badge");
   has(t, "identity queue", "#/cve link to the queue");
   has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
   has(t, "requested", "#/cve exposure bump state");
@@ -353,6 +353,15 @@ async function main() {
   check(uf("https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.4.0.zip") === '{"osv":"Go/github.com/BurntSushi/toml"}', "go url");
   check(uf("https://download.gnome.org/sources/glib/2.86/glib-2.86.0.tar.xz") === '{"repo":"gitlab.gnome.org/gnome/glib","owner":"gnome","name":"glib"}', "gnome url");
   check(uf("https://zlib.net/zlib-1.3.2.tar.gz") === "{}", "plain url");
+  const pinMap = new Map();
+  pinMap.pins = new Map([["zlib", new Map([["1.3.2", ["Sandcastle/Common"]]])], ["openssl", new Map([["3.0.7", ["Sandcastle/Base"]]])]]);
+  check(d.cvePinState("zlib", "1.3.1", pinMap) === "old" && d.cvePinState("openssl", "3.0.7", pinMap) === "pinned", "pin state");
+  check(d.cvePinState("ourtool", "0.1", pinMap) === null, "an unpinned name has no pin state");
+  const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
+  const parts = d.renderCveGroups(cveFix, pinMap);
+  const rt = parts.review.textContent;
+  check(rt.includes("needs review (1)") && rt.includes("needs review, old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
+  check(rt.includes("openssl-3.0.7 pinned") && rt.includes("zlib-1.3.1 old"), "pin tags on the rows");
   const rk = (u) => d.cveSourceRepoKey(u);
   check(rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/pyside-setup-everywhere-src-6.11.3.tar.xz") === "download.qt.io/official_releases/qtforpython/pyside6", `source repo key: ${rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/x-6.11.3.tar.xz")}`);
   check(rk("https://code.qt.io/pyside/pyside-setup.git") === "code.qt.io/pyside/pyside-setup", "git url repo key");

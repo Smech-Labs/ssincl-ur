@@ -219,6 +219,9 @@ pub struct VersionView {
     /// Unpacked payload size: sum of every regular file's recorded size.
     pub uncompressed: u64,
     pub sha256: String,
+    /// The N-V-R the repo's pin file names as current for this name.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -357,7 +360,8 @@ pub fn load_view(repos: &[RepoSpec<'_>]) -> Result<PackagesView, String> {
     for spec in repos {
         let (incl, parsed) = read_repo(spec)?;
         repos_included.push(incl);
-        absorb(parsed, spec.name, spec.metadata_dir, &mut grouped, &mut skipped_targets);
+        let pins = read_pins(spec.metadata_dir);
+        absorb(parsed, &pins, spec.name, spec.metadata_dir, &mut grouped, &mut skipped_targets);
     }
     Ok(finalise(repos_included, grouped, skipped_targets))
 }
@@ -396,8 +400,36 @@ fn read_repo(spec: &RepoSpec<'_>) -> Result<(RepoInclusionView, TargetsFile), St
     ))
 }
 
+/// name -> (version, release) from the curated `pins.json`, else
+/// `provisional_pins.json` -- the client's order. Empty when neither reads.
+fn read_pins(metadata_dir: &Path) -> BTreeMap<String, (String, String)> {
+    for file in ["pins.json", "provisional_pins.json"] {
+        let Some(doc) = std::fs::read(metadata_dir.join(file))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        else {
+            continue;
+        };
+        let Some(pins) = doc.get("pins").and_then(|p| p.as_object()) else { continue };
+        return pins
+            .iter()
+            .filter_map(|(name, nvr)| {
+                let version = nvr.get("version")?.as_str()?.to_string();
+                let release = match nvr.get("release")? {
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::String(r) => r.clone(),
+                    _ => return None,
+                };
+                Some((name.clone(), (version, release)))
+            })
+            .collect();
+    }
+    BTreeMap::new()
+}
+
 fn absorb(
     file: TargetsFile,
+    pins: &BTreeMap<String, (String, String)>,
     repo: &str,
     metadata_dir: &Path,
     grouped: &mut BTreeMap<String, BTreeMap<String, Vec<VersionView>>>,
@@ -411,6 +443,7 @@ fn absorb(
         match repo_layout::parse_pkgs_target_key(&path) {
             Some(t) => {
                 let sha256 = meta.hashes.get("sha256").cloned().unwrap_or_default();
+                let pinned = pins.get(&t.name).is_some_and(|(v, r)| *v == t.version && *r == t.release);
                 // Prefer the sizes denormalized into targets.json at
                 // publish; only parse the pkg-meta off disk when a target
                 // predates the denormalization (the slow cold path that
@@ -431,6 +464,7 @@ fn absorb(
                         compressed,
                         uncompressed,
                         sha256,
+                        pinned,
                     });
             }
             None => *skipped += 1,
@@ -705,6 +739,39 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         // metadata so the SPA can show per-repo health up front.
         let names: Vec<&str> = v.repos_included.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["stage-dev", "stage-gnome"]);
+    }
+
+    #[test]
+    fn marks_the_pinned_nvr_preferring_curated_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_targets(tmp.path(), TARGETS_M4);
+        let pinned = |v: &PackagesView| -> Vec<(String, String)> {
+            v.packages
+                .iter()
+                .flat_map(|p| p.subpackages.iter().flat_map(move |s| s.versions.iter().map(move |x| (p, s, x))))
+                .filter(|(_, _, x)| x.pinned)
+                .map(|(p, s, _)| (p.name.clone(), s.name.clone()))
+                .collect()
+        };
+        let load = || load_view(&[RepoSpec { name: "r", metadata_dir: tmp.path() }]).unwrap();
+        assert!(pinned(&load()).is_empty(), "no pin file pins nothing");
+
+        std::fs::write(
+            tmp.path().join("provisional_pins.json"),
+            r#"{"schema":1,"pins":{"m4":{"version":"1.4.19","release":1},"hello":{"version":"1.0.0","release":2}}}"#,
+        )
+        .unwrap();
+        let v = load();
+        assert_eq!(pinned(&v).len(), 3, "every m4 subpackage at the pinned N-V-R; hello's pin is another release");
+        assert!(pinned(&v).iter().all(|(n, _)| n == "m4"));
+        let json = serde_json::to_string(&v).unwrap();
+        assert_eq!(json.matches("\"pinned\":true").count(), 3);
+        assert!(!json.contains("\"pinned\":false"), "an unpinned row carries no flag");
+
+        std::fs::write(tmp.path().join("pins.json"), r#"{"schema":1,"pins":{"hello":{"version":"1.0.0","release":1}}}"#)
+            .unwrap();
+        let v = load();
+        assert_eq!(pinned(&v), [("hello".to_string(), "bin".to_string())], "pins.json wins over provisional");
     }
 
     #[test]
