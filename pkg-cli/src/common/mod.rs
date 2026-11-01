@@ -1477,12 +1477,30 @@ fn archived_of(
 ) -> Result<Vec<pkg_format::Manifest>, Error> {
     let client = tuf_client(url, root)?;
     let archive = tuf_archive(url, root)?;
+    let mut evicted: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let keys: Vec<&String> = archive
         .pkg_meta_keys()
         .filter(|k| {
-            repo_layout::parse_pkgs_target_key(k).is_some_and(|t| names.contains(&t.name))
+            let Some(t) = repo_layout::parse_pkgs_target_key(k).filter(|t| names.contains(&t.name)) else {
+                return false;
+            };
+            // Its payload is gone on purpose: a build no transaction can install.
+            let gone = archive
+                .target(k)
+                .and_then(|tf| tf.custom.as_ref())
+                .is_some_and(|c| c.get(repo_layout::TARGET_CUSTOM_EVICTED).is_some());
+            if gone {
+                *evicted.entry(t.name).or_default() += 1;
+            }
+            !gone
         })
         .collect();
+    for (name, n) in &evicted {
+        crate::common::progress::eprint_line(format_args!(
+            "note: {n} older {name} package(s) in {label} are evicted: the repo keeps their \
+             metadata but no longer serves their payload, so they cannot be installed"
+        ));
+    }
     let enumeration = Enumeration::History(&archive);
     let (sources, fetched) =
         ensure_cached(&client, &enumeration, &keys, &cache::targets_dir(), label)?;

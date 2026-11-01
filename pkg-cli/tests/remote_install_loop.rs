@@ -450,6 +450,44 @@ fn install_explicit_version_resolves_a_superseded_pkg_via_archive() {
 }
 
 #[test]
+fn an_evicted_build_is_not_offered_and_the_note_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let signer = fresh_signer();
+    let hist = build_item("libhistory", "/usr/share/libhistory/marker", b"h");
+    let curr = build_item("libcurrent", "/usr/share/libcurrent/marker", b"c");
+    let pins = PinSet { current: current_of(std::slice::from_ref(&curr)), ..Default::default() };
+    publish_pinned(&repo_root, &[hist.clone(), curr], pins, &signer);
+    let build = repo_server::BuildId { name: hist.name.clone(), version: hist.version.clone(), release: hist.release };
+    repo_server::Repo::open(&repo_root).unwrap().evict(&signer.tuf, &[build]).unwrap();
+
+    let root_path = repo_root.join("metadata/1.root.json");
+    let state_root = tmp.path().join("state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let server = StaticServer::new(repo_root.clone());
+    let out = support::pkg_cmd()
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args([
+            "--repo-url",
+            &server.base_url,
+            "--tuf-root",
+            root_path.to_str().unwrap(),
+            "--state-root",
+            state_root.to_str().unwrap(),
+            "install",
+            "--dry-run",
+            "libhistory=1.0.0",
+        ])
+        .output()
+        .expect("spawn pkg");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "an evicted build must not resolve");
+    assert!(err.contains("1 older libhistory package(s)") && err.contains("evicted"), "{err}");
+}
+
+#[test]
 fn a_local_pin_resolves_a_build_only_the_archive_still_lists() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
