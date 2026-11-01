@@ -60,8 +60,8 @@ console; otherwise:
 | `anchor-advance <repo> <version> [--orphan]` | quick verify, then the root file and sha256 that moving the installed anchor to `<version>` ships in `pkg-repo-sandcastle`; refused while the repo has findings, and while current builds would be orphaned unless `--orphan`. Writes nothing |
 | `retract <repo> <name> [<v>-<r> <arch>]` | list a package's builds, or retract one |
 | `retract-missing` | retract every build whose pkg-meta are all gone from disk |
-| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; a retraction or eviction restarts its payload's age) |
-| `retain <repo> [--signed-before-root N] [--before YYYY-MM-DD] [--no-provenance] [--buildroot-below G] [--keep K] [--budget <N>G\|<N>builds] [--superseded]` | plan, or with `--yes` apply, a payload eviction pass; at least one selector, or `--superseded` for "everything past `--keep`" |
+| `gc <repo> [--min-age <N>h\|<N>d] [-v]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; a retraction or eviction restarts its payload's age); `-v` lists each blob and what still names it |
+| `retain <repo> [--signed-before-root N] [--before YYYY-MM-DD] [--no-provenance] [--buildroot-below G] [--keep K] [--budget <N>G\|<N>builds] [--superseded] [-v]` | plan, or with `--yes` apply, a payload eviction pass; at least one selector, or `--superseded` for "everything past `--keep`" |
 | `version` | |
 
 Every write verb prints its plan and stops; `--yes` runs it. `--force`
