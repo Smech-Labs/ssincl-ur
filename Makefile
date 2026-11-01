@@ -952,8 +952,10 @@ import-stage0:
 
 # --- mcp: .mcp.json + designer dispatcher token ---------------------
 #
-# .mcp.json wires Claude to the local MCP server binaries:
-# designer-mcp, license-mcp, upstream-resolver-mcp. They take no
+# .mcp.json wires an agent harness that reads that file (Claude Code,
+# and others with the same mcpServers shape) to the local MCP server
+# binaries: designer, license, cve, malware, upstream-resolver. opencode
+# reads designer/contrib/agents/opencode.json instead. They take no
 # data-dir argument -- their paths are the deployment layout -- so the
 # file is identical across machines apart from ROOT, which only a
 # staged tree sets. designer.token is the operator-role PASETO token
@@ -973,6 +975,14 @@ mcp: require-bins
 	      "command": "$(BINROOT)/license-mcp",
 	      "args": '"$$args"'
 	    },
+	    "cve-mcp": {
+	      "command": "$(BINROOT)/cve-mcp",
+	      "args": '"$$args"'
+	    },
+	    "malware-mcp": {
+	      "command": "$(BINROOT)/malware-mcp",
+	      "args": '"$$args"'
+	    },
 	    "upstream-resolver-mcp": {
 	      "command": "$(BINROOT)/upstream-resolver-mcp",
 	      "args": '"$$args"'
@@ -980,7 +990,7 @@ mcp: require-bins
 	  }
 	}
 	' "$(REPO)/.mcp.json"
-	echo "  wrote $(REPO)/.mcp.json (3 servers, args: $$args)"
+	echo "  wrote $(REPO)/.mcp.json (5 servers, args: $$args)"
 	# Mint against the DISPATCHER's auth seed, the same key the dispatcher
 	# verifies with -- never auth-dev.seed.hex, which is designer-init's own
 	# keypair. Minting from the wrong half of that split is what made a
