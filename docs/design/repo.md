@@ -71,7 +71,7 @@ This decouples the manifest's `subpkg` field (logical, POSIX-locale-friendly) fr
 
 `recipes/`, `license-refs/` and `policies/` share the same `<store>/<sha[:2]>/<sha[2:4]>/<sha>` shard, the same "sha is address and integrity check" trust model, and the same non-TUF-target status as `sources/`. What they share with each other and *not* with `sources/` is their liveness rule, which is why they are one mechanism (`repo_server::AuxStoreReport`) rather than three:
 
-- **GC roots = whatever the provenance records pin**, one extractor per store: `recipes/` from `[recipe].recipe_bundle_sha256` (schema 5), `license-refs/` from `[[license_ref]].sha256` (schema 2), `policies/` from `[buildroot].probe_policy_sha256` (schema 6; every policy including the builtin from schema 7). A blob no record on disk pins is an orphan.
+- **GC roots = whatever the provenance records on disk pin**, one extractor per store: `recipes/` from `[recipe].recipe_bundle_sha256` (schema 5), `license-refs/` from `[[license_ref]].sha256` (schema 2), `policies/` from `[buildroot].probe_policy_sha256` (schema 6; every policy including the builtin from schema 7). A blob no record on disk pins is an orphan.
 - **No license dimension, so no long window.** These are build *inputs* -- a recipe bundle, a reference licence text, a flag contract -- not the corresponding source of a distributed binary. They reap on the short `min_age` window like `data/` orphans, and the 2-year/6-month retention that holds a copyleft tarball has nothing to say about them.
 - **An empty pin is not a pin.** `probe_policy_sha256` is empty when the build ran on the compiled-in default policy, which is in version control. It must not become a GC root and is not a dangling reference; `validate()` treats the two cases separately.
 - **Missing is reported, not just orphaned.** A record pinning a blob the store cannot produce is surfaced as `AuxStoreReport::missing`. That is the failure an offline `pkg provenance rebuild` hits, so it is worth seeing before someone tries.
@@ -336,11 +336,48 @@ The repo-server `Repo::promote_from` API takes a stage-shaped source directory a
 Removing a `pkg-meta` (retraction or supersedence by a newer release) keeps the `data/<sha>` blob in place if any other `pkg-meta` still references it. The release repo enforces:
 
 - **No persistent refcount file.** Reference counts are derived by walking `pkgs/**/pkg-meta` on demand and aggregating `payload.sha256`. Drift is impossible because the source of truth is the manifest tree itself.
-- **GC is a separate pass.** A `Repo::gc(min_age)` operation walks `data/` and removes blobs older than `min_age` that have no references in the current `pkgs/` walk. Age is the blob's mtime, and a retraction restarts it on the payload it drops, the way a roll restarts a superseded chain's: the window protects a publish mid-write and a client still fetching from the chain a retraction superseded. `Repo::gc_plan(min_age)` reports per store what `gc` would delete, keep as too young, or hold for a source's license window, by the same rule.
+- **GC is a separate pass.** A `Repo::gc(min_age)` operation walks `data/` and removes blobs older than `min_age` that have no references in the current `pkgs/` walk (an evicted manifest is no reference; see "Retention: payload eviction"). Age is the blob's mtime, and a retraction restarts it on the payload it drops, the way a roll restarts a superseded chain's: the window protects a publish mid-write and a client still fetching from the chain a retraction superseded. `Repo::gc_plan(min_age)` reports per store what `gc` would delete, keep as too young, or hold for a source's license window, by the same rule.
 - **GC never runs concurrently with publish.** It takes the same advisory lock as publish; an in-progress publish blocks GC and vice-versa.
 - **GC is idempotent.** Running it twice in a row is a no-op on the second pass.
 
-The stage repo has a different retention story (bounded by last-N runs / M weeks); see [`stage-repo.md`](stage-repo.md). The release repo's only retention rule is "until manually retracted".
+The stage repo has a different retention story (bounded by last-N runs / M weeks); see [`stage-repo.md`](stage-repo.md). The published repos' retention is eviction, below.
+
+## Retention: payload eviction
+
+A superseded build keeps its pkg-meta, so it roots its payload forever and gc never reclaims it. On 2026-10-28 `Sandcastle/Base` held 203 GB of unique payload against 8.3 GB current, and `Sandcastle/Common` 159 GB against 22 GB. Most of it is pre-public: built against `Buildroot-1.x` to `4.x`, often with no provenance record, and signed by the root-1 key, which every client anchored at root 3 refuses without `--trust-key`. **Eviction** is how that space comes back while the history stays readable.
+
+- **An evicted build keeps its metadata and loses its payload.** Its `archive.json` entries gain `custom.evicted`, the RFC 3339 UTC time of the eviction (`repo_layout::TARGET_CUSTOM_EVICTED`). The pkg-meta, its `provenance.toml` stub and the record stay on disk. The archive is a hash-pinned target of the signed `targets.json`, so the mark is a signed statement that the payload is gone on purpose, not a mirror that lost it.
+- **The unit is a whole build**: every subpackage of one `name`, `version` and `release`, on every arch, noarch included. A half-evicted build would leave a sibling claiming a `=<version>` require that nothing can serve (see "The pin is a named pointer").
+- **Never the current set.** `Repo::evict` refuses a key in `current.json`, under the repo lock, so a pin that moved after the plan was made cannot be evicted out from under. Pin reconcile treats an evicted build as unbuilt, so a registry revert onto one leaves the pointer where it is, as it does for a build that never landed.
+- **gc does the deleting.** An evicted manifest does not root its payload, and its record does not root its `[[input]]` payloads. A payload another live manifest still names is kept by the ordinary refcount. Eviction restarts the payload's mtime, so the reap waits `min_age` like a retraction's.
+- **Only live builds root inputs.** A record's `[[input]]` payloads are GC roots while a non-evicted pkg-meta's stub points at the record. A record kept only for its source's license window, or only because its build was evicted, holds no binaries: it is kept for a source obligation or for history, not for reproduction.
+- **Sources follow the metadata.** An evicted build's record still roots its `sources/`, `recipes/`, `license-refs/` and `policies/` blobs, because the record is still on disk. They are build inputs and corresponding source, far smaller than the binaries, and they reap on the existing license window once the record itself goes.
+- **Clients cannot install it.** An evicted entry is not a candidate for `pkg rollback`, `pkg upgrade --to` or `pkg bundle`; the refusal names the eviction date. Search, `pkg provenance` and history views keep working. A client that predates the mark ignores `custom`, as it always has, and fails on the payload fetch.
+- **Republishing clears it.** Publishing the same N-V-R again (byte-identical pkg-meta, as path immutability requires) rewrites its archive entry without the mark and puts the payload back.
+- **`validate` and `verify` accept it.** A missing payload behind an evicted entry is not a finding.
+
+### Choosing what to evict
+
+The planner, `Repo::retention_plan`, picks whole superseded builds, oldest first. Selectors are ANDed; each is optional:
+
+| selector | matches a build when |
+|---|---|
+| signed by | every subpackage's manifest is signed by one of the given ed25519 keys. `dispatch-tui retain --signed-before-root N` passes the targets keys only roots before `N` enroll, the same predicate `verify` and `anchor-advance` use |
+| published before | the record's `published` (or, with no record, the newest pkg-meta mtime) is older than the cutoff |
+| no provenance | no subpackage carries a `provenance.toml` stub: the build predates attestation |
+| buildroot below | the record's `buildroot_repo` is `Buildroot-<G>.<R>` with `G` below the floor. A repo built on another stream repo (Common on Base) never matches |
+
+Guards always hold, whatever the selectors say:
+
+- the current build of every name, and the newest `K` superseded builds of each name by publish time (`--keep`, default 2). `K` is the revert guarantee;
+- a build any subpackage of which is an `[[input]]` of a current build in another repo (the caller passes those shas; `dispatch-tui` collects them from every repo in the topology). Single-repo gc cannot see them;
+- a repo listed in `blessed-bases.list` is never a target.
+
+A **budget** (bytes reclaimed, or builds) caps one pass, so a repo is cut down a little at a time. The reclaim reported is what the next gc would free: payloads every one of whose manifests is evicted or planned, minus the guarded ones.
+
+### Not yet decided
+
+How long evicted metadata stays. For now it stays; the cost is roughly 2.2 GB of pkg-meta across both Sandcastle repos plus `archive.json` growth. A later horizon would batch-retract evicted entries, after which their records reap on the source windows above.
 
 ## Push model
 

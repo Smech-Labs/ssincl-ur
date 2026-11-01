@@ -692,9 +692,10 @@ property rather than new bytes, because payloads are already content
 TUF-signed:
 
 - **Records and inputs are GC roots.** A record blob is retained while
-  any stub points at it; an `[[input]]` payload is retained while any
-  retained record references it (alongside the existing "referenced by a
-  manifest file list" rule). The dispatcher's GC (`gc.rs`) reaps work
+  any stub points at it; an `[[input]]` payload is retained while a
+  record that a live (non-evicted) manifest's stub points at references
+  it (alongside the existing "referenced by a manifest file list" rule;
+  see [`repo.md`](repo.md) "Retention: payload eviction"). The dispatcher's GC (`gc.rs`) reaps work
   dirs and logs today; repo retention ([`stage-repo.md`](stage-repo.md))
   must additionally walk stub -> record -> `[[input]]` and pin those
   payloads. A payload is removable only when no retained manifest *and*

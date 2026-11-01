@@ -196,6 +196,15 @@ everything client-side is machinery on top of it. It also has to meet the CVE
 lane: retaining a build known to be vulnerable is a deliberate act, and a
 revert onto one should be answerable rather than merely possible.
 
+Stated, 2026-10-31: the policy is payload eviction ([`repo.md`](repo.md),
+"Retention: payload eviction"). The current build of every name and the
+newest `K` superseded builds (default 2) always keep their payloads; older
+ones are evicted by key, date, provenance or buildroot floor, a budgeted pass
+at a time, and keep their metadata. So the revert guarantee is "the last `K`
+builds of a package, plus whatever no pass has reached yet". Generation
+snapshots below must agree with it: a snapshot naming an evicted build cannot
+be converged onto.
+
 ### Generation-stamped pin snapshots
 
 `metadata/provisional_pins.json` is a single mutable file: it always describes

@@ -89,6 +89,23 @@ impl Repo {
                                 release: u64, arch: &str)
         -> Result<RetractOutcome, Error>;
 
+    /// Mark whole builds evicted in archive.json (custom.evicted) and
+    /// re-roll once; pkg-meta, stubs and records stay. Refuses a current
+    /// key or one the archive does not hold; an already-evicted key is a
+    /// no-op. gc then reaps the payloads (docs/design/repo.md,
+    /// "Retention: payload eviction").
+    pub fn evict(&self, signer: &pkg_tuf::Signer, builds: &[BuildId])
+        -> Result<EvictOutcome, Error>;
+    /// Which builds a policy would evict, oldest first, within its budget,
+    /// with what the next gc would free. `protected` are payload shas
+    /// another repo's current builds take as inputs.
+    pub fn retention_plan(&self, policy: &RetentionPolicy,
+                          protected: &BTreeSet<String>)
+        -> Result<RetentionPlan, Error>;
+    /// Payload shas the current builds' records take as `[[input]]` from
+    /// a repo named in `from` (the cross-repo guard for that repo's plan).
+    pub fn current_inputs(&self, from: &[&str]) -> Result<BTreeSet<String>, Error>;
+
     pub fn validate(&self) -> Result<ValidateReport, Error>;
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error>;
     pub fn gc_with_source_retention(&self, min_age: Duration,
@@ -399,11 +416,12 @@ inline. Steps, smallest first:
   publish; anything else that deletes from `data/` must too, or it
   can sweep a freshly written blob whose manifest commit has not
   landed.
-- **Scheduling retraction without a retention policy.** gc reaps
-  only orphans, so revert depth is today "everything ever
-  published". Whoever wires periodic `retract_package_nvra` is
-  choosing the distro's revert guarantee; state it as a policy
-  first (see the `lib.rs` module docs).
+- **Scheduling retraction without a retention policy.** The policy
+  is eviction (`design/repo.md`, "Retention: payload eviction"), whose
+  `keep` is the revert guarantee. Removing old builds any other way --
+  a loop of `retract_package_nvra`, a script deleting `data/` -- drops
+  the metadata too, rolls the chain once per build, and skips the
+  cross-repo input guard.
 
 ## Open questions (carried from stage-repo.md)
 

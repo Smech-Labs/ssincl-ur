@@ -60,7 +60,8 @@ console; otherwise:
 | `anchor-advance <repo> <version> [--orphan]` | quick verify, then the root file and sha256 that moving the installed anchor to `<version>` ships in `pkg-repo-sandcastle`; refused while the repo has findings, and while current builds would be orphaned unless `--orphan`. Writes nothing |
 | `retract <repo> <name> [<v>-<r> <arch>]` | list a package's builds, or retract one |
 | `retract-missing` | retract every build whose pkg-meta are all gone from disk |
-| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; a retraction restarts its payload's age) |
+| `gc <repo> [--min-age <N>h\|<N>d]` | delete unreferenced blobs older than min-age (default 24h, floor 1h; a retraction or eviction restarts its payload's age) |
+| `retain <repo> [--signed-before-root N] [--before YYYY-MM-DD] [--no-provenance] [--buildroot-below G] [--keep K] [--budget <N>G\|<N>builds] [--superseded]` | plan, or with `--yes` apply, a payload eviction pass; at least one selector, or `--superseded` for "everything past `--keep`" |
 | `version` | |
 
 Every write verb prints its plan and stops; `--yes` runs it. `--force`
@@ -100,7 +101,8 @@ bless planning) runs on a worker thread so the keyboard stays live.
   then (opt-in `--contents`) per-file hashes inside each payload.
   `quick` stops at manifests over the current pins, `pins` adds
   payloads, `full` covers every NVR in `pkgs/` (superseded ones get a
-  signature check with no pin behind it). With an installed anchor, a
+  signature check with no pin behind it, and an evicted one no payload
+  check). With an installed anchor, a
   current manifest signed by a clerk that only roots before it enroll
   is a finding, since every client anchored there refuses it; a
   superseded one is counted, since a rollback to it takes `pkg
@@ -131,10 +133,23 @@ bless planning) runs on a worker thread so the keyboard stays live.
   Retract preflights that the repo's gated seed is a key its root
   enrolls; `retract-missing` refuses a build with any subpackage still on
   disk. gc's plan comes from `validate()`, the walk gc itself makes.
+- **Retain (`ops/retain.rs`).** A payload eviction pass
+  ([repo.md](../design/repo.md#retention-payload-eviction)). The plan is
+  `repo_server::Repo::retention_plan`: `--signed-before-root N` becomes
+  the targets keys only roots before `N` enroll, read from the repo's
+  verified root chain as `verify` reads it, and the cross-repo guard is
+  every other topology repo's `current_inputs` naming this one. The plan
+  prints the builds oldest first with what each frees, the guard hits,
+  and the total the next gc reclaims; `--yes` runs `Repo::evict` under the
+  repo lock with the gated seed (preflighted as for retract) and then
+  stops: the reclaim is the next `gc`. Refused for a repo in
+  `blessed-bases.list`. `--keep` defaults to 2, and the budget to 50G, so
+  an unbounded pass has to be asked for by size.
 - **Rollback (`ops/rollback.rs`, tab 8).** Takes a package in a
   registry's primary repo back to an earlier build, as one action: pick
   the repo, the package, then the build to return to from the builds the
-  repo still archives. The build being dropped is the one the repo pins,
+  repo still archives with their payloads (an evicted build is not
+  offered). The build being dropped is the one the repo pins,
   or the registry's when the pin is already gone. The plan is refused
   unless the target is complete -- every subpackage archived and on disk,
   on every arch the dropped build was published for -- and the registry's
