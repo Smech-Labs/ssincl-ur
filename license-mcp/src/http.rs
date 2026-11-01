@@ -146,9 +146,10 @@ impl HttpResponse {
 
 /// Route + authorize + dispatch one request. Pure: no sockets, no
 /// globals. `auth_header` is the raw `Authorization` value (may carry
-/// the `Bearer ` prefix). `path` may carry a query string; only
-/// `GET /unknowns/groups` reads one (`?limit=`), and every other route
-/// ignores it.
+/// the `Bearer ` prefix). `path` may carry a query string; the list
+/// routes read one (`/unknowns/groups?limit=`, `/patterns?status=`,
+/// `/blacklist` and `/translations` with `?include_retired=`), and every
+/// other route ignores it.
 pub fn handle_request(
     state: &ApiState,
     method: &str,
