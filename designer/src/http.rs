@@ -263,13 +263,14 @@ impl ApiState {
             ctx = ctx.with_floor_fetch(f.clone());
         }
         ctx.closure_images_url = self.closure_images_url.clone();
+        // attempt_payload and attempt_inspect find a closure member's build in the closure store.
+        ctx.data_dirs = self.data_dirs.clone();
         ctx
     }
 
     fn write_ctx<'a>(&'a self, journal: &'a Journal) -> crate::mcp::Context<'a> {
         let mut ctx = self.read_ctx(journal);
         ctx.pid_path = self.pid_path.clone();
-        ctx.data_dirs = self.data_dirs.clone();
         ctx
     }
 }
@@ -3218,6 +3219,32 @@ mod tests {
             compositions: None,
             closure_images_url: None,
         }
+    }
+
+    #[test]
+    fn viewer_payload_reads_the_closure_store() {
+        use crate::proposal_diff::tests::{meta_files, seed, write_recipe};
+        let st = state_with_dirs(Some("dev"));
+        let tmp = tempfile::tempdir().unwrap();
+        let cand = tmp.path().join("cand");
+        write_recipe(&cand, "[recipe]\nname=\"ruby\"\nversion=\"3.5.0\"\nrelease=2\n");
+        let store = st.data_dirs.as_ref().unwrap().closures.join("stage1").join("store");
+        let z = "0".repeat(64);
+        let file = format!("[[files]]\ntype=\"regular\"\nmode=\"0755\"\npath=\"/usr/bin/ruby\"\nsha256=\"{z}\"\nsize=4\n\n");
+        meta_files(&store, "ruby", "bin", "3.5.0", 2, &file);
+        let aid = seed(&st.journal(), "ruby", &cand);
+        let tok = token(Role::Viewer, "v", Scope::unrestricted());
+        let r = handle_request(
+            &st,
+            "GET",
+            &format!("/designer/v1/attempts/{}/payload", aid.as_str()),
+            Some(&format!("Bearer {tok}")),
+            "",
+        );
+        assert_eq!(r.status, 200, "body: {}", r.body);
+        assert!(r.body.get("note").is_none(), "body: {}", r.body);
+        assert_eq!(r.body["new_nvr"], json!("ruby-3.5.0-2"));
+        assert_eq!(r.body["subpackages"][0]["files"], json!(1));
     }
 
     fn seed_closure_row(st: &ApiState, name: &str) {

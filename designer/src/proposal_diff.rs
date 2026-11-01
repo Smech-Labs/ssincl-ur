@@ -1206,12 +1206,12 @@ fn unified(old: &str, new: &str, label: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::AttemptVerdict;
     use crate::rows::{NewAttempt, NewClosure, NewProposal, NewTarget};
 
-    fn write_recipe(dir: &Path, body: &str) {
+    pub(crate) fn write_recipe(dir: &Path, body: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("recipe.toml"), body).unwrap();
     }
@@ -1227,7 +1227,7 @@ mod tests {
         }
     }
 
-    fn seed(j: &Journal, name: &str, recipe_path: &Path) -> AttemptId {
+    pub(crate) fn seed(j: &Journal, name: &str, recipe_path: &Path) -> AttemptId {
         let c = j
             .insert_closure(&NewClosure {
                 name: "stage1".into(),
@@ -1738,7 +1738,7 @@ mod tests {
         assert!(entries_differ("lib", &reg("/l", 0o644, 0, 0), "lib", &sym("/l", "x.so.2")));
     }
 
-    fn meta_files(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, files_toml: &str) {
+    pub(crate) fn meta_files(stage: &Path, name: &str, sub: &str, ver: &str, rel: u32, files_toml: &str) {
         let dir = stage
             .join("pkgs")
             .join(name)
