@@ -71,9 +71,10 @@ dropping it, and a valued flag reads `--tip 5` or `--tip=5`. A verb that
 fails or whose check does not hold exits non-zero (`compare` unless the
 triple-double holds).
 
-The console has eight tabs, `1`-`8` or Tab to switch: Services, Maint,
-Signing, Verify, Compare, Bless, Tokens, Rollback. Long work (verify, compare,
-bless planning) runs on a worker thread so the keyboard stays live.
+The console has nine tabs, `1`-`9` or Tab to switch: Services, Maint,
+Signing, Verify, Compare, Bless, Tokens, Rollback, Retention. Long work
+(verify, compare, bless planning, a retention plan and its eviction) runs on
+a worker thread so the keyboard stays live.
 
 ## Ceremonies
 
@@ -145,6 +146,11 @@ bless planning) runs on a worker thread so the keyboard stays live.
   stops: the reclaim is the next `gc`. Refused for a repo in
   `blessed-bases.list`. `--keep` defaults to 2, and the budget to 50G, so
   an unbounded pass has to be asked for by size.
+  Tab 9 is the same pass as a work screen: `r` picks the repo, `k`, `d`,
+  `v`, `f` and `s` step the selectors (retired key by root, publish age,
+  no provenance, Buildroot floor, everything superseded), `+`/`-` the
+  keep count and `b` the budget; `p` plans, `e` arms the eviction and `y`
+  runs it. Any settings key drops the plan on screen.
 - **Rollback (`ops/rollback.rs`, tab 8).** Takes a package in a
   registry's primary repo back to an earlier build, as one action: pick
   the repo, the package, then the build to return to from the builds the
