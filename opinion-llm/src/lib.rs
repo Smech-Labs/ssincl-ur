@@ -1,0 +1,285 @@
+//! The model call behind `license-opinion` and `cve-identity-opinion`:
+//! a system prompt, a JSON schema and a prompt in, the answering model
+//! and its JSON object out. Tool-less by construction where the backend
+//! allows it, and by the operator's choice of command where it does
+//! not. See `docs/components/opinion-llm.md`.
+
+#![forbid(unsafe_code)]
+
+use std::io::{Read as _, Write as _};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// Any command reading the prompt on stdin and printing the answer.
+    Exec,
+    /// The Claude Code CLI, with its schema enforcement and envelope.
+    Claude,
+}
+
+impl Backend {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "exec" => Ok(Self::Exec),
+            "claude" => Ok(Self::Claude),
+            other => Err(format!("unknown llm backend {other:?}: exec or claude")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Llm {
+    pub backend: Backend,
+    /// Split on whitespace; `{model}` is replaced by the model. None is
+    /// `claude` for the claude backend and an error for exec.
+    pub cmd: Option<String>,
+    pub model: Option<String>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    /// Who answered, for the opinion's provenance.
+    pub model: String,
+    /// The JSON object the schema describes.
+    pub output: Value,
+    pub cost_usd: Option<f64>,
+}
+
+impl Llm {
+    /// The defaults with `UR_LLM`, `UR_LLM_CMD` and `UR_LLM_MODEL` applied.
+    pub fn from_env(timeout: Duration) -> Result<Self, String> {
+        Self::from_lookup(timeout, |k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+    }
+
+    fn from_lookup(timeout: Duration, var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        Ok(Self {
+            backend: var("UR_LLM").map(|b| Backend::parse(&b)).transpose()?.unwrap_or(Backend::Claude),
+            cmd: var("UR_LLM_CMD"),
+            model: var("UR_LLM_MODEL"),
+            timeout,
+        })
+    }
+
+    /// Consume `--llm`, `--llm-cmd` or `--model`; false when `flag` is
+    /// none of them and `value` was not called.
+    pub fn take_flag(
+        &mut self,
+        flag: &str,
+        value: impl FnOnce() -> Result<String, String>,
+    ) -> Result<bool, String> {
+        match flag {
+            "--llm" => self.backend = Backend::parse(&value()?)?,
+            "--llm-cmd" => self.cmd = Some(value()?),
+            "--model" => self.model = Some(value()?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn argv(&self) -> Result<Vec<String>, String> {
+        let cmd = match (&self.cmd, self.backend) {
+            (Some(c), _) => c.as_str(),
+            (None, Backend::Claude) => "claude",
+            (None, Backend::Exec) => return Err("--llm exec needs --llm-cmd (or UR_LLM_CMD)".into()),
+        };
+        let model = self.model.as_deref().unwrap_or("");
+        let argv: Vec<String> = cmd.split_whitespace().map(|a| a.replace("{model}", model)).collect();
+        if argv.is_empty() {
+            return Err("--llm-cmd is empty".into());
+        }
+        Ok(argv)
+    }
+
+    /// Ask once. The prompt goes in on stdin, the run starts in an empty
+    /// directory, and one still going after the timeout is killed, so a
+    /// hung login or network stall cannot wedge the timer driving this.
+    pub fn ask(&self, system: &str, schema: &str, prompt: &str) -> Result<Reply, String> {
+        let mut argv = self.argv()?;
+        let stdin = match self.backend {
+            Backend::Claude => {
+                argv.extend(
+                    ["-p", "--output-format", "json", "--tools", "", "--no-session-persistence"]
+                        .map(String::from),
+                );
+                argv.extend(["--strict-mcp-config", "--system-prompt", system, "--json-schema", schema].map(String::from));
+                if let Some(m) = &self.model {
+                    argv.extend(["--model".to_string(), m.clone()]);
+                }
+                prompt.to_string()
+            }
+            Backend::Exec => exec_prompt(system, schema, prompt),
+        };
+        let stdout = run(&argv, &stdin, self.timeout)?;
+        match self.backend {
+            Backend::Claude => {
+                let envelope: Value =
+                    serde_json::from_slice(&stdout).map_err(|e| format!("reply is not JSON: {e}"))?;
+                claude_reply(&envelope, self.model.as_deref())
+            }
+            Backend::Exec => {
+                let text = String::from_utf8_lossy(&stdout);
+                let output = extract_json(&text).ok_or("reply carries no JSON object")?;
+                let model = self.model.clone().unwrap_or_else(|| argv.join(" "));
+                Ok(Reply { model, output, cost_usd: None })
+            }
+        }
+    }
+}
+
+/// Everything an exec command gets, since it has no flag for a system
+/// prompt or a schema.
+fn exec_prompt(system: &str, schema: &str, prompt: &str) -> String {
+    format!(
+        "{system}\n\nReply with exactly one JSON object and nothing else: no prose, \
+         no explanation. It must validate against this JSON schema:\n{schema}\n\n{prompt}"
+    )
+}
+
+/// The answer in a plain-text reply: all of it, else the last fenced
+/// json block, else the first `{` to the last `}`.
+fn extract_json(text: &str) -> Option<Value> {
+    let object = |s: &str| serde_json::from_str::<Value>(s.trim()).ok().filter(Value::is_object);
+    if let Some(v) = object(text) {
+        return Some(v);
+    }
+    let fenced = text.rsplit("```json").next().filter(|_| text.contains("```json"));
+    if let Some(v) = fenced.and_then(|rest| rest.split("```").next()).and_then(object) {
+        return Some(v);
+    }
+    object(text.get(text.find('{')?..=text.rfind('}')?)?)
+}
+
+/// Read `claude -p --output-format json`: the model that wrote most of
+/// the output (a helper model can sit beside the one that answered),
+/// and the schema-checked `structured_output`.
+fn claude_reply(envelope: &Value, asked: Option<&str>) -> Result<Reply, String> {
+    if envelope["is_error"].as_bool() == Some(true) {
+        return Err(format!("claude reported an error: {}", envelope["result"]));
+    }
+    let model = envelope["modelUsage"]
+        .as_object()
+        .and_then(|m| {
+            m.iter()
+                .fold(None, |best: Option<(&String, f64)>, (name, usage)| {
+                    let out = usage["outputTokens"].as_f64().unwrap_or(0.0);
+                    match best {
+                        Some((_, b)) if b >= out => best,
+                        _ => Some((name, out)),
+                    }
+                })
+                .map(|(name, _)| name.clone())
+        })
+        .or_else(|| asked.map(String::from))
+        .unwrap_or_else(|| "claude".to_string());
+    let output = envelope["structured_output"].clone();
+    if !output.is_object() {
+        return Err("reply carries no structured_output".into());
+    }
+    Ok(Reply { model, output, cost_usd: envelope["total_cost_usd"].as_f64() })
+}
+
+fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    let name = &argv[0];
+    let mut child = Command::new(name)
+        .args(&argv[1..])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn {name}: {e}"))?;
+    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
+    let stderr = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let mut pipe = child.stdin.take().ok_or("no stdin")?;
+    let written = pipe.write_all(stdin.as_bytes());
+    drop(pipe);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{name} timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("{name} exited {status}: {}", String::from_utf8_lossy(&stderr).trim()));
+    }
+    written.map_err(|e| format!("write prompt: {e}"))?;
+    Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn llm(backend: Backend, cmd: Option<&str>, model: Option<&str>) -> Llm {
+        Llm { backend, cmd: cmd.map(String::from), model: model.map(String::from), timeout: Duration::from_secs(30) }
+    }
+
+    #[test]
+    fn the_environment_sets_the_defaults_and_flags_override_it() {
+        let env = |k: &str| match k {
+            "UR_LLM" => Some("exec".to_string()),
+            "UR_LLM_CMD" => Some("ollama run {model}".to_string()),
+            _ => None,
+        };
+        let mut l = Llm::from_lookup(Duration::from_secs(5), env).unwrap();
+        assert_eq!((l.backend, l.cmd.as_deref(), l.model.as_deref()), (Backend::Exec, Some("ollama run {model}"), None));
+        assert!(l.take_flag("--model", || Ok("qwen3".into())).unwrap());
+        assert_eq!(l.argv().unwrap(), ["ollama", "run", "qwen3"]);
+        assert!(!l.take_flag("--batch", || panic!("not ours")).unwrap());
+        assert!(l.take_flag("--llm", || Ok("gpt".into())).is_err());
+
+        let none = Llm::from_lookup(Duration::from_secs(5), |_| None).unwrap();
+        assert_eq!((none.backend, none.argv().unwrap()), (Backend::Claude, vec!["claude".to_string()]));
+        assert!(llm(Backend::Exec, None, None).argv().unwrap_err().contains("--llm-cmd"));
+        assert!(llm(Backend::Exec, Some("  "), None).argv().is_err());
+    }
+
+    #[test]
+    fn a_plain_text_reply_yields_its_json_object() {
+        let obj = json!({ "opinions": [] });
+        assert_eq!(extract_json(" {\"opinions\": []}\n"), Some(obj.clone()));
+        let fenced = "Sure.\n```json\n{\"a\": 1}\n```\nthen\n```json\n{\"opinions\": []}\n```\nDone.";
+        assert_eq!(extract_json(fenced), Some(obj.clone()));
+        assert_eq!(extract_json("Here you go: {\"opinions\": []} -- hope it helps"), Some(obj));
+        assert_eq!(extract_json("[1, 2]"), None);
+        assert_eq!(extract_json("no json here"), None);
+        assert_eq!(extract_json("} backwards {"), None);
+    }
+
+    #[test]
+    fn a_claude_envelope_credits_the_model_that_wrote_most_of_the_output() {
+        let env = |usage: Value| json!({ "is_error": false, "modelUsage": usage, "structured_output": { "x": 1 } });
+        let two = env(json!({ "claude-haiku-4": { "outputTokens": 40 }, "claude-opus-5-5": { "outputTokens": 900 } }));
+        assert_eq!(claude_reply(&two, None).unwrap().model, "claude-opus-5-5");
+        let helper_last = env(json!({ "claude-a": { "outputTokens": 900 }, "claude-b": { "outputTokens": 40 } }));
+        assert_eq!(claude_reply(&helper_last, None).unwrap().model, "claude-a");
+        assert_eq!(claude_reply(&env(json!({})), Some("sonnet")).unwrap().model, "sonnet");
+        assert_eq!(claude_reply(&env(json!({})), None).unwrap().model, "claude");
+        let r = claude_reply(&json!({ "structured_output": { "x": 1 }, "total_cost_usd": 0.25 }), None).unwrap();
+        assert_eq!((r.output, r.cost_usd), (json!({ "x": 1 }), Some(0.25)));
+        assert!(claude_reply(&json!({ "is_error": true, "result": "x" }), None).is_err());
+        assert!(claude_reply(&json!({ "is_error": false }), None).is_err());
+    }
+}
