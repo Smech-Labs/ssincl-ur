@@ -11,7 +11,7 @@ This doc owns how that queue gets drained. Two design rules drive it:
 
 1. **One core operation, two front doors.** Every block kind resolves
    through a single underlying operation that mutates the journal and
-   the recipe tree. Both the agent path (a headless Claude run) and the
+   the recipe tree. Both the agent path (a headless agent run) and the
    human path (a dispatch-web form) call *that same operation*. They
    never reimplement it. A block resolved by hand and a block resolved
    by an agent produce byte-identical artifacts; only the recorded
@@ -27,12 +27,16 @@ by a human. It is never the only way to resolve a block.
 
 ## The block-kind taxonomy
 
-| kind | nature | agent handler (model) | human UI | core operation |
+| kind | nature | agent handler (model tier) | human UI | core operation |
 |---|---|---|---|---|
-| `upstream_url_missing` | mechanical: find tarball + signature | upstream-resolver (Sonnet) | upstream form | `seed_attach_upstream` |
-| `novel_failure` | build broke in a new way | build-debug (Opus) | package editor | recipe.toml + patch mutation |
+| `upstream_url_missing` | mechanical: find tarball + signature | upstream-resolver (mid) | upstream form | `seed_attach_upstream` |
+| `novel_failure` | build broke in a new way | build-debug (top) | package editor | recipe.toml + patch mutation |
 | `rust_change_needed` | a component needs a code change | none -- surfaced to maintainer | surfaced in UI | (human session) |
-| `budget_exhausted` | attempts ran out | decision (Sonnet) | retry/abandon controls | target state transition |
+| `budget_exhausted` | attempts ran out | decision (mid) | retry/abandon controls | target state transition |
+
+A tier names how capable a model the kind needs, not a product: each
+box maps `mid` and `top` to whatever models its agent command can
+reach.
 
 New kinds (package testing, license review) slot in as new rows in
 this table: a core operation, an agent handler with a model tier, and a
@@ -74,15 +78,16 @@ the natural place to surface queue + spend in the existing
 `#/designer` view). It does not need an operator terminal open.
 
 The supervisor is deterministic Rust. The judgment work -- finding a
-URL, debugging a failure -- is delegated to Claude. The split:
+URL, debugging a failure -- is delegated to a headless agent run. The
+split:
 
 - **Rust picks and gates.** Query open blocks, pick one (see Picking
   order below), enforce strictly-serial (one block in flight,
   globally). For build-heavy kinds run a resource preflight (`df` on
   the work dir, `free`) and defer if over threshold. Accumulate spend.
-- **Headless Claude handles exactly one block.** The supervisor spawns
-  one `claude -p` run per pick, passing a single block id and its
-  context. The run connects inbound to `designer-mcp`, does the one
+- **One headless agent run handles exactly one block.** The supervisor
+  spawns one run of the box's agent command per pick, passing a single
+  block id and its context. The run connects inbound to `designer-mcp`, does the one
   task, exits. One-shot per task, no session resume -- blocks are
   independent and serial.
 
@@ -115,11 +120,27 @@ on how the queue actually behaves.
 
 ### Spawn shape
 
+The agent is whatever CLI the box runs; the supervisor holds a per-box
+command template and fills in the prompt, the model for the kind's
+tier and the MCP config. Whatever the harness, the run must be:
+
+- **one-shot and unattended**: the prompt in, one task, exit; no
+  session to resume, no question back to a terminal;
+- **scoped to its servers**: designer-mcp (plus upstream-resolver-mcp
+  for `upstream_url_missing`) on the box's `submitter` token, and no
+  other MCP server the box happens to have configured;
+- **scoped in tools**: those servers, a shell, file reads, web fetch
+  and search; nothing else pre-approved, and never the harness's
+  skip-all-permissions mode;
+- **inside the memory cap** below.
+
+With the Claude CLI, for example:
+
 ```
 systemd-run --user --scope -p MemoryMax=<box cap> -- \
   claude -p "<one block: id, kind, target, context>" \
     --output-format json \          # result, session_id, total_cost_usd, per-model cost
-    --model <sonnet|opus> \          # per the routing table
+    --model <the tier's model> \    # per the routing table
     --mcp-config <box>/.mcp.json \
     --strict-mcp-config \            # only designer-mcp; ignore whatever else is on the box
     --allowedTools "mcp__designer-mcp__*,Bash,Read,WebFetch,WebSearch" \
@@ -134,15 +155,17 @@ the same fix already used to keep cargo-mutants from ballooning to
 ~21 GB and OOMing the box -- and gives clean per-run resource
 accounting and a hard kill ceiling.
 
-This is the supported pattern for a Rust orchestrator: there is no Rust
-Agent SDK, and shelling out to the `claude` CLI is the intended path.
-It keeps Claude talking to the system inbound through MCP -- dispatch-web
-is not calling the Anthropic API or reimplementing a tool loop, so it
-does not introduce the outbound-Claude inversion ruled out for the
-designer.
+opencode and other agent CLIs with a non-interactive mode fit the same
+template; the shipped `designer/contrib/agents/opencode.json` already
+carries the servers and permissions such a run needs.
 
-The `claude` binary and its auth must be present on the deployment box;
-the run executes there against that box's journal.
+Shelling out to an agent CLI is deliberate: it keeps the agent talking
+to the system inbound through MCP. dispatch-web never calls a model API
+or reimplements a tool loop, so it does not introduce the outbound-model
+inversion ruled out for the designer.
+
+The agent CLI and its credentials must be present on the deployment
+box; the run executes there against that box's journal.
 
 ### Resource gating
 
@@ -163,9 +186,10 @@ RAM-side bound.
 
 ### Budget accounting
 
-Each headless run's JSON output carries `total_cost_usd` plus a
-per-model breakdown. The supervisor writes per-run spend (kind, model,
-cost) to the journal. That gives per-kind, per-model spend immediately.
+The supervisor writes per-run spend (kind, model, cost, wall time) to
+the journal, cost taken from the run's output where the harness reports
+one (the Claude CLI's JSON carries `total_cost_usd` and a per-model
+breakdown) and left empty where it does not. That gives per-kind, per-model spend immediately.
 Budget caps are asserted against the accumulator later; the schema for
 the cap policy is deferred until there is real spend data to size it.
 
@@ -221,7 +245,7 @@ candidate, built the same way, gated the same way. It is server-side
 and journal-tracked (so it survives a reload and the long build cycle),
 and -- critically -- it stays in candidate scope across iterations so a
 human and an agent can hand it back and forth: a human edits and builds,
-reads the next failure, and can then let Sonnet or Opus take the next
+reads the next failure, and can then let an agent take the next
 iteration on that same candidate (or the reverse). The candidate is the
 shared unit of work; who advances it next is interchangeable.
 
@@ -259,9 +283,9 @@ after. The human must be able to do the work by hand first.
 
 Until stages 2 and 5 exist, the agent path for `novel_failure` and
 `budget_exhausted` is operator-driven: the `designer-failure-triage`
-skill in the designer agent kit. A Claude session (by hand, or under
-`/loop`) lists the live blocks, sorts them by cause, and hands each
-fixable one to a subagent that files the fix into a closure of its own
+skill in the designer agent kit. An agent session (by hand, or on a
+schedule) lists the live blocks, sorts them by cause, and hands each
+fixable one to an agent of its own that files the fix into a closure of its own
 through the ordinary candidate path. It files and builds but never
 approves, and it leaves watcher tracks, closures it does not own and
 promotion to the maintainer. It uses no mechanism the supervisor would
