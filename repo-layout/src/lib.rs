@@ -342,6 +342,11 @@ pub fn pkgs_target_key(
 pub const TARGET_CUSTOM_PAYLOAD_SIZE: &str = "payload_size";
 pub const TARGET_CUSTOM_UNCOMPRESSED_SIZE: &str = "uncompressed_size";
 
+/// An `archive.json` target whose `custom` carries this key (an RFC 3339
+/// UTC time) is evicted: its pkg-meta stays, its payload is gone on purpose.
+/// See docs/design/repo.md "Retention: payload eviction".
+pub const TARGET_CUSTOM_EVICTED: &str = "evicted";
+
 /// Parsed components of a [`pkgs_target_key`] / [`pkgs_path`] leaf.
 /// `subpkg` is the *logical* name (already run back through
 /// [`decode_subpkg_path`]); the other fields are verbatim path
