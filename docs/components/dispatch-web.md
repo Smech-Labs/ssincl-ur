@@ -631,7 +631,7 @@ opaque byte streams.
   `GET /cve/v1/vulns/{id}` record: state, NVD status, CVSS, dates, tags,
   the full summary, every reference, and each source's statement under
   the key it names (linked to the key page, which lists the packages
-  holding it). Advisory links sit at the top: NVD
+  holding it), and the packages the record names through an identity. Advisory links sit at the top: NVD
   (`https://nvd.nist.gov/vuln/detail/<id>`), cve.org and osv.dev for a
   CVE, and each alias's own advisory (GitHub for GHSA, rustsec.org for
   RUSTSEC, osv.dev otherwise). Opened from a package (`?source=`) it adds
