@@ -208,10 +208,13 @@ pub fn cna_key(vendor: &str, product: &str) -> Option<String>;
 pub fn coverage_for(conn, source_name: &str) -> Result<Coverage, Error>;
 pub fn set_untracked(conn, source_name: &str, untracked: bool,
                      rationale: &str, set_by: &str) -> Result<(), Error>;
-/// Rule `vuln_id` not affected for every version of the package (the
-/// matcher drops it whatever the sources say), or revoke the ruling; both
-/// re-scan the package's groups. A ruling needs a rationale.
+/// Rule `vuln_id` not affected for every version of the package, or with
+/// `from_version` for that version and every newer one (the matcher drops
+/// it there whatever the sources say), or revoke the ruling; both re-scan
+/// the package's groups. A ruling needs a rationale; one per
+/// (package, vulnerability), a new one replaces it.
 pub fn rule_not_affected(conn, source_name: &str, vuln_id: &str,
+                         from_version: Option<&str>,
                          rationale: &str, set_by: &str) -> Result<VulnRuling, Error>;
 pub fn revoke_ruling(conn, source_name: &str, vuln_id: &str) -> Result<bool, Error>;
 pub fn rulings_for(conn, source_name: &str) -> Result<Vec<VulnRuling>, Error>;
@@ -256,7 +259,8 @@ pub struct CveGroup {
 pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch>,
     ruled: Vec<RuledMatch> /* matched, but ruled not affected */ }
 pub struct RuledMatch { vuln: VulnMatch /* as the sources make it */, ruling: VulnRuling }
-pub struct VulnRuling { source_name, vuln_id, rationale, set_by, set_at,
+pub struct VulnRuling { source_name, vuln_id,
+    from_version: Option<String> /* None: every version */, rationale, set_by, set_at,
     record_modified: Option<String> /* the record's modified date when newer */ }
 pub struct VulnMatch { vuln_id, cve_ids, tier: Tier, fixed: Option<String>,
     statements: Vec<SourceStatement>, cvss: f32, kev: bool, summary: Option<String> }

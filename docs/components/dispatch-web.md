@@ -635,10 +635,11 @@ opaque byte streams.
   (`https://nvd.nist.gov/vuln/detail/<id>`), cve.org and osv.dev for a
   CVE, and each alias's own advisory (GitHub for GHSA, rustsec.org for
   RUSTSEC, osv.dev otherwise). Opened from a package (`?source=`) it adds
-  that package's ruling on the record, with rule not affected or
-  revoke; opened from a group (`&group=`) it adds the group's tier,
-  statements, identities and fix for the record, and the group's
-  verdict buttons while it needs review.
+  that package's ruling on the record, with rule not affected (every
+  version, or from a floor version typed in) or revoke; opened from a group (`&group=`) it adds the group's tier,
+  statements, identities and fix for the record, the group's verdict
+  buttons while it needs review, and "<version> and newer not
+  affected", which rules from the group's version.
 
 ## Test requirements
 
