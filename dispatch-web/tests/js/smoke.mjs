@@ -158,7 +158,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups, cveIdLink };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -365,6 +365,8 @@ async function main() {
   const brMap = Object.assign(new Map(), { pins: brPins });
   check(d.cvePinState("libxml2", "2.15.4", brMap) === "pinned" && d.cvePinState("libxml2", "2.15.3", brMap) === "old", "a buildroot pin is not a current version");
   check(d.cvePinState("gcc", "15.2", brMap) === null, "a buildroot-only pin has no pin state");
+  check(d.cveIdLink("CVE-2026-1234").getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-1234", "a CVE id links to NVD");
+  check(d.cveIdLink("GHSA-abcd-efgh-ijkl").getAttribute("href") === "https://osv.dev/vulnerability/GHSA-abcd-efgh-ijkl", "a non-CVE id links to osv.dev");
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;

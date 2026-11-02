@@ -10683,7 +10683,7 @@
         cveFree = h("span", { title: summary }, [
           g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
           `${n} CVE${n === 1 ? "" : "s"} \u00B7 highest CVSS ${cveCvss(g.max_cvss)} \u00B7 EPSS ${cvePct(g.max_epss)}: `,
-          h("span", { class: "mono" }, (g.cve_ids || []).join(", ")),
+          h("span", { class: "mono" }, cveIdLinks(g.cve_ids || [])),
         ]);
       }
       if (g.status === "NeedsReview") {
@@ -14653,7 +14653,7 @@
           h(
             "td",
             { class: "mono", title: (e.cve_aliases || []).join(", ") },
-            e.vuln_id || (e.cve_aliases || []).join(", ") || e.osv_id,
+            e.vuln_id ? cveIdLink(e.vuln_id) : (e.cve_aliases || []).length ? cveIdLinks(e.cve_aliases) : cveIdLink(e.osv_id),
           ),
           h("td", null, e.tier ? cveV2TierBadge(e.tier) : h("span", { class: "muted", title: "schema-6 row" }, "--")),
           h("td", null, cveSevBadge(e.severity)),
@@ -14810,7 +14810,7 @@
           h(
             "td",
             { class: "mono" },
-            m.key,
+            cveIdLink(m.key),
             m.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
           ),
           h("td", null, cveTierBadge(m.applicability)),
@@ -15018,7 +15018,7 @@
         h(
           "td",
           { class: "mono", title: aliases.length ? `also ${aliases.join(", ")}` : null },
-          c.osv_id,
+          cveIdLink(c.osv_id),
           c.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
         ),
         h("td", null, cveV2TierBadge(c.tier)),
@@ -15190,7 +15190,7 @@
         h(
           "td",
           { class: "mono" },
-          r.vuln_id,
+          cveIdLink(r.vuln_id),
           r.record_modified
             ? h("span", { class: "cve-ruling-stale", title: `the record changed ${r.record_modified}, after this ruling` }, " record changed")
             : null,
@@ -15721,12 +15721,17 @@
     }
     const added = matches.filter((m) => !seen.has(m.vuln_id)).map((m) => m.vuln_id);
     const kept = seen.size;
-    note.textContent =
-      set.coverage === "Unmapped"
-        ? "identity matcher: no identity ties this package to vulnerability records, so it drops every row below; add one in identities."
-        : `identity matcher: keeps ${kept} of ${cells.length} rows, drops ${cells.length - kept} matched by package name only` +
-          (added.length ? `; adds ${added.length} the name match misses: ${added.join(", ")}` : "") +
-          ". Reject an identity to drop what matches only through it.";
+    clear(note);
+    if (set.coverage === "Unmapped") {
+      note.textContent =
+        "identity matcher: no identity ties this package to vulnerability records, so it drops every row below; add one in identities.";
+    } else {
+      note.append(
+        `identity matcher: keeps ${kept} of ${cells.length} rows, drops ${cells.length - kept} matched by package name only`,
+        ...(added.length ? [`; adds ${added.length} the name match misses: `, h("span", null, cveIdLinks(added))] : []),
+        ". Reject an identity to drop what matches only through it.",
+      );
+    }
     clear(idSlot);
     idSlot.appendChild(renderCveIdentities(g.source_name, set.coverage, g.identities || [], counts));
   }
@@ -15901,15 +15906,11 @@
       ),
     );
     const vulns = d.vulns || [];
-    const recordLink = (id) =>
-      /^CVE-/.test(id)
-        ? cveReviewNvd(id, id)
-        : h("a", { href: safeUrl(`https://osv.dev/vulnerability/${encodeURIComponent(id)}`), target: "_blank", rel: "noopener" }, id);
     const vrows = vulns.map((v) =>
       h(
         "tr",
         null,
-        h("td", { class: "mono", title: (v.aliases || []).length ? `also ${v.aliases.join(", ")}` : null }, recordLink(v.vuln_id)),
+        h("td", { class: "mono", title: (v.aliases || []).length ? `also ${v.aliases.join(", ")}` : null }, cveIdLink(v.vuln_id)),
         h("td", { class: "mono" }, (v.published || "").slice(0, 10) || "--"),
         h("td", { class: "mono" }, cveCvss(v.cvss_score)),
         clampTd({ class: "muted" }, (v.evidence || []).map((ev) => `${ev.source}: ${cveEvidenceText(ev)}`).join("; ")),
@@ -16686,9 +16687,7 @@
       h(
         "p",
         null,
-        h("strong", { class: "mono" }, id),
-        "  ",
-        cveReviewNvd(id),
+        h("strong", { class: "mono" }, cveIdLink(id)),
         h("span", { class: "muted" }, `  CVSS ${cveCvss(v.cvss_score)}, published ${(v.published || "").slice(0, 10) || "--"}  `),
         h("span", { class: e.tier === "Confirmed" ? "cve-review-new" : "muted" }, cveReviewTierText(e)),
       ),
@@ -16707,8 +16706,16 @@
     );
   }
 
-  function cveReviewNvd(id, label) {
-    return h("a", { href: safeUrl(`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}`), target: "_blank", rel: "noopener", class: "muted" }, label || "NVD");
+  function cveIdLink(id) {
+    if (!id) return h("span", { class: "muted" }, "--");
+    const url = /^CVE-\d{4}-\d+$/i.test(id)
+      ? `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id.toUpperCase())}`
+      : `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+    return h("a", { href: safeUrl(url), target: "_blank", rel: "noopener" }, id);
+  }
+
+  function cveIdLinks(ids) {
+    return ids.map((id, i) => [i ? ", " : null, cveIdLink(id)]);
   }
 
   async function cveReviewDecide(it, decision) {
@@ -16866,7 +16873,7 @@
             "details",
             null,
             h("summary", { class: "muted" }, `also matches ${already.length} CVE${already.length === 1 ? "" : "s"} ${source} already has`),
-            h("p", { class: "mono" }, already.map((e) => [cveReviewNvd(e.id, e.id), " "])),
+            h("p", { class: "mono" }, already.map((e) => [cveIdLink(e.id), " "])),
           ),
         );
       }
@@ -16884,7 +16891,7 @@
         list.appendChild(h("div", null, out));
         if (adds.length > shown.length) {
           list.appendChild(
-            h("p", { class: "mono" }, h("span", { class: "muted" }, `and ${adds.length - shown.length} more: `), adds.slice(shown.length).map((e) => [cveReviewNvd(e.id, e.id), " "])),
+            h("p", { class: "mono" }, h("span", { class: "muted" }, `and ${adds.length - shown.length} more: `), adds.slice(shown.length).map((e) => [cveIdLink(e.id), " "])),
           );
         }
       });
