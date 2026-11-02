@@ -237,6 +237,7 @@ async function main() {
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");
   has(t, "removed from pins", "#/reproducibility unpinned clearing");
   has(t, "own rebuild (harness miss)", "#/reproducibility harness-miss clearing");
+  has(t, "dropped", "#/reproducibility unpinned verdict");
   t = (await render(win, "#/closures/common-bumps")).textContent;
   has(
     t,

@@ -7280,7 +7280,13 @@
                 "tr",
                 null,
                 h("td", { title: f.record }, reproBuildLink(f.name, f.version, f.release)),
-                h("td", null, reproVerdict(f.verdict)),
+                h(
+                  "td",
+                  null,
+                  c
+                    ? h("span", { class: "muted", title: f.verdict }, by ? "cleared" : "dropped")
+                    : reproVerdict(f.verdict),
+                ),
                 h("td", { class: "muted" }, reproDate(f.found_at)),
                 h("td", null, `${f.failures} of ${f.rebuilds}`),
                 c
