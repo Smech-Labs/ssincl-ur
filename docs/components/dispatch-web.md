@@ -623,6 +623,10 @@ opaque byte streams.
   `esbuild` with pinned options that produce byte-identical output
   given the same inputs. Reproducibility-as-CI-gate applies here too
   once `pkg-build` lands the workspace gate.
+- **A CVE id is a link.** Wherever the SPA shows a `CVE-` id -- group
+  lists, exposure and match tables, rulings, identity previews, the
+  review page -- it links to `https://nvd.nist.gov/vuln/detail/<id>`.
+  An id with no CVE (GHSA, a distro record) links to its osv.dev page.
 
 ## Test requirements
 
