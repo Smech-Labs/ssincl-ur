@@ -40,12 +40,8 @@ pub fn guard<C, E: Display>(
     Ok(claims)
 }
 
-pub fn authorization(request: &tiny_http::Request) -> Option<String> {
-    request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("Authorization"))
-        .map(|h| h.value.as_str().to_string())
+pub fn authorization(request: &crate::Request<'_>) -> Option<String> {
+    request.header("Authorization").map(str::to_string)
 }
 
 /// 413 past `cap` bytes, 400 for a read error or invalid UTF-8.
@@ -140,17 +136,24 @@ mod tests {
 
     #[test]
     fn authorization_reads_the_header_case_insensitively() {
-        let req = |hs: &[(&str, &str)]| {
-            let mut t = tiny_http::TestRequest::new();
-            for (k, v) in hs {
-                t = t.with_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap());
+        fn auth(headers: &[(&str, &str)]) -> Option<String> {
+            let mut raw = b"GET / HTTP/1.1\r\n".to_vec();
+            for (k, v) in headers {
+                raw.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
             }
-            tiny_http::Request::from(t)
-        };
-        assert_eq!(authorization(&req(&[])), None);
-        assert_eq!(authorization(&req(&[("X-Other", "a")])), None);
-        let r = req(&[("X-Other", "a"), ("authorization", "Bearer t"), ("Authorization", "second")]);
-        assert_eq!(authorization(&r).as_deref(), Some("Bearer t"));
+            raw.extend_from_slice(b"\r\n");
+            let mut reader = std::io::BufReader::new(&raw[..]);
+            let head = crate::request::read_head(&mut reader).unwrap().unwrap();
+            authorization(&crate::request::request(head, &mut reader))
+        }
+        assert_eq!(auth(&[]), None);
+        assert_eq!(auth(&[("X-Other", "a")]), None);
+        let first = auth(&[
+            ("X-Other", "a"),
+            ("authorization", "Bearer t"),
+            ("Authorization", "second"),
+        ]);
+        assert_eq!(first.as_deref(), Some("Bearer t"));
     }
 
     #[test]

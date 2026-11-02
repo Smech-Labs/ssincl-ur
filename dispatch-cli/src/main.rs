@@ -1228,7 +1228,7 @@ mod tests {
         let rec = Arc::clone(&seen);
         let resp = Arc::clone(&responder);
         let handle = serve_unix(&socket, 2, move |req| {
-            let method = req.method().as_str().to_string();
+            let method = req.method().to_string();
             let url = req.url().to_string();
             let mut payload = String::new();
             let _ = std::io::Read::read_to_string(req.as_reader(), &mut payload);

@@ -1367,7 +1367,7 @@ fn event_json(e: &PatternEvent) -> Value {
 /// exit.
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
     let server = uds_http::serve_unix(socket_path, 4, move |request| {
-        let method = request.method().as_str().to_string();
+        let method = request.method().to_string();
         let url = request.url().to_string();
         let auth = uds_http::authorization(request);
         let mut body = String::new();

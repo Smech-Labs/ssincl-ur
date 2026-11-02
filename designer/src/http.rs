@@ -2842,13 +2842,9 @@ fn read_body(reader: impl std::io::Read, cap: u64) -> Result<String, HttpRespons
 
 pub fn serve_unix(socket_path: &std::path::Path, state: Arc<ApiState>) -> std::io::Result<()> {
     let handle = uds_http::serve_unix(socket_path, 4, move |request| {
-        let method = request.method().as_str().to_string();
+        let method = request.method().to_string();
         let url = request.url().to_string();
-        let auth = request
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Authorization"))
-            .map(|h| h.value.as_str().to_string());
+        let auth = uds_http::authorization(request);
         let resp = match read_body(request.as_reader(), MAX_BODY_BYTES) {
             Ok(body) => handle_request(&state, &method, &url, auth.as_deref(), &body),
             Err(r) => r,

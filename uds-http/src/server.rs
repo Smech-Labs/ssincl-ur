@@ -1,9 +1,22 @@
+use std::io::{BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::error::Error;
+use crate::request::{self, Request};
+
+/// A client that cannot get its request in, or take its response, in
+/// this long loses the worker rather than holding it.
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+const PANICKED: &str = r#"{"error":"internal error: request handler panicked"}"#;
+
+type Handler = dyn Fn(&mut Request<'_>) -> HttpResponse + Send + Sync;
 
 pub struct HttpResponse {
     pub status: u16,
@@ -26,11 +39,12 @@ impl HttpResponse {
 }
 
 /// Running server. `join` blocks until the workers exit; `shutdown`
-/// unblocks the accept loop and joins them.
+/// wakes the accept loop and joins them.
 pub struct ServerHandle {
-    server: Arc<tiny_http::Server>,
+    listener: Arc<UnixListener>,
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
-    activated: bool,
 }
 
 impl ServerHandle {
@@ -38,102 +52,244 @@ impl ServerHandle {
         for w in self.workers {
             let _ = w.join();
         }
-        release(self.server, self.activated);
     }
 
     pub fn shutdown(self) {
-        // tiny_http's unblock() queues a single wake-up sentinel;
-        // each blocked worker consumes one.
+        self.stop.store(true, Ordering::SeqCst);
+        // A worker parked in accept() wakes only for a connection, so
+        // give each one. std's UnixListener never unlinks its path, so
+        // an adopted socket file survives this.
+        let path = self
+            .listener
+            .local_addr()
+            .ok()
+            .and_then(|a| a.as_pathname().map(Path::to_path_buf))
+            .unwrap_or(self.path);
         for _ in 0..self.workers.len() {
-            self.server.unblock();
+            let _ = UnixStream::connect(&path);
         }
         for w in self.workers {
             let _ = w.join();
         }
-        release(self.server, self.activated);
     }
 }
 
-// tiny_http's Drop unlinks the listener's path, which for an adopted
-// socket is the file systemd owns.
-fn release(server: Arc<tiny_http::Server>, activated: bool) {
-    if activated {
-        std::mem::forget(server);
-    }
-}
-
-/// N-worker accept loop over tiny_http with per-request panic
-/// isolation: a handler panic returns 500 and the worker survives.
+/// N-worker accept loop with per-request panic isolation: a handler
+/// panic returns 500 and the worker survives.
 ///
 /// Prefers the socket systemd passed, when a `.socket` unit is active,
 /// and binds `socket` itself otherwise. Activation is what lets the
 /// socket carry a `SocketMode` and `SocketGroup` the service's own
 /// umask cannot set, so callers get it without a call-site change --
 /// `socket` is then only the path reported in errors.
+///
+/// One request per connection: the response carries `Connection: close`
+/// and the worker drops the stream. Nothing here streams, so there is
+/// no keep-alive to starve.
 pub fn serve_unix(
     socket: &Path,
     workers: usize,
-    handle: impl Fn(&mut tiny_http::Request) -> HttpResponse + Send + Sync + 'static,
+    handle: impl Fn(&mut Request<'_>) -> HttpResponse + Send + Sync + 'static,
 ) -> Result<ServerHandle, Error> {
-    let listener = crate::activation::listener_from_env()?;
-    let activated = listener.is_some();
-    let server = match listener {
+    let adopted = crate::activation::listener_from_env()?;
+    let listener = match adopted {
         // systemd owns the socket file: binding, unlinking or
         // replacing it here would drop the mode and group it set.
-        Some(listener) => {
-            tiny_http::Server::from_listener(listener, None).map_err(|e| Error::Bind {
-                path: socket.to_path_buf(),
-                msg: format!("adopting the activation socket: {e}"),
-            })?
-        }
+        Some(listener) => listener,
         None => {
             // A stale socket file from a previous run would make bind fail.
             let _ = std::fs::remove_file(socket);
-            tiny_http::Server::http_unix(socket).map_err(|e| Error::Bind {
+            UnixListener::bind(socket).map_err(|e| Error::Bind {
                 path: socket.to_path_buf(),
                 msg: e.to_string(),
             })?
         }
     };
-    let server = Arc::new(server);
-    let handle = Arc::new(handle);
+    let listener = Arc::new(listener);
+    let handle: Arc<Handler> = Arc::new(handle);
+    let stop = Arc::new(AtomicBool::new(false));
 
     let mut pool = Vec::new();
     for _ in 0..workers.max(1) {
-        let server = Arc::clone(&server);
+        let listener = Arc::clone(&listener);
         let handle = Arc::clone(&handle);
+        let stop = Arc::clone(&stop);
         pool.push(std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
-                let resp =
-                    catch_unwind(AssertUnwindSafe(|| handle(&mut request))).unwrap_or_else(|_| {
-                        HttpResponse::json(
-                            500,
-                            r#"{"error":"internal error: request handler panicked"}"#,
-                        )
-                    });
-                // tiny_http accepts any ASCII, CR and LF included, and
-                // writes it verbatim.
-                let visible = resp
-                    .content_type
-                    .bytes()
-                    .all(|b| b == b'\t' || (0x20..0x7f).contains(&b));
-                let value = if visible {
-                    resp.content_type.as_bytes()
-                } else {
-                    b"application/octet-stream"
+            while !stop.load(Ordering::SeqCst) {
+                let stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 };
-                let header = tiny_http::Header::from_bytes(&b"Content-Type"[..], value)
-                    .expect("visible ASCII is a valid header value");
-                let response = tiny_http::Response::from_data(resp.body)
-                    .with_status_code(resp.status)
-                    .with_header(header);
-                let _ = request.respond(response);
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                serve_one(&*handle, stream);
             }
         }));
     }
     Ok(ServerHandle {
-        server,
+        listener,
+        path: socket.to_path_buf(),
+        stop,
         workers: pool,
-        activated,
     })
+}
+
+fn serve_one(handle: &Handler, stream: UnixStream) {
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let Ok(peer) = stream.try_clone() else { return };
+    let mut writer = stream;
+    let mut reader = BufReader::new(peer);
+    let head = match request::read_head(&mut reader) {
+        Ok(Some(head)) => head,
+        // A connect that sent nothing: our own shutdown wake-up looks
+        // like this, as does a client that changed its mind.
+        Ok(None) => return,
+        Err(e) => {
+            let body = serde_error(&e.to_string());
+            let _ = write_response(&mut writer, &HttpResponse::json(400, body));
+            return;
+        }
+    };
+    let head_only = head.method.eq_ignore_ascii_case("HEAD");
+    let mut request = request::request(head, &mut reader);
+    let response = catch_unwind(AssertUnwindSafe(|| handle(&mut request)))
+        .unwrap_or_else(|_| HttpResponse::json(500, PANICKED));
+    let _ = if head_only {
+        write_head_only(&mut writer, &response)
+    } else {
+        write_response(&mut writer, &response)
+    };
+}
+
+fn serde_error(msg: &str) -> String {
+    let escaped: String = msg
+        .chars()
+        .filter(|c| !c.is_control())
+        .flat_map(|c| match c {
+            '"' | '\\' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    format!(r#"{{"error":"{escaped}"}}"#)
+}
+
+/// A HEAD reports the length a GET would send but carries no body.
+fn write_head_only<W: Write>(writer: &mut W, response: &HttpResponse) -> std::io::Result<()> {
+    writer.write_all(response_head(response).as_bytes())?;
+    writer.flush()
+}
+
+fn write_response<W: Write>(writer: &mut W, response: &HttpResponse) -> std::io::Result<()> {
+    writer.write_all(response_head(response).as_bytes())?;
+    writer.write_all(&response.body)?;
+    writer.flush()
+}
+
+fn response_head(response: &HttpResponse) -> String {
+    // A header value is written verbatim, so anything that could end
+    // the line early is replaced rather than escaped.
+    let visible = response
+        .content_type
+        .bytes()
+        .all(|b| b == b'\t' || (0x20..0x7f).contains(&b));
+    let content_type = if visible {
+        response.content_type.as_str()
+    } else {
+        "application/octet-stream"
+    };
+    format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        response.status,
+        reason(response.status),
+        content_type,
+        response.body.len(),
+    )
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        _ if status < 400 => "OK",
+        _ => "Error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered(response: &HttpResponse) -> String {
+        let mut out = Vec::new();
+        write_response(&mut out, response).unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn a_response_carries_its_length_and_closes_the_connection() {
+        let out = rendered(&HttpResponse::json(200, "{}"));
+        assert_eq!(
+            out,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+             Content-Length: 2\r\nConnection: close\r\n\r\n{}"
+        );
+    }
+
+    #[test]
+    fn a_content_type_that_could_split_the_response_is_replaced() {
+        for bad in ["text/x\r\nX-Evil: 1", "text/x\nX-Evil: 1", "text/\u{0}x"] {
+            let out = rendered(&HttpResponse::new(200, bad, ""));
+            assert!(
+                out.contains("Content-Type: application/octet-stream"),
+                "{bad:?} gave {out:?}"
+            );
+            assert!(!out.contains("X-Evil"), "{bad:?} gave {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_is_a_legal_header_value_byte_and_survives() {
+        let out = rendered(&HttpResponse::new(200, "text/x;\ta=b", ""));
+        assert!(out.contains("Content-Type: text/x;\ta=b"), "{out:?}");
+    }
+
+    #[test]
+    fn an_unknown_status_still_renders_a_reason() {
+        assert!(rendered(&HttpResponse::json(599, "")).starts_with("HTTP/1.1 599 Error\r\n"));
+        assert!(rendered(&HttpResponse::json(302, "")).starts_with("HTTP/1.1 302 OK\r\n"));
+    }
+
+    #[test]
+    fn a_head_reports_the_length_it_withholds() {
+        let response = HttpResponse::json(200, "{\"a\":1}");
+        let mut out = Vec::new();
+        write_head_only(&mut out, &response).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Content-Length: 7\r\n"), "{out:?}");
+        assert!(out.ends_with("\r\n\r\n"), "{out:?}");
+        assert!(!out.contains("{\"a\":1}"), "{out:?}");
+    }
+
+    #[test]
+    fn a_protocol_error_renders_as_json_without_control_bytes() {
+        let body = serde_error("bad \"quote\" and \n newline");
+        assert_eq!(body, r#"{"error":"bad \"quote\" and  newline"}"#);
+    }
 }

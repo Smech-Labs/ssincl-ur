@@ -43,11 +43,13 @@ system-tls = { path = "../system-tls" }
 pgp = { workspace = true }
 # Shared synchronous HTTP/1.1-over-UDS server harness (accept loop,
 # worker pool, per-request panic isolation) for the secondary HTTP/UDS
-# API; also re-exports tiny_http. No async runtime.
+# API. No async runtime.
 uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Test-only: a TCP server for the probe tests.
+tiny_http = { workspace = true }
 # Test-only: mint a fresh PGP keypair / detached signature (with the
 # pgp dependency above) so the sig_inspect + key_lookup paths are
 # self-contained. Mirrors pkg-fetch's test pattern.

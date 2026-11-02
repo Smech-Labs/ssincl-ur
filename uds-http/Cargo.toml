@@ -5,12 +5,12 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
-description = "Synchronous HTTP/1.1 over Unix domain sockets, both directions: std-only client (Content-Length + chunked decode, SSE data-field framing, bounded body allocation) and the N-worker tiny_http serve harness with per-request panic isolation. Owns the workspace tiny_http pin."
+description = "Synchronous HTTP/1.1 over Unix domain sockets, both directions: std-only client (Content-Length + chunked decode, SSE data-field framing, bounded body allocation) and an N-worker serve harness, one request per connection, parsing request heads with httparse and framing bodies itself, with per-request panic isolation."
 
 [dependencies]
 deploy-env = { path = "../deploy-env" }
 thiserror = { workspace = true }
-tiny_http = { workspace = true }
+httparse = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest = "1"

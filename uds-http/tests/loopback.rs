@@ -680,7 +680,7 @@ fn serve_unix_routes_and_survives_handler_panics() {
     // A single worker proves panic isolation: the same thread must
     // serve the request that follows the panicking one.
     let handle = serve_unix(&socket, 1, |req| {
-        let method = req.method().as_str().to_string();
+        let method = req.method().to_string();
         let url = req.url().to_string();
         match (method.as_str(), url.as_str()) {
             ("GET", "/panic") => panic!("handler blew up"),
