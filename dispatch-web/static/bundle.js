@@ -15138,32 +15138,65 @@
     { text: "the affected code is not in our version (removed upstream, or not built)", node: "code not present" },
     { text: "the record is about another component that shares the name", node: "other component" },
   ];
-  function cveRuleBtn(source, vulnId) {
+  // `opts.from` rules from that version up; `opts.ask` asks for the floor.
+  function cveRuleBtn(source, vulnId, opts) {
+    const o = opts || {};
+    const versioned = o.ask || o.from;
+    const label = o.label || (o.from ? `${o.from} and newer not affected` : o.ask ? "not affected from ..." : "not affected");
+    const scope = (from) => (from ? `${from} and every newer version of ${source}` : `every version of ${source}`);
     return decideBtn(
-      "not affected",
+      label,
       "no",
       async () => {
+        const fields = [];
+        if (o.ask)
+          fields.push({
+            key: "from",
+            label: "not affected from version",
+            kind: "text",
+            mono: true,
+            required: true,
+            value: o.suggest || "",
+            placeholder: "10.0.0",
+            hint: h("div", { class: "field-hint" }, "The lowest version the sources agree is not affected; older versions keep matching."),
+          });
+        fields.push({
+          key: "rationale",
+          label: "why (required)",
+          kind: "textarea",
+          rows: 3,
+          required: true,
+          canned: versioned ? (vals) => cveFloorNotes(vals.from || o.from) : CVE_RULING_NOTES,
+          hint: (vals) => h("div", { class: "field-hint" }, `Holds for ${scope((vals && vals.from) || o.from)}, now and later; revoke it from the package page.`),
+        });
         const v = await modalForm({
           title: `rule ${vulnId} not affected for ${source}`,
           submitLabel: "rule not affected",
-          fields: [
-            {
-              key: "rationale",
-              label: "why (required)",
-              kind: "textarea",
-              rows: 3,
-              required: true,
-              canned: CVE_RULING_NOTES,
-              hint: h("div", { class: "field-hint" }, `Holds for every version of ${source}, now and later; revoke it from the package page.`),
-            },
-          ],
+          fields,
         });
         if (!v) return false;
-        return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/rulings`, { vuln_id: vulnId, rationale: v.rationale.trim() });
+        const from = o.ask ? v.from.trim() : o.from || null;
+        return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/rulings`, {
+          vuln_id: vulnId,
+          from_version: from,
+          rationale: v.rationale.trim(),
+        });
       },
       null,
-      `Rule ${vulnId} not affected for every version of ${source}: it never blocks a group of ${source} again.`,
+      `Rule ${vulnId} not affected for ${o.from ? scope(o.from) : o.ask ? `a version of ${source} and every newer one` : scope(null)}: it never blocks those groups of ${source} again.`,
     );
+  }
+
+  // Version statements a floor ruling usually rests on.
+  function cveFloorNotes(from) {
+    const v = from || "<version>";
+    return [
+      { text: `Debian and Red Hat both state ${v} and newer are not affected`, node: "Debian + Red Hat" },
+      { text: `Debian states ${v} and newer are not affected`, node: "Debian" },
+      { text: `Red Hat states ${v} and newer are not affected`, node: "Red Hat" },
+      { text: `fixed upstream before ${v}; the record never carried a version`, node: "fixed upstream" },
+      { text: `reviewed at ${v}: the affected code is not in this or later versions`, node: "reviewed" },
+    ];
   }
 
   // A package's rulings, each with revoke; `tier` (what the sources say
@@ -15195,14 +15228,15 @@
             ? h("span", { class: "cve-ruling-stale", title: `the record changed ${r.record_modified}, after this ruling` }, " record changed")
             : null,
         ),
+        h("td", { class: "mono" }, r.from_version ? `${r.from_version} and newer` : h("span", { class: "muted" }, "every version")),
         r.tier ? h("td", null, cveV2TierBadge(r.tier)) : null,
         clampTd(null, r.rationale),
         h("td", { class: "muted" }, r.set_by),
         whenCell(r.set_at),
       ),
     );
-    const headers = ["", "vulnerability", rulings.some((r) => r.tier) ? "sources say" : null, "why", "by", "when"].filter((x) => x !== null);
-    return licenseSection("ruled not affected, every version", rulings.length, headers, rows);
+    const headers = ["", "vulnerability", "versions", rulings.some((r) => r.tier) ? "sources say" : null, "why", "by", "when"].filter((x) => x !== null);
+    return licenseSection("ruled not affected", rulings.length, headers, rows);
   }
 
   const CVE_ID_KINDS = [
@@ -16800,6 +16834,22 @@
     wrap.appendChild(h("h3", null, "summary"));
     wrap.appendChild(h("p", { class: "cve-vuln-summary" }, rec.summary || h("span", { class: "muted" }, "no description")));
     if (ctx.source) wrap.appendChild(cveVulnDecisions(rec.vuln_id || id, ids, ctx, p || {}, g));
+    const pkgs = rec.packages || [];
+    wrap.appendChild(
+      licenseSection(
+        "packages it names",
+        pkgs.length,
+        ["package", "through"],
+        pkgs.map((pk) =>
+          h(
+            "tr",
+            null,
+            h("td", null, pageModalLink(pk.source_name, `CVE: ${pk.source_name}`, `#/cve/packages/${encodeURIComponent(pk.source_name)}`, () => viewCvePackage(pk.source_name))),
+            cveViaCell(pk.identities || []),
+          ),
+        ),
+      ),
+    );
     const ev = rec.evidence || [];
     wrap.appendChild(
       licenseSection(
@@ -16875,13 +16925,17 @@
       if (g.status === "NeedsReview") box.appendChild(h("div", { class: "actions" }, cveDecideButtons(g)));
     }
     const ruling = (p.rulings || []).find((r) => ids.has(r.vuln_id));
-    if (ruling) {
-      box.appendChild(renderCveRulings(source, [ruling]));
-    } else {
-      box.appendChild(
-        h("p", { class: "actions" }, cveRuleBtn(source, vulnId), h("span", { class: "muted" }, `  for every version of ${source}`)),
-      );
-    }
+    if (ruling) box.appendChild(renderCveRulings(source, [ruling]));
+    box.appendChild(
+      h(
+        "p",
+        { class: "actions" },
+        g ? cveRuleBtn(source, vulnId, { from: g.version }) : null,
+        cveRuleBtn(source, vulnId, { ask: true, suggest: g ? g.version : "" }),
+        cveRuleBtn(source, vulnId, { label: "not affected, every version" }),
+        h("span", { class: "muted" }, ruling ? `  ${source}; a new ruling replaces the one above` : `  ${source}`),
+      ),
+    );
     return box;
   }
 

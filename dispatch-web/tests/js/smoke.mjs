@@ -259,7 +259,7 @@ async function main() {
     "v2 detail: identity keys are not key links",
   );
   check(!v2.querySelectorAll("th").some((th) => th.textContent === "refs"), "v2 detail: refs still a column");
-  has(t, "ruled not affected, every version (1)", "v2 detail: ruled vulnerabilities");
+  has(t, "ruled not affected (1)", "v2 detail: ruled vulnerabilities");
   has(t, "record changed", "v2 detail: a ruling whose record changed after it");
   check(v2.querySelectorAll("button").some((b) => b.textContent === "not affected"), "v2 detail: no not-affected disposition");
   check(!t.includes("osv aliases"), "v2 detail still shows the alias editor");
@@ -373,7 +373,9 @@ async function main() {
     const t = (await render(win, "#/cve/vulns/CVE-2026-7000?source=zlib&group=01M51CVEV2GROUP0000000000A"));
     const tx = t.textContent;
     for (const want of ["the whole text shown unclamped", "in zlib 1.3.1", "statements (2)", "what the sources say", "references (2)"]) check(tx.includes(want), `vuln page lacks ${want}: ${tx.slice(400, 1400)}`);
-    check(t.querySelectorAll("button").some((b) => b.textContent === "not affected") && t.querySelectorAll("button").some((b) => b.textContent === "accept"), "vuln page: ruling and verdict buttons");
+    const btns = t.querySelectorAll("button").map((b) => b.textContent);
+    for (const want of ["1.3.1 and newer not affected", "not affected from ...", "not affected, every version", "accept"]) check(btns.includes(want), `vuln page lacks button ${want}: ${btns.join(" | ")}`);
+    check(tx.includes("packages it names (1)"), "vuln page: the packages it names");
     check(t.querySelectorAll("a").some((a) => a.getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-7000"), "vuln page: NVD link");
   }
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
