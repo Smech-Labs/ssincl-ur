@@ -607,11 +607,11 @@ fn a_ruling_clears_a_vulnerability_for_every_version_once() {
     assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
 
     assert!(matches!(
-        rule_not_affected(&conn, "linux", "CVE-2021-28688", " ", "sofar"),
+        rule_not_affected(&conn, "linux", "CVE-2021-28688", None, " ", "sofar"),
         Err(Error::BasisRequired { .. })
     ));
-    assert!(matches!(rule_not_affected(&conn, "linux", "CVE-1999-1", "x", "sofar"), Err(Error::VulnNotFound { .. })));
-    let r = rule_not_affected(&conn, "linux", "GHSA-xxxx", "open range nobody closed", "sofar").unwrap();
+    assert!(matches!(rule_not_affected(&conn, "linux", "CVE-1999-1", None, "x", "sofar"), Err(Error::VulnNotFound { .. })));
+    let r = rule_not_affected(&conn, "linux", "GHSA-xxxx", None, "open range nobody closed", "sofar").unwrap();
     assert_eq!(r.vuln_id, "CVE-2021-28688", "an alias rules the record");
     assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::Clean, "the existing group rescans");
 
@@ -628,4 +628,33 @@ fn a_ruling_clears_a_vulnerability_for_every_version_once() {
     assert!(revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
     assert!(!revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
     assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
+}
+
+#[test]
+fn a_versioned_ruling_holds_from_its_floor_up() {
+    let conn = journal();
+    confirm(&conn, "libvirt", IdKind::Cna, "redhat/libvirt");
+    vuln(&conn, "CVE-2018-5748", "PUBLISHED", 6.5);
+    ev(&conn, "CVE-2018-5748", "cve5", "cna", "redhat/libvirt", "affected", Some("0.9"), None);
+    let old = scan(&conn, "libvirt", "9.9.0", "p").unwrap().scan_id;
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
+
+    assert!(matches!(
+        rule_not_affected(&conn, "libvirt", "CVE-2018-5748", Some("ten"), "debian and red hat", "sofar"),
+        Err(Error::InvalidVersion { .. })
+    ));
+    let r = rule_not_affected(&conn, "libvirt", "CVE-2018-5748", Some(" 10.0.0 "), "debian and red hat", "sofar").unwrap();
+    assert_eq!(r.from_version.as_deref(), Some("10.0.0"));
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview, "below the floor it still matches");
+    assert_eq!(matches_v2(&conn, "libvirt", "9.9.0").unwrap().matches.len(), 1);
+    for v in ["10.0.0", "12.9.0"] {
+        let m = matches_v2(&conn, "libvirt", v).unwrap();
+        assert!(m.matches.is_empty(), "{v}");
+        assert_eq!(m.ruled[0].ruling.from_version.as_deref(), Some("10.0.0"));
+    }
+    assert!(scan(&conn, "libvirt", "12.9.0", "p").unwrap().group.is_none(), "a later version is clean");
+
+    rule_not_affected(&conn, "libvirt", "CVE-2018-5748", None, "never built", "sofar").unwrap();
+    assert_eq!(rulings_for(&conn, "libvirt").unwrap()[0].from_version, None, "a new ruling replaces the floor");
+    assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::Clean);
 }

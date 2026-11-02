@@ -55,6 +55,9 @@ pub enum Error {
     #[error("invalid identity for {source_name}: {message}")]
     InvalidIdentity { source_name: String, message: String },
 
+    #[error("{version:?} is not a version")]
+    InvalidVersion { version: String },
+
     /// An identity write or untrack without the text that explains it.
     #[error("a non-empty {what} is required")]
     BasisRequired { what: &'static str },

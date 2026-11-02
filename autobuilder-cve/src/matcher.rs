@@ -255,7 +255,7 @@ fn matches_with(
             statements,
             kev,
         };
-        match rulings.remove(&m.vuln_id) {
+        match rulings.remove(&m.vuln_id).filter(|r| r.covers(version)) {
             Some(ruling) => ruled.push(RuledMatch { vuln: m, ruling }),
             None => matches.push(m),
         }
