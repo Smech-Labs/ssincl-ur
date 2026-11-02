@@ -10683,7 +10683,7 @@
         cveFree = h("span", { title: summary }, [
           g.kev_count > 0 ? [cveKevCell(g.kev_count), " "] : null,
           `${n} CVE${n === 1 ? "" : "s"} \u00B7 highest CVSS ${cveCvss(g.max_cvss)} \u00B7 EPSS ${cvePct(g.max_epss)}: `,
-          h("span", { class: "mono" }, cveIdLinks(g.cve_ids || [])),
+          h("span", { class: "mono" }, cveIdLinks(g.cve_ids || [], { source: g.source_name, group: g.id })),
         ]);
       }
       if (g.status === "NeedsReview") {
@@ -14653,7 +14653,7 @@
           h(
             "td",
             { class: "mono", title: (e.cve_aliases || []).join(", ") },
-            e.vuln_id ? cveIdLink(e.vuln_id) : (e.cve_aliases || []).length ? cveIdLinks(e.cve_aliases) : cveIdLink(e.osv_id),
+            cveIdLinks(e.vuln_id ? [e.vuln_id] : (e.cve_aliases || []).length ? e.cve_aliases : [e.osv_id], { source: e.source_name }),
           ),
           h("td", null, e.tier ? cveV2TierBadge(e.tier) : h("span", { class: "muted", title: "schema-6 row" }, "--")),
           h("td", null, cveSevBadge(e.severity)),
@@ -14810,7 +14810,7 @@
           h(
             "td",
             { class: "mono" },
-            cveIdLink(m.key),
+            cveIdLink(m.key, { source: g.source_name, group: g.id }),
             m.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
           ),
           h("td", null, cveTierBadge(m.applicability)),
@@ -15018,7 +15018,7 @@
         h(
           "td",
           { class: "mono", title: aliases.length ? `also ${aliases.join(", ")}` : null },
-          cveIdLink(c.osv_id),
+          cveIdLink(c.osv_id, { source: g.source_name, group: g.id }),
           c.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, " KEV") : null,
         ),
         h("td", null, cveV2TierBadge(c.tier)),
@@ -15190,7 +15190,7 @@
         h(
           "td",
           { class: "mono" },
-          cveIdLink(r.vuln_id),
+          cveIdLink(r.vuln_id, { source }),
           r.record_modified
             ? h("span", { class: "cve-ruling-stale", title: `the record changed ${r.record_modified}, after this ruling` }, " record changed")
             : null,
@@ -15728,7 +15728,7 @@
     } else {
       note.append(
         `identity matcher: keeps ${kept} of ${cells.length} rows, drops ${cells.length - kept} matched by package name only`,
-        ...(added.length ? [`; adds ${added.length} the name match misses: `, h("span", null, cveIdLinks(added))] : []),
+        ...(added.length ? [`; adds ${added.length} the name match misses: `, h("span", null, cveIdLinks(added, { source: g.source_name }))] : []),
         ". Reject an identity to drop what matches only through it.",
       );
     }
@@ -16687,7 +16687,7 @@
       h(
         "p",
         null,
-        h("strong", { class: "mono" }, cveIdLink(id)),
+        h("strong", { class: "mono" }, cveIdLink(id, { source: it.source_name })),
         h("span", { class: "muted" }, `  CVSS ${cveCvss(v.cvss_score)}, published ${(v.published || "").slice(0, 10) || "--"}  `),
         h("span", { class: e.tier === "Confirmed" ? "cve-review-new" : "muted" }, cveReviewTierText(e)),
       ),
@@ -16706,16 +16706,183 @@
     );
   }
 
-  function cveIdLink(id) {
+  function cveIdLink(id, ctx) {
     if (!id) return h("span", { class: "muted" }, "--");
-    const url = /^CVE-\d{4}-\d+$/i.test(id)
-      ? `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id.toUpperCase())}`
-      : `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
-    return h("a", { href: safeUrl(url), target: "_blank", rel: "noopener" }, id);
+    const c = ctx || {};
+    return pageModalLink(id, `vulnerability ${id}`, cveVulnHref(id, c), () => renderCveVuln(id, c));
   }
 
-  function cveIdLinks(ids) {
-    return ids.map((id, i) => [i ? ", " : null, cveIdLink(id)]);
+  function cveIdLinks(ids, ctx) {
+    return ids.map((id, i) => [i ? ", " : null, cveIdLink(id, ctx)]);
+  }
+
+  function cveVulnHref(id, ctx) {
+    const q = new URLSearchParams();
+    if (ctx && ctx.source) q.set("source", ctx.source);
+    if (ctx && ctx.group) q.set("group", ctx.group);
+    const qs = q.toString();
+    return `#/cve/vulns/${encodeURIComponent(id)}${qs ? `?${qs}` : ""}`;
+  }
+
+  // The advisories naming one record, its own id first.
+  function cveAdvisoryLinks(id, aliases) {
+    const out = [];
+    const seen = new Set();
+    const add = (label, url) => {
+      if (seen.has(url)) return;
+      seen.add(url);
+      out.push([label, url]);
+    };
+    for (const a of [id, ...(aliases || [])]) {
+      const e = encodeURIComponent(a);
+      if (/^CVE-\d{4}-\d+$/i.test(a)) {
+        const u = encodeURIComponent(a.toUpperCase());
+        add(`NVD ${a}`, `https://nvd.nist.gov/vuln/detail/${u}`);
+        add(`cve.org ${a}`, `https://www.cve.org/CVERecord?id=${u}`);
+        add(`osv.dev ${a}`, `https://osv.dev/vulnerability/${u}`);
+      } else if (/^GHSA-/i.test(a)) {
+        add(`GitHub ${a}`, `https://github.com/advisories/${e}`);
+        add(`osv.dev ${a}`, `https://osv.dev/vulnerability/${e}`);
+      } else if (/^RUSTSEC-/i.test(a)) {
+        add(`RustSec ${a}`, `https://rustsec.org/advisories/${e}.html`);
+        add(`osv.dev ${a}`, `https://osv.dev/vulnerability/${e}`);
+      } else {
+        add(`osv.dev ${a}`, `https://osv.dev/vulnerability/${e}`);
+      }
+    }
+    return out;
+  }
+
+  async function viewCveVuln(id, query) {
+    const root = h("section", { class: "cve-page" });
+    root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
+    root.appendChild(await renderCveVuln(id, { source: query.get("source") || "", group: query.get("group") || "" }));
+    return root;
+  }
+
+  // One record whole, and what one package or group decided about it.
+  async function renderCveVuln(id, ctx) {
+    const [v, p, g] = await Promise.all([
+      apiGet(`/cve/v1/vulns/${encodeURIComponent(id)}`),
+      ctx.source ? apiGet(`/cve/v1/packages/${encodeURIComponent(ctx.source)}`) : null,
+      ctx.group ? apiGet(`/cve/v1/groups/${encodeURIComponent(ctx.group)}`) : null,
+    ]);
+    const rec = v || {};
+    const ids = new Set([id, rec.vuln_id, ...(rec.aliases || [])].filter(Boolean));
+    const wrap = h("div", { class: "license-corpus cve-vuln" });
+    wrap.appendChild(h("h1", { class: "mono" }, rec.vuln_id || id));
+    const ext = (label, url) =>
+      safeUrl(url) ? h("a", { href: safeUrl(url), target: "_blank", rel: "noopener", title: url }, label) : h("span", { class: "muted", title: url }, label);
+    wrap.appendChild(
+      h(
+        "p",
+        { class: "cve-vuln-advisories" },
+        cveAdvisoryLinks(rec.vuln_id || id, rec.aliases).map(([label, url], i) => [i ? "  |  " : null, ext(label, url)]),
+      ),
+    );
+    const kv = [
+      ["state", rec.state],
+      ["NVD status", rec.nvd_status],
+      ["CVSS", rec.cvss_score == null ? null : `${cveCvss(rec.cvss_score)}${rec.cvss_source ? ` (${rec.cvss_source})` : ""}`],
+      ["vector", rec.cvss_vector],
+      ["published", rec.published],
+      ["modified", rec.modified],
+      ["aliases", (rec.aliases || []).join(", ") || null],
+      ["tags", (rec.tags || []).join(", ") || null],
+    ];
+    wrap.appendChild(
+      h(
+        "table",
+        { class: "cve-vuln-facts" },
+        h("tbody", null, kv.map(([k, val]) => h("tr", null, h("th", null, k), h("td", { class: "mono" }, val == null ? h("span", { class: "muted" }, "--") : val)))),
+      ),
+    );
+    wrap.appendChild(h("h3", null, "summary"));
+    wrap.appendChild(h("p", { class: "cve-vuln-summary" }, rec.summary || h("span", { class: "muted" }, "no description")));
+    if (ctx.source) wrap.appendChild(cveVulnDecisions(rec.vuln_id || id, ids, ctx, p || {}, g));
+    const ev = rec.evidence || [];
+    wrap.appendChild(
+      licenseSection(
+        "what the sources say",
+        ev.length,
+        ["source", "names", "statement", "default"],
+        ev.map((e) =>
+          h(
+            "tr",
+            null,
+            h("td", null, e.source),
+            h("td", null, cveKeyLink(e.kind, e.key)),
+            h("td", { class: "mono" }, cveEvidenceText(e)),
+            h("td", { class: "mono muted" }, e.default_status ? String(e.default_status).toLowerCase() : "--"),
+          ),
+        ),
+      ),
+    );
+    const refs = rec.refs || [];
+    wrap.appendChild(
+      licenseSection(
+        "references",
+        refs.length,
+        ["type", "url"],
+        refs.map((r) => h("tr", null, h("td", { class: "muted" }, r.type || "ref"), h("td", { class: "mono" }, ext(String(r.url), r.url)))),
+      ),
+    );
+    return wrap;
+  }
+
+  // The package's ruling on the record and, given a group, the group's
+  // reading of it with the group's verdict.
+  function cveVulnDecisions(vulnId, ids, ctx, p, g) {
+    const box = h("div", { class: "cve-vuln-decisions" });
+    const source = ctx.source;
+    if (g) {
+      const c = (g.cves || []).find((c) => [c.osv_id, ...(c.cve_aliases || [])].some((x) => ids.has(x)));
+      box.appendChild(h("h3", null, "in ", cveGroupLink(g, `${g.source_name} ${g.version}`), "  ", cveStatusBadge(g.status)));
+      if (!c) {
+        box.appendChild(h("p", { class: "muted" }, "this group does not list the record"));
+      } else {
+        const sts = c.statements || [];
+        box.appendChild(
+          h(
+            "p",
+            { class: "corpus-stats" },
+            c.tier ? cveV2TierBadge(c.tier) : cveTierBadge(c.applicability),
+            c.kev ? h("span", { class: "cve-kev", title: "in CISA KEV -- actively exploited" }, "  KEV") : null,
+            `  |  EPSS ${cvePct(c.epss_score)}${c.epss_percentile == null ? "" : ` (percentile ${cvePct(c.epss_percentile)})`}`,
+            `  |  fixed ${c.fixed_version || c.branch_fix || "--"}`,
+          ),
+        );
+        if (sts.length)
+          box.appendChild(
+            licenseSection(
+              "statements",
+              sts.length,
+              ["source", "statement", "range", "fix", "through"],
+              sts.map((st) =>
+                h(
+                  "tr",
+                  null,
+                  h("td", null, cveStatementChip(st)),
+                  h("td", { class: "mono" }, String(st.statement).toLowerCase()),
+                  h("td", { class: "mono" }, st.range || "--"),
+                  h("td", { class: "mono" }, st.fix || "--"),
+                  cveViaCell(st.identities || []),
+                ),
+              ),
+            ),
+          );
+      }
+      if (g.status === "NeedsReview") box.appendChild(h("div", { class: "actions" }, cveDecideButtons(g)));
+    }
+    const ruling = (p.rulings || []).find((r) => ids.has(r.vuln_id));
+    if (ruling) {
+      box.appendChild(renderCveRulings(source, [ruling]));
+    } else {
+      box.appendChild(
+        h("p", { class: "actions" }, cveRuleBtn(source, vulnId), h("span", { class: "muted" }, `  for every version of ${source}`)),
+      );
+    }
+    return box;
   }
 
   async function cveReviewDecide(it, decision) {
@@ -16873,7 +17040,7 @@
             "details",
             null,
             h("summary", { class: "muted" }, `also matches ${already.length} CVE${already.length === 1 ? "" : "s"} ${source} already has`),
-            h("p", { class: "mono" }, already.map((e) => [cveIdLink(e.id), " "])),
+            h("p", { class: "mono" }, already.map((e) => [cveIdLink(e.id, { source: it.source_name }), " "])),
           ),
         );
       }
@@ -16891,7 +17058,7 @@
         list.appendChild(h("div", null, out));
         if (adds.length > shown.length) {
           list.appendChild(
-            h("p", { class: "mono" }, h("span", { class: "muted" }, `and ${adds.length - shown.length} more: `), adds.slice(shown.length).map((e) => [cveIdLink(e.id), " "])),
+            h("p", { class: "mono" }, h("span", { class: "muted" }, `and ${adds.length - shown.length} more: `), adds.slice(shown.length).map((e) => [cveIdLink(e.id, { source: it.source_name }), " "])),
           );
         }
       });
@@ -19162,6 +19329,8 @@
           view = await viewCveGroupDetail(parts[2]);
         } else if (parts.length >= 3 && parts[1] === "packages") {
           view = await viewCvePackage(parts[2]);
+        } else if (parts.length >= 3 && parts[1] === "vulns") {
+          view = await viewCveVuln(parts[2], query);
         } else if (parts.length >= 2 && parts[1] === "identities") {
           view = await viewCveIdentities();
         } else if (parts.length >= 2 && parts[1] === "review") {

@@ -928,6 +928,12 @@ table.malware-scans td:first-child { max-width: 20em; }
 }
 .cve-review-summary.open { display: block; -webkit-line-clamp: none; line-clamp: none; }
 .cve-review-says { font-size: 0.85em; }
+.cve-vuln-advisories { overflow-wrap: anywhere; }
+.cve-vuln-facts th { text-align: left; padding-right: 1em; font-weight: normal; color: var(--muted, inherit); white-space: nowrap; }
+.cve-vuln-facts td { overflow-wrap: anywhere; }
+.cve-vuln-summary { max-width: 100ch; white-space: pre-line; }
+.cve-vuln-decisions { border-left: 2px solid var(--border); padding-left: 0.75em; margin: 1em 0; }
+.cve-vuln td a { overflow-wrap: anywhere; }
 /* "live / total" where the branch view suppressed some -- the reduction is
    the good news, so green. */
 .license-corpus .cve-live-reduced { color: var(--ok); font-weight: 600; }

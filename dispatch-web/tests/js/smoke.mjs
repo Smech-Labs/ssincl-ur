@@ -30,6 +30,7 @@ const ROUTES = [
   "#/closures/common-bumps", "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000",
   "#/cve/identities", "#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/groups/01M51CVEV1GROUP0000000000B",
   "#/cve/packages/zlib", "#/cve/keys/cpe/zlib%3Azlib",
+  "#/cve/vulns/CVE-2026-7000?source=zlib&group=01M51CVEV2GROUP0000000000A",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
@@ -158,7 +159,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups, cveIdLink };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -365,8 +366,16 @@ async function main() {
   const brMap = Object.assign(new Map(), { pins: brPins });
   check(d.cvePinState("libxml2", "2.15.4", brMap) === "pinned" && d.cvePinState("libxml2", "2.15.3", brMap) === "old", "a buildroot pin is not a current version");
   check(d.cvePinState("gcc", "15.2", brMap) === null, "a buildroot-only pin has no pin state");
-  check(d.cveIdLink("CVE-2026-1234").getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-1234", "a CVE id links to NVD");
-  check(d.cveIdLink("GHSA-abcd-efgh-ijkl").getAttribute("href") === "https://osv.dev/vulnerability/GHSA-abcd-efgh-ijkl", "a non-CVE id links to osv.dev");
+  check(d.cveIdLink("CVE-2026-1234", { source: "zlib", group: "G1" }).getAttribute("href") === "#/cve/vulns/CVE-2026-1234?source=zlib&group=G1", "a CVE id opens its record");
+  const adv = d.cveAdvisoryLinks("CVE-2026-1234", ["GHSA-abcd-efgh-ijkl", "RUSTSEC-2026-0001"]).map(([, u]) => u);
+  check(adv[0] === "https://nvd.nist.gov/vuln/detail/CVE-2026-1234" && adv.includes("https://github.com/advisories/GHSA-abcd-efgh-ijkl") && adv.includes("https://rustsec.org/advisories/RUSTSEC-2026-0001.html"), `advisory links: ${adv.join(" ")}`);
+  {
+    const t = (await render(win, "#/cve/vulns/CVE-2026-7000?source=zlib&group=01M51CVEV2GROUP0000000000A"));
+    const tx = t.textContent;
+    for (const want of ["the whole text shown unclamped", "in zlib 1.3.1", "statements (2)", "what the sources say", "references (2)"]) check(tx.includes(want), `vuln page lacks ${want}: ${tx.slice(400, 1400)}`);
+    check(t.querySelectorAll("button").some((b) => b.textContent === "not affected") && t.querySelectorAll("button").some((b) => b.textContent === "accept"), "vuln page: ruling and verdict buttons");
+    check(t.querySelectorAll("a").some((a) => a.getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-7000"), "vuln page: NVD link");
+  }
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;
