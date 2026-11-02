@@ -89,7 +89,6 @@ members = [
     "version-line",
     "version-stamp",
 ]
-exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -127,6 +126,3 @@ smallvec = "1"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-
-[patch.crates-io]
-tiny_http = { path = "vendor/tiny_http" }
