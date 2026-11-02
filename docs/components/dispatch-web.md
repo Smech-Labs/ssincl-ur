@@ -623,10 +623,22 @@ opaque byte streams.
   `esbuild` with pinned options that produce byte-identical output
   given the same inputs. Reproducibility-as-CI-gate applies here too
   once `pkg-build` lands the workspace gate.
-- **A CVE id is a link.** Wherever the SPA shows a `CVE-` id -- group
-  lists, exposure and match tables, rulings, identity previews, the
-  review page -- it links to `https://nvd.nist.gov/vuln/detail/<id>`.
-  An id with no CVE (GHSA, a distro record) links to its osv.dev page.
+- **A CVE id opens its record.** Wherever the SPA shows a vulnerability
+  id -- group lists, exposure and match tables, rulings, identity
+  previews, the key and review pages -- a click opens
+  `#/cve/vulns/<id>` in a dialog over whatever is open, another dialog
+  included; a modified click opens the page. It shows the whole
+  `GET /cve/v1/vulns/{id}` record: state, NVD status, CVSS, dates, tags,
+  the full summary, every reference, and each source's statement under
+  the key it names (linked to the key page, which lists the packages
+  holding it). Advisory links sit at the top: NVD
+  (`https://nvd.nist.gov/vuln/detail/<id>`), cve.org and osv.dev for a
+  CVE, and each alias's own advisory (GitHub for GHSA, rustsec.org for
+  RUSTSEC, osv.dev otherwise). Opened from a package (`?source=`) it adds
+  that package's ruling on the record, with rule not affected or
+  revoke; opened from a group (`&group=`) it adds the group's tier,
+  statements, identities and fix for the record, and the group's
+  verdict buttons while it needs review.
 
 ## Test requirements
 
