@@ -15126,6 +15126,7 @@
       wrap.appendChild(details);
     }
     if ((g.ruled || []).length) wrap.appendChild(renderCveRulings(g.source_name, g.ruled.map((r) => ({ ...r.ruling, tier: r.vuln.tier }))));
+    if ((g.patched || []).length) wrap.appendChild(renderCvePatched(g));
     wrap.appendChild(renderCveIdentities(g.source_name, g.coverage, g.identities || [], counts));
     wrap.appendChild(renderCveLineEditor(g));
     const prior = g.prior_rulings || [];
@@ -15259,6 +15260,22 @@
       { text: `fixed upstream before ${v}; the record never carried a version`, node: "fixed upstream" },
       { text: `reviewed at ${v}: the affected code is not in this or later versions`, node: "reviewed" },
     ];
+  }
+
+  // Matches a recipe patch of this version names: fixed in the build.
+  function renderCvePatched(g) {
+    const rows = g.patched.map((x) =>
+      h(
+        "tr",
+        null,
+        h("td", { class: "mono" }, cveIdLink(x.vuln.vuln_id, { source: g.source_name, group: g.id })),
+        h("td", null, cveV2TierBadge(x.vuln.tier)),
+        h("td", { class: "mono" }, x.patch.patch),
+        h("td", { class: "mono" }, `${g.source_name}-${g.version}-${x.patch.release}`),
+        whenCell(x.patch.recorded_at),
+      ),
+    );
+    return licenseSection("fixed by a local patch", rows.length, ["vulnerability", "sources say", "patch", "recorded by", "when"], rows);
   }
 
   // A package's rulings, each with revoke; `tier` (what the sources say
@@ -16949,8 +16966,19 @@
     const source = ctx.source;
     if (g) {
       const c = (g.cves || []).find((c) => [c.osv_id, ...(c.cve_aliases || [])].some((x) => ids.has(x)));
+      const pt = (g.patched || []).find((x) => [x.vuln.vuln_id, ...(x.vuln.cve_ids || [])].some((y) => ids.has(y)));
       box.appendChild(h("h3", null, "in ", cveGroupLink(g, `${g.source_name} ${g.version}`), "  ", cveStatusBadge(g.status)));
-      if (!c) {
+      if (pt) {
+        box.appendChild(
+          h(
+            "p",
+            { class: "cve-patched" },
+            "fixed in this build by the local patch ",
+            h("span", { class: "mono" }, pt.patch.patch),
+            ` (recorded by release ${pt.patch.release})`,
+          ),
+        );
+      } else if (!c) {
         box.appendChild(h("p", { class: "muted" }, "this group does not list the record"));
       } else {
         const sts = c.statements || [];

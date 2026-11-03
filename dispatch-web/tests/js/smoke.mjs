@@ -261,6 +261,8 @@ async function main() {
   );
   check(!v2.querySelectorAll("th").some((th) => th.textContent === "refs"), "v2 detail: refs still a column");
   has(t, "ruled not affected (1)", "v2 detail: ruled vulnerabilities");
+  has(t, "fixed by a local patch (1)", "v2 detail: locally patched vulnerabilities");
+  has(t, "0002-CVE-2026-7003.patch", "v2 detail: the patch file");
   check(v2.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/registries/base/recipes/zlib"), "v2 detail: links its recipe");
   check(v2.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/cve/packages/zlib"), "v2 detail: links the package's CVE page");
   has(t, "record changed", "v2 detail: a ruling whose record changed after it");

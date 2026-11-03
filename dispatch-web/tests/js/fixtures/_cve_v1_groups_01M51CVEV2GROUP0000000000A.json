@@ -251,6 +251,30 @@
      "record_modified": "2026-10-31T01:00:00.000Z"
     }
    }
+  ],
+  "patched": [
+   {
+    "vuln": {
+     "vuln_id": "CVE-2026-7003",
+     "cve_ids": [
+      "CVE-2026-7003"
+     ],
+     "tier": "Confirmed",
+     "fixed": null,
+     "statements": [],
+     "cvss": 5.0,
+     "kev": false,
+     "summary": null
+    },
+    "patch": {
+     "source_name": "zlib",
+     "version": "1.3.1",
+     "vuln_id": "CVE-2026-7003",
+     "patch": "0002-CVE-2026-7003.patch",
+     "release": "4",
+     "recorded_at": "2026-11-01T00:00:00.000Z"
+    }
+   }
   ]
  }
 }
