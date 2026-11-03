@@ -1960,6 +1960,20 @@ impl Journal {
             .map_err(Into::into)
     }
 
+    /// The newest proposal this attempt won, if any.
+    pub fn latest_proposal_for_attempt(&self, id: &AttemptId) -> Result<Option<Proposal>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id, target_id, winning_attempt_id, rationale, state, created_at, \
+                        decided_at, decided_by, decision_note \
+                 FROM proposals WHERE winning_attempt_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                params![id],
+                row_to_proposal,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn list_proposals_by_state(&self, state: ProposalState) -> Result<Vec<Proposal>, Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, target_id, winning_attempt_id, rationale, state, created_at, \

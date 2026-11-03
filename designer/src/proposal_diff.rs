@@ -280,6 +280,7 @@ struct Located {
     attempt: crate::rows::Attempt,
     target: crate::rows::Target,
     closure_name: String,
+    reaped_at: Option<String>,
     canonical_dir: Option<PathBuf>,
     kind: &'static str,
 }
@@ -297,6 +298,7 @@ fn locate(journal: &Journal, roots: &DiffRoots<'_>, attempt_id: &AttemptId) -> R
         .get_closure(&target.closure_id)
         .map_err(sqlite)?;
     let closure_name = closure.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+    let reaped_at = closure.and_then(|c| c.reaped_at);
     let canonical_dir = roots
         .canonical_root
         .map(|r| r.join("recipes").join(&target.name));
@@ -304,7 +306,7 @@ fn locate(journal: &Journal, roots: &DiffRoots<'_>, attempt_id: &AttemptId) -> R
         Some(d) if d.is_dir() => "update",
         _ => "new",
     };
-    Ok(Located { attempt, target, closure_name, canonical_dir, kind })
+    Ok(Located { attempt, target, closure_name, reaped_at, canonical_dir, kind })
 }
 
 /// The attempt's build and its baseline, as [`resolve_sides`] finds them.
@@ -335,7 +337,7 @@ pub fn build_attempt_diff(
 ) -> Result<AttemptDiff, DiffError> {
     let l = locate(journal, roots, attempt_id)?;
     let sides = located_sides(roots, &l);
-    let Located { attempt, target, closure_name, canonical_dir, kind } = l;
+    let Located { attempt, target, closure_name, canonical_dir, kind, .. } = l;
 
     // Provenance: ordinal within the target's chronological attempts.
     let all = journal
@@ -431,10 +433,11 @@ pub fn build_attempt_payload(
         "kind": l.kind,
     });
     let Some(sides) = located_sides(roots, &l) else {
-        out["note"] = json!(
-            "no build of this attempt's N-V-R is published in the closure store, its job's scratch dir \
-             or the stage repo: it has not passed, or its closure was reaped"
-        );
+        let nvr = read_recipe_nvr(Path::new(&l.attempt.recipe_path));
+        if let Some((v, r)) = &nvr {
+            out["new_nvr"] = json!(format!("{}-{v}-{r}", l.target.name));
+        }
+        out["note"] = json!(no_build_note(journal, roots, &l, nvr.is_some())?);
         return Ok(out);
     };
     let diff = build_package_contents_diff(&sides);
@@ -510,6 +513,50 @@ pub fn build_attempt_payload(
         out["truncated"] = json!(files_total > files.len());
     }
     Ok(out)
+}
+
+/// Why an attempt has no build to read, from the rows that decide it.
+fn no_build_note(journal: &Journal, roots: &DiffRoots<'_>, l: &Located, nvr_known: bool) -> Result<String, DiffError> {
+    use crate::model::{AttemptVerdict, ProposalState, TargetState};
+    if !nvr_known {
+        return Ok(format!(
+            "the candidate recipe at {} is gone or unreadable, so the build's N-V-R is unknown",
+            l.attempt.recipe_path
+        ));
+    }
+    match l.attempt.verdict {
+        None => return Ok("this attempt has not finished building".into()),
+        Some(AttemptVerdict::FailRepro) => {
+            return Ok("this attempt failed fail_repro and a failed build publishes nothing; \
+                       attempt_repro has the files that diverged"
+                .into())
+        }
+        Some(v) if v != AttemptVerdict::Pass => {
+            return Ok(format!(
+                "this attempt failed {} and a failed build publishes nothing; attempt_log_tail has why",
+                v.as_str()
+            ))
+        }
+        _ => {}
+    }
+    let gone = "the closure store no longer holds it and no stage repo has published it";
+    if let Some(at) = &l.reaped_at {
+        return Ok(format!("closure {} was reaped at {at}: {gone}", l.closure_name));
+    }
+    let proposal = journal.latest_proposal_for_attempt(&l.attempt.id).map_err(sqlite)?;
+    if let Some(p) = proposal.filter(|p| matches!(p.state, ProposalState::Withdrawn | ProposalState::Rejected)) {
+        return Ok(format!("its proposal was {}: {gone}", p.state.as_str()));
+    }
+    Ok(match l.target.state {
+        TargetState::Abandoned => format!("its target was abandoned: {gone}"),
+        TargetState::Accepted | TargetState::Promoted => format!(
+            "its target is {}, but {} has not published this N-V-R yet; publication rebuilds it, \
+             so ask again once it publishes",
+            l.target.state.as_str(),
+            roots.stage_repo_name.unwrap_or("the stage repo"),
+        ),
+        _ => "no build of this N-V-R is in the closure store, its job's scratch dir or the stage repo".into(),
+    })
 }
 
 /// Build the diff for a proposal: resolve its winning attempt and
@@ -1814,13 +1861,49 @@ pub(crate) mod tests {
 
     #[test]
     fn a_payload_with_no_build_says_why() {
+        use crate::model::ProposalState;
         let tmp = tempfile::tempdir().unwrap();
         let cand = tmp.path().join("cand");
-        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=1\n");
+        write_recipe(&cand, "[recipe]\nname=\"m4\"\nversion=\"1\"\nrelease=2\n");
+        let note = |setup: &dyn Fn(&Journal, &AttemptId)| {
+            let j = Journal::open_in_memory().unwrap();
+            let aid = seed(&j, "m4", &cand);
+            setup(&j, &aid);
+            let v = build_attempt_payload(&j, &roots_for(None, None), &aid, &PayloadFilter::default()).unwrap();
+            v["note"].as_str().unwrap().to_string()
+        };
+        let finish = |j: &Journal, a: &AttemptId, v| j.attempt_finish(a, v, None, None).unwrap();
+        let propose = |j: &Journal, a: &AttemptId| {
+            let t = j.get_attempt(a).unwrap().unwrap().target_id;
+            j.propose_promotion(&NewProposal { target_id: t, winning_attempt_id: a.clone(), rationale: "r".into() })
+                .unwrap()
+        };
+
+        assert!(note(&|_, _| {}).contains("not finished"));
+        assert!(note(&|j, a| finish(j, a, AttemptVerdict::FailRepro)).contains("attempt_repro"));
+        assert!(note(&|j, a| finish(j, a, AttemptVerdict::FailCompile)).contains("failed fail_compile"));
+        let withdrawn = note(&|j, a| {
+            finish(j, a, AttemptVerdict::Pass);
+            let p = propose(j, a);
+            j.decide_proposal(&p, ProposalState::Withdrawn, "agent", None).unwrap();
+        });
+        assert!(withdrawn.starts_with("its proposal was withdrawn"), "{withdrawn}");
+        let promoted = note(&|j, a| {
+            finish(j, a, AttemptVerdict::Pass);
+            j.conn().execute("UPDATE targets SET state = 'promoted'", []).unwrap();
+        });
+        assert!(promoted.contains("is promoted") && promoted.contains("once it publishes"), "{promoted}");
+        let reaped = note(&|j, a| {
+            finish(j, a, AttemptVerdict::Pass);
+            j.mark_closure_reaped("stage1").unwrap();
+        });
+        assert!(reaped.starts_with("closure stage1 was reaped"), "{reaped}");
+
         let j = Journal::open_in_memory().unwrap();
-        let aid = seed(&j, "m4", &cand);
+        let aid = seed(&j, "m4", &tmp.path().join("gone"));
         let v = build_attempt_payload(&j, &roots_for(None, None), &aid, &PayloadFilter::default()).unwrap();
-        assert!(v["note"].as_str().unwrap().contains("no build"), "{v}");
+        assert!(v["note"].as_str().unwrap().contains("N-V-R is unknown"), "{v}");
+        assert!(v.get("new_nvr").is_none(), "{v}");
     }
 
     #[test]
