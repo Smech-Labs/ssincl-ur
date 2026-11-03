@@ -109,6 +109,7 @@ pub fn sample_config(state_dir: PathBuf, socket_path: PathBuf) -> Config {
         trust: Default::default(),
         alerts: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         converge: Default::default(),
         federation: Default::default(),
         trust_key_dir: None,

@@ -182,6 +182,10 @@ pub struct Config {
     /// See [`ReproTestsConfig`].
     #[serde(default)]
     pub repro_tests: ReproTestsConfig,
+    /// The test library and what package test hosts are handed. The section
+    /// may be omitted. See [`PackageTestsConfig`].
+    #[serde(default)]
+    pub package_tests: PackageTestsConfig,
     /// Gated directory holding one `<repo-name>.seed` file per publishing
     /// stage repo -- the hex Ed25519 seed that repo signs with.
     ///
@@ -224,6 +228,7 @@ impl std::fmt::Debug for Config {
             trust,
             alerts,
             repro_tests,
+            package_tests,
             trust_key_dir,
         } = self;
         f.debug_struct("Config")
@@ -249,6 +254,7 @@ impl std::fmt::Debug for Config {
             .field("trust", trust)
             .field("alerts", alerts)
             .field("repro_tests", repro_tests)
+            .field("package_tests", package_tests)
             .field("trust_key_dir", trust_key_dir)
             .finish()
     }
@@ -837,6 +843,141 @@ fn default_repro_max_build_secs() -> u64 {
     3600
 }
 
+/// The test library the dispatcher reads `index.json` from, and what
+/// `GET /api/v1/package-tests/next` hands test hosts.
+/// docs/design/package-test-results.md. Every field defaults; without
+/// `library_url` and `library_key` `next` answers 503.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestsConfig {
+    /// The library's base URL; `index.json` and `index.json.sig` are read
+    /// from under it. Empty is unset.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub library_url: String,
+    /// The library's ed25519 public key, 64 hex. Empty is unset.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub library_key: String,
+    #[serde(default = "default_library_refresh_secs")]
+    pub library_refresh_secs: u64,
+    /// Where closure stores are served. Empty: no closure classes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub closure_stores_url: String,
+    /// Where stage repos are served, a repo at `<repos>/<path>` under
+    /// `<repos_url><path>/`. Empty: the library URL's origin.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repos_url: String,
+    #[serde(default = "default_rdep_cap")]
+    pub rdep_cap: u32,
+    /// Most of one answer that may be inputs-changed or recheck, 0.0 to 1.0.
+    #[serde(default = "default_recheck_share")]
+    pub recheck_share: Share,
+    #[serde(default = "default_recheck_hours_per_day")]
+    pub recheck_hours_per_day: u64,
+    #[serde(default = "default_recheck_base_days")]
+    pub recheck_base_days: u64,
+    #[serde(default = "default_recheck_common_days")]
+    pub recheck_common_days: u64,
+    #[serde(default = "default_confirm_after_secs")]
+    pub confirm_after_secs: u64,
+    #[serde(default = "default_confirm_max_secs")]
+    pub confirm_max_secs: u64,
+    /// Subjects estimated to take longer are never handed out.
+    #[serde(default = "default_package_max_secs")]
+    pub max_secs: u64,
+    /// Package names never handed out.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl Default for PackageTestsConfig {
+    fn default() -> Self {
+        PackageTestsConfig {
+            library_url: String::new(),
+            library_key: String::new(),
+            library_refresh_secs: default_library_refresh_secs(),
+            closure_stores_url: String::new(),
+            repos_url: String::new(),
+            rdep_cap: default_rdep_cap(),
+            recheck_share: default_recheck_share(),
+            recheck_hours_per_day: default_recheck_hours_per_day(),
+            recheck_base_days: default_recheck_base_days(),
+            recheck_common_days: default_recheck_common_days(),
+            confirm_after_secs: default_confirm_after_secs(),
+            confirm_max_secs: default_confirm_max_secs(),
+            max_secs: default_package_max_secs(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl PackageTestsConfig {
+    /// The keys `next` needs that are not set, in the order the doc names them.
+    pub fn missing_library_keys(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.library_url.is_empty() {
+            out.push("library_url");
+        }
+        if self.library_key.is_empty() {
+            out.push("library_key");
+        }
+        out
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        let bad = |message: String| Err(Error::ConfigInvalid { message: format!("[package_tests] {message}") });
+        if !self.library_key.is_empty()
+            && (self.library_key.len() != 64 || hex::decode(&self.library_key).is_err())
+        {
+            return bad("library_key must be the library's ed25519 public key, 64 hex".into());
+        }
+        if !self.library_url.is_empty() && !self.library_url.starts_with("http://") && !self.library_url.starts_with("https://") {
+            return bad(format!("library_url '{}' must be an http(s) URL", self.library_url));
+        }
+        if self.library_refresh_secs == 0 {
+            return bad("library_refresh_secs must be at least 1".into());
+        }
+        if self.confirm_after_secs == 0 || self.confirm_max_secs < self.confirm_after_secs {
+            return bad("confirm_after_secs must be at least 1 and at most confirm_max_secs".into());
+        }
+        Ok(())
+    }
+}
+
+fn default_library_refresh_secs() -> u64 {
+    300
+}
+
+fn default_rdep_cap() -> u32 {
+    20
+}
+
+fn default_recheck_share() -> Share {
+    Share(0.25)
+}
+
+fn default_recheck_hours_per_day() -> u64 {
+    4
+}
+
+fn default_recheck_base_days() -> u64 {
+    7
+}
+
+fn default_recheck_common_days() -> u64 {
+    30
+}
+
+fn default_confirm_after_secs() -> u64 {
+    3600
+}
+
+fn default_confirm_max_secs() -> u64 {
+    7 * 86_400
+}
+
+fn default_package_max_secs() -> u64 {
+    3600
+}
+
 /// Reclamation policy for per-job builder work directories and logs.
 ///
 /// Succeeded jobs are pure derived output (their artefacts are already
@@ -1042,6 +1183,7 @@ impl Config {
     /// -- it would silently never converge.
     pub fn validate(&self) -> Result<(), Error> {
         self.trust.validate()?;
+        self.package_tests.validate()?;
         validate_topology(&self.registries, &self.stage_repos)
     }
 
@@ -1847,6 +1989,7 @@ mod tests {
             trust: Default::default(),
             alerts: Default::default(),
             repro_tests: Default::default(),
+            package_tests: Default::default(),
             converge: ConvergeConfig::default(),
             compose: crate::config::ComposeConfig::default(),
             federation: FederationConfig::default(),
@@ -2575,6 +2718,38 @@ mod tests {
         // Retired by the round robin; a deployed config may still set it.
         let stale: Config = toml::from_str(&format!("{base}[repro_tests]\nrecheck_after_secs = 2592000\n")).expect("parse");
         assert_eq!(stale.repro_tests, ReproTestsConfig::default());
+    }
+
+    #[test]
+    fn package_tests_defaults_parse_and_bad_keys_are_refused() {
+        let base = "socket_path = \"/x/api.sock\"\nstate_dir = \"/x/state\"\nauth_verify_key_hex = \"00\"\n";
+        let c: Config = toml::from_str(base).expect("parse");
+        assert_eq!(c.package_tests, PackageTestsConfig::default());
+        assert_eq!(c.package_tests.missing_library_keys(), ["library_url", "library_key"]);
+        assert_eq!(c.package_tests.recheck_share.get(), 0.25);
+        assert_eq!(c.package_tests.confirm_max_secs, 604_800);
+        c.validate().unwrap();
+        let key = "ab".repeat(32);
+        let src = format!(
+            "{base}[package_tests]\nlibrary_url = \"http://ur-build.lan/test-library/\"\nlibrary_key = \"{key}\"\n\
+             recheck_hours_per_day = 2\nexclude = [\"firefox\"]\n"
+        );
+        let c: Config = toml::from_str(&src).expect("parse");
+        assert!(c.package_tests.missing_library_keys().is_empty());
+        assert_eq!(c.package_tests.recheck_hours_per_day, 2);
+        c.validate().unwrap();
+        let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.package_tests, c.package_tests);
+        for bad in [
+            "library_key = \"00\"",
+            "library_url = \"ftp://x/\"",
+            "library_refresh_secs = 0",
+            "confirm_after_secs = 10\nconfirm_max_secs = 5",
+        ] {
+            let c: Config = toml::from_str(&format!("{base}[package_tests]\n{bad}\n")).expect("parse");
+            let e = c.validate().expect_err(bad).to_string();
+            assert!(e.contains("[package_tests]"), "{bad}: {e}");
+        }
     }
 
     #[test]

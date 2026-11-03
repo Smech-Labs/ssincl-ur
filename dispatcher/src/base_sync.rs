@@ -712,6 +712,7 @@ mod tests {
             trust: Default::default(),
             alerts: Default::default(),
             repro_tests: Default::default(),
+            package_tests: Default::default(),
             converge: Default::default(),
             federation: Default::default(),
             compose: Default::default(),

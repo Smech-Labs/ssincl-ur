@@ -97,6 +97,8 @@ pub struct AppState {
     pub freshness: repo_server::Freshness,
     /// What `GET /api/v1/repro-tests/next` hands test hosts.
     pub repro_tests: crate::config::ReproTestsConfig,
+    /// The test library, `next`'s policy, and its in-memory holds.
+    pub package_tests: Arc<crate::package_tests::PackageTestsState>,
 }
 
 impl AppState {

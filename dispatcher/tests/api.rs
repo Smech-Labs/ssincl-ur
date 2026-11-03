@@ -221,6 +221,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         sysconf_dir: Some(tmp.path().join("etc")),
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir: state_dir.clone(),
     };
     let topology = app_state.topology.clone();
@@ -803,6 +804,7 @@ async fn patch_repo_repoints_floor_live_and_is_admin_gated() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -903,6 +905,7 @@ async fn patch_repo_distinguishes_absent_null_and_value() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1038,6 +1041,7 @@ async fn batch_applies_edits_with_no_legal_intermediate() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1223,6 +1227,7 @@ async fn converge_gate_refuses_a_resolution_change_while_the_repo_builds() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1321,6 +1326,7 @@ async fn patch_repo_persists_to_the_worker_facing_config_file() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1397,6 +1403,7 @@ async fn reload_trust_installs_and_revokes_a_key_without_ever_persisting_it() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1518,6 +1525,7 @@ async fn create_registry_standalone_then_realize_it() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1660,6 +1668,7 @@ async fn delete_guards_references_and_layout_audit_records_ops() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1762,6 +1771,7 @@ async fn create_repo_set_primary_then_move_the_scratch_floor() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -1959,6 +1969,7 @@ async fn converge_dispatches_buildable_leaf_into_empty_stage_repo() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2038,6 +2049,7 @@ async fn converge_status_flags_a_keyless_repo_instead_of_planning_work() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -2118,6 +2130,7 @@ async fn converge_status_flags_an_unrealized_registry_rather_than_erroring() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
 
@@ -2197,6 +2210,7 @@ async fn converge_status_reports_built_buildable_blocked() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -2298,6 +2312,7 @@ async fn converge_realizes_two_repos_independently() {
         sysconf_dir: None,
         freshness: Default::default(),
         repro_tests: Default::default(),
+        package_tests: Default::default(),
         state_dir,
     };
     let router = routes(app_state);
@@ -5839,8 +5854,8 @@ async fn package_test_run_is_published_read_back_and_completed_by_its_blob() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "a re-test is a new run id");
 
-    let run_uri = format!("/api/v1/package-tests/runs/{ITEST_RUN_A}");
-    let (_, body) = itest_get(&fx, &run_uri, &viewer).await;
+    let prun_uri = format!("/api/v1/package-tests/runs/{ITEST_RUN_A}");
+    let (_, body) = itest_get(&fx, &prun_uri, &viewer).await;
     let run: autobuilder_api::PackageTestRun = serde_json::from_slice(&body).unwrap();
     assert!(!run.summary.complete && !run.summary.passed);
     assert_eq!(run.summary.counts.fail, 1);
@@ -5848,12 +5863,12 @@ async fn package_test_run_is_published_read_back_and_completed_by_its_blob() {
 
     let (status, _) = itest_put(&fx, &format!("/api/v1/tests/blobs/{}", sha256_hex(PKG_LOG)), &lab1, PKG_LOG.to_vec()).await;
     assert_eq!(status, StatusCode::CREATED);
-    let (_, body) = itest_get(&fx, &run_uri, &viewer).await;
+    let (_, body) = itest_get(&fx, &prun_uri, &viewer).await;
     let run: autobuilder_api::PackageTestRun = serde_json::from_slice(&body).unwrap();
     assert!(run.summary.complete);
     assert_eq!(run.artifacts_present, ["jq.log"]);
     let req = Request::builder()
-        .uri(format!("{run_uri}/artifacts/jq.log"))
+        .uri(format!("{prun_uri}/artifacts/jq.log"))
         .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
         .body(Body::empty())
         .unwrap();

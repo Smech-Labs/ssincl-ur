@@ -1,7 +1,7 @@
 //! Package test results: report validation, the record and base checks,
 //! retention. docs/design/package-test-results.md.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use autobuilder_api::{
@@ -261,6 +261,234 @@ pub fn reap(
     Ok(gone.len())
 }
 
+// -- The test library: its signed index.json, read as data. --
+
+pub const LIBRARY_INDEX: &str = "index.json";
+pub const LIBRARY_INDEX_SIG: &str = "index.json.sig";
+const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
+/// A package the index gives no entry of its own.
+pub const DEFAULT_TARGET: &str = "container";
+
+#[derive(Debug, Clone, Eq, PartialEq, serde::Deserialize)]
+pub struct LibraryPackage {
+    pub digest: String,
+    #[serde(default = "default_target")]
+    pub target: String,
+    #[serde(default)]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub harness: Option<u32>,
+}
+
+fn default_target() -> String {
+    DEFAULT_TARGET.to_string()
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, serde::Deserialize)]
+pub struct LibraryDerived {
+    pub digest: String,
+}
+
+/// The fields of `index.json` the dispatcher schedules from; the rest
+/// (the bundle) is the harness's.
+#[derive(Debug, Clone, Eq, PartialEq, serde::Deserialize)]
+pub struct LibraryIndex {
+    pub schema: u32,
+    pub revision: String,
+    #[serde(default)]
+    pub created_at: String,
+    pub harness: u32,
+    pub derived: LibraryDerived,
+    #[serde(default)]
+    pub packages: BTreeMap<String, LibraryPackage>,
+}
+
+impl LibraryIndex {
+    /// sha256 of `<derived.digest>:<packages[name].digest>`, empty on the
+    /// right for a package with no entry.
+    pub fn tests_digest(&self, name: &str) -> String {
+        let own = self.packages.get(name).map_or("", |p| p.digest.as_str());
+        hex::encode(Sha256::digest(format!("{}:{own}", self.derived.digest).as_bytes()))
+    }
+
+    pub fn target(&self, name: &str) -> &str {
+        self.packages.get(name).map_or(DEFAULT_TARGET, |p| p.target.as_str())
+    }
+
+    pub fn harness(&self, name: &str) -> u32 {
+        self.packages.get(name).and_then(|p| p.harness).unwrap_or(self.harness)
+    }
+
+    pub fn has_own_tests(&self, name: &str) -> bool {
+        self.packages.contains_key(name)
+    }
+}
+
+pub fn parse_index(bytes: &[u8]) -> Result<LibraryIndex, String> {
+    let index: LibraryIndex =
+        serde_json::from_slice(bytes).map_err(|e| format!("index.json does not parse: {e}"))?;
+    if index.schema != 1 {
+        return Err(format!("index.json schema {} is not supported; this daemon reads 1", index.schema));
+    }
+    if !is_lower_hex(&index.revision, 64) {
+        return Err("index.json revision is not lowercase hex".into());
+    }
+    if !is_sha256_hex(&index.derived.digest) {
+        return Err("index.json derived.digest is not 64 lowercase hex".into());
+    }
+    if let Some((name, _)) = index.packages.iter().find(|(_, p)| !is_sha256_hex(&p.digest)) {
+        return Err(format!("index.json packages.{name}.digest is not 64 lowercase hex"));
+    }
+    Ok(index)
+}
+
+/// `index.json.sig` is one line, `ed25519 <key-id> <128 hex>`, over the
+/// exact bytes of `index.json`: the format of `image.json.sig`, and the key
+/// id is the first 8 bytes of sha256 over the public key, as there.
+pub fn verify_signature(body: &[u8], sig: &str, key_hex: &str) -> Result<(), String> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let key: [u8; 32] = hex::decode(key_hex)
+        .ok()
+        .and_then(|k| k.try_into().ok())
+        .ok_or("library_key is not 64 hex")?;
+    let key = VerifyingKey::from_bytes(&key).map_err(|e| format!("library_key: {e}"))?;
+    let fields: Vec<&str> = sig.trim_end_matches('\n').split(' ').collect();
+    let [alg, kid, sig_hex] = fields.as_slice() else {
+        return Err("index.json.sig is not one line of `ed25519 <key-id> <signature>`".into());
+    };
+    if *alg != "ed25519" {
+        return Err(format!("index.json.sig algorithm '{alg}' is not ed25519"));
+    }
+    let want = hex::encode(&Sha256::digest(key.as_bytes())[..8]);
+    if *kid != want {
+        return Err(format!("index.json.sig is by key {kid}, not the library key {want}"));
+    }
+    let raw: [u8; 64] = hex::decode(sig_hex)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or("index.json.sig signature is not 128 hex")?;
+    key.verify(body, &Signature::from_bytes(&raw))
+        .map_err(|_| "index.json.sig does not verify over index.json".to_string())
+}
+
+/// A verified index and when it was read.
+#[derive(Debug, Clone)]
+pub struct LoadedIndex {
+    pub index: LibraryIndex,
+    pub index_sha256: String,
+    pub fetched_at: String,
+}
+
+/// The last index that verified, and why the latest refresh failed if it
+/// did. Nothing is ever scheduled from an index that did not verify.
+#[derive(Debug, Default)]
+pub struct Library {
+    current: std::sync::Mutex<Option<std::sync::Arc<LoadedIndex>>>,
+    last_error: std::sync::Mutex<Option<String>>,
+}
+
+impl Library {
+    pub fn current(&self) -> Option<std::sync::Arc<LoadedIndex>> {
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Verify and take `body`; a failure keeps the last good index.
+    pub fn accept(&self, body: &[u8], sig: &str, key_hex: &str, now: &str) -> Result<(), String> {
+        let outcome = verify_signature(body, sig, key_hex).and_then(|()| parse_index(body));
+        match outcome {
+            Ok(index) => {
+                let loaded = LoadedIndex {
+                    index,
+                    index_sha256: hex::encode(Sha256::digest(body)),
+                    fetched_at: now.to_string(),
+                };
+                *self.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(loaded));
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(())
+            }
+            Err(e) => {
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// Fetch `index.json` and its signature from under `library_url` and
+    /// take them if they verify.
+    pub fn refresh(
+        &self,
+        cfg: &crate::config::PackageTestsConfig,
+        fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+        now: &str,
+    ) -> Result<(), String> {
+        if !cfg.missing_library_keys().is_empty() {
+            return Err("no library configured".into());
+        }
+        let base = if cfg.library_url.ends_with('/') {
+            cfg.library_url.clone()
+        } else {
+            format!("{}/", cfg.library_url)
+        };
+        let got = fetch(&format!("{base}{LIBRARY_INDEX}")).and_then(|body| {
+            let sig = fetch(&format!("{base}{LIBRARY_INDEX_SIG}"))?;
+            let sig = String::from_utf8(sig).map_err(|_| "index.json.sig is not text".to_string())?;
+            Ok((body, sig))
+        });
+        match got {
+            Ok((body, sig)) => self.accept(&body, &sig, &cfg.library_key, now),
+            Err(e) => {
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+}
+
+/// What the daemon keeps for package tests between requests: the policy,
+/// the library, and `next`'s holds and recheck budgets, all in memory.
+#[derive(Debug, Default)]
+pub struct PackageTestsState {
+    pub config: crate::config::PackageTestsConfig,
+    pub library: Library,
+    pub holds: std::sync::Mutex<Holds>,
+    pub budgets: std::sync::Mutex<Budgets>,
+}
+
+impl PackageTestsState {
+    pub fn new(config: crate::config::PackageTestsConfig) -> Self {
+        PackageTestsState { config, ..Default::default() }
+    }
+}
+
+/// `(record, closure)` -> `(host, until)`, in unix seconds. A restart
+/// forgets them, which costs at most some duplicated work.
+pub type Holds = BTreeMap<(String, Option<String>), (String, i64)>;
+
+/// Per host: the UTC day and the recheck seconds handed it that day.
+pub type Budgets = BTreeMap<String, (i64, u64)>;
+
+/// GET `url` over the system's proxy route, bounded in size and time.
+pub fn http_fetch(url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let route = net_proxy::Route::for_url(url).map_err(|e| format!("{url}: {e}"))?;
+    let builder = system_tls::apply(ureq::AgentBuilder::new()).timeout(std::time::Duration::from_secs(30));
+    let agent = route.apply(builder).build();
+    let resp = agent.get(url).call().map_err(|e| format!("{url}: {e}{}", route.via()))?;
+    let mut body = Vec::new();
+    resp.into_reader()
+        .take(MAX_INDEX_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("{url}: {e}"))?;
+    if body.len() as u64 > MAX_INDEX_BYTES {
+        return Err(format!("{url}: larger than {MAX_INDEX_BYTES} bytes"));
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,4 +607,104 @@ mod tests {
         assert_eq!(left, [RUN]);
         assert_eq!(reap(&store, &[repo], &blobs).unwrap(), 0);
     }
+    pub(crate) fn signed_index(seed: u8, body: &[u8]) -> (String, String) {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let pk = key.verifying_key().to_bytes();
+        let kid = hex::encode(&Sha256::digest(pk)[..8]);
+        let sig = key.sign(body);
+        (hex::encode(pk), format!("ed25519 {kid} {}\n", hex::encode(sig.to_bytes())))
+    }
+
+    pub(crate) fn index_json(revision_char: char) -> Vec<u8> {
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": 1,
+            "revision": revision_char.to_string().repeat(40),
+            "created_at": "2026-11-03T12:00:00Z",
+            "harness": 1,
+            "bundle": { "name": "bundle-x.tar.zst", "sha256": "0".repeat(64), "size": 1 },
+            "derived": { "digest": "d".repeat(64) },
+            "packages": { "jq": { "digest": "e".repeat(64), "target": "vm", "timeout_secs": 120, "harness": 2 } },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_index_verifies_only_under_the_library_key_and_its_own_key_id() {
+        let body = index_json('a');
+        let (key, sig) = signed_index(7, &body);
+        verify_signature(&body, &sig, &key).unwrap();
+        let (other, _) = signed_index(8, &body);
+        assert!(verify_signature(&body, &sig, &other).unwrap_err().contains("not the library key"));
+        let mut tampered = body.clone();
+        tampered.push(b' ');
+        assert!(verify_signature(&tampered, &sig, &key).unwrap_err().contains("does not verify"));
+        for bad in ["", "rsa x y", "ed25519 0011", &sig.replace("ed25519 ", "ed25519 00")] {
+            assert!(verify_signature(&body, bad, &key).is_err(), "{bad}");
+        }
+        let kid = sig.split(' ').nth(1).unwrap();
+        assert!(verify_signature(&body, &format!("ed25519 {kid} abcd"), &key).unwrap_err().contains("128 hex"));
+        assert!(verify_signature(&body, &sig, "zz").unwrap_err().contains("64 hex"));
+    }
+
+    #[test]
+    fn tests_digest_target_and_harness_come_from_the_index() {
+        let index = parse_index(&index_json('a')).unwrap();
+        let jq = hex::encode(Sha256::digest(format!("{}:{}", "d".repeat(64), "e".repeat(64)).as_bytes()));
+        assert_eq!(index.tests_digest("jq"), jq);
+        let bare = hex::encode(Sha256::digest(format!("{}:", "d".repeat(64)).as_bytes()));
+        assert_eq!(index.tests_digest("cpio"), bare, "no entry: an empty right-hand side");
+        assert_eq!((index.target("jq"), index.target("cpio")), ("vm", "container"));
+        assert_eq!((index.harness("jq"), index.harness("cpio")), (2, 1));
+        assert!(index.has_own_tests("jq") && !index.has_own_tests("cpio"));
+        for (field, value) in [("schema", serde_json::json!(2)), ("revision", serde_json::json!("XY"))] {
+            let mut v: serde_json::Value = serde_json::from_slice(&index_json('a')).unwrap();
+            v[field] = value;
+            assert!(parse_index(&serde_json::to_vec(&v).unwrap()).is_err(), "{field}");
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(&index_json('a')).unwrap();
+        v["packages"]["jq"]["digest"] = serde_json::json!("short");
+        assert!(parse_index(&serde_json::to_vec(&v).unwrap()).unwrap_err().contains("packages.jq"));
+        assert!(parse_index(b"not json").is_err());
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_last_verified_index() {
+        let good = index_json('a');
+        let (key, sig) = signed_index(7, &good);
+        let cfg = crate::config::PackageTestsConfig {
+            library_url: "http://ur-build.lan/test-library".into(),
+            library_key: key,
+            ..Default::default()
+        };
+        let library = Library::default();
+        assert!(library.refresh(&crate::config::PackageTestsConfig::default(), &|_| Ok(Vec::new()), "t").is_err());
+        let served = |body: Vec<u8>, sig: String| {
+            move |url: &str| -> Result<Vec<u8>, String> {
+                match url {
+                    "http://ur-build.lan/test-library/index.json" => Ok(body.clone()),
+                    "http://ur-build.lan/test-library/index.json.sig" => Ok(sig.clone().into_bytes()),
+                    other => Err(format!("unexpected {other}")),
+                }
+            }
+        };
+        library.refresh(&cfg, &served(good.clone(), sig.clone()), "t1").unwrap();
+        let first = library.current().unwrap();
+        assert_eq!(first.index.revision, "a".repeat(40));
+        assert_eq!(first.index_sha256, hex::encode(Sha256::digest(&good)));
+        assert!(library.last_error().is_none());
+
+        let newer = index_json('b');
+        let err = library.refresh(&cfg, &served(newer.clone(), sig), "t2").unwrap_err();
+        assert!(err.contains("does not verify"), "{err}");
+        assert_eq!(library.current().unwrap().index.revision, "a".repeat(40), "the unverified one is never used");
+        assert!(library.last_error().is_some());
+        assert!(library.refresh(&cfg, &|_| Err("connection refused".into()), "t3").is_err());
+        assert_eq!(library.current().unwrap().fetched_at, "t1");
+
+        let (_, newer_sig) = signed_index(7, &newer);
+        library.refresh(&cfg, &served(newer, newer_sig), "t4").unwrap();
+        assert_eq!(library.current().unwrap().index.revision, "b".repeat(40));
+    }
+
 }

@@ -222,6 +222,7 @@ impl Daemon {
             sysconf_dir: None,
             freshness: config.trust.freshness(),
             repro_tests: config.repro_tests.clone(),
+            package_tests: Arc::new(crate::package_tests::PackageTestsState::new(config.package_tests.clone())),
         };
 
         Ok(Daemon { config, app_state, alerter })
@@ -325,6 +326,7 @@ impl Daemon {
                 self.config.test_results_root(),
                 self.config.gc.clone(),
             ));
+            tokio::spawn(library_refresh_loop(self.app_state.package_tests.clone()));
             tokio::spawn(repro_results_reap_loop(
                 self.app_state.store.clone(),
                 self.app_state.topology.clone(),
@@ -446,6 +448,43 @@ fn client_listener() -> Result<Option<UnixListener>, Error> {
     l.set_nonblocking(true).map_err(activation)?;
     eprintln!("dispatch: serving on a systemd-passed client socket");
     UnixListener::from_std(l).map(Some).map_err(activation)
+}
+
+/// Re-read the test library's index every `library_refresh_secs`, keeping
+/// the last one that verified (docs/design/package-test-results.md).
+async fn library_refresh_loop(state: Arc<crate::package_tests::PackageTestsState>) {
+    if !state.config.missing_library_keys().is_empty() {
+        return;
+    }
+    let period = std::time::Duration::from_secs(state.config.library_refresh_secs.max(1));
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let state = state.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let before = state.library.current().map(|l| l.index_sha256.clone());
+            let r = state.library.refresh(
+                &state.config,
+                &crate::package_tests::http_fetch,
+                &crate::image_tests::utc_now(),
+            );
+            let after = state.library.current().map(|l| (l.index_sha256.clone(), l.index.revision.clone()));
+            (r, before, after)
+        })
+        .await;
+        match outcome {
+            Ok((Ok(()), before, Some((sha, rev)))) if before.as_deref() != Some(sha.as_str()) => {
+                eprintln!("package-tests: test library revision {rev} (index {})", &sha[..12]);
+            }
+            Ok((Ok(()), ..)) => {}
+            Ok((Err(e), before, _)) => eprintln!(
+                "package-tests: test library refresh failed, {}: {e}",
+                if before.is_some() { "keeping the last verified index" } else { "no verified index yet" }
+            ),
+            Err(e) => eprintln!("package-tests: library refresh join error: {e}"),
+        }
+    }
 }
 
 /// Periodic builder GC. Ticks every `gc.sweep_interval_secs`; the

@@ -179,6 +179,28 @@ sweep_interval_secs = 3600
 # max_build_secs = 3600
 # exclude = []
 
+# Package tests (docs/design/package-test-results.md). The dispatcher reads
+# the test library's signed index.json as data, verified against the
+# library's ed25519 key, and keeps the last index that verified; without
+# both keys package-tests/next answers 503, and reports are still taken.
+# Set library_url to the library's base (http://ur-build.lan/test-library/)
+# and library_key to its ed25519 public key, 64 hex.
+# repos_url is where test hosts fetch stage repos from (unset: the library
+# URL's origin); closure_stores_url, unset, keeps the closure, baseline and
+# rdep classes empty. inputs-changed and recheck share a per-host daily
+# budget of recheck_hours_per_day and at most recheck_share of one answer.
+[package_tests]
+# library_refresh_secs = 300
+# rdep_cap = 20
+# recheck_share = 0.25
+# recheck_hours_per_day = 4
+# recheck_base_days = 7
+# recheck_common_days = 30
+# confirm_after_secs = 3600
+# confirm_max_secs = 604800
+# max_secs = 3600
+# exclude = []
+
 # dispatch-web's listener; the daemon ignores this section. Loopback by
 # default. To serve the LAN, bind a wider address and name the host names
 # browsers use (localhost, this machine's hostname and IP literals are
