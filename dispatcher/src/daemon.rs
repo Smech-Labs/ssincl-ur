@@ -329,6 +329,7 @@ impl Daemon {
                 self.app_state.store.clone(),
                 self.app_state.topology.clone(),
                 self.config.repro_results_root(),
+                self.config.package_results_root(),
                 self.config.gc.sweep_interval_secs,
             ));
             // A burst of crashed scratch compiles can ENOSPC long before the hourly sweep.
@@ -457,6 +458,7 @@ async fn repro_results_reap_loop(
     store: Arc<dyn crate::state::StateStore>,
     topology: crate::config::SharedTopology,
     results_root: PathBuf,
+    package_results_root: PathBuf,
     interval_secs: u64,
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
@@ -476,11 +478,18 @@ async fn repro_results_reap_loop(
         };
         let store = store.clone();
         let blobs = crate::image_tests::BlobStore::new(&results_root);
+        let package_results_root = package_results_root.clone();
         // Findings first: a pin moves without a run, and a reaped record
         // must have its counts taken before its results go.
         let outcome = tokio::task::spawn_blocking(move || {
             if let Err(e) = crate::repro_tests::refresh(&*store, &realizing) {
                 eprintln!("repro-tests: refreshing findings failed: {e}");
+            }
+            let package_blobs = crate::image_tests::BlobStore::new(&package_results_root);
+            match crate::package_tests::reap(&*store, &roots, &package_blobs) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("package-tests: forgot {n} result(s) of retired build(s)"),
+                Err(e) => eprintln!("package-tests: reap failed: {e}"),
             }
             crate::repro_tests::reap(&*store, &roots, &blobs)
         })

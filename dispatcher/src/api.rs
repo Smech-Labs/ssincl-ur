@@ -37,6 +37,7 @@ use crate::state::{JobFilter, StateStore};
 mod image_tests;
 mod repro_keep;
 mod repro_tests;
+mod package_tests;
 mod tests_upload;
 mod log_replay;
 
@@ -175,6 +176,7 @@ pub fn routes(state: AppState) -> Router {
         .merge(repro_tests::routes())
         .merge(repro_keep::routes())
         .merge(tests_upload::routes())
+        .merge(package_tests::routes())
         .with_state(state)
 }
 

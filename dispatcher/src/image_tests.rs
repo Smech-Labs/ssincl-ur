@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use autobuilder_api::{
     IMAGE_TEST_REPORT_SCHEMA, ImageTestArtifact, ImageTestBuildSummary, ImageTestBuildView,
     ImageTestCheckRow, ImageTestClosure, ImageTestClosureComposition, ImageTestClosureImages,
-    ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
+    ImageTestCheck, ImageTestCounts, ImageTestEnvironmentKind, ImageTestFile, ImageTestReport,
     ImageTestRunSummary, ImageTestStatus, JobId, JobKind,
 };
 use sha2::{Digest, Sha256};
@@ -204,18 +204,23 @@ pub fn validate_report(r: &ImageTestReport, path_run_id: &str) -> Result<(), Str
     }
 
     let names = validate_artifacts(&r.artifacts)?;
+    validate_checks(&r.checks, &names)
+}
 
-    if r.checks.is_empty() {
+/// The checks of a report that carries them, against the artifact names it
+/// declares. Shared with package test reports.
+pub fn validate_checks(checks: &[ImageTestCheck], names: &HashSet<&str>) -> Result<(), String> {
+    if checks.is_empty() {
         return Err("checks is empty: a run with no checks has no verdict".into());
     }
-    if r.checks.len() > MAX_CHECKS {
+    if checks.len() > MAX_CHECKS {
         return Err(format!(
             "{} checks exceeds the limit of {MAX_CHECKS}",
-            r.checks.len()
+            checks.len()
         ));
     }
     let mut ids = HashSet::new();
-    for c in &r.checks {
+    for c in checks {
         if !is_check_id(&c.id) {
             return Err(format!(
                 "check id '{}' must match ^[a-z0-9][a-z0-9._-]{{0,127}}$",
@@ -318,8 +323,12 @@ pub fn files_match_manifest(tested: &[ImageTestFile], manifest: &[ArtifactFile])
 }
 
 pub fn counts(r: &ImageTestReport) -> ImageTestCounts {
+    check_counts(&r.checks)
+}
+
+pub fn check_counts(checks: &[ImageTestCheck]) -> ImageTestCounts {
     let mut c = ImageTestCounts::default();
-    for check in &r.checks {
+    for check in checks {
         match check.status {
             ImageTestStatus::Pass => c.pass += 1,
             ImageTestStatus::Fail => c.fail += 1,

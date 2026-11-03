@@ -407,6 +407,58 @@ const MIGRATIONS: &[&str] = &[
         cleared_reproduced INTEGER
      );
      CREATE INDEX idx_repro_findings_name ON repro_findings(name);",
+    // v28: package test results (docs/design/package-test-results.md). One
+    // run is one result about one build; its installed set and artifact rows
+    // cascade with it.
+    "CREATE TABLE package_test_runs (
+        run_id           TEXT PRIMARY KEY NOT NULL,
+        host             TEXT NOT NULL,
+        record           TEXT NOT NULL,
+        name             TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        release          INTEGER NOT NULL,
+        arch             TEXT NOT NULL,
+        closure          TEXT,
+        reason           TEXT NOT NULL,
+        tests_digest     TEXT NOT NULL,
+        library_revision TEXT NOT NULL,
+        index_sha256     TEXT NOT NULL,
+        base_composition TEXT NOT NULL,
+        base_build_id    TEXT NOT NULL,
+        environment      TEXT NOT NULL,
+        environment_kind TEXT NOT NULL,
+        started_at       TEXT NOT NULL,
+        finished_at      TEXT NOT NULL,
+        received_at      TEXT NOT NULL,
+        pass_count       INTEGER NOT NULL,
+        fail_count       INTEGER NOT NULL,
+        skip_count       INTEGER NOT NULL,
+        error_count      INTEGER NOT NULL,
+        report_sha256    TEXT NOT NULL,
+        report           TEXT NOT NULL
+     );
+     CREATE INDEX idx_package_test_runs_record ON package_test_runs(record);
+     CREATE INDEX idx_package_test_runs_received ON package_test_runs(received_at);
+     CREATE TABLE package_test_inputs (
+        run_id  TEXT NOT NULL REFERENCES package_test_runs(run_id) ON DELETE CASCADE,
+        ord     INTEGER NOT NULL,
+        name    TEXT NOT NULL,
+        subpkg  TEXT NOT NULL,
+        version TEXT NOT NULL,
+        release INTEGER NOT NULL,
+        digest  TEXT,
+        PRIMARY KEY (run_id, ord)
+     );
+     CREATE TABLE package_test_artifacts (
+        run_id     TEXT NOT NULL REFERENCES package_test_runs(run_id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        sha256     TEXT NOT NULL,
+        size       INTEGER NOT NULL,
+        media_type TEXT NOT NULL,
+        PRIMARY KEY (run_id, name)
+     );
+     CREATE INDEX idx_package_test_artifacts_sha256 ON package_test_artifacts(sha256);
+     ",
 ];
 
 impl SqliteStateStore {
@@ -760,6 +812,7 @@ const IMAGE_TEST_RUN_COLUMNS: &str = "run_id, host, composition, build_id, envir
 const TEST_RUN_TABLES: &[(&str, &str)] = &[
     ("image", "image_test_runs"),
     ("repro", "repro_test_runs"),
+    ("package", "package_test_runs"),
 ];
 
 /// The other kind a run id is already recorded under, if any.
@@ -839,6 +892,46 @@ fn repro_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ReproTestRunR
             error: row.get(10)?,
         },
         report_sha256: row.get(11)?,
+    })
+}
+
+const PACKAGE_TEST_RUN_COLUMNS: &str = "run_id, host, record, name, version, release, arch, closure, \
+     reason, tests_digest, library_revision, index_sha256, base_composition, base_build_id, \
+     environment, environment_kind, started_at, finished_at, received_at, pass_count, fail_count, \
+     skip_count, error_count, report_sha256";
+
+fn package_test_run_row(row: &Row) -> rusqlite::Result<crate::state::PackageTestRunRecord> {
+    let reason: String = row.get(8)?;
+    let kind: String = row.get(15)?;
+    Ok(crate::state::PackageTestRunRecord {
+        run_id: row.get(0)?,
+        host: row.get(1)?,
+        record: row.get(2)?,
+        name: row.get(3)?,
+        version: row.get(4)?,
+        release: row.get(5)?,
+        arch: row.get(6)?,
+        closure: row.get(7)?,
+        reason: crate::package_tests::parse_reason(&reason)
+            .ok_or_else(|| unknown_token(8, "package test reason", &reason))?,
+        tests_digest: row.get(9)?,
+        library_revision: row.get(10)?,
+        index_sha256: row.get(11)?,
+        base_composition: row.get(12)?,
+        base_build_id: row.get(13)?,
+        environment: row.get(14)?,
+        environment_kind: crate::image_tests::parse_kind(&kind)
+            .ok_or_else(|| unknown_token(15, "environment kind", &kind))?,
+        started_at: row.get(16)?,
+        finished_at: row.get(17)?,
+        received_at: row.get(18)?,
+        counts: autobuilder_api::ImageTestCounts {
+            pass: row.get(19)?,
+            fail: row.get(20)?,
+            skip: row.get(21)?,
+            error: row.get(22)?,
+        },
+        report_sha256: row.get(23)?,
     })
 }
 
@@ -2354,6 +2447,190 @@ impl StateStore for SqliteStateStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    // -- Package test results. docs/design/package-test-results.md. --
+
+    fn insert_package_test_run(
+        &self,
+        run: &crate::state::PackageTestRunRecord,
+        report_json: &str,
+        inputs: &[autobuilder_api::PackageTestInput],
+        artifacts: &[crate::state::ImageTestArtifactRow],
+    ) -> Result<crate::state::ImageTestInsert, Error> {
+        use crate::state::ImageTestInsert;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT host, report_sha256 FROM package_test_runs WHERE run_id = ?1",
+                params![run.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((host, digest)) = existing {
+            return Ok(if host != run.host {
+                ImageTestInsert::Conflict(format!("run {} was published by another host", run.run_id))
+            } else if digest != run.report_sha256 {
+                ImageTestInsert::Conflict(format!(
+                    "run {} exists with a different report; a re-test is a new run id",
+                    run.run_id
+                ))
+            } else {
+                ImageTestInsert::Identical
+            });
+        }
+        if let Some(kind) = run_id_kind_elsewhere(&tx, &run.run_id, "package_test_runs")? {
+            return Ok(taken_elsewhere(&run.run_id, kind));
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO package_test_runs ({PACKAGE_TEST_RUN_COLUMNS}, report)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+            ),
+            params![
+                run.run_id,
+                run.host,
+                run.record,
+                run.name,
+                run.version,
+                run.release,
+                run.arch,
+                run.closure,
+                crate::package_tests::reason_token(run.reason),
+                run.tests_digest,
+                run.library_revision,
+                run.index_sha256,
+                run.base_composition,
+                run.base_build_id,
+                run.environment,
+                crate::image_tests::kind_token(run.environment_kind),
+                run.started_at,
+                run.finished_at,
+                run.received_at,
+                run.counts.pass,
+                run.counts.fail,
+                run.counts.skip,
+                run.counts.error,
+                run.report_sha256,
+                report_json,
+            ],
+        )?;
+        for (ord, i) in inputs.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO package_test_inputs (run_id, ord, name, subpkg, version, release, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![run.run_id, ord as i64, i.name, i.subpkg, i.version, i.release, i.digest],
+            )?;
+        }
+        for a in artifacts {
+            tx.execute(
+                "INSERT INTO package_test_artifacts (run_id, name, sha256, size, media_type)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![a.run_id, a.name, a.sha256, a.size as i64, a.media_type],
+            )?;
+        }
+        tx.commit()?;
+        Ok(ImageTestInsert::Inserted)
+    }
+
+    fn package_test_run(&self, run_id: &str) -> Result<Option<crate::state::PackageTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                &format!("SELECT {PACKAGE_TEST_RUN_COLUMNS} FROM package_test_runs WHERE run_id = ?1"),
+                params![run_id],
+                package_test_run_row,
+            )
+            .optional()?)
+    }
+
+    fn package_test_report(&self, run_id: &str) -> Result<Option<String>, Error> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row("SELECT report FROM package_test_runs WHERE run_id = ?1", params![run_id], |r| r.get(0))
+            .optional()?)
+    }
+
+    fn package_test_runs(&self, limit: Option<usize>) -> Result<Vec<crate::state::PackageTestRunRecord>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {PACKAGE_TEST_RUN_COLUMNS} FROM package_test_runs
+             ORDER BY received_at DESC, run_id DESC
+             LIMIT ?1"
+        ))?;
+        let limit = limit.map_or(-1, |l| l.min(i64::MAX as usize) as i64);
+        let rows = stmt.query_map(params![limit], package_test_run_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn package_test_inputs(&self, run_id: &str) -> Result<Vec<autobuilder_api::PackageTestInput>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT name, subpkg, version, release, digest FROM package_test_inputs
+             WHERE run_id = ?1 ORDER BY ord",
+        )?;
+        let rows = stmt.query_map(params![run_id], |r| {
+            Ok(autobuilder_api::PackageTestInput {
+                name: r.get(0)?,
+                subpkg: r.get(1)?,
+                version: r.get(2)?,
+                release: r.get(3)?,
+                digest: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn package_test_artifacts(&self, run_id: &str) -> Result<Vec<crate::state::ImageTestArtifactRow>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT run_id, name, sha256, size, media_type
+             FROM package_test_artifacts WHERE run_id = ?1 ORDER BY name",
+        )?;
+        let rows = stmt.query_map(params![run_id], artifact_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn package_test_blob_declarations(&self, sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.host, a.size
+             FROM package_test_artifacts a JOIN package_test_runs r ON r.run_id = a.run_id
+             WHERE a.sha256 = ?1",
+        )?;
+        let rows = stmt.query_map(params![sha256], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn forget_package_test_runs(&self, run_ids: &[String]) -> Result<Vec<String>, Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let mut cited = std::collections::BTreeSet::new();
+        for id in run_ids {
+            let mut stmt = tx.prepare("SELECT sha256 FROM package_test_artifacts WHERE run_id = ?1")?;
+            for sha in stmt.query_map(params![id], |r| r.get::<_, String>(0))? {
+                cited.insert(sha?);
+            }
+            drop(stmt);
+            tx.execute("DELETE FROM package_test_runs WHERE run_id = ?1", params![id])?;
+        }
+        let mut orphaned = Vec::new();
+        for sha in cited {
+            let still: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM package_test_artifacts WHERE sha256 = ?1",
+                params![sha],
+                |r| r.get(0),
+            )?;
+            if still == 0 {
+                orphaned.push(sha);
+            }
+        }
+        tx.commit()?;
+        Ok(orphaned)
     }
 
     fn load_topology(&self) -> Result<Option<crate::config::Topology>, Error> {

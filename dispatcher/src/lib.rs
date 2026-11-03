@@ -53,6 +53,7 @@ mod heartbeat;
 mod image_tests;
 mod repro_keep;
 mod repro_tests;
+mod package_tests;
 mod layout;
 mod pin_reconcile;
 mod publisher;

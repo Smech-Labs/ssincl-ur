@@ -979,6 +979,12 @@ impl Config {
         self.sibling_of_state(crate::repro_tests::RESULTS_DIR)
     }
 
+    /// Package test results: `/var/lib/dispatcher/package-results`, never
+    /// web-served. See docs/design/package-test-results.md.
+    pub fn package_results_root(&self) -> PathBuf {
+        self.sibling_of_state(crate::package_tests::RESULTS_DIR)
+    }
+
     fn sibling_of_state(&self, name: &str) -> PathBuf {
         self.state_dir
             .parent()

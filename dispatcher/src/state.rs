@@ -194,6 +194,35 @@ pub struct ReproTestResultRecord {
     pub result: autobuilder_api::ReproTestResult,
 }
 
+/// One package test run, as `package_test_runs` records it
+/// (docs/design/package-test-results.md). A run is one result: one build
+/// tested once. The report and its inputs are read separately.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PackageTestRunRecord {
+    pub run_id: String,
+    /// The publishing token's `sub`.
+    pub host: String,
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub closure: Option<String>,
+    pub reason: autobuilder_api::PackageTestReason,
+    pub tests_digest: String,
+    pub library_revision: String,
+    pub index_sha256: String,
+    pub base_composition: String,
+    pub base_build_id: String,
+    pub environment: String,
+    pub environment_kind: autobuilder_api::ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub counts: autobuilder_api::ImageTestCounts,
+    pub report_sha256: String,
+}
+
 /// One past compose attempt, for the failure backoff. `descriptor_sha256` is
 /// the run's input hash, so editing the descriptor stops old failures counting.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -588,6 +617,45 @@ pub trait StateStore: Send + Sync {
         _findings: &[autobuilder_api::ReproTestFinding],
     ) -> Result<(), Error> {
         Ok(())
+    }
+
+    // -- Package test results (docs/design/package-test-results.md).
+    // Defaulted like the image test ones. --
+
+    /// Record one run with its inputs and artifact rows, atomically.
+    fn insert_package_test_run(
+        &self,
+        _run: &PackageTestRunRecord,
+        _report_json: &str,
+        _inputs: &[autobuilder_api::PackageTestInput],
+        _artifacts: &[ImageTestArtifactRow],
+    ) -> Result<ImageTestInsert, Error> {
+        Err(Error::NotImplemented)
+    }
+    fn package_test_run(&self, _run_id: &str) -> Result<Option<PackageTestRunRecord>, Error> {
+        Ok(None)
+    }
+    fn package_test_report(&self, _run_id: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
+    /// Newest received first; every run when `limit` is `None`.
+    fn package_test_runs(&self, _limit: Option<usize>) -> Result<Vec<PackageTestRunRecord>, Error> {
+        Ok(Vec::new())
+    }
+    /// In report order.
+    fn package_test_inputs(&self, _run_id: &str) -> Result<Vec<autobuilder_api::PackageTestInput>, Error> {
+        Ok(Vec::new())
+    }
+    fn package_test_artifacts(&self, _run_id: &str) -> Result<Vec<ImageTestArtifactRow>, Error> {
+        Ok(Vec::new())
+    }
+    /// `(host, declared size)` for every run that declares this blob.
+    fn package_test_blob_declarations(&self, _sha256: &str) -> Result<Vec<(String, u64)>, Error> {
+        Ok(Vec::new())
+    }
+    /// Delete these runs, and return the blobs no remaining run cites.
+    fn forget_package_test_runs(&self, _run_ids: &[String]) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 
     /// Recent compose attempts for one composition, newest first.

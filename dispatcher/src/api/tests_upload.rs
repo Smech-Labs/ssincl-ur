@@ -66,6 +66,7 @@ async fn put_run(
     match report_kind(&body)?.as_deref() {
         Some("image") => Ok(super::image_tests::ingest(&app, &claims, run_id, &body).await?.into_response()),
         Some("repro") => Ok(super::repro_tests::ingest(&app, &claims, run_id, &body).await?.into_response()),
+        Some("package") => Ok(super::package_tests::ingest(&app, &claims, run_id, &body).await?.into_response()),
         Some(k) => Err(ApiErr::bad_request(format!(
             "report kind '{k}' is not one of image, repro, package"
         ))),
@@ -93,6 +94,10 @@ fn kind_blobs(app: &AppState, host: &str, sha256: &str) -> Result<Vec<KindBlobs>
     out.push(KindBlobs {
         blobs: super::repro_tests::blob_store(app),
         declared: mine(app.store.repro_test_blob_declarations(sha256)?),
+    });
+    out.push(KindBlobs {
+        blobs: super::package_tests::blob_store(app),
+        declared: mine(app.store.package_test_blob_declarations(sha256)?),
     });
     Ok(out)
 }

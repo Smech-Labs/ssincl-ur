@@ -5783,6 +5783,166 @@ async fn the_unified_blob_endpoint_takes_a_blob_any_kind_of_run_declares() {
     assert!(run.summary.complete, "the repro store holds its own copy");
 }
 
+// -- Package test results (docs/design/package-test-results.md) ---------
+
+const PKG_LOG: &[u8] = b"jq: --version printed nothing\n";
+
+fn ptest_report(run_id: &str, record: &str, name: &str, release: u32, status: &str) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "package",
+        "schema": 1,
+        "run_id": run_id,
+        "started_at": "2026-11-03T10:00:00Z",
+        "finished_at": "2026-11-03T10:02:10Z",
+        "package": {
+            "record": record, "name": name, "version": "1.0", "release": release, "arch": "x86_64",
+            "reason": "promoted",
+            "inputs": [{ "name": "oniguruma", "subpkg": "lib", "version": "6.9.10", "release": 2 }],
+        },
+        "base": { "composition": "generic-cloud", "build_id": ITEST_BUILD, "signature_verified": true },
+        "library": { "revision": "a".repeat(40), "index_sha256": "b".repeat(64),
+                     "tests_digest": "c".repeat(64), "verified": true },
+        "tool": { "name": "ur-test", "version": "0.4.0" },
+        "environment": { "name": "podman", "kind": "container", "description": "rootless podman" },
+        "checks": [
+            { "id": "derived.binaries-start", "family": "derived", "title": "binaries start",
+              "status": status, "duration_ms": 900, "artifacts": ["jq.log"] },
+        ],
+        "artifacts": [
+            { "name": "jq.log", "sha256": sha256_hex(PKG_LOG), "size": PKG_LOG.len(), "media_type": "text/plain" },
+        ],
+    })
+}
+
+#[tokio::test]
+async fn package_test_run_is_published_read_back_and_completed_by_its_blob() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "fail");
+
+    let (status, body) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ImageTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ingest.missing, vec![sha256_hex(PKG_LOG)]);
+    let pretty = serde_json::to_vec_pretty(&report).unwrap();
+    let (status, _) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, pretty).await;
+    assert_eq!(status, StatusCode::OK, "an identical replay changes nothing");
+    let (status, _) = itest_put(
+        &fx,
+        &tests_run_uri(ITEST_RUN_A),
+        &lab1,
+        json_bytes(&ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "a re-test is a new run id");
+
+    let run_uri = format!("/api/v1/package-tests/runs/{ITEST_RUN_A}");
+    let (_, body) = itest_get(&fx, &run_uri, &viewer).await;
+    let run: autobuilder_api::PackageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(!run.summary.complete && !run.summary.passed);
+    assert_eq!(run.summary.counts.fail, 1);
+    assert_eq!(run.report.package.inputs[0].name, "oniguruma");
+
+    let (status, _) = itest_put(&fx, &format!("/api/v1/tests/blobs/{}", sha256_hex(PKG_LOG)), &lab1, PKG_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, body) = itest_get(&fx, &run_uri, &viewer).await;
+    let run: autobuilder_api::PackageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(run.summary.complete);
+    assert_eq!(run.artifacts_present, ["jq.log"]);
+    let req = Request::builder()
+        .uri(format!("{run_uri}/artifacts/jq.log"))
+        .header(header::AUTHORIZATION, format!("Bearer {viewer}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = fx.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_SECURITY_POLICY], "sandbox");
+    assert_eq!(&resp.collect().await.unwrap().to_bytes()[..], PKG_LOG);
+
+    let (_, body) = itest_get(&fx, "/api/v1/package-tests/runs?limit=5", &viewer).await;
+    let runs: Vec<autobuilder_api::PackageTestRunSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].host.as_str(), runs[0].name.as_str()), ("lab-1", "jq"));
+    let (status, _) = itest_get(&fx, "/api/v1/package-tests/runs", &lab1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads no runs");
+
+    // Package run ids share the namespace with the other kinds.
+    let image = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&image)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn package_test_report_must_name_a_published_record_base_and_verified_library() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let put = |v: serde_json::Value| {
+        let fx = &fx;
+        let lab1 = lab1.clone();
+        async move { itest_put(fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&v)).await }
+    };
+
+    let mut r = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    r["library"]["verified"] = serde_json::Value::Bool(false);
+    let (status, body) = put(r).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("unverified"));
+
+    let mut r = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    r["environment"]["kind"] = serde_json::Value::from("hardware");
+    assert_eq!(put(r).await.0, StatusCode::BAD_REQUEST);
+
+    let mut r = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    r["package"]["reason"] = serde_json::Value::from("because");
+    assert_eq!(put(r).await.0, StatusCode::BAD_REQUEST);
+
+    let (status, _) = put(ptest_report(ITEST_RUN_A, &"d".repeat(64), "jq", 3, "pass")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no repo publishes that record");
+    let (status, body) = put(ptest_report(ITEST_RUN_A, &jq, "cpio", 3, "pass")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", String::from_utf8_lossy(&body));
+
+    let mut r = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    r["base"]["build_id"] = serde_json::Value::from("01K4ZNDBMQSQN1EGQHRK0P23Q9");
+    assert_eq!(put(r).await.0, StatusCode::NOT_FOUND, "no such base image");
+
+    let mut r = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    r["package"]["closure"] = serde_json::Value::from("gnome");
+    assert_eq!(put(r).await.0, StatusCode::NOT_FOUND, "no closure store of that name is known");
+
+    let (status, body) = put(ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass")).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test]
+async fn a_package_test_of_a_closure_build_is_checked_against_that_closure_store() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    // The record is in the closure's store, not in any realizing repo.
+    let body = "[buildroot]\nkind = \"buildroot-attestation\"\nschema = 7\nbuild_id = \"b\"\n\
+                registry = \"base\"\nregistry_sha = \"\"\nbuildroot_repo = \"Buildroot-6.4\"\n\
+                source_date_epoch = 1\nenv_fingerprint = \"\"\nwinning_probe = \"make\"\n\n\
+                [recipe]\nname = \"jq\"\nversion = \"1.0\"\nrelease = 4\nsource_sha256 = \"\"\n";
+    let sha = sha256_hex(body.as_bytes());
+    let path = repo_layout::provenance_path(&itest_closure_store(&fx), &sha).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+
+    let plain = ptest_report(ITEST_RUN_A, &sha, "jq", 4, "pass");
+    let (status, _) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&plain)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no realizing repo publishes it");
+    let mut closure = plain;
+    closure["package"]["closure"] = serde_json::Value::from("gnome");
+    let (status, body) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&closure)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+}
+
 #[tokio::test]
 async fn closed_check_refuses_without_a_token() {
     let fx = build_fixture();
@@ -6083,6 +6243,9 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/repro-tests/findings", None, Role::Viewer, Role::Signer),
     ("PUT", "/api/v1/tests/runs/r1", Some("{}"), Role::Tester, Role::Viewer),
     ("PUT", "/api/v1/tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/package-tests/runs", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/package-tests/runs/r1", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/package-tests/runs/r1/artifacts/a", None, Role::Viewer, Role::Signer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {
