@@ -66,7 +66,7 @@ distinct role rather than overloading `Operator`.
 | curator  | designer    | submitter + recipe-level approvals                        |
 | admin    | both        | curator + operator + token/user mgmt                      |
 | signer   | machine     | sign manifests (unchanged, machine-only)                  |
-| tester   | machine     | publish image and reproducibility test results; ask what to rebuild next; list closure images; nothing else |
+| tester   | machine     | publish image, reproducibility and package test results; ask what to rebuild or test next; list closure images; nothing else |
 
 A **curator** decides every designer outcome that moves a package
 toward a signed repo or undoes such a move: promotion, abandon, test

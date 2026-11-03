@@ -63,12 +63,18 @@ own contract says. The kind only chooses which contract applies.
   `400`.
 - **The old paths stay** (`/api/v1/image-tests/runs/...`,
   `/api/v1/repro-tests/runs/...` and their `blobs/`), and imply their kind.
-  A body that names another kind there is refused with `400`.
+  There `kind` is optional, so today's harnesses publish unchanged; a body
+  that names another kind is refused with `400`. Package reports have no
+  old path.
 - **Run ids are one namespace.** A run id already recorded under another
   kind is `409`.
-- **Blobs** go into the one content-addressed store the existing kinds
-  already share. A blob is accepted when any incomplete run of this host,
-  of any kind, declares it.
+- **Blobs.** Each kind keeps its own content-addressed store
+  (`test-results/`, `repro-results/`, `package-results/` beside the state
+  directory), so reaping one never counts references in another. A blob is
+  accepted when any incomplete run of this host, of any kind, declares it;
+  it is streamed into the first declaring kind's store and copied into
+  every other declaring kind's. When one store already holds it, the
+  others get a copy and the answer is `200` without reading the body.
 
 Status codes, idempotence, limits and media types are those of
 `image-testing.md` for every kind.
@@ -88,7 +94,7 @@ Status codes, idempotence, limits and media types are those of
     "closure": "sofar-gnome51-20261015",
     "reason": "promoted",
     "inputs": [
-      { "name": "oniguruma", "version": "6.9.10", "release": 2, "digest": "<64 hex>" }
+      { "name": "oniguruma", "subpkg": "lib", "version": "6.9.10", "release": 2 }
     ]
   },
   "base": { "composition": "container-base", "build_id": "01M6...", "signature_verified": true },
@@ -109,12 +115,13 @@ Status codes, idempotence, limits and media types are those of
 | `package.record` | The provenance record's sha256, as in repro-testing. It must be a record that a realizing repo publishes, or that a closure store publishes when `closure` is set, and `name`, `version` and `release` must equal its `[recipe]`. Otherwise `404`, or `422` when the record exists but names another recipe. |
 | `package.closure` | Optional. Present when the build was installed from that closure's store; the record must then be in that store. |
 | `package.reason` | The `next` reason the host was handed, or `manual`. Recorded and shown; never trusted for scheduling. |
-| `package.inputs` | The subject's runtime dependency closure as installed: every package the subject needs, transitively, at the digest installed. At most 2000 entries. This is what `inputs-changed` compares against current pins. |
+| `package.inputs` | The whole installed set of the target after the subject was installed: the base image's packages plus the subject's closure, not a computed per-subject dependency closure. Each entry is `{name, subpkg, version, release}` with an optional `digest` (64 hex when present; `pkg list --json` gives none). At most 2000 entries. This is what `inputs-changed` compares against current pins, by `(name, version, release)`. |
 | `base` | The image the target started from. Must be a published build, as `image.composition`/`image.build_id` must for an image run. |
 | `library.revision`, `index_sha256` | Which library was used. Free hex; not checked against the current index, since an older revision is a legitimate result. |
 | `library.tests_digest` | As defined under the test library. Keys whether the result is current. |
 | `library.verified` | Whether the harness verified the index signature. A run with `false` (a working-tree library) is refused with `400`: it can't be reproduced by anyone else. |
-| `environment.kind` | `container` or `vm`. |
+| `environment.kind` | `container` or `vm`; `hardware` is `400`. |
+| `base` not published | `404`; a base whose compose job exists but whose build directory is gone is `410`, as for image runs. |
 | everything else | As in the image report. |
 
 The result is keyed per (record, closure, tests digest, environment name,
@@ -129,7 +136,10 @@ host). As with the image report, counts and verdicts are derived from
 ?count=8&targets=container,vm&arch=x86_64&harness=1&max_secs=900
 ```
 
-This requires `tester`. Up to `count` (at most 100) subjects come back:
+This requires `tester`. Every parameter is optional: `count` defaults to
+8, `targets` to `container`, `harness` to 1, `max_secs` to the configured
+ceiling, and without `arch` every arch is a match (`noarch` always is).
+Up to `count` (at most 100) subjects come back:
 
 ```json
 {
@@ -155,6 +165,11 @@ This requires `tester`. Up to `count` (at most 100) subjects come back:
   holding host can be handed it again, with the hold renewed. Holds live
   in memory: a restart forgets them, which costs at most some duplicated
   work. There is no release call.
+- **`repo`** is where the host installs the build from: the realizing
+  repo's root, relative to the dispatcher's repos directory, under
+  `repos_url` (default: the scheme and host of `library_url`), so
+  `repos/Sandcastle/Base` is `http://ur-build.lan/Sandcastle/Base/`. A root
+  outside the repos directory is named by its repo name.
 - **Nothing to do.** When nothing is due, `subjects` is empty, and the
   host should idle. Package tests never fill spare capacity on their own.
 
@@ -166,7 +181,11 @@ These are the repro-tests rules:
 - builds in a closure store, when `closure_stores_url` is configured.
 
 Until it is configured, the `closure`, `baseline` and `rdep` classes
-below hand out nothing. Closure stores are not served over HTTP today. The
+below hand out nothing. They are not implemented yet in any case: they
+need a list of every live closure store (the dispatcher knows only the
+ones a closure compose used) and the runtime dependencies of every pinned
+build, which nothing in the dispatcher records today. `closure_stores_url`
+is accepted and has no effect. Closure stores are not served over HTTP today. The
 static server only aliases `closure-images/`, deliberately never
 `store/`. Serving closure stores to test hosts is a separate decision, and
 a read-only alias at `/closure-stores/<closure>/` is the shape it would
@@ -184,9 +203,9 @@ listed in order; a request is filled from the first class downward.
 | `baseline` | The realizing repo's build that a `closure` subject replaces. | No current result. |
 | `rdep` | Builds pinned by a realizing repo that have an entry under the index's `packages` and depend at runtime on a `closure` subject's name. Ranked base, then common, then by how many packages depend on them, at most `rdep_cap` per closure subject. | No current result whose `inputs` include the closure's build of the dependency. Its `closure` field is that closure, and the host installs it with the closure store overlaid. |
 | `promoted` | A realizing-repo build. | No result of any kind for this record. |
-| `confirm` | A subject whose newest current result has a `fail` or `error` check. | No current result from a second host yet; after that, backed off like repro-tests' `retest` (`confirm_after_secs` doubling to `confirm_max_secs`). |
+| `confirm` | A subject whose newest current result has a `fail` or `error` check. | For a host without a current result of it, while fewer than two hosts have one. Otherwise backed off like repro-tests' `retest`: `confirm_after_secs` after the newest current result, doubling with each failing current result in a row, to `confirm_max_secs`. So a lone failing host retries on the backoff instead of every time it asks. |
 | `tests-changed` | A realizing-repo build with results, none of them current. | Always. |
-| `inputs-changed` | A base or common build whose newest current result lists an `inputs` entry at a digest that the realizing repos no longer pin for that name. | Within the recheck budget. |
+| `inputs-changed` | A base or common build whose newest current result lists an `inputs` entry whose name the realizing repos now pin at a different version-release. Entries for names no realizing repo pins are ignored. | Within the recheck budget. |
 | `recheck` | A base build whose newest current result is older than `recheck_base_days`, or a common one older than `recheck_common_days`. | Within the recheck budget. |
 
 - Within a class, subjects this host has not tested come first. After
@@ -196,6 +215,8 @@ listed in order; a request is filled from the first class downward.
   of the `inputs-changed` and `recheck` subjects handed to a host that day
   may not exceed `recheck_hours_per_day`. On top of that, those two classes
   are capped at `recheck_share` of any one answer, rounded up.
+- Base and common builds are those pinned by a repo realizing the `base`
+  or `common` registry.
 - Builds of packages outside the base and common registries are only
   handed out as `closure`, `baseline`, `promoted`, `confirm` or
   `tests-changed`.
@@ -211,6 +232,7 @@ library_url           = "http://ur-build.lan/test-library/"
 library_key           = "<64 hex ed25519 public key>"
 library_refresh_secs  = 300
 closure_stores_url    = ""          # unset: no closure classes
+repos_url             = ""          # unset: library_url's scheme and host
 rdep_cap              = 20
 recheck_share         = 0.25
 recheck_hours_per_day = 4
@@ -223,7 +245,10 @@ exclude               = []
 ```
 
 Without `library_url` and `library_key`, `next` answers `503` naming the
-missing keys, and package reports are still accepted.
+missing keys, and package reports are still accepted. With both set but no
+index verified yet, `next` also answers `503`, with the last refresh's
+error. `repos_url` (unset by default) is where test hosts reach the stage
+repos; see `repo` above.
 
 ## Reading
 
@@ -232,8 +257,8 @@ missing keys, and package reports are still accepted.
 | `GET /api/v1/package-tests/runs?limit=` | Newest runs, as image-tests' list does. |
 | `GET /api/v1/package-tests/runs/{run_id}` | One run in full, with its artifacts. |
 | `GET /api/v1/package-tests/runs/{run_id}/artifacts/{name}` | An artifact, served as image-tests serves them. |
-| `GET /api/v1/package-tests/packages?registry=&limit=` | Per package name, its realizing repo build's newest current result per host: counts, verdict, tests digest, and whether the result is current. |
-| `GET /api/v1/package-tests/summary` | Totals: tested, current, failing, untested; and the library revision in use. |
+| `GET /api/v1/package-tests/packages?registry=&limit=` | Per package name, its realizing repo build's newest current result per host (or that host's newest result, marked not current, when it has no current one): counts, verdict, tests digest, and whether the result is current. Untested builds are listed with no results. `limit` defaults to 10000. |
+| `GET /api/v1/package-tests/summary` | Totals over the realizing repos' builds: tested, current, failing (the newest current result has a `fail` or `error` check), untested; and the library revision and index digest in use. |
 
 All of these are readable with `viewer`.
 
@@ -245,7 +270,9 @@ when the result is not current.
 
 Package test results follow the repro-tests rule: a result whose record
 no repo and no closure store publishes any more is dropped together with
-its blobs, in the same sweep.
+its blobs, in the same sweep. A closure build's result is kept while the
+closure store it names, one a closure compose recorded, still holds its
+record; with no stage repo root on disk no repo build's result is dropped.
 
 ## What is deliberately not here
 

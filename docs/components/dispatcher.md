@@ -1020,6 +1020,17 @@ per pinned name and costed by the `duration_s` of the job its `build_id`
 names; the walk is cached for five minutes per set of repo roots. Nothing
 is leased.
 
+Package test results arrive on the one upload endpoint,
+`PUT /api/v1/tests/runs/{run_id}` with `"kind": "package"` (image and repro
+reports may use it too; their old paths stay), and blobs on
+`PUT /api/v1/tests/blobs/{sha256}`, kept under
+`<state_dir>/../package-results/blobs/`. `[package_tests]` names the test
+library; `library_refresh_loop` re-reads its signed `index.json` and keeps
+the last that verified. `GET /package-tests/next`
+(`package_tests::pick_next`) hands out realizing-repo builds by class and
+records an in-memory hold per subject. Contract:
+[`package-test-results.md`](../design/package-test-results.md).
+
 ## Test requirements
 
 - **Unit:** Config parsing happy path + every documented error

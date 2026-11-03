@@ -325,6 +325,58 @@ Default 3600\.
 \f[B]\f[CB]exclude\f[B] = [ \f[BI]name\f[B], \.\.\. ]\f[R]
 Package names never handed out\. Default empty\.
 
+.SH "THE [package_tests] TABLE"
+.PP
+The test library the daemon reads, and what \f[CR]GET /api/v1/package\-tests/next\f[R]
+hands package test hosts\. See \f[I]package\-test\-results\.md\f[R] in the design docs\.
+.TP
+\f[B]\f[CB]library_url\f[B] = \f[BI]"URL"\f[B]\f[R]
+The test library's base URL; \f[CR]index\.json\f[R] and \f[CR]index\.json\.sig\f[R] are read
+from under it\. Unset by default: \f[CR]next\f[R] then answers 503, and package
+reports are still accepted\.
+.TP
+\f[B]\f[CB]library_key\f[B] = \f[BI]"HEX"\f[B]\f[R]
+The library's ed25519 public key, 64 hex\. \f[CR]index\.json\.sig\f[R] must be by this
+key, in the one\-line format of \f[CR]image\.json\.sig\f[R]\. Unset by default\.
+.TP
+\f[B]\f[CB]library_refresh_secs\f[B] = \f[BI]N\f[B]\f[R]
+How often the index is re\-read\. The last index that verified is kept when
+a refresh fails\. Default 300\.
+.TP
+\f[B]\f[CB]repos_url\f[B] = \f[BI]"URL"\f[B]\f[R]
+Where test hosts reach the stage repos: a repo at \f[CR]repos/<path>\f[R] is
+\f[CR]<repos_url>/<path>/\f[R]\. Default: the scheme and host of \f[CR]library_url\f[R]\.
+.TP
+\f[B]\f[CB]closure_stores_url\f[B] = \f[BI]"URL"\f[B]\f[R]
+Where closure stores are served\. Accepted; the classes it enables are not
+implemented yet\.
+.TP
+\f[B]\f[CB]rdep_cap\f[B] = \f[BI]N\f[B]\f[R]
+Reverse dependencies per closure subject\. Default 20\.
+.TP
+\f[B]\f[CB]recheck_share\f[B] = \f[BI]F\f[B]\f[R]
+The most of one answer that may be \f[CR]inputs\-changed\f[R] or \f[CR]recheck\f[R], 0\.0 to
+1\.0, rounded up\. Default 0\.25\.
+.TP
+\f[B]\f[CB]recheck_hours_per_day\f[B] = \f[BI]N\f[B]\f[R]
+Per host and UTC day, the estimated hours of \f[CR]inputs\-changed\f[R] and
+\f[CR]recheck\f[R] subjects it is handed\. Default 4\.
+.TP
+\f[B]\f[CB]recheck_base_days\f[B], \f[CB]recheck_common_days\f[B] = \f[BI]N\f[B]\f[R]
+How old a base or common build's newest current result gets before it is
+rechecked\. Defaults 7 and 30\.
+.TP
+\f[B]\f[CB]confirm_after_secs\f[B], \f[CB]confirm_max_secs\f[B] = \f[BI]N\f[B]\f[R]
+The backoff before a failure is handed out to confirm again, doubling per
+failure in a row\. Defaults 3600 and 604800\.
+.TP
+\f[B]\f[CB]max_secs\f[B] = \f[BI]N\f[B]\f[R]
+Subjects estimated to take longer are never handed out; a host may ask
+for less\. Default 3600\.
+.TP
+\f[B]\f[CB]exclude\f[B] = [ \f[BI]name\f[B], \.\.\. ]\f[R]
+Package names never handed out\. Default empty\.
+
 .SH "THE [web] TABLE"
 .PP
 Read by dispatch\-web(1)\. The daemon ignores it\.

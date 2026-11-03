@@ -39,8 +39,8 @@ a test at `/var/lib/dispatcher`, `/etc/dispatcher` or `/run/dispatcher`.
   `require_scope`). Viewer reads. Operator submits and cancels jobs,
   converges, runs a round, refreshes a registry, composes now. Admin
   mutates the layout: registries, repos, trust-root pin, root install.
-  Tester (orthogonal, `sub` a host name) only ingests image and repro
-  test results and reads its two queues. Every request but `version`
+  Tester (orthogonal, `sub` a host name) only ingests image, repro and
+  package test results and reads its queues. Every request but `version`
   needs a valid token; a new privileged route calls `audit_action`.
 - **Wire types are `autobuilder-api`'s.** No in-crate DTO copies;
   removing or renaming a field is an `API_VERSION` major bump.

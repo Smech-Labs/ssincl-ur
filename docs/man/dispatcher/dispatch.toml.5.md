@@ -318,6 +318,58 @@ oldest. See *repro-testing.md* in the design docs.
 `exclude` = \[ *name*, ... ]
 :   Package names never handed out. Default empty.
 
+# THE \[package_tests] TABLE
+
+The test library the daemon reads, and what `GET /api/v1/package-tests/next`
+hands package test hosts. See *package-test-results.md* in the design docs.
+
+`library_url` = *"URL"*
+:   The test library's base URL; `index.json` and `index.json.sig` are read
+    from under it. Unset by default: `next` then answers 503, and package
+    reports are still accepted.
+
+`library_key` = *"HEX"*
+:   The library's ed25519 public key, 64 hex. `index.json.sig` must be by this
+    key, in the one-line format of `image.json.sig`. Unset by default.
+
+`library_refresh_secs` = *N*
+:   How often the index is re-read. The last index that verified is kept when
+    a refresh fails. Default 300.
+
+`repos_url` = *"URL"*
+:   Where test hosts reach the stage repos: a repo at `repos/<path>` is
+    `<repos_url>/<path>/`. Default: the scheme and host of `library_url`.
+
+`closure_stores_url` = *"URL"*
+:   Where closure stores are served. Accepted; the classes it enables are not
+    implemented yet.
+
+`rdep_cap` = *N*
+:   Reverse dependencies per closure subject. Default 20.
+
+`recheck_share` = *F*
+:   The most of one answer that may be `inputs-changed` or `recheck`, 0.0 to
+    1.0, rounded up. Default 0.25.
+
+`recheck_hours_per_day` = *N*
+:   Per host and UTC day, the estimated hours of `inputs-changed` and
+    `recheck` subjects it is handed. Default 4.
+
+`recheck_base_days`, `recheck_common_days` = *N*
+:   How old a base or common build's newest current result gets before it is
+    rechecked. Defaults 7 and 30.
+
+`confirm_after_secs`, `confirm_max_secs` = *N*
+:   The backoff before a failure is handed out to confirm again, doubling per
+    failure in a row. Defaults 3600 and 604800.
+
+`max_secs` = *N*
+:   Subjects estimated to take longer are never handed out; a host may ask
+    for less. Default 3600.
+
+`exclude` = \[ *name*, ... ]
+:   Package names never handed out. Default empty.
+
 # THE \[web] TABLE
 
 Read by dispatch-web(1). The daemon ignores it.
