@@ -1542,6 +1542,7 @@ dependencies = [
  "toml",
  "tower",
  "uds-http",
+ "uds-http-testserver",
  "ulid",
  "ureq",
  "version-stamp",
@@ -2909,7 +2910,7 @@ dependencies = [
  "triggers-core",
  "triggers-runner",
  "trycmd",
- "uds-http",
+ "uds-http-testserver",
  "ureq",
  "version-stamp",
  "zeroize",
@@ -2960,7 +2961,7 @@ dependencies = [
  "system-tls",
  "tempfile",
  "thiserror 2.0.18",
- "uds-http",
+ "uds-http-testserver",
  "ureq",
 ]
 
@@ -3467,7 +3468,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "toml",
- "uds-http",
+ "uds-http-testserver",
 ]
 
 [[package]]
@@ -4463,6 +4464,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uds-http-testserver"
+version = "0.0.0"
+dependencies = [
+ "uds-http",
+]
+
+[[package]]
 name = "ulid"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4536,6 +4544,7 @@ dependencies = [
  "thiserror 2.0.18",
  "toml",
  "uds-http",
+ "uds-http-testserver",
  "ureq",
  "version-stamp",
 ]
@@ -4556,7 +4565,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "toml",
- "uds-http",
+ "uds-http-testserver",
  "ureq",
  "version-line",
  "version-stamp",

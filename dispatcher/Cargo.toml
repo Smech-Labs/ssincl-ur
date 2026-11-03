@@ -67,7 +67,7 @@ autobuilder-probes = { path = "../autobuilder-probes" }
 [dev-dependencies]
 # Test-only: the loopback TCP harness for the alert, heartbeat and
 # upstream-root stubs.
-uds-http = { path = "../uds-http", features = ["testserver"] }
+uds-http-testserver = { path = "../uds-http-testserver" }
 autobuilder-patch = { path = "../autobuilder-patch" }
 tempfile = { workspace = true }
 # Test-only: forge PASETO tokens (including deliberately invalid ones)

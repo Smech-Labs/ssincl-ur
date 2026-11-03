@@ -100,7 +100,7 @@ mod tests {
     type Received = (Vec<(String, String)>, String);
 
     fn stub() -> (String, std::sync::mpsc::Receiver<Received>) {
-        let server = uds_http::TestServer::bind().unwrap();
+        let server = uds_http_testserver::TestServer::bind().unwrap();
         let addr = server.addr();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -111,7 +111,7 @@ mod tests {
                     .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
                     .collect();
                 let body = req.body_string();
-                let _ = req.respond(uds_http::TestResponse::empty(200));
+                let _ = req.respond(uds_http_testserver::TestResponse::empty(200));
                 tx.send((headers, body)).unwrap();
             }
         });
@@ -161,11 +161,11 @@ mod tests {
     #[test]
     fn the_token_never_follows_a_redirect() {
         let (target, rx) = stub();
-        let hop = uds_http::TestServer::bind().unwrap();
+        let hop = uds_http_testserver::TestServer::bind().unwrap();
         let hop_url = format!("http://{}/ur", hop.addr());
         std::thread::spawn(move || {
             if let Some(req) = hop.incoming().next() {
-                let redirect = uds_http::TestResponse::empty(302).with_header("Location", &target);
+                let redirect = uds_http_testserver::TestResponse::empty(302).with_header("Location", &target);
                 let _ = req.respond(redirect);
             }
         });

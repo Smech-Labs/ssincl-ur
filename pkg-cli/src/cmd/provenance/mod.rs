@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn load_pinned_policy_fetches_the_blob_on_a_thin_client() {
-        use uds_http::{TestResponse, TestServer};
+        use uds_http_testserver::{TestResponse, TestServer};
         let td = tempfile::tempdir().unwrap();
         let tree_root = td.path().join("cache");
         let sha = write_policy(&td.path().join("served"), TINY_POLICY.as_bytes());
@@ -1659,7 +1659,7 @@ mod tests {
 
     #[test]
     fn read_fetches_a_missing_file_under_the_cache_tree() {
-        use uds_http::{TestResponse, TestServer};
+        use uds_http_testserver::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("provenance-cache");
         let body = b"served-record-bytes".to_vec();
@@ -1692,7 +1692,7 @@ mod tests {
 
     #[test]
     fn fetch_distinguishes_404_from_a_real_failure() {
-        use uds_http::{TestResponse, TestServer};
+        use uds_http_testserver::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("cache");
 
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn fetch_and_read_reject_and_self_heal_a_corrupt_blob() {
-        use uds_http::{TestResponse, TestServer};
+        use uds_http_testserver::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("cache");
         let body = b"the-correct-payload-bytes".to_vec();
@@ -1799,14 +1799,14 @@ mod tests {
 
     /// A loopback server answering every GET with `body`, counting requests.
     fn serve_always(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        let server = uds_http::TestServer::bind().unwrap();
+        let server = uds_http_testserver::TestServer::bind().unwrap();
         let url = format!("http://127.0.0.1:{}", server.addr().port());
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = hits.clone();
         std::thread::spawn(move || {
             for req in server.incoming() {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = req.respond(uds_http::TestResponse::ok(body.clone()));
+                let _ = req.respond(uds_http_testserver::TestResponse::ok(body.clone()));
             }
         });
         (url, hits)

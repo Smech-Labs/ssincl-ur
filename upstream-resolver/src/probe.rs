@@ -313,7 +313,7 @@ fn head_from_resp(resp: &ureq::Response, exists: bool) -> Head {
 mod tests {
     use super::*;
     use crate::testutil::FakeFetcher;
-    use uds_http::{TestResponse, TestServer};
+    use uds_http_testserver::{TestResponse, TestServer};
 
     fn cfg() -> Config {
         Config::default()

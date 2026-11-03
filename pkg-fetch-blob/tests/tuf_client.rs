@@ -5,7 +5,7 @@
 //!    `repo_server::Repo::publish_layer`.
 //! 2. Read `1.root.json` to use as the operator-supplied trust
 //!    anchor.
-//! 3. Serve the tempdir over HTTP via uds_http::TestServer.
+//! 3. Serve the tempdir over HTTP via uds_http_testserver::TestServer.
 //! 4. Construct `TufClient::with_root_bytes(...)`, refresh, and
 //!    fetch targets. Assert every cross-check (target presence,
 //!    body content, mismatch surface).
@@ -22,7 +22,7 @@ use pkg_format::{
 };
 use repo_server::{PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

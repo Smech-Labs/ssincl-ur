@@ -1,5 +1,5 @@
 //! Requests through a configured proxy, against an in-process
-//! `uds_http::TestServer` standing in for it. One test, because the configured proxy is
+//! `uds_http_testserver::TestServer` standing in for it. One test, because the configured proxy is
 //! process-wide and the steps reconfigure it in turn.
 
 use std::io::Read;
@@ -9,7 +9,7 @@ use std::thread;
 use pkg_fetch_blob::{HttpStore, ProxyConfig, configure_proxy};
 use pkg_install::PayloadStore;
 use sha2::{Digest, Sha256};
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 
 const VARS: &[&str] = &[
     "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",

@@ -1,5 +1,5 @@
 //! Integration tests for `HttpStore` against an in-process
-//! `uds_http::TestServer`. No real network -- the server listens on
+//! `uds_http_testserver::TestServer`. No real network -- the server listens on
 //! 127.0.0.1 on an OS-assigned port. Each test creates a fresh
 //! server, picks the blobs it wants to serve, then makes a single
 //! request through the store under test.
@@ -13,7 +13,7 @@ use std::time::Duration;
 use pkg_fetch_blob::{Error, HttpStore};
 use pkg_install::PayloadStore;
 use sha2::{Digest, Sha256};
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

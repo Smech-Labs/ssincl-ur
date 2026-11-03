@@ -1924,11 +1924,11 @@ mod tests {
     }
 
     fn serve_listing(body: &'static str) -> String {
-        let server = uds_http::TestServer::bind().unwrap();
+        let server = uds_http_testserver::TestServer::bind().unwrap();
         let url = format!("http://{}/", server.addr());
         std::thread::spawn(move || {
             for req in server.incoming() {
-                let _ = req.respond(uds_http::TestResponse::ok(body));
+                let _ = req.respond(uds_http_testserver::TestResponse::ok(body));
             }
         });
         url

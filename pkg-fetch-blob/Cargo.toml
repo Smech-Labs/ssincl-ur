@@ -26,7 +26,7 @@ log = "0.4"
 [dev-dependencies]
 # Test-only: the loopback TCP harness, so the tree has one HTTP parser.
 # Not in the runtime dep graph.
-uds-http = { path = "../uds-http", features = ["testserver"] }
+uds-http-testserver = { path = "../uds-http-testserver" }
 tempfile = { workspace = true }
 # Test-only TUF signing surface.
 pkg-sign = { path = "../pkg-sign" }

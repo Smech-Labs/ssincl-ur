@@ -390,7 +390,7 @@ pub struct StaticServer {
 
 impl StaticServer {
     pub fn new(root: std::path::PathBuf) -> Self {
-        use uds_http::{TestResponse, TestServer};
+        use uds_http_testserver::{TestResponse, TestServer};
         let server = TestServer::bind().expect("bind");
         let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());

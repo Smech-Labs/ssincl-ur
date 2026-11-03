@@ -101,7 +101,7 @@ fn ntfy_stub() -> (String, std::sync::mpsc::Receiver<Posted>) {
 
 /// Serves one ntfy POST per status in `codes`, answering each with it.
 fn ntfy_stub_answering(codes: &[u16]) -> (String, std::sync::mpsc::Receiver<Posted>) {
-    let server = uds_http::TestServer::bind().unwrap();
+    let server = uds_http_testserver::TestServer::bind().unwrap();
     let addr = server.addr();
     let (tx, rx) = std::sync::mpsc::channel();
     let codes = codes.to_vec();
@@ -114,7 +114,7 @@ fn ntfy_stub_answering(codes: &[u16]) -> (String, std::sync::mpsc::Receiver<Post
                 .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
                 .collect();
             let body = req.body_string();
-            let _ = req.respond(uds_http::TestResponse::empty(code));
+            let _ = req.respond(uds_http_testserver::TestResponse::empty(code));
             let _ = tx.send((headers, body));
         }
     });
@@ -165,14 +165,14 @@ fn the_token_comes_from_a_file_or_the_unit_credential() {
 
 #[test]
 fn a_url_repo_is_read_over_http() {
-    let server = uds_http::TestServer::bind().unwrap();
+    let server = uds_http_testserver::TestServer::bind().unwrap();
     let addr = server.addr();
     let json = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
     std::thread::spawn(move || {
         if let Some(req) = server.incoming().next() {
             let ok = req.url() == "/repo/Base/metadata/timestamp.json";
             let status = if ok { 200 } else { 404 };
-            let _ = req.respond(uds_http::TestResponse::new(status, json));
+            let _ = req.respond(uds_http_testserver::TestResponse::new(status, json));
         }
     });
     let dir = tempfile::tempdir().unwrap();
@@ -291,12 +291,12 @@ fn an_unparseable_expires_or_a_404_alerts() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("ALERT [high]") && out.contains("unreadable expires 9999-99-99T99:99:99Z"), "{out}");
 
-    let server = uds_http::TestServer::bind().unwrap();
+    let server = uds_http_testserver::TestServer::bind().unwrap();
     let addr = server.addr();
     std::thread::spawn(move || {
         if let Some(req) = server.incoming().next() {
             let body = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
-            let _ = req.respond(uds_http::TestResponse::new(404, body));
+            let _ = req.respond(uds_http_testserver::TestResponse::new(404, body));
         }
     });
     let url = PathBuf::from(format!("http://{addr}/repo/Base"));

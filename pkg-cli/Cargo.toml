@@ -62,7 +62,7 @@ trycmd = "0.15"
 # In-process HTTP server for the canonical-layout / http install
 # loop integration tests. Not in the runtime dep graph.
 # Test-only: the loopback TCP harness, so the tree has one HTTP parser.
-uds-http = { path = "../uds-http", features = ["testserver"] }
+uds-http-testserver = { path = "../uds-http-testserver" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { workspace = true }
 # Hand-built hostile bundles in tests/offline.rs.

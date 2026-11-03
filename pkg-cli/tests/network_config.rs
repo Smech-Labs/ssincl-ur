@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 
 mod support;
 use support::pkg_bin;

@@ -4053,7 +4053,7 @@ impl StubUpstream {
     }
 
     fn chain(roots: Vec<Vec<u8>>) -> Self {
-        let server = uds_http::TestServer::bind().expect("bind");
+        let server = uds_http_testserver::TestServer::bind().expect("bind");
         let addr = server.addr();
         let base_url = format!("http://{}:{}/", addr.ip(), addr.port());
         let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -4071,9 +4071,9 @@ impl StubUpstream {
                             .and_then(|v| v.parse::<usize>().ok())
                             .and_then(|v| roots.get(v.checked_sub(1)?));
                         let _ = if let Some(bytes) = hit {
-                            req.respond(uds_http::TestResponse::new(200, bytes.clone()))
+                            req.respond(uds_http_testserver::TestResponse::new(200, bytes.clone()))
                         } else {
-                            req.respond(uds_http::TestResponse::empty(404))
+                            req.respond(uds_http_testserver::TestResponse::empty(404))
                         };
                     }
                     Ok(None) => continue,

@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use tempfile::tempdir;
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 use upstream_watcher::{SourceKind, WatchConfig, poll_once};
 
 const RELEASE_OK: &str = r#"{

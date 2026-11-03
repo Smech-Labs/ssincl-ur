@@ -1480,7 +1480,7 @@ mod tests {
 
     /// Serves `roots` as `metadata/<v>.root.json` and 404s anything else.
     fn serve_roots(roots: Vec<Vec<u8>>) -> String {
-        let server = uds_http::TestServer::bind().unwrap();
+        let server = uds_http_testserver::TestServer::bind().unwrap();
         let base_url = format!("http://{}", server.addr());
         std::thread::spawn(move || {
             for req in server.incoming() {
@@ -1491,8 +1491,8 @@ mod tests {
                     .and_then(|v| v.parse::<usize>().ok())
                     .and_then(|v| roots.get(v.wrapping_sub(1)).cloned());
                 let _ = match body {
-                    Some(b) => req.respond(uds_http::TestResponse::ok(b)),
-                    None => req.respond(uds_http::TestResponse::empty(404)),
+                    Some(b) => req.respond(uds_http_testserver::TestResponse::ok(b)),
+                    None => req.respond(uds_http_testserver::TestResponse::empty(404)),
                 };
             }
         });

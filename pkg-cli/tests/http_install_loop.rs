@@ -19,7 +19,7 @@ use pkg_cli::common::{payload_store_for, repo};
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
 use support::{build_payload, manifest_with_one_file, sha256_hex, write_manifest_canonical};
-use uds_http::{TestResponse, TestServer};
+use uds_http_testserver::{TestResponse, TestServer};
 
 /// Tiny in-process HTTP server that serves a fixed map of routes.
 struct StubServer {

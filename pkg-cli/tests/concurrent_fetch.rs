@@ -35,7 +35,7 @@ struct RendezvousServer {
 
 impl RendezvousServer {
     fn new(root: PathBuf) -> Self {
-        let server = uds_http::TestServer::bind().expect("bind");
+        let server = uds_http_testserver::TestServer::bind().expect("bind");
         let base_url = format!("http://{}", server.addr());
         let seen: Arc<(Mutex<Seen>, Condvar)> = Arc::default();
         let shared = seen.clone();
@@ -68,8 +68,8 @@ impl RendezvousServer {
                         }
                     }
                     let _ = match std::fs::read(root.join(&rel)) {
-                        Ok(b) => req.respond(uds_http::TestResponse::ok(b)),
-                        Err(_) => req.respond(uds_http::TestResponse::empty(404)),
+                        Ok(b) => req.respond(uds_http_testserver::TestResponse::ok(b)),
+                        Err(_) => req.respond(uds_http_testserver::TestResponse::empty(404)),
                     };
                 });
             }

@@ -12,11 +12,11 @@ const CONNECTIONS: usize = 6;
 #[test]
 fn the_test_server_answers_every_concurrent_keep_alive_connection() {
     for round in 0..ROUNDS {
-        let server = uds_http::TestServer::bind().unwrap();
+        let server = uds_http_testserver::TestServer::bind().unwrap();
         let addr = server.addr();
         std::thread::spawn(move || {
             for req in server.incoming() {
-                let _ = req.respond(uds_http::TestResponse::ok("ok"));
+                let _ = req.respond(uds_http_testserver::TestResponse::ok("ok"));
             }
         });
         let conns: Vec<TcpStream> = (0..CONNECTIONS)
