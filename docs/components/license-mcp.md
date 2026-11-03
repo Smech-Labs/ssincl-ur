@@ -354,7 +354,7 @@ the same dual-surface-over-one-journal split designer uses
 data-dir argument: it opens the journal from the fixed deployment layout
 and exposes a small RBAC-gated HTTP API over a Unix socket
 (`/run/license-api/license-api.sock`) that `dispatch-web` proxies at
-`/license/v1/*` for the corpus-review SPA. It is sync `tiny_http`, no
+`/license/v1/*` for the corpus-review SPA. It is sync `uds-http`, no
 async runtime, mirroring `designer-api`. At startup a missing
 `/var/lib/dispatcher/license/reference` prints a warning and serves on the bundled
 templates (run `license-api seed-reference`); any other error reading it

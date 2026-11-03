@@ -536,8 +536,8 @@ opaque byte streams.
   (approve/reject proposals, resolve blocks, resolve license verdicts).
   Authorization is enforced by the upstream service against the
   forwarded token's role; dispatch-web adds no privilege of its own and
-  injects no Viewer token on these routes. The upstream tiny_http apis
-  buffer a request body before checking the token, so on these routes,
+  injects no Viewer token on these routes. The upstream `*-api`
+  services buffer a request body before checking the token, so on these routes,
   and on `/cve/v1/*` and `/malware/v1/*`, dispatch-web reads the body
   first: over 16 MiB is 413 (unread when the length is declared), not
   complete within 30 s is 408, and it is forwarded with a

@@ -195,7 +195,7 @@ trust-on-first-use with no user in the loop. See
 
 ## Testing
 
-In-process `tiny_http` servers in `tests/http_store.rs` (happy path,
+In-process `uds-http` test servers in `tests/http_store.rs` (happy path,
 tamper, truncation, 404/500, oversize, retry and backoff, `fetch_to`
 atomicity) and `tests/tuf_client.rs` (chain verify, rotation, expiry,
 rollback floors, consistent snapshots, the metadata cache, archive and

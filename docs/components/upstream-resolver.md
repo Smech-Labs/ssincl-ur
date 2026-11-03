@@ -225,7 +225,7 @@ The crate ships a second binary, the human/automation-facing twin over
 the same `core::Engine` -- the dual-surface-over-one-core split
 `designer` and `license-mcp` use. `upstream-resolver-api serve
 <data-dir>` exposes `/upstream/v1/*` over a Unix socket
-(`<data-dir>/state/upstream-resolver-api.sock`), sync `tiny_http`, no
+(`<data-dir>/state/upstream-resolver-api.sock`), sync `uds-http`, no
 async runtime, mirroring `designer-api`. Authorization uses the shared
 `dispatch-token` crate (PASETO verify + role) behind `uds-http`'s
 `guard`, and request bodies go through `uds-http`'s `read_body`
@@ -321,7 +321,8 @@ argument), NOT under `data/designer/`.
   `upstream-watcher` use; no new supply-chain surface.
 - `pgp` 0.14 (rpgp, pure Rust) -- detached-signature issuer extraction +
   public-key parse / minimize / re-armor. Same dep `pkg-fetch` carries.
-- `tiny_http` 0.12 -- the sync HTTP/UDS server, mirroring `designer-api`.
+- `uds-http` -- the sync HTTP/UDS server harness, the request gate
+  and the body reader, mirroring `designer-api`.
 - `dispatch-token` + `autobuilder-api` -- PASETO verify + `Role` for the
   HTTP gate.
 - `serde` / `serde_json` / `toml` / `thiserror` / `hex` from the

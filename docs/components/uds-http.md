@@ -2,7 +2,7 @@
 
 **Layer:** Foundational utility
 **Sizing:** S (~1w)
-**Status:** Implemented (extracted 2026-06-06). All consumers below are migrated; socket activation since 2026-09-01; 2026-09-26 review worked 2026-09-27.
+**Status:** Implemented (extracted 2026-06-06). All consumers below are migrated; socket activation since 2026-09-01; 2026-09-26 review worked 2026-09-27; serves its own requests since 0.0.117, when tiny_http left the workspace.
 
 ## Purpose
 
@@ -11,7 +11,7 @@ the operator-plane services (dispatcher API, designer-api,
 license-api, cve-api, malware-api, upstream-resolver). Before this
 crate, the client framing (status line, headers, Content-Length and
 chunked decode) existed in designer and dispatch-cli, and the
-4-worker tiny_http serve harness existed in designer-api,
+4-worker serve harness existed in designer-api,
 license-api, and upstream-resolver (see
 [`design/foundations.md`](../design/foundations.md)).
 
@@ -42,16 +42,31 @@ pub struct Response { pub status: u16, pub headers: Vec<(String, String)>, pub b
 pub const DEFAULT_MAX_BODY: usize;      // 64 MiB
 pub const DEFAULT_TIMEOUT: Duration;    // 30 s
 
-/// Server: N-worker accept loop over tiny_http with per-request
-/// panic isolation (a handler panic returns 500 and the worker
-/// survives). This crate owns the workspace tiny_http pin and
-/// re-exports it as `uds_http::tiny_http`.
+/// Server: N-worker accept loop, one request per connection, with
+/// per-request panic isolation (a handler panic returns 500 and the
+/// worker survives). Request heads are parsed with `httparse`; this
+/// crate frames bodies itself and owns the `httparse` dependency.
 pub fn serve_unix(
     socket: &Path,
     workers: usize,
-    handle: impl Fn(&mut tiny_http::Request) -> HttpResponse + Send + Sync + 'static,
+    handle: impl Fn(&mut Request<'_>) -> HttpResponse + Send + Sync + 'static,
 ) -> Result<ServerHandle, Error>;
 pub struct HttpResponse { pub status: u16, pub content_type: String, pub body: Vec<u8> }
+
+/// What a handler receives. Header names keep their wire case;
+/// `header()` matches case-insensitively and returns the first.
+pub struct Request<'a>;
+impl Request<'_> {
+    pub fn method(&self) -> &str;
+    pub fn url(&self) -> &str;
+    pub fn header(&self, name: &str) -> Option<&str>;
+    pub fn headers(&self) -> &[(String, String)];
+    /// The body, framed by Content-Length or chunked decode.
+    pub fn as_reader(&mut self) -> &mut dyn Read;
+}
+pub const MAX_HEAD: usize;              // 16 KiB
+pub const MAX_BODY: u64;                // 64 MiB
+
 /// `join` blocks until the workers exit; `shutdown` unblocks them
 /// and joins.
 pub struct ServerHandle;
@@ -67,7 +82,7 @@ pub fn guard<C, E: Display>(
     verify: impl FnOnce(&str) -> Result<C, E>,
     permit: impl FnOnce(&C) -> Result<(), String>,
 ) -> Result<C, Refusal>;
-pub fn authorization(request: &tiny_http::Request) -> Option<String>;
+pub fn authorization(request: &Request<'_>) -> Option<String>;
 pub fn read_body(reader: impl Read, cap: u64) -> Result<String, Refusal>;
 pub fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str>;
 pub fn query_param_decoded(query: &str, key: &str) -> Option<String>;
@@ -98,6 +113,32 @@ pub mod cli {
 pub mod fuzz {
     pub fn response(input: &[u8], max_body: usize) -> Result<Response, Error>;
     pub fn sse_events(input: &[u8], max_body: usize) -> Result<Vec<String>, Error>;
+    /// Method, url and headers a served connection would see, or None
+    /// while the head is still incomplete.
+    pub fn request_head(input: &[u8])
+        -> Result<Option<(String, String, Vec<(String, String)>)>, Error>;
+    pub fn request_body(input: &[u8], max_body: usize) -> Result<Vec<u8>, Error>;
+}
+
+/// Only with the `testserver` feature, which no shipped build should
+/// enable: a loopback TCP server for other crates' tests, so the tree
+/// keeps one HTTP request parser. Keep-alive, one thread per
+/// connection, requests delivered over a channel so a held request
+/// blocks only its own connection.
+pub mod testserver {
+    pub struct TestServer;
+    impl TestServer {
+        pub fn bind() -> std::io::Result<TestServer>;
+        pub fn addr(&self) -> SocketAddr;
+        pub fn next_request_timeout(&self, d: Duration)
+            -> Result<Option<TestRequest>, RecvTimeoutError>;
+        pub fn incoming(&self) -> impl Iterator<Item = TestRequest> + '_;
+    }
+    /// method / url / header / headers / body / body_string, answered
+    /// with `respond`.
+    pub struct TestRequest;
+    /// `new` / `ok` / `empty`, then `with_header` / `with_status`.
+    pub struct TestResponse;
 }
 ```
 
@@ -173,8 +214,10 @@ path reported in errors. This is what lets a socket carry the
   upstream-resolver-api. designer-api still carries its own gate.
 - `listener_from_env` only: dispatcher (its client socket).
 - Not a consumer: dispatch-web (async hyper stack stays). Its proxy
-  to the tiny_http apis caps and times out the request body, since
-  the apis buffer it before checking the token.
+  to the `*-api` services caps and times out the request body, since
+  they buffer it before checking the token.
+- `testserver` (dev-only): pkg-cli, pkg-fetch-blob, repo-server,
+  upstream-watcher, upstream-resolver, dispatcher.
 
 ## Constraints
 
@@ -184,13 +227,21 @@ path reported in errors. This is what lets a socket carry the
   unbounded `vec![0; content_length]` finding from the scan.
 - `unsafe` is denied crate-wide, with one allow: adopting the
   activation fd (`FromRawFd` has no safe form).
-- External deps: tiny_http (server side only), deploy-env (cli). The
-  client side is std-only.
-- Known limit: the server side keeps tiny_http's request parsing,
-  which has no cap on the request line or header count and no read
-  deadline. A local socket-group member can exhaust a daemon's memory
-  or threads before any token check. Replacing it waits on a
-  body-capped `serve_unix` handler signature.
+- External deps: httparse (server head parsing only), deploy-env
+  (cli). The client side is std-only.
+- Server framing is capped and deadlined: 16 KiB of request head, 64
+  header lines, a 1 KiB chunk-size line, a 64 MiB body backstop, 30 s
+  read and write deadlines, and a fixed worker pool rather than a
+  thread per connection. This closed the 2026-09-27 finding that a
+  local socket-group member could exhaust a daemon's memory or threads
+  before any token check. A per-server body cap as a `serve_unix`
+  argument is still open.
+- Ambiguous framing is refused with 400 before the handler runs: a
+  `Transfer-Encoding` that is not exactly `chunked`,
+  `Transfer-Encoding` beside `Content-Length`, a `Content-Length` that
+  is not all ASCII digits, and conflicting `Content-Length` headers.
+- The `testserver` feature is for other crates' tests only. It must
+  not reach a shipped build; see the note in Testing.
 
 ## Testing
 
@@ -199,8 +250,25 @@ chunk extensions and trailers, oversized body fails closed, torn and
 malformed heads, the exact N/N+1 boundary of every framing cap, SSE
 event framing including multi-line data fields, request-head
 validation, server panic isolation (handler panics -> 500 + next
-request served). The request helpers are unit-tested in-crate,
+request served). `tests/concurrency.rs` covers the shape that starved
+under tiny_http -- 50 rounds of 6 simultaneous connections against 2
+workers -- plus a connection that sends nothing and three
+smuggling-shaped requests the handler must never see.
+The request parser is unit-tested in `src/request.rs`: an oversized
+head refused rather than buffered, a header value that cannot smuggle a
+newline, every framing refusal above, chunk extensions and early ends,
+an absurd Content-Length that reserves no more than the backstop, and
+two proptests asserting the head parser never panics on arbitrary
+bytes. The request helpers are unit-tested in-crate,
 including the read_body cap boundary, every `%XX` byte in both cases,
 and an encodeURIComponent round-trip proptest. Socket activation is tested against the real
 `systemd-socket-activate`. Fuzzing: test-fuzz harnesses
-`uds-http-response-parse` and `uds-http-sse-parse`.
+`uds-http-response-parse` and `uds-http-sse-parse`;
+`fuzz::request_head` and `fuzz::request_body` are exposed for a
+request-side harness that is not written yet.
+
+Note on the `testserver` feature: rust_plan unions `[dev-dependencies]`
+feature requests into the recipe, so it currently files
+`features = ["testserver"]` on `rust-uds-http` even though cargo's
+resolver 2 excludes dev-dependency features from a non-test build.
+Until that is fixed the shipped rustlib carries the loopback harness.

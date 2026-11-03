@@ -44,7 +44,7 @@ same rule -- correct today, free to drift tomorrow.
    change" means "split".
 3. **Each shared external dependency has exactly one owning crate**
    where a foundation crate exists for it (`object` -> `elf-read`,
-   `tiny_http` -> `uds-http`); otherwise it is pinned in
+   `httparse` -> `uds-http`); otherwise it is pinned in
    `[workspace.dependencies]` and inherited.
 4. **Consumers delete their copies on migration.** A migration that
    leaves the old implementation behind "for safety" has not
@@ -102,10 +102,11 @@ HTTP/1.1 over Unix domain sockets, synchronous, both directions:
 - **Client:** request write, status/header parse, Content-Length
   and chunked body decode, SSE data-field framing. Replaces
   designer/src/transport.rs, dispatch-cli/src/http.rs (+ sse.rs).
-- **Server harness:** the N-worker accept loop over `tiny_http`
-  with panic-isolation per request (the designer serve_unix
-  pattern). Replaces the copies in designer-api, license-api,
-  upstream-resolver. Owns the workspace `tiny_http` pin.
+- **Server harness:** the N-worker accept loop, one request per
+  connection, with panic-isolation per request (the designer
+  serve_unix pattern). Parses request heads with `httparse` and
+  frames bodies itself. Replaces the copies in designer-api,
+  license-api, upstream-resolver. Owns the `httparse` dependency.
 
 Deliberate non-consumer: dispatch-web's async proxy stays on
 hyper/tokio -- it is a real HTTP stack already, and a sync crate
@@ -192,8 +193,8 @@ that would make extraction cheaper than the copies.
 
 External deps declared per-crate today move to
 `[workspace.dependencies]` and are inherited: `ureq` (5 copies),
-`rusqlite` (3), `ulid` (3), `tempfile`, `toml_edit`, `tiny_http`
-(until uds-http owns it), `object` (until elf-read owns it).
+`rusqlite` (3), `ulid` (3), `tempfile`, `toml_edit`, `object`
+(until elf-read owns it).
 Version policy decisions happen once, in one file.
 
 ## Deliberately not extracted (and why)
