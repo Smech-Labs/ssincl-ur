@@ -6062,6 +6062,22 @@ async fn package_test_next_hands_a_tester_due_builds_and_holds_them() {
     let (_, body) = itest_get(&fx, uri, &lab2).await;
     let other: autobuilder_api::PackageTestNext = serde_json::from_slice(&body).unwrap();
     assert_eq!(other.subjects[0].reason, autobuilder_api::PackageTestReason::Confirm);
+
+    let viewer = mint_token(Role::Viewer);
+    let (status, body) = itest_get(&fx, "/api/v1/package-tests/packages?registry=test", &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows: Vec<autobuilder_api::PackageTestPackageResults> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].name.as_str(), rows[0].results.len()), ("jq", 1));
+    assert!(rows[0].results[0].current && !rows[0].results[0].passed, "lab-1's newest is the failure");
+    let (_, body) = itest_get(&fx, "/api/v1/package-tests/packages?registry=base", &viewer).await;
+    assert_eq!(&body[..], b"[]");
+    let (_, body) = itest_get(&fx, "/api/v1/package-tests/summary", &viewer).await;
+    let sum: autobuilder_api::PackageTestSummary = serde_json::from_slice(&body).unwrap();
+    assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (1, 1, 1, 0));
+    assert_eq!(sum.library_revision, Some("a".repeat(40)));
+    let (status, _) = itest_get(&fx, "/api/v1/package-tests/summary", &lab1).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing but next");
 }
 
 #[tokio::test]
@@ -6368,6 +6384,8 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/package-tests/runs/r1", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/package-tests/runs/r1/artifacts/a", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/package-tests/next", None, Role::Tester, Role::Viewer),
+    ("GET", "/api/v1/package-tests/packages", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/package-tests/summary", None, Role::Viewer, Role::Signer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {

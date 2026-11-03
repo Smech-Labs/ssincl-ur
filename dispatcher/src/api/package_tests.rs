@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use autobuilder_api::{
     ERR_BAD_REQUEST, ERR_CONFLICT, ERR_INTERNAL, ImageTestIngestResponse, PackageTestNext,
     PackageTestNextLibrary, PackageTestNextSubject, PackageTestReport, PackageTestRun,
-    PackageTestRunSummary, Role, TokenClaims,
+    PackageTestPackageResults, PackageTestRunSummary, PackageTestSummary, Role, TokenClaims,
 };
 use axum::{
     Json, Router,
@@ -30,6 +30,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/package-tests/runs/{run_id}", get(get_run))
         .route("/api/v1/package-tests/runs/{run_id}/artifacts/{name}", get(get_artifact))
         .route("/api/v1/package-tests/next", get(get_next))
+        .route("/api/v1/package-tests/packages", get(list_packages))
+        .route("/api/v1/package-tests/summary", get(get_summary))
 }
 
 pub(super) fn blob_store(app: &AppState) -> BlobStore {
@@ -339,4 +341,50 @@ async fn get_next(
         },
         subjects,
     }))
+}
+
+async fn rows(app: &AppState) -> Result<(Vec<PackageTestPackageResults>, Vec<crate::state::PackageTestRunRecord>), ApiErr> {
+    let universe = subjects(app).await?;
+    let store = app.store.clone();
+    let loaded = app.package_tests.library.current();
+    tokio::task::spawn_blocking(move || {
+        let runs = store.package_test_runs(None)?;
+        let rows = package_tests::package_rows(&universe, &runs, loaded.as_ref().map(|l| &l.index));
+        Ok::<_, crate::Error>((rows, runs))
+    })
+    .await
+    .map_err(|e| internal(format!("package rows: {e}")))?
+    .map_err(ApiErr::from)
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PackagesQuery {
+    registry: Option<String>,
+    limit: Option<usize>,
+}
+
+/// GET /api/v1/package-tests/packages
+async fn list_packages(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PackagesQuery>,
+) -> Result<Json<Vec<PackageTestPackageResults>>, ApiErr> {
+    require_role(&app, &headers, Role::Viewer)?;
+    let (mut out, _) = rows(&app).await?;
+    if let Some(reg) = &q.registry {
+        out.retain(|r| &r.registry == reg);
+    }
+    out.truncate(q.limit.unwrap_or(10_000).clamp(1, 100_000));
+    Ok(Json(out))
+}
+
+/// GET /api/v1/package-tests/summary
+async fn get_summary(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<PackageTestSummary>, ApiErr> {
+    require_role(&app, &headers, Role::Viewer)?;
+    let (rows, runs) = rows(&app).await?;
+    let loaded = app.package_tests.library.current();
+    Ok(Json(package_tests::overall(&rows, &runs, loaded.as_deref())))
 }

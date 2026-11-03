@@ -844,6 +844,90 @@ fn shuffle<T>(items: &mut [T], seed: u64) {
     }
 }
 
+// -- The reads over the results. --
+
+/// Per realizing-repo build, each host's newest current result, or its
+/// newest when none is current. With no index nothing is current.
+pub fn package_rows(
+    universe: &[Subject],
+    runs: &[PackageTestRunRecord],
+    index: Option<&LibraryIndex>,
+) -> Vec<autobuilder_api::PackageTestPackageResults> {
+    let mut by_record: BTreeMap<&str, Vec<&PackageTestRunRecord>> = BTreeMap::new();
+    for r in runs.iter().filter(|r| r.closure.is_none()) {
+        by_record.entry(r.record.as_str()).or_default().push(r);
+    }
+    let mut out: Vec<autobuilder_api::PackageTestPackageResults> = universe
+        .iter()
+        .map(|s| {
+            let target = index.map_or(DEFAULT_TARGET, |i| i.target(&s.name)).to_string();
+            let digest = index.map(|i| i.tests_digest(&s.name));
+            let is_current = |r: &PackageTestRunRecord| {
+                digest.as_deref() == Some(r.tests_digest.as_str())
+                    && crate::image_tests::kind_token(r.environment_kind) == target
+            };
+            let mut per_host: BTreeMap<&str, &PackageTestRunRecord> = BTreeMap::new();
+            for r in by_record.get(s.record.as_str()).map_or(&[][..], Vec::as_slice) {
+                let better = per_host.get(r.host.as_str()).is_none_or(|cur| {
+                    (is_current(r), order_key(r)) > (is_current(cur), order_key(cur))
+                });
+                if better {
+                    per_host.insert(r.host.as_str(), r);
+                }
+            }
+            autobuilder_api::PackageTestPackageResults {
+                name: s.name.clone(),
+                version: s.version.clone(),
+                release: s.release,
+                arch: s.arch.clone(),
+                record: s.record.clone(),
+                registry: s.registry.clone(),
+                results: per_host
+                    .values()
+                    .map(|r| autobuilder_api::PackageTestHostResult {
+                        host: r.host.clone(),
+                        environment: r.environment.clone(),
+                        environment_kind: r.environment_kind,
+                        run_id: r.run_id.clone(),
+                        finished_at: r.finished_at.clone(),
+                        tests_digest: r.tests_digest.clone(),
+                        counts: r.counts,
+                        passed: passed(&r.counts),
+                        current: is_current(r),
+                    })
+                    .collect(),
+                target,
+                tests_digest: digest,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.name, &a.registry).cmp(&(&b.name, &b.registry)));
+    out
+}
+
+pub fn overall(
+    rows: &[autobuilder_api::PackageTestPackageResults],
+    runs: &[PackageTestRunRecord],
+    loaded: Option<&LoadedIndex>,
+) -> autobuilder_api::PackageTestSummary {
+    let newest_current_fails = |row: &autobuilder_api::PackageTestPackageResults| {
+        runs.iter()
+            .filter(|r| r.record == row.record && r.closure.is_none())
+            .filter(|r| row.results.iter().any(|h| h.run_id == r.run_id && h.current))
+            .max_by(|a, b| order_key(a).cmp(&order_key(b)))
+            .is_some_and(|r| !passed(&r.counts))
+    };
+    let tested = rows.iter().filter(|r| !r.results.is_empty()).count() as u32;
+    autobuilder_api::PackageTestSummary {
+        tested,
+        current: rows.iter().filter(|r| r.results.iter().any(|h| h.current)).count() as u32,
+        failing: rows.iter().filter(|r| newest_current_fails(r)).count() as u32,
+        untested: rows.len() as u32 - tested,
+        library_revision: loaded.map(|l| l.index.revision.clone()),
+        library_index_sha256: loaded.map(|l| l.index_sha256.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,6 +1384,40 @@ mod tests {
         cfg.repos_url = "http://mirror.lan/repo/".into();
         assert_eq!(repo_url(&cfg, repos, &root, "x"), "http://mirror.lan/repo/Sandcastle/Base/");
         assert_eq!(utc_at(NOW), "2026-11-03T00:00:00Z");
+    }
+
+    #[test]
+    fn package_rows_show_each_hosts_current_result_and_the_totals_count_builds() {
+        let index = parse_index(&index_json('a')).unwrap();
+        let cpio = subject("cpio", '1', "base");
+        let zstd = subject("zstd", '2', "common");
+        let make = subject("make", '3', "common");
+        let mut old = result(&cpio, &index, "lab-1", NOW - 10, true, 1);
+        old.tests_digest = "0".repeat(64);
+        let runs = vec![
+            result(&cpio, &index, "lab-1", NOW - 100, false, 2),
+            old,
+            result(&cpio, &index, "lab-2", NOW - 50, true, 3),
+            result(&zstd, &index, "lab-1", NOW - 50, true, 4),
+        ];
+        let mut stale_zstd = runs[3].clone();
+        stale_zstd.tests_digest = "0".repeat(64);
+        let rows = package_rows(&[cpio.clone(), zstd.clone(), make.clone()], &runs, Some(&index));
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["cpio", "make", "zstd"]);
+        let c = &rows[0];
+        assert_eq!(c.results.len(), 2);
+        assert!(c.results[0].current && !c.results[0].passed, "lab-1's current result beats its newer stale one");
+        assert!(c.results[1].passed && c.results[1].current);
+        assert!(rows[1].results.is_empty());
+
+        let loaded = LoadedIndex { index: index.clone(), index_sha256: "5".repeat(64), fetched_at: "t".into() };
+        let sum = overall(&rows, &runs, Some(&loaded));
+        assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (2, 2, 0, 1), "lab-2's pass is newer");
+        assert_eq!(sum.library_revision, Some("a".repeat(40)));
+
+        let rows = package_rows(&[zstd], &[stale_zstd], None);
+        assert!(!rows[0].results[0].current && rows[0].tests_digest.is_none());
+        assert_eq!(overall(&rows, &[], None).library_revision, None);
     }
 
 }
