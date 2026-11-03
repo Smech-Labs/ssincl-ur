@@ -1,9 +1,11 @@
-//! A loopback TCP server for other crates' tests, behind the
-//! `testserver` feature and never enabled in a shipped build.
+//! A loopback TCP server for other crates' tests.
 //!
-//! It lives here, in the UDS crate, so the tree has one HTTP request
-//! parser rather than two: these tests drive the same head parsing and
-//! framing the `*-api` daemons serve.
+//! It drives `uds-http`'s request parser rather than carrying one of
+//! its own, so the tree has a single HTTP request parser: these tests
+//! exercise the same head parsing and framing the `*-api` daemons
+//! serve. It is a separate crate, not a feature of `uds-http`, because
+//! a feature requested from `[dev-dependencies]` is unioned into the
+//! library a shipped build links.
 //!
 //! Unlike the real harness this one keeps a connection alive, because
 //! tests assert that a pooling client reuses one. Each connection is
@@ -19,7 +21,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
-use crate::request;
+use uds_http::Request;
 
 pub struct TestServer {
     addr: SocketAddr,
@@ -73,25 +75,25 @@ fn serve_connection(stream: TcpStream, tx: Sender<TestRequest>) {
     let mut reader = BufReader::new(peer);
     let mut writer = stream;
     loop {
-        let head = match request::read_head(&mut reader) {
-            Ok(Some(head)) => head,
-            // A clean close, or a peer that broke framing: either way
-            // this connection is done.
-            Ok(None) | Err(_) => return,
-        };
-        let method = head.method.clone();
-        let url = head.url.clone();
-        let headers = head.headers.clone();
-        let wants_close = headers
-            .iter()
-            .any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close"));
-        let mut body = Vec::new();
-        {
-            let mut parsed = request::request(head, &mut reader);
+        let (method, url, headers, body) = {
+            let mut parsed = match Request::read_from(&mut reader) {
+                Ok(Some(parsed)) => parsed,
+                // A clean close, or a peer that broke framing: either
+                // way this connection is done.
+                Ok(None) | Err(_) => return,
+            };
+            let method = parsed.method().to_string();
+            let url = parsed.url().to_string();
+            let headers = parsed.headers().to_vec();
+            let mut body = Vec::new();
             if std::io::Read::read_to_end(parsed.as_reader(), &mut body).is_err() {
                 return;
             }
-        }
+            (method, url, headers, body)
+        };
+        let wants_close = headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close"));
         let (reply, answer) = channel();
         let request = TestRequest {
             method: method.clone(),
