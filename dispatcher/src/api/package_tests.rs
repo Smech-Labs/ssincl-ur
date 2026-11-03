@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 use autobuilder_api::{
-    ERR_BAD_REQUEST, ERR_CONFLICT, ImageTestIngestResponse, PackageTestReport, PackageTestRun,
+    ERR_BAD_REQUEST, ERR_CONFLICT, ERR_INTERNAL, ImageTestIngestResponse, PackageTestNext,
+    PackageTestNextLibrary, PackageTestNextSubject, PackageTestReport, PackageTestRun,
     PackageTestRunSummary, Role, TokenClaims,
 };
 use axum::{
@@ -17,7 +18,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::image_tests::{artifact_response, internal, not_found};
+use super::image_tests::{artifact_response, internal, not_found, require_tester};
 use super::{ApiErr, AppState, audit_action, require_role};
 use crate::image_tests::{self, BlobStore, BuildLocation};
 use crate::package_tests;
@@ -28,6 +29,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/package-tests/runs", get(list_runs))
         .route("/api/v1/package-tests/runs/{run_id}", get(get_run))
         .route("/api/v1/package-tests/runs/{run_id}/artifacts/{name}", get(get_artifact))
+        .route("/api/v1/package-tests/next", get(get_next))
 }
 
 pub(super) fn blob_store(app: &AppState) -> BlobStore {
@@ -64,6 +66,7 @@ pub(super) async fn ingest(
     let status = match app.store.insert_package_test_run(&run, &report_json, &report.package.inputs, &artifacts)? {
         ImageTestInsert::Inserted => {
             audit_action(app, claims, "package-test-publish", &format!("package-test/{run_id}"));
+            app.package_tests.release(&report.package.record, report.package.closure.as_deref());
             StatusCode::CREATED
         }
         ImageTestInsert::Identical => StatusCode::OK,
@@ -199,4 +202,141 @@ async fn get_artifact(
         .await
         .map_err(|_| not_found(format!("artifact '{name}' of run {run_id} has not been uploaded")))?;
     Ok(artifact_response(&artifact, file))
+}
+
+/// The realizing repos, with the registry each realizes and its URL.
+pub(super) fn repo_roots(app: &AppState) -> Vec<package_tests::RepoRoot> {
+    let repos_dir = app.state_dir.parent().map_or_else(|| app.state_dir.join("repos"), |p| p.join("repos"));
+    let cfg = &app.package_tests.config;
+    app.topology()
+        .stage_repos
+        .iter()
+        .filter_map(|r| {
+            let registry = r.realizes.clone()?;
+            Some(package_tests::RepoRoot {
+                url: package_tests::repo_url(cfg, &repos_dir, &r.root, &r.name),
+                root: r.root.clone(),
+                registry,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn subjects(app: &AppState) -> Result<Vec<package_tests::Subject>, ApiErr> {
+    let roots = repo_roots(app);
+    let state = app.package_tests.clone();
+    tokio::task::spawn_blocking(move || state.cached_subjects(&roots))
+        .await
+        .map_err(|e| internal(format!("enumerate pinned builds: {e}")))
+}
+
+fn unavailable(message: String) -> ApiErr {
+    ApiErr::new(StatusCode::SERVICE_UNAVAILABLE, ERR_INTERNAL, message)
+}
+
+/// The verified index `next` schedules from, or why there is none.
+pub(super) fn library(app: &AppState) -> Result<std::sync::Arc<package_tests::LoadedIndex>, ApiErr> {
+    let missing = app.package_tests.config.missing_library_keys();
+    if !missing.is_empty() {
+        return Err(unavailable(format!(
+            "package tests have no test library: [package_tests] {} not set in dispatch.toml",
+            missing.join(" and ")
+        )));
+    }
+    app.package_tests.library.current().ok_or_else(|| {
+        unavailable(format!(
+            "no test library index has verified yet{}",
+            app.package_tests.library.last_error().map_or_else(String::new, |e| format!(": {e}"))
+        ))
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NextQuery {
+    count: Option<usize>,
+    targets: Option<String>,
+    arch: Option<String>,
+    harness: Option<u32>,
+    max_secs: Option<u64>,
+}
+
+/// GET /api/v1/package-tests/next
+async fn get_next(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<NextQuery>,
+) -> Result<Json<PackageTestNext>, ApiErr> {
+    let claims = require_tester(&app, &headers)?;
+    let count = q.count.unwrap_or(8);
+    if !(1..=100).contains(&count) {
+        return Err(ApiErr::bad_request(format!("count {count} is not between 1 and 100")));
+    }
+    if q.max_secs == Some(0) {
+        return Err(ApiErr::bad_request("max_secs must be at least 1"));
+    }
+    let targets: Vec<String> = q
+        .targets
+        .as_deref()
+        .unwrap_or(package_tests::DEFAULT_TARGET)
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return Err(ApiErr::bad_request("targets names no target class"));
+    }
+    let loaded = library(&app)?;
+    let universe = subjects(&app).await?;
+    let store = app.store.clone();
+    let state = app.package_tests.clone();
+    let host = claims.sub.clone();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let seed = ulid::Ulid::new().random() as u64;
+    let index = loaded.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        let runs = store.package_test_runs(None)?;
+        let inputs = |run_id: &str| store.package_test_inputs(run_id).unwrap_or_default();
+        let ask = package_tests::NextAsk {
+            host: &host,
+            now,
+            count,
+            targets: &targets,
+            arch: q.arch.as_deref(),
+            harness: q.harness.unwrap_or(1),
+            max_secs: q.max_secs.unwrap_or(u64::MAX),
+            seed,
+        };
+        let policy = package_tests::NextPolicy::from_config(&state.config);
+        let mut holds = state.holds.lock().unwrap_or_else(|e| e.into_inner());
+        let mut budgets = state.budgets.lock().unwrap_or_else(|e| e.into_inner());
+        Ok::<_, crate::Error>(package_tests::pick_next(
+            &universe, &runs, &inputs, &index.index, &mut holds, &mut budgets, &ask, &policy,
+        ))
+    })
+    .await
+    .map_err(|e| internal(format!("next: {e}")))??;
+    let subjects = picked
+        .into_iter()
+        .map(|p| PackageTestNextSubject {
+            record: p.subject.record,
+            name: p.subject.name,
+            version: p.subject.version,
+            release: p.subject.release,
+            arch: p.subject.arch,
+            closure: None,
+            repo: p.subject.repo,
+            reason: p.reason,
+            target: p.target,
+            tests_digest: p.tests_digest,
+            estimated_secs: p.estimated_secs,
+            hold_until: package_tests::utc_at(p.hold_until),
+        })
+        .collect();
+    Ok(Json(PackageTestNext {
+        library: PackageTestNextLibrary {
+            revision: loaded.index.revision.clone(),
+            index_sha256: loaded.index_sha256.clone(),
+        },
+        subjects,
+    }))
 }

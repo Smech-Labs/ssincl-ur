@@ -98,7 +98,7 @@ pub use compositions::{
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{
-    ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, RegistryConfig, SharedTopology,
+    ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, PackageTestsConfig, RegistryConfig, SharedTopology,
     StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
     overlay_trust_keys, signing_key_path,
 };
@@ -111,6 +111,7 @@ pub use gc::{
     reap_work_dir_now, run_sweep,
 };
 pub use daemon::Daemon;
+pub use package_tests::{Library, PackageTestsState};
 pub use error::Error;
 pub use layout::{LayoutControl, LayoutWriter};
 pub use event_bus::{EventBus, EventMessage};

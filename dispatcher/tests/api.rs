@@ -163,6 +163,13 @@ fn build_fixture() -> Fixture {
 /// for each entry. An empty slice still creates the root, so the endpoints
 /// answer "none" rather than "not configured".
 fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
+    build_fixture_full(descriptors, Default::default())
+}
+
+fn build_fixture_full(
+    descriptors: &[(&str, &str)],
+    package_tests: Arc<dispatcher::PackageTestsState>,
+) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
@@ -221,7 +228,7 @@ fn build_fixture_with_compositions(descriptors: &[(&str, &str)]) -> Fixture {
         sysconf_dir: Some(tmp.path().join("etc")),
         freshness: Default::default(),
         repro_tests: Default::default(),
-        package_tests: Default::default(),
+        package_tests,
         state_dir: state_dir.clone(),
     };
     let topology = app_state.topology.clone();
@@ -5958,6 +5965,105 @@ async fn a_package_test_of_a_closure_build_is_checked_against_that_closure_store
     assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
 }
 
+/// A fixture whose test library is configured and holds a verified index.
+fn build_fixture_with_library() -> Fixture {
+    use ed25519_dalek::{Signer, SigningKey};
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let pk = key.verifying_key().to_bytes();
+    let index = serde_json::to_vec(&serde_json::json!({
+        "schema": 1, "revision": "a".repeat(40), "created_at": "2026-11-03T12:00:00Z", "harness": 1,
+        "bundle": { "name": "bundle-x.tar.zst", "sha256": "0".repeat(64), "size": 1 },
+        "derived": { "digest": "d".repeat(64) },
+        "packages": { "jq": { "digest": "e".repeat(64), "target": "container", "timeout_secs": 120, "harness": 1 } },
+    }))
+    .unwrap();
+    let kid = hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(pk)[..8]);
+    let sig = format!("ed25519 {kid} {}\n", hex::encode(key.sign(&index).to_bytes()));
+    let state = dispatcher::PackageTestsState::new(dispatcher::PackageTestsConfig {
+        library_url: "http://ur-build.lan/test-library/".into(),
+        library_key: hex::encode(pk),
+        ..Default::default()
+    });
+    state.library.accept(&index, &sig, &hex::encode(pk), "2026-11-03T12:00:00Z").unwrap();
+    build_fixture_full(&[], Arc::new(state))
+}
+
+#[tokio::test]
+async fn package_test_next_answers_503_without_a_library() {
+    let fx = build_fixture();
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let (status, body) = itest_get(&fx, "/api/v1/package-tests/next", &lab1).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("library_url") && body.contains("library_key"), "{body}");
+
+    let state = dispatcher::PackageTestsState::new(dispatcher::PackageTestsConfig {
+        library_url: "http://ur-build.lan/test-library/".into(),
+        library_key: "ab".repeat(32),
+        ..Default::default()
+    });
+    let fx = build_fixture_full(&[], Arc::new(state));
+    let (status, body) = itest_get(&fx, "/api/v1/package-tests/next", &lab1).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "never scheduled from an unverified index");
+    assert!(String::from_utf8_lossy(&body).contains("verified"));
+}
+
+#[tokio::test]
+async fn package_test_next_hands_a_tester_due_builds_and_holds_them() {
+    let fx = build_fixture_with_library();
+    publish_itest_build(&fx);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    pin_build(&fx, "jq", 3, &jq);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+
+    for role in [Role::Viewer, Role::Admin] {
+        let (status, _) = itest_get(&fx, "/api/v1/package-tests/next", &mint_token(role)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role:?}");
+    }
+    for bad in ["count=0", "count=101", "max_secs=0", "targets=,"] {
+        let (status, _) = itest_get(&fx, &format!("/api/v1/package-tests/next?{bad}"), &lab1).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let uri = "/api/v1/package-tests/next?count=8&targets=container,vm&arch=x86_64&harness=1&max_secs=900";
+    let (status, body) = itest_get(&fx, uri, &lab1).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let next: autobuilder_api::PackageTestNext = serde_json::from_slice(&body).unwrap();
+    assert_eq!(next.library.revision, "a".repeat(40));
+    assert_eq!(next.subjects.len(), 1);
+    let s = &next.subjects[0];
+    assert_eq!((s.name.as_str(), s.record.as_str()), ("jq", jq.as_str()));
+    assert_eq!(s.reason, autobuilder_api::PackageTestReason::Promoted);
+    assert_eq!((s.target.as_str(), s.closure.as_deref()), ("container", None));
+    assert_eq!(s.repo, "http://ur-build.lan/test-stage/", "outside the repos dir: its name, under the library's origin");
+    let tests_digest = s.tests_digest.clone();
+
+    let (_, body) = itest_get(&fx, uri, &lab2).await;
+    let other: autobuilder_api::PackageTestNext = serde_json::from_slice(&body).unwrap();
+    assert!(other.subjects.is_empty(), "held for lab-1");
+
+    // lab-1's result releases the hold; a current pass is due to no one.
+    let mut report = ptest_report(ITEST_RUN_A, &jq, "jq", 3, "pass");
+    report["library"]["tests_digest"] = serde_json::Value::from(tests_digest);
+    report["checks"][0]["artifacts"] = serde_json::json!([]);
+    report["artifacts"] = serde_json::json!([]);
+    let (status, body) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let (_, body) = itest_get(&fx, uri, &lab2).await;
+    let other: autobuilder_api::PackageTestNext = serde_json::from_slice(&body).unwrap();
+    assert!(other.subjects.is_empty(), "nothing is due: {other:?}");
+
+    // A failure wants a second host.
+    let mut failed = ptest_report(ITEST_RUN_B, &jq, "jq", 3, "fail");
+    failed["library"] = report["library"].clone();
+    let (status, _) = itest_put(&fx, &tests_run_uri(ITEST_RUN_B), &lab1, json_bytes(&failed)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, body) = itest_get(&fx, uri, &lab2).await;
+    let other: autobuilder_api::PackageTestNext = serde_json::from_slice(&body).unwrap();
+    assert_eq!(other.subjects[0].reason, autobuilder_api::PackageTestReason::Confirm);
+}
+
 #[tokio::test]
 async fn closed_check_refuses_without_a_token() {
     let fx = build_fixture();
@@ -6261,6 +6367,7 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/package-tests/runs", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/package-tests/runs/r1", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/package-tests/runs/r1/artifacts/a", None, Role::Viewer, Role::Signer),
+    ("GET", "/api/v1/package-tests/next", None, Role::Tester, Role::Viewer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {
