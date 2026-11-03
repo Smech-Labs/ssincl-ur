@@ -45,7 +45,7 @@ mcp-stdio = { path = "../mcp-stdio" }
 # for the dispatcher API, serve harness for designer-api). Sync by
 # design: designer has no async runtime (see CLAUDE.md), and the
 # journal is a single-writer rusqlite connection guarded by a Mutex.
-# Owns the workspace tiny_http pin; types reachable via its re-export.
+# The serve harness; a handler takes uds_http::Request.
 uds-http = { path = "../uds-http" }
 pkg-fetch = { path = "../pkg-fetch" }
 # rust_plan's caller side runs `cargo metadata` in it: the tree's

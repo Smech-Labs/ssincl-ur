@@ -1,8 +1,6 @@
-// The TUF tests' server is tiny_http, and the client pools keep-alive
-// connections. Stock 0.12.0 queues a connection accepted beside another with
-// no worker left to run it, so a request sits unread until the client's
-// 30-minute deadline. Upstream is dead and we do not vendor, so this stays
-// ignored until uds-http serves its own requests.
+// The TUF tests' server answers one request per connection, so a
+// connection accepted beside another cannot sit unread. tiny_http 0.12.0
+// could, and a request then waited out the client's 30-minute deadline.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,14 +10,13 @@ const ROUNDS: usize = 50;
 const CONNECTIONS: usize = 6;
 
 #[test]
-#[ignore = "fails against stock tiny_http 0.12.0; see the header"]
 fn the_test_server_answers_every_concurrent_keep_alive_connection() {
     for round in 0..ROUNDS {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = uds_http::TestServer::bind().unwrap();
+        let addr = server.addr();
         std::thread::spawn(move || {
-            while let Ok(req) = server.recv() {
-                let _ = req.respond(tiny_http::Response::from_string("ok"));
+            for req in server.incoming() {
+                let _ = req.respond(uds_http::TestResponse::ok("ok"));
             }
         });
         let conns: Vec<TcpStream> = (0..CONNECTIONS)

@@ -101,21 +101,20 @@ fn ntfy_stub() -> (String, std::sync::mpsc::Receiver<Posted>) {
 
 /// Serves one ntfy POST per status in `codes`, answering each with it.
 fn ntfy_stub_answering(codes: &[u16]) -> (String, std::sync::mpsc::Receiver<Posted>) {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let addr = server.server_addr().to_ip().unwrap();
+    let server = uds_http::TestServer::bind().unwrap();
+    let addr = server.addr();
     let (tx, rx) = std::sync::mpsc::channel();
     let codes = codes.to_vec();
     std::thread::spawn(move || {
         for code in codes {
-            let Ok(mut req) = server.recv() else { return };
+            let Some(req) = server.incoming().next() else { return };
             let headers: Vec<(String, String)> = req
                 .headers()
                 .iter()
-                .map(|h| (h.field.to_string().to_ascii_lowercase(), h.value.to_string()))
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
                 .collect();
-            let mut body = String::new();
-            req.as_reader().read_to_string(&mut body).unwrap();
-            let _ = req.respond(tiny_http::Response::empty(code));
+            let body = req.body_string();
+            let _ = req.respond(uds_http::TestResponse::empty(code));
             let _ = tx.send((headers, body));
         }
     });
@@ -166,14 +165,14 @@ fn the_token_comes_from_a_file_or_the_unit_credential() {
 
 #[test]
 fn a_url_repo_is_read_over_http() {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let addr = server.server_addr().to_ip().unwrap();
+    let server = uds_http::TestServer::bind().unwrap();
+    let addr = server.addr();
     let json = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
     std::thread::spawn(move || {
-        if let Ok(req) = server.recv() {
+        if let Some(req) = server.incoming().next() {
             let ok = req.url() == "/repo/Base/metadata/timestamp.json";
-            let resp = tiny_http::Response::from_string(json).with_status_code(if ok { 200 } else { 404 });
-            let _ = req.respond(resp);
+            let status = if ok { 200 } else { 404 };
+            let _ = req.respond(uds_http::TestResponse::new(status, json));
         }
     });
     let dir = tempfile::tempdir().unwrap();
@@ -292,12 +291,12 @@ fn an_unparseable_expires_or_a_404_alerts() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("ALERT [high]") && out.contains("unreadable expires 9999-99-99T99:99:99Z"), "{out}");
 
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let addr = server.server_addr().to_ip().unwrap();
+    let server = uds_http::TestServer::bind().unwrap();
+    let addr = server.addr();
     std::thread::spawn(move || {
-        if let Ok(req) = server.recv() {
+        if let Some(req) = server.incoming().next() {
             let body = format!(r#"{{"signed":{{"expires":"{}"}}}}"#, in_hours(96));
-            let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(404));
+            let _ = req.respond(uds_http::TestResponse::new(404, body));
         }
     });
     let url = PathBuf::from(format!("http://{addr}/repo/Base"));

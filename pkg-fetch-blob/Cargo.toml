@@ -24,9 +24,9 @@ net-proxy = { path = "../net-proxy" }
 log = "0.4"
 
 [dev-dependencies]
-# tiny_http used only by tests for an in-process HTTP server.
+# Test-only: the loopback TCP harness, so the tree has one HTTP parser.
 # Not in the runtime dep graph.
-tiny_http = { workspace = true }
+uds-http = { path = "../uds-http", features = ["testserver"] }
 tempfile = { workspace = true }
 # Test-only TUF signing surface.
 pkg-sign = { path = "../pkg-sign" }

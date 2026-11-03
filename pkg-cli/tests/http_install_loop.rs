@@ -1,5 +1,5 @@
 //! End-to-end HTTP install loop: blob served by an in-process
-//! tiny_http server, manifest on local FS, pkg-cli's
+//! loopback test server, manifest on local FS, pkg-cli's
 //! `payload_store_for` routes through `pkg_fetch_blob::HttpStore`,
 //! `pkg_install::Engine::apply` lands the file on a tmp rootfs.
 //!
@@ -19,7 +19,7 @@ use pkg_cli::common::{payload_store_for, repo};
 use pkg_install::{Engine, Goal, PackageSpec};
 use pkg_resolve::PackageId;
 use support::{build_payload, manifest_with_one_file, sha256_hex, write_manifest_canonical};
-use tiny_http::{Method, Response, Server, StatusCode};
+use uds_http::{TestResponse, TestServer};
 
 /// Tiny in-process HTTP server that serves a fixed map of routes.
 struct StubServer {
@@ -32,8 +32,8 @@ impl StubServer {
     where
         I: IntoIterator<Item = (String, Vec<u8>)>,
     {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
+        let server = TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let routes: Vec<(String, Vec<u8>)> = routes.into_iter().collect();
         let (tx, rx) = mpsc::channel::<()>();
@@ -41,19 +41,19 @@ impl StubServer {
             if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                 break;
             }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+            match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
+                    if !req.method().eq_ignore_ascii_case("GET") {
+                        let _ = req.respond(TestResponse::empty(405));
                         continue;
                     }
                     let url = req.url().to_string();
                     match routes.iter().find(|(p, _)| p == &url) {
                         Some((_, body)) => {
-                            let _ = req.respond(Response::from_data(body.clone()));
+                            let _ = req.respond(TestResponse::ok(body.clone()));
                         }
                         None => {
-                            let _ = req.respond(Response::empty(404));
+                            let _ = req.respond(TestResponse::empty(404));
                         }
                     }
                 }

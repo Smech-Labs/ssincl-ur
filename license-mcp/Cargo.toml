@@ -50,7 +50,7 @@ autobuilder-license = { path = "../autobuilder-license" }
 deploy-env = { path = "../deploy-env" }
 # RBAC review surface (license-api): UDS HTTP serve harness, PASETO
 # verify + authorize, and the Role/TokenClaims types. Mirrors
-# designer-api. uds-http owns the workspace tiny_http pin.
+# designer-api.
 uds-http = { path = "../uds-http" }
 dispatch-token = { path = "../dispatch-token" }
 # JSON-RPC stdio transport shared by the workspace's MCP servers.

@@ -48,8 +48,8 @@ uds-http = { path = "../uds-http" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-# Test-only: a TCP server for the probe tests.
-tiny_http = { workspace = true }
+# Test-only: the loopback TCP harness for the probe tests.
+uds-http = { path = "../uds-http", features = ["testserver"] }
 # Test-only: mint a fresh PGP keypair / detached signature (with the
 # pgp dependency above) so the sig_inspect + key_lookup paths are
 # self-contained. Mirrors pkg-fetch's test pattern.

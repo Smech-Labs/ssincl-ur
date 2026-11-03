@@ -1,5 +1,5 @@
 //! Integration tests for `HttpStore` against an in-process
-//! `tiny_http` server. No real network -- the server listens on
+//! `uds_http::TestServer`. No real network -- the server listens on
 //! 127.0.0.1 on an OS-assigned port. Each test creates a fresh
 //! server, picks the blobs it wants to serve, then makes a single
 //! request through the store under test.
@@ -13,13 +13,13 @@ use std::time::Duration;
 use pkg_fetch_blob::{Error, HttpStore};
 use pkg_install::PayloadStore;
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Response, Server, StatusCode};
+use uds_http::{TestResponse, TestServer};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Spawn a tiny_http server that serves a fixed map of url-path ->
+/// Spawn a loopback server that serves a fixed map of url-path ->
 /// (status, bytes). Returns the base URL and a handle that kills
 /// the server thread on drop.
 struct StubServer {
@@ -32,8 +32,8 @@ impl StubServer {
     where
         I: IntoIterator<Item = (String, u16, Vec<u8>)>,
     {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
+        let server = TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let routes: Vec<(String, u16, Vec<u8>)> = routes.into_iter().collect();
         let (tx, rx) = mpsc::channel::<()>();
@@ -42,23 +42,23 @@ impl StubServer {
                 if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     break;
                 }
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                     Ok(Some(req)) => {
-                        if req.method() != &Method::Get {
-                            let _ = req.respond(Response::empty(StatusCode(405)));
+                        if !req.method().eq_ignore_ascii_case("GET") {
+                            let _ = req.respond(TestResponse::empty(405));
                             continue;
                         }
                         let url = req.url().to_string();
                         let hit = routes.iter().find(|(p, _, _)| p == &url);
                         match hit {
                             Some((_, 200, body)) => {
-                                let _ = req.respond(Response::from_data(body.clone()));
+                                let _ = req.respond(TestResponse::ok(body.clone()));
                             }
                             Some((_, code, _)) => {
-                                let _ = req.respond(Response::empty(*code));
+                                let _ = req.respond(TestResponse::empty(*code));
                             }
                             None => {
-                                let _ = req.respond(Response::empty(404));
+                                let _ = req.respond(TestResponse::empty(404));
                             }
                         }
                     }
@@ -85,8 +85,8 @@ struct FlakyServer {
 
 impl FlakyServer {
     fn new(route: String, fail_first: usize, status: u16, body: Vec<u8>) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
+        let server = TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_srv = Arc::clone(&hits);
@@ -96,19 +96,19 @@ impl FlakyServer {
                 if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     break;
                 }
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                     Ok(Some(req)) => {
-                        if req.method() != &Method::Get {
-                            let _ = req.respond(Response::empty(StatusCode(405)));
+                        if !req.method().eq_ignore_ascii_case("GET") {
+                            let _ = req.respond(TestResponse::empty(405));
                             continue;
                         }
                         let n = hits_srv.fetch_add(1, Ordering::SeqCst);
                         if req.url() != route {
-                            let _ = req.respond(Response::empty(404));
+                            let _ = req.respond(TestResponse::empty(404));
                         } else if n < fail_first {
-                            let _ = req.respond(Response::empty(status));
+                            let _ = req.respond(TestResponse::empty(status));
                         } else {
-                            let _ = req.respond(Response::from_data(body.clone()));
+                            let _ = req.respond(TestResponse::ok(body.clone()));
                         }
                     }
                     Ok(None) => continue,

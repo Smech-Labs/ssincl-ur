@@ -100,19 +100,18 @@ mod tests {
     type Received = (Vec<(String, String)>, String);
 
     fn stub() -> (String, std::sync::mpsc::Receiver<Received>) {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = uds_http::TestServer::bind().unwrap();
+        let addr = server.addr();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            if let Ok(mut req) = server.recv() {
+            if let Some(req) = server.incoming().next() {
                 let headers = req
                     .headers()
                     .iter()
-                    .map(|h| (h.field.to_string().to_ascii_lowercase(), h.value.to_string()))
+                    .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
                     .collect();
-                let mut body = String::new();
-                req.as_reader().read_to_string(&mut body).unwrap();
-                let _ = req.respond(tiny_http::Response::empty(200));
+                let body = req.body_string();
+                let _ = req.respond(uds_http::TestResponse::empty(200));
                 tx.send((headers, body)).unwrap();
             }
         });
@@ -162,12 +161,12 @@ mod tests {
     #[test]
     fn the_token_never_follows_a_redirect() {
         let (target, rx) = stub();
-        let hop = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let hop_url = format!("http://{}/ur", hop.server_addr().to_ip().unwrap());
+        let hop = uds_http::TestServer::bind().unwrap();
+        let hop_url = format!("http://{}/ur", hop.addr());
         std::thread::spawn(move || {
-            if let Ok(req) = hop.recv() {
-                let to = tiny_http::Header::from_bytes("Location", target.as_bytes()).unwrap();
-                let _ = req.respond(tiny_http::Response::empty(302).with_header(to));
+            if let Some(req) = hop.incoming().next() {
+                let redirect = uds_http::TestResponse::empty(302).with_header("Location", &target);
+                let _ = req.respond(redirect);
             }
         });
         let token = tempfile::NamedTempFile::new().unwrap();

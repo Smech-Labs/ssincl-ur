@@ -313,7 +313,7 @@ fn head_from_resp(resp: &ureq::Response, exists: bool) -> Head {
 mod tests {
     use super::*;
     use crate::testutil::FakeFetcher;
-    use tiny_http;
+    use uds_http::{TestResponse, TestServer};
 
     fn cfg() -> Config {
         Config::default()
@@ -558,11 +558,11 @@ mod tests {
     // ---- real UreqFetcher against an in-process loopback server ----
 
     fn spawn_server() -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
-                let is_head = matches!(req.method(), tiny_http::Method::Head);
+            for req in server.incoming() {
+                let is_head = req.method().eq_ignore_ascii_case("HEAD");
                 let url = req.url().to_string();
                 let (status, body): (u16, &str) = if url.ends_with("/needs-get") {
                     if is_head { (405, "") } else { (200, "data") }
@@ -578,13 +578,8 @@ mod tests {
                 } else {
                     (404, "nope")
                 };
-                let data = if is_head {
-                    String::new()
-                } else {
-                    body.to_string()
-                };
-                let _ =
-                    req.respond(tiny_http::Response::from_string(data).with_status_code(status));
+                // The harness withholds a HEAD body itself.
+                let _ = req.respond(TestResponse::new(status, body));
             }
         });
         format!("http://127.0.0.1:{port}")
@@ -631,10 +626,10 @@ mod tests {
 
     #[test]
     fn ureq_probe_treats_refused_sidecars_as_absent() {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for req in server.incoming() {
                 let url = req.url().to_string();
                 let status = if url.ends_with(".sha256") {
                     403
@@ -645,8 +640,7 @@ mod tests {
                 } else {
                     404
                 };
-                let resp = tiny_http::Response::from_string("x").with_status_code(status);
-                let _ = req.respond(resp);
+                let _ = req.respond(TestResponse::new(status, "x"));
             }
         });
         let f = UreqFetcher::default();

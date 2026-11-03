@@ -1018,16 +1018,16 @@ mod tests {
 
     #[test]
     fn load_pinned_policy_fetches_the_blob_on_a_thin_client() {
-        use tiny_http::{Response, Server};
+        use uds_http::{TestResponse, TestServer};
         let td = tempfile::tempdir().unwrap();
         let tree_root = td.path().join("cache");
         let sha = write_policy(&td.path().join("served"), TINY_POLICY.as_bytes());
 
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         let handle = std::thread::spawn(move || {
-            if let Ok(req) = server.recv() {
-                let _ = req.respond(Response::from_data(TINY_POLICY.as_bytes().to_vec()));
+            if let Some(req) = server.incoming().next() {
+                let _ = req.respond(TestResponse::ok(TINY_POLICY.as_bytes().to_vec()));
             }
         });
         let _guard = set_fetcher(Fetcher {
@@ -1659,20 +1659,20 @@ mod tests {
 
     #[test]
     fn read_fetches_a_missing_file_under_the_cache_tree() {
-        use tiny_http::{Response, Server};
+        use uds_http::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("provenance-cache");
         let body = b"served-record-bytes".to_vec();
 
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         let served = body.clone();
         let handle = std::thread::spawn(move || {
-            if let Ok(req) = server.recv() {
+            if let Some(req) = server.incoming().next() {
                 // Path maps <tree_root>/Common/provenance/ab/cd/abcd ->
                 // <base>/Common/provenance/ab/cd/abcd.
                 assert_eq!(req.url(), "/Common/provenance/ab/cd/abcd");
-                let _ = req.respond(Response::from_data(served.clone()));
+                let _ = req.respond(TestResponse::ok(served.clone()));
             }
         });
 
@@ -1692,16 +1692,16 @@ mod tests {
 
     #[test]
     fn fetch_distinguishes_404_from_a_real_failure() {
-        use tiny_http::{Response, Server};
+        use uds_http::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("cache");
 
         // A server that 404s everything.
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         let handle = std::thread::spawn(move || {
-            if let Ok(req) = server.recv() {
-                let _ = req.respond(Response::empty(404));
+            if let Some(req) = server.incoming().next() {
+                let _ = req.respond(TestResponse::empty(404));
             }
         });
         let f = Fetcher { tree_root: tree_root.clone(), base_url: format!("http://127.0.0.1:{port}"), repo_urls: BTreeMap::new() };
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[test]
     fn fetch_and_read_reject_and_self_heal_a_corrupt_blob() {
-        use tiny_http::{Response, Server};
+        use uds_http::{TestResponse, TestServer};
         let tmp = tempfile::tempdir().unwrap();
         let tree_root = tmp.path().join("cache");
         let body = b"the-correct-payload-bytes".to_vec();
@@ -1741,15 +1741,15 @@ mod tests {
         let rel = format!("Base/data/{}/{}/{}", &sha[..2], &sha[2..4], sha);
 
         // A server that first serves WRONG bytes, then the correct ones.
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let server = TestServer::bind().unwrap();
+        let port = server.addr().port();
         let good = body.clone();
         let handle = std::thread::spawn(move || {
-            if let Ok(req) = server.recv() {
-                let _ = req.respond(Response::from_data(b"truncated".to_vec()));
+            if let Some(req) = server.incoming().next() {
+                let _ = req.respond(TestResponse::ok(b"truncated".to_vec()));
             }
-            if let Ok(req) = server.recv() {
-                let _ = req.respond(Response::from_data(good.clone()));
+            if let Some(req) = server.incoming().next() {
+                let _ = req.respond(TestResponse::ok(good.clone()));
             }
         });
 
@@ -1799,14 +1799,14 @@ mod tests {
 
     /// A loopback server answering every GET with `body`, counting requests.
     fn serve_always(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+        let server = uds_http::TestServer::bind().unwrap();
+        let url = format!("http://127.0.0.1:{}", server.addr().port());
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = hits.clone();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for req in server.incoming() {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let _ = req.respond(tiny_http::Response::from_data(body.clone()));
+                let _ = req.respond(uds_http::TestResponse::ok(body.clone()));
             }
         });
         (url, hits)

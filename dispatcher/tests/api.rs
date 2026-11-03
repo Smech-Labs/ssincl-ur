@@ -4053,8 +4053,8 @@ impl StubUpstream {
     }
 
     fn chain(roots: Vec<Vec<u8>>) -> Self {
-        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip");
+        let server = uds_http::TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}/", addr.ip(), addr.port());
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
@@ -4062,7 +4062,7 @@ impl StubUpstream {
                 if rx.try_recv().is_ok() {
                     break;
                 }
-                match server.recv_timeout(std::time::Duration::from_millis(50)) {
+                match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                     Ok(Some(req)) => {
                         let hit = req
                             .url()
@@ -4071,9 +4071,9 @@ impl StubUpstream {
                             .and_then(|v| v.parse::<usize>().ok())
                             .and_then(|v| roots.get(v.checked_sub(1)?));
                         let _ = if let Some(bytes) = hit {
-                            req.respond(tiny_http::Response::from_data(bytes.clone()))
+                            req.respond(uds_http::TestResponse::new(200, bytes.clone()))
                         } else {
-                            req.respond(tiny_http::Response::empty(tiny_http::StatusCode(404)))
+                            req.respond(uds_http::TestResponse::empty(404))
                         };
                     }
                     Ok(None) => continue,

@@ -25,4 +25,4 @@ pkg-tuf = { path = "../pkg-tuf" }
 tempfile = { workspace = true }
 pkg-sign = { path = "../pkg-sign" }
 filetime = "0.2"
-tiny_http = { workspace = true }
+uds-http = { path = "../uds-http", features = ["testserver"] }

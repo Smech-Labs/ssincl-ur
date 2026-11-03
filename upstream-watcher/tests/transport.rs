@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server};
+use uds_http::{TestResponse, TestServer};
 use upstream_watcher::{SourceKind, WatchConfig, poll_once};
 
 const RELEASE_OK: &str = r#"{
@@ -19,26 +19,15 @@ const RELEASE_OK: &str = r#"{
 /// Returns the base url and a handle yielding "<method> <path> <ua>"
 /// for the request that arrived.
 fn serve_one(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
-    let server = Server::http("127.0.0.1:0").expect("bind loopback");
-    let addr = server.server_addr().to_ip().expect("ip listener");
+    let server = TestServer::bind().expect("bind loopback");
+    let addr = server.addr();
     let url = format!("http://{addr}");
     let handle = std::thread::spawn(move || {
-        let req = server
-            .recv_timeout(Duration::from_secs(30))
-            .expect("recv")
-            .expect("one request within 30s");
-        let ua = req
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("User-Agent"))
-            .map(|h| h.value.to_string())
-            .unwrap_or_default();
+        let req = server.incoming().next().expect("one request");
+        let ua = req.header("User-Agent").unwrap_or_default().to_string();
         let summary = format!("{} {} {}", req.method(), req.url(), ua);
-        let resp = Response::from_string(body)
-            .with_status_code(status)
-            .with_header(
-                Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
-            );
+        let resp = TestResponse::new(status, body)
+            .with_header("Content-Type", "application/json");
         req.respond(resp).expect("respond");
         summary
     });
@@ -124,19 +113,19 @@ fn real_transport_malformed_json_is_a_json_error() {
 #[test]
 fn real_transport_follows_a_redirect() {
     let dir = tempdir().unwrap();
-    let server = Server::http("127.0.0.1:0").expect("bind loopback");
-    let addr = server.server_addr().to_ip().expect("ip listener");
+    let server = TestServer::bind().expect("bind loopback");
+    let addr = server.addr();
     let url = format!("http://{addr}");
     let target = format!("{url}/moved");
     let handle = std::thread::spawn(move || {
-        let first = server.recv().expect("first request");
-        let resp = Response::from_string("")
-            .with_status_code(301)
-            .with_header(Header::from_bytes(&b"Location"[..], target.as_bytes()).unwrap());
+        let first = server.incoming().next().expect("first request");
+        let resp = TestResponse::new(301, "").with_header("Location", &target);
         first.respond(resp).expect("respond");
-        let second = server.recv().expect("redirected request");
+        let second = server.incoming().next().expect("redirected request");
         let path = second.url().to_string();
-        second.respond(Response::from_string(RELEASE_OK)).expect("respond");
+        second
+            .respond(TestResponse::ok(RELEASE_OK))
+            .expect("respond");
         path
     });
     let v = poll_once(&cfg(url, dir.path())).unwrap().expect("new version");

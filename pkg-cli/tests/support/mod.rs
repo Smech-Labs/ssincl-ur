@@ -390,9 +390,9 @@ pub struct StaticServer {
 
 impl StaticServer {
     pub fn new(root: std::path::PathBuf) -> Self {
-        use tiny_http::{Method, Response, Server, StatusCode};
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
+        use uds_http::{TestResponse, TestServer};
+        let server = TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let (stop, rx) = std::sync::mpsc::channel::<()>();
         let hits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -402,20 +402,20 @@ impl StaticServer {
             if !matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                 break;
             }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+            match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
+                    if !req.method().eq_ignore_ascii_case("GET") {
+                        let _ = req.respond(TestResponse::empty(405));
                         continue;
                     }
                     let rel = req.url().trim_start_matches('/').to_string();
                     seen.lock().unwrap().push(rel.clone());
                     match std::fs::read(root.join(&rel)) {
                         Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
+                            let _ = req.respond(TestResponse::ok(bytes));
                         }
                         Err(_) => {
-                            let _ = req.respond(Response::empty(404));
+                            let _ = req.respond(TestResponse::empty(404));
                         }
                     }
                 }

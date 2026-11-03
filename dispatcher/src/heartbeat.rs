@@ -603,16 +603,16 @@ mod tests {
 
     #[test]
     fn fetch_timestamp_reads_the_metadata_path() {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = uds_http::TestServer::bind().unwrap();
+        let addr = server.addr();
         let body = ts_bytes(FAR);
         let served = body.clone();
         std::thread::spawn(move || {
-            for req in server.incoming_requests().take(2) {
+            for req in server.incoming().take(2) {
                 let r = if req.url() == "/repo/Base/metadata/timestamp.json" {
-                    tiny_http::Response::from_data(served.clone()).with_status_code(200)
+                    uds_http::TestResponse::new(200, served.clone())
                 } else {
-                    tiny_http::Response::from_data(Vec::new()).with_status_code(404)
+                    uds_http::TestResponse::empty(404)
                 };
                 let _ = req.respond(r);
             }

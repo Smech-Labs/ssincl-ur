@@ -5,7 +5,7 @@
 //!    `repo_server::Repo::publish_layer`.
 //! 2. Read `1.root.json` to use as the operator-supplied trust
 //!    anchor.
-//! 3. Serve the tempdir over HTTP via tiny_http.
+//! 3. Serve the tempdir over HTTP via uds_http::TestServer.
 //! 4. Construct `TufClient::with_root_bytes(...)`, refresh, and
 //!    fetch targets. Assert every cross-check (target presence,
 //!    body content, mismatch surface).
@@ -22,7 +22,7 @@ use pkg_format::{
 };
 use repo_server::{PublishItem, Repo};
 use sha2::{Digest, Sha256};
-use tiny_http::{Method, Response, Server, StatusCode};
+use uds_http::{TestResponse, TestServer};
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -147,8 +147,8 @@ type Holds = std::collections::HashMap<String, (mpsc::Sender<()>, mpsc::Receiver
 
 impl StaticServer {
     fn new(root: PathBuf) -> Self {
-        let server = Server::http("127.0.0.1:0").expect("bind");
-        let addr = server.server_addr().to_ip().expect("ip addr");
+        let server = TestServer::bind().expect("bind");
+        let addr = server.addr();
         let base_url = format!("http://{}:{}", addr.ip(), addr.port());
         let overrides: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> =
             Arc::new(Mutex::new(std::collections::HashMap::new()));
@@ -168,10 +168,10 @@ impl StaticServer {
             if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                 break;
             }
-            match server.recv_timeout(std::time::Duration::from_millis(50)) {
+            match server.next_request_timeout(std::time::Duration::from_millis(50)) {
                 Ok(Some(req)) => {
-                    if req.method() != &Method::Get {
-                        let _ = req.respond(Response::empty(StatusCode(405)));
+                    if !req.method().eq_ignore_ascii_case("GET") {
+                        let _ = req.respond(TestResponse::empty(405));
                         continue;
                     }
                     let url = req.url().to_string();
@@ -182,8 +182,8 @@ impl StaticServer {
                             let _ = arrived.send(());
                             let _ = release.recv();
                             let _ = match std::fs::read(&path) {
-                                Ok(bytes) => req.respond(Response::from_data(bytes)),
-                                Err(_) => req.respond(Response::empty(404)),
+                                Ok(bytes) => req.respond(TestResponse::ok(bytes)),
+                                Err(_) => req.respond(TestResponse::empty(404)),
                             };
                         });
                         continue;
@@ -200,7 +200,7 @@ impl StaticServer {
                         }
                     };
                     if let Some(code) = status {
-                        let _ = req.respond(Response::empty(code));
+                        let _ = req.respond(TestResponse::empty(code));
                         continue;
                     }
                     let maybe_override = once_thread
@@ -209,17 +209,17 @@ impl StaticServer {
                         .remove(&url)
                         .or_else(|| overrides_thread.lock().unwrap().get(&url).cloned());
                     if let Some(bytes) = maybe_override {
-                        let _ = req.respond(Response::from_data(bytes));
+                        let _ = req.respond(TestResponse::ok(bytes));
                         continue;
                     }
                     let rel = url.trim_start_matches('/');
                     let path = root.join(rel);
                     match std::fs::read(&path) {
                         Ok(bytes) => {
-                            let _ = req.respond(Response::from_data(bytes));
+                            let _ = req.respond(TestResponse::ok(bytes));
                         }
                         Err(_) => {
-                            let _ = req.respond(Response::empty(404));
+                            let _ = req.respond(TestResponse::empty(404));
                         }
                     }
                 }

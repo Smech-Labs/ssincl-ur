@@ -21,6 +21,8 @@ mod http_util;
 mod request;
 mod server;
 mod sse;
+#[cfg(feature = "testserver")]
+pub mod testserver;
 
 pub use client::{Client, DEFAULT_MAX_BODY, DEFAULT_TIMEOUT, Response};
 pub use activation::listener_from_env;
@@ -31,3 +33,5 @@ pub use http_util::{
 };
 pub use request::{MAX_BODY, MAX_HEAD, Request};
 pub use server::{HttpResponse, ServerHandle, serve_unix};
+#[cfg(feature = "testserver")]
+pub use testserver::{TestRequest, TestResponse, TestServer};

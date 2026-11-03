@@ -8,7 +8,7 @@
 //! the column reading `-`).
 //!
 //! Real transport, real signed metadata: repo_server publishes a signed
-//! canonical repo, tiny_http serves it, the cache warms, and every later run
+//! canonical repo, the loopback harness serves it, the cache warms, and every later run
 //! reads the cache alone, the server stopped or not.
 
 mod support;

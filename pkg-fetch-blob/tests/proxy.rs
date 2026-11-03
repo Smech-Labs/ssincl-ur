@@ -1,5 +1,5 @@
-//! Requests through a configured proxy, against an in-process `tiny_http`
-//! server standing in for it. One test, because the configured proxy is
+//! Requests through a configured proxy, against an in-process
+//! `uds_http::TestServer` standing in for it. One test, because the configured proxy is
 //! process-wide and the steps reconfigure it in turn.
 
 use std::io::Read;
@@ -9,7 +9,7 @@ use std::thread;
 use pkg_fetch_blob::{HttpStore, ProxyConfig, configure_proxy};
 use pkg_install::PayloadStore;
 use sha2::{Digest, Sha256};
-use tiny_http::{Response, Server};
+use uds_http::{TestResponse, TestServer};
 
 const VARS: &[&str] = &[
     "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
@@ -18,13 +18,13 @@ const VARS: &[&str] = &[
 
 /// Answers every request with `body` and reports the request target it got.
 fn serve(body: Vec<u8>) -> (String, mpsc::Receiver<String>) {
-    let server = Server::http("127.0.0.1:0").expect("bind");
-    let addr = server.server_addr().to_ip().expect("ip addr");
+    let server = TestServer::bind().expect("bind");
+    let addr = server.addr();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        for req in server.incoming_requests() {
+        for req in server.incoming() {
             let _ = tx.send(req.url().to_string());
-            let _ = req.respond(Response::from_data(body.clone()));
+            let _ = req.respond(TestResponse::ok(body.clone()));
         }
     });
     (format!("{}:{}", addr.ip(), addr.port()), rx)

@@ -1480,10 +1480,10 @@ mod tests {
 
     /// Serves `roots` as `metadata/<v>.root.json` and 404s anything else.
     fn serve_roots(roots: Vec<Vec<u8>>) -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let server = uds_http::TestServer::bind().unwrap();
+        let base_url = format!("http://{}", server.addr());
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for req in server.incoming() {
                 let body = req
                     .url()
                     .strip_prefix("/metadata/")
@@ -1491,8 +1491,8 @@ mod tests {
                     .and_then(|v| v.parse::<usize>().ok())
                     .and_then(|v| roots.get(v.wrapping_sub(1)).cloned());
                 let _ = match body {
-                    Some(b) => req.respond(tiny_http::Response::from_data(b)),
-                    None => req.respond(tiny_http::Response::empty(404)),
+                    Some(b) => req.respond(uds_http::TestResponse::ok(b)),
+                    None => req.respond(uds_http::TestResponse::empty(404)),
                 };
             }
         });

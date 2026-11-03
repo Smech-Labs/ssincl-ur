@@ -116,7 +116,6 @@ ureq = { version = "2", default-features = false }
 rusqlite = { version = "0.40", features = ["bundled"] }
 ulid = "1"
 tempfile = "3"
-tiny_http = { version = "0.12", default-features = false }
 time = { version = "0.3", default-features = false, features = ["std"] }
 pgp = { version = "0.14", default-features = false }
 rand = "0.8"

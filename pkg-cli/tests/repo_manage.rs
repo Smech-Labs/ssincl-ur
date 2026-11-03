@@ -1,7 +1,7 @@
 //! `pkg repo add|remove|list` against a real signed repo over HTTP.
 //!
 //! The point of these tests is the trust boundary, not the plumbing: a repo
-//! published by repo-server and served by tiny_http is added from its base URL
+//! published by repo-server and served by the loopback harness is added from its base URL
 //! alone, and the paths that must refuse -- wrong fingerprint, no fingerprint
 //! and no TTY, an anchor that does not verify the repo -- are exercised against
 //! the same live server rather than against a mock.

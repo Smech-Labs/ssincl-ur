@@ -2,7 +2,7 @@
 //!
 //! Real-shaped data path: repo_server::Repo::publish_layer
 //! writes the canonical layout under a tempdir (signed TUF
-//! metadata + pkgs/ + data/); a tiny_http static-file server
+//! metadata + pkgs/ + data/); a loopback static-file server
 //! exposes it as HTTPS-shaped URLs; pkg-cli's repo_index_for +
 //! payload_store_for + pkg_install::Engine::apply land the file
 //! on a tmp rootfs.

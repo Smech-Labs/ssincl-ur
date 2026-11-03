@@ -20,3 +20,6 @@ tempfile = { workspace = true }
 # Byte-slice entry points for the test-fuzz harnesses; never enabled in
 # a shipped build.
 fuzz = []
+# A loopback TCP server for other crates' tests, so the tree has one
+# HTTP request parser; never enabled in a shipped build.
+testserver = []

@@ -655,7 +655,7 @@ fn dispatch_web_fails_fast_when_viewer_token_file_missing() {
 }
 
 
-/// The tiny_http-backed apis get the body re-framed with a
+/// The uds-http-backed apis get the body re-framed with a
 /// Content-Length, and an over-cap body never reaches them.
 #[test]
 fn designer_proxy_bounds_and_reframes_the_request_body() {

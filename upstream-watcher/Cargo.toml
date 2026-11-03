@@ -34,4 +34,4 @@ system-tls = { path = "../system-tls" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tiny_http = { workspace = true }
+uds-http = { path = "../uds-http", features = ["testserver"] }

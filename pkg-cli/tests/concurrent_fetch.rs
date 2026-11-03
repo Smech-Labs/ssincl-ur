@@ -35,12 +35,12 @@ struct RendezvousServer {
 
 impl RendezvousServer {
     fn new(root: PathBuf) -> Self {
-        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind");
-        let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let server = uds_http::TestServer::bind().expect("bind");
+        let base_url = format!("http://{}", server.addr());
         let seen: Arc<(Mutex<Seen>, Condvar)> = Arc::default();
         let shared = seen.clone();
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
+            for req in server.incoming() {
                 let (root, seen) = (root.clone(), shared.clone());
                 std::thread::spawn(move || {
                     let rel = req.url().trim_start_matches('/').to_string();
@@ -68,8 +68,8 @@ impl RendezvousServer {
                         }
                     }
                     let _ = match std::fs::read(root.join(&rel)) {
-                        Ok(b) => req.respond(tiny_http::Response::from_data(b)),
-                        Err(_) => req.respond(tiny_http::Response::empty(404)),
+                        Ok(b) => req.respond(uds_http::TestResponse::ok(b)),
+                        Err(_) => req.respond(uds_http::TestResponse::empty(404)),
                     };
                 });
             }

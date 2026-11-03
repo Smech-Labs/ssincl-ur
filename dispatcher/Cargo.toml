@@ -65,6 +65,9 @@ system-tls = { path = "../system-tls" }
 autobuilder-probes = { path = "../autobuilder-probes" }
 
 [dev-dependencies]
+# Test-only: the loopback TCP harness for the alert, heartbeat and
+# upstream-root stubs.
+uds-http = { path = "../uds-http", features = ["testserver"] }
 autobuilder-patch = { path = "../autobuilder-patch" }
 tempfile = { workspace = true }
 # Test-only: forge PASETO tokens (including deliberately invalid ones)
@@ -79,5 +82,4 @@ zstd = { workspace = true }
 autobuilder-core = { path = "../autobuilder-core" }
 # Test-only: stub an upstream repo's metadata/1.root.json so the trust-root
 # pin endpoint can be exercised end to end. Workspace-pinned already.
-tiny_http = { workspace = true }
 

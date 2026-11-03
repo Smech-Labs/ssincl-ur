@@ -121,13 +121,13 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.insert(header::HOST, HeaderValue::from_static("localhost"));
 }
 
-/// Cap on a request body bound for a tiny_http *-api, which buffers
+/// Cap on a request body bound for a uds-http *-api, which buffers
 /// the whole body before it checks the token.
 pub const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 /// A body trickled slower than this would pin one of the api's workers.
 pub const REQUEST_BODY_DEADLINE: Duration = Duration::from_secs(30);
 
-/// [`handler`] for the tiny_http-backed apis: the body is read here,
+/// [`handler`] for the uds-http-backed apis: the body is read here,
 /// under a size cap and a deadline, before anything is forwarded.
 pub async fn bounded_handler(State(target): State<ProxyTarget>, req: Request) -> Response {
     bounded(target, req, MAX_REQUEST_BODY, REQUEST_BODY_DEADLINE).await

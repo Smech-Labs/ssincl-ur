@@ -1924,11 +1924,11 @@ mod tests {
     }
 
     fn serve_listing(body: &'static str) -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", server.server_addr().to_ip().unwrap());
+        let server = uds_http::TestServer::bind().unwrap();
+        let url = format!("http://{}/", server.addr());
         std::thread::spawn(move || {
-            for req in server.incoming_requests() {
-                let _ = req.respond(tiny_http::Response::from_string(body));
+            for req in server.incoming() {
+                let _ = req.respond(uds_http::TestResponse::ok(body));
             }
         });
         url

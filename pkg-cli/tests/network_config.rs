@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 
-use tiny_http::{Response, Server};
+use uds_http::{TestResponse, TestServer};
 
 mod support;
 use support::pkg_bin;
@@ -21,13 +21,13 @@ const REPO: &str = "http://repo.example.invalid/Base";
 /// A stand-in proxy, or origin, that answers 404 to everything and reports
 /// each request target.
 fn server() -> (String, mpsc::Receiver<String>) {
-    let server = Server::http("127.0.0.1:0").expect("bind");
-    let addr = server.server_addr().to_ip().expect("ip addr");
+    let server = TestServer::bind().expect("bind");
+    let addr = server.addr();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        for req in server.incoming_requests() {
+        for req in server.incoming() {
             let _ = tx.send(req.url().to_string());
-            let _ = req.respond(Response::empty(404));
+            let _ = req.respond(TestResponse::empty(404));
         }
     });
     (format!("http://{addr}"), rx)
