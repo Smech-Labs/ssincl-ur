@@ -750,7 +750,9 @@ pub fn run_with_progress(
     // records the hit (`NeedsReview`) in the journal; designer's promotion
     // check calls `autobuilder_cve::promotion_gate()` for a version change.
     if let Some(cve_path) = &config.cve_journal_path {
-        match cve_scan(cve_path, &identity) {
+        let patch_files: Vec<&str> =
+            tree.patches.patches.iter().filter_map(|p| p.file.file_name().and_then(|f| f.to_str())).collect();
+        match cve_scan(cve_path, &identity, &patch_files) {
             Ok(Some(group)) => warnings.push(Warning::new(
                 "cve-needs-review",
                 format!(
@@ -3130,11 +3132,15 @@ fn license_warnings(license_hint: &str, licenses: &LicenseReport) -> Vec<Warning
 /// (`pkg:rpm/ur/<name>@<version>-<release>`). Returns the open group
 /// on a hit, `None` when clean. Informational at build time -- the hard
 /// block is the dispatcher's `autobuilder_cve::promotion_gate()`.
+/// Records the recipe's patch file names first: a patch named for a CVE
+/// fixes it in this build (docs/design/vulnerability-data.md).
 fn cve_scan(
     journal_path: &Path,
     identity: &PackageIdentity,
+    patch_files: &[&str],
 ) -> Result<Option<CveGroup>, autobuilder_cve::Error> {
     let conn = autobuilder_cve::open_or_init(journal_path)?;
+    autobuilder_cve::record_local_patches(&conn, &identity.name, &identity.version, &identity.release.to_string(), patch_files)?;
     let purl = format!(
         "pkg:rpm/ur/{}@{}-{}",
         identity.name, identity.version, identity.release
@@ -3196,7 +3202,7 @@ mod cve_scan_tests {
         let path = tmp.path().join("journal.sqlite");
         seed_osv(&path);
 
-        let group = cve_scan(&path, &identity("openssl", "3.0.7"))
+        let group = cve_scan(&path, &identity("openssl", "3.0.7"), &[])
             .unwrap()
             .expect("in-range version is a hit");
         assert_eq!(group.cve_ids, vec!["CVE-2026-0001"]);
@@ -3209,14 +3215,25 @@ mod cve_scan_tests {
     }
 
     #[test]
+    fn records_the_cves_its_patches_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("journal.sqlite");
+        seed_osv(&path);
+        cve_scan(&path, &identity("zip", "3.0"), &["0001-CVE-2014-8139.patch", "0002-man.patch"]).unwrap();
+        let conn = autobuilder_cve::open_or_init(&path).unwrap();
+        let p = autobuilder_cve::local_patches_for(&conn, "zip", "3.0").unwrap();
+        assert_eq!((p.len(), p[0].vuln_id.as_str(), p[0].release.as_str()), (1, "CVE-2014-8139", "1"));
+    }
+
+    #[test]
     fn clean_when_out_of_range_or_unknown_package() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("journal.sqlite");
         seed_osv(&path);
         // 3.0.8 is the fixed (exclusive) bound -> not affected.
-        assert!(cve_scan(&path, &identity("openssl", "3.0.8")).unwrap().is_none());
+        assert!(cve_scan(&path, &identity("openssl", "3.0.8"), &[]).unwrap().is_none());
         // No index entry for zlib.
-        assert!(cve_scan(&path, &identity("zlib", "1.3")).unwrap().is_none());
+        assert!(cve_scan(&path, &identity("zlib", "1.3"), &[]).unwrap().is_none());
     }
 
     #[test]
@@ -3224,7 +3241,7 @@ mod cve_scan_tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("journal.sqlite");
         let _ = autobuilder_cve::open_or_init(&path).unwrap(); // schema, no rows
-        assert!(cve_scan(&path, &identity("anything", "1.0")).unwrap().is_none());
+        assert!(cve_scan(&path, &identity("anything", "1.0"), &[]).unwrap().is_none());
     }
 }
 
