@@ -84,6 +84,7 @@ members = [
     "triggers-core",
     "triggers-runner",
     "uds-http",
+    "uds-http-testserver",
     "upstream-resolver",
     "upstream-watcher",
     "version-line",
