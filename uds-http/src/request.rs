@@ -39,6 +39,19 @@ pub struct Request<'a> {
     body: Body<'a>,
 }
 
+impl<'a> Request<'a> {
+    /// Read one request off `reader`: the head, then the body it
+    /// frames. `Ok(None)` is a clean close before any byte arrived.
+    /// For a server harness that wants this crate's parser instead of
+    /// its own; `serve_unix` uses the same path.
+    pub fn read_from(reader: &'a mut dyn BufRead) -> Result<Option<Request<'a>>, Error> {
+        match read_head(&mut *reader)? {
+            Some(head) => Ok(Some(request(head, reader))),
+            None => Ok(None),
+        }
+    }
+}
+
 impl Request<'_> {
     pub fn method(&self) -> &str {
         &self.head.method
@@ -155,7 +168,7 @@ fn framing(headers: &[(String, String)]) -> Result<Framing, Error> {
 
 /// Read one head off `reader`, line by line so the body stays buffered.
 /// `Ok(None)` is a clean close before any bytes arrived.
-pub(crate) fn read_head<R: BufRead>(reader: &mut R) -> Result<Option<Head>, Error> {
+pub(crate) fn read_head<R: BufRead + ?Sized>(reader: &mut R) -> Result<Option<Head>, Error> {
     let mut buf = Vec::new();
     loop {
         let room = MAX_HEAD + 1 - buf.len();
@@ -416,6 +429,22 @@ mod tests {
         const { assert!(MAX_BODY > 32 << 20, "must clear designer's own cap") };
         let raw = format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\nshort", u64::MAX);
         assert_eq!(body(&raw).as_deref(), Ok("short"));
+    }
+
+    #[test]
+    fn read_from_yields_the_head_and_body_and_none_on_a_clean_close() {
+        let raw = b"POST /p HTTP/1.1\r\nHost: t\r\nContent-Length: 2\r\n\r\nhi";
+        let mut reader = BufReader::new(&raw[..]);
+        let mut request = Request::read_from(&mut reader).unwrap().expect("a request");
+        assert_eq!((request.method(), request.url()), ("POST", "/p"));
+        assert_eq!(request.header("host"), Some("t"));
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        assert_eq!(body, "hi");
+
+        let empty: &[u8] = b"";
+        let mut reader = BufReader::new(empty);
+        assert!(Request::read_from(&mut reader).unwrap().is_none());
     }
 
     #[test]

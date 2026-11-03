@@ -26,9 +26,12 @@ pub fn sse_events(input: &[u8], max_body: usize) -> Result<Vec<String>, Error> {
     Ok(events)
 }
 
+/// Method, url and headers, as a served connection would see them.
+pub type RequestHead = (String, String, Vec<(String, String)>);
+
 /// Method, url and headers a served connection would see for `input`,
 /// or `None` while the head is still incomplete.
-pub fn request_head(input: &[u8]) -> Result<Option<(String, String, Vec<(String, String)>)>, Error> {
+pub fn request_head(input: &[u8]) -> Result<Option<RequestHead>, Error> {
     Ok(crate::request::parse_head(input)?.map(|h| (h.method, h.url, h.headers)))
 }
 
