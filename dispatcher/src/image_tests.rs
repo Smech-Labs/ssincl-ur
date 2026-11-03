@@ -707,6 +707,21 @@ impl BlobStore {
         }
     }
 
+    /// Copy a blob already verified in another store, through a temporary
+    /// file so a torn copy never becomes a blob.
+    pub fn copy_in(&self, sha256: &str, from: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dest = self.path(sha256);
+        let dir = dest.parent().unwrap_or(&self.root).to_path_buf();
+        std::fs::DirBuilder::new().recursive(true).mode(0o750).create(&dir)?;
+        let tmp = dir.join(format!(".tmp-{}", ulid::Ulid::new()));
+        let copied = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, &dest));
+        if copied.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        copied
+    }
+
     /// Stream `body` in under `sha256`. The bytes land in a temporary file
     /// beside their final name and are renamed into place only once the
     /// length and the digest both check out, so a torn or lying upload never

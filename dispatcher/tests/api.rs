@@ -5667,6 +5667,122 @@ async fn repro_test_run_records_the_rest_when_one_record_was_retired() {
     assert_eq!(ingest.rejected.len(), 1);
 }
 
+// -- One upload endpoint (docs/design/package-test-results.md) ----------
+
+fn tests_run_uri(run_id: &str) -> String {
+    format!("/api/v1/tests/runs/{run_id}")
+}
+
+fn with_kind(mut v: serde_json::Value, kind: &str) -> serde_json::Value {
+    v["kind"] = serde_json::Value::from(kind);
+    v
+}
+
+#[tokio::test]
+async fn the_unified_endpoint_takes_every_kind_by_its_kind_and_never_guesses() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let image = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let repro = rtest_report(ITEST_RUN_B, vec![rtest_result(&cpio, "cpio", 6, "reproduced")], false);
+
+    let (status, body) = itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&image)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an absent kind is not guessed");
+    assert!(String::from_utf8_lossy(&body).contains("kind"));
+    let (status, _) =
+        itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&with_kind(image.clone(), "nope"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&with_kind(image.clone(), "repro"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "an image body is not a repro report");
+
+    let (status, body) =
+        itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&with_kind(image.clone(), "image"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ImageTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(ingest.missing, vec![sha256_hex(SERIAL_LOG)]);
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&image)).await;
+    assert_eq!(status, StatusCode::OK, "the old path, without a kind, is the same run");
+
+    let (status, body) =
+        itest_put(&fx, &tests_run_uri(ITEST_RUN_B), &lab1, json_bytes(&with_kind(repro.clone(), "repro"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let ingest: autobuilder_api::ReproTestIngestResponse = serde_json::from_slice(&body).unwrap();
+    assert!(ingest.rejected.is_empty());
+
+    // The old paths imply their kind.
+    let (status, _) =
+        itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&with_kind(repro.clone(), "image"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&with_kind(image.clone(), "package"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&with_kind(repro, "repro"))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn run_ids_are_one_namespace_across_kinds() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let cpio = publish_record(&fx, "cpio", "1.0", 6);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let image = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&image)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let repro = rtest_report(ITEST_RUN_A, vec![rtest_result(&cpio, "cpio", 6, "reproduced")], false);
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_A), &lab1, json_bytes(&repro)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&body).contains("image test run"));
+    let (status, _) =
+        itest_put(&fx, &tests_run_uri(ITEST_RUN_A), &lab1, json_bytes(&with_kind(repro, "repro"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_unified_blob_endpoint_takes_a_blob_any_kind_of_run_declares() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let jq = publish_record(&fx, "jq", "1.0", 3);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let blob = |bytes: &[u8]| format!("/api/v1/tests/blobs/{}", sha256_hex(bytes));
+
+    let (status, _) = itest_put(&fx, &blob(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nothing declares it yet");
+    let (status, _) = itest_put(&fx, "/api/v1/tests/blobs/NOTHEX", &lab1, Vec::new()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let image = itest_report(ITEST_RUN_A, ITEST_BUILD, "pass", "2026-09-13T10:01:00Z");
+    itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&image)).await;
+    let lab2 = mint_token_for(Role::Tester, "lab-2");
+    let (status, _) = itest_put(&fx, &blob(SERIAL_LOG), &lab2, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another host's run does not count");
+    let (status, _) = itest_put(&fx, &blob(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = itest_put(&fx, &blob(SERIAL_LOG), &lab1, SERIAL_LOG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(run.summary.complete);
+
+    // A repro run declaring bytes the image store already holds gets its
+    // own copy, so reaping one kind never takes another's evidence.
+    let mut report = rtest_report(ITEST_RUN_B, vec![rtest_result(&jq, "jq", 3, "diverged")], false);
+    report["artifacts"] = serde_json::json!([{ "name": "rebuild.log", "sha256": sha256_hex(SERIAL_LOG),
+                                               "size": SERIAL_LOG.len(), "media_type": "text/plain" }]);
+    let (status, body) = itest_put(&fx, &rtest_run_uri(ITEST_RUN_B), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED, "{}", String::from_utf8_lossy(&body));
+    let (status, _) = itest_put(&fx, &blob(SERIAL_LOG), &lab1, Vec::new()).await;
+    assert_eq!(status, StatusCode::OK, "copied from the store that holds it; the body is not read");
+    let (_, body) = itest_get(&fx, &rtest_run_uri(ITEST_RUN_B), &viewer).await;
+    let run: autobuilder_api::ReproTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(run.summary.complete, "the repro store holds its own copy");
+}
+
 #[tokio::test]
 async fn closed_check_refuses_without_a_token() {
     let fx = build_fixture();
@@ -5965,6 +6081,8 @@ const GATED_ROUTES: &[(&str, &str, Option<&str>, Role, Role)] = &[
     ("GET", "/api/v1/repro-tests/builds", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/builds/00", None, Role::Viewer, Role::Signer),
     ("GET", "/api/v1/repro-tests/findings", None, Role::Viewer, Role::Signer),
+    ("PUT", "/api/v1/tests/runs/r1", Some("{}"), Role::Tester, Role::Viewer),
+    ("PUT", "/api/v1/tests/blobs/00", Some("{}"), Role::Tester, Role::Viewer),
 ];
 
 fn gated_request(method: &str, path: &str, body: Option<&str>, role: Option<Role>) -> Request<Body> {

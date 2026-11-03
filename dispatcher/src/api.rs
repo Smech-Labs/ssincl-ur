@@ -37,6 +37,7 @@ use crate::state::{JobFilter, StateStore};
 mod image_tests;
 mod repro_keep;
 mod repro_tests;
+mod tests_upload;
 mod log_replay;
 
 /// Application state shared with every handler. All fields are
@@ -173,6 +174,7 @@ pub fn routes(state: AppState) -> Router {
         .merge(image_tests::routes())
         .merge(repro_tests::routes())
         .merge(repro_keep::routes())
+        .merge(tests_upload::routes())
         .with_state(state)
 }
 

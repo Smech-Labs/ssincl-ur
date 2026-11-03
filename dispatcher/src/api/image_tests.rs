@@ -82,7 +82,19 @@ async fn put_run(
     body: Bytes,
 ) -> Result<(StatusCode, Json<ImageTestIngestResponse>), ApiErr> {
     let claims = require_tester(&app, &headers)?;
-    let report: ImageTestReport = serde_json::from_slice(&body)
+    super::tests_upload::require_kind_on_old_path(&body, "image")?;
+    ingest(&app, &claims, run_id, &body).await
+}
+
+/// Record one image report; both upload paths end here.
+pub(super) async fn ingest(
+    app: &AppState,
+    claims: &TokenClaims,
+    run_id: String,
+    body: &[u8],
+) -> Result<(StatusCode, Json<ImageTestIngestResponse>), ApiErr> {
+    let app = app.clone();
+    let report: ImageTestReport = serde_json::from_slice(body)
         .map_err(|e| ApiErr::bad_request(format!("report: {e}")))?;
     image_tests::validate_report(&report, &run_id).map_err(ApiErr::bad_request)?;
 
@@ -100,7 +112,7 @@ async fn put_run(
         .insert_image_test_run(&run, &report_json, &checks, &artifacts)?
     {
         ImageTestInsert::Inserted => {
-            audit_action(&app, &claims, "image-test-publish", &format!("image-test/{run_id}"));
+            audit_action(&app, claims, "image-test-publish", &format!("image-test/{run_id}"));
             StatusCode::CREATED
         }
         ImageTestInsert::Identical => StatusCode::OK,

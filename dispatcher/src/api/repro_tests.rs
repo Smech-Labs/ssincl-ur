@@ -46,7 +46,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/repro-tests/next", get(get_next))
 }
 
-fn blob_store(app: &AppState) -> BlobStore {
+pub(super) fn blob_store(app: &AppState) -> BlobStore {
     BlobStore::new(&repro_tests::results_root_beside_state(&app.state_dir))
 }
 
@@ -72,7 +72,19 @@ async fn put_run(
     body: Bytes,
 ) -> Result<(StatusCode, Json<ReproTestIngestResponse>), ApiErr> {
     let claims = require_tester(&app, &headers)?;
-    let report: ReproTestReport = serde_json::from_slice(&body)
+    super::tests_upload::require_kind_on_old_path(&body, "repro")?;
+    ingest(&app, &claims, run_id, &body).await
+}
+
+/// Record one reproducibility report; both upload paths end here.
+pub(super) async fn ingest(
+    app: &AppState,
+    claims: &autobuilder_api::TokenClaims,
+    run_id: String,
+    body: &[u8],
+) -> Result<(StatusCode, Json<ReproTestIngestResponse>), ApiErr> {
+    let app = app.clone();
+    let report: ReproTestReport = serde_json::from_slice(body)
         .map_err(|e| ApiErr::bad_request(format!("report: {e}")))?;
     repro_tests::validate_report(&report, &run_id).map_err(ApiErr::bad_request)?;
 
@@ -115,7 +127,7 @@ async fn put_run(
         .insert_repro_test_run(&run, &report_json, &results, &artifacts)?
     {
         ImageTestInsert::Inserted => {
-            audit_action(&app, &claims, "repro-test-publish", &format!("repro-test/{run_id}"));
+            audit_action(&app, claims, "repro-test-publish", &format!("repro-test/{run_id}"));
             refresh_findings(&app).await;
             StatusCode::CREATED
         }

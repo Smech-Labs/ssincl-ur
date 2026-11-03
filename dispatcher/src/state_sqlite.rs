@@ -755,6 +755,35 @@ const IMAGE_TEST_RUN_COLUMNS: &str = "run_id, host, composition, build_id, envir
      environment_kind, started_at, finished_at, received_at, signature_verified, pass_count, \
      fail_count, skip_count, error_count, report_sha256, closure";
 
+/// Every test kind's run table: run ids are one namespace across them
+/// (docs/design/package-test-results.md, "Uploads: one endpoint").
+const TEST_RUN_TABLES: &[(&str, &str)] = &[
+    ("image", "image_test_runs"),
+    ("repro", "repro_test_runs"),
+];
+
+/// The other kind a run id is already recorded under, if any.
+fn run_id_kind_elsewhere(conn: &Connection, run_id: &str, own: &str) -> rusqlite::Result<Option<&'static str>> {
+    for (kind, table) in TEST_RUN_TABLES {
+        if *table == own {
+            continue;
+        }
+        let hit: Option<i64> = conn
+            .query_row(&format!("SELECT 1 FROM {table} WHERE run_id = ?1"), params![run_id], |r| r.get(0))
+            .optional()?;
+        if hit.is_some() {
+            return Ok(Some(kind));
+        }
+    }
+    Ok(None)
+}
+
+fn taken_elsewhere(run_id: &str, kind: &str) -> crate::state::ImageTestInsert {
+    crate::state::ImageTestInsert::Conflict(format!(
+        "run {run_id} is already recorded as a {kind} test run; run ids are one namespace across kinds"
+    ))
+}
+
 fn unknown_token(col: usize, what: &str, value: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         col,
@@ -1675,6 +1704,9 @@ impl StateStore for SqliteStateStore {
             });
         }
 
+        if let Some(kind) = run_id_kind_elsewhere(&tx, &run.run_id, "image_test_runs")? {
+            return Ok(taken_elsewhere(&run.run_id, kind));
+        }
         tx.execute(
             "INSERT INTO image_test_runs
                 (run_id, host, composition, build_id, environment, environment_kind,
@@ -1956,6 +1988,9 @@ impl StateStore for SqliteStateStore {
             });
         }
 
+        if let Some(kind) = run_id_kind_elsewhere(&tx, &run.run_id, "repro_test_runs")? {
+            return Ok(taken_elsewhere(&run.run_id, kind));
+        }
         tx.execute(
             &format!(
                 "INSERT INTO repro_test_runs ({REPRO_TEST_RUN_COLUMNS}, report)
