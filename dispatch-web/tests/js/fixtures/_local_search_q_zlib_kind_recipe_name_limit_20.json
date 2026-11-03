@@ -1,0 +1,1 @@
+{"path": "/local/search?q=zlib&kind=recipe_name&limit=20", "hand": true, "status": 200, "json": {"groups": [{"kind": "recipe_name", "hits": [{"package": "zlib", "source_key": "/var/lib/dispatcher/recipes/base/recipes/zlib/recipe.toml"}]}]}}

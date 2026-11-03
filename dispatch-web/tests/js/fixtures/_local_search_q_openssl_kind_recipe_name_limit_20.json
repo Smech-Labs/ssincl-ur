@@ -1,0 +1,1 @@
+{"path": "/local/search?q=openssl&kind=recipe_name&limit=20", "hand": true, "status": 200, "json": {"groups": [{"kind": "recipe_name", "hits": [{"package": "openssl", "source_key": "/var/lib/dispatcher/recipes/base/recipes/openssl/recipe.toml"}]}]}}

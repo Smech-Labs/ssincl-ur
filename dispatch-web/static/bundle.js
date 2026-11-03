@@ -14710,6 +14710,7 @@
     if (cveIsV2(g)) return renderCveGroupDetailV2(g);
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
+    wrap.appendChild(cveGroupRefs(g));
     wrap.appendChild(
       h(
         "p",
@@ -14966,9 +14967,64 @@
     return slot;
   }
 
+  // A group's way back to what it is about: the recipe in each registry,
+  // every build of the version, the package's CVE page. Filled in when the
+  // reads land; a failed read leaves its part out.
+  function cveGroupRefs(g) {
+    const name = g.source_name;
+    const recipes = h("span", { class: "muted" }, "...");
+    const builds = h("span", { class: "muted" }, "...");
+    const box = h(
+      "p",
+      { class: "cve-group-refs" },
+      "recipe ",
+      recipes,
+      "  |  packages ",
+      builds,
+      "  |  ",
+      h("a", { href: `#/cve/packages/${encodeURIComponent(name)}` }, `CVE: ${name}`),
+    );
+    const none = (el, text) => {
+      clear(el);
+      el.appendChild(h("span", { class: "muted" }, text));
+    };
+    localGet(`/local/search?q=${encodeURIComponent(name)}&kind=recipe_name&limit=20`)
+      .then((found) => {
+        const refs = new Map();
+        for (const grp of (found.ok && found.data.groups) || [])
+          for (const x of grp.hits || []) {
+            const r = x.package === name ? recipeRefFromSourceKey(x.source_key) : null;
+            if (r) refs.set(r.href, r);
+          }
+        if (!refs.size) return none(recipes, "none found");
+        clear(recipes);
+        [...refs.values()].forEach((r, i) => recipes.append(...(i ? [", "] : []), h("a", { href: r.href }, `${r.registry}/${r.name}`)));
+      })
+      .catch(() => none(recipes, "unreadable"));
+    fetchPackages(null)
+      .then((res) => {
+        const all = res.ok ? flattenBuilds(res.data.packages).filter((b) => b.name === name) : [];
+        const mine = all.filter((b) => b.version === g.version);
+        const pkgMap = new Map();
+        pkgMap.pins = cvePinMap(all);
+        if (!mine.length) return none(builds, all.length ? `none of ${g.version} (${all.length} of other versions)` : "none built");
+        clear(builds);
+        mine.forEach((b, i) =>
+          builds.append(
+            ...(i ? [", "] : []),
+            h("a", { class: "id-package", href: nvrHref(b.name, b.version, b.release, b.repos[0]) }, `${b.name}-${b.version}-${b.release}`),
+            ...(cvePinTag(b.name, b.version, pkgMap) ? [" ", cvePinTag(b.name, b.version, pkgMap)] : []),
+          ),
+        );
+      })
+      .catch(() => none(builds, "unreadable"));
+    return box;
+  }
+
   function renderCveGroupDetailV2(g) {
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h1", null, `${g.source_name} ${g.version}`));
+    wrap.appendChild(cveGroupRefs(g));
     wrap.appendChild(
       h(
         "p",
