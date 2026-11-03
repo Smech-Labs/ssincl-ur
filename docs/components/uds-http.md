@@ -56,6 +56,13 @@ pub struct HttpResponse { pub status: u16, pub content_type: String, pub body: V
 /// What a handler receives. Header names keep their wire case;
 /// `header()` matches case-insensitively and returns the first.
 pub struct Request<'a>;
+impl<'a> Request<'a> {
+    /// One head, then the body it frames. `Ok(None)` is a clean close
+    /// before any byte. For a harness that wants this parser instead
+    /// of its own; `serve_unix` takes the same path.
+    pub fn read_from(reader: &'a mut dyn BufRead)
+        -> Result<Option<Request<'a>>, Error>;
+}
 impl Request<'_> {
     pub fn method(&self) -> &str;
     pub fn url(&self) -> &str;
@@ -115,32 +122,18 @@ pub mod fuzz {
     pub fn sse_events(input: &[u8], max_body: usize) -> Result<Vec<String>, Error>;
     /// Method, url and headers a served connection would see, or None
     /// while the head is still incomplete.
-    pub fn request_head(input: &[u8])
-        -> Result<Option<(String, String, Vec<(String, String)>)>, Error>;
+    pub type RequestHead = (String, String, Vec<(String, String)>);
+    pub fn request_head(input: &[u8]) -> Result<Option<RequestHead>, Error>;
     pub fn request_body(input: &[u8], max_body: usize) -> Result<Vec<u8>, Error>;
 }
 
-/// Only with the `testserver` feature, which no shipped build should
-/// enable: a loopback TCP server for other crates' tests, so the tree
-/// keeps one HTTP request parser. Keep-alive, one thread per
-/// connection, requests delivered over a channel so a held request
-/// blocks only its own connection.
-pub mod testserver {
-    pub struct TestServer;
-    impl TestServer {
-        pub fn bind() -> std::io::Result<TestServer>;
-        pub fn addr(&self) -> SocketAddr;
-        pub fn next_request_timeout(&self, d: Duration)
-            -> Result<Option<TestRequest>, RecvTimeoutError>;
-        pub fn incoming(&self) -> impl Iterator<Item = TestRequest> + '_;
-    }
-    /// method / url / header / headers / body / body_string, answered
-    /// with `respond`.
-    pub struct TestRequest;
-    /// `new` / `ok` / `empty`, then `with_header` / `with_status`.
-    pub struct TestResponse;
-}
 ```
+
+The loopback TCP harness other crates test against is the separate
+`uds-http-testserver` crate, not a feature here. It drives
+`Request::read_from`, so the tree still has one request parser, and
+being its own crate it cannot be unioned into what a shipped build
+links (see Constraints).
 
 `Error` variants: Connect, Activation, Bind, Io, Protocol,
 BodyTooLarge, Status.
@@ -216,8 +209,9 @@ path reported in errors. This is what lets a socket carry the
 - Not a consumer: dispatch-web (async hyper stack stays). Its proxy
   to the `*-api` services caps and times out the request body, since
   they buffer it before checking the token.
-- `testserver` (dev-only): pkg-cli, pkg-fetch-blob, repo-server,
-  upstream-watcher, upstream-resolver, dispatcher.
+- `Request::read_from`: `uds-http-testserver`, whose harness pkg-cli,
+  pkg-fetch-blob, repo-server, upstream-watcher, upstream-resolver and
+  dispatcher test against.
 
 ## Constraints
 
@@ -240,8 +234,13 @@ path reported in errors. This is what lets a socket carry the
   `Transfer-Encoding` that is not exactly `chunked`,
   `Transfer-Encoding` beside `Content-Length`, a `Content-Length` that
   is not all ASCII digits, and conflicting `Content-Length` headers.
-- The `testserver` feature is for other crates' tests only. It must
-  not reach a shipped build; see the note in Testing.
+- The only feature is `fuzz`. A test harness must not be a feature of
+  this crate: a feature requested from a consumer's
+  `[dev-dependencies]` is unioned into the recipe rust_plan files, so
+  it would reach the rustlib a shipped build links even though cargo's
+  resolver 2 keeps it out of the real build. That is why the loopback
+  harness is the separate `uds-http-testserver` crate -- rust_plan
+  files no recipe for a dev-dependency crate at all.
 
 ## Testing
 
@@ -267,8 +266,14 @@ and an encodeURIComponent round-trip proptest. Socket activation is tested again
 `fuzz::request_head` and `fuzz::request_body` are exposed for a
 request-side harness that is not written yet.
 
-Note on the `testserver` feature: rust_plan unions `[dev-dependencies]`
-feature requests into the recipe, so it currently files
-`features = ["testserver"]` on `rust-uds-http` even though cargo's
-resolver 2 excludes dev-dependency features from a non-test build.
-Until that is fixed the shipped rustlib carries the loopback harness.
+The harness has its own tests in `uds-http-testserver`: keep-alive
+reuse across three requests on one connection, a held request that does
+not stall another connection, a HEAD that withholds its body, a timeout
+that yields no request, and a connection that sends nothing.
+
+Note for whoever next reads `rust-uds-http`: `rust_plan` does not prune
+`[rust] features`. 0.0.117-1 was filed with `features = ["testserver"]`
+while that feature existed, and a re-plan after the feature was deleted
+from the crate still filed it -- the field survives from the canonical
+recipe. Clearing it takes one hand-filed candidate; the split above only
+stops anything re-adding it.

@@ -32,6 +32,7 @@ Can all start on day one, in parallel.
 | `autobuilder-api` | -- | S (2w) |
 | `mcp-stdio` | serde_json | XS (2d) |
 | `uds-http` | httparse, deploy-env | S (1w) |
+| `uds-http-testserver` | uds-http | XS (test-only) |
 | `elf-read` | object | XS (2d) |
 | `deploy-env` | -- | XS (1d) |
 | `net-proxy` | ureq, url, log | XS (2d) |
