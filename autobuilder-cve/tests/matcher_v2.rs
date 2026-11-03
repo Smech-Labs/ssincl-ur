@@ -4,7 +4,7 @@
 use autobuilder_cve::{
     Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
     PromotionBlocked, get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate,
-    propose_identity, revoke_ruling, rule_not_affected, rulings_for, scan,
+    propose_identity, record_local_patches, revoke_ruling, rule_not_affected, rulings_for, scan,
     set_matcher_v2, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -657,4 +657,32 @@ fn a_versioned_ruling_holds_from_its_floor_up() {
     rule_not_affected(&conn, "libvirt", "CVE-2018-5748", None, "never built", "sofar").unwrap();
     assert_eq!(rulings_for(&conn, "libvirt").unwrap()[0].from_version, None, "a new ruling replaces the floor");
     assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::Clean);
+}
+
+#[test]
+fn a_recipe_patch_named_for_a_cve_fixes_it_in_the_build() {
+    let conn = journal();
+    confirm(&conn, "zip", IdKind::Cna, "info-zip/zip");
+    vuln(&conn, "CVE-2014-8139", "PUBLISHED", 7.8);
+    ev(&conn, "CVE-2014-8139", "cve5", "cna", "info-zip/zip", "affected", Some("0"), None);
+    let g = scan(&conn, "zip", "3.0", "p").unwrap().scan_id;
+    assert_eq!(get_group(&conn, &g).unwrap().unwrap().status, CveStatus::NeedsReview);
+
+    let rec = record_local_patches(&conn, "zip", "3.0", "7", &["patches/0001-zip-3.0-cve-2014-8139.patch", "0002-man.patch"]).unwrap();
+    assert_eq!((rec.len(), rec[0].vuln_id.as_str(), rec[0].patch.as_str()), (1, "CVE-2014-8139", "0001-zip-3.0-cve-2014-8139.patch"));
+    assert_eq!(get_group(&conn, &g).unwrap().unwrap().status, CveStatus::NeedsReview, "recording alone rescans nothing");
+    let r = scan(&conn, "zip", "3.0", "p").unwrap();
+    assert!(r.group.is_none(), "the build's own scan is clean");
+    let m = matches_v2(&conn, "zip", "3.0").unwrap();
+    assert!(m.matches.is_empty());
+    assert_eq!((m.patched[0].vuln.vuln_id.as_str(), m.patched[0].patch.release.as_str()), ("CVE-2014-8139", "7"));
+    assert!(matches_v2(&conn, "zip", "3.1").unwrap().patched.is_empty(), "per version");
+
+    rule_not_affected(&conn, "zip", "CVE-2014-8139", None, "never built", "sofar").unwrap();
+    let m = matches_v2(&conn, "zip", "3.0").unwrap();
+    assert_eq!((m.ruled.len(), m.patched.len()), (1, 0), "a ruling wins over a patch");
+    revoke_ruling(&conn, "zip", "CVE-2014-8139").unwrap();
+
+    record_local_patches(&conn, "zip", "3.0", "8", &["0002-man.patch"]).unwrap();
+    assert_eq!(scan(&conn, "zip", "3.0", "p").unwrap().group.map(|g| g.status), Some(CveStatus::NeedsReview), "a dropped patch reopens it");
 }

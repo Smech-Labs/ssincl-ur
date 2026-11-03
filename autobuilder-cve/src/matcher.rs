@@ -13,6 +13,7 @@ use crate::evidence::{EvidenceRow, combine, evaluate};
 use crate::identity::{coverage_for, identities_for, normalize_key};
 use crate::journal::line_spec_for;
 use crate::model::{Coverage, IdKind, IdentityState, Statement, Tier};
+use crate::patch::{LocalPatch, local_patches_for};
 use crate::ruling::{VulnRuling, rulings_for};
 
 /// The identity a source's evidence matched through.
@@ -78,6 +79,16 @@ pub struct MatchSet {
     /// Matched vulnerabilities a curator ruled not affected for the package.
     #[serde(default)]
     pub ruled: Vec<RuledMatch>,
+    /// Matched vulnerabilities a recipe patch of this version fixes.
+    #[serde(default)]
+    pub patched: Vec<PatchedMatch>,
+}
+
+/// A vulnerability the sources match but a recipe patch names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PatchedMatch {
+    pub vuln: VulnMatch,
+    pub patch: LocalPatch,
 }
 
 /// A vulnerability the sources match but a curator ruled not affected.
@@ -137,7 +148,7 @@ fn matches_with(
 ) -> Result<MatchSet, Error> {
     let mut coverage = coverage_for(conn, source_name)?;
     if coverage == Coverage::Untracked {
-        return Ok(MatchSet { coverage, matches: Vec::new(), ruled: Vec::new() });
+        return Ok(MatchSet { coverage, matches: Vec::new(), ruled: Vec::new(), patched: Vec::new() });
     }
     let mut identities: Vec<IdentityRef> = identities_for(conn, source_name)?
         .into_iter()
@@ -215,8 +226,11 @@ fn matches_with(
 
     let mut rulings: BTreeMap<String, VulnRuling> =
         rulings_for(conn, source_name)?.into_iter().map(|r| (r.vuln_id.clone(), r)).collect();
+    let patches: BTreeMap<String, LocalPatch> =
+        local_patches_for(conn, source_name, version)?.into_iter().map(|p| (p.vuln_id.clone(), p)).collect();
     let mut matches = Vec::new();
     let mut ruled = Vec::new();
+    let mut patched = Vec::new();
     for (vuln_id, sources) in by_vuln {
         let statements: Vec<SourceStatement> = sources
             .into_iter()
@@ -255,12 +269,17 @@ fn matches_with(
             statements,
             kev,
         };
-        match rulings.remove(&m.vuln_id).filter(|r| r.covers(version)) {
-            Some(ruling) => ruled.push(RuledMatch { vuln: m, ruling }),
-            None => matches.push(m),
+        if let Some(ruling) = rulings.remove(&m.vuln_id).filter(|r| r.covers(version)) {
+            ruled.push(RuledMatch { vuln: m, ruling });
+        } else if let Some(patch) =
+            std::iter::once(&m.vuln_id).chain(&m.cve_ids).find_map(|id| patches.get(&id.to_ascii_uppercase()))
+        {
+            patched.push(PatchedMatch { patch: patch.clone(), vuln: m });
+        } else {
+            matches.push(m);
         }
     }
-    Ok(MatchSet { coverage, matches, ruled })
+    Ok(MatchSet { coverage, matches, ruled, patched })
 }
 
 fn any_kev(conn: &Connection, cve_ids: &[String]) -> Result<bool, Error> {
