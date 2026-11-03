@@ -124,7 +124,7 @@ pub fn open_in_memory() -> Result<Connection, Error>;
 /// pkg:rpm/ur/<name>@<version>-<release>).
 pub fn scan(conn: &Connection, source_name: &str, version: &str, purl: &str)
     -> Result<CveScanResult, Error>;
-/// Replace the (package, version)'s local patch list with the vulnerability
+/// Replace the (package, version)'s local patch list with the CVE
 /// ids `patch_files` name (file names; an id is a whole token, any case).
 /// autobuilder-core calls it with the recipe's patch series just before
 /// `scan`; the matcher reads the list on every scan of that version.
