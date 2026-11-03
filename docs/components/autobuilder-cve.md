@@ -124,6 +124,14 @@ pub fn open_in_memory() -> Result<Connection, Error>;
 /// pkg:rpm/ur/<name>@<version>-<release>).
 pub fn scan(conn: &Connection, source_name: &str, version: &str, purl: &str)
     -> Result<CveScanResult, Error>;
+/// Replace the (package, version)'s local patch list with the vulnerability
+/// ids `patch_files` name (file names; an id is a whole token, any case).
+/// autobuilder-core calls it with the recipe's patch series just before
+/// `scan`; the matcher reads the list on every scan of that version.
+pub fn record_local_patches(conn, source_name: &str, version: &str, release: &str,
+                            patch_files: &[&str]) -> Result<Vec<LocalPatch>, Error>;
+pub fn local_patches_for(conn, source_name: &str, version: &str) -> Result<Vec<LocalPatch>, Error>;
+pub fn vuln_ids_in_patch_name(file: &str) -> Vec<String>;
 pub fn promotion_gate(conn: &Connection, source_name: &str, version: &str)
     -> Result<(), PromotionBlocked>;
 /// The identity matcher, read-only: identities, per-source statements,
@@ -257,7 +265,11 @@ pub struct CveGroup {
     recommendations: Vec<Recommendation>,         // oldest first
 }
 pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch>,
-    ruled: Vec<RuledMatch> /* matched, but ruled not affected */ }
+    ruled: Vec<RuledMatch> /* matched, but ruled not affected */,
+    patched: Vec<PatchedMatch> /* matched, but fixed by a local patch */ }
+pub struct PatchedMatch { vuln: VulnMatch, patch: LocalPatch }
+pub struct LocalPatch { source_name, version, vuln_id /* as the file names it */,
+    patch /* file name */, release /* the build that recorded it */, recorded_at }
 pub struct RuledMatch { vuln: VulnMatch /* as the sources make it */, ruling: VulnRuling }
 pub struct VulnRuling { source_name, vuln_id,
     from_version: Option<String> /* None: every version */, rationale, set_by, set_at,
