@@ -232,6 +232,13 @@ async function main() {
   has(t, "identity queue", "#/cve link to the queue");
   has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
   has(t, "requested", "#/cve exposure bump state");
+  const tests = await render(win, "#/tests");
+  t = tests.textContent;
+  has(t, "functional", "#/tests functional column group");
+  has(t, "2 *", "#/tests functional host count marks a result that is not current");
+  const nm = tests.querySelectorAll("tr").find((r) => r.textContent.includes("NetworkManager-1.51.4-2"));
+  check(nm && nm.children.length === 14, `#/tests row has the functional cells: ${nm && nm.children.length}`);
+  check(nm && nm.children[8].textContent === "16" && nm.children[9].textContent === "2", "#/tests functional sums");
   t = (await render(win, "#/reproducibility")).textContent;
   has(t, "1 open, 3 cleared", "#/reproducibility findings heading");
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");

@@ -20401,7 +20401,12 @@
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    const res = await fetchTests();
+    // Functional results are advisory beside the check phase: a dispatcher
+    // without them still shows the check-phase table.
+    const [res, functional] = await Promise.all([
+      fetchTests(),
+      api("/api/v1/package-tests/packages").catch(() => null),
+    ]);
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no test data yet: ${res.reason}`));
@@ -20411,8 +20416,45 @@
       slot.appendChild(h("div", { class: "err" }, `tests read failed: ${res.reason}`));
       return root;
     }
-    slot.appendChild(renderTests(res.data));
+    slot.appendChild(renderTests(res.data, functionalByName(functional)));
     return root;
+  }
+
+  // Package test results (docs/design/package-test-results.md), summed per
+  // package over each host's newest result for its realizing-repo build.
+  function functionalByName(rows) {
+    const out = new Map();
+    for (const row of rows || []) {
+      const f = { pass: 0, fail: 0, error: 0, skip: 0, hosts: 0, stale: false, nvr: "" };
+      f.nvr = `${row.name}-${row.version}-${row.release}`;
+      for (const r of row.results || []) {
+        f.pass += r.counts.pass;
+        f.fail += r.counts.fail;
+        f.error += r.counts.error;
+        f.skip += r.counts.skip;
+        f.hosts += 1;
+        if (!r.current) f.stale = true;
+      }
+      if (!out.has(row.name)) out.set(row.name, f);
+    }
+    return out;
+  }
+
+  // The functional group's cells: blank when no host tested the package.
+  function functionalCells(f) {
+    if (!f || !f.hosts) return [h("td"), h("td"), h("td"), h("td"), h("td", { class: "fg-mute" }, "-")];
+    const title = `${f.nvr}: newest result per host` + (f.stale ? "; some are not current" : "");
+    return [
+      h("td", { class: "num" }, String(f.pass)),
+      h("td", { class: f.fail ? "num s-failed" : "num" }, String(f.fail)),
+      h("td", { class: f.error ? "num t-warn" : "num" }, String(f.error)),
+      h("td", { class: "num" }, String(f.skip)),
+      h(
+        "td",
+        { class: f.stale ? "num fg-mute" : "num", title },
+        f.stale ? `${f.hosts} *` : String(f.hosts),
+      ),
+    ];
   }
 
   function testFailing(p) {
@@ -20458,7 +20500,8 @@
     return h("td", null, h("span", { class: cls, title }, v.status.toLowerCase()));
   }
 
-  function renderTests(d) {
+  function renderTests(d, functional) {
+    functional = functional || new Map();
     const wrap = h("div");
     const s = d.summary;
     wrap.appendChild(
@@ -20485,6 +20528,14 @@
           h(
             "tr",
             null,
+            h("th", { colspan: "3" }),
+            h("th", { colspan: "5" }, "check phase"),
+            h("th", { colspan: "5", title: "package tests on test hosts; * marks a result that is not current" }, "functional"),
+            h("th"),
+          ),
+          h(
+            "tr",
+            null,
             h("th", null, "n-v-r"),
             h("th", null, "registry"),
             h("th", null, "status"),
@@ -20493,6 +20544,11 @@
             h("th", null, "skip"),
             h("th", null, "error"),
             h("th", null, "xfail"),
+            h("th", null, "pass"),
+            h("th", null, "fail"),
+            h("th", null, "error"),
+            h("th", null, "skip"),
+            h("th", null, "hosts"),
             h("th", null, "verdict"),
           ),
         ),
@@ -20543,6 +20599,7 @@
               noResults ? h("td") : testCountCell(p.counts.skipped, dl && dl.skipped, false),
               noResults ? h("td") : testCountCell(p.counts.errored, dl && dl.errored, true),
               noResults ? h("td") : testCountCell(p.counts.xfailed, dl && dl.xfailed, false),
+              ...functionalCells(functional.get(p.recipe)),
               noResults ? h("td") : testVerdictCell(p),
             );
           }),

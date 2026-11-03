@@ -1,0 +1,23 @@
+{
+ "path": "/api/v1/package-tests/packages",
+ "status": 200,
+ "hand": true,
+ "json": [
+  {
+   "name": "NetworkManager", "version": "1.51.4", "release": 2, "arch": "x86_64",
+   "record": "1111111111111111111111111111111111111111111111111111111111111111",
+   "registry": "common", "target": "container",
+   "tests_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+   "results": [
+    { "host": "lab-1", "environment": "podman", "environment_kind": "container",
+      "run_id": "01M6PKGTEST0000000000000001", "finished_at": "2026-11-03T10:02:10Z",
+      "tests_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "counts": { "pass": 7, "fail": 2, "skip": 1, "error": 0 }, "passed": false, "current": true },
+    { "host": "lab-2", "environment": "podman", "environment_kind": "container",
+      "run_id": "01M6PKGTEST0000000000000002", "finished_at": "2026-11-02T10:02:10Z",
+      "tests_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "counts": { "pass": 9, "fail": 0, "skip": 1, "error": 0 }, "passed": true, "current": false }
+   ]
+  }
+ ]
+}
