@@ -1069,3 +1069,206 @@ pub struct ReproTestNextBuild {
 pub struct ReproTestNext {
     pub builds: Vec<ReproTestNextBuild>,
 }
+
+// -- Package test results. docs/design/package-test-results.md. --
+
+pub const PACKAGE_TEST_REPORT_SCHEMA: u32 = 1;
+
+/// Why `next` handed out a subject; `Manual` is a report's own, for a run an
+/// operator chose. Recorded and shown, never trusted for scheduling.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PackageTestReason {
+    Closure,
+    Baseline,
+    Rdep,
+    Promoted,
+    Confirm,
+    TestsChanged,
+    InputsChanged,
+    Recheck,
+    Manual,
+}
+
+/// One package installed in the target once the subject was: the base
+/// image's packages and the subject's closure. `inputs-changed` compares
+/// `(name, version, release)`; the digest is shown when the harness has one.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestInput {
+    pub name: String,
+    pub subpkg: String,
+    pub version: String,
+    pub release: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+/// The build under test, by its provenance record.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestSubject {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    /// The closure whose store the build was installed from; absent for a
+    /// realizing repo's build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
+    pub reason: PackageTestReason,
+    #[serde(default)]
+    pub inputs: Vec<PackageTestInput>,
+}
+
+/// The published image the target started from.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestBase {
+    pub composition: String,
+    pub build_id: String,
+    pub signature_verified: bool,
+}
+
+/// Which test library ran, and the tests digest that keys whether the
+/// result is current.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestLibrary {
+    pub revision: String,
+    pub index_sha256: String,
+    pub tests_digest: String,
+    pub verified: bool,
+}
+
+/// What a test host publishes for one package test run. `kind` is always
+/// `"package"`; counts and the verdict are derived from `checks`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestReport {
+    pub kind: String,
+    pub schema: u32,
+    pub run_id: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub package: PackageTestSubject,
+    pub base: PackageTestBase,
+    pub library: PackageTestLibrary,
+    pub tool: ImageTestTool,
+    pub environment: ImageTestEnvironment,
+    pub checks: Vec<ImageTestCheck>,
+    #[serde(default)]
+    pub artifacts: Vec<ImageTestArtifact>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestRunSummary {
+    pub run_id: String,
+    pub host: String,
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    #[serde(default)]
+    pub closure: Option<String>,
+    pub reason: PackageTestReason,
+    pub tests_digest: String,
+    pub library_revision: String,
+    pub base_composition: String,
+    pub base_build_id: String,
+    pub environment: String,
+    pub environment_kind: ImageTestEnvironmentKind,
+    pub started_at: String,
+    pub finished_at: String,
+    pub received_at: String,
+    pub counts: ImageTestCounts,
+    /// No `fail` and no `error` check.
+    pub passed: bool,
+    /// Every declared artifact is present.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestRun {
+    pub summary: PackageTestRunSummary,
+    pub report: PackageTestReport,
+    pub artifacts_present: Vec<String>,
+}
+
+/// One host's result for a package's realizing-repo build: its newest
+/// current one, or its newest at all when none is current.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestHostResult {
+    pub host: String,
+    pub environment: String,
+    pub environment_kind: ImageTestEnvironmentKind,
+    pub run_id: String,
+    pub finished_at: String,
+    pub tests_digest: String,
+    pub counts: ImageTestCounts,
+    pub passed: bool,
+    /// Under the current index's tests digest and the package's target.
+    pub current: bool,
+}
+
+/// `GET /api/v1/package-tests/packages`: one package name's realizing-repo
+/// build and each host's result for it.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestPackageResults {
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub record: String,
+    /// The registry the pinning repo realizes.
+    pub registry: String,
+    /// The target class the library names for it, `container` by default.
+    pub target: String,
+    /// The tests digest the current index gives; `None` with no index.
+    pub tests_digest: Option<String>,
+    pub results: Vec<PackageTestHostResult>,
+}
+
+/// `GET /api/v1/package-tests/summary`, over the realizing repos' builds.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestSummary {
+    /// Builds with any result.
+    pub tested: u32,
+    /// Builds with a current result.
+    pub current: u32,
+    /// Builds whose newest current result has a `fail` or `error` check.
+    pub failing: u32,
+    pub untested: u32,
+    /// The verified library index in use; `None` before one verified.
+    pub library_revision: Option<String>,
+    pub library_index_sha256: Option<String>,
+}
+
+/// The library `next` scheduled from.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestNextLibrary {
+    pub revision: String,
+    pub index_sha256: String,
+}
+
+/// One subject `next` hands a test host, held for it until `hold_until`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestNextSubject {
+    pub record: String,
+    pub name: String,
+    pub version: String,
+    pub release: u32,
+    pub arch: String,
+    pub closure: Option<String>,
+    /// Where the host installs the build from.
+    pub repo: String,
+    pub reason: PackageTestReason,
+    pub target: String,
+    pub tests_digest: String,
+    pub estimated_secs: u64,
+    pub hold_until: String,
+}
+
+/// `GET /api/v1/package-tests/next`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PackageTestNext {
+    pub library: PackageTestNextLibrary,
+    pub subjects: Vec<PackageTestNextSubject>,
+}

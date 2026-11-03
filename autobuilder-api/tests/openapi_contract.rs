@@ -705,6 +705,142 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
     let rnext = ReproTestNext { builds: vec![rnextbuild] };
     m.insert(s("ReproTestNext"), Shape::Object(keys(&rnext)));
 
+    use PackageTestReason as P;
+    m.insert(
+        s("PackageTestReason"),
+        Shape::Enum(variants(&[
+            P::Closure, P::Baseline, P::Rdep, P::Promoted, P::Confirm, P::TestsChanged,
+            P::InputsChanged, P::Recheck, P::Manual,
+        ])),
+    );
+    let pinput = PackageTestInput {
+        name: "oniguruma".into(),
+        subpkg: "lib".into(),
+        version: "6.9.10".into(),
+        release: 2,
+        digest: Some("4".repeat(64)),
+    };
+    m.insert(s("PackageTestInput"), Shape::Object(keys(&pinput)));
+    let psubject = PackageTestSubject {
+        record: "3".repeat(64),
+        name: "jq".into(),
+        version: "1.8.1".into(),
+        release: 3,
+        arch: "x86_64".into(),
+        closure: Some("gnome".into()),
+        reason: P::Promoted,
+        inputs: vec![pinput],
+    };
+    m.insert(s("PackageTestSubject"), Shape::Object(keys(&psubject)));
+    let pbase = PackageTestBase { composition: "c".into(), build_id: "b".into(), signature_verified: true };
+    m.insert(s("PackageTestBase"), Shape::Object(keys(&pbase)));
+    let plib = PackageTestLibrary {
+        revision: "a".repeat(40),
+        index_sha256: "5".repeat(64),
+        tests_digest: "6".repeat(64),
+        verified: true,
+    };
+    m.insert(s("PackageTestLibrary"), Shape::Object(keys(&plib)));
+    let preport = PackageTestReport {
+        kind: "package".into(),
+        schema: PACKAGE_TEST_REPORT_SCHEMA,
+        run_id: "r".into(),
+        started_at: "t".into(),
+        finished_at: "t".into(),
+        package: psubject,
+        base: pbase,
+        library: plib,
+        tool: ImageTestTool { name: "ur-test".into(), version: "0.4.0".into(), details: Default::default() },
+        environment: ImageTestEnvironment {
+            name: "podman".into(),
+            kind: ImageTestEnvironmentKind::Container,
+            description: String::new(),
+            profile: Default::default(),
+        },
+        checks: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    m.insert(s("PackageTestReport"), Shape::Object(keys(&preport)));
+    let pcounts = ImageTestCounts { pass: 1, fail: 0, skip: 0, error: 0 };
+    let psummary = PackageTestRunSummary {
+        run_id: "r".into(),
+        host: "h".into(),
+        record: "3".repeat(64),
+        name: "jq".into(),
+        version: "1.8.1".into(),
+        release: 3,
+        arch: "x86_64".into(),
+        closure: None,
+        reason: P::Promoted,
+        tests_digest: "6".repeat(64),
+        library_revision: "a".repeat(40),
+        base_composition: "c".into(),
+        base_build_id: "b".into(),
+        environment: "podman".into(),
+        environment_kind: ImageTestEnvironmentKind::Container,
+        started_at: "t".into(),
+        finished_at: "t".into(),
+        received_at: "t".into(),
+        counts: pcounts,
+        passed: true,
+        complete: true,
+    };
+    m.insert(s("PackageTestRunSummary"), Shape::Object(keys(&psummary)));
+    let prun = PackageTestRun { summary: psummary, report: preport, artifacts_present: Vec::new() };
+    m.insert(s("PackageTestRun"), Shape::Object(keys(&prun)));
+    let phost = PackageTestHostResult {
+        host: "h".into(),
+        environment: "podman".into(),
+        environment_kind: ImageTestEnvironmentKind::Container,
+        run_id: "r".into(),
+        finished_at: "t".into(),
+        tests_digest: "6".repeat(64),
+        counts: pcounts,
+        passed: true,
+        current: true,
+    };
+    m.insert(s("PackageTestHostResult"), Shape::Object(keys(&phost)));
+    let ppkg = PackageTestPackageResults {
+        name: "jq".into(),
+        version: "1.8.1".into(),
+        release: 3,
+        arch: "x86_64".into(),
+        record: "3".repeat(64),
+        registry: "common".into(),
+        target: "container".into(),
+        tests_digest: Some("6".repeat(64)),
+        results: vec![phost],
+    };
+    m.insert(s("PackageTestPackageResults"), Shape::Object(keys(&ppkg)));
+    let psum = PackageTestSummary {
+        tested: 1,
+        current: 1,
+        failing: 0,
+        untested: 0,
+        library_revision: Some("a".repeat(40)),
+        library_index_sha256: Some("5".repeat(64)),
+    };
+    m.insert(s("PackageTestSummary"), Shape::Object(keys(&psum)));
+    let pnlib = PackageTestNextLibrary { revision: "a".repeat(40), index_sha256: "5".repeat(64) };
+    m.insert(s("PackageTestNextLibrary"), Shape::Object(keys(&pnlib)));
+    let pnsub = PackageTestNextSubject {
+        record: "3".repeat(64),
+        name: "jq".into(),
+        version: "1.8.1".into(),
+        release: 3,
+        arch: "x86_64".into(),
+        closure: None,
+        repo: "http://ur-build.lan/Sandcastle/Common/".into(),
+        reason: P::Promoted,
+        target: "container".into(),
+        tests_digest: "6".repeat(64),
+        estimated_secs: 60,
+        hold_until: "t".into(),
+    };
+    m.insert(s("PackageTestNextSubject"), Shape::Object(keys(&pnsub)));
+    let pnext = PackageTestNext { library: pnlib, subjects: vec![pnsub] };
+    m.insert(s("PackageTestNext"), Shape::Object(keys(&pnext)));
+
     m
 }
 
