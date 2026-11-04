@@ -316,6 +316,25 @@ mod tests {
     }
 
     #[test]
+    fn under_never_leaves_its_root_for_any_short_path() {
+        let root = Path::new("/kept/1");
+        let alphabet = ['/', '.', 'a', '\\', '\0'];
+        let mut level = vec![String::new()];
+        let mut paths = level.clone();
+        for _ in 0..6 {
+            level = level.iter().flat_map(|p| alphabet.iter().map(move |c| format!("{p}{c}"))).collect();
+            paths.extend(level.iter().cloned());
+        }
+        for path in &paths {
+            if let Some(p) = under(root, path) {
+                let rel = p.strip_prefix(root).unwrap_or_else(|_| panic!("{path:?} -> {p:?}"));
+                assert!(rel.components().all(|c| matches!(c, Component::Normal(_))), "{path:?} -> {p:?}");
+                assert!(rel.components().next().is_some(), "{path:?} is the root itself");
+            }
+        }
+    }
+
+    #[test]
     fn a_symlinked_parent_is_never_followed_out_of_the_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let (a, outside) = (tmp.path().join("a"), tmp.path().join("outside"));
