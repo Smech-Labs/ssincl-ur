@@ -31,6 +31,9 @@ const ROUTES = [
   "#/cve/identities", "#/cve/groups/01M51CVEV2GROUP0000000000A", "#/cve/groups/01M51CVEV1GROUP0000000000B",
   "#/cve/packages/zlib", "#/cve/keys/cpe/zlib%3Azlib",
   "#/cve/vulns/CVE-2026-7000?source=zlib&group=01M51CVEV2GROUP0000000000A",
+  "#/test-runs", "#/test-runs?kind=package&result=failing",
+  "#/test-runs/package/01M6M1GXJJVF2P1KP1T73N3ZZY", "#/test-runs/image/01M6KYR1P9CHZ5R50HMPMHM3B8",
+  "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK",
 ];
 
 const fixtureName = (path) => `${path.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 150)}.json`;
@@ -243,6 +246,32 @@ async function main() {
   const nm = tests.querySelectorAll("tr").find((r) => r.textContent.includes("NetworkManager-1.51.4-2"));
   check(nm && nm.children.length === 14, `#/tests row has the functional cells: ${nm && nm.children.length}`);
   check(nm && nm.children[8].textContent === "16" && nm.children[9].textContent === "2", "#/tests functional sums");
+  check(nm && nm.children[12].querySelector("a") && nm.children[12].querySelector("a").getAttribute("href") === "#/test-runs?kind=package&q=NetworkManager",
+    "#/tests functional host count opens the package's runs");
+  const runs = await render(win, "#/test-runs");
+  t = runs.textContent;
+  has(t, "perl-File-Which", "#/test-runs lists package runs");
+  has(t, "live-usb/01M6KYKDFBPQGY76GW6946DD4N", "#/test-runs lists image runs");
+  has(t, "build(s)", "#/test-runs lists repro runs");
+  check(runs.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/test-runs/package/01M6M1HEAQWVE3E8F5HF7AC6R9"), "#/test-runs links a run");
+  t = (await render(win, "#/test-runs?kind=package&result=failing")).textContent;
+  check(t.includes("perl-File-Which") && !t.includes("ntfs-3g"), "#/test-runs filters to failing package runs");
+  const prun = await render(win, "#/test-runs/package/01M6M1GXJJVF2P1KP1T73N3ZZY");
+  t = prun.textContent;
+  has(t, "derived.python-imports", "package run page lists its checks");
+  has(t, "Installed with it", "package run page lists its inputs");
+  has(t, "tests digest", "package run page shows the library it ran");
+  check(prun.querySelectorAll("iframe").some((f) => String(f.getAttribute("src")).endsWith("/artifacts/report.html")), "package run page frames its report");
+  t = (await render(win, "#/test-runs/image/01M6KYR1P9CHZ5R50HMPMHM3B8")).textContent;
+  has(t, "manifest.shape", "image run page lists its checks");
+  t = (await render(win, "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK")).textContent;
+  has(t, "matched", "repro run page lists its builds");
+  const audit = await render(win, "#/audit");
+  check(audit.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/test-runs/package/01M6M1HEAQWVE3E8F5HF7AC6R9"), "#/audit links a package test upload to its run");
+  check(audit.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/test-runs/image/01M6KYR1P9CHZ5R50HMPMHM3B8"), "#/audit links an image test upload to its run");
+  const act = await render(win, "#/");
+  await settle();
+  check(act.querySelectorAll("a.activity-id").some((a) => a.getAttribute("href") === "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK"), "activity: a test upload's id opens its run");
   t = (await render(win, "#/reproducibility")).textContent;
   has(t, "1 open, 3 cleared", "#/reproducibility findings heading");
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");

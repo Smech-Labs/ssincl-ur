@@ -53,6 +53,9 @@ fn no_html_sink_or_string_eval_in_the_bundle() {
 const SAFE_HREF_STARTS: &[&str] = &[
     "\"#", "`#", "\"/", "`/", "null", "safeUrl(", "searchHash(", "closureHref(", "nvrHref(", "scanHref(",
     "targetHref(", "repoHref(", "reproArtifactUrl(", "imageTestArtifactUrl(",
+    // `#/test-runs...` routes and `/api/v1/<kind>-tests/runs/...` paths,
+    // every part encoded; the kind indexes a fixed table.
+    "testRunHref(", "testRunsHref(", "testRunApi(", "testRunArtifactUrl(",
 ];
 
 /// Variables reviewed by hand: each is built from a hash route, a

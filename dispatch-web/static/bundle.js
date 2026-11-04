@@ -2485,7 +2485,7 @@
     if (m) return { kind: "recipe", recipe: m[1], registry: reg && reg !== "scratch" ? reg : null };
     m = t.match(/\/candidates\/([^/]+)\/[0-9A-Z]{26}\/?$/);
     if (m) return { kind: "candidate", recipe: m[1] };
-    m = t.match(/^(image-test|repro-test)\/([0-9A-Z]{26})$/);
+    m = t.match(/^(image-test|repro-test|package-test)\/([0-9A-Z]{26})$/);
     if (m) return { kind: m[1], id: m[2] };
     m = t.match(/\/api\/v1\/jobs\/([^/?#]+)/);
     if (m) return { kind: "job", id: m[1] };
@@ -2577,9 +2577,17 @@
     for (const r of rows) {
       if (!r.ts) continue;
       const recipe = recipeFromAuditTarget(r.target);
+      const at = auditTarget(r.target);
+      // A test host's upload names its run; the run page is where it
+      // lands, and the id column carries the run id like a job's.
+      const testKind = at && /-test$/.test(at.kind) ? at.kind.replace(/-test$/, "") : null;
       const entity = recipe
         ? recipeOrPackageEntity(recipe, ctx)
-        : { kind: "raw", label: r.target || "(no target)" };
+        : testKind
+          ? { kind: "raw", label: `${testKind} test run`, href: testRunHref(testKind, at.id) }
+          : at && at.kind === "job"
+            ? jobEntity(at.id)
+            : { kind: "raw", label: r.target || "(no target)" };
       out.push({
         ts: r.ts,
         source: "audit",
@@ -2594,9 +2602,13 @@
         kind: r.action || "?",
         entity,
         href: "#/audit",
-        // Audit rows are typically operator actions, not
-        // long-lived objects with a stable ID. Leave id empty.
-        id: null,
+        // An operator action has no id of its own; a test upload has its
+        // run's, and a job operation its job's.
+        id: testKind
+          ? { text: at.id, href: testRunHref(testKind, at.id), cls: "id-job" }
+          : at && at.kind === "job"
+            ? { text: at.id, href: `#/jobs/${encodeURIComponent(at.id)}`, cls: "id-job" }
+            : null,
         tooltip: r.target || "",
       });
     }
@@ -11393,9 +11405,11 @@
       case "candidate":
         return link("id-recipe", searchHash({ q: a.recipe }), `${a.recipe} (candidate)`);
       case "image-test":
-        return link("id-job", "#/tests", `image test ${a.id}`);
+        return link("id-job", testRunHref("image", a.id), `image test ${a.id}`);
       case "repro-test":
-        return link("id-job", "#/reproducibility", `repro test ${a.id}`);
+        return link("id-job", testRunHref("repro", a.id), `repro test ${a.id}`);
+      case "package-test":
+        return link("id-job", testRunHref("package", a.id), `package test ${a.id}`);
       case "job":
         return link("id-job", `#/jobs/${encodeURIComponent(a.id)}`, target);
     }
@@ -19578,6 +19592,8 @@
         view = await viewTopology(query);
       } else if (parts[0] === "upstreams") {
         view = await viewUpstreams();
+      } else if (parts[0] === "test-runs") {
+        view = parts.length >= 3 ? await viewTestRun(parts[1], parts[2]) : await viewTestRuns(query);
       } else if (parts[0] === "tests") {
         view = await viewTests();
       } else if (parts[0] === "reproducibility") {
@@ -20440,6 +20456,7 @@
     for (const row of rows || []) {
       const f = { pass: 0, fail: 0, error: 0, skip: 0, hosts: 0, stale: false, nvr: "" };
       f.nvr = `${row.name}-${row.version}-${row.release}`;
+      f.name = row.name;
       for (const r of row.results || []) {
         f.pass += r.counts.pass;
         f.fail += r.counts.fail;
@@ -20465,7 +20482,7 @@
       h(
         "td",
         { class: f.stale ? "num fg-mute" : "num", title },
-        f.stale ? `${f.hosts} *` : String(f.hosts),
+        h("a", { href: testRunsHref({ kind: "package", q: f.name }) }, f.stale ? `${f.hosts} *` : String(f.hosts)),
       ),
     ];
   }
@@ -20622,6 +20639,436 @@
     return wrap;
   }
 
+  // -- Test runs: every upload a test host made, of any kind -----------
+  // Image, reproducibility and package test runs each keep their own API
+  // tree; this is the one place that lists them together and opens any
+  // one of them. Everything shown came from a test host, so it goes
+  // through h() text nodes, and an uploaded report is framed sandboxed.
+
+  const TEST_RUN_KINDS = {
+    image: "image-tests",
+    repro: "repro-tests",
+    package: "package-tests",
+  };
+
+  function testRunHref(kind, runId) {
+    return `#/test-runs/${encodeURIComponent(kind)}/${encodeURIComponent(runId)}`;
+  }
+
+  function testRunApi(kind, runId) {
+    return `/api/v1/${TEST_RUN_KINDS[kind]}/runs/${encodeURIComponent(runId)}`;
+  }
+
+  function testRunArtifactUrl(kind, runId, name) {
+    return `${testRunApi(kind, runId)}/artifacts/${encodeURIComponent(name)}`;
+  }
+
+  function testRunsHref(filters) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) if (v) q.set(k, v);
+    const s = q.toString();
+    return s ? `#/test-runs?${s}` : "#/test-runs";
+  }
+
+  // A run summary's verdict, the same word for every kind.
+  function testRunVerdict(kind, s) {
+    if (kind === "repro") {
+      const c = s.counts || {};
+      if (c.error) return "error";
+      if (c.diverged || c.incomplete) return "fail";
+      return s.complete === false ? "incomplete" : "pass";
+    }
+    const c = s.counts || {};
+    if (c.error && !c.fail) return "error";
+    if (s.passed) return s.complete === false ? "incomplete" : "pass";
+    return "fail";
+  }
+
+  function testRunVerdictSpan(v) {
+    const cls = v === "pass" ? "itest-pass" : v === "error" ? "itest-error" : v === "incomplete" ? "cstate-drift" : "itest-fail";
+    return h("span", { class: cls }, v);
+  }
+
+  function testRunCounts(kind, s) {
+    const c = s.counts || {};
+    if (kind === "repro") {
+      return `${c.reproduced || 0} reproduced, ${c.diverged || 0} diverged, ${c.incomplete || 0} incomplete, ${c.error || 0} error`;
+    }
+    return `${c.pass || 0} pass, ${c.fail || 0} fail, ${c.error || 0} error, ${c.skip || 0} skip`;
+  }
+
+  // What a run tested, linked where a page for it exists.
+  function testRunSubject(kind, s) {
+    if (kind === "package") {
+      return h(
+        "a",
+        { class: "id-package", href: nvrHref(s.name, s.version, s.release), title: s.record || "" },
+        `${s.name}-${s.version}-${s.release}`,
+      );
+    }
+    if (kind === "image") {
+      const href = s.closure
+        ? `#/closures/${encodeURIComponent(s.closure)}/images/${encodeURIComponent(s.composition)}/${encodeURIComponent(s.build_id)}`
+        : `#/images/${encodeURIComponent(s.composition)}/${encodeURIComponent(s.build_id)}`;
+      return h("a", { class: "id-build", href }, `${s.composition}/${s.build_id}`);
+    }
+    const c = s.counts || {};
+    const n = (c.reproduced || 0) + (c.diverged || 0) + (c.incomplete || 0) + (c.error || 0);
+    return h("span", null, `${n} build(s)`);
+  }
+
+  function testRunMatches(r, f) {
+    if (f.kind && r.kind !== f.kind) return false;
+    if (f.host && r.s.host !== f.host) return false;
+    if (f.result === "failing" && r.verdict === "pass") return false;
+    if (f.q) {
+      const s = r.s;
+      const text = [r.s.run_id, s.name, s.composition, s.build_id, s.reason, s.closure].filter(Boolean).join(" ");
+      if (!text.toLowerCase().includes(f.q.toLowerCase())) return false;
+    }
+    return true;
+  }
+
+  async function viewTestRuns(query) {
+    const f = {
+      kind: query.get("kind") || "",
+      host: query.get("host") || "",
+      result: query.get("result") || "",
+      q: query.get("q") || "",
+    };
+    const root = h("section");
+    root.appendChild(h("h1", null, "Test runs"));
+    root.appendChild(
+      h(
+        "p",
+        { class: "fg-mute" },
+        "Every run a test host uploaded, newest first. A run opens its checks, messages, uploaded files and what it ran on.",
+      ),
+    );
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const lists = await Promise.all(
+      [
+        ["package", "/api/v1/package-tests/runs?limit=1000"],
+        ["image", "/api/v1/image-tests/runs?limit=500"],
+        ["repro", "/api/v1/repro-tests/runs?limit=500"],
+      ].map(([kind, path]) =>
+        api(path)
+          .then((rows) => ({ kind, rows: Array.isArray(rows) ? rows : [], err: null }))
+          .catch((e) => ({ kind, rows: [], err: e.message || String(e) })),
+      ),
+    );
+    clear(slot);
+    const all = [];
+    for (const l of lists) {
+      if (l.err) slot.appendChild(h("div", { class: "err" }, `${l.kind} test runs: ${l.err}`));
+      for (const s of l.rows) all.push({ kind: l.kind, s, verdict: testRunVerdict(l.kind, s) });
+    }
+    all.sort((a, b) => {
+      const x = a.s.received_at || a.s.finished_at || "";
+      const y = b.s.received_at || b.s.finished_at || "";
+      return x < y ? 1 : x > y ? -1 : 0;
+    });
+
+    const chip = (label, next) => {
+      const href = testRunsHref({ ...f, ...next });
+      const on = testRunsHref(f) === href;
+      return h("a", { href, class: on ? "active" : "" }, label);
+    };
+    const hosts = [...new Set(all.map((r) => r.s.host).filter(Boolean))].sort();
+    const controls = h(
+      "div",
+      { class: "audit-controls" },
+      chip("all kinds", { kind: "" }),
+      ...Object.keys(TEST_RUN_KINDS).map((k) => chip(k, { kind: k })),
+      " | ",
+      chip("any result", { result: "" }),
+      chip("not passing", { result: "failing" }),
+      " | ",
+      chip("any host", { host: "" }),
+      ...hosts.map((x) => chip(x, { host: x })),
+    );
+    const search = h("input", {
+      type: "search",
+      placeholder: "package, composition, build or run id",
+      value: f.q,
+      onchange: (ev) => {
+        window.location.hash = testRunsHref({ ...f, q: ev.target.value.trim() });
+      },
+    });
+    slot.appendChild(controls);
+    slot.appendChild(h("div", { class: "audit-controls" }, search));
+
+    const shown = all.filter((r) => testRunMatches(r, f));
+    slot.appendChild(h("p", { class: "fg-mute" }, `${shown.length} of ${all.length} runs`));
+    if (!shown.length) {
+      slot.appendChild(h("p", { class: "empty" }, all.length ? "(no runs match)" : "(no test runs yet)"));
+      return root;
+    }
+    slot.appendChild(
+      h(
+        "table",
+        { class: "audit test-runs" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "received"),
+            h("th", null, "kind"),
+            h("th", null, "run"),
+            h("th", null, "host"),
+            h("th", null, "tested"),
+            h("th", null, "why"),
+            h("th", null, "result"),
+            h("th", null, "counts"),
+            h("th", null, "took"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          shown.slice(0, 1000).map((r) => {
+            const s = r.s;
+            const took = s.started_at && s.finished_at
+              ? Math.round((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000)
+              : null;
+            return h(
+              "tr",
+              null,
+              h("td", { title: s.received_at || "" }, fmtAgo(s.received_at || s.finished_at)),
+              h("td", null, r.kind),
+              h("td", null, h("a", { class: "id-job", href: testRunHref(r.kind, s.run_id) }, s.run_id)),
+              h("td", null, h("a", { href: testRunsHref({ ...f, host: s.host }) }, s.host || "?")),
+              h("td", null, testRunSubject(r.kind, s)),
+              h("td", { class: "fg-mute" }, s.reason || ""),
+              h("td", null, testRunVerdictSpan(r.verdict)),
+              h("td", { class: "fg-mute" }, testRunCounts(r.kind, s)),
+              h("td", { class: "num" }, took == null ? "" : fmtDuration(took)),
+            );
+          }),
+        ),
+      ),
+    );
+    return root;
+  }
+
+  // A key/value list; a value is text, a node, or empty to leave the row out.
+  function testRunFacts(rows) {
+    const dl = h("dl", { class: "review-dl" });
+    for (const [k, v] of rows) {
+      if (v == null || v === "") continue;
+      dl.appendChild(h("dt", null, k));
+      dl.appendChild(h("dd", null, v));
+    }
+    return dl;
+  }
+
+  function testRunMessages(list) {
+    const msgs = (list || []).filter(Boolean);
+    if (!msgs.length) return null;
+    return h("div", { class: "test-run-msgs" }, msgs.map((m) => h("div", null, String(m))));
+  }
+
+  function testRunChecks(kind, runId, checks, present) {
+    const order = { fail: 0, error: 1, skip: 3, pass: 4 };
+    const sorted = [...checks].sort((a, b) => (order[a.status] ?? 2) - (order[b.status] ?? 2));
+    return h(
+      "table",
+      { class: "audit test-run-checks" },
+      h("thead", null, h("tr", null, h("th", null, "result"), h("th", null, "check"), h("th", null, "took"), h("th", null, "said"))),
+      h(
+        "tbody",
+        null,
+        sorted.map((c) =>
+          h(
+            "tr",
+            null,
+            h("td", null, testRunVerdictSpan(c.status || "?")),
+            h("td", { title: c.title || "" }, h("div", { class: "mono" }, c.id), h("div", { class: "fg-mute" }, c.title || "")),
+            h("td", { class: "num" }, c.duration_ms != null ? `${(c.duration_ms / 1000).toFixed(1)}s` : ""),
+            h(
+              "td",
+              null,
+              testRunMessages(c.messages),
+              (c.artifacts || []).map((a) => {
+                const name = typeof a === "string" ? a : a.name;
+                return present.has(name)
+                  ? h("a", { class: "test-run-artifact", href: testRunArtifactUrl(kind, runId, name), target: "_blank", rel: "noopener noreferrer" }, name)
+                  : h("span", { class: "fg-mute" }, `${name} (not uploaded)`);
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function testRunReproResults(results) {
+    return h(
+      "table",
+      { class: "audit test-run-checks" },
+      h("thead", null, h("tr", null, h("th", null, "result"), h("th", null, "build"), h("th", null, "outputs"), h("th", null, "took"), h("th", null, "said"))),
+      h(
+        "tbody",
+        null,
+        results.map((r) => {
+          const o = r.outputs || {};
+          return h(
+            "tr",
+            null,
+            h("td", null, testRunVerdictSpan(r.verdict === "reproduced" ? "pass" : r.verdict || "?"), r.verdict && r.verdict !== "reproduced" ? ` ${r.verdict}` : ""),
+            h("td", { title: r.record || "" }, h("a", { class: "id-package", href: nvrHref(r.name, r.version, r.release) }, `${r.name}-${r.version}-${r.release}`)),
+            h("td", { class: "fg-mute" }, `${o.matched || 0}/${o.total || 0} matched` + (o.diverged ? `, ${o.diverged} diverged` : "") + (o.missing ? `, ${o.missing} missing` : "")),
+            h("td", { class: "num" }, r.duration_ms != null ? `${(r.duration_ms / 1000).toFixed(1)}s` : ""),
+            h("td", null, testRunMessages(r.messages)),
+          );
+        }),
+      ),
+    );
+  }
+
+  function testRunDetails(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    const rows = Object.entries(obj).filter(([, v]) => v != null && typeof v !== "object");
+    if (!rows.length) return null;
+    return h("span", { class: "fg-mute" }, rows.map(([k, v]) => `${k}: ${v}`).join("; "));
+  }
+
+  async function viewTestRun(kind, runId) {
+    const root = h("section");
+    if (!TEST_RUN_KINDS[kind]) {
+      root.appendChild(h("h1", null, "Not found"));
+      root.appendChild(h("p", null, `no test run kind "${kind}" (image, repro or package)`));
+      return root;
+    }
+    root.appendChild(h("p", null, h("a", { href: testRunsHref({ kind }) }, `all ${kind} test runs`)));
+    root.appendChild(h("h1", null, `${kind} test run `, h("span", { class: "id-job" }, runId)));
+    let run;
+    try {
+      run = await api(testRunApi(kind, runId));
+    } catch (e) {
+      root.appendChild(renderError(e));
+      return root;
+    }
+    const s = run.summary || {};
+    const rep = run.report || {};
+    const present = new Set(run.artifacts_present || []);
+    const verdict = testRunVerdict(kind, s);
+    root.appendChild(h("p", null, testRunVerdictSpan(verdict), " ", testRunCounts(kind, s), s.complete === false ? " (incomplete)" : ""));
+
+    const env = rep.environment || {};
+    const tool = rep.tool || {};
+    const lib = rep.library || null;
+    const base = rep.base || null;
+    const pkg = rep.package || null;
+    const took = s.started_at && s.finished_at
+      ? fmtDuration(Math.round((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000))
+      : "";
+    root.appendChild(
+      testRunFacts([
+        ["tested", kind === "repro" ? null : testRunSubject(kind, s)],
+        ["record", pkg ? pkg.record : s.record],
+        ["why", s.reason],
+        ["closure", s.closure],
+        ["host", h("a", { href: testRunsHref({ host: s.host }) }, s.host || "?")],
+        ["started", s.started_at],
+        ["finished", s.finished_at ? `${s.finished_at} (took ${took})` : null],
+        ["received", s.received_at],
+        ["signature", s.signature_verified == null ? null : s.signature_verified ? "verified" : "NOT verified"],
+        ["environment", [env.name, env.kind, env.description].filter(Boolean).join(", ")],
+        ["host profile", testRunDetails(env.profile)],
+        ["tool", [tool.name, tool.version].filter(Boolean).join(" ") || null],
+        ["tool details", testRunDetails(tool.details)],
+        ["library", lib ? `${lib.revision || "?"}${lib.verified === false ? " (unverified)" : ""}` : s.library_revision],
+        ["library index", lib ? lib.index_sha256 : s.library_index_sha256],
+        ["tests digest", lib ? lib.tests_digest : s.tests_digest],
+        ["base", base
+          ? h(
+              "a",
+              { class: "id-build", href: `#/images/${encodeURIComponent(base.composition)}/${encodeURIComponent(base.build_id)}` },
+              `${base.composition}/${base.build_id}`,
+            )
+          : null],
+        ["sample", rep.sample ? testRunDetails(rep.sample) : null],
+        ["raw report", h("a", { href: testRunApi(kind, runId), target: "_blank", rel: "noopener noreferrer" }, "JSON")],
+      ]),
+    );
+
+    const arts = rep.artifacts || [];
+    if (arts.length) {
+      root.appendChild(h("h2", null, "Uploaded files"));
+      root.appendChild(
+        h(
+          "ul",
+          { class: "test-run-files" },
+          arts.map((a) =>
+            h(
+              "li",
+              null,
+              present.has(a.name)
+                ? h("a", { href: testRunArtifactUrl(kind, runId, a.name), target: "_blank", rel: "noopener noreferrer" }, a.name)
+                : h("span", { class: "fg-mute" }, `${a.name} (not uploaded)`),
+              h("span", { class: "fg-mute" }, ` ${a.media_type || ""}, ${fmtBytes(a.size || 0)}`),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (kind === "repro") {
+      root.appendChild(h("h2", null, "Builds"));
+      root.appendChild(testRunReproResults(rep.results || []));
+    } else {
+      root.appendChild(h("h2", null, "Checks"));
+      root.appendChild(testRunChecks(kind, runId, rep.checks || [], present));
+    }
+
+    if (pkg && (pkg.inputs || []).length) {
+      root.appendChild(
+        h(
+          "details",
+          { class: "test-run-inputs" },
+          h("summary", null, `Installed with it: ${pkg.inputs.length} subpackage(s)`),
+          h(
+            "table",
+            { class: "audit" },
+            h("thead", null, h("tr", null, h("th", null, "package"), h("th", null, "subpackage"), h("th", null, "version"))),
+            h(
+              "tbody",
+              null,
+              pkg.inputs.map((i) =>
+                h(
+                  "tr",
+                  null,
+                  h("td", null, h("a", { class: "id-package", href: nvrHref(i.name, i.version, i.release) }, i.name)),
+                  h("td", null, i.subpkg || ""),
+                  h("td", { class: "mono" }, `${i.version}-${i.release}`),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    const html = arts.find((a) => a.media_type === "text/html" && present.has(a.name));
+    if (html) {
+      root.appendChild(h("h2", null, "Report"));
+      root.appendChild(
+        h("iframe", {
+          class: "itest-report-frame test-run-frame",
+          sandbox: "",
+          src: testRunArtifactUrl(kind, runId, html.name),
+          title: `${s.host} report`,
+        }),
+      );
+    }
+    return root;
+  }
+
   // A top-level anchor that reveals a hover menu of related siblings.
   // The anchor itself navigates (to the group's hot member); the menu
   // holds the warm/cold siblings one hop away, hottest first.
@@ -20713,6 +21160,7 @@
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
         ["#/tests", "tests"],
+        ["#/test-runs", "test runs"],
         ["#/reproducibility", "reproducibility"],
         ["#/license", "license"],
         ["#/cve", "cve"],

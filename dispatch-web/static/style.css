@@ -3005,3 +3005,13 @@ a.cve-key:hover { text-decoration: underline; }
 
 /* Book every open unknown whose opinion reaches a chosen confidence. */
 .scan-opinion-bulk { display: flex; gap: 0.6em; align-items: center; flex-wrap: wrap; }
+
+/* Test runs (#/test-runs): one list of every kind's uploads, and a run page. */
+table.test-runs td { white-space: nowrap; }
+table.test-run-checks td { vertical-align: top; }
+table.test-run-checks .mono { font-family: var(--mono); }
+.test-run-msgs { font-family: var(--mono); font-size: 0.9em; white-space: pre-wrap; word-break: break-word; }
+.test-run-artifact { display: inline-block; margin-right: 0.8em; font-family: var(--mono); }
+.test-run-files { font-family: var(--mono); }
+.test-run-inputs { margin: 1em 0; }
+.test-run-frame { display: block; height: 80vh; border: 1px solid var(--border); }

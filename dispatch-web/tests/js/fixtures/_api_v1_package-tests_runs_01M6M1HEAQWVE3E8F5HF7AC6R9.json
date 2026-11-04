@@ -1,0 +1,184 @@
+{
+ "path": "/api/v1/package-tests/runs/01M6M1HEAQWVE3E8F5HF7AC6R9",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M6M1HEAQWVE3E8F5HF7AC6R9",
+   "host": "ur-xeon",
+   "record": "862ea8270be3bf28beefceb01037eea074177962bef587fac044508d64c006e9",
+   "name": "ntfs-3g",
+   "version": "2026.9.28",
+   "release": 2,
+   "arch": "x86_64",
+   "closure": null,
+   "reason": "promoted",
+   "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+   "library_revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+   "base_composition": "container-base",
+   "base_build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-11-04T19:45:55Z",
+   "finished_at": "2026-11-04T19:46:11Z",
+   "received_at": "2026-11-04T19:46:12Z",
+   "counts": {
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "error": 0
+   },
+   "passed": true,
+   "complete": true
+  },
+  "report": {
+   "kind": "package",
+   "schema": 1,
+   "run_id": "01M6M1HEAQWVE3E8F5HF7AC6R9",
+   "started_at": "2026-11-04T19:45:55Z",
+   "finished_at": "2026-11-04T19:46:11Z",
+   "package": {
+    "record": "862ea8270be3bf28beefceb01037eea074177962bef587fac044508d64c006e9",
+    "name": "ntfs-3g",
+    "version": "2026.9.28",
+    "release": 2,
+    "arch": "x86_64",
+    "reason": "promoted",
+    "inputs": [
+     {
+      "name": "bash",
+      "subpkg": "bin",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "bash",
+      "subpkg": "data",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "ca-certs",
+      "subpkg": "data",
+      "version": "3.132",
+      "release": 1
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "bin",
+      "version": "1.2.7",
+      "release": 6
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "data",
+      "version": "1.2.7",
+      "release": 6
+     }
+    ]
+   },
+   "base": {
+    "composition": "container-base",
+    "build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+    "signature_verified": true
+   },
+   "library": {
+    "revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+    "index_sha256": "69db18f7d44331f956befd99ece7aeb0c5ca1cdd6a6081c1106fc172e50cdfc5",
+    "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+    "verified": true
+   },
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "library": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+     "podman": "podman version 6.1.4",
+     "qemu": "QEMU emulator version 11.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container 01a4062778b5 from image 8981e4e96344 (2026.11.2)",
+    "profile": {
+     "cpu_model": "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz",
+     "host_kernel": "7.2.15-1-stable",
+     "network": "private",
+     "podman": "podman version 6.1.4",
+     "runtime": "podman"
+    }
+   },
+   "checks": [
+    {
+     "id": "derived.installs",
+     "family": "derived",
+     "title": "the package installs from its repository",
+     "status": "pass",
+     "duration_ms": 7435,
+     "messages": [
+      "ntfs-3g 2026.9.28-2 from its repository: ntfs-3g/bin, ntfs-3g/data, ntfs-3g/lib"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.installed",
+     "family": "derived",
+     "title": "the package is installed at the build under test, and verifies",
+     "status": "pass",
+     "duration_ms": 929,
+     "messages": [
+      "ntfs-3g 2026.9.28-2: 3 subpackage(s) installed and verified: bin, data, lib"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.programs-start",
+     "family": "derived",
+     "title": "every program the package installs starts",
+     "status": "pass",
+     "duration_ms": 1936,
+     "messages": [
+      "15 programs from 1 packages started",
+      "10 answered --version, 10 of them naming their package's version",
+      "5 ran and did not take --version: ntfs-3g.probe, ntfscmp, ntfsls, ntfstruncate, ntfsusermap",
+      "every program ran as root, since the image has no setpriv to drop to anyone else, with no display"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.libraries-resolve",
+     "family": "derived",
+     "title": "every program and library the package installs resolves every symbol",
+     "status": "pass",
+     "duration_ms": 1149,
+     "messages": [
+      "21 program(s) and 1 librar(ies) resolve every symbol"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.python-imports",
+     "family": "derived",
+     "title": "every Python module the package installs imports",
+     "status": "pass",
+     "duration_ms": 440,
+     "messages": [
+      "ntfs-3g installs no top-level Python module"
+     ],
+     "artifacts": []
+    }
+   ],
+   "artifacts": [
+    {
+     "name": "report.html",
+     "sha256": "3d431b50ad0ea2b0d71b0cd4eebb9720226a38090abb2a9556446c6b463e743a",
+     "size": 8311,
+     "media_type": "text/html"
+    }
+   ]
+  },
+  "artifacts_present": [
+   "report.html"
+  ]
+ }
+}

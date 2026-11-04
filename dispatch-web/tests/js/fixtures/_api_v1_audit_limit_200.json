@@ -36,6 +36,27 @@
    "action": "dispatch",
    "target": "scratch//var/lib/dispatcher/designer/candidates/kdbusaddons/01M4KH0CXKE3QQ8ZTF0HCGWB1Q",
    "token_claims_hash": "767d5797b360c044"
+  },
+  {
+   "ts": "2026-11-04T19:47:00.000000000Z",
+   "subject": "ur-xeon",
+   "action": "package-test-publish",
+   "target": "package-test/01M6M1HEAQWVE3E8F5HF7AC6R9",
+   "token_claims_hash": "9cea4603f73ea458"
+  },
+  {
+   "ts": "2026-11-04T19:46:26.398673534Z",
+   "subject": "ur-test",
+   "action": "repro-test-publish",
+   "target": "repro-test/01M6M1FV4P8MZZHVR2E4BC52NK",
+   "token_claims_hash": "201f6dd70b760413"
+  },
+  {
+   "ts": "2026-11-04T19:10:43.000000000Z",
+   "subject": "ur-xeon",
+   "action": "image-test-publish",
+   "target": "image-test/01M6KYR1P9CHZ5R50HMPMHM3B8",
+   "token_claims_hash": "9cea4603f73ea458"
   }
  ]
 }

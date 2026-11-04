@@ -1,0 +1,111 @@
+{
+ "path": "/api/v1/image-tests/runs?limit=500",
+ "status": 200,
+ "json": [
+  {
+   "run_id": "01M6KYR1P9CHZ5R50HMPMHM3B8",
+   "host": "ur-xeon",
+   "composition": "live-usb",
+   "build_id": "01M6KYKDFBPQGY76GW6946DD4N",
+   "closure": null,
+   "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T18:57:05Z",
+   "finished_at": "2026-11-04T19:10:43Z",
+   "received_at": "2026-11-04T19:10:43Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 76,
+    "fail": 2,
+    "skip": 28,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  {
+   "run_id": "01M6KYTRQ65G4R30FVSXA3BRW7",
+   "host": "ur-thinkpad",
+   "composition": "live-usb",
+   "build_id": "01M6KYKDFBPQGY76GW6946DD4N",
+   "closure": null,
+   "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T18:58:34Z",
+   "finished_at": "2026-11-04T19:07:19Z",
+   "received_at": "2026-11-04T19:07:19Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 77,
+    "fail": 1,
+    "skip": 28,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  {
+   "run_id": "01M6KYVSE4PJNG424QWKPHC0G3",
+   "host": "ur-test",
+   "composition": "live-usb",
+   "build_id": "01M6KYKDFBPQGY76GW6946DD4N",
+   "closure": null,
+   "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T18:59:08Z",
+   "finished_at": "2026-11-04T19:06:16Z",
+   "received_at": "2026-11-04T19:06:16Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 77,
+    "fail": 1,
+    "skip": 28,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  {
+   "run_id": "01M6JRSHM9K93Z2ETKJY55P5HM",
+   "host": "ur-xeon",
+   "composition": "live-usb",
+   "build_id": "01M6JQCF9DCQGTAN239ADBX73S",
+   "closure": null,
+   "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T07:53:48Z",
+   "finished_at": "2026-11-04T08:07:03Z",
+   "received_at": "2026-11-04T08:07:03Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 77,
+    "fail": 1,
+    "skip": 28,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  {
+   "run_id": "01M6JR7GJVJR3767K83ZAHMCAG",
+   "host": "ur-xeon",
+   "composition": "generic-iso",
+   "build_id": "01M6JQ39ETTZN1NM5M8CCDNB30",
+   "closure": null,
+   "environment": "q35-headless-virtio-2048m-2c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T07:43:58Z",
+   "finished_at": "2026-11-04T07:53:48Z",
+   "received_at": "2026-11-04T07:53:48Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 80,
+    "fail": 0,
+    "skip": 26,
+    "error": 0
+   },
+   "passed": true,
+   "complete": true
+  }
+ ]
+}

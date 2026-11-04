@@ -1,0 +1,181 @@
+{
+ "path": "/api/v1/package-tests/runs/01M6M1GXJJVF2P1KP1T73N3ZZY",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M6M1GXJJVF2P1KP1T73N3ZZY",
+   "host": "ur-thinkpad",
+   "record": "b46b2d1e5c8dba1ac044013548d3097542afe2d4d4999858e98083b984de7f38",
+   "name": "perl-File-Which",
+   "version": "1.27",
+   "release": 2,
+   "arch": "noarch",
+   "closure": null,
+   "reason": "promoted",
+   "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+   "library_revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+   "base_composition": "container-base",
+   "base_build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-11-04T19:45:37Z",
+   "finished_at": "2026-11-04T19:45:49Z",
+   "received_at": "2026-11-04T19:45:49Z",
+   "counts": {
+    "pass": 6,
+    "fail": 1,
+    "skip": 0,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  "report": {
+   "kind": "package",
+   "schema": 1,
+   "run_id": "01M6M1GXJJVF2P1KP1T73N3ZZY",
+   "started_at": "2026-11-04T19:45:37Z",
+   "finished_at": "2026-11-04T19:45:49Z",
+   "package": {
+    "record": "b46b2d1e5c8dba1ac044013548d3097542afe2d4d4999858e98083b984de7f38",
+    "name": "perl-File-Which",
+    "version": "1.27",
+    "release": 2,
+    "arch": "noarch",
+    "reason": "promoted",
+    "inputs": [
+     {
+      "name": "bash",
+      "subpkg": "bin",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "bash",
+      "subpkg": "data",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "ca-certs",
+      "subpkg": "data",
+      "version": "3.132",
+      "release": 1
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "bin",
+      "version": "1.2.7",
+      "release": 6
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "data",
+      "version": "1.2.7",
+      "release": 6
+     }
+    ]
+   },
+   "base": {
+    "composition": "container-base",
+    "build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+    "signature_verified": true
+   },
+   "library": {
+    "revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+    "index_sha256": "69db18f7d44331f956befd99ece7aeb0c5ca1cdd6a6081c1106fc172e50cdfc5",
+    "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+    "verified": true
+   },
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "library": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+     "podman": "podman version 6.1.4",
+     "qemu": "QEMU emulator version 11.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container ab9ba7f7239b from image 8981e4e96344 (2026.11.2)",
+    "profile": {
+     "cpu_model": "AMD Ryzen 7 PRO 6850H with Radeon Graphics",
+     "host_kernel": "7.2.15-1-stable",
+     "network": "private",
+     "podman": "podman version 6.1.4",
+     "runtime": "podman"
+    }
+   },
+   "checks": [
+    {
+     "id": "derived.installs",
+     "family": "derived",
+     "title": "the package installs from its repository",
+     "status": "pass",
+     "duration_ms": 6375,
+     "messages": [
+      "perl-File-Which 1.27-2 from its repository: perl-File-Which/data"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.installed",
+     "family": "derived",
+     "title": "the package is installed at the build under test, and verifies",
+     "status": "pass",
+     "duration_ms": 644,
+     "messages": [
+      "perl-File-Which 1.27-2: 1 subpackage(s) installed and verified: data"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.programs-start",
+     "family": "derived",
+     "title": "every program the package installs starts",
+     "status": "pass",
+     "duration_ms": 495,
+     "messages": [
+      "perl-File-Which installs no program in /usr/bin"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.libraries-resolve",
+     "family": "derived",
+     "title": "every program and library the package installs resolves every symbol",
+     "status": "pass",
+     "duration_ms": 494,
+     "messages": [
+      "perl-File-Which installs no ELF program or library"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.python-imports",
+     "family": "derived",
+     "title": "every Python module the package installs imports",
+     "status": "pass",
+     "duration_ms": 374,
+     "messages": [
+      "perl-File-Which installs no top-level Python module"
+     ],
+     "artifacts": []
+    }
+   ],
+   "artifacts": [
+    {
+     "name": "report.html",
+     "sha256": "cc2e48a6167325adb5eeb871419895b3b01fa20ba5c36dffec9ca48a814cf7b5",
+     "size": 8163,
+     "media_type": "text/html"
+    }
+   ]
+  },
+  "artifacts_present": [
+   "report.html"
+  ]
+ }
+}

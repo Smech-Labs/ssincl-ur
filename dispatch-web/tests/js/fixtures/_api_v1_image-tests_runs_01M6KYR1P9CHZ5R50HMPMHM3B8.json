@@ -1,0 +1,179 @@
+{
+ "path": "/api/v1/image-tests/runs/01M6KYR1P9CHZ5R50HMPMHM3B8",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M6KYR1P9CHZ5R50HMPMHM3B8",
+   "host": "ur-xeon",
+   "composition": "live-usb",
+   "build_id": "01M6KYKDFBPQGY76GW6946DD4N",
+   "closure": null,
+   "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+   "environment_kind": "vm",
+   "started_at": "2026-11-04T18:57:05Z",
+   "finished_at": "2026-11-04T19:10:43Z",
+   "received_at": "2026-11-04T19:10:43Z",
+   "signature_verified": true,
+   "counts": {
+    "pass": 76,
+    "fail": 2,
+    "skip": 28,
+    "error": 0
+   },
+   "passed": false,
+   "complete": true
+  },
+  "report": {
+   "schema": 1,
+   "run_id": "01M6KYR1P9CHZ5R50HMPMHM3B8",
+   "started_at": "2026-11-04T18:57:05Z",
+   "finished_at": "2026-11-04T19:10:43Z",
+   "image": {
+    "composition": "live-usb",
+    "build_id": "01M6KYKDFBPQGY76GW6946DD4N",
+    "signature_verified": true,
+    "files": [
+     {
+      "path": "live-usb.img",
+      "sha256": "95a5769556dec2cdd176308be244712a40e39a2b59a99409b0129610fa3632bb",
+      "size": 1939865600
+     },
+     {
+      "path": "live-usb.img.cdx.json",
+      "sha256": "b26cb87e5cf7d2605c9afb4b664f536041798d41f6f98471657e37831556d6be",
+      "size": 1193369
+     },
+     {
+      "path": "live-usb.img.licenses.json",
+      "sha256": "a1db99cfcc5bb623aa3f26a0e575f80874c653de44d26d661c6129e250ae70f6",
+      "size": 1453275
+     },
+     {
+      "path": "live-usb.img.spdx.json",
+      "sha256": "b75397e2f361ea625b4ca0475c03a9e0f6b1f65fdfcc8c3b602ef452d3512cd2",
+      "size": 1633193
+     }
+    ]
+   },
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "library": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+     "podman": "podman version 6.1.4",
+     "qemu": "QEMU emulator version 11.1.3"
+    }
+   },
+   "environment": {
+    "name": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+    "kind": "vm",
+    "description": "qemu guest, root through ur-test's door (org.urproject.test.door), virtio-gpu 1920x1080",
+    "profile": {
+     "accel": "unknown (qmp io: Broken pipe (os error 32))",
+     "cpu": "max",
+     "cpu_model": "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz",
+     "disk_bus": "virtio",
+     "display": "virtio-gpu 1920x1080",
+     "firmware": "/usr/share/qemu/edk2-x86_64-code.fd",
+     "host_kernel": "7.2.15-1-stable",
+     "machine": "q35",
+     "memory_mib": "4096",
+     "network": "slirp",
+     "nic": "virtio",
+     "qemu": "QEMU emulator version 11.1.3",
+     "vcpus": "4"
+    }
+   },
+   "checks": [
+    {
+     "id": "manifest.shape",
+     "family": "manifest",
+     "title": "manifest schema, type and arch are what the suite expects",
+     "status": "pass",
+     "duration_ms": 2,
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "id": "manifest.consistency",
+     "family": "manifest",
+     "title": "manifest is internally consistent",
+     "status": "pass",
+     "duration_ms": 2,
+     "messages": [],
+     "artifacts": []
+    },
+    {
+     "id": "manifest.signature",
+     "family": "manifest",
+     "title": "the published signature verifies",
+     "status": "pass",
+     "duration_ms": 2,
+     "messages": [
+      "verified against key a7febba87f2fc095"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "manifest.file-digests",
+     "family": "manifest",
+     "title": "every fetched file still hashes to what the manifest says",
+     "status": "pass",
+     "duration_ms": 13377,
+     "messages": [
+      "4 file(s), 1944145437 bytes rehashed"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "manifest.index-agreement",
+     "family": "manifest",
+     "title": "the build index and the manifest agree about this build",
+     "status": "pass",
+     "duration_ms": 2,
+     "messages": [],
+     "artifacts": []
+    }
+   ],
+   "artifacts": [
+    {
+     "name": "report.html",
+     "sha256": "1147833fdeda68cc3c41470de4dbf081883bce27a9598b12e9a8a52017c02fea",
+     "size": 74448,
+     "media_type": "text/html"
+    },
+    {
+     "name": "app-boxes.actual.png",
+     "sha256": "f14d94eaff84853ec40da5c25b22c43df3a4033bc92c4f941f2e4addd6246f3b",
+     "size": 48837,
+     "media_type": "image/png"
+    },
+    {
+     "name": "app-browser.actual.png",
+     "sha256": "f975bb870597c197110de9024524ca4feeb445de418fadc60475e3d67c3c8531",
+     "size": 733594,
+     "media_type": "image/png"
+    },
+    {
+     "name": "app-calculator.actual.png",
+     "sha256": "478ee0df8a95c570a45d87fe1faff1bc9da60cdf222d709b7d1b96242baf5046",
+     "size": 1716954,
+     "media_type": "image/png"
+    },
+    {
+     "name": "app-calendar.actual.png",
+     "sha256": "ec9d2ab3b8b9cd7f6d0c2ccef6996d271e0659db11484529d354c3f15125d5aa",
+     "size": 34184,
+     "media_type": "image/png"
+    }
+   ]
+  },
+  "artifacts_present": [
+   "app-boxes.actual.png",
+   "app-browser.actual.png",
+   "app-calculator.actual.png",
+   "app-calendar.actual.png",
+   "app-characters.actual.png"
+  ]
+ }
+}

@@ -1,0 +1,181 @@
+{
+ "path": "/api/v1/package-tests/runs/01M6M1H2CTA4WH7NSF80HAEZKA",
+ "status": 200,
+ "json": {
+  "summary": {
+   "run_id": "01M6M1H2CTA4WH7NSF80HAEZKA",
+   "host": "ur-xeon",
+   "record": "ddec9a01ae13e5ec313335bf6711bd9b7483560be0358427b91482aeefcd970f",
+   "name": "spice-protocol",
+   "version": "0.14.5",
+   "release": 2,
+   "arch": "noarch",
+   "closure": null,
+   "reason": "promoted",
+   "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+   "library_revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+   "base_composition": "container-base",
+   "base_build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+   "environment": "podman",
+   "environment_kind": "container",
+   "started_at": "2026-11-04T19:45:42Z",
+   "finished_at": "2026-11-04T19:45:54Z",
+   "received_at": "2026-11-04T19:45:55Z",
+   "counts": {
+    "pass": 7,
+    "fail": 0,
+    "skip": 0,
+    "error": 0
+   },
+   "passed": true,
+   "complete": true
+  },
+  "report": {
+   "kind": "package",
+   "schema": 1,
+   "run_id": "01M6M1H2CTA4WH7NSF80HAEZKA",
+   "started_at": "2026-11-04T19:45:42Z",
+   "finished_at": "2026-11-04T19:45:54Z",
+   "package": {
+    "record": "ddec9a01ae13e5ec313335bf6711bd9b7483560be0358427b91482aeefcd970f",
+    "name": "spice-protocol",
+    "version": "0.14.5",
+    "release": 2,
+    "arch": "noarch",
+    "reason": "promoted",
+    "inputs": [
+     {
+      "name": "bash",
+      "subpkg": "bin",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "bash",
+      "subpkg": "data",
+      "version": "5.3",
+      "release": 21
+     },
+     {
+      "name": "ca-certs",
+      "subpkg": "data",
+      "version": "3.132",
+      "release": 1
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "bin",
+      "version": "1.2.7",
+      "release": 6
+     },
+     {
+      "name": "ca-trust",
+      "subpkg": "data",
+      "version": "1.2.7",
+      "release": 6
+     }
+    ]
+   },
+   "base": {
+    "composition": "container-base",
+    "build_id": "01M6JBBVP3ZQNNJFX1MEWDVEAJ",
+    "signature_verified": true
+   },
+   "library": {
+    "revision": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+    "index_sha256": "69db18f7d44331f956befd99ece7aeb0c5ca1cdd6a6081c1106fc172e50cdfc5",
+    "tests_digest": "98b89dd42d79aa47767ead393b2c9d1f6fdf25c9b9b619d173b61b6480828826",
+    "verified": true
+   },
+   "tool": {
+    "name": "ur-test",
+    "version": "0.0.0",
+    "details": {
+     "library": "5e2cf5a9650ef508ddef7987ff70bc53c67ee823",
+     "podman": "podman version 6.1.4",
+     "qemu": "QEMU emulator version 11.1.3"
+    }
+   },
+   "environment": {
+    "name": "podman",
+    "kind": "container",
+    "description": "podman container 3509d519f8ad from image 8981e4e96344 (2026.11.2)",
+    "profile": {
+     "cpu_model": "Intel(R) Xeon(R) Silver 4110 CPU @ 2.10GHz",
+     "host_kernel": "7.2.15-1-stable",
+     "network": "private",
+     "podman": "podman version 6.1.4",
+     "runtime": "podman"
+    }
+   },
+   "checks": [
+    {
+     "id": "derived.installs",
+     "family": "derived",
+     "title": "the package installs from its repository",
+     "status": "pass",
+     "duration_ms": 6649,
+     "messages": [
+      "spice-protocol 0.14.5-2 from its repository: spice-protocol/data"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.installed",
+     "family": "derived",
+     "title": "the package is installed at the build under test, and verifies",
+     "status": "pass",
+     "duration_ms": 910,
+     "messages": [
+      "spice-protocol 0.14.5-2: 1 subpackage(s) installed and verified: data"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.programs-start",
+     "family": "derived",
+     "title": "every program the package installs starts",
+     "status": "pass",
+     "duration_ms": 741,
+     "messages": [
+      "spice-protocol installs no program in /usr/bin"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.libraries-resolve",
+     "family": "derived",
+     "title": "every program and library the package installs resolves every symbol",
+     "status": "pass",
+     "duration_ms": 439,
+     "messages": [
+      "spice-protocol installs no ELF program or library"
+     ],
+     "artifacts": []
+    },
+    {
+     "id": "derived.python-imports",
+     "family": "derived",
+     "title": "every Python module the package installs imports",
+     "status": "pass",
+     "duration_ms": 406,
+     "messages": [
+      "spice-protocol installs no top-level Python module"
+     ],
+     "artifacts": []
+    }
+   ],
+   "artifacts": [
+    {
+     "name": "report.html",
+     "sha256": "a4788b0a7c1a5a5551f6ea132d5c9e6886b1af7e19fbd3e073452cf30c726694",
+     "size": 8026,
+     "media_type": "text/html"
+    }
+   ]
+  },
+  "artifacts_present": [
+   "report.html"
+  ]
+ }
+}

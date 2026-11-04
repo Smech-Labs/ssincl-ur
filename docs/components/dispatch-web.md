@@ -744,8 +744,8 @@ now core, not future work:
   below. The frame loads the artifact by URL
   with an empty `sandbox` attribute and the SPA never reads or writes its
   document, so the server's bare sandbox CSP is what the report runs under.
-  There is no separate test-results view: the harness's report is the
-  detail, and `#/image-tests` redirects to `#/images`. The closure page
+  Each run also has a page of its own under `#/test-runs` (below);
+  `#/image-tests` redirects to `#/images`. The closure page
   reads its closure's aggregates (`closure=<name>`); the others read the
   main store's. Reads the dispatcher's `/api/v1/image-tests`; see
   [`image-testing.md`](../design/image-testing.md).
@@ -757,6 +757,18 @@ now core, not future work:
   host / environment column appears only once more than one pair reports.
   Reads the dispatcher's `/api/v1/repro-tests`; see
   [`repro-testing.md`](../design/repro-testing.md).
+- **Test runs.** `#/test-runs`, under supply-chain: every image,
+  reproducibility and package test run test hosts uploaded, newest first,
+  filtered by kind, host, result and a name or id
+  (`?kind=&host=&result=failing&q=`). `#/test-runs/<kind>/<run id>` is one
+  run: what it tested and why it was handed out, the host, environment,
+  tool, test library revision and base image it ran on, every check with
+  its messages and files (failures first), a repro run's builds, every
+  uploaded file, a package run's installed inputs, and its HTML report
+  framed sandboxed as on the images page. The audit log and the activity
+  feed link a test upload's id to its run, and the tests page's functional
+  host count opens the package's runs. Reads the dispatcher's
+  `/api/v1/{image,repro,package}-tests/runs`.
 
 ## Out of scope
 
