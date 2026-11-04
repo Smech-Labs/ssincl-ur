@@ -86,6 +86,12 @@ impl Llm {
         Ok(true)
     }
 
+    /// Whether a run could start: a command to run and, where it names
+    /// `{model}`, a model. For a caller to refuse bad flags up front.
+    pub fn check(&self) -> Result<(), String> {
+        self.argv().map(|_| ())
+    }
+
     fn argv(&self) -> Result<Vec<String>, String> {
         let cmd = match (&self.cmd, self.backend) {
             (Some(c), _) => c.as_str(),
