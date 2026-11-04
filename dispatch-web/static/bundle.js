@@ -16386,6 +16386,17 @@
               label: "first party, this page",
               title: "Mark every undecided package on this page first party, each with its opinion as the rationale.",
               run: async (open) => {
+                const ok = await modalConfirm({
+                  title: `mark ${open.length} packages first party`,
+                  message: h(
+                    "div",
+                    null,
+                    h("p", { class: "modal-msg" }, "First party drops each package from CVE matching, so the gate passes it. Each takes its opinion as the rationale:"),
+                    h("ul", null, open.map((r) => h("li", { class: "mono" }, `${r.source_name} (${Math.round((r.opinion.confidence || 0) * 100)}%)`))),
+                  ),
+                  confirmLabel: "first party",
+                });
+                if (!ok) return false;
                 for (const r of open) {
                   await apiPost(`/cve/v1/packages/${encodeURIComponent(r.source_name)}/untrack`, { rationale: cveFirstPartyRationale(r.opinion) });
                   r.done = "first party";

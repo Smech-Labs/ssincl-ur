@@ -56,11 +56,15 @@ function response(status, rec) {
 }
 
 const missing = new Set();
+const sent = []; // non-GET requests, refused
 let gate = null; // (path) -> Promise | null: holds a response back for the race case
 
 async function fetchStub(path, init) {
   const method = (init && init.method) || "GET";
-  if (method !== "GET") throw new Error(`a render sent ${method} ${path}`);
+  if (method !== "GET") {
+    sent.push(`${method} ${path}`);
+    throw new Error(`a render sent ${method} ${path}`);
+  }
   const held = gate && gate(path);
   if (held) await held;
   const file = join(fixtures, fixtureName(path));
@@ -302,6 +306,18 @@ async function main() {
     "identity queue: one-click first party in the gate queue and the first-party list",
   );
   check(!t.includes("untrack"), "identity queue: still says untrack");
+  {
+    const fp = idq.querySelectorAll("button").find((b) => b.textContent.startsWith("first party, this page"));
+    fp.click();
+    await settle();
+    const dlg = win.document.querySelectorAll(".modal-dialog");
+    check(dlg.length === 1 && dlg[0].textContent.includes("first party") && !sent.length, `first party, this page: no confirm before posting (${sent.join(", ")})`);
+    const cancel = dlg.length && dlg[0].querySelectorAll("button").find((b) => b.textContent === "cancel");
+    if (cancel) cancel.click();
+    await settle();
+    check(!sent.length && !fp.disabled, `first party, this page: a declined confirm still posted (${sent.join(", ")})`);
+    for (const m of win.document.querySelectorAll(".modal-backdrop")) m.remove();
+  }
   has(t, "same project 95%", "gate queue: the best row's opinion");
   has(t, "no pending row", "gate queue: an unmapped package");
   has(t, "opinion-backed keys (1)", "identity queue: opinion-backed keys");
