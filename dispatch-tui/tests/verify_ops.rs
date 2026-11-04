@@ -1104,3 +1104,71 @@ fn a_mirror_without_its_pinned_anchor_is_a_finding() {
     let d: Vec<&str> = report.repos[0].findings.iter().map(|f| f.detail.as_str()).collect();
     assert!(d.iter().any(|x| x.contains("no pinned trust anchor")), "{d:?}");
 }
+
+#[test]
+fn a_metadata_directory_without_a_first_root_cannot_be_verified() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    std::fs::remove_file(repo.root.join("metadata/1.root.json")).unwrap();
+
+    let report = repo.verify(Options::quick());
+    assert_eq!(report.repos[0].skipped.as_deref(), Some("no verifiable root"));
+    let d = details(&report);
+    assert_eq!(d, ["Anchor|1.root.json|no root metadata; this repo cannot be verified at all"]);
+}
+
+#[test]
+fn a_garbage_anchor_is_not_a_valid_self_signed_root() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    let anchor = repo.layout().pkg_trust_root("Base");
+    std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    std::fs::write(&anchor, b"{\"signed\": 1}").unwrap();
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].ends_with("|the installed trust anchor is not a valid self-signed root"), "{d:?}");
+}
+
+#[test]
+fn an_anchor_ahead_of_the_repo_is_a_root_it_cannot_produce() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    repo.roll(Vec::new());
+    let stranger = pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+    let mut r5 = pkg_tuf::Root::new(5, "2099-01-01T00:00:00Z".to_string());
+    pkg_tuf::enroll(&mut r5, RoleName::Root, &stranger).unwrap();
+    let anchor = repo.layout().pkg_trust_root("Base");
+    std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    std::fs::write(&anchor, stranger.sign_role(r5).unwrap().to_json_bytes().unwrap()).unwrap();
+
+    let d = details(&repo.verify(Options::quick()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("the installed anchor is version 5 but the repo only serves up to 1"), "{d:?}");
+}
+
+/// The sweep vouched for the chain; a source root changed after it is read
+/// again and refused, not handed to the recipe.
+#[test]
+fn an_anchor_source_changed_after_the_sweep_is_refused() {
+    use dispatch_tui::ops::anchor;
+    let mut repo = deployment("Base");
+    repo.write_topology("Base");
+    let seed = repo.cutover();
+    repo.install_anchor(1);
+    let pin = repo.publish("xz", b"xz binary", seed);
+    repo.roll(vec![pin]);
+    let layout = repo.layout();
+    let report = repo.verify(Options::quick());
+    anchor::plan(&layout, &report, "Base", 2).unwrap();
+
+    let source = repo.root.join("metadata/2.root.json");
+    std::fs::copy(repo.root.join("metadata/1.root.json"), &source).unwrap();
+    let e = anchor::plan(&layout, &report, "Base", 2).unwrap_err();
+    assert!(e.ends_with("2.root.json declares version 1"), "{e}");
+
+    std::fs::write(&source, b"{}").unwrap();
+    let e = anchor::plan(&layout, &report, "Base", 2).unwrap_err();
+    assert!(e.contains("2.root.json does not verify: "), "{e}");
+}
