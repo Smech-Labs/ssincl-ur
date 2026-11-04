@@ -444,6 +444,9 @@ fn make_publish_target(
 
 /// Run [`autobuilder_core::run`] for the job's recipe and publish the
 /// result, returning the published artefacts.
+// One call site, every argument already resolved by the worker; a context
+// struct would only re-bundle them.
+#[allow(clippy::too_many_arguments)]
 fn run_real_pipeline(
     state_dir: &Path,
     work_root: &Path,
