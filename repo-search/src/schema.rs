@@ -96,4 +96,46 @@ mod tests {
             other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
         }
     }
+
+    fn version_of(conn: &Connection) -> i64 {
+        conn.query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn an_index_at_an_older_version_is_migrated_forward_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);",
+            )
+            .unwrap();
+            conn.execute_batch(MIGRATIONS[0].1).unwrap();
+            conn.execute("INSERT INTO schema_version VALUES (1, 0)", []).unwrap();
+        }
+        assert_eq!(version_of(&open_or_init(&path).unwrap()), SCHEMA_VERSION);
+        let conn = open_or_init(&path).unwrap();
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, SCHEMA_VERSION, "a reopen applied a migration twice");
+    }
+
+    #[test]
+    fn a_read_only_open_needs_an_existing_index_and_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        assert!(open_read_only(&path).is_err(), "opened an absent index");
+        drop(open_or_init(&path).unwrap());
+        let ro = open_read_only(&path).unwrap();
+        assert_eq!(version_of(&ro), SCHEMA_VERSION);
+        assert!(ro.execute("DELETE FROM schema_version", []).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_not_an_index_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        std::fs::write(&path, vec![0x5au8; 8192]).unwrap();
+        assert!(open_or_init(&path).is_err());
+    }
 }
