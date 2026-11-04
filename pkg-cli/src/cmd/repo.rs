@@ -1241,6 +1241,16 @@ mod tests {
     }
 
     #[test]
+    fn enabling_a_second_drop_in_of_an_enabled_name_is_refused() {
+        let live = drop_in("Common", 10);
+        let mut parked = drop_in("Common", 30);
+        parked.config.enabled = false;
+        let all = [live, parked.clone()];
+        let e = preflight(&all, &parked, true).unwrap_err().to_string();
+        assert!(e.contains("two enabled repos named Common") && e.contains("--force"), "{e}");
+    }
+
+    #[test]
     fn priority_ladders_above_what_is_configured() {
         assert_eq!(next_priority(&[]), 10);
         assert_eq!(next_priority(&[drop_in("Base", 10)]), 20);

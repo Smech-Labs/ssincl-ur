@@ -527,6 +527,19 @@ fn a_second_add_of_the_same_name_is_refused() {
 }
 
 #[test]
+fn an_add_onto_an_occupied_drop_in_file_is_refused_and_names_priority() {
+    let fx = Fixture::with_repos(&["Common"]);
+    let stray = fx.repos_dir.join("10-common.toml");
+    std::fs::create_dir_all(&fx.repos_dir).unwrap();
+    std::fs::write(&stray, "name = \"Other\"\npath = \"/nonexistent\"\nenabled = false\n").unwrap();
+    let sha = fx.anchor_sha("Common");
+    let out = fx.pkg(&["repo", "add", &fx.url("Common"), "--fingerprint", &sha, "--priority", "10"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(stderr(&out).contains("already exists; pass --priority"), "{}", stderr(&out));
+    assert!(std::fs::read_to_string(&stray).unwrap().contains("Other"));
+}
+
+#[test]
 fn priority_zero_is_a_slot_and_a_negative_one_is_refused() {
     let fx = Fixture::with_repos(&["Base", "Common"]);
     let sha = fx.anchor_sha("Common");
