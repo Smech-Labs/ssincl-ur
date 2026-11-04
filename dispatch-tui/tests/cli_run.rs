@@ -862,3 +862,57 @@ fn seal_prints_its_plan_and_shreds_only_with_yes() {
     assert!(!r.ok());
     assert!(r.err.contains("already sealed"), "{}", r.err);
 }
+
+#[test]
+fn retain_plans_without_yes_and_evicts_with_it() {
+    let (_d, l, root, api) = published();
+    let archive = || std::fs::read_to_string(root.join(repo_server::ARCHIVE_FILE)).unwrap();
+    let before = archive();
+
+    let r = run(&["retain", REPO, "--superseded", "--keep", "0", "--budget", "1builds"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.starts_with(&format!("retain {REPO}: every superseded build; keep 0, budget 1 builds")), "{}", r.out);
+    assert!(r.out.contains("evicts 1 build(s)") && r.out.contains("openssl 4.0.1-1"), "{}", r.out);
+    assert!(r.out.contains("nothing done. add --yes"), "{}", r.out);
+    assert_eq!(archive(), before);
+
+    let down = Daemon {
+        down: true,
+        ..Daemon::new(snapshot(&[]))
+    };
+    let r = run(&["retain", REPO, "--superseded", "--keep", "0", "--yes"], &down, &l);
+    assert!(!r.ok() && r.err.starts_with("dispatch-tui: "), "{}", r.err);
+    let unseeded = Daemon::new(snapshot(&[]));
+    let r = run(&["retain", REPO, "--superseded", "--keep", "0", "--yes"], &unseeded, &l);
+    assert!(!r.ok() && r.err.contains("no gated seed path"), "{}", r.err);
+    assert_eq!(archive(), before);
+
+    let r = run(&["retain", REPO, "--superseded", "--keep", "0", "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.contains(&format!("retain {REPO}: evicted 2 pkg-meta key(s) of 1 build(s).")), "{}", r.out);
+    assert_ne!(archive(), before);
+
+    let r = run(&["retain", REPO, "--superseded", "--keep", "0", "--yes"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.contains("1 build(s) already evicted") && r.out.contains("nothing to evict"), "{}", r.out);
+    assert!(!r.out.contains("evicted 2"), "{}", r.out);
+}
+
+#[test]
+fn retain_names_its_bad_arguments() {
+    let (_d, l, _root, api) = published();
+    for (args, want) in [
+        (vec!["retain"], "retain needs <repo>"),
+        (vec!["retain", "--superseded"], "retain needs <repo>"),
+        (vec!["retain", REPO, "--superseded", "--keep", "two"], "--keep 'two' is not a number"),
+        (vec!["retain", REPO, "--superseded", "--budget", "lots"], "'lots' is not a budget"),
+        (vec!["retain", REPO, "--before", "yesterday"], "'yesterday' is not a date"),
+        (vec!["retain", REPO, "--buildroot-below", "-1"], "--buildroot-below '-1' is not a number"),
+        (vec!["retain", REPO, "--bogus"], "--bogus"),
+        (vec!["retain", REPO], "name a selector"),
+        (vec!["retain", "Nowhere", "--superseded"], "not in the topology"),
+    ] {
+        let r = run(&args, &api, &l);
+        assert!(!r.ok() && r.err.contains(want), "{args:?}: {}", r.err);
+    }
+}
