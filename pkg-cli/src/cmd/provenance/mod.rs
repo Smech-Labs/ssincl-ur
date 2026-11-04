@@ -1604,6 +1604,23 @@ mod tests {
         assert_eq!(f.url_for(&p).ok(), Some("http://h/Sandcastle/Base/data/ab/cd/abcd".into()));
     }
 
+    #[test]
+    fn url_for_refuses_a_path_outside_or_climbing_out_of_the_cache_root() {
+        let f = Fetcher {
+            tree_root: PathBuf::from("/cache/prov"),
+            base_url: "http://h/Sandcastle".into(),
+            repo_urls: BTreeMap::new(),
+        };
+        let other = |p: &str| match f.url_for(Path::new(p)) {
+            Err(FetchError::Other(m)) => m,
+            Err(FetchError::NotFound) => panic!("{p}: NotFound"),
+            Ok(u) => panic!("{p}: mapped to {u}"),
+        };
+        assert!(other("/elsewhere/Base/data/x").contains("outside the provenance cache root"));
+        assert!(other("/cache/prov/Base/../../etc/passwd").contains("climbs out"));
+        assert_eq!(f.url_for(Path::new("/cache/prov/Base/data/x")).ok(), Some("http://h/Sandcastle/Base/data/x".into()));
+    }
+
     fn drop_in(dir: &Path, file: &str, body: &str) -> PathBuf {
         let p = dir.join(file);
         std::fs::write(&p, body).unwrap();
