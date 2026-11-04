@@ -18,6 +18,14 @@ fn fake(dir: &Path, name: &str, body: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
+/// A stand-in that never reads its stdin.
+fn deaf(dir: &Path, body: &str) -> String {
+    let path = dir.join("model");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
 fn llm(backend: Backend, cmd: String, model: Option<&str>, secs: u64) -> Llm {
     Llm { backend, cmd: Some(cmd), model: model.map(String::from), timeout: Duration::from_secs(secs) }
 }
@@ -112,4 +120,25 @@ fn a_run_that_outlives_its_timeout_is_killed() {
 fn a_missing_command_says_which() {
     let e = ask(&llm(Backend::Exec, "/nonexistent/model-cli".into(), None, 5), "S", "{}", "p").unwrap_err();
     assert!(e.contains("spawn /nonexistent/model-cli"), "{e}");
+}
+
+#[test]
+fn a_run_that_never_reads_a_large_prompt_still_times_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pidfile = tmp.path().join("pid");
+    let cmd = deaf(tmp.path(), &format!("echo $$ > {}\nexec sleep 60", pidfile.display()));
+    let t = std::time::Instant::now();
+    let e = ask(&llm(Backend::Exec, cmd, None, 1), "S", "{}", &"x".repeat(1 << 20)).unwrap_err();
+    assert!(e.contains("timed out after 1s"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(10));
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists(), "pid {pid} survived");
+}
+
+#[test]
+fn an_answer_to_a_prompt_it_never_read_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = deaf(tmp.path(), "echo '{\"opinions\": []}'");
+    let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", &"x".repeat(1 << 20)).unwrap_err();
+    assert!(e.contains("write prompt"), "{e}");
 }

@@ -201,11 +201,13 @@ fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, Strin
     };
     let stdout = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
     let stderr = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
-    let mut pipe = child.stdin.take().ok_or("no stdin")?;
-    let written = pipe.write_all(stdin.as_bytes());
-    drop(pipe);
-
     let deadline = Instant::now() + timeout;
+    // Written from a thread so a child that never reads cannot hold the
+    // deadline off; killing it closes the pipe and fails the write.
+    let mut pipe = child.stdin.take().ok_or("no stdin")?;
+    let bytes = stdin.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || pipe.write_all(&bytes));
+
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -220,6 +222,7 @@ fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, Strin
     };
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
+    let written = writer.join().unwrap_or_else(|_| Err(std::io::Error::other("writer panicked")));
     if !status.success() {
         return Err(format!("{name} exited {status}: {}", String::from_utf8_lossy(&stderr).trim()));
     }
