@@ -94,7 +94,7 @@ fn unpack_with_limit(archive: &Path, dest: &Path, limit: u64) -> Result<Option<S
     })?;
     if fmt == ArchiveFormat::Tar {
         if is_gem(&file, archive)? {
-            unpack_gem(&file, archive, dest)?;
+            unpack_gem(&file, archive, dest, limit)?;
             return Ok(None);
         }
         return unpack_tar(&file, archive, dest, true);
@@ -171,7 +171,7 @@ fn is_gem(file: &fs::File, archive: &Path) -> Result<bool, Error> {
 static GEM_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // The payload is the source tree; the checksums and signatures cover the original data.tar.gz, which the gem probe rebuilds.
-fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error> {
+fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path, limit: u64) -> Result<(), Error> {
     let seq = GEM_SEQ.fetch_add(1, Ordering::Relaxed);
     let members = dest.join(format!(".unpack-gem-{}-{seq}", std::process::id()));
     fs::create_dir(&members).map_err(|source| Error::Read { path: members.clone(), source })?;
@@ -182,13 +182,7 @@ fn unpack_gem(file: &fs::File, archive: &Path, dest: &Path) -> Result<(), Error>
             path: data.clone(),
             source,
         })?;
-        let spooled = decompress_to_spool(
-            ArchiveFormat::TarGzip,
-            data_file,
-            &data,
-            dest,
-            decompress_limit(&data)?,
-        )?;
+        let spooled = decompress_to_spool(ArchiveFormat::TarGzip, data_file, &data, dest, limit)?;
         let spec = dest.join(gem_format::SPEC);
         if fs::symlink_metadata(&spec).is_ok() {
             return Err(Error::UnpackDecompress {
@@ -904,6 +898,19 @@ mod tests {
             other => panic!("expected UnpackDecompress, got {other:?}"),
         }
         assert!(!names(&dest).iter().any(|n| n.starts_with(".unpack-")), "{:?}", names(&dest));
+    }
+
+    #[test]
+    fn a_gem_payload_is_held_to_the_decompress_cap() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &gem(&[("big", &[7u8; 8192])], &[]));
+        let dest = tmp.path().join("out");
+        assert!(matches!(
+            unpack_with_limit(&archive, &dest, 4096),
+            Err(Error::UnpackTooLarge { limit: 4096, .. })
+        ));
+        assert!(names(&dest).is_empty(), "{:?}", names(&dest));
     }
 
     #[test]
