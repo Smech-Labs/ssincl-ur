@@ -177,6 +177,18 @@ mod tests {
     }
 
     #[test]
+    fn eof_guard_reads_through_and_trips_on_a_reader_that_spins_at_eof() {
+        let mut g = EofGuard::new(&b"abc"[..]);
+        let mut buf = [0u8; 8];
+        assert_eq!(g.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf[..3], b"abc");
+        let spun = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            while g.read(&mut buf).unwrap() == 0 {}
+        }));
+        assert!(spun.is_err(), "polling past EOF went unnoticed");
+    }
+
+    #[test]
     fn error_code_constants() {
         assert_eq!(PARSE_ERROR, -32700);
         assert_eq!(INVALID_REQUEST, -32600);
