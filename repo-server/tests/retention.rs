@@ -225,6 +225,21 @@ fn evict_refuses_an_unknown_build_before_marking_any() {
 }
 
 #[test]
+fn evict_refuses_an_unsafe_name_or_version_and_writes_nothing() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    let before = f.targets_version();
+    for bad in [build("../x", "1", 1), build("a", "1/2", 1), build("", "1", 1), build("zlib", "..", 1)] {
+        // A valid build in the same call: the guard refuses before any mark.
+        let err = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1), bad.clone()]).unwrap_err();
+        assert!(matches!(err, Error::UnsafePathComponent { .. }), "{bad}: {err}");
+    }
+    assert_eq!(f.targets_version(), before);
+    assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
+}
+
+#[test]
 fn evicting_again_rolls_nothing() {
     let f = Fixture::new();
     f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
