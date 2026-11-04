@@ -342,6 +342,25 @@ mod tests {
         assert_eq!(answers[1].spdx, None);
         assert_eq!(answers[1].confidence, 1.0);
         assert!(parse_reply(&json!({}), 2).is_err());
+        assert!(parse_reply(&json!({ "opinions": {} }), 2).is_err());
+    }
+
+    #[test]
+    fn a_malformed_entry_is_dropped_not_fatal() {
+        let reply = json!({ "opinions": [
+            { "item": "1", "spdx": "MIT", "confidence": 0.5 },
+            { "item": -1, "spdx": "MIT", "confidence": 0.5 },
+            { "item": 1.5, "spdx": "MIT", "confidence": 0.5 },
+            { "item": 1, "spdx": "MIT", "confidence": "high" },
+            { "item": 1, "spdx": "MIT" },
+            { "item": 2, "spdx": "  ", "confidence": 1e308 },
+            { "item": 3, "spdx": 7, "confidence": -2.0, "rationale": 9 }
+        ]});
+        let answers = parse_reply(&reply, 3).unwrap();
+        assert_eq!(answers, [
+            Answer { item: 1, spdx: None, confidence: 1.0, rationale: String::new() },
+            Answer { item: 2, spdx: None, confidence: 0.0, rationale: String::new() },
+        ]);
     }
 
     #[test]
