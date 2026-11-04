@@ -1350,7 +1350,7 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
     let ask = &plan.ask;
     let mut what = Vec::new();
     if let Some(n) = ask.signed_before_root {
-        let short: Vec<String> = plan.keys.iter().map(|k| format!("{}...", &k[..k.len().min(8)])).collect();
+        let short: Vec<String> = plan.keys.iter().map(|k| format!("{}...", head(k, 8))).collect();
         what.push(format!("signed by a key only roots before {n} enroll ({})", short.join(", ")));
     }
     if let Some(t) = ask.before {
@@ -1435,6 +1435,11 @@ fn short_verbose(rest: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The first `n` characters; a byte slice would panic inside a non-ASCII name.
+fn head(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
 /// Every blob gc would delete, largest first within each store.
 fn gc_items(stores: &[gc::Store]) -> Vec<String> {
     let mut out = Vec::new();
@@ -1444,7 +1449,7 @@ fn gc_items(stores: &[gc::Store]) -> Vec<String> {
         out.push(format!("  {}/:", s.store));
         for i in items {
             let label = i.label.as_deref().unwrap_or("named by nothing left on disk");
-            out.push(format!("    {}  {:>8}  {}", &i.sha256[..i.sha256.len().min(12)], human(i.size), label));
+            out.push(format!("    {}  {:>8}  {}", head(&i.sha256, 12), human(i.size), label));
         }
     }
     out
@@ -1559,6 +1564,14 @@ mod tests {
         );
         let args = ["x".to_string(), "-v".to_string()];
         assert_eq!(short_verbose(&args), ["x", "--verbose"]);
+    }
+
+    #[test]
+    fn a_non_ascii_blob_name_is_shortened_by_characters() {
+        let mut s = store(1, 0, 0);
+        s.items = vec![repo_server::GcItem { sha256: format!("a{}", "\u{e9}".repeat(20)), size: 1, label: None }];
+        assert!(gc_items(&[s])[1].starts_with(&format!("    a{}  ", "\u{e9}".repeat(11))));
+        assert_eq!(super::head("ab\u{e9}cd", 3), "ab\u{e9}");
     }
 
     #[test]
