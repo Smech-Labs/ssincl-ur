@@ -2593,6 +2593,36 @@ mod tests {
         assert!(o.matched.is_empty() && o.diverged.is_empty());
     }
 
+    #[test]
+    fn a_changed_payload_without_a_published_pkg_meta_diverges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let record = record_with_outputs(vec![out("lib", &hx('a'))]);
+        let rebuilt = vec![mani("acl", "lib", "2.3.2", 7, "x86_64", &hx('b'))];
+        let o = assess(tmp.path(), &record, &rebuilt);
+        assert_eq!(o.diverged.len(), 1, "{:?}", o.diverged);
+        assert!(o.diverged[0].1.contains("published pkg-meta absent"), "{}", o.diverged[0].1);
+        assert!(o.unverified.is_empty() && o.matched.is_empty());
+    }
+
+    #[test]
+    fn only_an_all_matched_rebuild_is_reproduced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(tmp.path());
+        let record = record_with_outputs(vec![out("lib", &hx('a'))]);
+        let meta = tmp.path().join("pkg-meta");
+        let clean = Outcome { matched: vec!["acl/lib".into()], ..Default::default() };
+        emit_rebuild_report(&ctx, &meta, &record, "rec", "key", clean).unwrap();
+        for (o, want) in [
+            (Outcome { missing: vec!["acl/lib".into()], ..Default::default() }, "0 diverged, 1 missing"),
+            (Outcome { extra: vec!["acl/bin".into()], ..Default::default() }, "1 extra"),
+            (Outcome { unverified: vec!["acl/lib".into()], ..Default::default() }, "1 unverified"),
+            (Outcome { diverged: vec![("acl/lib".into(), "d".into())], ..Default::default() }, "1 diverged"),
+        ] {
+            let e = emit_rebuild_report(&ctx, &meta, &record, "rec", "key", o).unwrap_err().to_string();
+            assert!(e.contains("rebuild DIVERGED") && e.contains(want), "{e}");
+        }
+    }
+
     fn write_file(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
