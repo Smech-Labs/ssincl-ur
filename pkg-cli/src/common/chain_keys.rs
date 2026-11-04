@@ -205,6 +205,22 @@ mod tests {
     }
 
     #[test]
+    fn a_targets_keyid_the_root_does_not_list_is_refused_by_name() {
+        let k = signer(1);
+        let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
+        for role in [RoleName::Root, RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+            pkg_tuf::enroll(&mut r, role, &k).unwrap();
+        }
+        let ghost = "ee".repeat(32);
+        r.roles.get_mut(RoleName::Targets.as_str()).unwrap().keyids.push(ghost.clone());
+        let (_tmp, cfg) = path_repo(&[k.sign_role(r).unwrap().to_json_bytes().unwrap()]);
+        let e = targets_keys(&cfg).unwrap_err();
+        assert!(matches!(e, Error::Repo(_)), "{e}");
+        let e = e.to_string();
+        assert!(e.contains("root v1 names unknown key") && e.contains(&ghost), "{e}");
+    }
+
+    #[test]
     fn a_path_repo_with_no_root_says_to_name_a_key() {
         let (_tmp, cfg) = path_repo(&[]);
         let e = targets_keys(&cfg).unwrap_err().to_string();
