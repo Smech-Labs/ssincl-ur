@@ -74,6 +74,7 @@ const REVIEWED_HREFS: &[&str] = &[
     "proposalHref",
     "prov.closure_name ? closureHref(",
     "r.href || \"#\"",
+    "r.href }",
     "ref.href",
     "t.href",
     "url",
