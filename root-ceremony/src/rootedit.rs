@@ -95,13 +95,13 @@ pub fn check_successor(prev: &Root, next: &Root) -> Result<(), Error> {
         ("consistent_snapshot", &expected.consistent_snapshot.to_string(), &next.consistent_snapshot.to_string()),
     ] {
         if a != b {
-            odd.push(format!("{field} {a} -> {b}"));
+            odd.push(format!("{field} {} -> {}", printable(a), printable(b)));
         }
     }
     let names: BTreeSet<&String> = expected.roles.keys().chain(next.roles.keys()).collect();
     for name in names {
         if expected.roles.get(name) != next.roles.get(name) {
-            odd.push(format!("role {name}"));
+            odd.push(format!("role {}", printable(name)));
         }
     }
     if expected.keys != next.keys {
@@ -160,10 +160,20 @@ pub fn expires_after(now: SystemTime, days: u32) -> String {
     pkg_tuf::format_expires(now + Duration::from_secs(u64::from(days) * 86_400))
 }
 
-/// The first 16 bytes of a keyid, or all of it when that is not a char
-/// boundary: keyids in a root file are only parsed, never checked to be hex.
-pub fn short(keyid: &str) -> &str {
-    keyid.get(..16).unwrap_or(keyid)
+/// At most the first 16 bytes of a keyid, made printable: keyids in a root
+/// file are only parsed, never checked to be hex.
+pub fn short(keyid: &str) -> String {
+    let mut end = keyid.len().min(16);
+    while !keyid.is_char_boundary(end) {
+        end -= 1;
+    }
+    printable(&keyid[..end])
+}
+
+/// `s` with every control char as `?`: a root file off the build host must
+/// not drive the terminal that shows the change table before `yes`.
+pub fn printable(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 fn role_line(root: &Root, role: RoleName) -> String {
@@ -177,7 +187,10 @@ fn role_line(root: &Root, role: RoleName) -> String {
 pub fn describe_change(prev: &Root, next: &Root) -> String {
     let mut out = format!(
         "version   {} -> {}\nexpires   {} -> {}\n",
-        prev.version, next.version, prev.expires, next.expires
+        prev.version,
+        next.version,
+        printable(&prev.expires),
+        printable(&next.expires)
     );
     for role in ALL_ROLES {
         let (a, b) = (role_line(prev, role), role_line(next, role));
@@ -241,7 +254,7 @@ pub struct Report {
 pub fn report(bytes: &[u8], prev: Option<&Root>, now: SystemTime) -> Result<Report, Error> {
     let env = Signed::<Root>::parse(bytes)?;
     let root = &env.signed;
-    let mut text = format!("root version {}, expires {}\n", root.version, root.expires);
+    let mut text = format!("root version {}, expires {}\n", root.version, printable(&root.expires));
     let expired = match pkg_tuf::parse_expires(&root.expires) {
         Ok(at) => match at.duration_since(now) {
             Ok(left) if !left.is_zero() => {
@@ -256,7 +269,7 @@ pub fn report(bytes: &[u8], prev: Option<&Root>, now: SystemTime) -> Result<Repo
         let _ = writeln!(text, "  {:<9} {}", role.as_str(), role_line(root, role));
     }
     let signers = valid_signers(&env, prev);
-    let listed: Vec<&str> = env.signatures.iter().map(|s| short(&s.keyid)).collect();
+    let listed: Vec<String> = env.signatures.iter().map(|s| short(&s.keyid)).collect();
     let _ = writeln!(text, "  signed by {}", if listed.is_empty() { "nobody".into() } else { listed.join(", ") });
     let verdict = pkg_tuf::verify_root(bytes, prev);
     if verdict.is_err() {
@@ -292,7 +305,7 @@ pub fn report(bytes: &[u8], prev: Option<&Root>, now: SystemTime) -> Result<Repo
             false
         }
         (Err(e), _) => {
-            let _ = writeln!(text, "DOES NOT VERIFY: {e}");
+            let _ = writeln!(text, "DOES NOT VERIFY: {}", printable(&e.to_string()));
             false
         }
     };
@@ -554,6 +567,36 @@ mod tests {
         assert!(check_successor(&prev, &next).is_err());
         next.roles.get_mut("root").unwrap().keyids = vec![odd.clone()];
         let e = check_successor(&prev, &next).unwrap_err().to_string();
-        assert!(e.contains(&odd), "{e}");
+        assert!(e.contains(&"a".repeat(15)) && !e.contains('\u{e9}'), "{e}");
+    }
+
+    /// S1 of the 2026-11-01 review: control bytes in a hostile root reached
+    /// the terminal, and a keyid cut off mid-char printed whole.
+    #[test]
+    fn a_hostile_root_prints_no_control_bytes() {
+        let (old, clerk) = (signer(1), signer(3));
+        let prev = v1(&old);
+        let mut next = next_root(&prev, &Change { clerk: Some(clerk.key()), root_key: None }, "2099-01-01T00:00:00Z".into()).unwrap();
+        let mut odd = next.clone();
+        let esc = format!("\x1b[2J{}", "b".repeat(40));
+        odd.roles.insert(esc.clone(), odd.roles["targets"].clone());
+        odd.spec_version = esc.clone();
+        let wide = format!("{}\u{e9}{}", "a".repeat(15), "c".repeat(40));
+        next.roles.get_mut("root").unwrap().keyids.extend([esc.clone(), wide.clone()]);
+        next.roles.insert(esc.clone(), next.roles["targets"].clone());
+        next.expires = format!("2099-01-01T00:00:00Z{esc}");
+        let mut env = old.sign_role(next.clone()).unwrap();
+        let mut forged = env.signatures[0].clone();
+        forged.keyid = esc.clone();
+        env.signatures.push(forged);
+        let bytes = env.to_json_bytes().unwrap();
+        let text = report(&bytes, Some(&prev), now()).unwrap().text + &describe_change(&prev, &next);
+        let e = check_successor(&prev, &odd).unwrap_err().to_string();
+        for out in [&text, &e] {
+            assert!(!out.contains('\x1b'), "{out}");
+        }
+        assert!(text.contains(", ?[2Jbbbbbbbbbbbb, aaaaaaaaaaaaaaa\n") && !text.contains('\u{e9}'), "{text}");
+        assert!(e.contains("role ?[2Jbbb") && e.contains("-> ?[2Jbbb"), "{e}");
+        assert_eq!(short(&wide), "a".repeat(15));
     }
 }

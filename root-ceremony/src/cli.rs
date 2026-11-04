@@ -413,7 +413,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
                 prev.version
             )));
         }
-        let others: Vec<&str> =
+        let others: Vec<String> =
             prev_root_ids.iter().filter(|k| *k != signer.keyid()).map(|k| rootedit::short(k)).collect();
         if !others.is_empty() && root_key.is_none() {
             return Err(Error::Refused(format!(
@@ -496,7 +496,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         return Err(Error::Refused(format!(
             "{} expires {}, which is not after the laptop clock {}",
             path.display(),
-            env.signed.expires,
+            rootedit::printable(&env.signed.expires),
             pkg_tuf::format_expires(opts.now)
         )));
     }
