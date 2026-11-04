@@ -237,14 +237,13 @@ fn undone_pins(h: &History, to: u64, dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A pin for every target name the chain would move off its target build,
-/// unless a remaining pin already holds it there. A multi-installable name
-/// gets none: a pin names one build, and `pkg pin` refuses them likewise.
 /// The names in `target` installed as variants, which are never pinned.
 fn multi_names(target: &Snapshot) -> BTreeSet<&str> {
     target.installed.iter().filter(|e| e.variant.is_some()).map(|e| e.name.as_str()).collect()
 }
 
+/// A pin for every target name the chain would move off its target build,
+/// unless a remaining pin already holds it there; never for a multi-installable name.
 fn pins_for(
     target: &Snapshot,
     existing: &LocalPins,

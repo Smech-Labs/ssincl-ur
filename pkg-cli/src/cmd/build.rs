@@ -265,17 +265,8 @@ fn build_in(
     Ok(out)
 }
 
-/// Resolve the paths a build reads and writes against the current directory.
-///
-/// pkg-build requires an absolute staging path, and staging is derived from
-/// `--work`: a relative one failed inside sandbox setup ("staging must be an
-/// absolute path") rather than where the path was given. The sandbox also
-/// pivots, so a path relative to the caller's cwd means nothing once inside.
 /// Mark this recipe's sources used, then trim both download caches to
-/// `budget`. A source hit inside `autobuilder_core::fetch` leaves the mtime
-/// alone, and without the touch the archive a build just used would be the
-/// first thing evicted. Best-effort: a cache that cannot be trimmed costs disk,
-/// never the build.
+/// `budget`; best-effort, a cache that cannot be trimmed costs disk, never the build.
 fn keep_downloads_in_budget(tree: &UpstreamTree, budget: u64) {
     let sources = cache::sources_dir();
     mark_sources_used(&sources, tree.recipe.sources.sources.iter().map(|s| s.sha256.as_str()));
@@ -304,6 +295,7 @@ fn mark_sources_used<'a>(dir: &Path, shas: impl IntoIterator<Item = &'a str>) {
     }
 }
 
+/// Absolute, since the sandbox pivots and pkg-build refuses a relative staging path.
 fn absolute_paths(mut args: BuildArgs) -> Result<BuildArgs, Error> {
     let cwd = std::env::current_dir().map_err(|source| Error::Io {
         path: PathBuf::from("."),
