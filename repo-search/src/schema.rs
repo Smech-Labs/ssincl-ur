@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::error::Error;
 
@@ -48,11 +48,18 @@ pub fn open_in_memory() -> Result<Connection, Error> {
 }
 
 fn apply_migrations(conn: &Connection) -> Result<(), Error> {
+    migrate(conn, MIGRATIONS)
+}
+
+/// Every pending migration and its ledger row in one immediate
+/// transaction, so a failure partway leaves nothing half-applied.
+fn migrate(conn: &Connection, migrations: &[(i64, &str)]) -> Result<(), Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_version (
              version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);",
     )?;
-    let applied: i64 = conn.query_row(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let applied: i64 = tx.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
         |r| r.get(0),
@@ -60,22 +67,33 @@ fn apply_migrations(conn: &Connection) -> Result<(), Error> {
     if applied > SCHEMA_VERSION {
         return Err(Error::SchemaTooNew { what: "search index", found: applied, supported: SCHEMA_VERSION });
     }
-    for (ver, sql) in MIGRATIONS {
+    for (ver, sql) in migrations {
         if *ver > applied {
-            conn.execute_batch(sql)?;
-            conn.execute(
+            tx.execute_batch(sql)?;
+            tx.execute(
                 "INSERT INTO schema_version (version, applied_at) \
                  VALUES (?1, strftime('%s','now'))",
                 [ver],
             )?;
         }
     }
+    tx.commit()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_migration_leaves_nothing_behind() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn, &[(1, "CREATE TABLE a (x);")]).unwrap();
+        let broken = [(1, "CREATE TABLE a (x);"), (2, "CREATE TABLE b (x); CREATE TABLE ( ;")];
+        assert!(migrate(&conn, &broken).is_err());
+        let b: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'b'", [], |r| r.get(0)).unwrap();
+        assert_eq!((b, version_of(&conn)), (0, 1));
+    }
 
     #[test]
     fn a_db_from_a_newer_binary_is_refused() {
