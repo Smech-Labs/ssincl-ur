@@ -431,6 +431,44 @@ fn a_shared_payload_frees_nothing_until_its_last_holder_goes() {
 }
 
 #[test]
+fn a_local_input_frees_only_when_its_last_live_record_is_planned() {
+    let f = Fixture::new();
+    f.publish("dep", "1", 1, OLD_KEY, &[("bin", b"dep-1")], &[]);
+    f.publish("dep", "1", 2, OLD_KEY, &[("bin", b"dep-2")], &[("dep", "1", 2)]);
+    f.publish("app", "1", 1, OLD_KEY, &[("bin", b"app-1")], &[("dep", "1", 2)]);
+    f.publish("app", "1", 2, OLD_KEY, &[("bin", b"app-2b"), ("lib", b"app-2l")], &[("dep", "1", 2)]);
+    f.publish("app", "1", 3, OLD_KEY, &[("bin", b"app-3")], &[("dep", "1", 2), ("app", "1", 3)]);
+    let dep1 = sha256_hex(b"dep-1");
+    f.attest(("app", "1", 1), &["bin"], 1, "Sandcastle-Base", &[("Sandcastle-Base", &dep1)]);
+    // Both subpackages share one record: it is live until both are planned.
+    f.attest(("app", "1", 2), &["bin", "lib"], 2, "Sandcastle-Base", &[("Sandcastle-Base", &dep1)]);
+    f.attest(("app", "1", 3), &["bin"], 3, "Sandcastle-Base", &[]);
+    f.repo.evict(&f.signer, &[build("dep", "1", 1)]).unwrap();
+    assert!(f.blob(b"dep-1").is_file(), "the live records root it");
+
+    let one = RetentionPolicy { budget_builds: Some(1), ..Default::default() };
+    let plan = f.repo.retention_plan(&one, &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["app 1-1"]);
+    assert_eq!((plan.frees_blobs, plan.frees_bytes), (1, 5), "app 1-2's record still holds dep-1");
+
+    let plan = f.repo.retention_plan(&RetentionPolicy::default(), &BTreeSet::new()).unwrap();
+    assert_eq!(names(&plan), ["app 1-1", "app 1-2"]);
+    let per: Vec<(usize, u64)> = plan.builds.iter().map(|b| (b.frees_blobs, b.frees_bytes)).collect();
+    assert_eq!(per, [(1, 5), (3, 17)], "app 1-2 frees its two payloads and dep-1");
+
+    let all: Vec<BuildId> = plan.builds.iter().map(|b| b.build.clone()).collect();
+    f.repo.evict(&f.signer, &all).unwrap();
+    let gc = f.repo.gc_plan(Duration::ZERO).unwrap();
+    let data = gc.iter().find(|s| s.store == "data").unwrap();
+    assert_eq!((data.reap, data.reap_bytes), (plan.frees_blobs, plan.frees_bytes));
+    let mut reaped: Vec<&str> = data.items.iter().map(|i| i.sha256.as_str()).collect();
+    reaped.sort_unstable();
+    let mut want = [dep1.clone(), sha256_hex(b"app-1"), sha256_hex(b"app-2b"), sha256_hex(b"app-2l")];
+    want.sort_unstable();
+    assert_eq!(reaped, want.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[test]
 fn current_inputs_name_only_the_asked_repos() {
     let f = Fixture::new();
     f.publish("app", "1", 1, NEW_KEY, &[("bin", b"app-1")], &[]);
