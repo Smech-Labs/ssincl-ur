@@ -25,16 +25,14 @@ struct GemSpec {
 }
 
 /// Stamp `gem:` provides and requires onto the emitted manifests. A require
-/// any subpackage of this package provides is dropped: ruby's open-uri spec
-/// requires uri, which ruby ships itself.
+/// the same subpackage provides is dropped: ruby's open-uri spec requires
+/// uri, which ruby ships beside it. One a sibling provides stays, so that
+/// installing this subpackage alone still pulls the sibling in.
 pub fn apply_gem_autodep(manifests: &mut [Manifest], staging_root: &Path) {
-    let specs: Vec<Vec<GemSpec>> = manifests
-        .iter()
-        .map(|m| shipped_specs(&m.files, staging_root))
-        .collect();
-    let package_gems: BTreeSet<&str> = specs.iter().flatten().map(|s| s.name.as_str()).collect();
-    for (m, specs) in manifests.iter_mut().zip(&specs) {
-        for spec in specs {
+    for m in manifests.iter_mut() {
+        let specs = shipped_specs(&m.files, staging_root);
+        let package_gems: BTreeSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        for spec in &specs {
             m.deps.provides.insert(
                 gem(&spec.name),
                 ProvideAttrs {
@@ -474,7 +472,7 @@ end
     }
 
     #[test]
-    fn a_require_the_package_satisfies_is_dropped_across_subpackages() {
+    fn a_require_only_a_sibling_satisfies_is_kept() {
         let root = TempDir::new().unwrap();
         let open_uri = write(
             root.path(),
@@ -488,8 +486,32 @@ end
         );
         let mut ms = vec![manifest("data", vec![open_uri]), manifest("lib", vec![uri])];
         apply_gem_autodep(&mut ms, root.path());
-        assert_eq!(requires(&ms[0]), [("gem:stringio".into(), String::new())]);
+        assert_eq!(
+            requires(&ms[0]),
+            [
+                ("gem:stringio".into(), String::new()),
+                ("gem:uri".into(), String::new())
+            ]
+        );
         assert_eq!(provides(&ms[1]), [("gem:uri".into(), Some("1.0.3".into()))]);
+    }
+
+    #[test]
+    fn a_require_the_same_subpackage_satisfies_is_dropped() {
+        let root = TempDir::new().unwrap();
+        let open_uri = write(
+            root.path(),
+            &format!("{SPECS}/default/open-uri-0.5.0.gemspec"),
+            &spec("open-uri", "0.5.0", &["uri", "stringio"]),
+        );
+        let uri = write(
+            root.path(),
+            &format!("{SPECS}/default/uri-1.0.3.gemspec"),
+            &spec("uri", "1.0.3", &[]),
+        );
+        let mut ms = vec![manifest("lib", vec![open_uri, uri])];
+        apply_gem_autodep(&mut ms, root.path());
+        assert_eq!(requires(&ms[0]), [("gem:stringio".into(), String::new())]);
     }
 
     #[test]
