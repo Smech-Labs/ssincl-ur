@@ -68,8 +68,10 @@ pub fn rule_not_affected(
     Ok(rulings_for(conn, source_name)?.into_iter().find(|r| r.vuln_id == rec.vuln_id).expect("row just written"))
 }
 
-/// Revoke a ruling and re-scan; false when there was none.
+/// Revoke the ruling on `vuln_id` (or any alias of it) and re-scan; false
+/// when there was none.
 pub fn revoke_ruling(conn: &Connection, source_name: &str, vuln_id: &str) -> Result<bool, Error> {
+    let vuln_id = get_vuln(conn, vuln_id)?.map_or_else(|| vuln_id.to_string(), |r| r.vuln_id);
     write_txn(conn, || {
         let n = conn.execute(
             "DELETE FROM cve_vuln_rulings WHERE source_name = ?1 AND vuln_id = ?2",

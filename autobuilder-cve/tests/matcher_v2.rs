@@ -625,7 +625,9 @@ fn a_ruling_clears_a_vulnerability_for_every_version_once() {
     conn.execute("UPDATE vuln SET modified = '2999-01-01T00:00:00.000Z'", []).unwrap();
     assert_eq!(rulings_for(&conn, "linux").unwrap()[0].record_modified.as_deref(), Some("2999-01-01T00:00:00.000Z"));
 
-    assert!(revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
+    assert!(!revoke_ruling(&conn, "linux", "CVE-1999-1").unwrap(), "an unknown id revokes nothing");
+    assert!(revoke_ruling(&conn, "linux", "GHSA-xxxx").unwrap(), "an alias revokes the record's ruling");
+    assert!(rulings_for(&conn, "linux").unwrap().is_empty());
     assert!(!revoke_ruling(&conn, "linux", "CVE-2021-28688").unwrap());
     assert_eq!(get_group(&conn, &old).unwrap().unwrap().status, CveStatus::NeedsReview);
 }
