@@ -12,9 +12,8 @@ use ulid::Ulid;
 
 use crate::error::Error;
 use crate::identity::{
-    coverage_for,
-    IdentityDecision, KeyClaim, PkgIdentity, checked_key, decide_identity, identities_for, invalid, like_pattern,
-    propose_identity, require_text, row_state,
+    IdentityDecision, KeyClaim, PkgIdentity, checked_key, coverage_for, decide_identity, identities_for, invalid,
+    like_pattern, propose_identity, require_text, row_state,
 };
 use crate::journal::{NOW, write_txn};
 use crate::model::{Coverage, IdKind, IdentityState};
