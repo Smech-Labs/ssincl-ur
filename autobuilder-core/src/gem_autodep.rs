@@ -649,4 +649,74 @@ end
             assert_eq!(parsed.matches(version), want, "{req} vs {version} -> {pkg}");
         }
     }
+
+    mod props {
+        use super::super::*;
+        use proptest::prelude::*;
+
+        /// rubygems' own `Gem::Requirement` check for one requirement.
+        fn gem_satisfies(op: &str, req: &str, v: &str) -> bool {
+            let ord = gem_version_cmp(v, req);
+            match op {
+                "=" => ord.is_eq(),
+                "!=" => ord.is_ne(),
+                ">" => ord.is_gt(),
+                "<" => ord.is_lt(),
+                ">=" => ord.is_ge(),
+                "<=" => ord.is_le(),
+                _ => {
+                    let release = v.split('.').take_while(|s| s.bytes().all(|c| c.is_ascii_digit()));
+                    let release = release.collect::<Vec<_>>().join(".");
+                    ord.is_ge()
+                        && bump(req).is_some_and(|b| gem_version_cmp(&release, &b).is_lt())
+                }
+            }
+        }
+
+        fn version() -> impl Strategy<Value = String> {
+            (
+                proptest::collection::vec(0u8..12, 1..5),
+                proptest::option::of(prop_oneof!["a", "pre", "beta", "rc"]),
+            )
+                .prop_map(|(segs, tail)| {
+                    let mut v: Vec<String> = segs.iter().map(u8::to_string).collect();
+                    v.extend(tail);
+                    v.join(".")
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn parsers_never_panic_on_arbitrary_text(text in ".{0,300}", req in ".{0,40}") {
+                let _ = parse_spec(&text);
+                let pkg = constraint(&text);
+                prop_assert!(pkg_resolve::VersionConstraint::parse(&pkg).is_ok(), "{pkg}");
+                let _ = requirement(&req);
+                let _ = bump(&req);
+            }
+
+            #[test]
+            fn a_translated_requirement_is_never_stricter_than_rubygems(
+                op in prop_oneof!["=", "!=", ">", "<", ">=", "<=", "~>"],
+                req in version(),
+                other in version(),
+                near in 0u8..5,
+            ) {
+                // Mostly a near variant of req: the pairs where rpmvercmp and
+                // rubygems disagree differ only by a zero or a tail.
+                let provider = match near {
+                    0 => other,
+                    1 => format!("{req}.0"),
+                    2 => format!("{req}.pre"),
+                    3 => req.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.').to_string(),
+                    _ => req.trim_end_matches(".0").to_string(),
+                };
+                let pkg = constraint(&format!(".freeze, [\"{op} {req}\".freeze])"));
+                let parsed = pkg_resolve::VersionConstraint::parse(&pkg).unwrap();
+                if gem_satisfies(&op, &req, &provider) {
+                    prop_assert!(parsed.matches(&provider), "{op} {req} vs {provider} -> {pkg}");
+                }
+            }
+        }
+    }
 }
