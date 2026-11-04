@@ -546,3 +546,74 @@ fn a_gc_plan_names_a_record_input_and_prefers_an_evicted_pkg_meta() {
     assert_eq!(label(&tool1).as_deref(), Some("dep/bin 1-1 x86_64 from Sandcastle-Base, an input of app 1-1"));
     assert_eq!(label(&dep1).as_deref(), Some("dep/bin 1-1 x86_64, evicted"), "the pkg-meta wins over the input");
 }
+
+/// xorshift64*: random publish histories without a proptest dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    }
+}
+
+#[test]
+fn random_histories_plan_what_gc_then_frees() {
+    const POOL: [&[u8]; 6] = [b"p0", b"p1-", b"p2--", b"p3---", b"p4----", b"p5-----"];
+    for seed in 1..=40u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let f = Fixture::new();
+        let pkgs = ["a", "b", "c"];
+        let mut pins: Vec<(&str, &str, u64)> = Vec::new();
+        let mut published: Vec<(&str, u32, Vec<&[u8]>)> = Vec::new();
+        for when in 0..1 + rng.below(6) {
+            let name = pkgs[rng.below(3) as usize];
+            let release = 1 + published.iter().filter(|(n, ..)| *n == name).count() as u32;
+            let payloads: Vec<&[u8]> = (0..1 + rng.below(2)).map(|_| POOL[rng.below(6) as usize]).collect();
+            let subs: Vec<(String, &[u8])> = payloads.iter().enumerate().map(|(i, p)| (format!("s{i}"), *p)).collect();
+            let subs: Vec<(&str, &[u8])> = subs.iter().map(|(s, p)| (s.as_str(), *p)).collect();
+            if !pins.iter().any(|(n, ..)| *n == name) || rng.below(3) > 0 {
+                pins.retain(|(n, ..)| *n != name);
+                pins.push((name, "1", u64::from(release)));
+            }
+            f.publish(name, "1", release, OLD_KEY, &subs, &pins);
+            if rng.below(2) == 0 {
+                let inputs: Vec<String> = published
+                    .iter()
+                    .flat_map(|(.., p)| p.iter())
+                    .filter(|_| rng.below(2) == 0)
+                    .map(|p| sha256_hex(p))
+                    .collect();
+                let inputs: Vec<(&str, &str)> = inputs.iter().map(|s| ("Sandcastle-Base", s.as_str())).collect();
+                let stubbed: Vec<&str> = subs.iter().map(|(s, _)| *s).collect();
+                f.attest((name, "1", release), &stubbed, when + 1, "Buildroot-6.4", &inputs);
+            }
+            published.push((name, release, payloads));
+        }
+        let policy = RetentionPolicy {
+            keep: rng.below(3) as usize,
+            budget_builds: (rng.below(2) == 0).then(|| 1 + rng.below(3) as usize),
+            ..Default::default()
+        };
+        let ctx = format!("seed {seed}, pins {pins:?}, policy keep {} budget {:?}", policy.keep, policy.budget_builds);
+
+        let plan = f.repo.retention_plan(&policy, &BTreeSet::new()).unwrap();
+        for b in &plan.builds {
+            let current = pins.iter().any(|(n, _, r)| *n == b.build.name && *r == b.build.release);
+            assert!(!current, "{ctx}: planned current build {}", b.build);
+        }
+        let ids: Vec<BuildId> = plan.builds.iter().map(|b| b.build.clone()).collect();
+        if !ids.is_empty() {
+            f.repo.evict(&f.signer, &ids).unwrap();
+        }
+        let gc = f.repo.gc_plan(Duration::ZERO).unwrap();
+        let data = gc.iter().find(|s| s.store == "data").unwrap();
+        assert_eq!((data.reap, data.reap_bytes), (plan.frees_blobs, plan.frees_bytes), "{ctx}");
+        if policy.budget_builds.is_none() {
+            let again = f.repo.retention_plan(&policy, &BTreeSet::new()).unwrap();
+            assert!(again.builds.is_empty(), "{ctx}: {:?}", names(&again));
+        }
+    }
+}
