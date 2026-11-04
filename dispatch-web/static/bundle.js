@@ -13772,9 +13772,11 @@
   // version.
   function cvePinMap(builds) {
     const pins = new Map();
+    pins.nvrs = new Set();
     for (const b of builds) {
       const streams = b.pinnedIn.filter((r) => !r.startsWith("Buildroot-"));
       if (!streams.length) continue;
+      pins.nvrs.add(`${b.name}|${b.version}|${b.release}`);
       if (!pins.has(b.name)) pins.set(b.name, new Map());
       const m = pins.get(b.name);
       m.set(b.version, [...new Set([...(m.get(b.version) || []), ...streams])].sort());
@@ -13782,20 +13784,23 @@
     return pins;
   }
   // "pinned" when a repo pins this version, "old" when the name is pinned at
-  // another one, null when nothing says (unpublished, or no pin map).
-  function cvePinState(name, version, pkgMap) {
+  // another one, null when nothing says (unpublished, or no pin map). With a
+  // release, only the pinned build itself is "pinned": a repo pins one n-v-r.
+  function cvePinState(name, version, pkgMap, release) {
     const pins = pkgMap && pkgMap.pins && pkgMap.pins.get(name);
     if (!pins) return null;
-    return pins.has(version) ? "pinned" : "old";
+    if (!pins.has(version)) return "old";
+    if (release == null) return "pinned";
+    return pkgMap.pins.nvrs && pkgMap.pins.nvrs.has(`${name}|${version}|${release}`) ? "pinned" : "old";
   }
-  function cvePinTag(name, version, pkgMap) {
-    const st = cvePinState(name, version, pkgMap);
+  function cvePinTag(name, version, pkgMap, release) {
+    const st = cvePinState(name, version, pkgMap, release);
     if (st === "pinned") {
-      return h("span", { class: "cve-pin", title: `the current version in ${pkgMap.pins.get(name).get(version).join(", ")}` }, "pinned");
+      return h("span", { class: "cve-pin", title: `the current build in ${pkgMap.pins.get(name).get(version).join(", ")}` }, "pinned");
     }
     if (st === "old") {
-      const cur = [...pkgMap.pins.get(name).keys()].join(", ");
-      return h("span", { class: "cve-old", title: `superseded: the repo pins ${cur}` }, "old");
+      const pinned = [...(pkgMap.pins.nvrs || [])].filter((k) => k.startsWith(`${name}|`)).map((k) => k.split("|").join("-"));
+      return h("span", { class: "cve-old", title: `superseded: the repo pins ${pinned.join(", ")}` }, "old");
     }
     return null;
   }
@@ -13814,7 +13819,7 @@
         repo = e.repo;
       }
     }
-    const tag = cvePinTag(name, version, pkgMap);
+    const tag = cvePinTag(name, version, pkgMap, release);
     const label =
       rel == null
         ? h("span", { class: "mono", title: "no promoted release in the local repo" }, `${name}-${version}`)
@@ -15028,7 +15033,7 @@
           builds.append(
             ...(i ? [", "] : []),
             h("a", { class: "id-package", href: nvrHref(b.name, b.version, b.release, b.repos[0]) }, `${b.name}-${b.version}-${b.release}`),
-            ...(cvePinTag(b.name, b.version, pkgMap) ? [" ", cvePinTag(b.name, b.version, pkgMap)] : []),
+            ...(cvePinTag(b.name, b.version, pkgMap, b.release) ? [" ", cvePinTag(b.name, b.version, pkgMap, b.release)] : []),
           ),
         );
       })

@@ -426,6 +426,8 @@ async function main() {
   pinMap.pins = new Map([["zlib", new Map([["1.3.2", ["Sandcastle/Common"]]])], ["openssl", new Map([["3.0.7", ["Sandcastle/Base"]]])]]);
   check(d.cvePinState("zlib", "1.3.1", pinMap) === "old" && d.cvePinState("openssl", "3.0.7", pinMap) === "pinned", "pin state");
   check(d.cvePinState("ourtool", "0.1", pinMap) === null, "an unpinned name has no pin state");
+  pinMap.pins.nvrs = new Set(["openssl|3.0.7|4"]);
+  check(d.cvePinState("openssl", "3.0.7", pinMap, "4") === "pinned" && d.cvePinState("openssl", "3.0.7", pinMap, "3") === "old", "only the pinned release of the pinned version is pinned");
   const brPins = d.cvePinMap([
     { name: "libxml2", version: "2.15.4", pinnedIn: ["Sandcastle/Common"] },
     { name: "libxml2", version: "2.15.3", pinnedIn: ["Buildroot-2.5"] },
