@@ -946,6 +946,148 @@ fn is_build_relevant(dep: &NodeDep) -> bool {
     dep.dep_kinds.iter().any(|k| matches!(k.kind.as_deref(), None | Some("build")))
 }
 
+/// A purely dev edge: what the check phase's `rustc --test` links and the
+/// shipped rlib never does. An edge in both tables is build-relevant instead.
+fn is_dev_only(dep: &NodeDep) -> bool {
+    !is_build_relevant(dep) && dep.dep_kinds.iter().any(|k| k.kind.as_deref() == Some("dev"))
+}
+
+/// Whether a crate has a library target. Only such a crate gets a check: the
+/// phase compiles `src/lib.rs` with `rustc --test`, and `check_command` skips a
+/// bin outright, so a bin-only crate needs no dev-deps staged for it.
+fn has_lib_target(pkg: &PkgMeta) -> bool {
+    pkg.targets.iter().any(|t| {
+        t.kind
+            .iter()
+            .any(|k| matches!(k.as_str(), "lib" | "rlib" | "proc-macro" | "cdylib" | "staticlib"))
+    })
+}
+
+/// A member whose own test harness the check phase can build, and whose
+/// dev-deps therefore need staging.
+fn harness_member(id: &str, by_id: &BTreeMap<&str, &PkgMeta>, members: &BTreeSet<String>) -> bool {
+    members.contains(id) && by_id.get(id).is_some_and(|p| has_lib_target(p))
+}
+
+/// What `root` reaches over build-relevant edges, plus any edge `extra`
+/// accepts. `extra` is called with the crate the edge leaves from.
+fn reachable<F>(root: &str, node_by_id: &BTreeMap<&str, &Node>, mut extra: F) -> BTreeSet<String>
+where
+    F: FnMut(&str, &NodeDep) -> bool,
+{
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut stack = vec![root.to_string()];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = node_by_id.get(id.as_str()) else { continue };
+        for d in &node.deps {
+            if is_build_relevant(d) || extra(&id, d) {
+                stack.push(d.pkg.clone());
+            }
+        }
+    }
+    seen
+}
+
+/// Which dev-dep edges to stage per workspace member, for the check phase's
+/// `rustc --test` compile only.
+///
+/// Two kinds of edge are refused, because staging them costs more than the
+/// tests are worth:
+///
+/// * **A cycle.** Dev-deps may be cyclic in cargo and often are here --
+///   `autobuilder-core` dev-depends on the probe crates that depend on it --
+///   but `[build_deps]` is a build order, so a cycle there deadlocks the
+///   closure. Edges are taken in a deterministic order and one that would
+///   close a cycle is dropped. This covers a self edge too, the degenerate
+///   case: `pkg-install` and `pkg-state` dev-depend on their own path to turn
+///   a feature on under test, and must not become build-deps of themselves.
+/// * **A second semver line of an ident the build already links.** Two staged
+///   lines of one ident collapse `declared_rustlib_deps` to nothing for it, and
+///   the build's `--extern` falls back to whichever artifact ranks top -- an
+///   abi decision the harness has no business making.
+///
+/// A refused edge costs only that crate's own check (`failed_to_run`, as
+/// before); the check is post-gate and non-fatal, so it cannot fail a build.
+fn harness_edges(
+    closure: &BTreeSet<String>,
+    node_by_id: &BTreeMap<&str, &Node>,
+    by_id: &BTreeMap<&str, &PkgMeta>,
+    members: &BTreeSet<String>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    // Build-relevant adjacency inside the closure: the order a cycle check has
+    // to respect, and the graph `[build_deps]` already encodes.
+    let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for id in closure {
+        let Some(node) = node_by_id.get(id.as_str()) else { continue };
+        let e = adj.entry(id.as_str()).or_default();
+        for d in &node.deps {
+            if is_build_relevant(d) && closure.contains(&d.pkg) {
+                e.insert(d.pkg.as_str());
+            }
+        }
+    }
+
+    let mut accepted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // `from` reaches `to` over build edges plus the dev edges taken so far.
+    let reaches = |from: &str, to: &str, taken: &BTreeMap<String, BTreeSet<String>>| {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut stack = vec![from];
+        while let Some(x) = stack.pop() {
+            if x == to {
+                return true;
+            }
+            if !seen.insert(x) {
+                continue;
+            }
+            if let Some(ds) = adj.get(x) {
+                stack.extend(ds.iter().copied());
+            }
+            if let Some(ds) = taken.get(x) {
+                stack.extend(ds.iter().map(String::as_str));
+            }
+        }
+        false
+    };
+
+    for id in closure {
+        if !harness_member(id, by_id, members) {
+            continue;
+        }
+        let Some(node) = node_by_id.get(id.as_str()) else { continue };
+        // What the build links, by ident: a harness edge may not add a second
+        // line of any of these.
+        let mut build_lines: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+        for d in &node.deps {
+            if !is_build_relevant(d) {
+                continue;
+            }
+            if let Some(p) = by_id.get(d.pkg.as_str()) {
+                build_lines.entry(crate_ident(&p.name)).or_default().insert(p.version.as_str());
+            }
+        }
+        for d in &node.deps {
+            if !is_dev_only(d) || !closure.contains(&d.pkg) {
+                continue;
+            }
+            let Some(dep_pkg) = by_id.get(d.pkg.as_str()) else { continue };
+            if build_lines
+                .get(&crate_ident(&dep_pkg.name))
+                .is_some_and(|vs| !vs.contains(dep_pkg.version.as_str()))
+            {
+                continue;
+            }
+            if reaches(&d.pkg, id, &accepted) {
+                continue;
+            }
+            accepted.entry(id.clone()).or_default().insert(d.pkg.clone());
+        }
+    }
+    accepted
+}
+
 /// The name a `dep:<key>` marker and a `<key>/<feat>` feature value use for
 /// this dependency: the rename when the manifest renamed it, else the package.
 fn dep_key(d: &DeclaredDep) -> &str {
@@ -1123,21 +1265,27 @@ pub fn plan_from_metadata(
     let with_dev = derive_features(&by_id, &node_by_id, &seeds, true);
     let without_dev = derive_features(&by_id, &node_by_id, &seeds, false);
 
-    // Normal and build edges only: dev-deps drop out.
-    let mut closure: BTreeSet<String> = BTreeSet::new();
-    let mut stack = vec![root.to_string()];
-    while let Some(id) = stack.pop() {
-        if !closure.insert(id.clone()) {
-            continue;
-        }
-        if let Some(node) = node_by_id.get(id.as_str()) {
-            for d in &node.deps {
-                if is_build_relevant(d) {
-                    stack.push(d.pkg.clone());
-                }
-            }
-        }
-    }
+    // The workspace members, whose dev-deps cargo resolves (a registry crate's
+    // are never in the lock, so this set bounds the harness expansion below).
+    let members: BTreeSet<String> = seeds.iter().cloned().collect();
+
+    // Normal and build edges, plus a member's dev edges: those crates are not
+    // linked into any shipped rlib, but the check phase's `rustc --test`
+    // compile links them, so they need recipes and a place in the closure.
+    // Without them `link_dev_deps` silently skips every `#[cfg(test)]` module's
+    // imports and the check reports `failed_to_run` with zero tests.
+    //
+    // Taken in two passes, so that a crate reachable only over a dev edge
+    // `harness_edges` goes on to refuse does not linger as a member no recipe
+    // names: the candidate closure offers every member dev edge, and the real
+    // one keeps just the edges that survived.
+    let candidate = reachable(root, &node_by_id, |id, d| {
+        is_dev_only(d) && harness_member(id, &by_id, &members)
+    });
+    let harness_edges = harness_edges(&candidate, &node_by_id, &by_id, &members);
+    let closure = reachable(root, &node_by_id, |id, d| {
+        harness_edges.get(id).is_some_and(|e| e.contains(&d.pkg))
+    });
 
     let mut packages: Vec<CratePkgPlan> = Vec::new();
     for id in &closure {
@@ -1176,11 +1324,7 @@ pub fn plan_from_metadata(
         };
 
         let is_proc_macro = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "proc-macro"));
-        let has_lib = pkg.targets.iter().any(|t| {
-            t.kind
-                .iter()
-                .any(|k| matches!(k.as_str(), "lib" | "rlib" | "proc-macro" | "cdylib" | "staticlib"))
-        });
+        let has_lib = has_lib_target(pkg);
         let has_bin = pkg.targets.iter().any(|t| t.kind.iter().any(|k| k == "bin"));
         // A lib+bin dependency is a library: building its bin fails and yields no rustlib.
         let is_bin = if is_root { has_bin } else { has_bin && !has_lib };
@@ -1236,6 +1380,7 @@ pub fn plan_from_metadata(
         host_only_ids.sort();
         host_only_ids.dedup();
 
+        let entries = packages.len();
         let sha256 = if is_root || subdir.is_some() {
             String::new()
         } else {
@@ -1281,6 +1426,32 @@ pub fn plan_from_metadata(
             lib.is_bin = false;
             lib.crate_type_lib = true;
             packages.push(lib);
+        }
+
+        // Harness-only edges, appended after the build's own, so a crate in
+        // both tables keeps the line the shipped rlib compiled against and its
+        // `dep_externs` rename wins over a harness-only one for that ident.
+        let edges = harness_edges.get(id.as_str());
+        if let (Some(node), Some(edges)) = (node, edges) {
+            // The entry that runs a check is the one carrying the library: for
+            // a lib+bin root that is the half split off above, never the bin,
+            // whose check `check_command` skips outright.
+            if let Some(target) = packages[entries..].iter_mut().find(|p| !p.is_bin) {
+                for d in node.deps.iter().filter(|d| edges.contains(&d.pkg)) {
+                    let Some(dep_pkg) = by_id.get(d.pkg.as_str()) else { continue };
+                    target.host_only.push(format!("rust-{}", dep_pkg.name));
+                    target.host_only_ids.push((dep_pkg.name.clone(), dep_pkg.version.clone()));
+                    let pkg_ident = crate_ident(&dep_pkg.name);
+                    let import_ident = crate_ident(&d.name);
+                    if !import_ident.is_empty() && import_ident != pkg_ident {
+                        target.dep_externs.entry(pkg_ident).or_insert(import_ident);
+                    }
+                }
+                target.host_only.sort();
+                target.host_only.dedup();
+                target.host_only_ids.sort();
+                target.host_only_ids.dedup();
+            }
         }
     }
 
@@ -2329,6 +2500,160 @@ mod tests {
         let doc = render_recipe(sha2, None, 1, Carried::default());
         assert!(doc.get("rust").and_then(|r| r.get("crate_type")).is_none());
         assert!(doc.get("rust").and_then(|r| r.get("dep_externs")).is_none());
+    }
+
+    /// A workspace whose members exercise every harness-edge guard: `app` is a
+    /// lib+bin root, `helper` and `probe` are members, and the dev edges cover
+    /// a plain stage, a rename, a self edge, a cycle and an ident clash.
+    const META_DEV: &str = r#"{
+      "workspace_root": "/w",
+      "workspace_members": [
+        "app 1.0.0 (path+file:///w/app)",
+        "helper 0.1.0 (path+file:///w/helper)",
+        "probe 0.2.0 (path+file:///w/probe)"
+      ],
+      "packages": [
+        {"name":"app","version":"1.0.0","id":"app 1.0.0 (path+file:///w/app)","source":null,
+         "manifest_path":"/w/app/Cargo.toml",
+         "targets":[{"kind":["lib"],"name":"app"},{"kind":["bin"],"name":"app"}]},
+        {"name":"helper","version":"0.1.0","id":"helper 0.1.0 (path+file:///w/helper)","source":null,
+         "manifest_path":"/w/helper/Cargo.toml","targets":[{"kind":["lib"],"name":"helper"}]},
+        {"name":"probe","version":"0.2.0","id":"probe 0.2.0 (path+file:///w/probe)","source":null,
+         "manifest_path":"/w/probe/Cargo.toml","targets":[{"kind":["lib"],"name":"probe"}]},
+        {"name":"serde","version":"1.0.0","id":"serde 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"serde"}]},
+        {"name":"serde","version":"2.0.0","id":"serde 2.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"serde"}]},
+        {"name":"tempfile","version":"3.0.0","id":"tempfile 3.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"tempfile"}]},
+        {"name":"renamed-crate","version":"1.0.0","id":"renamed-crate 1.0.0 (REG)","source":"REG",
+         "targets":[{"kind":["lib"],"name":"renamed_lib"}]}
+      ],
+      "resolve": {
+        "root": "app 1.0.0 (path+file:///w/app)",
+        "nodes": [
+          {"id":"app 1.0.0 (path+file:///w/app)","features":[],
+           "deps":[
+             {"name":"serde","pkg":"serde 1.0.0 (REG)","dep_kinds":[{"kind":null}]},
+             {"name":"helper","pkg":"helper 0.1.0 (path+file:///w/helper)","dep_kinds":[{"kind":null}]},
+             {"name":"tempfile","pkg":"tempfile 3.0.0 (REG)","dep_kinds":[{"kind":"dev"}]},
+             {"name":"renamed_lib","pkg":"renamed-crate 1.0.0 (REG)","dep_kinds":[{"kind":"dev"}]},
+             {"name":"serde","pkg":"serde 2.0.0 (REG)","dep_kinds":[{"kind":"dev"}]},
+             {"name":"app","pkg":"app 1.0.0 (path+file:///w/app)","dep_kinds":[{"kind":"dev"}]}
+           ]},
+          {"id":"helper 0.1.0 (path+file:///w/helper)","features":[],
+           "deps":[
+             {"name":"probe","pkg":"probe 0.2.0 (path+file:///w/probe)","dep_kinds":[{"kind":"dev"}]}
+           ]},
+          {"id":"probe 0.2.0 (path+file:///w/probe)","features":[],
+           "deps":[
+             {"name":"helper","pkg":"helper 0.1.0 (path+file:///w/helper)","dep_kinds":[{"kind":null}]}
+           ]},
+          {"id":"serde 1.0.0 (REG)","features":[],"deps":[]},
+          {"id":"serde 2.0.0 (REG)","features":[],"deps":[]},
+          {"id":"tempfile 3.0.0 (REG)","features":[],"deps":[]},
+          {"id":"renamed-crate 1.0.0 (REG)","features":[],"deps":[]}
+        ]
+      }
+    }"#;
+
+    fn dev_meta() -> String {
+        META_DEV.replace("REG", "registry+https://github.com/rust-lang/crates.io-index")
+    }
+
+    fn dev_sums() -> BTreeMap<String, String> {
+        ["serde 1.0.0", "serde 2.0.0", "tempfile 3.0.0", "renamed-crate 1.0.0"]
+            .iter()
+            .map(|k| (k.to_string(), "cd".repeat(32)))
+            .collect()
+    }
+
+    fn dev_plan() -> RustLockPlan {
+        plan_from_metadata(&dev_meta(), &dev_sums()).expect("the dev-edge workspace plans")
+    }
+
+    fn host_only_of(plan: &RustLockPlan, name: &str) -> Vec<String> {
+        plan.packages
+            .iter()
+            .find(|p| p.package_name == name)
+            .unwrap_or_else(|| {
+                let have: Vec<&String> = plan.packages.iter().map(|p| &p.package_name).collect();
+                panic!("{name} in plan: {have:?}")
+            })
+            .host_only
+            .clone()
+    }
+
+    #[test]
+    fn a_members_dev_dep_is_staged_for_the_check_phase() {
+        let plan = dev_plan();
+        // The check phase compiles src/lib.rs with `rustc --test` and links
+        // dev-deps into that harness only; unstaged, every #[cfg(test)] import
+        // is skipped and the check reports failed_to_run with zero tests.
+        assert!(
+            host_only_of(&plan, "rust-app").contains(&"rust-tempfile".to_string()),
+            "a dev-dep must reach the library recipe's buildroot"
+        );
+        // ...and it is a planned member, so the edge does not dangle.
+        assert!(plan.packages.iter().any(|p| p.package_name == "rust-tempfile"));
+    }
+
+    #[test]
+    fn harness_edges_skip_the_bin_half_of_a_lib_bin_root() {
+        let plan = dev_plan();
+        // `check_command` returns None for a bin, so staging test-only crates
+        // in the bin's buildroot would buy nothing.
+        let bin = host_only_of(&plan, "app");
+        assert!(bin.contains(&"rust-app".to_string()), "the bin links its own lib half");
+        for dev in ["rust-tempfile", "rust-renamed-crate"] {
+            assert!(!bin.contains(&dev.to_string()), "{dev} must not stage for the bin: {bin:?}");
+        }
+    }
+
+    #[test]
+    fn a_dev_dep_rename_reaches_dep_externs() {
+        let plan = dev_plan();
+        let app = plan.packages.iter().find(|p| p.package_name == "rust-app").unwrap();
+        assert_eq!(app.dep_externs.get("renamed_crate").map(String::as_str), Some("renamed_lib"));
+    }
+
+    #[test]
+    fn a_self_dev_edge_is_refused() {
+        // A crate dev-depending on its own path (to turn a feature on under
+        // test) must not declare itself a build-dep of itself.
+        let plan = dev_plan();
+        assert!(!host_only_of(&plan, "rust-app").contains(&"rust-app".to_string()));
+    }
+
+    #[test]
+    fn a_cyclic_dev_edge_is_refused_and_drops_its_crate() {
+        // helper dev-depends on probe, which depends on helper: dev-deps may be
+        // cyclic in cargo, but [build_deps] is a build order and a cycle there
+        // deadlocks the closure.
+        let plan = dev_plan();
+        assert!(
+            !host_only_of(&plan, "rust-helper").contains(&"rust-probe".to_string()),
+            "the cyclic edge must be dropped"
+        );
+        // probe is reachable only over that refused edge, so it is not a member
+        // either -- no recipe that nothing names.
+        assert!(
+            !plan.packages.iter().any(|p| p.package_name == "rust-probe"),
+            "a crate behind a refused edge must not linger as a member"
+        );
+    }
+
+    #[test]
+    fn a_dev_edge_may_not_add_a_second_line_of_a_built_ident() {
+        // app links serde 1.0.0; staging serde 2.0.0 for the harness would
+        // leave two lines under one ident, which collapses
+        // declared_rustlib_deps for it and hands the build's --extern to
+        // whichever artifact ranks top -- an abi decision the harness has no
+        // business making.
+        let plan = dev_plan();
+        let app = host_only_of(&plan, "rust-app");
+        assert!(app.contains(&"rust-serde".to_string()));
+        assert!(!plan.packages.iter().any(|p| p.crate_name == "serde" && p.version == "2.0.0"));
     }
 
     #[test]
