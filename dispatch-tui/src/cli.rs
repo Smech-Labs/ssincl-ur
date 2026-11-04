@@ -1353,7 +1353,7 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
         what.push(format!("signed by a key only roots before {n} enroll ({})", short.join(", ")));
     }
     if let Some(t) = ask.before {
-        what.push(format!("published before {}", day(t)));
+        what.push(format!("published before {}", retain::day(t)));
     }
     if ask.no_provenance {
         what.push("no provenance record".to_string());
@@ -1391,8 +1391,8 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
         io,
         "  evicts {} build(s) published {} to {}; the next gc frees {} in {} blob(s)",
         p.builds.len(),
-        day(first.published),
-        day(last.published),
+        retain::day(first.published),
+        retain::day(last.published),
         human(p.frees_bytes),
         p.frees_blobs
     );
@@ -1409,7 +1409,7 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
         15
     };
     for b in largest.iter().take(shown) {
-        outln!(io, "    {:<40} {:>8}  {}", b.build.to_string(), human(b.frees_bytes), day(b.published));
+        outln!(io, "    {:<40} {:>8}  {}", b.build.to_string(), human(b.frees_bytes), retain::day(b.published));
     }
     if largest.len() > shown {
         outln!(io, "    ... {} more", largest.len() - shown);
@@ -1421,10 +1421,6 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
     );
     outln!(io, "  - re-signs targets, snapshot and timestamp with the repo's gated seed");
     outln!(io, "  - takes the repo lock every publish takes, so the daemon can stay up");
-}
-
-fn day(t: std::time::SystemTime) -> String {
-    pkg_tuf::format_expires(t)[..10].to_string()
 }
 
 /// `-v` is `--verbose`, the one short flag the listing verbs take.

@@ -361,8 +361,8 @@ fn summary(plan: &Plan) -> Vec<String> {
         term::BOLD,
         p.builds.len(),
         term::RESET,
-        day(first.published),
-        day(last.published),
+        retain::day(first.published),
+        retain::day(last.published),
         term::BOLD,
         super::verify::human(p.frees_bytes),
         term::RESET,
@@ -380,15 +380,11 @@ fn summary(plan: &Plan) -> Vec<String> {
             b.build.to_string(),
             super::verify::human(b.frees_bytes),
             term::GREY,
-            day(b.published),
+            retain::day(b.published),
             term::RESET
         ));
     }
     out
-}
-
-fn day(t: SystemTime) -> String {
-    pkg_tuf::format_expires(t)[..10].to_string()
 }
 
 fn roots(meta: &std::path::Path) -> u64 {

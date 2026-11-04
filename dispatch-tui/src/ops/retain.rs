@@ -58,6 +58,11 @@ pub fn parse_budget(s: &str) -> Result<Budget, Error> {
     }
 }
 
+/// The UTC date of `t`, as `parse_date` reads it.
+pub fn day(t: SystemTime) -> String {
+    pkg_tuf::format_expires(t)[..10].to_string()
+}
+
 /// `YYYY-MM-DD`, midnight UTC.
 pub fn parse_date(s: &str) -> Result<SystemTime, Error> {
     let shaped = s.len() == 10 && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
