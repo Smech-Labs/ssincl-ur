@@ -914,6 +914,88 @@ mod tests {
     }
 
     #[test]
+    fn a_gem_with_a_garbage_payload_fails_and_is_cleaned_up() {
+        let tmp = tempdir().unwrap();
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &build_tar(&[("metadata.gz", b"spec"), ("data.tar.gz", b"\x1f\x8bnot gzip")]));
+        let dest = tmp.path().join("out");
+        assert!(unpack(&archive, &dest).is_err());
+        assert!(names(&dest).is_empty(), "{:?}", names(&dest));
+    }
+
+    #[test]
+    fn a_pax_header_before_the_members_still_reads_as_a_gem() {
+        let tmp = tempdir().unwrap();
+        let data = gzip(&build_tar(&[("lib/x.rb", b"x")]));
+        let mut ar = tar::Builder::new(Vec::new());
+        let pax = b"52 comment=0123456789012345678901234567890123456789\n";
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::XGlobalHeader);
+        h.set_size(pax.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, "pax_global_header", &pax[..]).unwrap();
+        for (name, body) in [("metadata.gz", &b"spec"[..]), ("data.tar.gz", &data[..])] {
+            let mut h = tar::Header::new_ustar();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            ar.append_data(&mut h, name, body).unwrap();
+        }
+        let archive = tmp.path().join("x.gem");
+        write(&archive, &ar.into_inner().unwrap());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(names(&dest), ["lib", "metadata.gz"]);
+    }
+
+    #[test]
+    fn a_symlinked_data_member_is_not_a_gem() {
+        let tmp = tempdir().unwrap();
+        let mut ar = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(1);
+        h.set_mode(0o644);
+        h.set_cksum();
+        ar.append_data(&mut h, "metadata.gz", &b"m"[..]).unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        h.set_mode(0o777);
+        ar.append_link(&mut h, "data.tar.gz", "metadata.gz").unwrap();
+        let archive = tmp.path().join("t.tar");
+        write(&archive, &ar.into_inner().unwrap());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(fs::read_link(dest.join("data.tar.gz")).unwrap(), Path::new("metadata.gz"));
+    }
+
+    #[test]
+    fn a_non_utf8_member_name_is_not_a_gem() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempdir().unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+        let mut ar = tar::Builder::new(Vec::new());
+        for (name, body) in [
+            (std::ffi::OsStr::new("metadata.gz"), &b"m"[..]),
+            (std::ffi::OsStr::new("data.tar.gz"), &b"d"[..]),
+            (odd, &b"o"[..]),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            ar.append_data(&mut h, name, body).unwrap();
+        }
+        let archive = tmp.path().join("t.tar");
+        write(&archive, &ar.into_inner().unwrap());
+        let dest = tmp.path().join("out");
+        unpack(&archive, &dest).unwrap();
+        assert_eq!(read(&dest.join("data.tar.gz")), b"d");
+        assert_eq!(read(&dest.join(odd)), b"o");
+    }
+
+    #[test]
     fn a_gem_into_a_dest_that_already_has_a_spec_is_refused() {
         let tmp = tempdir().unwrap();
         let archive = tmp.path().join("x.gem");
