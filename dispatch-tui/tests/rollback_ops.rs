@@ -460,3 +460,61 @@ fn the_pinned_build_cannot_be_dropped_on_its_own() {
     ));
     assert!(why.contains("roll back to another build first"), "{why}");
 }
+
+#[test]
+fn a_mirror_is_rolled_back_at_its_source() {
+    let mut fx = fixture();
+    fx.topo.stage_repos[0].url = Some("https://e.invalid/Base".into());
+    let why = refusal(rollback::survey(&fx.topo, REPO, "glibc"));
+    assert!(why.contains("federated mirror; roll back at the source"), "{why}");
+}
+
+#[test]
+fn a_registry_without_the_recipe_cannot_drive_a_pin() {
+    let fx = fixture();
+    git(&fx.registry, &["rm", "-rq", "recipes/glibc"]);
+    git(&fx.registry, &["commit", "-qm", "glibc: drop"]);
+    let why = refusal(rollback::plan(&fx.topo, &fx.snap, REPO, "glibc", &vr(8), true));
+    assert!(why.contains("registry base carries no recipes/glibc/recipe.toml"), "{why}");
+}
+
+#[test]
+fn an_evicted_build_is_not_whole_and_says_why() {
+    let fx = fixture();
+    let b8 = repo_server::BuildId { name: "glibc".into(), version: "2.44".into(), release: 8 };
+    Repo::open(&fx.root).unwrap().evict(&fx.signer, &[b8]).unwrap();
+
+    let s = rollback::survey(&fx.topo, REPO, "glibc").unwrap();
+    let r8 = s.release(&vr(8)).unwrap();
+    assert!(r8.evicted() && !r8.complete());
+    assert!(!s.release(&vr(9)).unwrap().evicted());
+    let why = refusal(rollback::plan(&fx.topo, &fx.snap, REPO, "glibc", &vr(8), true));
+    assert!(why.contains("data (noarch, evicted)") && why.contains("lib (x86_64, evicted)"), "{why}");
+}
+
+/// The daemon's re-roll failing outright after the registry commit landed.
+struct Down;
+
+impl RollPins for Down {
+    fn roll(&self, _: &Path) -> Result<Vec<String>, Error> {
+        Err(Error::Wire("daemon down".into()))
+    }
+}
+
+#[test]
+fn a_failed_reroll_after_the_commit_leaves_the_commit_and_retracts_nothing() {
+    let fx = fixture();
+    let plan = rollback::plan(&fx.topo, &fx.snap, REPO, "glibc", &vr(8), true).unwrap();
+    let mut said = Vec::new();
+    let e = rollback::apply(&plan, &Down, &mut |l| said.push(l)).unwrap_err();
+    assert!(e.to_string().contains("daemon down"), "{e}");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("base: committed "), "{said:?}");
+    assert_eq!(git(&fx.registry, &["log", "-1", "--format=%s"]), "glibc: roll back to 2.44-8");
+    assert_eq!(rollback::read_pins(&fx.root).unwrap()["glibc"], vr(9));
+    assert!(archive_keys(&fx.root).contains("/2.44/9/"), "nothing retracted");
+
+    // The rerun resumes at the pins: the registry already says 2.44-8.
+    let again = rollback::plan(&fx.topo, &fx.snap, REPO, "glibc", &vr(8), true).unwrap();
+    assert!(matches!(again.steps[0], Step::Pins), "{:?}", again.steps);
+}

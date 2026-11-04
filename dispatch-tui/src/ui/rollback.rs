@@ -825,4 +825,49 @@ mod tests {
         assert!(s.starts_with("9 subpackage(s): locale/x0"), "{s}");
         assert!(s.ends_with("and 3 more"), "{s}");
     }
+
+    #[test]
+    fn the_builds_stage_labels_each_release_by_its_state() {
+        use crate::ops::retract::{Build, Nvra, Subpkg};
+        let release = |r: u64, archived: bool, on_disk: bool, evicted: bool| rollback::Release {
+            vr: rollback::Vr { version: "2.44".into(), release: r },
+            builds: vec![Build {
+                nvra: Nvra { name: "glibc".into(), version: "2.44".into(), release: r, arch: "x86_64".into() },
+                subpkgs: vec![Subpkg {
+                    key: format!("pkgs/glibc/lib/2.44/{r}/x86_64/pkg-meta"),
+                    on_disk,
+                    current: false,
+                    archived,
+                    evicted,
+                }],
+            }],
+        };
+        let mut r = tab();
+        r.stage = Stage::Builds;
+        r.survey = Some(Survey {
+            repo: "Sandcastle-Base".into(),
+            registry: "base".into(),
+            name: "glibc".into(),
+            pinned: Some(rollback::Vr { version: "2.44".into(), release: 9 }),
+            registry_at: Some(rollback::Vr { version: "2.44".into(), release: 9 }),
+            releases: vec![
+                release(9, true, true, false),
+                release(8, true, true, true),
+                release(7, true, false, false),
+                release(6, false, false, false),
+            ],
+        });
+        let mut s = String::new();
+        r.frame(120, 40, &mut s);
+        let s = strip_ansi(&s);
+        let state = |vr: &str| {
+            let line = s.lines().find(|l| l.contains(vr) && l.contains("x86_64")).unwrap_or_else(|| panic!("{vr}: {s}"));
+            line.split_whitespace().last().unwrap().to_string()
+        };
+        assert_eq!(state("2.44-9"), "whole");
+        assert!(s.lines().any(|l| l.contains("2.44-9") && l.contains("PIN REG")), "{s}");
+        assert_eq!(state("2.44-8"), "evicted");
+        assert_eq!(state("2.44-7"), "incomplete");
+        assert_eq!(state("2.44-6"), "retracted");
+    }
 }
