@@ -255,7 +255,7 @@ fn compose_merged_writes_a_wired_image_layout_and_dispatches_prebake() {
     );
 
     // The temp layer must not survive into the published layout.
-    assert!(!layout.join(".layer.tar.tmp").exists());
+    assert!(!layout.join(".layer.tar.zst.tmp").exists());
 }
 
 #[test]
@@ -458,7 +458,7 @@ fn a_rootfs_tarball_is_the_image_layer_tar_gzipped() {
         "the two shapes of one closure must carry the same tree"
     );
     assert!(triggers.results.iter().any(|r| r.rule_name.contains("ldconfig")));
-    assert!(!tmp.path().join("wsl/.layer.tar.tmp").exists());
+    assert!(!tmp.path().join("wsl/.layer.tar.zst.tmp").exists());
 }
 
 #[test]
@@ -795,13 +795,13 @@ fn recomposing_into_an_existing_layout_leaves_no_stale_blobs() {
     let (layout, _) = compose_fixture(tmp.path());
     let stale = layout.join("blobs/sha256").join("f".repeat(64));
     std::fs::write(&stale, b"a previous closure's layer").unwrap();
-    std::fs::write(layout.join(".layer.tar.tmp"), b"crashed mid-write").unwrap();
+    std::fs::write(layout.join(".layer.tar.zst.tmp"), b"crashed mid-write").unwrap();
 
     let (again, _) = compose_fixture(tmp.path());
     assert_eq!(again, layout);
     assert!(!stale.exists());
     assert_eq!(std::fs::read_dir(layout.join("blobs/sha256")).unwrap().count(), 3);
-    assert!(!layout.join(".layer.tar.tmp").exists());
+    assert!(!layout.join(".layer.tar.zst.tmp").exists());
 }
 
 fn assert_nested_output_refused(staging: &Path, output: &Path) {

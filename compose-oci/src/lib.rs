@@ -174,7 +174,7 @@ impl OciComposer<'_, '_> {
         }
 
         // Renamed into blobs/sha256/ once the writing pass has hashed it.
-        let staged_layer = self.output.join(".layer.tar.tmp");
+        let staged_layer = self.output.join(".layer.tar.zst.tmp");
         let layer = layer::write_layer(&self.staging_dir, &staged_layer)?;
         image::write_layout(&self.output, &staged_layer, &layer, &self.spec)?;
 
