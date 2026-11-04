@@ -404,15 +404,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     // this ceremony: one that lists this key but is not signed by it was
     // made by whoever holds the other key it lists.
     if is_root_now {
-        if !rootedit::signed_by(&prev_bytes, &signer.key())? {
-            return Err(Error::Refused(format!(
-                "{} lists key {} as a root key but is not signed by it, as every version since the \
-                 cutover is; this is not the published version {}",
-                root_path.display(),
-                rootedit::short(signer.keyid()),
-                prev.version
-            )));
-        }
+        require_signed_by(root_path, &prev_bytes, &prev, &signer)?;
         let others: Vec<String> =
             prev_root_ids.iter().filter(|k| *k != signer.keyid()).map(|k| rootedit::short(k)).collect();
         if !others.is_empty() && root_key.is_none() {
@@ -472,6 +464,19 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     term.say(&format!("Wrote {}.\n{}", out.display(), report.text))
 }
 
+fn require_signed_by(path: &Path, prev_bytes: &[u8], prev: &Root, signer: &Signer) -> Result<(), Error> {
+    if rootedit::signed_by(prev_bytes, &signer.key())? {
+        return Ok(());
+    }
+    Err(Error::Refused(format!(
+        "{} lists key {} as a root key but is not signed by it, as every version since the \
+         cutover is; this is not the published version {}",
+        path.display(),
+        rootedit::short(signer.keyid()),
+        prev.version
+    )))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(bytes))
@@ -508,14 +513,8 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
     // The predecessor comes off the build host. This signature is what
     // makes clients take the successor, so a --previous that lists this
     // key without carrying its signature is not the published version.
-    if prev_ids.iter().any(|k| k == signer.keyid()) && !rootedit::signed_by(&prev_bytes, &signer.key())? {
-        return Err(Error::Refused(format!(
-            "{} lists key {} as a root key but is not signed by it, as every version since the \
-             cutover is; this is not the published version {}",
-            prev_path.display(),
-            rootedit::short(signer.keyid()),
-            prev.version
-        )));
+    if prev_ids.iter().any(|k| k == signer.keyid()) {
+        require_signed_by(prev_path, &prev_bytes, &prev, &signer)?;
     }
     let mut useful = rootedit::root_keyids(&env.signed)?;
     useful.extend(prev_ids);
