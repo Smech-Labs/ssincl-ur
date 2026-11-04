@@ -521,11 +521,14 @@ mod tests {
         }
         let cutover = || honest(Change { clerk: Some(clerk.key()), root_key: Some(root_key.key()) });
         type Tamper<'a> = Box<dyn Fn(&mut Root) + 'a>;
-        let tamper: [(&str, Tamper); 8] = [
+        let tamper: [(&str, Tamper); 11] = [
             ("the key list", Box::new(|r| {
                 r.keys.insert(extra.keyid().to_string(), extra.key());
             })),
             ("role targets", Box::new(|r| r.roles.get_mut("targets").unwrap().threshold = 2)),
+            ("role root", Box::new(|r| r.roles.get_mut("root").unwrap().threshold = 2)),
+            ("role timestamp", Box::new(|r| r.roles.get_mut("timestamp").unwrap().threshold = 2)),
+            ("_type root -> Root", Box::new(|r| r._type = "Root".into())),
             ("role mirror", Box::new(|r| {
                 r.roles.insert("mirror".into(), r.roles["targets"].clone());
             })),
