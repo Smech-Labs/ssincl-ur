@@ -3,7 +3,7 @@
 use autobuilder_cve::{
     Coverage, IdKind, IdentityDecision, IdentityOpinionIn, IdentityState, OpinionVerdict, confirm_exact_derived,
     confirm_opinion_backed, coverage_for, decide_identity, exact_derived_identities, file_identity_opinion,
-    gate_queue, identities_for, identity_candidates, identity_opinions_for, key_detail, open_in_memory,
+    gate_queue, host_path, identities_for, identity_candidates, identity_opinions_for, key_detail, open_in_memory,
     opinion_backed_identities, propose_identity, set_untracked,
 };
 use rusqlite::{Connection, params};
@@ -342,4 +342,23 @@ fn a_hosting_site_reference_gathers_no_cpe_candidates() {
     let c = identity_candidates(&conn, "perl-DBI", &urls, 50).unwrap();
     let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys, ["perl:dbi"], "only the path that names the project");
+}
+
+#[test]
+fn host_path_keeps_only_the_host_of_odd_urls() {
+    let hp = host_path;
+    let some = |h: &str, p: &str| Some((h.to_string(), p.to_string()));
+    assert_eq!(hp("https://[::1]:8080/a/b"), some("[::1]:8080", "a/b"), "IPv6 literal and port stay in the host");
+    assert_eq!(hp("https://user:pw@Example.org/x"), some("example.org", "x"));
+    assert_eq!(hp("https://h.org/a@b/c"), some("h.org", "a@b/c"), "an @ in the path is not userinfo");
+    assert_eq!(hp("https://h.org?x=a@b/c"), some("h.org", ""), "nor in the query");
+    assert_eq!(hp("https://h.org#a@b"), some("h.org", ""));
+    assert_eq!(hp("https://example.org./x"), some("example.org.", "x"), "a trailing dot is kept");
+    assert_eq!(hp("https://www.h.org"), some("h.org", ""));
+    assert_eq!(hp("https://B\u{dc}CHER.de/x"), some("b\u{dc}cher.de", "x"), "only ASCII folds");
+    assert_eq!(hp("https://"), None);
+    assert_eq!(hp("https://user@/x"), None);
+    assert_eq!(hp("h.org/x"), None, "no scheme");
+    let long = format!("https://{}/{}", "a".repeat(10_000), "b".repeat(10_000));
+    assert_eq!(hp(&long).map(|(h, p)| (h.len(), p.len())), Some((10_000, 10_000)));
 }

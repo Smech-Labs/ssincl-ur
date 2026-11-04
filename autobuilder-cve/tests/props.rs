@@ -159,3 +159,24 @@ proptest! {
         }
     }
 }
+
+fn url() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "(https?|git)://([a-zA-Z:]{0,6}@)?(www\\.)?[a-zA-Z0-9.:\\[\\]-]{0,16}(/[a-zA-Z0-9@?#./_-]{0,20})?",
+        any::<String>(),
+    ]
+}
+
+proptest! {
+    /// T2 (review 2026-11-01): recipe and CPE reference URLs are upstream
+    /// text; host_path never panics and its host is a bare host.
+    #[test]
+    fn host_path_yields_a_bare_lowercase_host(u in url()) {
+        if let Some((h, p)) = autobuilder_cve::host_path(&u) {
+            prop_assert!(!h.is_empty());
+            prop_assert!(!h.contains(['/', '?', '#', '@']), "{:?} from {:?}", h, u);
+            prop_assert!(!h.chars().any(|c| c.is_ascii_uppercase()), "{:?} from {:?}", h, u);
+            prop_assert!(!p.contains(['?', '#']), "{:?} from {:?}", p, u);
+        }
+    }
+}
