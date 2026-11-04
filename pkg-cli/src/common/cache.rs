@@ -66,24 +66,8 @@ pub fn system_metadata_dir() -> PathBuf {
     PathBuf::from(SYSTEM).join("metadata")
 }
 
-/// Verified TUF *metadata targets*, content-addressed by the target's own
-/// sha256 rather than by the snapshot that named it.
-///
-/// This is the manifest cache, and the addressing is the whole point. The
-/// snapshot-keyed [`MetadataCache`](pkg_fetch_blob::MetadataCache) is right
-/// for `pins.json` and `sets.json`, which keep their key and change their
-/// content: an entry is stale exactly when the snapshot rolls. A `pkg-meta`
-/// is the opposite -- `docs/design/repo.md` publishes it immutable and
-/// long-cache, so its bytes are pinned by their hash forever. Keying those on
-/// the snapshot would throw away all 18,998 of Common's cached manifests
-/// every time one new package is published, when `targets.json` still names
-/// the same hash for every one of the unchanged ones.
-///
-/// A hit asserts nothing the signature chain did not already say. The name of
-/// the file IS the hash `targets.json` pins the target at, verified against
-/// the freshly-refreshed view before the bytes are used, so a tampered or
-/// truncated cache entry is a miss rather than a lie. Per-user for the same
-/// reason [`metadata_dir`] is.
+/// Verified TUF metadata targets (manifests), content-addressed by their own
+/// sha256 so a snapshot roll keeps every unchanged manifest.
 pub fn targets_dir() -> PathBuf {
     base().join("targets")
 }
@@ -100,14 +84,8 @@ pub const TARGET_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 
 /// saves.
 const TARGET_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// Write and rename, deliberately WITHOUT the fsync `repo_layout::atomic_write`
-/// does. The rename is what readers need -- nobody ever sees a partial file --
-/// and durability across a crash is worth nothing for a derived cache: the
-/// entry would simply be rebuilt. fsyncing 22 MiB cost more than the whole
-/// index build it was saving (1.87s cold against 0.59s uncached).
-///
-/// The tmp name carries the pid so two concurrent runs racing to populate the
-/// same entry each write their own and the later rename wins.
+/// Write and rename without fsync: a derived cache lost in a crash is just
+/// rebuilt, and the fsync cost more than the cache saved.
 pub fn write_unsynced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
@@ -169,19 +147,8 @@ pub fn prune_targets_if_due(dir: &Path) -> Option<(usize, u64)> {
 }
 
 /// Drop metadata-cache entries untouched for longer than [`TARGET_TTL`], at
-/// most once per `TARGET_PRUNE_EVERY`. Returns `(entries, bytes)` when a
-/// sweep actually ran.
-///
-/// The metadata cache needs its own sweep because nothing else can collect
-/// it. A target entry is content-addressed and shared by every repo that
-/// pins those bytes; a metadata entry is keyed on `(base_url, target_key)`,
-/// so every base URL a command ever names gets its own `snapshot.json` and
-/// `targets.json` and keeps them forever. That is bounded by how many repos
-/// an operator configures -- and unbounded for anything that mints a URL per
-/// run. A cache holding 7,439 base URLs for 8 real repos is what this is for.
-///
-/// Entries are re-fetchable in one GET, so expiring a live one costs the
-/// same single request the target sweep's does.
+/// most once per `TARGET_PRUNE_EVERY`; entries are keyed per base URL, so
+/// nothing else ever collects them.
 pub fn prune_metadata_if_due(dir: &Path) -> Option<(usize, u64)> {
     claim_sweep(dir, TARGET_PRUNE_EVERY).map(|now| sweep_flat_expired(dir, now, TARGET_TTL))
 }
@@ -340,13 +307,8 @@ pub fn temp_beside(entry: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
 
 const TEMP_SUFFIX: &str = ".partial";
 
-/// Remove the least recently modified entries under `dirs` until what is left
-/// fits in `budget` bytes. Returns `(entries, bytes)` removed.
-///
-/// An entry is a regular file named by its 64-hex digest. Anything else is a
-/// writer's temp file: left alone while a live build could still be renaming
-/// it, removed once it is older than any build could be holding it open, and
-/// never counted against the budget. Symlinks are never followed or removed.
+/// Remove the least recently modified digest-named entries under `dirs` until
+/// the rest fits in `budget` bytes; a writer's temp file is removed only once stale.
 pub fn trim_to_budget(dirs: &[&Path], budget: u64) -> (usize, u64) {
     trim_at(dirs, budget, std::time::SystemTime::now(), repo_layout::is_valid_sha256_hex)
 }

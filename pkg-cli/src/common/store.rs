@@ -1,15 +1,5 @@
-//! Payload stores: where `apply` pulls blob bytes from.
-//!
-//! [`FilesystemStore`] and [`MultiHttpStore`] are pass-through: bytes stream
-//! straight into extraction and are never retained. Two layers keep bytes:
-//! [`StagedStore`] reads a cache only `pkg stage-update` writes, so an
-//! install keeps nothing unless an operator asked for it; [`WriteThroughStore`]
-//! keeps what `pkg build` fetched over a network, so the next build's
-//! buildroot does not cross it again (pkg-build(1), "THE DOWNLOAD CACHE").
-//!
-//! The staged cache has no disk budget; `stage-update --prune` bounds it
-//! (pkg-stage-update(1), "BOUNDING THE CACHE"). The build cache is trimmed to
-//! `--cache-size` after each build.
+//! Payload stores: where `apply` pulls blob bytes from. Only [`StagedStore`]
+//! and the build's [`WriteThroughStore`] keep bytes; the rest stream through.
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
@@ -284,20 +274,8 @@ impl PayloadStore for MixedStore {
     }
 }
 
-/// A content-addressed cache in front of `inner`, filled from it as a miss
-/// streams past.
-///
-/// A miss is copied into a unique temp file beside its entry while the caller
-/// reads, hashed on the way, and renamed into place only once the body ended
-/// and hashed to the digest it was opened by: a torn, short or wrong body
-/// never becomes a hit, and concurrent builds never write the same file. A
-/// failure on the cache side only ever stops the copy; the caller's stream
-/// carries on.
-///
-/// A hit is hashed before it is served, because a stale wrong entry cannot be
-/// fallen through from once extraction has begun reading it: one that does
-/// not match is removed and fetched again. That costs one local read, and the
-/// stores worth caching are the ones where the alternative is a download.
+/// A content-addressed cache in front of `inner`, filled as a miss streams
+/// past; the temp copy is renamed in only after the hash matches.
 pub struct WriteThroughStore<S> {
     pub cache: FilesystemStore,
     pub inner: S,
@@ -323,14 +301,8 @@ impl<S: PayloadStore> PayloadStore for WriteThroughStore<S> {
     }
 }
 
-/// A verified cache hit, rewound and marked used; `None` for anything that
-/// should be fetched instead.
-///
-/// Only a regular file at the entry itself counts: a symlink is never
-/// followed, and a FIFO or device is never read, since either could block or
-/// never end before a hash said no. The fetch that follows renames a real
-/// entry over whatever was there. This hash only saves a refetch; the bytes
-/// served are verified again by extraction against the signed manifest.
+/// A verified cache hit, rewound and marked used; hashed first because a bad
+/// entry cannot be fallen back from once extraction starts reading it.
 fn cached(entry: &Path, sha256: &str) -> Option<std::fs::File> {
     use std::io::Seek;
     let mut f = crate::common::cache::open_entry(entry)?;

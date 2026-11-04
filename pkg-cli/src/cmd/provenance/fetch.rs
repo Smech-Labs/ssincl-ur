@@ -73,12 +73,8 @@ impl Fetcher {
         Ok(format!("{}/{}", self.base_url.trim_end_matches('/'), repo_layout::url_path(&parts.join("/"))))
     }
 
-    /// GET `path`'s URL into the cache. The body streams into a unique temp
-    /// file beside `path`, hashed on the way past, and is renamed into place
-    /// only once it ended and, for a content-addressed name, hashed to that
-    /// name: a truncated or corrupt transfer fails HERE with a clear message
-    /// instead of a downstream "incomplete frame" at zstd time, is never cached
-    /// as a poisoned blob, and a payload of gigabytes is never held in memory.
+    /// GET `path`'s URL into the cache; the temp copy is renamed in only after
+    /// its hash matches a digest name, so a torn transfer fails here, not at zstd.
     pub(super) fn fetch(&self, path: &Path) -> Result<(), FetchError> {
         let url = self.url_for(path)?;
         crate::common::verbose::log(3, format!("GET {url}"));
