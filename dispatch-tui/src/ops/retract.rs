@@ -93,8 +93,8 @@ impl Build {
 /// Every build of `name` the repo's metadata names, with each subpackage's
 /// state on disk.
 pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
-    let archive = pkg_meta_keys(&root.join(ARCHIVE), &["targets"])?;
-    let evicted = evicted_keys(root)?;
+    let doc = read_doc(&root.join(ARCHIVE))?;
+    let (archive, evicted) = (keys_at(&doc, &["targets"]), evicted_in(&doc));
     // Judged by the file, not an empty result: a genuinely empty current set is not a pre-split repo.
     let current_path = root.join(CURRENT);
     let current = if current_path.exists() {
@@ -125,47 +125,40 @@ pub fn lookup(root: &Path, name: &str) -> Result<Vec<Build>, Error> {
 }
 
 pub(crate) fn pkg_meta_keys(path: &Path, at: &[&str]) -> Result<BTreeSet<String>, Error> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(Error::io(path, e)),
-    };
-    let doc: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| Error::Wire(format!("{}: {e}", path.display())))?;
-    let mut v = &doc;
-    for k in at {
-        v = &v[*k];
-    }
-    Ok(v.as_object()
-        .map(|o| {
-            o.keys()
-                .filter(|k| segments(k).is_some())
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default())
+    Ok(keys_at(&read_doc(path)?, at))
 }
 
 /// The `archive.json` keys whose target carries `custom.evicted`.
 pub(crate) fn evicted_keys(root: &Path) -> Result<BTreeSet<String>, Error> {
-    let path = root.join(ARCHIVE);
-    let bytes = match std::fs::read(&path) {
+    Ok(evicted_in(&read_doc(&root.join(ARCHIVE))?))
+}
+
+/// The parsed file, or `Null` when there is none.
+fn read_doc(path: &Path) -> Result<serde_json::Value, Error> {
+    let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(Error::io(&path, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(serde_json::Value::Null),
+        Err(e) => return Err(Error::io(path, e)),
     };
-    let doc: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| Error::Wire(format!("{}: {e}", path.display())))?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::Wire(format!("{}: {e}", path.display())))
+}
+
+fn keys_at(doc: &serde_json::Value, at: &[&str]) -> BTreeSet<String> {
+    let mut v = doc;
+    for k in at {
+        v = &v[*k];
+    }
+    v.as_object()
+        .map(|o| o.keys().filter(|k| segments(k).is_some()).cloned().collect())
+        .unwrap_or_default()
+}
+
+fn evicted_in(doc: &serde_json::Value) -> BTreeSet<String> {
     let at = format!("/custom/{}", repo_layout::TARGET_CUSTOM_EVICTED);
-    Ok(doc["targets"]
+    doc["targets"]
         .as_object()
-        .map(|o| {
-            o.iter()
-                .filter(|(_, t)| t.pointer(&at).is_some())
-                .map(|(k, _)| k.clone())
-                .collect()
-        })
-        .unwrap_or_default())
+        .map(|o| o.iter().filter(|(_, t)| t.pointer(&at).is_some()).map(|(k, _)| k.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// The builds behind a verify report's missing keys, one per repo and
