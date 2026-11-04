@@ -500,4 +500,123 @@ mod tests {
         assert!(t.armed());
         assert_eq!(t.keep, retain::DEFAULT_KEEP);
     }
+
+    const BASE: &str = "Sandcastle-Base";
+
+    /// Base with zstd 1.0-1 superseded by the current 1.0-2, its seed where
+    /// `Fake::new` says the daemon keeps it, and a topology naming it.
+    fn published() -> (tempfile::TempDir, Retain) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repos").join(BASE);
+        std::fs::create_dir_all(&root).unwrap();
+        let (_, private) = pkg_sign::generate();
+        let hex = hex::encode(private.to_bytes().as_slice());
+        let signer = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_seed_hex(&hex).unwrap()).unwrap();
+        std::fs::write(d.path().join(format!("{BASE}.seed")), format!("{hex}\n")).unwrap();
+        let items: Vec<repo_server::PublishItem> = [1u32, 2]
+            .iter()
+            .map(|&release| {
+                let body = format!("zstd-{release}");
+                let mut m = crate::ui::compare_tab_tests::manifest("zstd", &body);
+                m.package.release = release;
+                m.payload.size = body.len() as u64;
+                let payload_path = d.path().join(format!("{body}.pkg-data"));
+                std::fs::write(&payload_path, &body).unwrap();
+                repo_server::PublishItem {
+                    name: "zstd".into(),
+                    subpkg: "bin".into(),
+                    version: "1.0".into(),
+                    release: release.into(),
+                    arch: "x86_64".into(),
+                    claimed_sha256: crate::ui::compare_tab_tests::sha(&body),
+                    manifest_bytes: pkg_format::canonical_bytes(&m),
+                    payload_path,
+                }
+            })
+            .collect();
+        let pins = repo_server::PinSet {
+            current: [("zstd".to_string(), repo_server::Nvr { version: "1.0".into(), release: 2 })].into(),
+            ..Default::default()
+        };
+        repo_server::Repo::open(&root).unwrap().publish_layer(&items, Some(&pins), Some(&signer)).unwrap();
+        let layout = deploy_env::Layout::under(d.path());
+        std::fs::create_dir_all(layout.topology().parent().unwrap()).unwrap();
+        std::fs::write(layout.topology(), format!("[[stage_repos]]\nname = \"{BASE}\"\nroot = \"{}\"\n", root.display()))
+            .unwrap();
+        let mut t = Retain::new(layout);
+        t.enter();
+        assert_eq!(t.repos, [(BASE.to_string(), 1)]);
+        (d, t)
+    }
+
+    /// Pump until the worker settles, as the console's tick does.
+    fn settle(t: &mut Retain) {
+        for _ in 0..500 {
+            t.pump();
+            if !t.running() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the worker never finished");
+    }
+
+    #[test]
+    fn plan_then_e_then_y_evicts_on_a_worker() {
+        let (d, mut t) = published();
+        let api = crate::ui::tests::Fake::new(d.path(), BASE, true);
+        for k in ['s', '-', '-'] {
+            t.key(term::Key::Char(k), &api);
+        }
+        t.key(term::Key::Char('p'), &api);
+        assert!(t.running());
+        settle(&mut t);
+        let Run::Planned(p) = &t.run else { panic!("{}", frame(&t)) };
+        assert_eq!(p.plan.builds.len(), 1);
+
+        t.key(term::Key::Char('e'), &api);
+        t.key(term::Key::Char('y'), &api);
+        assert!(matches!(t.run, Run::Evicting { .. }));
+        settle(&mut t);
+        assert!(matches!(t.run, Run::Evicted { keys: 1, .. }), "{}", frame(&t));
+        assert!(frame(&t).contains("1 pkg-meta key(s) of 1 build(s) evicted in Sandcastle-Base"));
+    }
+
+    #[test]
+    fn a_failed_plan_or_a_missing_seed_path_stops_the_tab() {
+        let (_d, mut t) = published();
+        let api = crate::ui::tests::Fake::from_json(r#"{"repos":[]}"#);
+        t.key(term::Key::Char('p'), &api);
+        settle(&mut t);
+        assert!(matches!(&t.run, Run::Failed(why) if why.contains("name a selector")), "{}", frame(&t));
+
+        for k in ['s', '-', '-', 'p'] {
+            t.key(term::Key::Char(k), &api);
+        }
+        settle(&mut t);
+        t.key(term::Key::Char('e'), &api);
+        t.key(term::Key::Char('y'), &api);
+        assert!(matches!(&t.run, Run::Failed(why) if why.contains("no gated seed path")), "{}", frame(&t));
+        assert!(frame(&t).contains("STOPPED"));
+    }
+
+    #[test]
+    fn each_settings_key_changes_what_is_asked() {
+        let mut t = tab();
+        let fields: [(char, fn(&Ask) -> String); 7] = [
+            ('d', |a| format!("{}", a.before.is_some())),
+            ('v', |a| format!("{}", a.no_provenance)),
+            ('f', |a| format!("{:?}", a.buildroot_below)),
+            ('s', |a| format!("{}", a.superseded)),
+            ('+', |a| format!("{}", a.keep)),
+            ('-', |a| format!("{}", a.keep)),
+            ('b', |a| format!("{:?}", a.budget)),
+        ];
+        for (k, field) in fields {
+            let before = field(&t.ask());
+            assert!(t.adjust(term::Key::Char(k)), "{k}");
+            assert_ne!(field(&t.ask()), before, "{k}");
+        }
+        assert!(!t.adjust(term::Key::Char('x')));
+    }
 }

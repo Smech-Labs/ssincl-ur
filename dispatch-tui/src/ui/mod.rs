@@ -1711,7 +1711,7 @@ mod compare_tab_tests {
         std::fs::write(dir.join("pkg-meta"), pkg_format::write(&manifest(name, bytes))).unwrap();
     }
 
-    fn manifest(name: &str, bytes: &str) -> Manifest {
+    pub(super) fn manifest(name: &str, bytes: &str) -> Manifest {
         Manifest {
             meta: Default::default(),
             package: PackageHeader {
@@ -1754,7 +1754,7 @@ mod compare_tab_tests {
         }
     }
 
-    fn sha(s: &str) -> String {
+    pub(super) fn sha(s: &str) -> String {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(s.as_bytes());
