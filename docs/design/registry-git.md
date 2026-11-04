@@ -79,6 +79,8 @@ workspace rule.
 | `Malware-Scan` | malware journal id | when the criterion is on |
 | `Edited-By` | the operator who edited the winning candidate | when edited |
 | `Decision-Note` | `proposals.decision_note` | when given |
+| `Pull-Request` | `target_credits.pull_request` | single, when credited |
+| `Co-authored-by` | `target_credits` contributor | batch, one per distinct contributor |
 | `Abi-Override` | the override reason on the note | when overridden |
 | `Approved-By` | token `name` + `email` | always |
 | `Approver-Sub` | token `sub` | always |
@@ -96,7 +98,20 @@ chased.
 ## Identity
 
 **Author is the approver**, from the `name` and `email` claims on the
-verified token that approved it. **Committer is the designer
+verified token that approved it -- unless the work came from someone
+else. A target filed with a contributor credit (`candidate_submit`
+`contributor`, `Name <email>`, kept in `target_credits`) is authored by
+that contributor when it promotes alone; the approver still signs it
+off in `Approved-By` and `Approver-Sub`. A batch keeps the approver as
+author and names each distinct contributor in a `Co-authored-by`
+trailer, the spelling forges read. The credit is a fact about the
+candidate, so a re-file replaces it like it replaces `Origin`.
+
+A credited pull request (`pull_request`, its full URL) is linked twice:
+a `Pull-Request` trailer, and a `Closes <url>` line in the prose, the
+closing keyword Forgejo and GitHub act on when the commit reaches the
+branch the request targets. A batch carries one `Closes` line per
+credited request. **Committer is the designer
 instance**, from `[git] committer_name` / `committer_email`. Git has
 two identity slots and this event has two actors: a human decided, a
 machine wrote. Recording both is the honest split, and it is why the
