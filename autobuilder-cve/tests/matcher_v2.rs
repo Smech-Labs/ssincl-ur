@@ -633,6 +633,39 @@ fn a_ruling_clears_a_vulnerability_for_every_version_once() {
 }
 
 #[test]
+fn a_ruling_decides_alone_even_for_a_kev_record() {
+    let conn = journal();
+    confirm(&conn, "linux", IdKind::Cna, "linux/linux");
+    vuln(&conn, "CVE-2021-28688", "PUBLISHED", 7.8);
+    ev(&conn, "CVE-2021-28688", "cve5", "cna", "linux/linux", "affected", Some("3.11"), None);
+    kev(&conn, "CVE-2021-28688");
+    let g = scan(&conn, "linux", "7.2.14", "p").unwrap().scan_id;
+    assert!(promotion_gate(&conn, "linux", "7.2.14").is_err());
+
+    rule_not_affected(&conn, "linux", "CVE-2021-28688", None, "first", "a").unwrap();
+    let r = rule_not_affected(&conn, "linux", "CVE-2021-28688", None, "second", "b").unwrap();
+    assert_eq!((r.rationale.as_str(), r.set_by.as_str()), ("second", "b"), "a re-ruling replaces the row");
+    assert_eq!(rulings_for(&conn, "linux").unwrap().len(), 1);
+    let m = matches_v2(&conn, "linux", "7.2.14").unwrap();
+    assert!(m.matches.is_empty());
+    assert!(m.ruled[0].vuln.kev, "KEV is shown, not an override");
+    assert_eq!(get_group(&conn, &g).unwrap().unwrap().status, CveStatus::Clean);
+    assert!(promotion_gate(&conn, "linux", "7.2.14").is_ok());
+}
+
+#[test]
+fn a_ruling_does_not_lift_a_rejected_group() {
+    let conn = journal();
+    confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
+    vuln(&conn, "CVE-2026-12", "PUBLISHED", 9.0);
+    ev(&conn, "CVE-2026-12", "nvd", "cpe", "zlib:zlib", "affected", None, None);
+    let id = scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().id;
+    decide(&conn, &id, CveStatus::Rejected, "no", "sofar").unwrap();
+    rule_not_affected(&conn, "zlib", "CVE-2026-12", None, "never built", "sofar").unwrap();
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().status, CveStatus::Rejected);
+}
+
+#[test]
 fn a_versioned_ruling_holds_from_its_floor_up() {
     let conn = journal();
     confirm(&conn, "libvirt", IdKind::Cna, "redhat/libvirt");
