@@ -37,8 +37,9 @@ impl Backend {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Llm {
     pub backend: Backend,
-    /// Split on whitespace; `{model}` is replaced by the model. None is
-    /// `claude` for the claude backend and an error for exec.
+    /// Split on whitespace; `{model}` is replaced by the model, and is an
+    /// error with no model. None is `claude` for the claude backend and an
+    /// error for exec.
     pub cmd: Option<String>,
     pub model: Option<String>,
     pub timeout: Duration,
@@ -90,7 +91,11 @@ impl Llm {
             (None, Backend::Claude) => "claude",
             (None, Backend::Exec) => return Err("--llm exec needs --llm-cmd (or UR_LLM_CMD)".into()),
         };
-        let model = self.model.as_deref().unwrap_or("");
+        let model = match self.model.as_deref() {
+            Some(m) => m,
+            None if cmd.contains("{model}") => return Err("--llm-cmd names {model}: set --model (or UR_LLM_MODEL)".into()),
+            None => "",
+        };
         let argv: Vec<String> = cmd.split_whitespace().map(|a| a.replace("{model}", model)).collect();
         if argv.is_empty() {
             return Err("--llm-cmd is empty".into());
@@ -319,6 +324,13 @@ mod tests {
         assert_eq!((none.backend, none.argv().unwrap()), (Backend::Claude, vec!["claude".to_string()]));
         assert!(llm(Backend::Exec, None, None).argv().unwrap_err().contains("--llm-cmd"));
         assert!(llm(Backend::Exec, Some("  "), None).argv().is_err());
+    }
+
+    #[test]
+    fn a_model_placeholder_with_no_model_is_an_error() {
+        for cmd in ["ollama run {model}", "tool --model={model}"] {
+            assert!(llm(Backend::Exec, Some(cmd), None).argv().unwrap_err().contains("--model"), "{cmd}");
+        }
     }
 
     #[test]
