@@ -2926,7 +2926,7 @@ fn keep_divergence(
     let dest = crate::repro_keep::dir_for_job(state_dir, job_id);
     match crate::repro_keep::keep(&dest, [&roots[0], &roots[1]], &diverged) {
         Ok(index) => eprintln!(
-            "worker: kept {} diverging path(s), {} bytes, in {} ({} file(s) not kept)",
+            "worker: kept {} diverging path(s), {} bytes, in {} ({} side(s) not kept)",
             diverged.len(),
             index["kept_bytes"],
             dest.display(),

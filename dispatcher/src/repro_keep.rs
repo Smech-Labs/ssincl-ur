@@ -141,27 +141,36 @@ pub fn keep(dest: &Path, trees: [&Path; 2], diverged: &[DivergedFile]) -> io::Re
         } else {
             None
         };
-        for (n, (key, tree)) in [("first", trees[0]), ("second", trees[1])].into_iter().enumerate() {
-            if sizes[n].is_none() {
-                continue;
-            }
-            let row = &mut rows[i][key];
-            if let Some(why) = &refusal {
-                row["kept"] = json!(false);
-                row["note"] = json!(why);
-                not_kept += 1;
-                continue;
-            }
-            match copy_out(tree, &d.path, &dest.join((n + 1).to_string())) {
-                Ok(bytes) => {
-                    kept_bytes += bytes;
-                    row["kept"] = json!(true);
+        let sides: Vec<usize> = (0..2).filter(|&n| sizes[n].is_some()).collect();
+        let refusal = refusal.or_else(|| {
+            let mut copied: Vec<(PathBuf, u64)> = Vec::new();
+            for &n in &sides {
+                let side_dest = dest.join((n + 1).to_string());
+                match copy_out(trees[n], &d.path, &side_dest) {
+                    Ok(bytes) => copied.push((side_dest, bytes)),
+                    Err(e) => {
+                        // A lone side has nothing to diff against: roll back the other.
+                        for (side_dest, _) in &copied {
+                            if let Some(p) = under(side_dest, &d.path) {
+                                let _ = std::fs::remove_file(p);
+                            }
+                        }
+                        return Some(format!("not copied: {e}"));
+                    }
                 }
-                Err(e) => {
+            }
+            kept_bytes += copied.iter().map(|(_, b)| b).sum::<u64>();
+            None
+        });
+        for n in sides {
+            let row = &mut rows[i][["first", "second"][n]];
+            match &refusal {
+                Some(why) => {
                     row["kept"] = json!(false);
-                    row["note"] = json!(format!("not copied: {e}"));
+                    row["note"] = json!(why);
                     not_kept += 1;
                 }
+                None => row["kept"] = json!(true),
             }
         }
     }
@@ -248,6 +257,31 @@ mod tests {
         assert!(!dest.join("2/big").exists());
         assert!(!dest.join("1/stale").exists());
         assert_eq!(index["not_kept"], 2);
+    }
+
+    #[test]
+    fn a_pair_whose_second_side_fails_to_copy_is_rolled_back_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dest) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("k"));
+        put(&a, "/gone", b"first");
+        put(&a, "/linked", b"first");
+        put(&b, "/elsewhere", b"second");
+        std::os::unix::fs::symlink(b.join("elsewhere"), b.join("linked")).unwrap();
+        let d = [
+            diverged("/gone", Some(reg("/gone", 5)), Some(reg("/gone", 6))),
+            diverged("/linked", Some(reg("/linked", 5)), Some(reg("/linked", 6))),
+        ];
+        let index = keep(&dest, [&a, &b], &d).unwrap();
+        for (i, path) in ["/gone", "/linked"].into_iter().enumerate() {
+            let row = &index["files"][i];
+            for side in ["first", "second"] {
+                assert_eq!(row[side]["kept"], false, "{row}");
+                assert!(row[side]["note"].as_str().unwrap().starts_with("not copied: "), "{row}");
+            }
+            assert!(!under(&dest.join("1"), path).unwrap().exists(), "{path} side 1 was not rolled back");
+        }
+        assert_eq!(index["kept_bytes"], 0);
+        assert_eq!(index["not_kept"], 4);
     }
 
     #[test]
