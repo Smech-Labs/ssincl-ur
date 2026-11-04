@@ -244,6 +244,9 @@ fn opinion_backed_rows_confirm_at_a_threshold() {
     assert_eq!(keys(0.9), ["unbound"], "shared, untracked, different and superseded opinions stay out");
     assert_eq!(keys(0.8), ["chrony", "unbound"]);
     assert!(opinion_backed_identities(&conn, 1.5).is_err());
+    assert!(opinion_backed_identities(&conn, -0.1).is_err());
+    assert!(opinion_backed_identities(&conn, f64::NAN).is_err());
+    assert!(keys(1.0).is_empty(), "1.0 is a valid threshold nothing here reaches");
 
     assert!(confirm_opinion_backed(&conn, 0.8, 1, "reader agrees", "sofar").is_err(), "a stale count");
     assert_eq!(keys(0.8).len(), 2, "and nothing changed");
@@ -305,6 +308,9 @@ fn a_key_lists_its_holders_and_its_newest_records() {
     let cve1 = key_detail(&conn, IdKind::Cpe, "nlnetlabs:unbound", 10).unwrap();
     let one = cve1.vulns.iter().find(|v| v.vuln_id == "CVE-2026-1").unwrap();
     assert_eq!(one.evidence.len(), 1, "the record's cna row is not under this key");
+
+    let zero = key_detail(&conn, IdKind::Cpe, "nlnetlabs:unbound", 0).unwrap();
+    assert_eq!((zero.records, zero.holders.len(), zero.vulns.len()), (3, 2, 0), "a zero limit still counts");
 
     let none = key_detail(&conn, IdKind::Repo, "example.org/nothing", 10).unwrap();
     assert_eq!((none.records, none.holders.len(), none.vulns.len()), (0, 0, 0));
