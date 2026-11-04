@@ -103,6 +103,22 @@ fn fake_claude(dir: &Path, reply: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
+/// A model command answering its nth call with `replies[n - 1]`.
+fn fake_sequence(dir: &Path, replies: &[&str]) -> String {
+    for (n, r) in replies.iter().enumerate() {
+        std::fs::write(dir.join(format!("reply{}", n + 1)), r).unwrap();
+    }
+    let d = dir.display();
+    let path = dir.join("model");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nn=$(($(cat {d}/n 2>/dev/null || echo 0) + 1))\necho $n > {d}/n\ncat > {d}/prompt$n\ncat {d}/reply$n\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
 fn run(r: &Rig, claude: &str, extra: &[&str]) -> (i32, String, String) {
     let d = r.dir.path();
     let tok = d.join("tok");
@@ -190,4 +206,45 @@ fn license_opinion_files_answers_and_spends_nothing_on_a_dry_run() {
     assert_eq!((filed[0].1["spdx"].as_str(), filed[0].1["model"].as_str()), (Some("MIT"), Some("qwen3")));
     let prompt = std::fs::read_to_string(exec_dir.path().join("prompt")).unwrap();
     assert!(prompt.contains("JSON schema") && prompt.contains("\"opinions\"") && prompt.contains("Frobnitz"), "{prompt}");
+
+    // A refused id is asked again alone, and the retry's item 1 is filed
+    // against the item it stands for, not the batch's first.
+    let remap_dir = tempfile::Builder::new().prefix("lopr").tempdir_in("/tmp").unwrap();
+    let remap = fake_sequence(remap_dir.path(), &[
+        r#"{"opinions":[{"item":1,"spdx":"MIT","confidence":0.8,"rationale":"a"},{"item":2,"spdx":"Frobnitz-1.0","confidence":0.6,"rationale":"b"}]}"#,
+        r#"{"opinions":[{"item":1,"spdx":"0BSD","confidence":0.7,"rationale":"c"}]}"#,
+    ]);
+    let retried = rig();
+    let (code, _out, err) = run(&retried, &remap, &["--llm", "exec", "--model", "m"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("filed 2, failed 0"), "{err}");
+    let filed: Vec<_> = opinions_filed(&retried).into_iter().map(|(p, b)| (p, b["spdx"].clone())).collect();
+    assert_eq!(filed, [
+        ("/license/v1/unknowns/U1/opinion".to_string(), json!("MIT")),
+        ("/license/v1/unknowns/U2/opinion".to_string(), json!("0BSD")),
+    ]);
+    let again = std::fs::read_to_string(remap_dir.path().join("prompt2")).unwrap();
+    assert!(again.contains("item 1 was refused: `Frobnitz-1.0`") && again.contains("public domain"), "{again}");
+    assert!(!again.contains("Frobnitz License"), "{again}");
+
+    let twice_dir = tempfile::Builder::new().prefix("lopt").tempdir_in("/tmp").unwrap();
+    let twice = fake_sequence(twice_dir.path(), &[
+        r#"{"opinions":[{"item":1,"spdx":"Frobnitz-1.0","confidence":0.8,"rationale":"a"},{"item":2,"spdx":"MIT","confidence":0.6,"rationale":"b"}]}"#,
+        r#"{"opinions":[{"item":1,"spdx":"Frobnitz-2.0","confidence":0.7,"rationale":"c"}]}"#,
+    ]);
+    let stubborn = rig();
+    let (code, _out, err) = run(&stubborn, &twice, &["--llm", "exec", "--model", "m"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("p/a.c: refused twice: `Frobnitz-2.0`"), "{err}");
+    assert!(err.contains("filed 1, failed 1"), "{err}");
+    let filed = opinions_filed(&stubborn);
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!((filed[0].0.as_str(), filed[0].1["spdx"].as_str()), ("/license/v1/unknowns/U2/opinion", Some("MIT")));
+
+    for (args, want) in [(&["--version"][..], 0), (&["help"][..], 0), (&[][..], 0), (&["frob"][..], 2)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_license-opinion")).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(want), "{args:?}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_license-opinion")).arg("--version").output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("license-opinion "));
 }
