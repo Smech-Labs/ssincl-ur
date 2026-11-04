@@ -916,3 +916,68 @@ fn retain_names_its_bad_arguments() {
         assert!(!r.ok() && r.err.contains(want), "{args:?}: {}", r.err);
     }
 }
+
+/// Base published by its first clerk with the client anchored at root 1,
+/// then cut over to a root 2 that enrolls only a new clerk: zstd stays
+/// current under a clerk an anchor at 2 refuses.
+fn cut_over() -> (tempfile::TempDir, deploy_env::Layout, PathBuf) {
+    let (d, l) = empty_layout();
+    let root = l.repos().join("Base");
+    std::fs::create_dir_all(&root).unwrap();
+    let (_, private) = pkg_sign::generate();
+    let dev = pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes(*private.as_bytes())).unwrap();
+    let payload = b"zstd binary".to_vec();
+    let mut m = common::manifest("zstd", "bin", "1.0", 1, sha256_hex(&payload), vec![]);
+    m.payload.size = payload.len() as u64;
+    m.signature.public_key = pkg_sign::encode_pubkey(&private.public_key());
+    m.signature.value = pkg_sign::sign(&private, &m).to_hex();
+    let payload_path = d.path().join("zstd.pkg-data");
+    std::fs::write(&payload_path, &payload).unwrap();
+    let item = PublishItem {
+        name: "zstd".into(),
+        subpkg: "bin".into(),
+        version: "1.0".into(),
+        release: 1,
+        arch: "x86_64".into(),
+        claimed_sha256: sha256_hex(&payload),
+        manifest_bytes: pkg_format::write(&m),
+        payload_path,
+    };
+    let pins = PinSet {
+        current: [("zstd".to_string(), Nvr { version: "1.0".into(), release: 1 })].into(),
+        ..Default::default()
+    };
+    let repo = Repo::open(&root).unwrap();
+    repo.publish_layer(&[item], Some(&pins), Some(&dev)).unwrap();
+    let anchor = l.pkg_trust_root("Base");
+    std::fs::create_dir_all(anchor.parent().unwrap()).unwrap();
+    std::fs::copy(root.join("metadata/1.root.json"), &anchor).unwrap();
+
+    let key = || pkg_tuf::Signer::new(pkg_sign::generate().1).unwrap();
+    let (offline, clerk) = (key(), key());
+    repo.install_root(&root_signed_by(2, &offline, &clerk, &[&offline, &dev]), &clerk).unwrap();
+    std::fs::write(l.topology(), format!("[[stage_repos]]\nname = \"Base\"\nroot = \"{}\"\n", root.display())).unwrap();
+    (d, l, anchor)
+}
+
+#[test]
+fn anchor_advance_gates_on_orphans_and_never_writes_the_anchor() {
+    let (_d, l, anchor) = cut_over();
+    let before = std::fs::read(&anchor).unwrap();
+    let api = Daemon::new(snapshot(&[]));
+
+    let r = run(&["anchor-advance", "Base", "2"], &api, &l);
+    assert!(!r.ok(), "{}", r.out);
+    assert!(r.err.contains("not advancing Base to v2: it orphans 1 current build(s)"), "{}", r.err);
+    assert_eq!(r.out, "  pkgs/zstd/bin/1.0/1/x86_64/pkg-meta\n");
+
+    let r = run(&["anchor-advance", "Base", "v2", "--orphan"], &api, &l);
+    assert!(r.ok(), "{}", r.err);
+    assert!(r.out.starts_with("advance Base's anchor from v1 to v2\n"), "{}", r.out);
+    assert!(r.out.contains("  pkgs/zstd/bin/1.0/1/x86_64/pkg-meta"), "{}", r.out);
+
+    let r = run(&["anchor-advance", "Base", "3"], &api, &l);
+    assert!(!r.ok() && r.err.contains("can advance to v2..=v2, not v3"), "{}", r.err);
+    assert_eq!(std::fs::read(&anchor).unwrap(), before);
+    assert!(api.calls().is_empty());
+}
