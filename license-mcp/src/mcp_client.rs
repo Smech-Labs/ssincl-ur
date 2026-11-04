@@ -7,17 +7,13 @@
 use mcp_api_client::{ApiClient, Call, RouteError, Surface, enc, get, post, query, req};
 use serde_json::{Value, json};
 
-/// Every tool reaches an endpoint, so nothing is hidden from
-/// `tools/list`.
-pub const UNROUTABLE: &[&str] = &[];
-
 pub fn surface() -> Surface {
     Surface {
         server_name: crate::mcp::SERVER_NAME,
         server_version: crate::mcp::SERVER_VERSION,
         protocol_version: crate::mcp::PROTOCOL_VERSION,
         tools_list: crate::mcp::tools_list_result,
-        unroutable: UNROUTABLE,
+        unroutable: &[],
         route,
         custom: Some(custom),
         probe: "/license/v1/corpus_stats",
