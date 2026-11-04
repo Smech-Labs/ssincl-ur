@@ -1050,6 +1050,8 @@ pub fn redo_into_closure(
     // promoted target re-attributes it. Operator/no-cause is the column
     // default, so a redundant set is cheap.
     journal.set_target_attribution(&target_id, attribution)?;
+    // A credit belongs to the candidate it came with; submit sets it again.
+    journal.set_target_credit(&target_id, &crate::model::Credit::default())?;
 
     let _ = replan_closure_ranks(journal, &closure_id);
 
@@ -1151,6 +1153,7 @@ pub(crate) fn recipe_nvr(dir: &Path) -> Result<(String, String, i64), Error> {
 /// own state never stacks duplicate work or resets an in-flight
 /// target. Changed content at that version+release re-files, unless
 /// the release already built: that is refused.
+#[allow(clippy::too_many_arguments)]
 pub fn submit_candidate_into_closure(
     dirs: &DataDirs,
     journal: &Journal,
@@ -1159,6 +1162,7 @@ pub fn submit_candidate_into_closure(
     src_recipe_dir: &Path,
     upstream: &str,
     attribution: &crate::model::Attribution,
+    credit: &crate::model::Credit,
 ) -> Result<SubmitOutcome, Error> {
     // A submitted candidate is externally produced -- it must live outside
     // the data root, never inside the canonical tree. (redo, which clones a
@@ -1194,6 +1198,9 @@ pub fn submit_candidate_into_closure(
                         let unchanged = crate::promote::recipe_dir_digest(Path::new(existing_dir)).ok()
                             == Some(crate::promote::recipe_dir_digest(src_recipe_dir)?);
                         if unchanged {
+                            // A credit is not recipe content: it lands on the
+                            // built candidate without a rebuild.
+                            journal.set_target_credit(&target.id, credit)?;
                             return Ok(SubmitOutcome {
                                 closure_id: closure.id,
                                 target_id: target.id,
@@ -1234,6 +1241,7 @@ pub fn submit_candidate_into_closure(
     if outcome.reopened {
         journal.set_target_upstream(&outcome.target_id, upstream)?;
     }
+    journal.set_target_credit(&outcome.target_id, credit)?;
     Ok(SubmitOutcome {
         closure_id: outcome.closure_id,
         target_id: outcome.target_id,
@@ -1686,6 +1694,7 @@ upstream = "u2"
             &staged,
             "https://example.invalid/cb-0.27.0.tar.gz",
             &crate::model::Attribution::operator(),
+            &crate::model::Credit::default(),
         )
         .unwrap();
         assert!(!out.deduped);
@@ -1720,6 +1729,7 @@ upstream = "u2"
                 &src,
                 upstream,
                 &crate::model::Attribution::operator(),
+                &crate::model::Credit::default(),
             )
             .unwrap()
         };
@@ -1736,7 +1746,7 @@ upstream = "u2"
             format!("[recipe]\nname = \"cb\"\nversion = \"1.0\"\nrelease = 1\n{body}"),
         )
         .unwrap();
-        submit_candidate_into_closure(dirs, j, "fix", "cb", src, "", &crate::model::Attribution::operator())
+        submit_candidate_into_closure(dirs, j, "fix", "cb", src, "", &crate::model::Attribution::operator(), &crate::model::Credit::default())
     }
 
     fn fix_closure(tmp: &Path) -> (DataDirs, Journal, PathBuf) {
@@ -1824,6 +1834,7 @@ upstream = "u2"
             &inside,
             "https://example.invalid/cb-0.27.0.tar.gz",
             &crate::model::Attribution::operator(),
+            &crate::model::Credit::default(),
         );
         match res {
             Err(e) => assert!(format!("{e}").contains("inside the data root"), "{e}"),

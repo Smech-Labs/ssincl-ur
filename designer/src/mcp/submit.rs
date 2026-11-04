@@ -154,6 +154,19 @@ fn stage_submitted_files(
     Ok(guard)
 }
 
+fn arg_credit(args: &Value) -> Result<crate::model::Credit, String> {
+    let field = |key: &str| args.get(key).and_then(Value::as_str).filter(|v| !v.trim().is_empty());
+    let contributor = field("contributor")
+        .map(crate::model::Contributor::parse)
+        .transpose()
+        .map_err(|e| format!("candidate_submit: {e}"))?;
+    let pull_request = field("pull_request")
+        .map(crate::model::Credit::parse_pull_request)
+        .transpose()
+        .map_err(|e| format!("candidate_submit: {e}"))?;
+    Ok(crate::model::Credit { contributor, pull_request })
+}
+
 pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
     let closure = arg_string(args, "closure")?;
     let name = arg_string(args, "name")?;
@@ -161,6 +174,7 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
         return Err(format!("candidate_submit: name {name:?} is not a single path segment"));
     }
     let attribution = arg_attribution("candidate_submit", args)?;
+    let credit = arg_credit(args)?;
 
     let dirs = ctx.data_dirs.as_ref().ok_or_else(|| {
         "candidate_submit: designer-mcp was started without a data dir".to_string()
@@ -220,6 +234,7 @@ pub(crate) fn tool_candidate_submit(ctx: &Context<'_>, args: &Value) -> Result<V
         src,
         &upstream,
         &attribution,
+        &credit,
     )
     .map_err(|e| e.to_string())?;
     let woken = if outcome.deduped {
@@ -739,6 +754,58 @@ mod tests {
             target.recipe_path.as_deref(),
             first["candidate_dir"].as_str()
         );
+    }
+
+    #[test]
+    fn candidate_submit_credit_lands_on_a_dedup_and_a_new_release_drops_it() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "pr-3");
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "capstone", "5.0.9", 1);
+        let base = json!({
+            "closure": "pr-3",
+            "name": "capstone",
+            "recipe_path": src.display().to_string(),
+        });
+        let first = payload(&call_with_ctx(&ctx, "candidate_submit", base.clone()));
+        let tid = crate::id::TargetId::from(first["target_id"].as_str().unwrap().to_string());
+        assert!(j.target_credit(&tid).unwrap().is_empty());
+
+        let mut credited = base.clone();
+        credited["contributor"] = json!("Dan P <1+dp@users.noreply.github.com>");
+        credited["pull_request"] = json!("https://code.example/o/r/pulls/3");
+        let again = payload(&call_with_ctx(&ctx, "candidate_submit", credited));
+        assert_eq!(again["deduped"], json!(true));
+        let credit = j.target_credit(&tid).unwrap();
+        assert_eq!(credit.contributor.unwrap().email, "1+dp@users.noreply.github.com");
+        assert_eq!(credit.pull_request.as_deref(), Some("https://code.example/o/r/pulls/3"));
+
+        plant_candidate(&tmp.path().join("work"), "capstone", "5.0.9", 2);
+        let bumped = payload(&call_with_ctx(&ctx, "candidate_submit", base));
+        assert_eq!(bumped["deduped"], json!(false));
+        assert!(j.target_credit(&tid).unwrap().is_empty(), "a re-file without credit carries none");
+    }
+
+    #[test]
+    fn candidate_submit_refuses_a_malformed_credit() {
+        let j = fresh();
+        let tmp = tempfile::tempdir().unwrap();
+        seed_closure(&j, "pr-3");
+        let ctx = submit_ctx(&j, tmp.path());
+        let src = plant_candidate(&tmp.path().join("work"), "capstone", "5.0.9", 1);
+        for (key, bad) in [("contributor", "Dan"), ("pull_request", "#3")] {
+            let v = call_with_ctx(&ctx, "candidate_submit", json!({
+                "closure": "pr-3",
+                "name": "capstone",
+                "recipe_path": src.display().to_string(),
+                key: bad,
+            }));
+            assert_eq!(v["result"]["isError"], json!(true), "{key}");
+            assert!(tool_text(&v).contains(key), "{}", tool_text(&v));
+        }
+        let closure = j.closure_by_name("pr-3").unwrap().unwrap();
+        assert!(j.target_by_name_in_closure(&closure.id, "capstone").unwrap().is_none());
     }
 
     #[test]

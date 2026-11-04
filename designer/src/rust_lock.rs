@@ -1900,6 +1900,7 @@ pub fn submit_plan(
             &c.dir,
             upstream,
             if c.is_bin { attribution } else { &dep_attribution },
+            &crate::model::Credit::default(),
         )?;
         journal.set_target_plan_id(&outcome.target_id, &plan_id)?;
         if outcome.deduped {

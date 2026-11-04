@@ -150,6 +150,64 @@ impl Attribution {
     }
 }
 
+/// Someone outside the project who wrote a candidate the operator filed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contributor {
+    pub name: String,
+    pub email: String,
+}
+
+impl Contributor {
+    /// `Name <email>`, the git ident spelling; refused rather than scrubbed,
+    /// since a silently mangled credit misattributes the work.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let bad = |why: &str| format!("contributor {raw:?}: {why}, expected \"Name <email>\"");
+        if !raw.chars().all(|c| c.is_ascii() && !c.is_ascii_control()) {
+            return Err(bad("must be printable ASCII"));
+        }
+        let (name, rest) = raw.trim().split_once('<').ok_or_else(|| bad("no <email>"))?;
+        let email = rest.strip_suffix('>').ok_or_else(|| bad("must end in >"))?;
+        let (name, email) = (name.trim(), email.trim());
+        if name.is_empty() || name.contains('>') {
+            return Err(bad("empty or malformed name"));
+        }
+        if email.contains(['<', '>', ' ']) || !email.contains('@') {
+            return Err(bad("malformed email"));
+        }
+        Ok(Self { name: name.to_string(), email: email.to_string() })
+    }
+
+    pub fn ident(&self) -> String {
+        format!("{} <{}>", self.name, self.email)
+    }
+}
+
+/// The credit a promotion commit gives: the contributor authors it, the
+/// pull request it came from is linked and closed. See
+/// docs/design/registry-git.md "Identity".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Credit {
+    pub contributor: Option<Contributor>,
+    pub pull_request: Option<String>,
+}
+
+impl Credit {
+    pub fn is_empty(&self) -> bool {
+        self.contributor.is_none() && self.pull_request.is_none()
+    }
+
+    /// A full http(s) URL: the closing keyword only resolves an absolute reference.
+    pub fn parse_pull_request(raw: &str) -> Result<String, String> {
+        let url = raw.trim();
+        let ok = (url.starts_with("https://") || url.starts_with("http://"))
+            && url.chars().all(|c| c.is_ascii_graphic());
+        if !ok {
+            return Err(format!("pull_request {raw:?}: must be one http(s) URL"));
+        }
+        Ok(url.to_string())
+    }
+}
+
 string_enum!(
     /// `attempts.verdict` -- classifier outcome.
     AttemptVerdict {
@@ -271,6 +329,50 @@ string_enum!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contributor_parses_the_git_ident_spelling() {
+        let c = Contributor::parse("  Dan Partelly <2435356+DanPartelly@users.noreply.github.com> ")
+            .unwrap();
+        assert_eq!(c.name, "Dan Partelly");
+        assert_eq!(c.email, "2435356+DanPartelly@users.noreply.github.com");
+        assert_eq!(c.ident(), "Dan Partelly <2435356+DanPartelly@users.noreply.github.com>");
+    }
+
+    #[test]
+    fn a_malformed_contributor_is_refused_not_scrubbed() {
+        for raw in [
+            "Dan",
+            "<d@x.org>",
+            "Dan <d@x.org",
+            "Dan <dx.org>",
+            "Dan <d @x.org>",
+            "Dan <a<d@x.org>",
+            "D>n <d@x.org>",
+            "Dan\n <d@x.org>",
+            "Dan\u{e9} <d@x.org>",
+        ] {
+            assert!(Contributor::parse(raw).is_err(), "{raw:?} parsed");
+        }
+    }
+
+    #[test]
+    fn a_pull_request_must_be_one_absolute_url() {
+        assert_eq!(
+            Credit::parse_pull_request(" https://code.example/o/r/pulls/3 ").unwrap(),
+            "https://code.example/o/r/pulls/3"
+        );
+        assert!(Credit::parse_pull_request("http://h/o/r/pulls/3").is_ok());
+        for raw in ["#3", "pulls/3", "https://h/o r", "ftp://h/x", "https://h/\u{e9}"] {
+            assert!(Credit::parse_pull_request(raw).is_err(), "{raw:?} parsed");
+        }
+    }
+
+    #[test]
+    fn an_empty_credit_is_empty() {
+        assert!(Credit::default().is_empty());
+        assert!(!Credit { contributor: None, pull_request: Some("https://h/p".into()) }.is_empty());
+    }
 
     fn round_trips<T>(all: &[T], as_str: fn(T) -> &'static str)
     where

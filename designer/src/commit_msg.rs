@@ -14,6 +14,7 @@ use std::path::Path;
 use registry_git::Message;
 
 use crate::Target;
+use crate::model::Contributor;
 use crate::error::Error;
 use crate::journal::Journal;
 use crate::rows::Proposal;
@@ -43,6 +44,8 @@ pub(crate) struct MemberFacts {
     pub edited_by: Option<String>,
     pub closure: String,
     pub plan: Option<String>,
+    pub contributor: Option<Contributor>,
+    pub pull_request: Option<String>,
 }
 
 /// Read everything the commit will say about one member.
@@ -65,6 +68,7 @@ pub(crate) fn gather(
         Some(p) => journal.get_attempt(&p.winning_attempt_id)?,
         None => None,
     };
+    let credit = journal.target_credit(&target.id)?;
     let nvr = crate::closure::recipe_nvr(dest_dir)
         .ok()
         .map(|(_, version, release)| format!("{version}-{release}"));
@@ -91,7 +95,19 @@ pub(crate) fn gather(
         edited_by: journal.last_candidate_editor(&target.id)?,
         closure,
         plan: target.plan_id.clone(),
+        contributor: credit.contributor,
+        pull_request: credit.pull_request,
     })
+}
+
+/// Who authors the commit in place of the approver: a lone member's
+/// contributor. A batch is the approver's act; its contributors are
+/// co-authors.
+pub(crate) fn author(members: &[MemberFacts]) -> Option<&Contributor> {
+    match members {
+        [only] => only.contributor.as_ref(),
+        _ => None,
+    }
 }
 
 /// The commit message for a promotion of `members`.
@@ -111,8 +127,11 @@ fn single(m: &MemberFacts, approver: &str, sub: &str) -> Message {
         Some(nvr) => format!("{}: {nvr}", m.name),
         None => m.name.clone(),
     };
-    let msg = Message::new(subject)
-        .body_line(prose(m))
+    let mut msg = Message::new(subject).body_line(prose(m));
+    if let Some(pr) = &m.pull_request {
+        msg = msg.body_line(format!("Closes {pr}"));
+    }
+    let msg = msg
         .trailer("Recipe", &m.name)
         .trailer_opt("Version", m.nvr.as_deref())
         .trailer("Closure", &m.closure)
@@ -129,7 +148,8 @@ fn single(m: &MemberFacts, approver: &str, sub: &str) -> Message {
         .trailer_opt("License", m.license.as_deref())
         .trailer_opt("License-Scan", m.license_scan.as_deref())
         .trailer_opt("Edited-By", m.edited_by.as_deref())
-        .trailer_opt("Decision-Note", m.decision_note.as_deref());
+        .trailer_opt("Decision-Note", m.decision_note.as_deref())
+        .trailer_opt("Pull-Request", m.pull_request.as_deref());
     with_approver(msg, approver, sub)
 }
 
@@ -152,11 +172,27 @@ fn batch(members: &[MemberFacts], approver: &str, sub: &str) -> Message {
             m.origin
         ));
     }
+    let mut prs: Vec<&str> = Vec::new();
+    for pr in members.iter().filter_map(|m| m.pull_request.as_deref()) {
+        if !prs.contains(&pr) {
+            prs.push(pr);
+        }
+    }
+    for pr in &prs {
+        msg = msg.body_line(format!("Closes {pr}"));
+    }
     msg = msg
         .trailer("Closure", closure)
         .trailer_opt("Plan", plan.as_deref());
     for m in members {
         msg = msg.trailer("Member", member_line(m));
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for c in members.iter().filter_map(|m| m.contributor.as_ref()) {
+        if !seen.contains(&c.email.as_str()) {
+            seen.push(&c.email);
+            msg = msg.trailer("Co-authored-by", c.ident());
+        }
     }
     with_approver(msg, approver, sub)
 }
@@ -224,7 +260,65 @@ mod tests {
             edited_by: None,
             closure: "gnome-49".into(),
             plan: None,
+            contributor: None,
+            pull_request: None,
         }
+    }
+
+    fn credited(name: &str, who: &str, pr: &str) -> MemberFacts {
+        MemberFacts {
+            contributor: Some(Contributor::parse(who).unwrap()),
+            pull_request: Some(pr.into()),
+            ..facts(name)
+        }
+    }
+
+    #[test]
+    fn a_credited_single_promotion_closes_its_pull_request_and_names_its_author() {
+        let pr = "https://code.example/sofar/registry-common/pulls/3";
+        let members = [credited("capstone", "Dan P <1+dp@users.noreply.github.com>", pr)];
+        let m = message(&members, "Auke Kok <sofar@foo-projects.org>", "auke");
+        let rendered = m.render().unwrap();
+        assert!(rendered.contains(&format!("\nCloses {pr}\n")), "{rendered}");
+        let t = trailers(&m);
+        assert_eq!(value(&t, "Pull-Request"), Some(pr));
+        assert_eq!(value(&t, "Approved-By"), Some("Auke Kok <sofar@foo-projects.org>"));
+        assert_eq!(value(&t, "Co-authored-by"), None);
+        assert_eq!(
+            author(&members).map(Contributor::ident).as_deref(),
+            Some("Dan P <1+dp@users.noreply.github.com>")
+        );
+    }
+
+    #[test]
+    fn an_uncredited_promotion_is_authored_by_the_approver_and_closes_nothing() {
+        let members = [facts("zlib")];
+        assert!(author(&members).is_none());
+        let rendered = message(&members, "A <a@b>", "a").render().unwrap();
+        assert!(!rendered.contains("Closes"), "{rendered}");
+        assert_eq!(value(&parse_trailers(&rendered), "Pull-Request"), None);
+    }
+
+    #[test]
+    fn a_batch_co_credits_each_contributor_once_and_closes_each_request() {
+        let pr = "https://code.example/o/r/pulls/3";
+        let members = [
+            credited("a", "Dan P <dp@x.org>", pr),
+            credited("b", "Dan P <dp@x.org>", pr),
+            credited("c", "Eve Q <eq@x.org>", "https://code.example/o/r/pulls/4"),
+            facts("d"),
+        ];
+        assert!(author(&members).is_none(), "a batch stays the approver's");
+        let m = message(&members, "A <a@b>", "a");
+        let rendered = m.render().unwrap();
+        assert_eq!(rendered.matches("Closes https://code.example/o/r/pulls/3\n").count(), 1, "{rendered}");
+        assert!(rendered.contains("Closes https://code.example/o/r/pulls/4\n"), "{rendered}");
+        let co: Vec<_> = trailers(&m)
+            .into_iter()
+            .filter(|(k, _)| k == "Co-authored-by")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(co, ["Dan P <dp@x.org>", "Eve Q <eq@x.org>"]);
     }
 
     fn trailers(m: &Message) -> Vec<(String, String)> {

@@ -29,7 +29,7 @@ use crate::id::*;
 use crate::model::*;
 use crate::rows::*;
 
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
 
 /// Budget class [`Journal::refund_attempt`] moves an attempt into. Kept out
 /// of every configured class so the budget gate never counts it.
@@ -67,6 +67,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (26, include_str!("../migrations/0026_closure_created_by.sql")),
     (27, include_str!("../migrations/0027_drop_rules_and_suggestions.sql")),
     (28, include_str!("../migrations/0028_abandon_withdrawn_proposed_targets.sql")),
+    (29, include_str!("../migrations/0029_target_credits.sql")),
 ];
 
 /// Per-connection settings. `0001` carries the same lines for a
@@ -840,6 +841,59 @@ impl Journal {
             ));
         }
         Ok(())
+    }
+
+    /// Replace the target's credit; an empty one deletes the row.
+    pub fn set_target_credit(&self, id: &TargetId, credit: &Credit) -> Result<(), Error> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM targets WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(Error::JournalInconsistent("target not found in set_target_credit"));
+        }
+        if credit.is_empty() {
+            self.conn
+                .execute("DELETE FROM target_credits WHERE target_id = ?1", params![id])?;
+            return Ok(());
+        }
+        let (name, email) = match &credit.contributor {
+            Some(c) => (Some(c.name.as_str()), Some(c.email.as_str())),
+            None => (None, None),
+        };
+        self.conn.execute(
+            "INSERT OR REPLACE INTO target_credits \
+             (target_id, contributor_name, contributor_email, pull_request, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, email, credit.pull_request.as_deref(), now_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn target_credit(&self, id: &TargetId) -> Result<Credit, Error> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT contributor_name, contributor_email, pull_request \
+                 FROM target_credits WHERE target_id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match row {
+            None => Credit::default(),
+            Some((name, email, pull_request)) => Credit {
+                contributor: name.zip(email).map(|(name, email)| Contributor { name, email }),
+                pull_request,
+            },
+        })
     }
 
     pub fn set_target_upstream(&self, id: &TargetId, upstream: &str) -> Result<(), Error> {
@@ -5034,12 +5088,12 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_twenty_eight() {
+    fn schema_version_is_twenty_nine() {
         // Pins the literal current schema number so an
         // accidentally-dropped migration would surface as a test
         // failure rather than silent drift.
         let j = open();
-        assert_eq!(j.schema_version().unwrap(), Some(28));
+        assert_eq!(j.schema_version().unwrap(), Some(29));
     }
 
     #[test]
@@ -5375,6 +5429,38 @@ mod tests {
         let row = j.get_target(&id).unwrap().unwrap();
         assert_eq!(row.origin, Origin::Operator);
         assert_eq!(row.cause, None);
+    }
+
+    #[test]
+    fn a_target_credit_round_trips_and_an_empty_one_clears_it() {
+        let j = open();
+        let c = seed_closure(&j);
+        let id = j.insert_target(&NewTarget {
+            closure_id: c,
+            name: "capstone".into(),
+            upstream: "u".into(),
+            topo_rank: 0,
+            recipe_path: None,
+        }).unwrap();
+        assert_eq!(j.target_credit(&id).unwrap(), Credit::default());
+        let credit = Credit {
+            contributor: Some(Contributor::parse("Dan P <1+dp@users.noreply.github.com>").unwrap()),
+            pull_request: Some("https://forge.example/o/r/pulls/3".into()),
+        };
+        j.set_target_credit(&id, &credit).unwrap();
+        assert_eq!(j.target_credit(&id).unwrap(), credit);
+        let pr_only = Credit { contributor: None, pull_request: credit.pull_request.clone() };
+        j.set_target_credit(&id, &pr_only).unwrap();
+        assert_eq!(j.target_credit(&id).unwrap(), pr_only);
+        j.set_target_credit(&id, &Credit::default()).unwrap();
+        assert_eq!(j.target_credit(&id).unwrap(), Credit::default());
+    }
+
+    #[test]
+    fn set_target_credit_missing_errors() {
+        let j = open();
+        let err = j.set_target_credit(&TargetId::new(), &Credit::default()).unwrap_err();
+        assert!(matches!(err, Error::JournalInconsistent(_)), "got {err:?}");
     }
 
     #[test]

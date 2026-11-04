@@ -2704,6 +2704,7 @@ fn recipes_seed_from_url(state: &ApiState, body: &Value) -> HttpResponse {
         &fetched.candidate_dir,
         &url,
         &crate::model::Attribution::operator(),
+        &crate::model::Credit::default(),
     ) {
         Ok(o) => o,
         Err(crate::error::Error::ConfigInvalid { field, reason }) => {

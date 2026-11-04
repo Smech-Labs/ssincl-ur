@@ -567,6 +567,9 @@ impl OpenCommit<'_> {
             self.git.approver.name, self.git.approver.email
         );
         let message = commit_msg::message(&facts, &approver, self.git.approver_sub);
+        let contributor = commit_msg::author(&facts)
+            .map(|c| registry_git::Identity::new(c.name.clone(), c.email.clone()));
+        let author = contributor.as_ref().unwrap_or(self.git.approver);
 
         // The decision's date, not the clock's, so a replay reproduces the same commit object.
         let when = registry_git::Timestamp::new(decided_at(journal, members))
@@ -577,7 +580,7 @@ impl OpenCommit<'_> {
             .commit(
                 &paths,
                 &message,
-                self.git.approver,
+                author,
                 self.git.committer,
                 &when,
                 &self.head,
@@ -2527,6 +2530,49 @@ mod tests {
                 committer: &self.committer,
             }
         }
+    }
+
+    #[test]
+    fn a_credited_accept_is_authored_by_its_contributor_and_closes_its_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canon = setup_git_canonical_root(tmp.path());
+        let cand = write_candidate(tmp.path(), "zlib");
+        let j = Journal::open_in_memory().unwrap();
+        let (pid, tid, _aid, _cid) = seed_journal(&j, "zlib", &cand);
+        let pr = "https://code.example/sofar/registry-common/pulls/3";
+        j.set_target_credit(&tid, &crate::model::Credit {
+            contributor: Some(
+                crate::model::Contributor::parse("Dan P <1+dp@users.noreply.github.com>").unwrap(),
+            ),
+            pull_request: Some(pr.into()),
+        })
+        .unwrap();
+        let fx = GitFixture::new();
+
+        let out = promote_proposal(
+            &j,
+            &canon,
+            &pid,
+            "auke",
+            None,
+            (AbiGate::default(), &fx.commit(GitMode::Auto)),
+        )
+        .unwrap();
+
+        let sha = out.commit.expect("a git registry records the promotion");
+        assert_eq!(
+            run_git(&canon, &["show", "-s", "--format=%an <%ae>|%cn", sha.as_str()]),
+            "Dan P <1+dp@users.noreply.github.com>|designer",
+            "the contributor authors, the instance commits"
+        );
+        let message = run_git(&canon, &["show", "-s", "--format=%B", sha.as_str()]);
+        assert!(message.contains(&format!("\nCloses {pr}\n")), "{message}");
+        let trailers = registry_git::parse_trailers(&message);
+        assert!(
+            trailers.contains(&("Approved-By".into(), "Auke Kok <sofar@foo-projects.org>".into())),
+            "{message}"
+        );
+        assert!(trailers.contains(&("Pull-Request".into(), pr.into())), "{message}");
     }
 
     #[test]
