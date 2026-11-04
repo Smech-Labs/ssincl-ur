@@ -345,7 +345,7 @@ pub(crate) fn walk_archive(
             result
         }
         Container::Zip => walk_zip(path, cap, limits.entries, sink),
-        Container::PlainTar if is_gem(path)? => walk_gem(path, cap, limits.entries, sink),
+        Container::PlainTar if is_gem(path, limits.entries)? => walk_gem(path, cap, limits.entries, sink),
         Container::PlainTar => {
             walk_tar(BufReader::new(File::open(path)?), cap, limits.entries, sink)
         }
@@ -353,19 +353,31 @@ pub(crate) fn walk_archive(
 }
 
 // gem-format is the rule autobuilder-core unpacks by too, so a scan reads the tree the build sees.
-fn is_gem(path: &Path) -> Result<bool, Error> {
+// Streamed, so a plain tar stops at its first non-member instead of being read through twice.
+fn is_gem(path: &Path, max_entries: usize) -> Result<bool, Error> {
     let mut archive = tar::Archive::new(BufReader::new(File::open(path)?));
-    let mut members: Vec<(String, bool)> = Vec::new();
+    let (mut spec, mut data, mut seen) = (false, false, 0usize);
     for entry in archive.entries()? {
         let entry = entry?;
         if entry_kind(entry.header().entry_type()).is_none() {
             continue;
         }
+        seen += 1;
+        if seen > max_entries {
+            return Ok(false);
+        }
         let regular = entry.header().entry_type() == tar::EntryType::Regular;
-        let Some(name) = entry.path()?.to_str().map(str::to_string) else { return Ok(false) };
-        members.push((name, regular));
+        let path = entry.path()?;
+        let Some(name) = path.to_str() else { return Ok(false) };
+        // One member plus the two required ones is a gem exactly when that member may be in one.
+        let set = [(name, regular), (gem_format::SPEC, true), (gem_format::DATA, true)];
+        if !gem_format::is_member_set(set) {
+            return Ok(false);
+        }
+        spec |= name == gem_format::SPEC;
+        data |= name == gem_format::DATA;
     }
-    Ok(gem_format::is_member_set(members.iter().map(|(n, r)| (n.as_str(), *r))))
+    Ok(spec && data)
 }
 
 /// A .gem's files, walked from its data.tar.gz in that member's place; the other members are
@@ -1331,6 +1343,33 @@ mod tests {
         let limits = WalkLimits { entries: 4, ..LIMITS };
         let n = walk_archive(&gem, tmp.path(), &license_read_cap, limits, &mut |_, _, _| Ok(())).unwrap();
         assert_eq!(n, 4);
+    }
+
+    /// A tar with its end-of-archive marker swapped for a header that fails its checksum.
+    fn tar_then_garbage(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut t = tar_bytes(files);
+        t.truncate(t.len() - 1024);
+        t.extend_from_slice(&[0xffu8; 512]);
+        t
+    }
+
+    #[test]
+    fn gem_detection_stops_at_the_first_non_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("t.tar");
+        std::fs::write(&tarball, tar_then_garbage(&[("README", b"r")])).unwrap();
+        assert!(!is_gem(&tarball, LIMITS.entries).unwrap());
+    }
+
+    #[test]
+    fn gem_detection_stops_at_the_entry_ceiling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tarball = tmp.path().join("t.tar");
+        let names: Vec<String> = (0..10).map(|i| format!("{i}.sig")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"s"[..])).collect();
+        std::fs::write(&tarball, tar_then_garbage(&files)).unwrap();
+        assert!(!is_gem(&tarball, 2).unwrap());
+        assert!(is_gem(&tarball, 20).is_err(), "past the ceiling the garbage header is read");
     }
 
     /// A plain tar that only resembles a gem keeps its data.tar.gz as a file.
