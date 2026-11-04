@@ -227,6 +227,41 @@ fn a_pin_back_to_an_evicted_build_roots_its_payload_again() {
 }
 
 #[test]
+fn an_unreadable_archive_reads_as_nothing_evicted() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    std::fs::write(f.root().join(repo_server::ARCHIVE_FILE), b"{not json").unwrap();
+    let report = f.repo.validate().unwrap();
+    assert_eq!(report.evicted_manifests, 0);
+    assert!(report.orphan_blobs.is_empty(), "every payload is rooted again");
+}
+
+#[test]
+fn an_empty_repo_plans_nothing_and_protects_nothing() {
+    let f = Fixture::new();
+    assert!(f.repo.current_inputs(&["Sandcastle-Base"]).unwrap().is_empty());
+    let err = f.repo.retention_plan(&RetentionPolicy::default(), &BTreeSet::new()).unwrap_err();
+    assert!(matches!(err, Error::TufMetadataMissing { .. }), "{err}");
+}
+
+#[test]
+fn evict_replaces_a_non_object_custom() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    let key = "pkgs/zlib/bin/1.3/1/x86_64/pkg-meta";
+    let mut archive = f.archive();
+    archive["targets"][key]["custom"] = serde_json::Value::from("x");
+    std::fs::write(f.root().join(repo_server::ARCHIVE_FILE), serde_json::to_vec(&archive).unwrap()).unwrap();
+    let out = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    assert_eq!(out.evicted_keys, [key]);
+    assert!(f.archive()["targets"][key]["custom"].is_object());
+    assert!(f.evicted_mark(key).is_some());
+}
+
+#[test]
 fn a_payload_a_live_build_shares_survives_gc() {
     let f = Fixture::new();
     f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"same")], &[]);
