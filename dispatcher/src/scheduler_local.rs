@@ -739,12 +739,17 @@ mod tests {
         // The main store's images/ is the compositions root's sibling.
         let main_store = tmp.path().join("store");
         std::fs::create_dir_all(&main_store).unwrap();
+        std::fs::create_dir_all(tmp.path().join("images")).unwrap();
+        let linked = tmp.path().join("closures/linked/store");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&main_store, &linked).unwrap();
         let cases = [
             (ClosureOverlay { store: "closures/gnome/store".into(), ..good.clone() }, "ending in /store"),
             (ClosureOverlay { store: tmp.path().join("closures/gnome"), ..good.clone() }, "ending in /store"),
             (ClosureOverlay { store: tmp.path().join("closures/ghost/store"), ..good.clone() }, "not a directory"),
             (ClosureOverlay { stage_repo: StageRepoName::from("Nope"), ..good.clone() }, "no stage repo Nope"),
             (ClosureOverlay { store: main_store.clone(), ..good.clone() }, "beside the published image store"),
+            (ClosureOverlay { store: linked, ..good.clone() }, "beside the published image store"),
             (ClosureOverlay { store: tmp.path().join("closures/../store"), ..good.clone() }, "must not contain"),
         ];
         for (o, want) in cases {

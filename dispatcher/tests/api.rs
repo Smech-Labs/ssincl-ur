@@ -170,6 +170,14 @@ fn build_fixture_full(
     descriptors: &[(&str, &str)],
     package_tests: Arc<dispatcher::PackageTestsState>,
 ) -> Fixture {
+    build_fixture_tweaked(descriptors, package_tests, |_| {})
+}
+
+fn build_fixture_tweaked(
+    descriptors: &[(&str, &str)],
+    package_tests: Arc<dispatcher::PackageTestsState>,
+    tweak: impl FnOnce(&mut AppState),
+) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let registry_path = tmp.path().join("registry");
     fs::create_dir_all(&registry_path).unwrap();
@@ -208,7 +216,7 @@ fn build_fixture_full(
         bus.clone(),
         usize::MAX,
     ));
-    let app_state = AppState {
+    let mut app_state = AppState {
         store: store.clone() as Arc<dyn StateStore>,
         scheduler,
         verifier,
@@ -231,6 +239,7 @@ fn build_fixture_full(
         package_tests,
         state_dir: state_dir.clone(),
     };
+    tweak(&mut app_state);
     let topology = app_state.topology.clone();
     let router = routes(app_state);
     Fixture {
@@ -5365,7 +5374,19 @@ async fn image_test_results_go_with_a_closure_build() {
 /// published image store made the GC delete every published composition.
 #[tokio::test]
 async fn closure_images_gc_never_reaches_the_published_store() {
-    let fx = build_fixture();
+    for images_root in [true, false] {
+        gc_never_reaches_the_published_store(images_root).await;
+    }
+}
+
+/// `images_root: false` leaves the daemon to find the published store
+/// beside its state dir.
+async fn gc_never_reaches_the_published_store(images_root: bool) {
+    let fx = build_fixture_tweaked(&[], Default::default(), |app| {
+        if !images_root {
+            app.images_root = None;
+        }
+    });
     record_closure_compose(&fx, ITEST_CLOSURE_BUILD);
     let data = fx.state_dir.parent().unwrap().to_path_buf();
     let published = data.join("images/generic-cloud/builds/b1");
@@ -5373,6 +5394,9 @@ async fn closure_images_gc_never_reaches_the_published_store() {
     fs::create_dir_all(data.join("store")).unwrap();
     let unrecorded = data.join("designer/closures/other/store");
     fs::create_dir_all(&unrecorded).unwrap();
+    let linked = data.join("designer/closures/linked/store");
+    fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(data.join("store"), &linked).unwrap();
     let gc = |store: String| {
         let body = serde_json::json!({ "closure_store": store, "keep": 0 });
         Request::builder()
@@ -5385,6 +5409,7 @@ async fn closure_images_gc_never_reaches_the_published_store() {
     };
     for (store, why) in [
         (data.join("store").display().to_string(), "beside the published image store"),
+        (linked.display().to_string(), "beside the published image store"),
         (format!("{}/state/../store", data.display()), "must not contain"),
         (data.join("nowhere/store").display().to_string(), "nowhere/store"),
         (unrecorded.display().to_string(), "no closure compose ever wrote"),
