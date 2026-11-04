@@ -211,6 +211,22 @@ fn evicting_again_rolls_nothing() {
 }
 
 #[test]
+fn a_pin_back_to_an_evicted_build_roots_its_payload_again() {
+    let f = Fixture::new();
+    f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"z1")], &[]);
+    f.publish("zlib", "1.3", 2, OLD_KEY, &[("bin", b"z2")], &[("zlib", "1.3", 2)]);
+    f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap();
+    // A roll pinning the evicted N-V-R, bypassing the dispatcher's check.
+    f.publish("xz", "5", 1, OLD_KEY, &[("bin", b"x1")], &[("zlib", "1.3", 1), ("xz", "5", 1)]);
+
+    let report = f.repo.validate().unwrap();
+    assert_eq!(report.evicted_manifests, 0, "a current key is never evicted");
+    assert!(report.orphan_blobs.is_empty(), "{:?}", report.orphan_blobs);
+    f.repo.gc(Duration::ZERO).unwrap();
+    assert!(f.blob(b"z1").is_file(), "the current payload survives gc");
+}
+
+#[test]
 fn a_payload_a_live_build_shares_survives_gc() {
     let f = Fixture::new();
     f.publish("zlib", "1.3", 1, OLD_KEY, &[("bin", b"same")], &[]);
