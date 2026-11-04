@@ -602,8 +602,9 @@ mod tests {
 
     #[test]
     fn each_settings_key_changes_what_is_asked() {
+        type Field = fn(&Ask) -> String;
         let mut t = tab();
-        let fields: [(char, fn(&Ask) -> String); 7] = [
+        let fields: [(char, Field); 7] = [
             ('d', |a| format!("{}", a.before.is_some())),
             ('v', |a| format!("{}", a.no_provenance)),
             ('f', |a| format!("{:?}", a.buildroot_below)),
