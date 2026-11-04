@@ -22,6 +22,9 @@ struct Fx {
     topo: Topology,
     layout: deploy_env::Layout,
     seed: PathBuf,
+    /// The root-1 targets key, and the root key root 2 enrolls.
+    dev: Signer,
+    root2: Signer,
 }
 
 fn public_key(s: &Signer, root: &pkg_tuf::Root) -> String {
@@ -57,7 +60,7 @@ fn pin(name: &str, release: u64) -> PinSet {
 
 /// The successor of `prev` with `clerk` alone on targets, snapshot and
 /// timestamp, signed by the outgoing key and a fresh root key.
-fn next_root(prev: &pkg_tuf::Root, outgoing: &Signer, clerk: &Signer) -> Vec<u8> {
+fn next_root(prev: &pkg_tuf::Root, outgoing: &Signer, clerk: &Signer) -> (Vec<u8>, Signer) {
     let offline = fresh();
     let mut r = prev.clone();
     r.version += 1;
@@ -72,7 +75,8 @@ fn next_root(prev: &pkg_tuf::Root, outgoing: &Signer, clerk: &Signer) -> Vec<u8>
             pkg_tuf::revoke(&mut r, role, &k).unwrap();
         }
     }
-    outgoing.cosign(offline.sign_role(r).unwrap()).unwrap().to_json_bytes().unwrap()
+    let bytes = outgoing.cosign(offline.sign_role(r).unwrap()).unwrap().to_json_bytes().unwrap();
+    (bytes, offline)
 }
 
 fn fresh() -> Signer {
@@ -100,7 +104,8 @@ fn fixture() -> Fx {
     let (_, clerk_private) = pkg_sign::generate();
     let clerk_seed = hex::encode(clerk_private.as_bytes());
     let clerk = Signer::new(clerk_private).unwrap();
-    repo.install_root(&next_root(&v1, &dev, &clerk), &clerk).unwrap();
+    let (bytes, root2) = next_root(&v1, &dev, &clerk);
+    repo.install_root(&bytes, &clerk).unwrap();
     let v2 = repo_server::latest_trusted_root(&base.join("metadata")).unwrap();
     let new = public_key(&clerk, &v2);
     repo.publish_layer(&[item(dir.path(), "a", 3, &new)], Some(&pin("a", 3)), Some(&clerk)).unwrap();
@@ -119,10 +124,14 @@ fn fixture() -> Fx {
     ))
     .unwrap();
     let layout = deploy_env::Layout::under(dir.path());
-    Fx { dir, base, topo, layout, seed }
+    Fx { dir, base, topo, layout, seed, dev, root2 }
 }
 
 fn attest(root: &Path, name: &str, release: u32, inputs: &[(&str, &str)]) {
+    attest_built(root, name, release, inputs, BASE, 1);
+}
+
+fn attest_built(root: &Path, name: &str, release: u32, inputs: &[(&str, &str)], buildroot: &str, published: u64) {
     use pkg_format::provenance::*;
     let rec = Record {
         buildroot: Header {
@@ -131,9 +140,9 @@ fn attest(root: &Path, name: &str, release: u32, inputs: &[(&str, &str)]) {
             build_id: "b".into(),
             registry: "r".into(),
             registry_sha: "s".into(),
-            buildroot_repo: BASE.into(),
+            buildroot_repo: buildroot.into(),
             source_date_epoch: 1,
-            published: 1,
+            published,
             env_fingerprint: "e".into(),
             winning_probe: "make".into(),
             builder: "ur".into(),
@@ -300,4 +309,72 @@ fn a_mirror_is_refused() {
     let a = Ask { superseded: true, ..ask() };
     let m = refused(retain::plan(&topo, &fx.layout, BASE, &a).unwrap_err());
     assert!(m.contains("federated mirror"), "{m}");
+}
+
+/// Common's current app takes nothing from Base, so no Base build is guarded.
+fn unguard(fx: &Fx) {
+    attest(&fx.dir.path().join("repos").join(COMMON), "app", 1, &[]);
+}
+
+/// a 1-1 built on Buildroot-3.1 in 2023-11, a 1-2 on Buildroot-4.1 in 2025-06.
+fn attest_base(fx: &Fx) {
+    attest_built(&fx.base, "a", 1, &[], "Buildroot-3.1", 1_700_000_000);
+    attest_built(&fx.base, "a", 2, &[], "Buildroot-4.1", 1_750_000_000);
+}
+
+#[test]
+fn no_provenance_selects_only_builds_without_a_record() {
+    let fx = fixture();
+    unguard(&fx);
+    attest_built(&fx.base, "a", 2, &[], "Buildroot-4.1", 1_750_000_000);
+    let a = Ask { no_provenance: true, ..ask() };
+    let p = retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap();
+    assert_eq!(names(&p), ["a 1-1"]);
+    assert_eq!(p.plan.matched, 1);
+}
+
+#[test]
+fn buildroot_below_is_a_strict_generation_floor() {
+    let fx = fixture();
+    unguard(&fx);
+    attest_base(&fx);
+    for (floor, want) in [(3, vec![]), (4, vec!["a 1-1"]), (5, vec!["a 1-1", "a 1-2"])] {
+        let a = Ask { buildroot_below: Some(floor), ..ask() };
+        let p = retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap();
+        assert_eq!(names(&p), want, "--buildroot-below {floor}");
+    }
+}
+
+#[test]
+fn before_selects_builds_published_before_the_date() {
+    let fx = fixture();
+    unguard(&fx);
+    attest_base(&fx);
+    for (date, want) in [("2023-11-14", vec![]), ("2024-01-01", vec!["a 1-1"]), ("2026-01-01", vec!["a 1-1", "a 1-2"])] {
+        let a = Ask { before: Some(retain::parse_date(date).unwrap()), ..ask() };
+        let p = retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap();
+        assert_eq!(names(&p), want, "--before {date}");
+    }
+}
+
+#[test]
+fn a_build_count_budget_takes_the_oldest_first() {
+    let fx = fixture();
+    unguard(&fx);
+    attest_base(&fx);
+    let a = Ask { superseded: true, budget: Budget::Builds(1), ..ask() };
+    let p = retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap();
+    assert_eq!(names(&p), ["a 1-1"]);
+    assert_eq!(p.plan.over_budget, 1);
+}
+
+#[test]
+fn a_key_enrolled_again_later_is_not_retired() {
+    let fx = fixture();
+    let v2 = repo_server::latest_trusted_root(&fx.base.join("metadata")).unwrap();
+    let (bytes, _) = next_root(&v2, &fx.root2, &fx.dev);
+    Repo::open(&fx.base).unwrap().install_root(&bytes, &fx.dev).unwrap();
+    let a = Ask { signed_before_root: Some(2), ..ask() };
+    let m = refused(retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap_err());
+    assert!(m.contains("nothing is signed by a retired key"), "{m}");
 }
