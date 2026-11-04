@@ -3322,8 +3322,21 @@ async fn a_repro_failures_kept_files_are_listed_and_served_raw() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/1/usr/bin/gone").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = get_as_viewer(fx.router.clone(), "/api/v1/jobs/J-SSE/repro/1/../../J-SSE.log").await;
-    assert_ne!(status, StatusCode::OK);
+    fs::write(fx.state_dir.join("logs/J-SSE.log"), b"the job log").unwrap();
+    std::os::unix::fs::symlink(fx.state_dir.join("logs/J-SSE.log"), kept.join("1/usr/bin/log")).unwrap();
+    std::os::unix::fs::symlink(fx.state_dir.join("logs"), kept.join("1/usr/logs")).unwrap();
+    for escape in [
+        "1/../../J-SSE.log",
+        "1/%2e%2e/%2e%2e/J-SSE.log",
+        "1/..%2f..%2fJ-SSE.log",
+        "1/usr/bin/log",
+        "1/usr/logs/J-SSE.log",
+        "1/usr/bin",
+    ] {
+        let (status, body) = get_as_viewer(fx.router.clone(), &format!("/api/v1/jobs/J-SSE/repro/{escape}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{escape}");
+        assert!(!String::from_utf8_lossy(&body).contains("the job log"), "{escape}");
+    }
     let req = Request::builder().uri("/api/v1/jobs/J-SSE/repro").body(Body::empty()).unwrap();
     assert_eq!(send(fx.router, req).await.0, StatusCode::UNAUTHORIZED);
 }
