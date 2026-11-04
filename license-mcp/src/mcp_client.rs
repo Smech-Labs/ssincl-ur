@@ -71,7 +71,7 @@ fn scan_session(client: &ApiClient, a: &Value) -> Result<Value, String> {
                 path: format!("{V1}/scan/chunk"),
                 body: Some(json!({ "session_id": session, "submissions": batch })),
             })
-            .map_err(&abort)?;
+            .map_err(abort)?;
     }
 
     let mut finish = json!({ "session_id": session });
@@ -84,7 +84,7 @@ fn scan_session(client: &ApiClient, a: &Value) -> Result<Value, String> {
             path: format!("{V1}/scan/finish"),
             body: Some(finish),
         })
-        .map_err(&abort)
+        .map_err(abort)
 }
 
 /// Map one tool call onto the endpoint that answers it.
