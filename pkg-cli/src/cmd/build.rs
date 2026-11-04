@@ -101,8 +101,8 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
     let result = build_in(ctx, &args, &tree, key, &work);
     keep_downloads_in_budget(&tree, args.cache_size);
     if work.exists() {
-        match (&result, args.keep) {
-            (Ok(_), false) => {
+        match scratch_fate(result.is_ok(), args.keep) {
+            Scratch::Remove => {
                 if let Err(e) = remove_tree(&work) {
                     eprintln!(
                         "build: could not remove scratch tree {}: {e}",
@@ -110,13 +110,34 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
                     );
                 }
             }
-            (Ok(_), true) => eprintln!("build: kept scratch tree at {}", work.display()),
-            (Err(_), _) => eprintln!("build: failed; scratch tree kept at {}", work.display()),
+            Scratch::Kept => eprintln!("build: kept scratch tree at {}", work.display()),
+            Scratch::KeptFailed => eprintln!("build: failed; scratch tree kept at {}", work.display()),
         }
     }
     let published = result?;
     print!("{}", report(ctx.json, &args.out, &published, &public_key));
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Scratch {
+    Remove,
+    Kept,
+    KeptFailed,
+}
+
+/// A failed build's tree is always kept for inspection, whatever `--keep` says.
+fn scratch_fate(ok: bool, keep: bool) -> Scratch {
+    match (ok, keep) {
+        (true, false) => Scratch::Remove,
+        (true, true) => Scratch::Kept,
+        (false, _) => Scratch::KeptFailed,
+    }
+}
+
+/// `--cache-size 0` keeps nothing, so payloads are not written through at all.
+fn build_blob_cache(cache_size: u64) -> Option<PathBuf> {
+    (cache_size > 0).then(cache::build_blobs_dir)
 }
 
 fn build_in(
@@ -210,7 +231,7 @@ fn build_in(
     let p = verbose::phase(format!("compose sysroot {}", sysroot.display()));
     let own = pkg_sign::encode_pubkey(&key.public_key());
     let trusted = trusted_keys(ctx, &own, &args.trust_key)?;
-    let blob_cache = (args.cache_size > 0).then(cache::build_blobs_dir);
+    let blob_cache = build_blob_cache(args.cache_size);
     let store = payload_store_for_build(ctx, blob_cache)?;
     crate::common::progress::expect_closure(&idx, closure.install.iter());
     let composer = compose_fhs::FhsComposer::open_at(&sysroot_state, &sysroot, &idx, &*store)
@@ -938,6 +959,20 @@ mod tests {
             replace: false,
             cache_size: 0,
         }
+    }
+
+    #[test]
+    fn only_a_successful_unkept_build_removes_its_scratch_tree() {
+        assert_eq!(scratch_fate(true, false), Scratch::Remove);
+        assert_eq!(scratch_fate(true, true), Scratch::Kept);
+        assert_eq!(scratch_fate(false, false), Scratch::KeptFailed);
+        assert_eq!(scratch_fate(false, true), Scratch::KeptFailed);
+    }
+
+    #[test]
+    fn a_zero_cache_size_writes_no_blob_cache() {
+        assert_eq!(build_blob_cache(0), None);
+        assert_eq!(build_blob_cache(1), Some(cache::build_blobs_dir()));
     }
 
     #[test]
