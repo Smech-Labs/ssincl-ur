@@ -94,6 +94,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
+    o.llm.check()?;
     Ok(o)
 }
 
@@ -278,6 +279,15 @@ mod tests {
         assert_eq!((o.max, o.batch, o.llm.timeout.as_secs()), (60, 6, 300));
         assert!(o.token_file.is_none() && o.designer_token_file.is_none());
         assert!(!o.dry_run);
+    }
+
+    #[test]
+    fn an_llm_that_cannot_run_is_refused_at_parse() {
+        let e = opts(&["--llm", "exec"]).err().unwrap();
+        assert!(e.contains("--llm-cmd"), "{e}");
+        let e = opts(&["--llm", "exec", "--llm-cmd", "ollama run {model}"]).err().unwrap();
+        assert!(e.contains("model"), "{e}");
+        assert!(opts(&["--llm", "exec", "--llm-cmd", "ollama run {model}", "--model", "m"]).is_ok());
     }
 
     #[test]
