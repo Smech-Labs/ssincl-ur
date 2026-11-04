@@ -526,12 +526,14 @@ fn events(args: &[String]) -> Result<(), Error> {
     stream_sse(&path, follow, |payload| println!("{}", render_event(payload)))
 }
 
-/// Pretty-print a JSON JobEvent; anything else passes through verbatim.
+/// Pretty-print a JSON JobEvent; anything else passes through. Either
+/// way every line is control-escaped: serde_json leaves DEL and C1 raw.
 fn render_event(payload: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(payload)
+    let text = serde_json::from_str::<serde_json::Value>(payload)
         .ok()
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or_else(|| payload.to_string())
+        .unwrap_or_else(|| payload.to_string());
+    text.split('\n').map(escape_controls).collect::<Vec<_>>().join("\n")
 }
 
 /// Open an SSE stream against the daemon and call `emit` on each
@@ -1765,6 +1767,15 @@ mod tests {
     fn render_event_pretty_prints_json_and_passes_other_text_through() {
         assert_eq!(render_event(r#"{"a":1}"#), "{\n  \"a\": 1\n}");
         assert_eq!(render_event("not json {"), "not json {");
+    }
+
+    #[test]
+    fn render_event_escapes_terminal_controls_in_both_branches() {
+        assert_eq!(render_event("x\x1b]0;t\x07y"), "x\\x{1b}]0;t\\x{07}y");
+        assert_eq!(
+            render_event("{\"m\":\"a\u{9b}2Jb\x7f\"}"),
+            "{\n  \"m\": \"a\\x{9b}2Jb\\x{7f}\"\n}"
+        );
     }
 
     #[test]
