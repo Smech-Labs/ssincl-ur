@@ -108,9 +108,15 @@ trailer, the spelling forges read. The credit is a fact about the
 candidate, so a re-file replaces it like it replaces `Origin`.
 
 A credited pull request (`pull_request`, its full URL) is linked twice:
-a `Pull-Request` trailer, and a `Closes <url>` line in the prose, the
-closing keyword Forgejo and GitHub act on when the commit reaches the
-branch the request targets. A batch carries one `Closes` line per
+a `Pull-Request` trailer, and a `Closes <url>` line in the prose. Once
+pushed, the full URL puts a cross-reference on the request, but a
+commit keyword closes only issues: Forgejo (12) skips a pull request.
+The request is closed by marking it manually merged at the promotion
+commit -- the PR's "manually merged" action, or `POST
+/repos/{owner}/{repo}/pulls/{n}/merge` with `Do: manually-merged` and
+`MergeCommitID` -- which needs the repository's "allow manual merge"
+setting. Designer never talks to the forge; that step is the
+operator's, after the push. A batch carries one `Closes` line per
 credited request. **Committer is the designer
 instance**, from `[git] committer_name` / `committer_email`. Git has
 two identity slots and this event has two actors: a human decided, a
