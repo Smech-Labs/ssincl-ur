@@ -76,7 +76,7 @@ async fn get_file(
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    let name = path.rsplit('/').next().unwrap_or("file");
+    let name = path.rsplit('/').next().unwrap_or("file").replace(['"', '\\'], "_");
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{side}-{name}\"")) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }

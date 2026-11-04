@@ -3329,6 +3329,23 @@ async fn a_repro_failures_kept_files_are_listed_and_served_raw() {
 }
 
 #[tokio::test]
+async fn a_kept_files_download_name_never_carries_a_quote() {
+    let fx = build_fixture();
+    let _ = make_job_with_events(&fx.state, "m4", &[]);
+    let kept = fx.state_dir.join("logs/J-SSE.repro/1/usr/share");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("a\"b\\c"), b"x").unwrap();
+    fs::write(fx.state_dir.join("logs/J-SSE.repro/index.json"), br#"{"files":[]}"#).unwrap();
+    let (name, value) = auth_header(Role::Viewer);
+    let uri = "/api/v1/jobs/J-SSE/repro/1/usr/share/a%22b%5Cc";
+    let req = Request::builder().uri(uri).header(name, value).body(Body::empty()).unwrap();
+    let resp = fx.router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cd = resp.headers()[header::CONTENT_DISPOSITION].to_str().unwrap();
+    assert_eq!(cd, "attachment; filename=\"1-a_b_c\"");
+}
+
+#[tokio::test]
 async fn a_job_that_kept_nothing_says_why() {
     let fx = build_fixture();
     let _ = make_job_with_events(&fx.state, "m4", &[]);
