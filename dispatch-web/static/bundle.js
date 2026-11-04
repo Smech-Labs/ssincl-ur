@@ -15640,7 +15640,8 @@
                   node: t.length > 60 ? `${t.slice(0, 57)}...` : t,
                   title: t,
                 })),
-              autofill: true,
+              // Not pre-filled: the chips claim checks nobody has made yet.
+              autofill: false,
             },
           ],
         });

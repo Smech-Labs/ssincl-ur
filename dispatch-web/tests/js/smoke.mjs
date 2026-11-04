@@ -328,6 +328,17 @@ async function main() {
   has(t, "zlib:zlib", "package view: identities");
   has(t, "add identity", "package view: add identity");
   has(t, "groups (1)", "package view: groups");
+  {
+    pkgView.querySelectorAll("button").find((b) => b.textContent === "add identity").click();
+    await settle();
+    const dlg = win.document.querySelectorAll(".modal-dialog").find((m) => m.textContent.includes("identity for zlib"));
+    const note = dlg && dlg.querySelectorAll("textarea")[0];
+    check(note && note.value === "", `add identity: the basis is pre-filled: ${note && JSON.stringify(note.value)}`);
+    if (dlg) dlg.querySelectorAll("button").find((b) => b.textContent === "confirm").click();
+    await settle();
+    check(!sent.length && win.document.querySelectorAll(".modal-dialog").includes(dlg), `add identity: confirmed with no basis typed (${sent.join(", ")})`);
+    for (const m of win.document.querySelectorAll(".modal-backdrop")) m.remove();
+  }
   t = (await render(win, "#/cve/keys/cpe/zlib%3Azlib")).textContent;
   has(t, "held by (1)", "key page: holders");
   has(t, "records (2)", "key page: record count");

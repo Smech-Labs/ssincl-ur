@@ -121,6 +121,7 @@ class Element extends Node {
     this.tagName = tag.toUpperCase();
     this.attrs = new Map();
     this.style = { setProperty() {}, removeProperty() {} };
+    if (tag === "input" || tag === "textarea") this.value = "";
     const el = this;
     this.classList = {
       list: () => (el.attrs.get("class") || "").split(/\s+/).filter(Boolean),
