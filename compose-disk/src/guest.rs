@@ -329,7 +329,7 @@ pub fn cmdline_for(shape: RootShape) -> String {
 /// all. `ur.volatile` asks for that deliberately.
 ///
 /// The live medium boots quiet so the firmware logo and the boot loader's
-/// title hold until the desktop (lowerthird DESIGN 3.2); [`QUIET_CMDLINE`].
+/// title hold until the desktop (lowerthird DESIGN 3.2).
 pub fn live_cmdline() -> String {
     format!(
         "root=PARTUUID={ROOT_PARTUUID} ro rootfstype=erofs \
@@ -340,7 +340,7 @@ pub fn live_cmdline() -> String {
 
 /// Kernel and systemd options that keep the screen clear from the firmware
 /// logo to the first graphical frame.
-pub const QUIET_CMDLINE: &str =
+const QUIET_CMDLINE: &str =
     "quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 vt.global_cursor_default=0";
 
 /// The ISO volume id an ISO carries when the descriptor names none.
