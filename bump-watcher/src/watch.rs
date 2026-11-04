@@ -227,7 +227,7 @@ impl Reconciler {
         let mut pins = Pins::new();
         let mut owner: BTreeMap<String, usize> = BTreeMap::new();
         for (i, layer) in self.layers.iter().enumerate() {
-            let mut published = published_pins(&layer.repo);
+            let mut published = published_pins(&layer.repo)?;
             for name in read_registry_names(&layer.registry_root.join("registry.toml")) {
                 if owner.contains_key(&name) {
                     continue;
@@ -741,6 +741,16 @@ mod tests {
         assert_eq!(s.winners, 2, "{:?}", s.notes);
         assert_eq!(s.stale, 1, "{:?}", s.notes);
         assert!(!s.notes.iter().any(|n| n.contains("absent from chain")), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn a_corrupt_published_pointer_fails_the_pass_naming_the_file() {
+        let (_reg, repo, recon) = fixture();
+        std::fs::write(repo.path().join(crate::PUBLISHED_PINS_FILE), r#"{"pins":{"nettle":"#).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+        let err = recon.reconcile_once(&seeder, &db, true).unwrap_err();
+        assert!(err.contains(crate::PUBLISHED_PINS_FILE), "{err}");
     }
 
     #[test]

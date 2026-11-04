@@ -79,8 +79,8 @@ pub const PUBLISHED_PINS_FILE: &str = "metadata/provisional_pins.json";
 /// name, from `<repo>/metadata/provisional_pins.json`. This, not a
 /// registry's recipe.toml, is the published winner set -- a promoted recipe
 /// whose build has not landed is still current at its previous N-V-R.
-/// Absent or unreadable -> empty.
-pub fn published_pins(repo_root: &Path) -> Pins {
+/// Absent -> empty; unreadable or unparsable -> an error naming the file.
+pub fn published_pins(repo_root: &Path) -> Result<Pins, String> {
     #[derive(serde::Deserialize)]
     struct Entry {
         version: String,
@@ -91,13 +91,15 @@ pub fn published_pins(repo_root: &Path) -> Pins {
         #[serde(default)]
         pins: BTreeMap<String, Entry>,
     }
-    let Ok(bytes) = std::fs::read(repo_root.join(PUBLISHED_PINS_FILE)) else {
-        return Pins::new();
+    let path = repo_root.join(PUBLISHED_PINS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Pins::new()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
-    let Ok(doc) = serde_json::from_slice::<PinsFile>(&bytes) else {
-        return Pins::new();
-    };
-    doc.pins.into_iter().map(|(n, e)| (n, (e.version, e.release))).collect()
+    let doc = serde_json::from_slice::<PinsFile>(&bytes)
+        .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    Ok(doc.pins.into_iter().map(|(n, e)| (n, (e.version, e.release))).collect())
 }
 
 /// Registered recipe names from a `registry.toml` (`[[recipe]] path =
@@ -678,16 +680,17 @@ mod tests {
     #[test]
     fn published_pins_read_the_repo_pointer_and_tolerate_its_absence() {
         let repo = tempfile::tempdir().unwrap();
-        assert!(published_pins(repo.path()).is_empty());
+        assert!(published_pins(repo.path()).unwrap().is_empty());
         std::fs::create_dir_all(repo.path().join("metadata")).unwrap();
         std::fs::write(repo.path().join(PUBLISHED_PINS_FILE), "not json").unwrap();
-        assert!(published_pins(repo.path()).is_empty());
+        let err = published_pins(repo.path()).unwrap_err();
+        assert!(err.contains(PUBLISHED_PINS_FILE), "{err}");
         std::fs::write(
             repo.path().join(PUBLISHED_PINS_FILE),
             r#"{"name":"Base","consumes":[],"pins":{"zlib":{"version":"1.3.1","release":5}}}"#,
         )
         .unwrap();
-        let p = published_pins(repo.path());
+        let p = published_pins(repo.path()).unwrap();
         assert_eq!(p.keys().collect::<Vec<_>>(), vec!["zlib"]);
         assert_eq!(p["zlib"], ("1.3.1".to_string(), 5));
     }
