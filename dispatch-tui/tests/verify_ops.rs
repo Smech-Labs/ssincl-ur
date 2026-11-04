@@ -1069,7 +1069,7 @@ fn a_hostile_repo_name_and_parse_error_are_inert_in_findings() {
 
 #[test]
 fn a_native_repo_without_a_client_anchor_is_said_but_not_a_finding() {
-    let mut repo = deployment("Base");
+    let repo = deployment("Base");
     repo.write_topology("Base");
     repo.roll(Vec::new());
     let mut notes = Vec::new();
@@ -1088,7 +1088,7 @@ fn a_native_repo_without_a_client_anchor_is_said_but_not_a_finding() {
 
 #[test]
 fn a_mirror_without_its_pinned_anchor_is_a_finding() {
-    let mut repo = deployment("Mirror");
+    let repo = deployment("Mirror");
     let p = repo.layout().topology();
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(
