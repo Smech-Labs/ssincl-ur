@@ -77,7 +77,21 @@ impl Fixture {
 
     /// A record beside each subpackage of a build, published at `published`,
     /// built on `buildroot`, taking `inputs` (repo, payload sha) as inputs.
-    fn attest(&self, (name, version, release): (&str, &str, u32), subs: &[&str], published: u64, buildroot: &str, inputs: &[(&str, &str)]) {
+    fn attest(&self, build: (&str, &str, u32), subs: &[&str], published: u64, buildroot: &str, inputs: &[(&str, &str)]) {
+        self.attest_outputs(build, subs, published, buildroot, inputs, &[]);
+    }
+
+    /// As [`Fixture::attest`], the record also listing `outputs` (subpkg,
+    /// payload sha) on x86_64.
+    fn attest_outputs(
+        &self,
+        (name, version, release): (&str, &str, u32),
+        subs: &[&str],
+        published: u64,
+        buildroot: &str,
+        inputs: &[(&str, &str)],
+        outputs: &[(&str, &str)],
+    ) {
         use pkg_format::provenance::*;
         let rec = Record {
             buildroot: Header {
@@ -117,7 +131,17 @@ impl Fixture {
                     origin: "build_dep".into(),
                 })
                 .collect(),
-            output: Vec::new(),
+            output: outputs
+                .iter()
+                .map(|(sub, sha)| OutputRef {
+                    name: name.into(),
+                    subpkg: (*sub).into(),
+                    version: version.into(),
+                    release,
+                    arch: "x86_64".into(),
+                    payload_sha256: (*sha).into(),
+                })
+                .collect(),
             sources: Vec::new(),
             license_ref: Vec::new(),
             signature: None,
@@ -181,6 +205,7 @@ fn evict_refuses_a_current_build_and_writes_nothing() {
     let before = f.targets_version();
     let err = f.repo.evict(&f.signer, &[build("zlib", "1.3", 1)]).unwrap_err();
     assert!(matches!(err, Error::EvictCurrent { .. }), "{err}");
+    assert_eq!(err.to_string(), "pkgs/zlib/bin/1.3/1/x86_64/pkg-meta is in the current set; a current build is never evicted");
     assert_eq!(f.targets_version(), before);
     assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
 }
@@ -195,6 +220,7 @@ fn evict_refuses_an_unknown_build_before_marking_any() {
         .evict(&f.signer, &[build("zlib", "1.3", 1), build("zlib", "9", 1)])
         .unwrap_err();
     assert!(matches!(err, Error::EvictNoMatch { .. }), "{err}");
+    assert_eq!(err.to_string(), "no targets for build zlib 9-1 in archive.json");
     assert!(f.evicted_mark("pkgs/zlib/bin/1.3/1/x86_64/pkg-meta").is_none());
 }
 
@@ -422,4 +448,48 @@ fn a_gc_plan_names_what_it_would_reap() {
     assert_eq!(data[1], "zlib/bin 1.3-1 x86_64, evicted");
     assert!(data[0].starts_with("? "), "a retracted payload no record lists has no name: {data:?}");
     assert_eq!(labels("provenance"), ["record of xz 5-1, build xz-1"]);
+}
+
+#[test]
+fn a_gc_plan_names_a_record_output_without_claiming_a_cause() {
+    let f = Fixture::new();
+    f.publish("xz", "5", 1, OLD_KEY, &[("bin", b"x1")], &[]);
+    f.publish("xz", "5", 2, OLD_KEY, &[("bin", b"x2")], &[("xz", "5", 2)]);
+    f.attest_outputs(("xz", "5", 1), &["bin"], 1, "Buildroot-6.4", &[], &[("bin", &sha256_hex(b"x1"))]);
+    // The record also lists an output that was never published here.
+    f.attest_outputs(("xz", "5", 2), &["bin"], 2, "Buildroot-6.4", &[], &[("bin", &sha256_hex(b"x2")), ("doc", &sha256_hex(b"xd"))]);
+    let xd = repo_layout::data_path(f.root(), &sha256_hex(b"xd")).unwrap();
+    std::fs::create_dir_all(xd.parent().unwrap()).unwrap();
+    std::fs::write(&xd, b"xd").unwrap();
+    f.repo.retract_package_nvra(&f.signer, "xz", "5", 1, "x86_64").unwrap();
+
+    let plan = f.repo.gc_plan(Duration::ZERO).unwrap();
+    let data = plan.iter().find(|s| s.store == "data").unwrap();
+    let label = |payload: &[u8]| {
+        let sha = sha256_hex(payload);
+        data.items.iter().find(|i| i.sha256 == sha).and_then(|i| i.label.clone())
+    };
+    assert_eq!(label(b"x1").as_deref(), Some("xz/bin 5-1 x86_64, a record output"));
+    assert_eq!(label(b"xd").as_deref(), Some("xz/doc 5-2 x86_64, a record output"));
+}
+
+#[test]
+fn a_gc_plan_names_a_record_input_and_prefers_an_evicted_pkg_meta() {
+    let f = Fixture::new();
+    f.publish("dep", "1", 1, NEW_KEY, &[("bin", b"dep-1")], &[]);
+    f.publish("tool", "1", 1, NEW_KEY, &[("bin", b"tool-1")], &[]);
+    f.publish("dep", "1", 2, NEW_KEY, &[("bin", b"dep-2")], &[("dep", "1", 2)]);
+    f.publish("tool", "1", 2, NEW_KEY, &[("bin", b"tool-2")], &[("dep", "1", 2), ("tool", "1", 2)]);
+    f.publish("app", "1", 1, NEW_KEY, &[("bin", b"app-1")], &[("dep", "1", 2), ("tool", "1", 2)]);
+    f.publish("app", "1", 2, NEW_KEY, &[("bin", b"app-2")], &[("dep", "1", 2), ("tool", "1", 2), ("app", "1", 2)]);
+    let (dep1, tool1) = (sha256_hex(b"dep-1"), sha256_hex(b"tool-1"));
+    f.attest(("app", "1", 1), &["bin"], 1, "Buildroot-6.4", &[("Sandcastle-Base", &dep1), ("Sandcastle-Base", &tool1)]);
+    f.repo.retract_package_nvra(&f.signer, "tool", "1", 1, "x86_64").unwrap();
+    f.repo.evict(&f.signer, &[build("dep", "1", 1), build("app", "1", 1)]).unwrap();
+
+    let plan = f.repo.gc_plan(Duration::ZERO).unwrap();
+    let data = plan.iter().find(|s| s.store == "data").unwrap();
+    let label = |sha: &str| data.items.iter().find(|i| i.sha256 == sha).and_then(|i| i.label.clone());
+    assert_eq!(label(&tool1).as_deref(), Some("dep/bin 1-1 x86_64 from Sandcastle-Base, an input of app 1-1"));
+    assert_eq!(label(&dep1).as_deref(), Some("dep/bin 1-1 x86_64, evicted"), "the pkg-meta wins over the input");
 }

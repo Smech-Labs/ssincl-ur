@@ -1423,7 +1423,7 @@ fn orphan_labels(
         for o in &rec.output {
             name(
                 &o.payload_sha256,
-                format!("{}/{} {}-{} {}, retracted", o.name, o.subpkg, o.version, o.release, o.arch),
+                format!("{}/{} {}-{} {}, a record output", o.name, o.subpkg, o.version, o.release, o.arch),
             );
         }
     }
