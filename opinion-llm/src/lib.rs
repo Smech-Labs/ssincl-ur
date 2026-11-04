@@ -347,6 +347,23 @@ mod tests {
     }
 
     #[test]
+    fn adversarial_replies_yield_none_or_an_object_and_never_panic() {
+        assert_eq!(extract_json("{a} and {b}"), None);
+        assert_eq!(extract_json("```json\n{\"a\": 1}"), Some(json!({ "a": 1 })));
+        assert_eq!(extract_json("```json\n```"), None);
+        assert_eq!(extract_json("say {not json} then {\"a\": {\"b\": 1}}"), None);
+        assert_eq!(extract_json("\u{e9}{\"a\": \"\u{fffd}\"}\u{e9}"), Some(json!({ "a": "\u{fffd}" })));
+        assert_eq!(extract_json(&String::from_utf8_lossy(b"\xff{\"a\": 1}\xfe")), Some(json!({ "a": 1 })));
+        assert_eq!(extract_json("{"), None);
+        assert_eq!(extract_json(""), None);
+        for envelope in [json!([1]), json!("x"), json!(null), json!({ "modelUsage": [1], "structured_output": 3 })] {
+            assert!(claude_reply(&envelope, None).is_err(), "{envelope}");
+        }
+        let odd = json!({ "modelUsage": { "m": "x", "n": { "outputTokens": "9" } }, "structured_output": {} });
+        assert!(claude_reply(&odd, None).is_ok());
+    }
+
+    #[test]
     fn a_claude_envelope_credits_the_model_that_wrote_most_of_the_output() {
         let env = |usage: Value| json!({ "is_error": false, "modelUsage": usage, "structured_output": { "x": 1 } });
         let two = env(json!({ "claude-haiku-4": { "outputTokens": 40 }, "claude-opus-5-5": { "outputTokens": 900 } }));
