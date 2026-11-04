@@ -142,6 +142,8 @@ fn build_in(
     for d in [&sysroot, &sysroot_state, &build_root, &cache_root] {
         std::fs::create_dir_all(d).map_err(io(d))?;
     }
+    // Before fetching: a concurrent build's trim then takes older entries first.
+    mark_sources_used(&cache_root, tree.recipe.sources.sources.iter().map(|s| s.sha256.as_str()));
     let probes = autobuilder_probes::default_probes();
 
     let p = verbose::phase("detect probe");
@@ -276,14 +278,7 @@ fn build_in(
 /// never the build.
 fn keep_downloads_in_budget(tree: &UpstreamTree, budget: u64) {
     let sources = cache::sources_dir();
-    for s in &tree.recipe.sources.sources {
-        let Ok(p) = autobuilder_core::cache_path(&sources, &s.sha256) else {
-            continue;
-        };
-        if let Some(f) = cache::open_entry(&p) {
-            cache::mark_used(&f);
-        }
-    }
+    mark_sources_used(&sources, tree.recipe.sources.sources.iter().map(|s| s.sha256.as_str()));
     let blobs = cache::build_blobs_dir();
     let (n, freed) = cache::trim_to_budget(&[&blobs, &sources], budget);
     if n > 0 {
@@ -295,6 +290,17 @@ fn keep_downloads_in_budget(tree: &UpstreamTree, budget: u64) {
                 crate::common::units::human_bytes(freed)
             ),
         );
+    }
+}
+
+fn mark_sources_used<'a>(dir: &Path, shas: impl IntoIterator<Item = &'a str>) {
+    for sha in shas {
+        let Ok(p) = autobuilder_core::cache_path(dir, sha) else {
+            continue;
+        };
+        if let Some(f) = cache::open_entry(&p) {
+            cache::mark_used(&f);
+        }
     }
 }
 
@@ -940,6 +946,21 @@ mod tests {
             replace: false,
             cache_size: 0,
         }
+    }
+
+    #[test]
+    fn marking_sources_used_bumps_cached_entries_and_skips_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha = "ab".repeat(32);
+        let p = autobuilder_core::cache_path(dir.path(), &sha).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"src").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 24 * 3600);
+        std::fs::File::options().write(true).open(&p).unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        mark_sources_used(dir.path(), [sha.as_str(), "not-a-sha", &"cd".repeat(32)]);
+        let m = std::fs::metadata(&p).unwrap().modified().unwrap();
+        assert!(m.duration_since(old).unwrap() > std::time::Duration::from_secs(3600));
     }
 
     #[test]
