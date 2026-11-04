@@ -343,7 +343,11 @@ pub fn identity_candidates(
          WHERE id_kind IN ('cna', 'cpe', 'osv') AND id_key LIKE ?1 ESCAPE '\\'",
     )?;
     for term in name_terms(source_name, urls) {
-        for row in by_term.query_map([like_pattern(&term)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        // Keys keep their separators ('gnome:gdk-pixbuf') and terms are
+        // folded ('gdkpixbuf'), so the pattern lets anything sit between
+        // letters; the fold() check below does the matching.
+        let spread = format!("%{}%", term.chars().map(String::from).collect::<Vec<_>>().join("%"));
+        for row in by_term.query_map([spread], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (kind, key) = row?;
             let Some(kind) = IdKind::parse(&kind) else { continue };
             if fold(product_of(kind, &key)) == term {

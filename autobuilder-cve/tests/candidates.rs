@@ -76,6 +76,19 @@ fn candidates_spell_the_name_and_follow_the_recipe_urls() {
 }
 
 #[test]
+fn a_name_spells_a_key_across_separators() {
+    let conn = open_in_memory().unwrap();
+    ev(&conn, "CVE-2026-1", "nvd", "cpe", "gnome:gdk-pixbuf");
+    ev(&conn, "CVE-2026-2", "osv", "osv", "pypi/typing_extensions");
+    ev(&conn, "CVE-2026-3", "nvd", "cpe", "gnome:gdk-pixbuf-extra");
+    let keys = |name: &str| -> Vec<String> {
+        identity_candidates(&conn, name, &[], 50).unwrap().into_iter().map(|c| c.key).collect()
+    };
+    assert_eq!(keys("gdk-pixbuf"), ["gnome:gdk-pixbuf"]);
+    assert_eq!(keys("python-typing-extensions"), ["pypi/typing_extensions"]);
+}
+
+#[test]
 fn decided_rows_drop_out_and_opinions_rank() {
     let conn = unbound();
     decide_identity(&conn, "unbound", IdKind::Cna, "nlnet labs/unbound", IdentityDecision::Reject, "n", "sofar")
