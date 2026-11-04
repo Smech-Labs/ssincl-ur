@@ -176,6 +176,10 @@ impl DiskImageSpec {
     pub fn installs_in_place(&self) -> bool {
         installs_in_place(&self.target, self.root)
     }
+
+    fn boot_timeout(&self) -> u32 {
+        self.guest.as_ref().map_or(guest::DEFAULT_BOOT_TIMEOUT, |g| g.boot_timeout)
+    }
 }
 
 /// The guest facts an installed disk gets: its own root PARTUUID wherever the
@@ -418,7 +422,7 @@ impl DiskImageComposer<'_, '_> {
                 label: &self.spec.root_label,
                 esp_label: &self.spec.esp_label,
                 compression: &self.spec.root_compression,
-                timeout_secs: self.spec.guest.as_ref().map_or(5, |g| g.boot_timeout),
+                timeout_secs: self.spec.boot_timeout(),
             })?;
             return Ok(self.output.clone());
         }
@@ -819,6 +823,14 @@ mod tests {
             target: ImageTarget::Device(dev.to_path_buf()),
             ..DiskImageSpec::default()
         }
+    }
+
+    #[test]
+    fn a_spec_without_a_guest_waits_as_long_as_the_default_guest() {
+        let bare = DiskImageSpec { root: RootShape::LiveIso, ..DiskImageSpec::default() };
+        let guested = DiskImageSpec { guest: Some(GuestConfig::default()), ..bare.clone() };
+        assert_eq!(bare.boot_timeout(), guested.boot_timeout());
+        assert_eq!(bare.boot_timeout(), 2);
     }
 
     #[test]

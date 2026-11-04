@@ -135,6 +135,9 @@ pub const LIVE_TEMPLATE: &str = "[\"cp\", \"{sysroot}/usr/lib/live-init/initramf
 /// token. An install overrides both.
 const PINNED_MACHINE_ID: &str = "0ec1a5d4b7f24c0e9a3b6d8f10245c37";
 
+/// Seconds the boot menu waits when the descriptor names no timeout.
+pub(crate) const DEFAULT_BOOT_TIMEOUT: u32 = 2;
+
 /// Per-image identity and policy.
 #[derive(Debug, Clone)]
 pub struct GuestConfig {
@@ -262,7 +265,7 @@ impl Default for GuestConfig {
             root_shell: "/bin/bash".into(),
             dhcp: true,
             esp_label: "ESP".into(),
-            boot_timeout: 2,
+            boot_timeout: DEFAULT_BOOT_TIMEOUT,
             boot_extra: 3,
             seed_boot_entries: true,
             root: RootShape::WritableExt4,
