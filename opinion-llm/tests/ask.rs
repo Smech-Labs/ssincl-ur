@@ -142,3 +142,20 @@ fn an_answer_to_a_prompt_it_never_read_is_an_error() {
     let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", &"x".repeat(1 << 20)).unwrap_err();
     assert!(e.contains("write prompt"), "{e}");
 }
+
+#[test]
+fn a_run_starts_in_a_private_empty_directory_that_is_removed_after() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path().display();
+    let cmd = fake(tmp.path(), "model", &format!("pwd > {d}/cwd\nls -A > {d}/ls\nstat -c %a . > {d}/mode\necho '{{}}'"));
+    ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", "p").unwrap();
+    let cwd = read(tmp.path(), "cwd");
+    let cwd = Path::new(cwd.trim());
+    assert_ne!(cwd, std::env::temp_dir(), "ran in the shared temp dir");
+    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
+        assert_eq!(cwd.parent(), Some(Path::new(&rt)), "not under the runtime dir");
+    }
+    assert_eq!(read(tmp.path(), "ls"), "", "run dir was not empty");
+    assert_eq!(read(tmp.path(), "mode").trim(), "700");
+    assert!(!cwd.exists(), "{} left behind", cwd.display());
+}

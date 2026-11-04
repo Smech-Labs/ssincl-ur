@@ -7,8 +7,11 @@
 #![forbid(unsafe_code)]
 
 use std::io::{Read as _, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -182,11 +185,44 @@ fn claude_reply(envelope: &Value, asked: Option<&str>) -> Result<Reply, String> 
     Ok(Reply { model, output, cost_usd: envelope["total_cost_usd"].as_f64() })
 }
 
+/// A fresh private directory, removed on drop. A CLAUDE.md or .claude/
+/// planted in a shared /tmp would load into the run, from the run's own
+/// directory or any parent, so the per-user runtime dir is preferred.
+struct RunDir(PathBuf);
+
+impl RunDir {
+    fn new() -> Result<Self, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(std::env::temp_dir);
+        for _ in 0..16 {
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = base.join(format!("opinion-llm.{}.{nanos}.{seq}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&p) {
+                Ok(()) => return Ok(Self(p)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("create {}: {e}", p.display())),
+            }
+        }
+        Err("no free run directory name".into())
+    }
+}
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, String> {
     let name = &argv[0];
+    let dir = RunDir::new()?;
     let mut child = Command::new(name)
         .args(&argv[1..])
-        .current_dir(std::env::temp_dir())
+        .current_dir(&dir.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
