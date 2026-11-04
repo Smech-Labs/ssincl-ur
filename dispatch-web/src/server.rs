@@ -2759,6 +2759,158 @@ mod tests {
         assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
+    fn designer_journal_with_one_closure(dir: &Path, closure: &str) -> PathBuf {
+        let p = dir.join("journal.sqlite");
+        rusqlite::Connection::open(&p)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT);
+                 INSERT INTO schema_version VALUES (16, 'x');
+                 CREATE TABLE closures (id TEXT PRIMARY KEY, name TEXT, state TEXT, created_at TEXT, updated_at TEXT, reaped_at TEXT, registry TEXT);
+                 CREATE TABLE targets (id TEXT PRIMARY KEY, closure_id TEXT, name TEXT, state TEXT,
+                                       topo_rank INTEGER NOT NULL DEFAULT 0, recipe_path TEXT,
+                                       attempts_used INTEGER NOT NULL DEFAULT 0, blocked_on TEXT,
+                                       updated_at TEXT NOT NULL DEFAULT 't0');
+                 CREATE TABLE proposals (id TEXT, target_id TEXT, winning_attempt_id TEXT, rationale TEXT, state TEXT, created_at TEXT, decided_at TEXT, decided_by TEXT, decision_note TEXT);
+                 CREATE TABLE blocks (id TEXT, target_id TEXT, closure_id TEXT, kind TEXT, summary TEXT, state TEXT, created_at TEXT);
+                 CREATE TABLE attempts (id TEXT, target_id TEXT, parent_id TEXT, run_id TEXT, job_id TEXT, verdict TEXT, budget_class TEXT, started_at TEXT, finished_at TEXT, created_at TEXT, log_path TEXT, mutation TEXT, recipe_path TEXT);
+                 INSERT INTO closures VALUES ('c1', '{closure}', 'active', 't0', 't0', NULL, 'dev');
+                 INSERT INTO targets (id, closure_id, name, state, recipe_path) VALUES ('t1', 'c1', 'zlib', 'proposed', '/no/such/cand');"
+            ))
+            .unwrap();
+        p
+    }
+
+    fn garbage_journal(dir: &Path) -> PathBuf {
+        let p = dir.join("journal.sqlite");
+        std::fs::write(&p, "this is not a sqlite database").unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn local_designer_overlays_the_closure_footprint() {
+        // The footprint cache is keyed by closure name alone: keep it unique.
+        let closure = "server-test-footprint";
+        let d = tempfile::tempdir().unwrap();
+        let journal = designer_journal_with_one_closure(d.path(), closure);
+        let closures = d.path().join("closures");
+        let meta = closures.join(closure).join("store/pkgs/zlib/lib/1.3/1/x86_64");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("pkg-meta"), "").unwrap();
+        let ld = LocalDesigner { journal_path: arc(&journal), closures_root: arc(&closures), ..Default::default() };
+        let r = serve_local_designer(State(ld)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert_eq!(v["closures"][0]["name"], closure);
+        assert_eq!(v["closures"][0]["pkgs"], 1, "closure store footprint not overlaid: {v}");
+    }
+
+    #[tokio::test]
+    async fn local_designer_and_candidates_on_a_garbage_journal_are_422() {
+        let d = tempfile::tempdir().unwrap();
+        let ld = LocalDesigner { journal_path: arc(&garbage_journal(d.path())), ..Default::default() };
+        assert_eq!(serve_local_designer(State(ld.clone())).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(serve_local_candidates(State(ld)).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn local_candidates_lists_recipe_path_targets() {
+        let d = tempfile::tempdir().unwrap();
+        let journal = designer_journal_with_one_closure(d.path(), "edit-zlib");
+        let r = serve_local_candidates(State(LocalDesigner { journal_path: arc(&journal), ..Default::default() })).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert_eq!(v["candidates"][0]["name"], "zlib");
+        assert_eq!(v["candidates"][0]["closure"], "edit-zlib");
+    }
+
+    #[tokio::test]
+    async fn local_designer_without_journal_is_404() {
+        let d = tempfile::tempdir().unwrap();
+        let none = LocalDesigner::default();
+        assert_eq!(serve_local_designer(State(none.clone())).await.status(), StatusCode::NOT_FOUND);
+        let absent = LocalDesigner { journal_path: arc(&d.path().join("journal.sqlite")), ..Default::default() };
+        assert_eq!(serve_local_candidates(State(absent)).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn soname_query(closure: Option<&str>) -> Query<SonameProvidersQuery> {
+        Query(SonameProvidersQuery { closure: closure.map(String::from) })
+    }
+
+    #[tokio::test]
+    async fn soname_providers_checks_the_closure_before_the_config() {
+        let none = LocalDesigner::default();
+        let r = serve_local_soname_providers(State(none.clone()), soname_query(None)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = serve_local_soname_providers(State(none.clone()), soname_query(Some(".."))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = serve_local_soname_providers(State(none), soname_query(Some("c1"))).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn soname_providers_of_a_closure_is_a_map() {
+        let d = tempfile::tempdir().unwrap();
+        let ld = LocalDesigner { closures_root: arc(d.path()), ..Default::default() };
+        let r = serve_local_soname_providers(State(ld), soname_query(Some("server-test-sonames"))).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let v = body_json(r).await;
+        assert_eq!(v["closure"], "server-test-sonames");
+        assert!(v["providers"].is_object(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn closure_image_routes_refuse_traversal_before_the_join() {
+        let d = tempfile::tempdir().unwrap();
+        let ld = LocalDesigner { closures_root: arc(d.path()), ..Default::default() };
+        for name in ["..", "a/b", "/etc"] {
+            let r = serve_local_closure_images(State(ld.clone()), axum::extract::Path(name.into())).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "closure {name:?}");
+            let r = serve_local_closure_image_build(State(ld.clone()), path3(name, "c", "b")).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "closure {name:?}");
+        }
+        for (c, b) in [("..", "b"), ("c", ".."), ("c", "a/b")] {
+            let r = serve_local_closure_image_build(State(ld.clone()), path3("x", c, b)).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{c:?}/{b:?}");
+        }
+        let r = serve_local_closure_images(State(ld.clone()), axum::extract::Path("x".into())).await;
+        assert_eq!(r.status(), StatusCode::OK, "a closure that composed nothing is an empty list");
+        let r = serve_local_closure_image_build(State(ld), path3("x", "c", "b")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = serve_local_closure_images(State(LocalDesigner::default()), axum::extract::Path("x".into())).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "no closures root configured");
+    }
+
+    fn search_query(q: &str, kind: Option<&str>) -> Query<SearchQuery> {
+        Query(SearchQuery { q: Some(q.into()), kind: kind.map(String::from), repo: None, limit: None, offset: None })
+    }
+
+    #[tokio::test]
+    async fn local_search_maps_each_outcome_to_its_status() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("search.sqlite");
+        let ls = || LocalSearch { db_path: arc(&db) };
+        let r = serve_local_search(State(LocalSearch { db_path: None }), search_query("zlib", None)).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "not configured");
+        let r = serve_local_search(State(ls()), search_query("zlib", None)).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "index not built");
+
+        std::fs::write(&db, "this is not a sqlite database").unwrap();
+        let r = serve_local_search(State(ls()), search_query(" ", None)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "blank query");
+        let r = serve_local_search(State(ls()), search_query("zlib", Some("bogus"))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "unknown kind");
+        let r = serve_local_search(State(ls()), search_query("zlib", None)).await;
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY, "unreadable index");
+
+        std::fs::remove_file(&db).unwrap();
+        repo_search::open_or_init(&db).unwrap();
+        let r = serve_local_search(State(ls()), search_query("zlib", None)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let log = std::fs::read_to_string(crate::search::timing_log_path(&db)).unwrap();
+        assert!(log.contains("q=zlib"), "no timing line: {log}");
+    }
+
     async fn body_json(r: Response) -> serde_json::Value {
         let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
