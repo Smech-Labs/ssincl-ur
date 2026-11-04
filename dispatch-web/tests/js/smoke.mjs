@@ -385,6 +385,11 @@ async function main() {
       { repo: "Sandcastle/Common", version: "1.3.1", release: "4", arch: "x86_64" },
     ] }] },
   ])) });
+  const twoRel = d.cvePinMap([
+    { name: "zlib", version: "1.3.1", release: "2", pinnedIn: ["Sandcastle/Common"] },
+    { name: "zlib", version: "1.3.1", release: "1", pinnedIn: ["Sandcastle/Base"] },
+  ]);
+  check(twoRel.get("zlib").get("1.3.1").join(",") === "Sandcastle/Base,Sandcastle/Common", `two releases of one version keep every pinning repo: ${twoRel.get("zlib").get("1.3.1")}`);
   check(d.cvePinState("zlib", "1.3.2", wireMap) === "pinned" && d.cvePinState("zlib", "1.3.1", wireMap) === "old", "a /local/packages pinned row reaches the pin map");
   check(d.cveIdLink("CVE-2026-1234", { source: "zlib", group: "G1" }).getAttribute("href") === "#/cve/vulns/CVE-2026-1234?source=zlib&group=G1", "a CVE id opens its record");
   const adv = d.cveAdvisoryLinks("CVE-2026-1234", ["GHSA-abcd-efgh-ijkl", "RUSTSEC-2026-0001"]).map(([, u]) => u);

@@ -13762,7 +13762,8 @@
       const streams = b.pinnedIn.filter((r) => !r.startsWith("Buildroot-"));
       if (!streams.length) continue;
       if (!pins.has(b.name)) pins.set(b.name, new Map());
-      pins.get(b.name).set(b.version, streams);
+      const m = pins.get(b.name);
+      m.set(b.version, [...new Set([...(m.get(b.version) || []), ...streams])].sort());
     }
     return pins;
   }
