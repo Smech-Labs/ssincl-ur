@@ -412,7 +412,8 @@ mod tests {
             root: "/nonexistent-dispatch-tui/repo".into(),
             ask: Ask { keep: 2, ..Default::default() },
             keys: Default::default(),
-            protected: 0,
+            protected: Default::default(),
+            topo: Default::default(),
             plan: repo_server::RetentionPlan {
                 builds: (0..builds)
                     .map(|i| repo_server::PlannedBuild {

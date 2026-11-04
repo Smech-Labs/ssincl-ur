@@ -76,7 +76,9 @@ pub struct Plan {
     /// The keys `signed_before_root` resolved to.
     pub keys: BTreeSet<String>,
     /// Payloads other repos' current builds take as inputs from this one.
-    pub protected: usize,
+    pub protected: BTreeSet<String>,
+    /// The topology the guard was read from, read again at apply.
+    pub topo: Topology,
     pub plan: repo_server::RetentionPlan,
 }
 
@@ -116,11 +118,24 @@ pub fn plan(topo: &Topology, layout: &deploy_env::Layout, repo: &str, ask: &Ask)
         None => BTreeSet::new(),
     };
     let protected = protected_inputs(topo, repo)?;
+    let plan = repo_server::Repo::open(&t.root)?.retention_plan(&policy(ask, &keys), &protected)?;
+    Ok(Plan {
+        repo: repo.to_string(),
+        root: t.root.clone(),
+        ask: ask.clone(),
+        keys,
+        protected,
+        topo: topo.clone(),
+        plan,
+    })
+}
+
+fn policy(ask: &Ask, keys: &BTreeSet<String>) -> repo_server::RetentionPolicy {
     let (budget_bytes, budget_builds) = match ask.budget {
         Budget::Bytes(b) => (Some(b), None),
         Budget::Builds(n) => (None, Some(n)),
     };
-    let policy = repo_server::RetentionPolicy {
+    repo_server::RetentionPolicy {
         signed_by: ask.signed_before_root.map(|_| keys.clone()),
         published_before: ask.before,
         without_provenance: ask.no_provenance,
@@ -128,16 +143,7 @@ pub fn plan(topo: &Topology, layout: &deploy_env::Layout, repo: &str, ask: &Ask)
         keep: ask.keep,
         budget_bytes,
         budget_builds,
-    };
-    let plan = repo_server::Repo::open(&t.root)?.retention_plan(&policy, &protected)?;
-    Ok(Plan {
-        repo: repo.to_string(),
-        root: t.root.clone(),
-        ask: ask.clone(),
-        keys,
-        protected: protected.len(),
-        plan,
-    })
+    }
 }
 
 /// Targets keys roots before `n` enroll and no root from `n` on does: the
@@ -192,12 +198,27 @@ fn protected_inputs(topo: &Topology, repo: &str) -> Result<BTreeSet<String>, Err
 }
 
 /// Evict the planned builds in one roll. The current-set guard is repo-server's,
-/// re-checked under the repo lock.
+/// re-checked under the repo lock; the cross-repo input guard is re-read here,
+/// since another repo may have published onto a planned build since the plan.
 pub fn apply(plan: &Plan, seed_path: &Path) -> Result<repo_server::EvictOutcome, Error> {
     let signer = retract::signer(seed_path)?;
     retract::enrolled(&plan.root.join("metadata"), &signer)?;
+    let repo = repo_server::Repo::open(&plan.root)?;
+    let fresh = protected_inputs(&plan.topo, &plan.repo)?;
+    if !fresh.is_subset(&plan.protected) {
+        let now = repo.retention_plan(&policy(&plan.ask, &plan.keys), &fresh)?;
+        let still: BTreeSet<&repo_server::BuildId> = now.builds.iter().map(|b| &b.build).collect();
+        let held: Vec<String> =
+            plan.plan.builds.iter().filter(|b| !still.contains(&b.build)).map(|b| b.build.to_string()).collect();
+        if !held.is_empty() {
+            return Err(Error::refused(format!(
+                "since the plan, another repo's current build took an input from {}; nothing evicted. Plan again.",
+                held.join(", ")
+            )));
+        }
+    }
     let builds: Vec<repo_server::BuildId> = plan.plan.builds.iter().map(|b| b.build.clone()).collect();
-    Ok(repo_server::Repo::open(&plan.root)?.evict(&signer, &builds)?)
+    Ok(repo.evict(&signer, &builds)?)
 }
 
 #[cfg(test)]

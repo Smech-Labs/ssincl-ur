@@ -202,7 +202,7 @@ fn the_retired_key_selects_what_another_repo_does_not_build_on() {
     assert_eq!(p.keys.len(), 1, "only the root-1 key retired");
     assert_eq!(names(&p), ["a 1-2"], "a 1-1 is an input of Common's current app");
     assert_eq!((p.plan.matched, p.plan.kept_protected), (2, 1));
-    assert_eq!(p.protected, 1);
+    assert_eq!(p.protected.len(), 1);
     assert_eq!(p.plan.frees_bytes, 3);
 }
 
@@ -235,6 +235,22 @@ fn apply_evicts_in_one_roll_and_gc_frees_the_payload() {
     assert!(!blob("a-2").exists());
     assert!(blob("a-1").is_file() && blob("a-3").is_file());
     assert!(fx.base.join("pkgs/a/bin/1/2/x86_64/pkg-meta").is_file());
+}
+
+#[test]
+fn an_input_taken_after_the_plan_is_refused_at_apply() {
+    let fx = fixture();
+    let a = Ask { signed_before_root: Some(2), ..ask() };
+    let p = retain::plan(&fx.topo, &fx.layout, BASE, &a).unwrap();
+    assert_eq!(names(&p), ["a 1-2"]);
+
+    let common_root = fx.dir.path().join("repos").join(COMMON);
+    attest(&common_root, "app", 1, &[(BASE, &sha256_hex(b"a-1")), (BASE, &sha256_hex(b"a-2"))]);
+
+    let m = refused(retain::apply(&p, &fx.seed).unwrap_err());
+    assert!(m.contains("a 1-2") && m.contains("Plan again"), "{m}");
+    let archive = std::fs::read_to_string(fx.base.join(repo_server::ARCHIVE_FILE)).unwrap();
+    assert!(!archive.contains("evicted"));
 }
 
 #[test]

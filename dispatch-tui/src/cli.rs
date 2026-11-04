@@ -1379,7 +1379,7 @@ fn print_retain_plan(plan: &retain::Plan, all: bool, io: &mut Io) {
         p.kept_newest,
         ask.keep,
         p.kept_protected,
-        plan.protected
+        plan.protected.len()
     );
     if p.already_evicted > 0 {
         outln!(io, "  {} build(s) already evicted", p.already_evicted);
