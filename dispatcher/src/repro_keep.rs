@@ -97,6 +97,11 @@ fn copy_out(tree: &Path, path: &str, dest: &Path) -> io::Result<u64> {
 /// drops the largest files rather than the most of them; a pair is kept
 /// whole or not at all. Returns the index it wrote.
 pub fn keep(dest: &Path, trees: [&Path; 2], diverged: &[DivergedFile]) -> io::Result<Value> {
+    keep_capped(dest, trees, diverged, [FILE_MAX, TOTAL_MAX])
+}
+
+fn keep_capped(dest: &Path, trees: [&Path; 2], diverged: &[DivergedFile], caps: [u64; 2]) -> io::Result<Value> {
+    let [file_max, total_max] = caps;
     match std::fs::remove_dir_all(dest) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -134,10 +139,10 @@ pub fn keep(dest: &Path, trees: [&Path; 2], diverged: &[DivergedFile]) -> io::Re
         let wanted: u64 = sizes.iter().flatten().sum();
         let refusal = if sizes.iter().all(Option::is_none) {
             None // nothing but symlinks and dirs: the index says it all
-        } else if sizes.iter().flatten().any(|&n| n > FILE_MAX) {
-            Some(format!("larger than the {} MiB a file may keep", FILE_MAX >> 20))
-        } else if kept_bytes + wanted > TOTAL_MAX {
-            Some(format!("the job's {} MiB of kept files was used up", TOTAL_MAX >> 20))
+        } else if sizes.iter().flatten().any(|&n| n > file_max) {
+            Some(format!("larger than the {} MiB a file may keep", file_max >> 20))
+        } else if kept_bytes + wanted > total_max {
+            Some(format!("the job's {} MiB of kept files was used up", total_max >> 20))
         } else {
             None
         };
@@ -179,8 +184,8 @@ pub fn keep(dest: &Path, trees: [&Path; 2], diverged: &[DivergedFile]) -> io::Re
         "files": rows,
         "kept_bytes": kept_bytes,
         "not_kept": not_kept,
-        "file_max": FILE_MAX,
-        "total_max": TOTAL_MAX,
+        "file_max": file_max,
+        "total_max": total_max,
     });
     let tmp = dest.join(format!("{INDEX}.tmp"));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&index).map_err(io::Error::other)?)?;
@@ -257,6 +262,32 @@ mod tests {
         assert!(!dest.join("2/big").exists());
         assert!(!dest.join("1/stale").exists());
         assert_eq!(index["not_kept"], 2);
+    }
+
+    #[test]
+    fn the_job_cap_keeps_the_smallest_pairs_and_drops_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dest) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("k"));
+        let mut d = Vec::new();
+        for (path, n) in [("/d", 4usize), ("/a", 1), ("/c", 3), ("/b", 2)] {
+            put(&a, path, &vec![b'1'; n]);
+            put(&b, path, &vec![b'2'; n]);
+            d.push(diverged(path, Some(reg(path, n as u64)), Some(reg(path, n as u64))));
+        }
+        let index = keep_capped(&dest, [&a, &b], &d, [FILE_MAX, 10]).unwrap();
+        let rows = &index["files"];
+        for (i, kept) in [(1, true), (3, true), (2, false), (0, false)] {
+            for side in ["first", "second"] {
+                assert_eq!(rows[i][side]["kept"], kept, "{}", rows[i]);
+            }
+            if !kept {
+                assert!(rows[i]["first"]["note"].as_str().unwrap().contains("used up"), "{}", rows[i]);
+                assert!(!dest.join("1").join(&rows[i]["path"].as_str().unwrap()[1..]).exists());
+            }
+        }
+        assert_eq!(index["kept_bytes"], 6);
+        assert_eq!(index["not_kept"], 4);
+        assert_eq!(index["total_max"], 10);
     }
 
     #[test]
