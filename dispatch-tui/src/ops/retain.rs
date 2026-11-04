@@ -236,7 +236,8 @@ mod tests {
         assert_eq!(parse_budget("512M").unwrap(), Budget::Bytes(512 << 20));
         assert_eq!(parse_budget("1T").unwrap(), Budget::Bytes(1 << 40));
         assert_eq!(parse_budget("200builds").unwrap(), Budget::Builds(200));
-        for bad in ["", "G", "0G", "50", "50g", "-1G", "0builds", "xbuilds"] {
+        assert_eq!(parse_budget("17179869183G").unwrap(), Budget::Bytes(17179869183 << 30));
+        for bad in ["", "G", "0G", "50", "50g", "-1G", "0builds", "xbuilds", "17179869184G", "16777216T", "18446744073709551615M", "\u{e9}G"] {
             assert!(parse_budget(bad).is_err(), "{bad}");
         }
     }
@@ -245,7 +246,7 @@ mod tests {
     fn dates_are_utc_midnight() {
         let t = parse_date("2026-09-01").unwrap();
         assert_eq!(pkg_tuf::format_expires(t), "2026-09-01T00:00:00Z");
-        for bad in ["2026-9-1", "2026/09/01", "2026-13-01", "yesterday"] {
+        for bad in ["2026-9-1", "2026/09/01", "2026-13-01", "yesterday", "2026-09-\u{e9}", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"] {
             assert!(parse_date(bad).is_err(), "{bad}");
         }
     }
