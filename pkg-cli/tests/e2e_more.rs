@@ -235,6 +235,34 @@ fn verify_sig_rejects_bad_signature() {
 }
 
 #[test]
+fn verify_sig_reports_json_and_names_an_off_curve_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (pk, sk) = pkg_sign::generate();
+    let mut m = fixture_manifest("libfoo", "1.0.0");
+    m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+    m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+    let path = write_manifest(tmp.path(), &m);
+    let out = run(&["--json", "verify-sig", path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["public_key"], m.signature.public_key);
+
+    // Well-formed hex the manifest parser accepts, but no curve point.
+    let off_curve = (0u8..=255)
+        .map(|b| format!("{b:02x}").repeat(32))
+        .find(|k| pkg_sign::decode_pubkey(k).is_err())
+        .unwrap();
+    let mut bad = m.clone();
+    bad.signature.public_key = off_curve;
+    let path = write_manifest(tmp.path(), &bad);
+    let out = run(&["verify-sig", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("decode public_key"), "{err}");
+}
+
+#[test]
 fn search_subpkg_match() {
     let tmp = tempfile::tempdir().unwrap();
     let mut m = fixture_manifest("libfoo", "1.0.0");
