@@ -159,7 +159,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -378,6 +378,14 @@ async function main() {
   const brMap = Object.assign(new Map(), { pins: brPins });
   check(d.cvePinState("libxml2", "2.15.4", brMap) === "pinned" && d.cvePinState("libxml2", "2.15.3", brMap) === "old", "a buildroot pin is not a current version");
   check(d.cvePinState("gcc", "15.2", brMap) === null, "a buildroot-only pin has no pin state");
+  // The wire key is VersionView.pinned (packages.rs asserts "pinned":true).
+  const wireMap = Object.assign(new Map(), { pins: d.cvePinMap(d.flattenBuilds([
+    { name: "zlib", subpackages: [{ name: "lib", versions: [
+      { repo: "Sandcastle/Common", version: "1.3.2", release: "1", arch: "x86_64", pinned: true },
+      { repo: "Sandcastle/Common", version: "1.3.1", release: "4", arch: "x86_64" },
+    ] }] },
+  ])) });
+  check(d.cvePinState("zlib", "1.3.2", wireMap) === "pinned" && d.cvePinState("zlib", "1.3.1", wireMap) === "old", "a /local/packages pinned row reaches the pin map");
   check(d.cveIdLink("CVE-2026-1234", { source: "zlib", group: "G1" }).getAttribute("href") === "#/cve/vulns/CVE-2026-1234?source=zlib&group=G1", "a CVE id opens its record");
   const adv = d.cveAdvisoryLinks("CVE-2026-1234", ["GHSA-abcd-efgh-ijkl", "RUSTSEC-2026-0001"]).map(([, u]) => u);
   check(adv[0] === "https://nvd.nist.gov/vuln/detail/CVE-2026-1234" && adv.includes("https://github.com/advisories/GHSA-abcd-efgh-ijkl") && adv.includes("https://rustsec.org/advisories/RUSTSEC-2026-0001.html"), `advisory links: ${adv.join(" ")}`);
