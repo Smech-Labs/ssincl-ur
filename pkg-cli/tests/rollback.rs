@@ -245,6 +245,22 @@ fn rolling_back_a_rollback_drops_its_pins() {
 }
 
 #[test]
+fn an_undone_pins_file_that_cannot_be_removed_only_warns() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    w.rollback(None, false).unwrap();
+    assert!(w.pins_d.join(".lock").is_file());
+    std::fs::set_permissions(&w.pins_d, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = w.rollback(Some(2), true);
+    std::fs::set_permissions(&w.pins_d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.expect("a leftover undone pins file is cleanup, not a failure");
+    assert_eq!(w.version_of("up").as_deref(), Some("2.0"));
+    assert!(w.pins_d.join("rollback-3.toml").is_file());
+    let out = w.pkg(&["--json", "upgrade", "--dry-run"]);
+    assert!(stderr(&out).contains("undone by rollback #4"), "{}", stderr(&out));
+}
+
+#[test]
 fn a_transient_rollback_pins_nothing() {
     let w = World::new();
     w.rollback(None, true).unwrap();
