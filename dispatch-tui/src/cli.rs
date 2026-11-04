@@ -669,11 +669,10 @@ fn verify(layout: &deploy_env::Layout, rest: &[String], io: &mut Io) -> ExitCode
 
     let c = &report.counts;
     outln!(io, 
-        "\n{} roots, {} manifests ({} hash-pinned, {} evicted), {} payloads, {}, {} files, in {:.1}s",
+        "\n{} roots, {} manifests ({}), {} payloads, {}, {} files, in {:.1}s",
         c.roots,
         c.manifests,
-        c.pinned,
-        c.evicted,
+        c.pinned_note(),
         c.payloads,
         human(c.payload_bytes),
         c.files,

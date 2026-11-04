@@ -461,12 +461,11 @@ impl Verify {
                 ));
                 out.push_str(&term::line(
                     &format!(
-                        "{}{} roots, {} manifests ({} hash-pinned, {} evicted), {} payloads, {}, {} files",
+                        "{}{} roots, {} manifests ({}), {} payloads, {}, {} files",
                         term::DIM,
                         c.roots,
                         c.manifests,
-                        c.pinned,
-                        c.evicted,
+                        c.pinned_note(),
                         c.payloads,
                         human(c.payload_bytes),
                         c.files

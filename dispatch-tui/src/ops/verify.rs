@@ -130,6 +130,15 @@ pub struct Counts {
 }
 
 impl Counts {
+    /// `N hash-pinned`, with the evicted figure when there is one: a sweep of
+    /// the current pins only never sees an evicted build, so 0 would mislead.
+    pub fn pinned_note(&self) -> String {
+        match self.evicted {
+            0 => format!("{} hash-pinned", self.pinned),
+            n => format!("{} hash-pinned, {n} evicted", self.pinned),
+        }
+    }
+
     fn add(&mut self, o: &Counts) {
         self.roots += o.roots;
         self.manifests += o.manifests;
@@ -372,7 +381,7 @@ fn verify_repo(
                 .to_string(),
         });
     }
-    let manifests = collect_manifests(
+    let (manifests, evicted) = collect_manifests(
         &repo.root,
         &verified.targets,
         opts.breadth,
@@ -416,6 +425,7 @@ fn verify_repo(
     verify_payloads(
         &repo.root,
         &manifests,
+        evicted.as_ref(),
         &repo.name,
         opts.contents,
         &mut findings,
@@ -792,6 +802,9 @@ fn targets_keys(root: &pkg_tuf::Root) -> Vec<String> {
         .collect()
 }
 
+/// The pkg-meta keys archive.json marks evicted; `None` when it will not read.
+type Evicted = Option<BTreeSet<String>>;
+
 struct Scoped {
     /// Repo-relative path of the pkg-meta.
     key: String,
@@ -811,7 +824,7 @@ fn collect_manifests(
     counts: &mut Counts,
     missing: &mut Vec<String>,
     on: &mut dyn FnMut(Event),
-) -> Vec<Scoped> {
+) -> (Vec<Scoped>, Evicted) {
     // The signed targets are the current pins, and every one carries a hash
     // pin, so this half is verified against the metadata rather than against
     // itself.
@@ -856,6 +869,19 @@ fn collect_manifests(
         }
     }
 
+    let evicted = match crate::ops::retract::evicted_keys(root_dir) {
+        Ok(e) => Some(e),
+        Err(e) => {
+            findings.push(Finding {
+                repo: repo.to_string(),
+                stage: Stage::Manifests,
+                subject: ARCHIVE_KEY.to_string(),
+                detail: format!("will not read, so no build here is known to be evicted: {e}"),
+            });
+            None
+        }
+    };
+
     let total = keys.len() as u64;
     let mut out = Vec::with_capacity(keys.len());
     for (done, (key, pin)) in keys.into_iter().enumerate() {
@@ -898,6 +924,9 @@ fn collect_manifests(
         if check_signature(&manifest, &key, repo, trust, pin.is_some(), findings) {
             counts.before_anchor += 1;
         }
+        if evicted.as_ref().is_some_and(|e| e.contains(&key)) {
+            counts.evicted += 1;
+        }
         out.push(Scoped {
             key,
             pinned: pin.is_some(),
@@ -905,7 +934,7 @@ fn collect_manifests(
         });
     }
     on(Event::Progress { done: total, total });
-    out
+    (out, evicted)
 }
 
 /// The targets keys a client here trusts, and the wider set the whole chain
@@ -1092,6 +1121,7 @@ fn check_pin(
 fn verify_payloads(
     root_dir: &Path,
     manifests: &[Scoped],
+    evicted: Option<&BTreeSet<String>>,
     repo: &str,
     contents: bool,
     findings: &mut Vec<Finding>,
@@ -1100,11 +1130,9 @@ fn verify_payloads(
 ) {
     // One blob may back many manifests -- Sandcastle/Base has 20k manifests
     // over 6k blobs -- so hash each once, then hold every owner to it.
-    let evicted = crate::ops::retract::evicted_keys(root_dir).unwrap_or_default();
     let mut want: BTreeMap<&str, Vec<&Scoped>> = BTreeMap::new();
     for s in manifests {
-        if evicted.contains(&s.key) {
-            counts.evicted += 1;
+        if evicted.is_some_and(|e| e.contains(&s.key)) {
             continue;
         }
         want.entry(s.manifest.payload.sha256.as_str()).or_default().push(s);
@@ -1119,6 +1147,10 @@ fn verify_payloads(
         let path = blob_path(root_dir, sha);
         let (got, len) = match hash_file(&path) {
             Ok(h) => h,
+            // Any superseded build may be evicted; the archive.json finding names the cause.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && evicted.is_none() && owners.iter().all(|o| !o.pinned) => {
+                continue;
+            }
             Err(e) => {
                 findings.push(Finding {
                     repo: repo.to_string(),

@@ -590,6 +590,31 @@ fn an_evicted_build_needs_no_payload() {
     let report = repo.verify(Options::full());
     assert!(report.clean(), "{:?}", details(&report));
     assert_eq!(report.repos[0].counts.evicted, 1);
+    assert_eq!(report.repos[0].counts.pinned_note(), "1 hash-pinned, 1 evicted");
+
+    let manifests_only = Options { depth: verify::Stage::Manifests, ..Options::full() };
+    assert_eq!(repo.verify(manifests_only).repos[0].counts.evicted, 1);
+    assert_eq!(repo.verify(Options::quick()).repos[0].counts.pinned_note(), "1 hash-pinned");
+}
+
+#[test]
+fn an_unreadable_archive_is_one_finding_not_every_superseded_payload_missing() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let (old, _) = repo.publish("zstd", b"zstd binary", repo.seed);
+    let new = repo.publish("xz", b"xz binary", repo.seed);
+    let archive = b"{not json".to_vec();
+    std::fs::write(repo.root.join("metadata/archive.json"), &archive).unwrap();
+    std::fs::remove_file(repo.blob(&repo.manifest(&old).payload.sha256)).unwrap();
+    repo.roll(vec![new.clone(), ("metadata/archive.json".to_string(), archive)]);
+
+    let d = details(&repo.verify(Options::full()));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].starts_with("Manifests|metadata/archive.json|will not read"), "{d:?}");
+
+    std::fs::remove_file(repo.blob(&repo.manifest(&new.0).payload.sha256)).unwrap();
+    let d = details(&repo.verify(Options::full()));
+    assert!(d.iter().any(|f| f.starts_with("Payloads|") && f.contains("is not on disk")), "{d:?}");
 }
 
 /// An anchor advanced past a clerk: every client installing it refuses
