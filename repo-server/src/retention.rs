@@ -11,7 +11,7 @@ use pkg_format::provenance::Record;
 use crate::{
     ARCHIVE_FILE, Error, Repo, archive_bytes, check_path_component, commit_targets,
     current_hashes, ensure_signer_enrolled, load_archive, load_current, lock_repo,
-    read_targets_or_init, walk_pkg_metas, write_pinned,
+    read_targets_or_init, restart_payload_clock, walk_pkg_metas, write_pinned,
 };
 
 /// One build: every subpackage of `name` `version`-`release`, on every arch.
@@ -151,20 +151,9 @@ impl Repo {
         write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
         commit_targets(root, signer, targets, &current, &previous_current, self.freshness)?;
 
-        // gc ages an orphan by mtime, so a payload published long ago would
-        // reap at once while a client reading the previous chain still names
-        // it. Restart its clock, as a retraction does; best effort.
         let now = SystemTime::now();
         for key in &out.evicted_keys {
-            if let Some(blob) = std::fs::read(root.join(key))
-                .ok()
-                .and_then(|b| pkg_format::parse(&b).ok())
-                .and_then(|m| repo_layout::data_path(root, &m.payload.sha256).ok())
-            {
-                if let Ok(f) = std::fs::File::options().write(true).open(&blob) {
-                    let _ = f.set_modified(now);
-                }
-            }
+            restart_payload_clock(root, key, now);
         }
         Ok(out)
     }

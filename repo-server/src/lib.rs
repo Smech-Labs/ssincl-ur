@@ -977,18 +977,7 @@ impl Repo {
         let now = SystemTime::now();
         for key in &matching {
             let path = root.join(key);
-            // gc ages an orphan by mtime, so a payload published long ago would
-            // reap at once while the superseded chain still names it. Restart
-            // its clock, as a roll does for the chain; best effort, never fatal.
-            if let Some(blob) = std::fs::read(&path)
-                .ok()
-                .and_then(|b| pkg_format::parse(&b).ok())
-                .and_then(|m| repo_layout::data_path(root, &m.payload.sha256).ok())
-            {
-                if let Ok(f) = std::fs::File::options().write(true).open(&blob) {
-                    let _ = f.set_modified(now);
-                }
-            }
+            restart_payload_clock(root, key, now);
             if path.exists() {
                 std::fs::remove_file(&path).map_err(|source| Error::Io {
                     path: path.clone(),
@@ -1392,6 +1381,20 @@ fn check_enrolled(root: &Root, signer: &pkg_tuf::Signer) -> Result<(), Error> {
 
 /// [`ensure_signer_enrolled`] once the repo has a root; a fresh repo has
 /// nothing to check against and the roll bootstraps one.
+/// gc ages an orphan by mtime, so a payload published long ago would reap at
+/// once while a client reading the previous chain still names it; best effort.
+fn restart_payload_clock(root: &Path, key: &str, now: SystemTime) {
+    if let Some(blob) = std::fs::read(root.join(key))
+        .ok()
+        .and_then(|b| pkg_format::parse(&b).ok())
+        .and_then(|m| repo_layout::data_path(root, &m.payload.sha256).ok())
+    {
+        if let Ok(f) = std::fs::File::options().write(true).open(&blob) {
+            let _ = f.set_modified(now);
+        }
+    }
+}
+
 fn ensure_signer_enrolled_if_rooted(root: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     if meta_dir.join("1.root.json").exists() {
