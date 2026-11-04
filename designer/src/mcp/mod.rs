@@ -272,7 +272,10 @@ pub(crate) fn for_each_item(
     let Some(items) = args.get(many) else {
         return f(args);
     };
-    let items = items.as_array().ok_or_else(|| format!("{many} must be an array of strings"))?;
+    let items = items
+        .as_array()
+        .filter(|a| a.iter().all(Value::is_string))
+        .ok_or_else(|| format!("{many} must be an array of strings"))?;
     if args.get(one).is_some() {
         return Err(format!("give {one} or {many}, not both"));
     }
@@ -292,7 +295,9 @@ pub(crate) fn for_each_item(
                 if let Some(state) = v.get("target").and_then(|t| t.get("state")).cloned() {
                     v["target"] = state;
                 }
-                v[one] = item.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert(one.into(), item.clone());
+                }
                 done.push(v);
             }
             Err(e) => failed.push(json!({ one: item, "error": e })),
@@ -374,6 +379,16 @@ mod tests {
     use mcp_stdio::{METHOD_NOT_FOUND as JSONRPC_METHOD_NOT_FOUND, PARSE_ERROR as JSONRPC_PARSE_ERROR};
 
     use crate::mcp::test_support::*;
+
+    #[test]
+    fn for_each_item_takes_only_strings_and_any_shape_of_answer() {
+        let err = for_each_item(&json!({ "ids": [1] }), "id", "ids", |_| Ok(json!({}))).unwrap_err();
+        assert_eq!(err, "ids must be an array of strings");
+        let v = for_each_item(&json!({ "ids": ["a"] }), "id", "ids", |_| Ok(json!(true))).unwrap();
+        assert_eq!((v["done"].clone(), v["results"].clone()), (json!(1), json!([true])));
+        let v = for_each_item(&json!({ "ids": ["a"] }), "id", "ids", |_| Ok(json!({ "ok": 1 }))).unwrap();
+        assert_eq!(v["results"], json!([{ "ok": 1, "id": "a" }]));
+    }
 
     #[test]
     fn an_empty_method_string_is_an_invalid_request_not_an_unknown_method() {
