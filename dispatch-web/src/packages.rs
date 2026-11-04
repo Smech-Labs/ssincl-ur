@@ -775,6 +775,31 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
     }
 
     #[test]
+    fn read_pins_takes_string_releases_and_drops_malformed_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(read_pins(&tmp.path().join("absent")).is_empty(), "a missing metadata dir pins nothing");
+        std::fs::write(
+            tmp.path().join("pins.json"),
+            r#"{"pins":{
+                "a":{"version":"1.0","release":3},
+                "b":{"version":"2.0","release":"3"},
+                "c":{"release":1},
+                "d":{"version":"4.0"},
+                "e":{"version":"5.0","release":true},
+                "f":{"version":6,"release":1}
+            }}"#,
+        )
+        .unwrap();
+        let pins = read_pins(tmp.path());
+        let want: BTreeMap<String, (String, String)> = [
+            ("a".to_string(), ("1.0".to_string(), "3".to_string())),
+            ("b".to_string(), ("2.0".to_string(), "3".to_string())),
+        ]
+        .into();
+        assert_eq!(pins, want);
+    }
+
+    #[test]
     fn skips_non_pkgs_targets() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
