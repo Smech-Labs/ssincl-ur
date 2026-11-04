@@ -299,8 +299,9 @@ impl Retain {
                     w,
                 ));
                 out.push_str(&dim(&format!(
-                    "gc frees {} once the 24h min-age has passed: dispatch-tui gc {} --yes",
+                    "gc frees {} once the {}h min-age has passed: dispatch-tui gc {} --yes",
                     super::verify::human(plan.plan.frees_bytes),
+                    crate::ops::gc::DEFAULT_MIN_AGE.as_secs() / 3600,
                     plan.repo
                 )));
             }
@@ -580,6 +581,8 @@ mod tests {
         settle(&mut t);
         assert!(matches!(t.run, Run::Evicted { keys: 1, .. }), "{}", frame(&t));
         assert!(frame(&t).contains("1 pkg-meta key(s) of 1 build(s) evicted in Sandcastle-Base"));
+        let hours = crate::ops::gc::DEFAULT_MIN_AGE.as_secs() / 3600;
+        assert!(frame(&t).contains(&format!("once the {hours}h min-age has passed")), "{}", frame(&t));
     }
 
     #[test]
