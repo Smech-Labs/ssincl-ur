@@ -1620,3 +1620,72 @@ args = ["-c", "echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured;
     assert_eq!(r.status, autobuilder_core::CheckStatus::Ran, "{r:?}");
     assert_eq!(r.passed, 2);
 }
+
+struct GemspecProbe;
+
+impl Probe for GemspecProbe {
+    fn name(&self) -> &str {
+        "gemspec"
+    }
+    fn applies(&self, _src: &Path) -> bool {
+        true
+    }
+    fn build_plan(&self, source_tree: &Path, env: &BuildEnv) -> BuildPlan {
+        let spec = env
+            .staging
+            .join("usr/lib/ruby/gems/4.0.0/specifications/foo-1.0.gemspec");
+        BuildPlan {
+            source_tree: source_tree.to_path_buf(),
+            phases: vec![Phase::Install(
+                Command::new("/usr/bin/install")
+                    .arg("-D")
+                    .arg("-m")
+                    .arg("0644")
+                    .arg(source_tree.join("foo.gemspec").to_str().unwrap())
+                    .arg(spec.to_str().unwrap()),
+            )],
+            env: vec![("SOURCE_DATE_EPOCH".into(), "0".into())],
+            net: NetMode::None,
+            sysroot: None,
+            work_dir: None,
+        }
+    }
+}
+
+#[test]
+fn run_stamps_gem_provides_and_requires_from_a_staged_gemspec() {
+    let tmp = tempdir().unwrap();
+    let tree_root = tmp.path().join("tree");
+    let cache_root = tmp.path().join("cache");
+    fs::create_dir_all(&tree_root).unwrap();
+    let spec = b"Gem::Specification.new do |s|\n  s.name = \"foo\".freeze\n  s.version = \"1.0\".freeze\n  s.add_runtime_dependency(%q<bar>.freeze, [\"~> 2.1\".freeze])\nend\n";
+    let archive = build_simple_tar_gz(&[("foo.gemspec", spec)]);
+    let sha = plant_cache(&cache_root, &archive);
+    write_recipe_at(&tree_root, "foo", "1.0", &sha, None, "");
+
+    let probes: Vec<Box<dyn Probe>> = vec![Box::new(GemspecProbe)];
+    let tree = UpstreamTree::load(&tree_root).unwrap();
+    let config = RunConfig {
+        work_root: tmp.path().join("work"),
+        cache_root,
+        scratch_base: None,
+        sysroot: None,
+        identity_hint: None,
+        closure_manifests: Vec::new(),
+        seccomp: autobuilder_core::SeccompDenyAction::Fatal,
+        strip: autobuilder_core::StripPolicy::Off,
+        license_reference_dir: None,
+        cve_journal_path: None,
+    };
+
+    let result = run(&tree, &probes, &config, None).expect("run should succeed");
+    let foo = pkg_format::Capability::new(pkg_format::Namespace::new("gem").unwrap(), "foo");
+    let bar = pkg_format::Capability::new(pkg_format::Namespace::new("gem").unwrap(), "bar");
+    let m = result
+        .manifests
+        .iter()
+        .find(|m| m.deps.provides.contains_key(&foo))
+        .unwrap_or_else(|| panic!("no manifest provides gem:foo: {:?}", result.manifests));
+    assert_eq!(m.deps.provides[&foo].abi.as_deref(), Some("1.0"));
+    assert_eq!(m.deps.requires.get(&bar).map(String::as_str), Some(">=2.1, <3"));
+}
