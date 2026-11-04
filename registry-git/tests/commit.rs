@@ -1019,3 +1019,20 @@ fn files_at_refuses_a_newline_in_a_file_name_instead_of_mispairing_blobs() {
     let err = repo.files_at(&sha, Path::new("recipes/zlib")).unwrap_err();
     assert!(err.to_string().contains("newline"), "{err}");
 }
+
+#[test]
+fn files_at_refuses_a_listed_entry_whose_blob_cannot_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("reg");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    write(&top, "recipes/zlib/recipe.toml", "v1\n");
+    git(&top, &["add", "-A"]);
+    let foreign = "1111111111111111111111111111111111111111";
+    git(&top, &["update-index", "--add", "--cacheinfo", &format!("160000,{foreign},recipes/zlib/sub")]);
+    git(&top, &["commit", "-qm", "seed"]);
+    let repo = Repo::discover(&top).unwrap().unwrap();
+    let sha = repo.history(Path::new("recipes/zlib")).unwrap()[0].clone();
+    let err = repo.files_at(&sha, Path::new("recipes/zlib")).unwrap_err();
+    assert!(err.to_string().contains("no blob read back"), "{err}");
+}
