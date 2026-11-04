@@ -172,3 +172,13 @@ fn a_flood_of_output_is_capped() {
     let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", "p").unwrap_err();
     assert!(e.contains("xxxx") && e.len() < 4096 + 200, "{} bytes", e.len());
 }
+
+#[test]
+fn a_grandchild_holding_the_output_open_cannot_outlast_the_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = fake(tmp.path(), "model", "sleep 30 &\necho '{}'");
+    let t = std::time::Instant::now();
+    let e = ask(&llm(Backend::Exec, cmd, None, 1), "S", "{}", "p").unwrap_err();
+    assert!(e.contains("timed out after 1s"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}

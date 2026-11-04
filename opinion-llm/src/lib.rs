@@ -11,6 +11,7 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -235,23 +236,25 @@ fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, Strin
     // deadline off; killing it closes the pipe and fails the write.
     let mut pipe = child.stdin.take().ok_or("no stdin")?;
     let bytes = stdin.as_bytes().to_vec();
-    let writer = std::thread::spawn(move || pipe.write_all(&bytes));
+    let writer = background(move || pipe.write_all(&bytes));
 
+    let timed_out = || format!("{name} timed out after {}s", timeout.as_secs());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{name} timed out after {}s", timeout.as_secs()));
+                return Err(timed_out());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return Err(format!("wait: {e}")),
         }
     };
-    let (stdout, over) = stdout.join().unwrap_or_default();
-    let (stderr, _) = stderr.join().unwrap_or_default();
-    let written = writer.join().unwrap_or_else(|_| Err(std::io::Error::other("writer panicked")));
+    // A grandchild can keep the pipes open after the child exits.
+    let (stdout, over) = by(deadline, stdout).ok_or_else(timed_out)?;
+    let (stderr, _) = by(deadline, stderr).ok_or_else(timed_out)?;
+    let written = by(deadline, writer).ok_or_else(timed_out)?;
     if !status.success() {
         let stderr: String = String::from_utf8_lossy(&stderr).trim().chars().take(STDERR_SHOWN).collect();
         return Err(format!("{name} exited {status}: {stderr}"));
@@ -268,13 +271,25 @@ const STDERR_SHOWN: usize = 4096;
 
 /// Up to OUTPUT_CAP bytes, and whether there was more. The rest is read
 /// and dropped so the child never blocks on a full pipe.
-fn drain<R: std::io::Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
-    std::thread::spawn(move || {
+fn drain<R: std::io::Read + Send + 'static>(mut pipe: R) -> Receiver<(Vec<u8>, bool)> {
+    background(move || {
         let mut buf = Vec::new();
         let _ = (&mut pipe).take(OUTPUT_CAP).read_to_end(&mut buf);
         let over = std::io::copy(&mut pipe, &mut std::io::sink()).is_ok_and(|n| n > 0);
         (buf, over)
     })
+}
+
+fn background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx
+}
+
+fn by<T>(deadline: Instant, rx: Receiver<T>) -> Option<T> {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok()
 }
 
 #[cfg(test)]
