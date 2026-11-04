@@ -21,7 +21,7 @@ fn closure_list_filtered(ctx: &Context<'_>, args: &Value, plan: &ReapPlanFn<'_>)
     let states = list_arg(args, "state");
     let name = super::opt_arg_string(args, "name");
     let created_by = super::opt_arg_string(args, "created_by");
-    let closures: Vec<_> = journal
+    let mut closures: Vec<_> = journal
         .list_closures()
         .map_err(|e| format!("sqlite: {e}"))?
         .into_iter()
@@ -29,6 +29,13 @@ fn closure_list_filtered(ctx: &Context<'_>, args: &Value, plan: &ReapPlanFn<'_>)
         .filter(|c| name.as_deref().is_none_or(|n| c.name.contains(n)))
         .filter(|c| created_by.as_deref().is_none_or(|u| c.created_by.as_deref() == Some(u)))
         .collect();
+    // Page before the loop so only the rows returned pay for a reap plan.
+    let total = closures.len();
+    let limit = limit_arg(args);
+    if let Some(limit) = limit {
+        closures.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        closures.truncate(limit);
+    }
     let mut counts = target_counts_by_closure(journal, None).map_err(|e| e.to_string())?;
     let mut out: Vec<Value> = Vec::with_capacity(closures.len());
     for c in &closures {
@@ -45,7 +52,10 @@ fn closure_list_filtered(ctx: &Context<'_>, args: &Value, plan: &ReapPlanFn<'_>)
         row["reclaimable_bytes"] = reclaimable;
         out.push(row);
     }
-    Ok(page("closures", out, args))
+    Ok(match limit {
+        None => json!({ "closures": out }),
+        Some(limit) => json!({ "closures": out, "total": total, "truncated": total > limit }),
+    })
 }
 
 /// A comma-separated list argument, empty when absent.
@@ -1104,6 +1114,28 @@ mod tests {
         let none = closure_list_filtered(&Context::read_only(&j), &Value::Null, &plan).unwrap();
         assert!(none["closures"].as_array().unwrap().iter().all(|r| r["reclaimable_bytes"].is_null()));
         assert_eq!(planned.borrow().len(), 1);
+    }
+
+    #[test]
+    fn closure_list_plans_only_the_rows_it_returns() {
+        let j = fresh();
+        let all = [ClosureState::Active, ClosureState::Paused];
+        for n in ["c1", "c2", "c3"] {
+            seed_closure(&j, n);
+            j.set_closure_state(n, ClosureState::Completed, &all, None).unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx_with_data_dirs(&j, crate::layout::DataDirs::at(tmp.path()));
+        let planned = std::cell::RefCell::new(Vec::new());
+        let plan = |_: &crate::layout::DataDirs, _: &Journal, name: &str| {
+            planned.borrow_mut().push(name.to_string());
+            Err(Error::Io(std::io::Error::other("no store")))
+        };
+        let v = closure_list_filtered(&ctx, &json!({ "limit": 1 }), &plan).unwrap();
+        assert_eq!((v["total"].clone(), v["truncated"].clone()), (json!(3), json!(true)));
+        let rows = v["closures"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(*planned.borrow(), [rows[0]["name"].as_str().unwrap()]);
     }
 
     #[test]
