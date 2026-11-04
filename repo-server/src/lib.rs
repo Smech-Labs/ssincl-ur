@@ -1400,11 +1400,8 @@ fn ensure_signer_enrolled_if_rooted(root: &Path, signer: &pkg_tuf::Signer) -> Re
     Ok(())
 }
 
-/// `name/subpkg/version/release/arch` -- the coordinate used to match a
-/// record `[[output]]` against a published pkg-meta.
-/// Names for the orphans gc would reap, from whatever on disk still mentions
-/// them. First found wins, most specific first: a pkg-meta (only an evicted one
-/// can name an orphan payload), then a record's outputs, then its inputs.
+/// Names for the orphans gc would reap; first found wins. Only an evicted
+/// pkg-meta can name an orphan payload, so pkg-metas go first.
 fn orphan_labels(
     manifests: &[(PathBuf, Manifest)],
     records: &[(PathBuf, pkg_format::provenance::Record)],
@@ -1452,6 +1449,8 @@ fn orphan_labels(
     out
 }
 
+/// `name/subpkg/version/release/arch` -- the coordinate used to match a
+/// record `[[output]]` against a published pkg-meta.
 fn pkg_coord(name: &str, subpkg: &str, version: &str, release: u32, arch: &str) -> String {
     format!("{name}/{subpkg}/{version}/{release}/{arch}")
 }
