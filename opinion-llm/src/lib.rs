@@ -57,10 +57,11 @@ pub struct Reply {
 impl Llm {
     /// The defaults with `UR_LLM`, `UR_LLM_CMD` and `UR_LLM_MODEL` applied.
     pub fn from_env(timeout: Duration) -> Result<Self, String> {
-        Self::from_lookup(timeout, |k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        Self::from_lookup(timeout, |k| std::env::var(k).ok())
     }
 
     fn from_lookup(timeout: Duration, var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let var = |k: &str| var(k).filter(|v| !v.is_empty());
         Ok(Self {
             backend: var("UR_LLM").map(|b| Backend::parse(&b)).transpose()?.unwrap_or(Backend::Claude),
             cmd: var("UR_LLM_CMD"),
@@ -323,6 +324,8 @@ mod tests {
 
         let none = Llm::from_lookup(Duration::from_secs(5), |_| None).unwrap();
         assert_eq!((none.backend, none.argv().unwrap()), (Backend::Claude, vec!["claude".to_string()]));
+        let empty = Llm::from_lookup(Duration::from_secs(5), |_| Some(String::new())).unwrap();
+        assert_eq!(empty, none, "an empty variable is an unset one");
         assert!(llm(Backend::Exec, None, None).argv().unwrap_err().contains("--llm-cmd"));
         assert!(llm(Backend::Exec, Some("  "), None).argv().is_err());
     }

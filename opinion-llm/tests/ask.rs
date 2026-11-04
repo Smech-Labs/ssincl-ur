@@ -182,3 +182,11 @@ fn a_grandchild_holding_the_output_open_cannot_outlast_the_timeout() {
     assert!(e.contains("timed out after 1s"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
 }
+
+#[test]
+fn a_claude_error_envelope_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake(tmp.path(), "claude", r#"echo '{"is_error":true,"result":"rate limited"}'"#);
+    let e = ask(&llm(Backend::Claude, claude, None, 30), "S", "{}", "p").unwrap_err();
+    assert!(e.contains("claude reported an error") && e.contains("rate limited"), "{e}");
+}
