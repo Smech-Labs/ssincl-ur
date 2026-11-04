@@ -58,4 +58,12 @@ mod tests {
         assert!(!set(&[("metadata.gz", true), ("data.tar.gz", true), ("x/a.sig", true)]));
         assert!(!set(&[("./metadata.gz", true), ("./data.tar.gz", true)]));
     }
+
+    // Pinned as accepted: designer's scan sees members one at a time and cannot count repeats.
+    #[test]
+    fn repeats_and_a_bare_sig_are_still_gems() {
+        assert!(set(&[("metadata.gz", true), ("metadata.gz", true), ("data.tar.gz", true)]));
+        assert!(set(&[("metadata.gz", true), ("data.tar.gz", true), ("data.tar.gz", true)]));
+        assert!(set(&[("metadata.gz", true), ("data.tar.gz", true), (".sig", true)]));
+    }
 }
