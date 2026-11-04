@@ -144,7 +144,10 @@ fn constraint(rest: &str) -> String {
     atoms.map(|a| a.join(", ")).unwrap_or_default()
 }
 
-/// One rubygems requirement as pkg atoms; `>= 0` is no atom at all.
+/// One rubygems requirement as pkg atoms. rpmvercmp orders `1.2.0` above
+/// `1.2` and `4.0.0.pre` above `4.0.0`, where rubygems does neither, so a
+/// lower bound becomes `>=` its numeric floor and `<`, `<=`, `!=` become no
+/// atom: each is looser than rubygems, never stricter.
 fn requirement(req: &str) -> Option<Vec<String>> {
     let (op, version) = ["~>", ">=", "<=", "!=", ">", "<", "="]
         .iter()
@@ -153,11 +156,27 @@ fn requirement(req: &str) -> Option<Vec<String>> {
     if !is_gem_name(version) || !version.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
+    let lower = || floor(version).map(|f| format!(">={f}"));
     Some(match op {
-        ">=" if version.split('.').all(|s| s == "0") => vec![],
-        "~>" => vec![format!(">={version}"), format!("<{}", bump(version)?)],
-        _ => vec![format!("{op}{version}")],
+        "<" | "<=" | "!=" => vec![],
+        "~>" => lower()
+            .into_iter()
+            .chain([format!("<{}", bump(version)?)])
+            .collect(),
+        _ => lower().into_iter().collect(),
     })
+}
+
+/// The leading numeric segments without trailing zeros; `None` for zero.
+fn floor(version: &str) -> Option<String> {
+    let mut segs: Vec<&str> = version
+        .split('.')
+        .take_while(|s| s.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    while segs.last().is_some_and(|s| s.chars().all(|c| c == '0')) {
+        segs.pop();
+    }
+    (!segs.is_empty()).then(|| segs.join("."))
 }
 
 /// `Gem::Version#bump`: drop any prerelease tail and the last segment
@@ -337,8 +356,8 @@ end
                 .map(|(d, c)| (d.as_str(), c.as_str()))
                 .collect::<Vec<_>>(),
             [
-                ("pp", ">=0.6.0"),
-                ("rdoc", ">=4.0.0"),
+                ("pp", ">=0.6"),
+                ("rdoc", ">=4"),
                 ("reline", ">=0.4.2")
             ]
         );
@@ -403,8 +422,8 @@ end
         assert_eq!(
             requires(&ms[0]),
             [
-                ("gem:pp".into(), ">=0.6.0".into()),
-                ("gem:rdoc".into(), ">=4.0.0".into()),
+                ("gem:pp".into(), ">=0.6".into()),
+                ("gem:rdoc".into(), ">=4".into()),
                 ("gem:reline".into(), ">=0.4.2".into()),
             ]
         );
@@ -470,19 +489,18 @@ end
         let c = |reqs: &str| constraint(&format!(".freeze, [{reqs}])"));
         assert_eq!(c(r#"">= 0".freeze"#), "");
         assert_eq!(c(r#"">= 0.0".freeze"#), "");
-        assert_eq!(c(r#""~> 2.0".freeze"#), ">=2.0, <3");
+        assert_eq!(c(r#""~> 2.0".freeze"#), ">=2, <3");
         assert_eq!(c(r#""~> 2.0.1".freeze"#), ">=2.0.1, <2.1");
         assert_eq!(c(r#""~> 2".freeze"#), ">=2, <3");
-        assert_eq!(c(r#""~> 1.0.0.beta".freeze"#), ">=1.0.0.beta, <1.1");
+        assert_eq!(c(r#""~> 0.1".freeze"#), ">=0.1, <1");
+        assert_eq!(c(r#""~> 0.0".freeze"#), "<1");
+        assert_eq!(c(r#""~> 1.0.0.beta".freeze"#), ">=1, <1.1");
         assert_eq!(c(r#"">= 3.4.4".freeze"#), ">=3.4.4");
-        assert_eq!(
-            c(r#"">= 2.7.0".freeze, "< 4.0.0".freeze"#),
-            ">=2.7.0, <4.0.0"
-        );
-        assert_eq!(c(r#""= 1.2".freeze"#), "=1.2");
-        assert_eq!(c(r#""1.2".freeze"#), "=1.2");
-        assert_eq!(c(r#""!= 1.5".freeze"#), "!=1.5");
-        assert_eq!(c(r#""> 1".freeze, "<= 2".freeze"#), ">1, <=2");
+        assert_eq!(c(r#"">= 2.7.0".freeze, "< 4.0.0".freeze"#), ">=2.7");
+        assert_eq!(c(r#""= 1.2".freeze"#), ">=1.2");
+        assert_eq!(c(r#""1.2".freeze"#), ">=1.2");
+        assert_eq!(c(r#""!= 1.5".freeze"#), "");
+        assert_eq!(c(r#""> 1".freeze, "<= 2".freeze"#), ">=1");
     }
 
     #[test]
@@ -508,8 +526,15 @@ end
             (">= 3.4.4", "3.4.4", true),
             (">= 3.4.4", "3.4.10", true),
             (">= 3.4.4", "3.4.3", false),
-            ("!= 1.5", "1.5", false),
             ("= 1.2", "1.2", true),
+            ("= 1.2", "1.2.0", true),
+            ("1.2", "1.2.0", true),
+            ("<= 2", "2.0", true),
+            ("< 4.0.0", "4.0.0.pre", true),
+            (">= 1.2.0", "1.2", true),
+            ("> 1.0.beta", "1.0", true),
+            ("~> 2.0", "2", true),
+            ("~> 1.0.0.beta", "1.0.0", true),
         ];
         for (req, version, want) in cases {
             let pkg = constraint(&format!(".freeze, [\"{req}\".freeze])"));
