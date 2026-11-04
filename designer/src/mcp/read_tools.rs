@@ -689,7 +689,8 @@ fn grep_log(
             out.push_str("--\n");
         }
         for (n, line) in lines.iter().enumerate().take(to).skip(from) {
-            out.push_str(&format!("{}{}{line}\n", n + 1, if n == i { ":" } else { "-" }));
+            let sep = if hits.binary_search(&n).is_ok() { ":" } else { "-" };
+            out.push_str(&format!("{}{sep}{line}\n", n + 1));
         }
         shown_to = to;
     }
@@ -1463,6 +1464,16 @@ mod tests {
 
         let bad = call(&j, "attempt_log_tail", json!({ "id": id, "grep": "(" }));
         assert_eq!(bad["result"]["isError"], true);
+    }
+
+    #[test]
+    fn grep_marks_a_hit_inside_another_hits_context_as_a_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = fresh();
+        let id = attempt_with_log(&j, tmp.path(), "a\nHIT1\nHIT2\nb\nc\n");
+        let g = payload(&call(&j, "attempt_log_tail", json!({ "id": id, "grep": "HIT", "context": 1 })));
+        assert_eq!(g["matches"], 2);
+        assert_eq!(g["text"], "1-a\n2:HIT1\n3:HIT2\n4-b\n");
     }
 
     #[test]
