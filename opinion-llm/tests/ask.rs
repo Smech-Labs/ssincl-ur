@@ -159,3 +159,16 @@ fn a_run_starts_in_a_private_empty_directory_that_is_removed_after() {
     assert_eq!(read(tmp.path(), "mode").trim(), "700");
     assert!(!cwd.exists(), "{} left behind", cwd.display());
 }
+
+#[test]
+fn a_flood_of_output_is_capped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = fake(tmp.path(), "model", "head -c 20000000 /dev/zero");
+    let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", "p").unwrap_err();
+    assert!(e.contains("more than 16 MiB"), "{e}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cmd = fake(tmp.path(), "model", "head -c 100000 /dev/zero | tr '\\0' x >&2\nexit 1");
+    let e = ask(&llm(Backend::Exec, cmd, None, 30), "S", "{}", "p").unwrap_err();
+    assert!(e.contains("xxxx") && e.len() < 4096 + 200, "{} bytes", e.len());
+}

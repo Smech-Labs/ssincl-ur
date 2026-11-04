@@ -228,15 +228,8 @@ fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, Strin
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("spawn {name}: {e}"))?;
-    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    };
-    let stdout = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
-    let stderr = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let stdout = drain(child.stdout.take().ok_or("no stdout")?);
+    let stderr = drain(child.stderr.take().ok_or("no stderr")?);
     let deadline = Instant::now() + timeout;
     // Written from a thread so a child that never reads cannot hold the
     // deadline off; killing it closes the pipe and fails the write.
@@ -256,14 +249,32 @@ fn run(argv: &[String], stdin: &str, timeout: Duration) -> Result<Vec<u8>, Strin
             Err(e) => return Err(format!("wait: {e}")),
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    let (stdout, over) = stdout.join().unwrap_or_default();
+    let (stderr, _) = stderr.join().unwrap_or_default();
     let written = writer.join().unwrap_or_else(|_| Err(std::io::Error::other("writer panicked")));
     if !status.success() {
-        return Err(format!("{name} exited {status}: {}", String::from_utf8_lossy(&stderr).trim()));
+        let stderr: String = String::from_utf8_lossy(&stderr).trim().chars().take(STDERR_SHOWN).collect();
+        return Err(format!("{name} exited {status}: {stderr}"));
     }
     written.map_err(|e| format!("write prompt: {e}"))?;
+    if over {
+        return Err(format!("{name} printed more than {} MiB", OUTPUT_CAP >> 20));
+    }
     Ok(stdout)
+}
+
+const OUTPUT_CAP: u64 = 16 << 20;
+const STDERR_SHOWN: usize = 4096;
+
+/// Up to OUTPUT_CAP bytes, and whether there was more. The rest is read
+/// and dropped so the child never blocks on a full pipe.
+fn drain<R: std::io::Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut pipe).take(OUTPUT_CAP).read_to_end(&mut buf);
+        let over = std::io::copy(&mut pipe, &mut std::io::sink()).is_ok_and(|n| n > 0);
+        (buf, over)
+    })
 }
 
 #[cfg(test)]
