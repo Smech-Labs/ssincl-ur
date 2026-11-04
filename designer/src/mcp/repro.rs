@@ -8,9 +8,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::id::AttemptId;
+use crate::rows::Attempt;
 
-use super::{Context, arg_string};
+use super::Context;
 
 /// Index rows listed when no `path` is given.
 const LIST_MAX: usize = 200;
@@ -22,18 +22,17 @@ const STRING_MIN: usize = 6;
 const STRINGS_MAX: usize = 50;
 
 pub(crate) fn tool_attempt_repro(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
-    let id_str = arg_string(args, "id")?;
-    let attempt = ctx
-        .journal
-        .get_attempt(&AttemptId::from(id_str.as_str()))
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let (attempt, log_path) = super::read_tools::locate_attempt(ctx, args)?;
+    attempt_repro_read(&attempt, log_path.as_deref(), args)
+}
+
+pub(crate) fn attempt_repro_read(attempt: &Attempt, log_path: Option<&str>, args: &Value) -> Result<Value, String> {
     let job = attempt.job_id.clone();
     let fetch = |side: &str, path: &str| {
         job.as_deref().map(|j| format!("curl -s localhost:8081/api/v1/jobs/{j}/repro/{side}{path} -o {side}.out"))
     };
     let mut out = json!({ "id": attempt.id, "job_id": job, "verdict": attempt.verdict.map(|v| v.as_str()) });
-    let Some(dir) = super::read_tools::attempt_log_path(ctx, &attempt).and_then(|l| kept_dir(&l)) else {
+    let Some(dir) = log_path.and_then(kept_dir) else {
         out["note"] = json!("attempt has no log_path recorded: not dispatched yet, or its job is not known to the dispatcher");
         return Ok(out);
     };
@@ -156,7 +155,7 @@ mod tests {
     use crate::rows::NewAttempt;
     use crate::mcp::test_support::*;
 
-    fn failed_attempt(j: &crate::journal::Journal, log: &Path) -> AttemptId {
+    fn failed_attempt(j: &crate::journal::Journal, log: &Path) -> crate::id::AttemptId {
         let c = seed_closure(j, "x");
         let t = seed_target(j, &c, "m4");
         let a = j

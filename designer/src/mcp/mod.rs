@@ -36,11 +36,11 @@ pub(crate) use journal_query::query_file as journal_query_file;
 pub(crate) use journal_query::tool_journal_query;
 pub(crate) use lint::resolve_recipe_path;
 pub(crate) use read_tools::{
-    tool_attempt_inspect, tool_attempt_log_tail, tool_attempt_payload, tool_block_inspect, tool_block_list,
+    AttemptIo, attempt_log_read, locate_attempt, tool_attempt_inspect, tool_attempt_log_tail, tool_attempt_payload, tool_block_inspect, tool_block_list,
     tool_build_floor, tool_closure_list_filtered, tool_closure_status, tool_closure_test_diff,
     tool_proposal_inspect, tool_proposal_list, tool_target_inspect,
 };
-pub(crate) use repro::tool_attempt_repro;
+pub(crate) use repro::{attempt_repro_read, tool_attempt_repro};
 pub(crate) use rust_plan::tool_rust_plan;
 pub(crate) use schema::tools_list_result;
 pub(crate) use source_diff::tool_source_diff;

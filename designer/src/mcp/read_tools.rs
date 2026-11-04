@@ -597,24 +597,43 @@ pub(super) fn attempt_log_path(ctx: &Context<'_>, attempt: &crate::rows::Attempt
     })
 }
 
+/// An attempt row and its log path: the only part of an attempt read that needs the journal.
+pub(crate) fn locate_attempt(
+    ctx: &Context<'_>,
+    args: &Value,
+) -> Result<(crate::rows::Attempt, Option<String>), String> {
+    let id_str = arg_string(args, "id")?;
+    let attempt = ctx
+        .journal
+        .get_attempt(&AttemptId::from(id_str.as_str()))
+        .map_err(|e| format!("sqlite: {e}"))?
+        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
+    let log_path = attempt_log_path(ctx, &attempt);
+    Ok((attempt, log_path))
+}
+
+/// The journal-free half of an attempt read, run after the journal is released.
+pub(crate) type AttemptIo = fn(&crate::rows::Attempt, Option<&str>, &Value) -> Result<Value, String>;
+
 pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
+    let (attempt, log_path) = locate_attempt(ctx, args)?;
+    attempt_log_read(&attempt, log_path.as_deref(), args)
+}
+
+pub(crate) fn attempt_log_read(
+    attempt: &crate::rows::Attempt,
+    log_path: Option<&str>,
+    args: &Value,
+) -> Result<Value, String> {
     use std::io::{Read, Seek, SeekFrom};
     const DEFAULT_BYTES: u64 = 4096;
     const MAX_BYTES: u64 = 262_144;
 
-    let journal = ctx.journal;
-    let id_str = arg_string(args, "id")?;
-    let id = AttemptId::from(id_str.as_str());
     // The HTTP route forwards its query parameters as strings.
     let num = |key: &str| args.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
     let bytes_req: u64 = num("bytes").unwrap_or(DEFAULT_BYTES).min(MAX_BYTES);
     let from_head = super::opt_arg_string(args, "from").as_deref() == Some("head");
-    let attempt = journal
-        .get_attempt(&id)
-        .map_err(|e| format!("sqlite: {e}"))?
-        .ok_or_else(|| format!("attempt {id_str:?} not found"))?;
-    let log_path = attempt_log_path(ctx, &attempt);
-    let Some(log_path) = log_path.as_deref() else {
+    let Some(log_path) = log_path else {
         return Ok(json!({
             "id": attempt.id,
             "log_path": null,
@@ -644,7 +663,7 @@ pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<V
     };
     if let Some(pattern) = super::opt_arg_string(args, "grep") {
         let context = num("context").unwrap_or(2).min(20) as usize;
-        return grep_log(&attempt.id, log_path, &mut file, &pattern, context);
+        return grep_log(&attempt.id, log_path, &mut file, &pattern, context, GREP_MAX_BYTES);
     }
     let size = file.metadata().map_err(|e| format!("metadata: {e}"))?.len();
     let start = if from_head { 0 } else { size.saturating_sub(bytes_req) };
@@ -663,45 +682,77 @@ pub(crate) fn tool_attempt_log_tail(ctx: &Context<'_>, args: &Value) -> Result<V
     }))
 }
 
+const GREP_MAX_BYTES: u64 = 256 << 20;
+
 /// The lines of a log matching `pattern` (a regex), each with `context`
 /// lines around it and its 1-based line number, at most 200 matches.
+/// Streamed, and only the first `max_bytes` of the log are searched.
 fn grep_log(
     id: &AttemptId,
     log_path: &str,
     file: &mut std::fs::File,
     pattern: &str,
     context: usize,
+    max_bytes: u64,
 ) -> Result<Value, String> {
-    use std::io::Read;
+    use std::io::{BufRead, Read};
     const MAX_MATCHES: usize = 200;
     let re = regex::Regex::new(pattern).map_err(|e| format!("grep: {e}"))?;
+    let mut reader = std::io::BufReader::new(file).take(max_bytes);
     let mut raw = Vec::new();
-    file.read_to_end(&mut raw).map_err(|e| format!("read: {e}"))?;
-    let text = String::from_utf8_lossy(&raw);
-    let lines: Vec<&str> = text.lines().collect();
-    let hits: Vec<usize> = (0..lines.len()).filter(|&i| re.is_match(lines[i])).collect();
+    let mut before: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
+    let (mut lines, mut hits, mut shown, mut after) = (0usize, 0usize, 0usize, 0usize);
+    let mut last_printed: Option<usize> = None;
     let mut out = String::new();
-    let mut shown_to = 0usize;
-    for &i in hits.iter().take(MAX_MATCHES) {
-        let from = i.saturating_sub(context).max(shown_to);
-        let to = (i + context + 1).min(lines.len());
-        if from > shown_to && !out.is_empty() {
-            out.push_str("--\n");
+    let emit = |out: &mut String, n: usize, sep: &str, line: &str| out.push_str(&format!("{}{sep}{line}\n", n + 1));
+    loop {
+        raw.clear();
+        if reader.read_until(b'\n', &mut raw).map_err(|e| format!("read: {e}"))? == 0 {
+            break;
         }
-        for (n, line) in lines.iter().enumerate().take(to).skip(from) {
-            let sep = if hits.binary_search(&n).is_ok() { ":" } else { "-" };
-            out.push_str(&format!("{}{sep}{line}\n", n + 1));
+        let body = raw.strip_suffix(b"\n").unwrap_or(&raw);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        let line = String::from_utf8_lossy(body);
+        let n = lines;
+        lines += 1;
+        let hit = re.is_match(&line);
+        hits += usize::from(hit);
+        if hit && shown < MAX_MATCHES {
+            shown += 1;
+            let first = before.front().map_or(n, |(m, _)| *m);
+            if !out.is_empty() && last_printed.is_none_or(|l| first > l + 1) {
+                out.push_str("--\n");
+            }
+            for (m, l) in before.drain(..) {
+                emit(&mut out, m, "-", &l);
+            }
+            emit(&mut out, n, ":", &line);
+            last_printed = Some(n);
+            after = context;
+        } else if after > 0 {
+            emit(&mut out, n, if hit { ":" } else { "-" }, &line);
+            last_printed = Some(n);
+            after -= 1;
+        } else if context > 0 && shown < MAX_MATCHES {
+            if before.len() == context {
+                before.pop_front();
+            }
+            before.push_back((n, line.into_owned()));
         }
-        shown_to = to;
     }
-    Ok(json!({
+    let capped = reader.limit() == 0 && !reader.into_inner().fill_buf().map_err(|e| format!("read: {e}"))?.is_empty();
+    let mut v = json!({
         "id": id,
         "log_path": log_path,
-        "lines": lines.len(),
-        "matches": hits.len(),
-        "truncated": hits.len() > MAX_MATCHES,
+        "lines": lines,
+        "matches": hits,
+        "truncated": hits > MAX_MATCHES || capped,
         "text": out,
-    }))
+    });
+    if capped {
+        v["note"] = json!(format!("only the first {max_bytes} bytes of the log were searched"));
+    }
+    Ok(v)
 }
 
 pub(crate) fn tool_proposal_list(journal: &Journal, args: &Value) -> Result<Value, String> {
@@ -1474,6 +1525,29 @@ mod tests {
         let g = payload(&call(&j, "attempt_log_tail", json!({ "id": id, "grep": "HIT", "context": 1 })));
         assert_eq!(g["matches"], 2);
         assert_eq!(g["text"], "1-a\n2:HIT1\n3:HIT2\n4-b\n");
+    }
+
+    #[test]
+    fn grep_searches_only_the_first_max_bytes_of_a_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("job.log");
+        std::fs::write(&log, "error: one\r\nfiller\nerror: two").unwrap();
+        let id = AttemptId::from("a");
+        let grep = |max: u64| {
+            let mut f = std::fs::File::open(&log).unwrap();
+            grep_log(&id, "job.log", &mut f, "^error", 0, max).unwrap()
+        };
+        let whole = grep(1 << 20);
+        assert_eq!((whole["matches"].clone(), whole["lines"].clone()), (json!(2), json!(3)));
+        assert_eq!(whole["text"], "1:error: one\n--\n3:error: two\n");
+        assert_eq!(whole["truncated"], false);
+        assert!(whole.get("note").is_none());
+        let exact = grep(std::fs::metadata(&log).unwrap().len());
+        assert_eq!(exact["truncated"], false, "{exact}");
+        let capped = grep(12);
+        assert_eq!(capped["matches"], 1);
+        assert_eq!(capped["truncated"], true);
+        assert!(capped["note"].as_str().unwrap().contains("first 12 bytes"), "{capped}");
     }
 
     #[test]

@@ -444,6 +444,19 @@ pub fn handle_request(
                 read_tool(st, |ctx| f(ctx, &args))
             })
         };
+        // The attempt row is read under the journal lock; the log or kept-file IO runs after it is released.
+        let viewer_unlocked = |args: Value, io: crate::mcp::AttemptIo| {
+            guarded(state, auth_header, Role::Viewer, move |_c, st| {
+                let found = {
+                    let journal = st.journal();
+                    crate::mcp::locate_attempt(&st.read_ctx(&journal), &args)
+                };
+                match found.and_then(|(a, log)| io(&a, log.as_deref(), &args)) {
+                    Ok(v) => HttpResponse::ok(v),
+                    Err(e) => HttpResponse::err(400, e),
+                }
+            })
+        };
         match segs.as_slice() {
             ["designer", "v1", "closures"] => {
                 let a = json!({ "state": q("state"), "name": q("name"), "created_by": q("created_by"), "limit": q("limit") });
@@ -485,13 +498,13 @@ pub fn handle_request(
                 return viewer(a, crate::mcp::tool_attempt_payload);
             }
             ["designer", "v1", "attempts", id, "repro"] => {
-                return viewer(json!({ "id": id, "path": q("path") }), crate::mcp::tool_attempt_repro);
+                return viewer_unlocked(json!({ "id": id, "path": q("path") }), crate::mcp::attempt_repro_read);
             }
             ["designer", "v1", "attempts", id, "log"] => {
                 let a = json!({
                     "id": id, "bytes": q("bytes"), "from": q("from"), "grep": q("grep"), "context": q("context"),
                 });
-                return viewer(a, crate::mcp::tool_attempt_log_tail);
+                return viewer_unlocked(a, crate::mcp::attempt_log_read);
             }
             ["designer", "v1", "closure-test-diff"] => {
                 return viewer(
@@ -6278,6 +6291,55 @@ mod tests {
         ] {
             assert_eq!(sub_post(&st, path, "agent", body).status, 403, "{path}");
         }
+    }
+
+    /// A log read must not hold the journal: a FIFO log blocks its open until
+    /// a writer appears, and meanwhile the journal stays free for other routes.
+    #[test]
+    fn the_log_route_reads_the_file_without_the_journal_lock() {
+        use crate::rows::{NewAttempt, NewClosure, NewTarget};
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("attempt.log");
+        if !std::process::Command::new("mkfifo").arg(&log).status().is_ok_and(|s| s.success()) {
+            return;
+        }
+        let st = std::sync::Arc::new(state_with(Some("dev")));
+        let a = {
+            let j = st.journal();
+            let c = j.insert_closure(&NewClosure { name: "c".into(), spec_path: "/x".into() }).unwrap();
+            let t = j
+                .insert_target(&NewTarget {
+                    closure_id: c,
+                    name: "foo".into(),
+                    upstream: String::new(),
+                    topo_rank: 0,
+                    recipe_path: None,
+                })
+                .unwrap();
+            let a = j
+                .insert_attempt(&NewAttempt {
+                    target_id: t,
+                    parent_id: None,
+                    recipe_path: "/abs".into(),
+                    mutation: "{}".into(),
+                    budget_class: None,
+                })
+                .unwrap();
+            j.attempt_finish(&a, crate::model::AttemptVerdict::FailCompile, None, Some(log.to_str().unwrap()))
+                .unwrap();
+            a
+        };
+        let reader = {
+            let st = st.clone();
+            std::thread::spawn(move || get(&st, &format!("/designer/v1/attempts/{a}/log?grep=boom"), Role::Viewer))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let free = st.journal.try_lock().is_ok();
+        std::fs::write(&log, "boom\n").unwrap();
+        let r = reader.join().unwrap();
+        assert!(free, "the journal was held while the log was opened");
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["matches"], 1, "{:?}", r.body);
     }
 
     #[test]
