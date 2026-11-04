@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pkg_format::provenance::Record;
@@ -386,7 +387,7 @@ impl Build {
 }
 
 /// `Buildroot-<G>.<R>` -> `G`.
-pub(crate) fn buildroot_generation(repo: &str) -> Option<u32> {
+fn buildroot_generation(repo: &str) -> Option<u32> {
     let (g, r) = repo.strip_prefix("Buildroot-")?.split_once('.')?;
     r.parse::<u32>().ok()?;
     g.parse().ok()
@@ -394,12 +395,12 @@ pub(crate) fn buildroot_generation(repo: &str) -> Option<u32> {
 
 #[derive(Default)]
 struct RecordCache {
-    parsed: BTreeMap<String, Option<Record>>,
+    parsed: BTreeMap<String, Option<Rc<Record>>>,
 }
 
 impl RecordCache {
     /// The record the stub beside `pkg_meta` points at, if both read.
-    fn for_manifest(&mut self, root: &Path, pkg_meta: &Path) -> Option<(String, Record)> {
+    fn for_manifest(&mut self, root: &Path, pkg_meta: &Path) -> Option<(String, Rc<Record>)> {
         let text = std::fs::read_to_string(pkg_meta.with_file_name("provenance.toml")).ok()?;
         let stub = pkg_format::provenance::parse_stub(&text).ok()?;
         let sha = stub.provenance.record_sha()?.to_string();
@@ -409,7 +410,7 @@ impl RecordCache {
             .or_insert_with(|| {
                 let path = repo_layout::provenance_path(root, &sha).ok()?;
                 let text = std::fs::read_to_string(path).ok()?;
-                pkg_format::provenance::parse_record(&text).ok()
+                pkg_format::provenance::parse_record(&text).ok().map(Rc::new)
             })
             .clone()?;
         Some((sha, rec))
