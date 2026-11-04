@@ -1058,8 +1058,20 @@ mod tests {
         assert!(c.contains("rootfstype=erofs"), "{c}");
         assert!(c.contains(" ro "), "a compressed erofs cannot be mounted rw: {c}");
         assert!(!c.contains(" rw "), "{c}");
-        assert!(c.contains(QUIET_CMDLINE), "the live medium boots quiet: {c}");
-        assert!(c.ends_with("console=tty0 systemd.firstboot=off audit=0"), "{c}");
+        assert!(
+            c.contains(&format!("ur.persist=PARTUUID={PERSIST_PARTUUID} {QUIET_CMDLINE} ")),
+            "the live medium boots quiet: {c}"
+        );
+        let tokens: Vec<&str> = c.split(' ').collect();
+        for t in ["console=ttyS0,115200", "console=tty0", "systemd.firstboot=off", "audit=0"] {
+            assert!(tokens.contains(&t), "{t} missing: {c}");
+        }
+        assert!(!tokens.contains(&""), "a doubled or stray separator: {c}");
+    }
+
+    #[test]
+    fn the_boot_menu_waits_two_seconds_by_default() {
+        assert_eq!(GuestConfig::default().boot_timeout, 2);
     }
 
     fn live_cfg() -> GuestConfig {
