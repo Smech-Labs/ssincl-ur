@@ -8,6 +8,7 @@
 //! becomes a `gem:<dep>` require on the same subpackage, its requirement
 //! translated to pkg's constraint form.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -59,8 +60,11 @@ fn gem(name: &str) -> Capability {
     )
 }
 
+/// One spec per gem name, the highest version winning: ruby can ship a gem
+/// both as a default gem and as a newer bundled copy.
 fn shipped_specs(files: &[FileEntry], staging_root: &Path) -> Vec<GemSpec> {
-    files
+    let mut newest: BTreeMap<String, GemSpec> = BTreeMap::new();
+    let parsed = files
         .iter()
         .filter_map(|f| match f {
             FileEntry::Regular(r) if is_spec_path(&r.path) => Some(r.path.as_str()),
@@ -72,8 +76,47 @@ fn shipped_specs(files: &[FileEntry], staging_root: &Path) -> Vec<GemSpec> {
                 return None;
             }
             parse_spec(&std::fs::read_to_string(on_disk).ok()?)
+        });
+    for spec in parsed {
+        if newest
+            .get(&spec.name)
+            .is_none_or(|kept| gem_version_cmp(&spec.version, &kept.version).is_gt())
+        {
+            newest.insert(spec.name.clone(), spec);
+        }
+    }
+    newest.into_values().collect()
+}
+
+/// `Gem::Version#<=>`: digit and letter runs compared in turn, a number
+/// above a string, a missing segment as 0.
+fn gem_version_cmp(a: &str, b: &str) -> Ordering {
+    fn segs(v: &str) -> Vec<&[u8]> {
+        v.split(|c: char| !c.is_ascii_alphanumeric())
+            .flat_map(|part| {
+                part.as_bytes()
+                    .chunk_by(|x, y| x.is_ascii_digit() == y.is_ascii_digit())
+            })
+            .collect()
+    }
+    let (a, b) = (segs(a), segs(b));
+    (0..a.len().max(b.len()))
+        .map(|i| {
+            let x = a.get(i).copied().unwrap_or(b"0");
+            let y = b.get(i).copied().unwrap_or(b"0");
+            match (x[0].is_ascii_digit(), y[0].is_ascii_digit()) {
+                (true, true) => {
+                    let x = &x[x.iter().take_while(|&&c| c == b'0').count()..];
+                    let y = &y[y.iter().take_while(|&&c| c == b'0').count()..];
+                    x.len().cmp(&y.len()).then(x.cmp(y))
+                }
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => x.cmp(y),
+            }
         })
-        .collect()
+        .find(|o| o.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// Anchored at `/usr/<libdir>`, so the debug subpackage's mirror under
@@ -447,6 +490,45 @@ end
         apply_gem_autodep(&mut ms, root.path());
         assert_eq!(requires(&ms[0]), [("gem:stringio".into(), String::new())]);
         assert_eq!(provides(&ms[1]), [("gem:uri".into(), Some("1.0.3".into()))]);
+    }
+
+    #[test]
+    fn a_default_and_a_bundled_copy_provide_the_newest_in_either_order() {
+        let root = TempDir::new().unwrap();
+        let old = write(
+            root.path(),
+            &format!("{SPECS}/default/json-2.9.1.gemspec"),
+            &spec("json", "2.9.1", &["old-only"]),
+        );
+        let new = write(
+            root.path(),
+            &format!("{SPECS}/json-2.15.2.gemspec"),
+            &spec("json", "2.15.2", &["new-only"]),
+        );
+        for files in [vec![old.clone(), new.clone()], vec![new, old]] {
+            let mut ms = vec![manifest("data", files)];
+            apply_gem_autodep(&mut ms, root.path());
+            assert_eq!(provides(&ms[0]), [("gem:json".into(), Some("2.15.2".into()))]);
+            assert_eq!(requires(&ms[0]), [("gem:new-only".into(), String::new())]);
+        }
+    }
+
+    #[test]
+    fn gem_versions_compare_like_rubygems() {
+        use Ordering::*;
+        for (a, b, want) in [
+            ("2.15.2", "2.9.1", Greater),
+            ("1.2", "1.2.0", Equal),
+            ("1.02", "1.2", Equal),
+            ("1.0.a", "1.0", Less),
+            ("1.0.beta", "1.0.alpha", Greater),
+            ("1.0.1", "1.0.a", Greater),
+            ("1.0b1", "1.0.b.1", Equal),
+            ("10", "9", Greater),
+        ] {
+            assert_eq!(gem_version_cmp(a, b), want, "{a} vs {b}");
+            assert_eq!(gem_version_cmp(b, a), want.reverse(), "{b} vs {a}");
+        }
     }
 
     #[test]
