@@ -103,7 +103,8 @@ impl Llm {
         Ok(argv)
     }
 
-    /// Ask once. The prompt goes in on stdin, the run starts in an empty
+    /// Ask once. The prompt goes in on stdin (claude takes the system
+    /// prompt and schema on its argv), the run starts in an empty
     /// directory, and one still going after the timeout is killed, so a
     /// hung login or network stall cannot wedge the timer driving this.
     pub fn ask(&self, system: &str, schema: &str, prompt: &str) -> Result<Reply, String> {
