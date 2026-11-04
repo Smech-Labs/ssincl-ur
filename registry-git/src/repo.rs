@@ -447,6 +447,15 @@ impl Repo {
             .git
             .run(&["ls-tree", "-r", "-z", sha.checked()?, "--", &path], &[], None)?;
         let in_tree = parse_ls_tree_z(&listed.stdout);
+        // cat-file --batch reads one request per line, so a newline in a
+        // name would pair every later path with the wrong blob.
+        if let Some(bad) = in_tree.keys().find(|p| p.contains('\n')) {
+            return Err(Error::Verify {
+                sha: sha.clone(),
+                path: bad.clone(),
+                reason: "a newline in the file name cannot be read back".into(),
+            });
+        }
         let paths: Vec<String> = in_tree.keys().cloned().collect();
         let mut blobs = self.read_blobs(sha, &paths)?;
         in_tree

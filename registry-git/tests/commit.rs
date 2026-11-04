@@ -1003,3 +1003,19 @@ fn files_at_strips_the_registry_prefix_when_registries_share_a_repository() {
     assert_eq!(files[0].path, Path::new("recipes/zlib/recipe.toml"));
     assert_eq!(files[0].bytes, b"v1\n");
 }
+
+#[test]
+fn files_at_refuses_a_newline_in_a_file_name_instead_of_mispairing_blobs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("reg");
+    std::fs::create_dir_all(&top).unwrap();
+    git(&top, &["init", "-q", "-b", "main"]);
+    write(&top, "recipes/zlib/a\nb", "first\n");
+    write(&top, "recipes/zlib/z", "second\n");
+    git(&top, &["add", "-A"]);
+    git(&top, &["commit", "-qm", "seed"]);
+    let repo = Repo::discover(&top).unwrap().unwrap();
+    let sha = repo.history(Path::new("recipes/zlib")).unwrap()[0].clone();
+    let err = repo.files_at(&sha, Path::new("recipes/zlib")).unwrap_err();
+    assert!(err.to_string().contains("newline"), "{err}");
+}
