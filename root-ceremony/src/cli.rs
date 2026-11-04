@@ -400,9 +400,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             prev.version
         )));
     }
-    // The predecessor comes off the build host, which may be the reason for
-    // this ceremony: one that lists this key but is not signed by it was
-    // made by whoever holds the other key it lists.
+    // prev comes off the build host; another key it lists may have made it
     if is_root_now {
         require_signed_by(root_path, &prev_bytes, &prev, &signer)?;
         let others: Vec<String> =
@@ -416,9 +414,7 @@ fn sign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
             )));
         }
     }
-    // A key taking over the root role cannot check the predecessor: only the
-    // outgoing key's cosign can, and the online roles are copied
-    // from it unless --clerk names them.
+    // handover key cannot check prev; the outgoing key's cosign does
     let unchecked = !is_root_now && clerk.is_none();
     let expires = rootedit::expires_after(opts.now, a.expires_days.unwrap_or(DEFAULT_EXPIRES_DAYS));
     let next = rootedit::next_root(&prev, &Change { clerk, root_key }, expires)?;
@@ -510,9 +506,7 @@ fn cosign(a: &Args, term: &mut dyn Term, opts: &Opts) -> Result<(), Error> {
         return Err(Error::Refused(format!("{} is already signed by {}", path.display(), signer.keyid())));
     }
     let prev_ids = rootedit::root_keyids(&prev)?;
-    // The predecessor comes off the build host. This signature is what
-    // makes clients take the successor, so a --previous that lists this
-    // key without carrying its signature is not the published version.
+    // prev comes off the build host
     if prev_ids.iter().any(|k| k == signer.keyid()) {
         require_signed_by(prev_path, &prev_bytes, &prev, &signer)?;
     }
