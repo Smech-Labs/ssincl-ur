@@ -1418,6 +1418,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_corrupt_or_missing_input_pkg_meta_or_payload_is_named() {
+        let (_tmp, root, out_meta, dp, mut record) = record_fixture();
+        let (pk, sk) = test_key();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let record_sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(&root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+        let ctx = Ctx::for_test(&root);
+        let verify = || {
+            match verify_in(&ctx, ProvVerifyArgs { target: out_meta.display().to_string(), trust_key: test_trust(), input_base: None, with_extra_repo: Vec::new(), cache_size: 0 }) {
+                Err(Error::Provenance(m)) => m,
+                other => panic!("want a provenance refusal, got {other:?}"),
+            }
+        };
+        let mp = repo_layout::pkgs_path(&root, "zlib", "lib", "1.3.2", 10, "x86_64").unwrap();
+
+        std::fs::write(&mp, b"other bytes").unwrap();
+        let m = verify();
+        assert!(m.contains("INCOMPLETE") && m.contains("Base:zlib/lib pkg-meta corrupt: want"), "{m}");
+        assert!(!m.contains("payload"), "{m}");
+
+        std::fs::remove_file(&mp).unwrap();
+        let m = verify();
+        assert!(m.contains("Base:zlib/lib pkg-meta MISSING"), "{m}");
+
+        std::fs::remove_file(&dp).unwrap();
+        let m = verify();
+        assert!(m.contains("Base:zlib/lib payload MISSING") && m.contains("2 problem(s)"), "{m}");
+    }
+
     /// A signed record with unknown keys welded in still verifies against
     /// its own signature, because the parse drops them before
     /// `canonical_bytes` is computed. The blob sha binds stub -> blob, so
