@@ -190,7 +190,8 @@ fn bump(version: &str) -> Option<String> {
     if segs.len() > 1 {
         segs.pop();
     }
-    *segs.last_mut()? += 1;
+    let last = segs.last_mut()?;
+    *last = last.checked_add(1)?;
     Some(
         segs.iter()
             .map(u64::to_string)
@@ -511,6 +512,8 @@ end
         assert_eq!(c(r#""~> a".freeze"#), "");
         assert_eq!(c(r#"requirement"#), "");
         assert_eq!(constraint(".freeze)"), "");
+        assert_eq!(c(r#""~> 18446744073709551615".freeze"#), "");
+        assert_eq!(c(r#""~> 1.18446744073709551615.0".freeze"#), "");
     }
 
     #[test]
