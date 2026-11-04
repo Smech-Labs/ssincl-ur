@@ -17,7 +17,8 @@ the release when re-filing, ASCII only, never touch
 
 ## 1. Find the live failures
 
-Use `journal_query`, never `block_list` (it returns the whole table).
+Use `journal_query`: `block_list` pages the newest 50 open blocks and
+cannot tell a live block from one whose target moved on.
 A block is live only while it is what holds its target, in a closure
 someone still works:
 

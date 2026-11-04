@@ -156,9 +156,10 @@ default; the live floor can differ, so ask the tool.
 
 ## Triage: finding what is broken
 
-**Never call `closure_list`, `proposal_list` or `block_list`.** They
-take no filter and return the whole table (`closure_list` is about
-400K characters, `proposal_list state=all` about 10M). Use
+`closure_list`, `proposal_list` and `block_list` return the 50 newest
+matching rows by default (`limit` changes it), with `total` and
+`truncated`. Narrow them with `state`, `closure` or `name`; never page
+through a whole table with them. For anything finer use
 `journal_query`, which runs read-only SQL over the journal. `limit`
 defaults to 100 and is capped at 1000 without saying so: a result of
 exactly 1000 rows means "at least 1000", so `COUNT(*)` first. Select
