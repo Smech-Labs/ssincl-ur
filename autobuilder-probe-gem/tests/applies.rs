@@ -137,3 +137,40 @@ fn rejects_a_missing_tree() {
     let t = tempfile::tempdir().unwrap();
     assert!(!probe().applies(&t.path().join("nonexistent")));
 }
+
+/// Only the spec's head is read: a body that breaks before the head is out
+/// is rejected, one that breaks after it is not this probe's concern.
+#[test]
+fn reads_only_as_far_as_the_spec_head() {
+    let whole = gzip(SPEC);
+    let header_only = whole[..10].to_vec();
+    let mut reserved_block = whole[..10].to_vec();
+    reserved_block.push(0x07);
+    let mut half = whole.clone();
+    half.truncate(whole.len() / 2);
+    let mut corrupt = whole.clone();
+    for b in &mut corrupt[10..] {
+        *b ^= 0xff;
+    }
+    for body in [&header_only, &reserved_block, &half, &corrupt] {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("metadata.gz"), body).unwrap();
+        assert!(!probe().applies(t.path()), "should reject {body:?}");
+    }
+
+    // A stored deflate block holding the whole head, then nothing: no trailer, no crc.
+    let mut no_trailer = whole[..10].to_vec();
+    let len = SPEC.len() as u16;
+    no_trailer.push(0x01);
+    no_trailer.extend_from_slice(&len.to_le_bytes());
+    no_trailer.extend_from_slice(&(!len).to_le_bytes());
+    no_trailer.extend_from_slice(SPEC);
+    let mut bad_crc = gzip(SPEC);
+    let n = bad_crc.len();
+    bad_crc[n - 8] ^= 0xff;
+    for body in [&no_trailer, &bad_crc] {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("metadata.gz"), body).unwrap();
+        assert!(probe().applies(t.path()), "should apply to {body:?}");
+    }
+}
