@@ -130,6 +130,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unwritable_account_table_is_an_error_naming_the_path() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("etc"), b"").unwrap();
+        let err = build_users(td.path()).unwrap_err().to_string();
+        assert!(err.contains(&td.path().join("etc").display().to_string()), "{err}");
+
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(td.path().join("etc/passwd")).unwrap();
+        let err = build_users(td.path()).unwrap_err().to_string();
+        assert!(err.contains("etc/passwd"), "{err}");
+
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(td.path().join("etc/group")).unwrap();
+        let err = build_users(td.path()).unwrap_err().to_string();
+        assert!(err.contains("etc/group"), "{err}");
+    }
+
+    #[test]
     fn a_failing_sysusers_is_an_error_naming_the_command() {
         let td = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(td.path().join("usr/lib/sysusers.d")).unwrap();
