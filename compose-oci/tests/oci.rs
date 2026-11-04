@@ -890,3 +890,78 @@ fn stale_blobs_that_cannot_be_cleared_fail_the_compose() {
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(r.is_err(), "an orphan blob survived a compose that reported success");
 }
+
+#[test]
+fn an_output_path_that_cannot_be_a_directory_fails_the_compose() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("taken.oci"), b"a file").unwrap();
+    let r = try_compose_fixture_as(dir.path(), OciArtifact::ImageLayout, "taken.oci");
+    assert!(r.is_err(), "composed an image layout over a regular file");
+
+    std::fs::write(dir.path().join("wsl"), b"a file").unwrap();
+    let r = try_compose_fixture_as(dir.path(), OciArtifact::RootfsTarGz, "wsl/rootfs.tar.gz");
+    assert!(r.is_err(), "composed a rootfs tarball under a regular file");
+}
+
+fn unpack_into(root: &Path, layer: &[u8], bundle: &Path) -> Result<std::path::PathBuf, compose_oci::Error> {
+    let (layout, digest) = layout_with_layer(root, layer);
+    compose_oci::bundle::unpack(&layout, &digest, bundle, &compose_oci::bundle::BundleSpec::default())
+}
+
+#[test]
+fn unpack_names_the_bundle_path_it_could_not_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[("etc/os-release", tar::EntryType::Regular, b"ID=ur\n", "")]);
+
+    let bundle = tmp.path().join("b1");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("rootfs"), b"").unwrap();
+    let err = unpack_into(&tmp.path().join("l1"), &layer, &bundle).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if *path == bundle.join("rootfs")),
+        "got {err}"
+    );
+
+    let bundle = tmp.path().join("b2");
+    std::fs::create_dir_all(bundle.join("config.json")).unwrap();
+    let err = unpack_into(&tmp.path().join("l2"), &layer, &bundle).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if *path == bundle.join("config.json")),
+        "got {err}"
+    );
+}
+
+#[test]
+fn a_directory_entry_over_a_file_fails_to_unpack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let layer = tar_of(&[
+        ("opt", tar::EntryType::Regular, b"x", ""),
+        ("opt", tar::EntryType::Directory, b"", ""),
+    ]);
+    let err = unpack_layer(tmp.path(), &layer).unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if path.ends_with("rootfs/opt")),
+        "got {err}"
+    );
+}
+
+#[test]
+fn a_layer_blob_that_is_not_zstd_fails_to_unpack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let garbage = b"not a zstd frame at all".repeat(40);
+    let ldigest = format!("sha256:{}", sha256_hex(&garbage));
+    let manifest = serde_json::json!({"layers": [{"digest": ldigest}]}).to_string();
+    let layout = layout_with_manifest(tmp.path(), manifest.as_bytes());
+    std::fs::write(blob(&layout, &ldigest), &garbage).unwrap();
+    let err = compose_oci::bundle::unpack(
+        &layout,
+        &ldigest,
+        &tmp.path().join("bundle"),
+        &compose_oci::bundle::BundleSpec::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, compose_oci::Error::Io { ref path, .. } if *path == blob(&layout, &ldigest)),
+        "got {err}"
+    );
+}

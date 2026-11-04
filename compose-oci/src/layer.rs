@@ -496,6 +496,55 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_or_rootfs_out_path_that_cannot_be_created_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("missing/layer.tar.zst");
+        let err = write_layer(d.path(), &out).unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == out), "got {err}");
+        let err = write_rootfs_gz(d.path(), &out).unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == out), "got {err}");
+    }
+
+    #[test]
+    fn a_full_disk_fails_the_layer_and_the_rootfs_tarball() {
+        let full = Path::new("/dev/full");
+        if !full.exists() {
+            eprintln!("skip: no /dev/full");
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("data"), vec![7u8; 1 << 20]).unwrap();
+        assert!(write_layer(d.path(), full).is_err(), "a layer write to a full disk succeeded");
+        assert!(write_rootfs_gz(d.path(), full).is_err(), "a rootfs write to a full disk succeeded");
+    }
+
+    #[test]
+    fn write_rootfs_gz_errors_on_a_missing_staging_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = d.path().join("nope");
+        let err = write_rootfs_gz(&missing, &d.path().join("rootfs.tar.gz")).unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == missing), "got {err}");
+    }
+
+    #[test]
+    fn write_layer_errors_on_an_unreadable_subdirectory() {
+        let d = tempfile::tempdir().unwrap();
+        let st = d.path().join("stage");
+        let locked = st.join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        set_mode(&locked, 0o000);
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let r = write_layer(&st, &d.path().join("layer.tar.zst"));
+        set_mode(&locked, 0o755);
+        if readable {
+            eprintln!("skip: running with CAP_DAC_OVERRIDE");
+            return;
+        }
+        let err = r.unwrap_err();
+        assert!(matches!(err, Error::Io { ref path, .. } if *path == locked), "got {err}");
+    }
+
+    #[test]
     fn write_layer_errors_on_an_unreadable_file() {
         let d = tempfile::tempdir().unwrap();
         let st = d.path().join("stage");

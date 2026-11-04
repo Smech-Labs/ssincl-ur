@@ -281,6 +281,62 @@ mod tests {
         );
         assert_eq!(b.size, 3);
     }
+
+    fn staged_layer(root: &Path) -> (std::path::PathBuf, Layer) {
+        let tmp = root.join(".layer.tmp");
+        std::fs::write(&tmp, b"layer").unwrap();
+        let blob = blob_of(b"layer");
+        let layer = Layer {
+            diff_id: blob.digest.clone(),
+            blob,
+        };
+        (tmp, layer)
+    }
+
+    fn io_path(err: Error) -> std::path::PathBuf {
+        match err {
+            Error::Io { path, .. } => path,
+            other => panic!("not an io error: {other}"),
+        }
+    }
+
+    #[test]
+    fn write_layout_names_the_path_it_could_not_write() {
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, layer) = staged_layer(d.path());
+        let spec = ImageSpec::default();
+
+        let blocked = d.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("blobs"), b"").unwrap();
+        let err = write_layout(&blocked, &tmp, &layer, &spec).unwrap_err();
+        assert!(io_path(err).ends_with("blobs/sha256"));
+
+        let gone = d.path().join("gone");
+        let err = write_layout(&gone, &d.path().join("missing"), &layer, &spec).unwrap_err();
+        assert!(io_path(err).starts_with(gone.join("blobs/sha256")));
+
+        let no_index = d.path().join("no-index");
+        std::fs::create_dir_all(no_index.join("index.json")).unwrap();
+        let err = write_layout(&no_index, &tmp, &layer, &spec).unwrap_err();
+        assert_eq!(io_path(err), no_index.join("index.json"));
+
+        let (tmp, layer) = staged_layer(d.path());
+        let no_marker = d.path().join("no-marker");
+        std::fs::create_dir_all(no_marker.join("oci-layout")).unwrap();
+        let err = write_layout(&no_marker, &tmp, &layer, &spec).unwrap_err();
+        assert_eq!(io_path(err), no_marker.join("oci-layout"));
+    }
+
+    #[test]
+    fn write_layout_refuses_a_layer_with_a_malformed_digest() {
+        let d = tempfile::tempdir().unwrap();
+        let (tmp, mut layer) = staged_layer(d.path());
+        layer.blob.digest = "sha256:../escape".into();
+        let err = write_layout(d.path(), &tmp, &layer, &ImageSpec::default()).unwrap_err();
+        assert!(matches!(err, Error::BadDigest { .. }), "got {err}");
+        assert!(tmp.exists(), "the staged layer moved under a bad name");
+    }
 }
 
 /// Read the single layer digest back out of a written image layout.
