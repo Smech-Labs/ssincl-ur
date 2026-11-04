@@ -13,9 +13,9 @@ description = "RubyGems (released .gem) build-system probe for the Ur Project au
 autobuilder-core = { path = "../autobuilder-core" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
 
 [dev-dependencies]
 autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+pkg-sandbox = { path = "../pkg-sandbox" }
 tempfile = { workspace = true }
