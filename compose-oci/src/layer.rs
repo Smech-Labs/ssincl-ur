@@ -373,6 +373,46 @@ mod tests {
         assert_eq!((theirs.uid, theirs.gid), (uid, gid), "another owner is carried over");
     }
 
+    fn owners_in_tar(staging: &Path, me: Owner) -> BTreeMap<String, (u64, u64)> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (rel, staged) in &walk(staging, me).unwrap() {
+            append(&mut builder, rel, staged).unwrap();
+        }
+        let bytes = builder.into_inner().unwrap();
+        tar::Archive::new(&bytes[..])
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let h = e.header();
+                let path = e.path().unwrap().to_string_lossy().into_owned();
+                (path, (h.uid().unwrap(), h.gid().unwrap()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_tar_header_carries_a_staged_owner_and_maps_the_composers_to_root() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("bin")).unwrap();
+        std::fs::write(d.path().join("bin/wall"), b"x").unwrap();
+        set_mode(&d.path().join("bin/wall"), 0o2755);
+        std::fs::write(d.path().join("bin/plain"), b"y").unwrap();
+        std::os::unix::fs::symlink("wall", d.path().join("bin/link")).unwrap();
+        let meta = std::fs::metadata(d.path().join("bin/wall")).unwrap();
+        let real = (u64::from(meta.uid()), u64::from(meta.gid()));
+
+        let other = owners_in_tar(d.path(), Owner { uid: real.0 + 1, gid: real.1 + 1 });
+        for p in ["bin/", "bin/wall", "bin/plain"] {
+            assert_eq!(other[p], real, "{p} lost its staged owner");
+        }
+        assert_eq!(other["bin/link"], (0, 0), "a symlink is always root's");
+
+        let mine = owners_in_tar(d.path(), Owner { uid: real.0, gid: real.1 });
+        assert!(mine.values().all(|o| *o == (0, 0)), "{mine:?}");
+    }
+
     fn set_mode(p: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
