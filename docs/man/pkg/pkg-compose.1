@@ -23,6 +23,10 @@ pkg\-compose \- compose a closure into a deployable artifact
 \f[CR]pkg compose image\f[R] (\f[CR]\-\-output\f[R] \f[I]PATH\f[R] | \f[CR]\-\-target\f[R] \f[I]DEVICE\f[R]) \f[CR]\-\-closure\f[R]
 \f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R] \f[I]HEX\f[R]\.\.\. [\f[CR]\-\-force\f[R]] [\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]]
 [\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
+.PP
+\f[CR]pkg compose squashfs\f[R] \f[CR]\-\-output\f[R] \f[I]PATH\f[R] \f[CR]\-\-closure\f[R] \f[I]SPEC\f[R]\.\.\. \f[CR]\-\-trust\-key\f[R]
+\f[I]HEX\f[R]\.\.\. [\f[CR]\-\-compression\f[R] \f[I]ALG\f[R]] [\f[CR]\-\-level\f[R] \f[I]N\f[R]] [\f[CR]\-\-block\-size\-kib\f[R] \f[I]N\f[R]]
+[\f[CR]\-\-sbom\f[R] \f[I]FORMAT\f[R]] [\f[CR]\-\-licenses\f[R]] [\f[CR]\-\-dry\-run\f[R]]
 
 .SH "DESCRIPTION"
 .PP
@@ -57,7 +61,7 @@ same file produces the same artifact\. Nobody has to retype a long command
 line correctly\. See COMPOSITION DESCRIPTORS, below\.
 .TP
 \f[B]\f[B]A backend subcommand\f[B]\f[R]
-\f[CR]pkg compose root\f[R], \f[CR]slice\f[R], \f[CR]oci\f[R] and \f[CR]image\f[R] take the selection and the
+\f[CR]pkg compose root\f[R], \f[CR]slice\f[R], \f[CR]oci\f[R], \f[CR]image\f[R] and \f[CR]squashfs\f[R] take the selection and the
 keys as arguments\. Good for a one\-off\. It's also what the descriptor form
 turns into internally\.
 .PP
@@ -66,7 +70,7 @@ You pick one or the other\. Give neither and you're told so:
 .PP
 .nf
 error: compose needs either \-\-composition=<file\.toml> or a backend
-subcommand (root | slice | oci | image); see \(gapkg compose \-\-help\(ga
+subcommand (root | slice | oci | image | squashfs); see \(gapkg compose \-\-help\(ga
 .fi
 .RE
 
@@ -99,11 +103,25 @@ The staging tree is left in place afterwards\. The next compose into the
 same output removes it first, so a smaller closure never inherits the files
 and installed records of the previous one\. If anything is still mounted
 under it, that compose refuses instead of deleting through the mount\. The
-same goes for the \f[I]oci\f[R] staging tree\.
+same goes for the \f[I]oci\f[R] and \f[I]squashfs\f[R] staging trees\.
 .IP
 With \f[CR]\-\-target\f[R] instead of \f[CR]\-\-output\f[R], the image is written straight onto
 a block device, and no image file is published at all\. See \f[CR]\-\-target\f[R],
 below\.
+.TP
+\f[B]\f[CB]squashfs\f[B]\f[R]
+Writes one read\-only squashfs image of the whole root filesystem, for a
+system that boots a squashfs root through its own initramfs and updates
+by swapping the image file\. There's no bootloader, partition table or
+initramfs in it unless packages put them there, and nothing is signed:
+the consumer signs with its own release keys\. The file at \f[CR]\-\-output\f[R] is
+the image; the tree is staged next to it at the output path with its
+extension replaced by \f[I]\.staging\f[R], cleared first and left in place
+afterwards, as for \f[CR]image\f[R]\.
+.IP
+The image reproduces byte for byte: every timestamp is 1, no xattrs are
+stored, and owners and set\-id bits are the manifests'\. It needs
+\f[CR]mksquashfs\f[R] from squashfs\-tools 4\.6 or newer on \f[CR]PATH\f[R]\.
 
 .SH "COMPOSITION DESCRIPTORS"
 .PP
@@ -137,7 +155,8 @@ needed = ["+sys", "openssh/server"]
 .SS "What does type do?"
 .PP
 \f[CR][composition]\.type\f[R] names the backend, which is why there's no subcommand\. It
-is one of \f[CR]disk\f[R], \f[CR]oci\f[R], \f[CR]wsl\f[R], \f[CR]slice\f[R], \f[CR]fhs\f[R], \f[CR]pins\f[R] or \f[CR]pkgtar\f[R]:
+is one of \f[CR]disk\f[R], \f[CR]oci\f[R], \f[CR]wsl\f[R], \f[CR]slice\f[R], \f[CR]squashfs\f[R], \f[CR]fhs\f[R], \f[CR]pins\f[R] or
+\f[CR]pkgtar\f[R]:
 .RS
 .IP \(bu 4
 \f[CR]disk\f[R]: the \f[CR]image\f[R] backend, shaped by the \f[CR][disk]\f[R], \f[CR][guest]\f[R] and \f[CR][seed]\f[R]
@@ -148,6 +167,10 @@ tables\.
 \f[CR]wsl\f[R]: a WSL distribution, which is the merged OCI layer as one gzip tar\.
 .IP \(bu 4
 \f[CR]slice\f[R]: the \f[CR]slice\f[R] backend\.
+.IP \(bu 4
+\f[CR]squashfs\f[R]: the \f[CR]squashfs\f[R] backend, shaped by an optional \f[CR][squashfs]\f[R]
+table with \f[CR]compression\f[R], \f[CR]level\f[R] and \f[CR]block_size_kib\f[R], the same values as
+the subcommand's flags\.
 .IP \(bu 4
 \f[CR]fhs\f[R]: the \f[CR]root\f[R] backend, with the database inside the tree\.
 .IP \(bu 4
@@ -233,7 +256,7 @@ See \f[I]docs/design/bootable\-images\.md\f[R]\.
 Without \f[CR]\-\-output\f[R], the artifact lands beside the descriptor as
 \f[I]<name>\.<ext>\f[R]\. The extension follows the type: \f[I]\.iso\f[R] for a \f[CR]disk\f[R] whose
 \f[CR][disk]\.format\f[R] is \f[CR]iso\f[R] and \f[I]\.qcow2\f[R] for any other \f[CR]disk\f[R], then \f[I]\.oci\f[R],
-\f[I]\.wsl\f[R], \f[I]\.erofs\f[R], \f[I]\.root\f[R] and \f[I]\.pins\.toml\f[R]\.
+\f[I]\.wsl\f[R], \f[I]\.erofs\f[R], \f[I]\.squashfs\f[R], \f[I]\.root\f[R] and \f[I]\.pins\.toml\f[R]\.
 
 .SS "A composition that builds nothing"
 .PP
@@ -307,6 +330,20 @@ to \f[I]<output>/var/lib/pkg\f[R]\.
 .TP
 \f[B]\f[CB]\-\-layout\f[B] \f[BI]MODE\f[B]\f[R]
 (\f[CR]oci\f[R] only\.) \f[CR]merged\f[R] or \f[CR]per\-slice\f[R]\. Default \f[CR]merged\f[R]\.
+.TP
+\f[B]\f[CB]\-\-compression\f[B] \f[BI]ALG\f[B]\f[R]
+(\f[CR]squashfs\f[R] only\.) \f[CR]gzip\f[R] (the default), \f[CR]xz\f[R], \f[CR]zstd\f[R], \f[CR]lz4\f[R] or \f[CR]lzo\f[R]\.
+Every kernel that reads squashfs at all reads gzip; the others depend on
+its config\.
+.TP
+\f[B]\f[CB]\-\-level\f[B] \f[BI]N\f[B]\f[R]
+(\f[CR]squashfs\f[R] only\.) The compression level: 1 to 9 for \f[CR]gzip\f[R] and \f[CR]lzo\f[R],
+1 to 22 for \f[CR]zstd\f[R]\. Refused for \f[CR]xz\f[R] and \f[CR]lz4\f[R], which take none\. Absent,
+mksquashfs uses its own default\.
+.TP
+\f[B]\f[CB]\-\-block\-size\-kib\f[B] \f[BI]N\f[B]\f[R]
+(\f[CR]squashfs\f[R] only\.) The data block size, a power of two from 4 to 1024\.
+Default 128\.
 .TP
 \f[B]\f[CB]\-\-sbom\f[B] \f[BI]FORMAT\f[B]\f[R]
 Also write a software bill of materials beside the artifact: \f[CR]spdx\f[R],
@@ -536,6 +573,15 @@ pkg compose oci \-\-output /srv/oci/console \e
 pkg compose oci \-\-output /srv/oci/console \e
     \-\-layout per\-slice \e
     \-\-closure +console \-\-trust\-key "$PUBKEY"
+.fi
+.RE
+
+.SS "A squashfs root image"
+.RS
+.PP
+.nf
+pkg compose squashfs \-\-output /srv/appliance/root\-26\.2\.2\.squashfs \e
+    \-\-compression xz \-\-closure +sys \-\-trust\-key "$PUBKEY"
 .fi
 .RE
 
