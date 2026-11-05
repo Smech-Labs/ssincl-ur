@@ -5,7 +5,7 @@ use pkg_sign::PublicKey;
 
 use crate::cli::{
     ArtifactReports, ComposeImageArgs, ComposeInputs, ComposeOciArgs, ComposeRootArgs,
-    ComposeSliceArgs,
+    ComposeSliceArgs, ComposeSquashfsArgs,
 };
 use crate::cmd::{Ctx, Error};
 use crate::common::{
@@ -368,6 +368,66 @@ fn oci_shaped(
         println!("composed {what}: {}", args.output.display());
     }
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, kind, &args.output, &sbom)?;
+    print_result(ctx, &installed, &args.output);
+    Ok(())
+}
+
+pub fn squashfs(ctx: &Ctx, args: ComposeSquashfsArgs) -> Result<(), Error> {
+    use crate::common::composition_toml::squashfs_options;
+    let opts = squashfs_options(args.compression.as_deref(), args.level, args.block_size_kib)
+        .map_err(|(key, msg)| Error::InvalidArg(format!("{} {msg}", key.flag())))?;
+    squashfs_with(ctx, args, opts)
+}
+
+/// The squashfs backend with options already checked, so a composition.toml's
+/// `[squashfs]` table and the subcommand's flags reach compose-squashfs alike.
+pub fn squashfs_with(
+    ctx: &Ctx,
+    mut args: ComposeSquashfsArgs,
+    opts: compose_squashfs::SquashfsOptions,
+) -> Result<(), Error> {
+    args.output = absolute(&args.output)?;
+    let Some(prep) = prepare(ctx, &args.inputs, &args.output)? else {
+        return Ok(());
+    };
+    let store = closure_store(ctx, &prep)?;
+    let Prepared {
+        trusted,
+        closure,
+        repo_idx,
+        sbom,
+    } = prep;
+    let installed = closure.install.clone();
+    // The output is the image itself, so the tree it is built from goes
+    // beside it, as for oci and image -- not slice's output-is-the-tree.
+    let staging = args.output.with_extension("staging");
+    clear_staging(&staging)?;
+    std::fs::create_dir_all(&staging).map_err(|source| Error::Io {
+        path: staging.clone(),
+        source,
+    })?;
+    if let Some(parent) = args.output.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    let composer = compose_squashfs::open(&staging, &args.output, opts, &repo_idx, &*store)
+        .map_err(|e| Error::Compose(e.to_string()))?;
+    let p = verbose::phase("materialize");
+    let out = compose_core::compose(
+        composer,
+        closure,
+        compose_core::TriggerMode::Prebake,
+        &repo_idx,
+        &trusted,
+    )
+    .map_err(|e| Error::Compose(e.to_string()))?;
+    p.done_with(out.artifact.display().to_string());
+    if !ctx.json {
+        println!("composed squashfs: {}", out.artifact.display());
+    }
+    crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "squashfs", &out.artifact, &sbom)?;
     print_result(ctx, &installed, &args.output);
     Ok(())
 }
@@ -796,7 +856,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
     let Some(path) = args.composition.as_deref() else {
         return Err(Error::InvalidArg(
             "compose needs either --composition=<file.toml> or a backend subcommand \
-             (root | slice | oci | image); see `pkg compose --help`"
+             (root | slice | oci | image | squashfs); see `pkg compose --help`"
                 .into(),
         ));
     };
@@ -872,6 +932,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         Kind::Fhs => "root",
         Kind::Pkgtar => "pkgtar",
         Kind::Pins => "pins.toml",
+        Kind::Squashfs => "squashfs",
     };
     // A device target publishes no file, so it takes the place of the output
     // path entirely rather than defaulting one beside the descriptor -- which
@@ -1001,6 +1062,18 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
             },
         ),
         Kind::Pins => pins(ctx, &name, output, &inputs, &args.reports),
+        Kind::Squashfs => squashfs_with(
+            ctx,
+            ComposeSquashfsArgs {
+                output,
+                inputs,
+                compression: None,
+                level: None,
+                block_size_kib: None,
+                reports: args.reports.clone(),
+            },
+            doc.squashfs_options(),
+        ),
         // pkgtar is `pkg bundle create`, which needs a --tuf-dir this
         // descriptor has no field for. Refused by name rather than composed
         // into something else.

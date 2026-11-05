@@ -2898,6 +2898,7 @@ dependencies = [
  "compose-fhs",
  "compose-oci",
  "compose-slice",
+ "compose-squashfs",
  "flate2",
  "hex",
  "libc",

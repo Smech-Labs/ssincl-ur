@@ -1364,6 +1364,8 @@ pub enum ComposeBackend {
     Oci(ComposeOciArgs),
     #[command(about = "Compose a bootable disk image")]
     Image(ComposeImageArgs),
+    #[command(about = "Compose a read-only squashfs root filesystem image")]
+    Squashfs(ComposeSquashfsArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1399,6 +1401,43 @@ pub struct ComposeOciArgs {
     pub inputs: ComposeInputs,
     #[arg(long, value_enum, default_value_t = OciLayout::Merged, help = "Layer layout")]
     pub layout: OciLayout,
+    #[command(flatten)]
+    pub reports: ArtifactReports,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeSquashfsArgs {
+    #[arg(
+        long,
+        required = true,
+        help = "The .squashfs image to write, taken literally. The tree it is \
+                built from is staged beside it, with the extension replaced \
+                by .staging, and left there afterwards."
+    )]
+    pub output: PathBuf,
+    #[command(flatten)]
+    pub inputs: ComposeInputs,
+    #[arg(
+        long,
+        value_name = "ALG",
+        help = "gzip (default), xz, zstd, lz4 or lzo. gzip is the one every \
+                squashfs-capable kernel can read."
+    )]
+    pub compression: Option<String>,
+    #[arg(
+        long,
+        value_name = "N",
+        allow_negative_numbers = true,
+        help = "Compression level: gzip and lzo 1..=9, zstd 1..=22; xz and lz4 take none"
+    )]
+    pub level: Option<i64>,
+    #[arg(
+        long = "block-size-kib",
+        value_name = "N",
+        allow_negative_numbers = true,
+        help = "Data block size in KiB, a power of two from 4 to 1024 (default 128)"
+    )]
+    pub block_size_kib: Option<i64>,
     #[command(flatten)]
     pub reports: ArtifactReports,
 }

@@ -386,6 +386,7 @@ fn dispatch_unit(command: Command, ctx: &Ctx) -> Result<(), Error> {
                 Some(ComposeBackend::Slice(s)) => compose::slice(ctx, s),
                 Some(ComposeBackend::Oci(o)) => compose::oci(ctx, o),
                 Some(ComposeBackend::Image(i)) => compose::image(ctx, i),
+                Some(ComposeBackend::Squashfs(q)) => compose::squashfs(ctx, q),
             }
         }
         Command::Bundle(a) => match a.action {

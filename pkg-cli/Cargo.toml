@@ -38,6 +38,7 @@ compose-fhs = { path = "../compose-fhs" }
 compose-slice = { path = "../compose-slice" }
 compose-oci = { path = "../compose-oci" }
 compose-disk = { path = "../compose-disk" }
+compose-squashfs = { path = "../compose-squashfs" }
 clap = { version = "4", features = ["derive"] }
 libc = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }

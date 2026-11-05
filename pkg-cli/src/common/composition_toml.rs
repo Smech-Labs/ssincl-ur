@@ -42,6 +42,7 @@ pub enum Kind {
     Pkgtar,
     Fhs,
     Pins,
+    Squashfs,
 }
 
 impl Kind {
@@ -54,6 +55,7 @@ impl Kind {
             Kind::Pkgtar => "pkgtar",
             Kind::Fhs => "fhs",
             Kind::Pins => "pins",
+            Kind::Squashfs => "squashfs",
         }
     }
 }
@@ -249,6 +251,104 @@ pub struct SliceTable {
     pub base: Option<String>,
 }
 
+/// `[squashfs]`: how the root image is compressed. Every key is optional and
+/// an absent table is compose-squashfs's defaults.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+#[serde(deny_unknown_fields)]
+pub struct SquashfsTable {
+    pub compression: Option<String>,
+    pub level: Option<i64>,
+    pub block_size_kib: Option<i64>,
+}
+
+impl SquashfsTable {
+    /// Validated at parse time, so this cannot fail on a loaded descriptor.
+    pub fn options(&self) -> compose_squashfs::SquashfsOptions {
+        squashfs_options(self.compression.as_deref(), self.level, self.block_size_kib)
+            .expect("validated at parse time")
+    }
+}
+
+/// Which `[squashfs]` key, or which `pkg compose squashfs` flag, was wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SquashfsKey {
+    Compression,
+    Level,
+    BlockSizeKib,
+}
+
+impl SquashfsKey {
+    pub fn table_key(self) -> &'static str {
+        match self {
+            SquashfsKey::Compression => "[squashfs].compression",
+            SquashfsKey::Level => "[squashfs].level",
+            SquashfsKey::BlockSizeKib => "[squashfs].block_size_kib",
+        }
+    }
+
+    pub fn flag(self) -> &'static str {
+        match self {
+            SquashfsKey::Compression => "--compression",
+            SquashfsKey::Level => "--level",
+            SquashfsKey::BlockSizeKib => "--block-size-kib",
+        }
+    }
+}
+
+/// The one translation from the descriptor's and the command line's words to
+/// compose-squashfs options, so both refuse the same values the same way.
+pub fn squashfs_options(
+    compression: Option<&str>,
+    level: Option<i64>,
+    block_size_kib: Option<i64>,
+) -> Result<compose_squashfs::SquashfsOptions, (SquashfsKey, String)> {
+    use compose_squashfs::Compression as C;
+    let name = compression.unwrap_or("gzip");
+    let max = match name {
+        "gzip" | "lzo" => Some(9),
+        "zstd" => Some(22),
+        "xz" | "lz4" => None,
+        other => {
+            return Err((
+                SquashfsKey::Compression,
+                format!("\"{other}\"; expected gzip, xz, zstd, lz4 or lzo"),
+            ));
+        }
+    };
+    let level = match (level, max) {
+        (None, _) => None,
+        (Some(l), None) => {
+            return Err((
+                SquashfsKey::Level,
+                format!("{l}; {name} takes no compression level"),
+            ));
+        }
+        (Some(l), Some(max)) if !(1..=max).contains(&l) => {
+            return Err((SquashfsKey::Level, format!("{l}; {name} takes 1..={max}")));
+        }
+        (Some(l), Some(_)) => Some(l as u8),
+    };
+    let compression = match name {
+        "gzip" => C::Gzip { level },
+        "zstd" => C::Zstd { level },
+        "lzo" => C::Lzo { level },
+        "xz" => C::Xz,
+        _ => C::Lz4,
+    };
+    let kib = block_size_kib.unwrap_or(128);
+    if !(4..=1024).contains(&kib) || !(kib as u64).is_power_of_two() {
+        return Err((
+            SquashfsKey::BlockSizeKib,
+            format!("{kib}; expected a power of two from 4 to 1024"),
+        ));
+    }
+    Ok(compose_squashfs::SquashfsOptions {
+        compression,
+        block_size: kib as u32 * 1024,
+    })
+}
+
 /// One repo the composition resolves against.
 ///
 /// Deliberately the same shape as an `/etc/pkg/repos.d` drop-in
@@ -299,6 +399,8 @@ pub struct CompositionToml {
     pub oci: Option<OciTable>,
     #[serde(default)]
     pub slice: Option<SliceTable>,
+    #[serde(default)]
+    pub squashfs: Option<SquashfsTable>,
     #[serde(default)]
     pub guest: Option<GuestTable>,
     #[serde(default)]
@@ -362,6 +464,7 @@ impl CompositionToml {
             self.disk.is_some().then_some("disk"),
             self.oci.is_some().then_some("oci"),
             self.slice.is_some().then_some("slice"),
+            self.squashfs.is_some().then_some("squashfs"),
         ]
         .into_iter()
         .flatten()
@@ -384,6 +487,12 @@ impl CompositionToml {
                     oci.layer_strategy
                 )));
             }
+        }
+
+        if let Some(t) = &self.squashfs {
+            squashfs_options(t.compression.as_deref(), t.level, t.block_size_kib).map_err(
+                |(key, msg)| Error::InvalidArg(format!("{where_}: {} = {msg}", key.table_key())),
+            )?;
         }
 
         if let Some(slice) = &self.slice {
@@ -752,6 +861,13 @@ impl CompositionToml {
     /// The `[disk]` table, defaulted when the file omits it.
     pub fn disk_or_default(&self) -> DiskTable {
         self.disk.clone().unwrap_or_default()
+    }
+
+    pub fn squashfs_options(&self) -> compose_squashfs::SquashfsOptions {
+        self.squashfs
+            .as_ref()
+            .map(SquashfsTable::options)
+            .unwrap_or_default()
     }
 }
 
@@ -1355,9 +1471,116 @@ layer_strategy = "merged"
         assert!(format!("{err}").contains("[oci]"), "{err}");
     }
 
+    fn squashfs_doc(table: &str) -> Result<CompositionToml, Error> {
+        parse(&format!(
+            "[composition]\nname = \"x\"\ntype = \"squashfs\"\n[packages]\nneeded = [\"bash\"]\n{table}"
+        ))
+    }
+
+    #[test]
+    fn an_absent_squashfs_table_means_the_backend_defaults() {
+        let d = squashfs_doc("").expect("parse");
+        assert_eq!(d.meta.kind, Kind::Squashfs);
+        assert_eq!(
+            d.squashfs_options(),
+            compose_squashfs::SquashfsOptions::default()
+        );
+        let d = squashfs_doc("[squashfs]\n").expect("parse");
+        assert_eq!(
+            d.squashfs_options(),
+            compose_squashfs::SquashfsOptions::default()
+        );
+    }
+
+    #[test]
+    fn squashfs_keys_reach_the_options() {
+        use compose_squashfs::Compression as C;
+        let cases = [
+            (
+                "compression = \"gzip\"\nlevel = 9",
+                C::Gzip { level: Some(9) },
+                128,
+            ),
+            (
+                "compression = \"zstd\"\nlevel = 22\nblock_size_kib = 1024",
+                C::Zstd { level: Some(22) },
+                1024,
+            ),
+            (
+                "compression = \"lzo\"\nlevel = 1\nblock_size_kib = 4",
+                C::Lzo { level: Some(1) },
+                4,
+            ),
+            ("compression = \"xz\"", C::Xz, 128),
+            ("compression = \"lz4\"\nblock_size_kib = 64", C::Lz4, 64),
+            ("level = 3", C::Gzip { level: Some(3) }, 128),
+        ];
+        for (table, compression, kib) in cases {
+            let d = squashfs_doc(&format!("[squashfs]\n{table}\n")).expect(table);
+            let o = d.squashfs_options();
+            assert_eq!(
+                o,
+                compose_squashfs::SquashfsOptions {
+                    compression,
+                    block_size: kib * 1024
+                },
+                "{table}"
+            );
+            o.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn bad_squashfs_values_are_refused_naming_the_key() {
+        let cases = [
+            ("compression = \"brotli\"", "[squashfs].compression"),
+            ("level = 0", "[squashfs].level"),
+            ("level = 10", "[squashfs].level"),
+            ("compression = \"zstd\"\nlevel = 23", "[squashfs].level"),
+            ("compression = \"zstd\"\nlevel = -1", "[squashfs].level"),
+            ("compression = \"xz\"\nlevel = 6", "[squashfs].level"),
+            ("compression = \"lz4\"\nlevel = 1", "[squashfs].level"),
+            ("block_size_kib = 2", "[squashfs].block_size_kib"),
+            ("block_size_kib = 96", "[squashfs].block_size_kib"),
+            ("block_size_kib = 2048", "[squashfs].block_size_kib"),
+            ("block_size_kib = 0", "[squashfs].block_size_kib"),
+        ];
+        for (table, key) in cases {
+            let e = squashfs_doc(&format!("[squashfs]\n{table}\n"))
+                .expect_err(table)
+                .to_string();
+            assert!(e.contains(key), "{table}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_squashfs_key_is_refused() {
+        let e = squashfs_doc("[squashfs]\nblock_size = 131072\n")
+            .expect_err("refuse")
+            .to_string();
+        assert!(e.contains("block_size"), "{e}");
+    }
+
+    #[test]
+    fn a_squashfs_table_on_another_kind_and_another_table_on_squashfs_are_refused() {
+        let e = parse(
+            "[composition]\nname = \"x\"\ntype = \"disk\"\n[packages]\nneeded = [\"bash\"]\n\
+             [squashfs]\ncompression = \"xz\"\n",
+        )
+        .expect_err("refuse")
+        .to_string();
+        assert!(e.contains("[squashfs]") && e.contains("\"disk\""), "{e}");
+        let e = squashfs_doc("[disk]\nsize_mib = 1024\n")
+            .expect_err("refuse")
+            .to_string();
+        assert!(e.contains("[disk]") && e.contains("\"squashfs\""), "{e}");
+    }
+
     #[test]
     fn every_type_in_the_spec_parses() {
-        for k in ["slice", "disk", "oci", "wsl", "pkgtar", "fhs", "pins"] {
+        for k in [
+            "slice", "disk", "oci", "wsl", "pkgtar", "fhs", "pins", "squashfs",
+        ] {
             let d = parse(&format!(
                 "[composition]\nname = \"x\"\ntype = \"{k}\"\n[packages]\nneeded = [\"bash\"]\n"
             ))
