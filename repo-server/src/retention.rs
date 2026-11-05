@@ -466,7 +466,7 @@ fn is_evicted_target(tf: &pkg_tuf::TargetFile) -> bool {
 
 /// The archive's evicted target keys, less any the current set names: a pin
 /// roll copies the mark verbatim, and a current key must root its payload.
-pub(crate) fn evicted_keys(root: &Path) -> Result<BTreeSet<String>, Error> {
+pub fn evicted_keys(root: &Path) -> Result<BTreeSet<String>, Error> {
     let targets_path = root.join("metadata/targets.json");
     let current = if targets_path.exists() {
         load_current(root, &read_targets_or_init(&targets_path)?)?

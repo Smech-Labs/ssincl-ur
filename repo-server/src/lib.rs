@@ -6,7 +6,7 @@
 pub mod error;
 mod retention;
 
-pub use retention::{BuildId, EvictOutcome, PlannedBuild, RetentionPlan, RetentionPolicy};
+pub use retention::{BuildId, EvictOutcome, PlannedBuild, RetentionPlan, RetentionPolicy, evicted_keys};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
