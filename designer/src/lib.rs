@@ -10,6 +10,7 @@ pub mod abi_index;
 pub mod app_stage;
 pub mod attestation_gaps;
 pub mod cli;
+pub mod closed_marker;
 pub mod closure;
 pub mod closure_images;
 mod commit_msg;

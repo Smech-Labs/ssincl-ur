@@ -420,6 +420,9 @@ impl Runner {
                 // pins throughput to one slot while work waits in
                 // another closure.
                 std::thread::sleep(self.params.poll_interval);
+                // A long build holds this loop for hours; closures
+                // abandoned meanwhile still stop being offered for testing.
+                crate::closed_marker::sync_now_and_then(&self.dirs, &self.journal);
                 if inflight.len() < cap {
                     break;
                 }
@@ -665,6 +668,7 @@ impl Runner {
             let _ = crate::wake::take_wake();
             self.refresh_topology();
             self.sweep_blocks();
+            crate::closed_marker::sync_now_and_then(&self.dirs, &self.journal);
             let local = self.run_until_idle_seeded(seed.take().unwrap_or_default())?;
             summary += local;
             if crate::wake::should_exit() {
