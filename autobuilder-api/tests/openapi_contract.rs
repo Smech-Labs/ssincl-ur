@@ -713,6 +713,11 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
             P::InputsChanged, P::Recheck, P::Manual,
         ])),
     );
+    use PackageTestVerdict as V;
+    m.insert(
+        s("PackageTestVerdict"),
+        Shape::Enum(variants(&[V::Pass, V::Fail, V::Unconfirmed, V::Disputed, V::Inconclusive, V::Untested])),
+    );
     let pinput = PackageTestInput {
         name: "oniguruma".into(),
         subpkg: "lib".into(),
@@ -810,12 +815,16 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         target: "container".into(),
         tests_digest: Some("6".repeat(64)),
         results: vec![phost],
+        verdict: PackageTestVerdict::Pass,
     };
     m.insert(s("PackageTestPackageResults"), Shape::Object(keys(&ppkg)));
     let psum = PackageTestSummary {
         tested: 1,
         current: 1,
         failing: 0,
+        unconfirmed: 0,
+        disputed: 0,
+        inconclusive: 0,
         untested: 0,
         library_revision: Some("a".repeat(40)),
         library_index_sha256: Some("5".repeat(64)),

@@ -875,7 +875,10 @@ pub fn package_rows(
                     per_host.insert(r.host.as_str(), r);
                 }
             }
+            let current: Vec<&autobuilder_api::ImageTestCounts> =
+                per_host.values().filter(|r| is_current(r)).map(|r| &r.counts).collect();
             autobuilder_api::PackageTestPackageResults {
+                verdict: verdict(&current),
                 name: s.name.clone(),
                 version: s.version.clone(),
                 release: s.release,
@@ -905,23 +908,41 @@ pub fn package_rows(
     out
 }
 
+/// What each host's current result for one build comes to together. A
+/// host's result fails on a `fail` check; one with only `error` checks is
+/// the harness not finding out, and counts for neither side. One failing
+/// host is not enough to call the package failing: a loaded host, a host
+/// mid-upgrade or a flaky harness fails on its own, and a real failure
+/// fails the same on every host (docs/design/package-test-results.md,
+/// "Verdicts"). `confirm` hands such a build to a second host.
+pub fn verdict(current: &[&autobuilder_api::ImageTestCounts]) -> autobuilder_api::PackageTestVerdict {
+    use autobuilder_api::PackageTestVerdict as V;
+    let failed = current.iter().filter(|c| c.fail > 0).count();
+    let passed = current.iter().filter(|c| passed(c)).count();
+    match (failed, passed) {
+        _ if current.is_empty() => V::Untested,
+        (0, 0) => V::Inconclusive,
+        (0, _) => V::Pass,
+        (_, 1..) => V::Disputed,
+        (1, 0) => V::Unconfirmed,
+        _ => V::Fail,
+    }
+}
+
 pub fn overall(
     rows: &[autobuilder_api::PackageTestPackageResults],
-    runs: &[PackageTestRunRecord],
     loaded: Option<&LoadedIndex>,
 ) -> autobuilder_api::PackageTestSummary {
-    let newest_current_fails = |row: &autobuilder_api::PackageTestPackageResults| {
-        runs.iter()
-            .filter(|r| r.record == row.record && r.closure.is_none())
-            .filter(|r| row.results.iter().any(|h| h.run_id == r.run_id && h.current))
-            .max_by(|a, b| order_key(a).cmp(&order_key(b)))
-            .is_some_and(|r| !passed(&r.counts))
-    };
+    use autobuilder_api::PackageTestVerdict as V;
+    let count = |v: V| rows.iter().filter(|r| r.verdict == v).count() as u32;
     let tested = rows.iter().filter(|r| !r.results.is_empty()).count() as u32;
     autobuilder_api::PackageTestSummary {
         tested,
         current: rows.iter().filter(|r| r.results.iter().any(|h| h.current)).count() as u32,
-        failing: rows.iter().filter(|r| newest_current_fails(r)).count() as u32,
+        failing: count(V::Fail),
+        unconfirmed: count(V::Unconfirmed),
+        disputed: count(V::Disputed),
+        inconclusive: count(V::Inconclusive),
         untested: rows.len() as u32 - tested,
         library_revision: loaded.map(|l| l.index.revision.clone()),
         library_index_sha256: loaded.map(|l| l.index_sha256.clone()),
@@ -1387,6 +1408,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_counts_once_a_second_host_has_it_and_an_error_never_does() {
+        use autobuilder_api::PackageTestVerdict as V;
+        let c = |fail: u32, error: u32| autobuilder_api::ImageTestCounts { pass: 5, fail, skip: 0, error };
+        let (pass, fail, error, both) = (c(0, 0), c(1, 0), c(0, 1), c(1, 1));
+        assert_eq!(verdict(&[]), V::Untested);
+        assert_eq!(verdict(&[&pass]), V::Pass);
+        assert_eq!(verdict(&[&pass, &error]), V::Pass, "a host that could not find out takes no side");
+        assert_eq!(verdict(&[&error, &error]), V::Inconclusive);
+        assert_eq!(verdict(&[&fail]), V::Unconfirmed);
+        assert_eq!(verdict(&[&fail, &error]), V::Unconfirmed);
+        assert_eq!(verdict(&[&fail, &both]), V::Fail);
+        assert_eq!(verdict(&[&fail, &fail, &pass]), V::Disputed);
+    }
+
+    #[test]
     fn package_rows_show_each_hosts_current_result_and_the_totals_count_builds() {
         let index = parse_index(&index_json('a')).unwrap();
         let cpio = subject("cpio", '1', "base");
@@ -1411,13 +1447,14 @@ mod tests {
         assert!(rows[1].results.is_empty());
 
         let loaded = LoadedIndex { index: index.clone(), index_sha256: "5".repeat(64), fetched_at: "t".into() };
-        let sum = overall(&rows, &runs, Some(&loaded));
-        assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (2, 2, 0, 1), "lab-2's pass is newer");
+        let sum = overall(&rows, Some(&loaded));
+        assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (2, 2, 0, 1));
+        assert_eq!(sum.disputed, 1, "cpio fails on lab-1 and passes on lab-2");
         assert_eq!(sum.library_revision, Some("a".repeat(40)));
 
         let rows = package_rows(&[zstd], &[stale_zstd], None);
         assert!(!rows[0].results[0].current && rows[0].tests_digest.is_none());
-        assert_eq!(overall(&rows, &[], None).library_revision, None);
+        assert_eq!(overall(&rows, None).library_revision, None);
     }
 
 }

@@ -47,6 +47,7 @@ pub use types::{
     JobFailureKind, JobId, JobKind, JobState, JobSubmitRequest, PACKAGE_TEST_REPORT_SCHEMA,
     PackageTestBase, PackageTestHostResult, PackageTestInput, PackageTestLibrary, PackageTestNext,
     PackageTestNextLibrary, PackageTestNextSubject, PackageTestPackageResults, PackageTestReason,
+    PackageTestVerdict,
     PackageTestReport, PackageTestRun, PackageTestRunSummary, PackageTestSubject, PackageTestSummary,
     RecipeDetail, RecipeFile,
     RecipeName, RecipeSummary, REPRO_TEST_REPORT_SCHEMA, RegistryName, RegistrySummary,

@@ -257,10 +257,31 @@ repos; see `repo` above.
 | `GET /api/v1/package-tests/runs?limit=` | Newest runs, as image-tests' list does. |
 | `GET /api/v1/package-tests/runs/{run_id}` | One run in full, with its artifacts. |
 | `GET /api/v1/package-tests/runs/{run_id}/artifacts/{name}` | An artifact, served as image-tests serves them. |
-| `GET /api/v1/package-tests/packages?registry=&limit=` | Per package name, its realizing repo build's newest current result per host (or that host's newest result, marked not current, when it has no current one): counts, verdict, tests digest, and whether the result is current. Untested builds are listed with no results. `limit` defaults to 10000. |
-| `GET /api/v1/package-tests/summary` | Totals over the realizing repos' builds: tested, current, failing (the newest current result has a `fail` or `error` check), untested; and the library revision and index digest in use. |
+| `GET /api/v1/package-tests/packages?registry=&limit=` | Per package name, its realizing repo build's newest current result per host (or that host's newest result, marked not current, when it has no current one): counts, whether each passed, tests digest, and whether the result is current; and the build's `verdict` over them, below. Untested builds are listed with no results. `limit` defaults to 10000. |
+| `GET /api/v1/package-tests/summary` | Totals over the realizing repos' builds: tested, current, and how many have each verdict (`failing` for `fail`, then `unconfirmed`, `disputed`, `inconclusive`), untested; and the library revision and index digest in use. |
 
 All of these are readable with `viewer`.
+
+### Verdicts
+
+One host's result is not the package's. A host that is loaded, mid-upgrade
+or missing a tool fails on its own, and the harness breaks in ways a check
+cannot always tell from the package failing; a real failure fails the same
+on every host that runs it. So a build's `verdict` takes every host's
+current result together:
+
+| Verdict | When |
+|---|---|
+| `pass` | A host passed it, and none failed it. |
+| `fail` | Two hosts or more failed it, and none passed it. |
+| `unconfirmed` | One host failed it, none passed it. `confirm` hands it to a second host. |
+| `disputed` | Hosts failed it and hosts passed it: a flake, or something host-specific, to look into rather than count. |
+| `inconclusive` | Every current result ended with `error` checks and none with a `fail`: nothing was found out. |
+| `untested` | No current result. |
+
+A result fails on a `fail` check. A result with `error` checks and no
+`fail` one takes no side: it does not make a package failing, and it does
+not stop a pass elsewhere counting. Only `fail` is counted as failing.
 
 dispatch-web's `#/tests` view gains a functional column group next to the
 check-phase counts: pass, fail, error and skip, the host count, and a mark

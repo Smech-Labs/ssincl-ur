@@ -1926,7 +1926,7 @@ components:
 
     PackageTestPackageResults:
       type: object
-      required: [name, version, release, arch, record, registry, target, tests_digest, results]
+      required: [name, version, release, arch, record, registry, target, tests_digest, results, verdict]
       properties:
         name:         { type: string }
         version:      { type: string }
@@ -1940,14 +1940,28 @@ components:
           type: array
           description: Per host, its newest current result, else its newest.
           items: { $ref: '#/components/schemas/PackageTestHostResult' }
+        verdict:      { $ref: '#/components/schemas/PackageTestVerdict' }
+
+    PackageTestVerdict:
+      type: string
+      description: >
+        What the hosts' current results come to together. fail needs two
+        hosts or more failing and none passing; one failing host alone is
+        unconfirmed, failing and passing hosts are disputed, and results
+        with only error checks are inconclusive. See
+        docs/design/package-test-results.md, "Verdicts".
+      enum: [pass, fail, unconfirmed, disputed, inconclusive, untested]
 
     PackageTestSummary:
       type: object
-      required: [tested, current, failing, untested, library_revision, library_index_sha256]
+      required: [tested, current, failing, unconfirmed, disputed, inconclusive, untested, library_revision, library_index_sha256]
       properties:
         tested:               { type: integer, format: int32 }
         current:              { type: integer, format: int32 }
         failing:              { type: integer, format: int32 }
+        unconfirmed:          { type: integer, format: int32 }
+        disputed:             { type: integer, format: int32 }
+        inconclusive:         { type: integer, format: int32 }
         untested:             { type: integer, format: int32 }
         library_revision:     { type: string, nullable: true }
         library_index_sha256: { type: string, nullable: true }

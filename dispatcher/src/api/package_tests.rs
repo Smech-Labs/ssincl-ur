@@ -384,7 +384,7 @@ async fn get_summary(
     headers: HeaderMap,
 ) -> Result<Json<PackageTestSummary>, ApiErr> {
     require_role(&app, &headers, Role::Viewer)?;
-    let (rows, runs) = rows(&app).await?;
+    let (rows, _) = rows(&app).await?;
     let loaded = app.package_tests.library.current();
-    Ok(Json(package_tests::overall(&rows, &runs, loaded.as_deref())))
+    Ok(Json(package_tests::overall(&rows, loaded.as_deref())))
 }

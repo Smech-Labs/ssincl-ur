@@ -1192,6 +1192,27 @@ pub struct PackageTestRun {
     pub artifacts_present: Vec<String>,
 }
 
+/// What the hosts' current results for one build come to, taken together
+/// (docs/design/package-test-results.md, "Verdicts"). A failure counts once
+/// a second host has it too, and a result with only `error` checks says
+/// nothing about the package.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PackageTestVerdict {
+    /// A host passed it, and none failed it.
+    Pass,
+    /// Two hosts or more failed it, and none passed it.
+    Fail,
+    /// One host failed it, none passed it, and no second host has a result.
+    Unconfirmed,
+    /// Hosts failed it and hosts passed it.
+    Disputed,
+    /// Every current result ended with `error` checks and no `fail` one.
+    Inconclusive,
+    /// No current result.
+    Untested,
+}
+
 /// One host's result for a package's realizing-repo build: its newest
 /// current one, or its newest at all when none is current.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -1224,6 +1245,13 @@ pub struct PackageTestPackageResults {
     /// The tests digest the current index gives; `None` with no index.
     pub tests_digest: Option<String>,
     pub results: Vec<PackageTestHostResult>,
+    /// The current results taken together.
+    #[serde(default = "untested")]
+    pub verdict: PackageTestVerdict,
+}
+
+fn untested() -> PackageTestVerdict {
+    PackageTestVerdict::Untested
 }
 
 /// `GET /api/v1/package-tests/summary`, over the realizing repos' builds.
@@ -1233,8 +1261,16 @@ pub struct PackageTestSummary {
     pub tested: u32,
     /// Builds with a current result.
     pub current: u32,
-    /// Builds whose newest current result has a `fail` or `error` check.
+    /// Builds whose verdict is `fail`: failed on two hosts or more, passed
+    /// on none.
     pub failing: u32,
+    /// Builds whose verdict is `unconfirmed`, `disputed` or `inconclusive`.
+    #[serde(default)]
+    pub unconfirmed: u32,
+    #[serde(default)]
+    pub disputed: u32,
+    #[serde(default)]
+    pub inconclusive: u32,
     pub untested: u32,
     /// The verified library index in use; `None` before one verified.
     pub library_revision: Option<String>,

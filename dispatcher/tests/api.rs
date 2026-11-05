@@ -6129,7 +6129,9 @@ async fn package_test_next_hands_a_tester_due_builds_and_holds_them() {
     assert_eq!(&body[..], b"[]");
     let (_, body) = itest_get(&fx, "/api/v1/package-tests/summary", &viewer).await;
     let sum: autobuilder_api::PackageTestSummary = serde_json::from_slice(&body).unwrap();
-    assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (1, 1, 1, 0));
+    assert_eq!((sum.tested, sum.current, sum.failing, sum.untested), (1, 1, 0, 0));
+    assert_eq!(sum.unconfirmed, 1, "one host's failure waits for a second host");
+    assert_eq!(rows[0].verdict, autobuilder_api::PackageTestVerdict::Unconfirmed);
     assert_eq!(sum.library_revision, Some("a".repeat(40)));
     let (status, _) = itest_get(&fx, "/api/v1/package-tests/summary", &lab1).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a tester token reads nothing but next");
