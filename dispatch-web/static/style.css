@@ -46,6 +46,9 @@
                               relationship build/job already has. */
   --c-build:    var(--link); /* blue (canonical run; shares package blue) */
   --c-job:      #777777;   /* gray */
+  --c-test-run: #c21fc4;   /* fuchsia -- a test host's run (image, repro or
+                              package). Sits between the composition rose
+                              and the target purple, clear of both. */
   --c-scratch:  #cc6a1f;   /* orange (off amber so it clears closure-yellow) */
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   /* Global SPA page width. Every view renders inside `main`, so this
@@ -1354,6 +1357,7 @@ pre.log {
    is, not what it produced. */
 .id-build-compose { color: var(--c-composition); font-family: var(--mono); }
 .id-job           { color: var(--c-job);     font-family: var(--mono); }
+.id-test-run      { color: var(--c-test-run); font-family: var(--mono); }
 .id-target        { color: var(--c-target);  font-family: var(--mono); }
 .id-recipe        { color: var(--c-recipe); }
 .id-package       { color: var(--c-package); }
@@ -3014,4 +3018,5 @@ table.test-run-checks .mono { font-family: var(--mono); }
 .test-run-artifact { display: inline-block; margin-right: 0.8em; font-family: var(--mono); }
 .test-run-files { font-family: var(--mono); }
 .test-run-inputs { margin: 1em 0; }
-.test-run-frame { display: block; height: 80vh; border: 1px solid var(--border); }
+.itest-runs.test-run-head { align-items: baseline; }
+.itest-runs .itest-open + .itest-open { margin-left: 0.8em; }

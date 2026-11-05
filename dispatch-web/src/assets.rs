@@ -239,6 +239,34 @@ mod tests {
         );
     }
 
+    /// The test runs views frame a host's report the same way the image
+    /// test modal does, and render everything else as text.
+    #[test]
+    fn test_run_views_frame_reports_only_sandboxed() {
+        let js = std::str::from_utf8(super::BUNDLE_JS).expect("bundle is utf-8");
+        let start = js.find("// -- Test runs:").expect("test runs section present");
+        let end = js[start..].find("function navGroup(").expect("test runs section is followed by navGroup") + start;
+        let section = &js[start..end];
+        for needle in [
+            "html:",
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "srcdoc",
+            "allow-",
+            "contentDocument",
+            "contentWindow",
+            "h(\"embed\"",
+            "h(\"object\"",
+            "<iframe",
+        ] {
+            assert!(!section.contains(needle), "the test runs views use `{needle}`");
+        }
+        assert_eq!(section.matches("h(\"iframe\"").count(), 1, "the report modal is the one frame in the test runs views");
+        assert!(section.contains("sandbox: \"\","), "the report frame carries an empty sandbox attribute");
+    }
+
     /// The bundle text of one nav-defining block, from `head` to the
     /// first line that closes it at top-of-function indentation.
     fn nav_source<'a>(js: &'a str, head: &str) -> &'a str {

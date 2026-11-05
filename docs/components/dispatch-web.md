@@ -764,11 +764,17 @@ now core, not future work:
   run: what it tested and why it was handed out, the host, environment,
   tool, test library revision and base image it ran on, every check with
   its messages and files (failures first), a repro run's builds, every
-  uploaded file, a package run's installed inputs, and its HTML report
-  framed sandboxed as on the images page. The audit log and the activity
-  feed link a test upload's id to its run, and the tests page's functional
-  host count opens the package's runs. Reads the dispatcher's
-  `/api/v1/{image,repro,package}-tests/runs`.
+  uploaded file, and a package run's installed inputs. A run id, in fuchsia
+  (`--c-test-run`), opens the run's HTML report in a modal the way the
+  images page opens a build's: framed by artifact URL with an empty sandbox
+  attribute, with an "open in a tab" link and a "run details" link to the
+  run page; a modifier or middle click follows the id to the run page
+  instead. The list, the run page, the audit log and the activity feed all
+  open it so, and the tests page's functional host count opens the
+  package's runs. Reads the dispatcher's
+  `/api/v1/{image,repro,package}-tests/runs`; the web server lets each
+  kind's artifact route be framed by its own origin only while the
+  dispatcher serves it with its bare `sandbox` CSP.
 
 ## Out of scope
 

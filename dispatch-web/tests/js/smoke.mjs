@@ -261,7 +261,24 @@ async function main() {
   has(t, "derived.python-imports", "package run page lists its checks");
   has(t, "Installed with it", "package run page lists its inputs");
   has(t, "tests digest", "package run page shows the library it ran");
-  check(prun.querySelectorAll("iframe").some((f) => String(f.getAttribute("src")).endsWith("/artifacts/report.html")), "package run page frames its report");
+  check(!prun.querySelectorAll("iframe").length, "package run page leaves its report to the modal");
+  {
+    const runsView = await render(win, "#/test-runs");
+    const link = runsView.querySelectorAll("a.id-test-run").find((a) => a.getAttribute("href") === "#/test-runs/package/01M6M1GXJJVF2P1KP1T73N3ZZY");
+    check(link, "#/test-runs links the package run with the test-run colour");
+    if (link) {
+      link.click();
+      await settle();
+      const dlg = win.document.querySelectorAll(".modal-itest-report");
+      check(dlg.length === 1, `test run modal: ${dlg.length} dialogs open, want 1`);
+      const frames = dlg.length ? dlg[0].querySelectorAll("iframe") : [];
+      check(frames.length === 1 && frames[0].getAttribute("sandbox") === "" && String(frames[0].getAttribute("src")).endsWith("/artifacts/report.html"), "test run modal frames the report sandboxed");
+      const tab = dlg.length ? dlg[0].querySelectorAll("a").find((a) => a.textContent === "open in a tab") : null;
+      check(tab && tab.getAttribute("target") === "_blank" && String(tab.getAttribute("href")).endsWith("/artifacts/report.html"), "test run modal: open in a tab");
+      win.document.dispatchEvent(Object.assign(new win.Event("keydown"), { key: "Escape" }));
+      check(!win.document.querySelectorAll(".modal-itest-report").length, "test run modal: Escape closes it");
+    }
+  }
   t = (await render(win, "#/test-runs/image/01M6KYR1P9CHZ5R50HMPMHM3B8")).textContent;
   has(t, "manifest.shape", "image run page lists its checks");
   t = (await render(win, "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK")).textContent;

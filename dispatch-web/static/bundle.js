@@ -2605,7 +2605,7 @@
         // An operator action has no id of its own; a test upload has its
         // run's, and a job operation its job's.
         id: testKind
-          ? { text: at.id, href: testRunHref(testKind, at.id), cls: "id-job" }
+          ? { text: at.id, href: testRunHref(testKind, at.id), cls: "id-test-run", open: () => openTestRunReport(testKind, at.id) }
           : at && at.kind === "job"
             ? { text: at.id, href: `#/jobs/${encodeURIComponent(at.id)}`, cls: "id-job" }
             : null,
@@ -3089,7 +3089,11 @@
     }
     const cls = `activity-id ${idInfo.cls || ""}`.trim();
     if (idInfo.href) {
-      return h("a", { class: cls, href: idInfo.href, title: idInfo.text }, idInfo.text);
+      const a = h("a", { class: cls, href: idInfo.href, title: idInfo.text }, idInfo.text);
+      // An id that opens in place (a test run's report modal) still keeps
+      // its href for modifier-clicks and copied links.
+      if (idInfo.open) a.addEventListener("click", plainClick(idInfo.open));
+      return a;
     }
     return h("span", { class: cls, title: idInfo.text }, idInfo.text);
   }
@@ -11405,11 +11409,11 @@
       case "candidate":
         return link("id-recipe", searchHash({ q: a.recipe }), `${a.recipe} (candidate)`);
       case "image-test":
-        return link("id-job", testRunHref("image", a.id), `image test ${a.id}`);
+        return testRunLink("image", a.id, `image test ${a.id}`, target);
       case "repro-test":
-        return link("id-job", testRunHref("repro", a.id), `repro test ${a.id}`);
+        return testRunLink("repro", a.id, `repro test ${a.id}`, target);
       case "package-test":
-        return link("id-job", testRunHref("package", a.id), `package test ${a.id}`);
+        return testRunLink("package", a.id, `package test ${a.id}`, target);
       case "job":
         return link("id-job", `#/jobs/${encodeURIComponent(a.id)}`, target);
     }
@@ -20668,6 +20672,83 @@
     return `${testRunApi(kind, runId)}/artifacts/${encodeURIComponent(name)}`;
   }
 
+  // The first uploaded HTML artifact of a run: the harness's own report.
+  function testRunHtmlReport(run) {
+    const present = new Set(run.artifacts_present || []);
+    const arts = (run.report && run.report.artifacts) || [];
+    return arts.find((a) => a.media_type === "text/html" && present.has(a.name)) || null;
+  }
+
+  // A left-click handler that runs `open` in place of following the link;
+  // a modifier or middle click still follows it (a new tab, a bookmark).
+  function plainClick(open) {
+    return (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || ev.button === 1) return;
+      ev.preventDefault();
+      open();
+    };
+  }
+
+  // A link to a test run: a plain click opens its report modal, the href is
+  // the run page.
+  function testRunLink(kind, runId, label, title) {
+    const a = h("a", { class: "id-test-run", href: testRunHref(kind, runId), title: title || null }, label);
+    a.addEventListener("click", plainClick(() => openTestRunReport(kind, runId)));
+    return a;
+  }
+
+  // One run's HTML report in a modal, opened the way an image build's
+  // reports are: the frame loads the artifact by URL with an empty sandbox
+  // attribute and nothing here touches its document, so the report runs
+  // under the server's bare sandbox CSP, scriptless and in an opaque origin.
+  async function openTestRunReport(kind, runId) {
+    const shell = dialogShell(`${kind} test run ${runId}`, null, {
+      cls: "modal-itest-report",
+      bare: true,
+      anchored: false,
+    });
+    const head = h("div", { class: "itest-runs test-run-head" });
+    const body = h("div", { class: "itest-report-body" }, renderLoading());
+    shell.dialog.appendChild(head);
+    shell.dialog.appendChild(body);
+    const say = (msg) => {
+      clear(body);
+      body.appendChild(h("p", { class: "empty" }, msg));
+    };
+    let run;
+    try {
+      run = await api(testRunApi(kind, runId));
+    } catch (e) {
+      say(`test run unavailable: ${e.message}`);
+      return;
+    }
+    if (!shell.dialog.isConnected) return;
+    const s = run.summary || {};
+    head.append(
+      testRunVerdictSpan(testRunVerdict(kind, s)),
+      ` ${s.host || "?"} `,
+      kind === "repro" ? null : testRunSubject(kind, s),
+      h("span", { class: "muted" }, ` ${testRunCounts(kind, s)}`),
+      h("a", { class: "itest-open", href: testRunHref(kind, runId) }, "run details"),
+    );
+    const html = testRunHtmlReport(run);
+    if (!html) {
+      say("this run uploaded no HTML report");
+      return;
+    }
+    const url = testRunArtifactUrl(kind, runId, html.name);
+    head.appendChild(h("a", { class: "itest-open", href: url, target: "_blank", rel: "noopener noreferrer" }, "open in a tab"));
+    clear(body);
+    body.appendChild(
+      h("iframe", {
+        class: "itest-report-frame",
+        sandbox: "",
+        src: url,
+        title: `${s.host} report`,
+      }),
+    );
+  }
+
   function testRunsHref(filters) {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(filters)) if (v) q.set(k, v);
@@ -20845,7 +20926,7 @@
               null,
               h("td", { title: s.received_at || "" }, fmtAgo(s.received_at || s.finished_at)),
               h("td", null, r.kind),
-              h("td", null, h("a", { class: "id-job", href: testRunHref(r.kind, s.run_id) }, s.run_id)),
+              h("td", null, testRunLink(r.kind, s.run_id, s.run_id)),
               h("td", null, h("a", { href: testRunsHref({ ...f, host: s.host }) }, s.host || "?")),
               h("td", null, testRunSubject(r.kind, s)),
               h("td", { class: "fg-mute" }, s.reason || ""),
@@ -20950,7 +21031,7 @@
       return root;
     }
     root.appendChild(h("p", null, h("a", { href: testRunsHref({ kind }) }, `all ${kind} test runs`)));
-    root.appendChild(h("h1", null, `${kind} test run `, h("span", { class: "id-job" }, runId)));
+    root.appendChild(h("h1", null, `${kind} test run `, h("span", { class: "id-test-run" }, runId)));
     let run;
     try {
       run = await api(testRunApi(kind, runId));
@@ -21059,16 +21140,10 @@
       );
     }
 
-    const html = arts.find((a) => a.media_type === "text/html" && present.has(a.name));
-    if (html) {
+    if (testRunHtmlReport(run)) {
       root.appendChild(h("h2", null, "Report"));
       root.appendChild(
-        h("iframe", {
-          class: "itest-report-frame test-run-frame",
-          sandbox: "",
-          src: testRunArtifactUrl(kind, runId, html.name),
-          title: `${s.host} report`,
-        }),
+        h("p", null, h("button", { type: "button", onclick: () => openTestRunReport(kind, runId) }, "open report")),
       );
     }
     return root;
