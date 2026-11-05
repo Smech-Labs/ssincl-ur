@@ -1238,6 +1238,36 @@ mod tests {
     }
 
     #[test]
+    fn a_squashfs_composition_publishes_its_image_as_the_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("appliance-root", Kind::Squashfs);
+        let a = staged(tmp.path(), "appliance-root.squashfs", b"hsqs image bytes");
+        let mut r = req(&c, "j-1", a, "2026-09-06T01:00:00Z");
+        r.staged_reports = vec![staged(
+            tmp.path(),
+            "appliance-root.squashfs.spdx.json",
+            b"{\"spdxVersion\":\"SPDX-2.3\"}",
+        )];
+
+        let out = pubr.publish(r, &signer()).unwrap();
+
+        assert!(out.build_dir.join("appliance-root.squashfs").is_file());
+        let m = pubr.read_manifest("appliance-root", "j-1").unwrap();
+        assert_eq!(m.kind, "squashfs");
+        assert_eq!(m.artifact, "appliance-root.squashfs");
+        let paths: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "appliance-root.squashfs",
+                "appliance-root.squashfs.spdx.json"
+            ]
+        );
+        assert_eq!(pubr.latest_build("appliance-root").as_deref(), Some("j-1"));
+    }
+
+    #[test]
     fn the_closure_fingerprint_ignores_order_but_not_content() {
         let mut reordered = closure();
         reordered.reverse();

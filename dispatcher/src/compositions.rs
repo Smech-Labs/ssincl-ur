@@ -37,6 +37,7 @@ pub enum Kind {
     Pkgtar,
     Fhs,
     Pins,
+    Squashfs,
 }
 
 impl Kind {
@@ -49,6 +50,7 @@ impl Kind {
             Kind::Pkgtar => "pkgtar",
             Kind::Fhs => "fhs",
             Kind::Pins => "pins",
+            Kind::Squashfs => "squashfs",
         }
     }
 
@@ -69,6 +71,7 @@ impl Kind {
             Kind::Wsl => Some("wsl"),
             Kind::Pkgtar => Some("pkgtar"),
             Kind::Pins => Some("pins.toml"),
+            Kind::Squashfs => Some("squashfs"),
             Kind::Oci | Kind::Fhs => None,
         }
     }
@@ -763,7 +766,15 @@ type = "disk"
 
     #[test]
     fn fhs_is_the_one_kind_with_nothing_to_publish() {
-        for k in [Kind::Slice, Kind::Disk, Kind::Oci, Kind::Wsl, Kind::Pkgtar, Kind::Pins] {
+        for k in [
+            Kind::Slice,
+            Kind::Disk,
+            Kind::Oci,
+            Kind::Wsl,
+            Kind::Pkgtar,
+            Kind::Pins,
+            Kind::Squashfs,
+        ] {
             assert!(k.publishes_artifact(), "{}", k.as_str());
         }
         assert!(!Kind::Fhs.publishes_artifact());
@@ -777,5 +788,22 @@ type = "disk"
         assert_eq!(Kind::Wsl.artifact_extension(), Some("wsl"));
         assert_eq!(Kind::Pkgtar.artifact_extension(), Some("pkgtar"));
         assert_eq!(Kind::Pins.artifact_extension(), Some("pins.toml"));
+        assert_eq!(Kind::Squashfs.artifact_extension(), Some("squashfs"));
+    }
+
+    #[test]
+    fn a_squashfs_descriptor_scans_as_its_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "appliance-root",
+            "composition.toml",
+            "[composition]\nname = \"appliance-root\"\ntype = \"squashfs\"\n\
+             [packages]\nneeded = [\"+sys\"]\n[squashfs]\ncompression = \"xz\"\n",
+        );
+        let c = &scan(tmp.path()).compositions[0];
+        assert_eq!(c.kind, Kind::Squashfs);
+        assert_eq!(c.kind.as_str(), "squashfs");
+        assert_eq!(c.artifact_extension(), Some("squashfs"));
     }
 }
