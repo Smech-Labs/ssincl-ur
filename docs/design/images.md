@@ -61,7 +61,7 @@ composition whose contents call it an image.
 [composition]
 name        = "gnome-desktop"
 description = "GNOME 46 desktop session, base slice"
-type        = "slice"                # slice | disk | oci | wsl | pkgtar | fhs | pins
+type        = "slice"                # slice | disk | oci | wsl | pkgtar | fhs | pins | squashfs
 arch        = "x86_64"
 version     = "2026.05"
 
@@ -151,6 +151,11 @@ cmdline          = "root=PARTUUID=... rw console=ttyS0,115200"
 [oci]
 layer_strategy = "merged"            # merged | per-slice
 labels         = { "org.opencontainers.image.source" = "..." }
+
+[squashfs]                           # optional; absent means all defaults
+compression    = "gzip"              # gzip | xz | zstd | lz4 | lzo
+level          = 9                   # gzip, zstd and lzo only
+block_size_kib = 128                 # power of two, 4..=1024
 
 [pkgtar]
 # No extra config; the closure is the bundle.
@@ -272,6 +277,34 @@ first-run account script, units conditioned off under WSL -- is package
 content (`wsl-setup`), not composer code, so the descriptor names it in
 `[packages].needed` like anything else. `/etc/resolv.conf` must not be
 in the tree; WSL writes it.
+
+#### `[squashfs]`
+
+A `squashfs` composition is one read-only squashfs image of the whole
+root filesystem, published as a single `.squashfs` file. It is for systems
+that boot a squashfs root through their own initramfs and update by
+replacing the image file: appliance operating systems that keep
+`<name>-<version>.squashfs` on a data volume, and live media that
+loop-mount their root. The backend builds the root image and nothing else:
+no bootloader, partition table, initramfs or ISO, and no signature --
+consumers sign with their own release keys after publication. A consumer
+free to choose its root filesystem should use `slice` or `disk` with
+`filesystem_root = "erofs"`. Spec:
+[`compose-squashfs.md`](../components/compose-squashfs.md).
+
+The table is optional and every key in it is optional; absent means gzip
+at mksquashfs's own level in 128 KiB blocks, which any kernel with
+`CONFIG_SQUASHFS` reads. `level` is refused for `xz` and `lz4`, and
+outside 1..=9 (gzip, lzo) or 1..=22 (zstd). `block_size_kib` is a power
+of two from 4 to 1024. Every bad value is refused when the descriptor is
+parsed, naming the key. No kernel is required: a squashfs that boots needs
+one, but not every squashfs boots.
+
+The image is byte-reproducible: every inode and the superblock are dated
+1, the root directory is 0755 root:root, and no xattrs are stored. Owners
+and set-id bits are the manifests'. The package database is inside the
+image. Whatever `/etc` prebake left is what boots, since the root cannot
+be written to realize anything at first boot.
 
 #### `[pkgtar]`, `[fhs]`
 

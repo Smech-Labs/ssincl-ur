@@ -5,12 +5,12 @@
 
 ## Purpose
 
-Defines the `Composer` trait and the shared composition pipeline. All four backends (`compose-fhs`, `compose-slice`, `compose-oci`, `compose-disk`) implement against this surface. It also owns the materializer steps the offline backends share -- closure extraction, prebake triggers, package-database recording, and mkfs-style process classification -- so those backends cannot drift on them.
+Defines the `Composer` trait and the shared composition pipeline. All five backends (`compose-fhs`, `compose-slice`, `compose-oci`, `compose-disk`, `compose-squashfs`) implement against this surface. It also owns the materializer steps the offline backends share -- closure extraction, prebake triggers, package-database recording, and mkfs-style process classification -- so those backends cannot drift on them.
 
 ## Position in architecture
 
 - **Depends on:** pkg-format, pkg-resolve, pkg-sign, pkg-install (the `PayloadStore` trait), pkg-payload (payload reader), pkg-state (package database), triggers-core, triggers-runner; thiserror.
-- **Depended on by:** compose-fhs, compose-slice, compose-oci, compose-disk, pkg-cli (calls `compose()` from its `compose`, `build` and `sbom` commands).
+- **Depended on by:** compose-fhs, compose-slice, compose-oci, compose-disk, compose-squashfs, pkg-cli (calls `compose()` from its `compose`, `build` and `sbom` commands).
 
 ## Public API surface
 
@@ -84,7 +84,7 @@ Verification split:
   verified -- composition only needs trusted bytes for the input side.
 - **Per-file payload hashes** (step 2) are verified by
   `pkg-payload::PayloadReader::extract_to` during `write_files`. The
-  payload-extracting backends (slice, OCI, disk) get this through
+  payload-extracting backends (slice, OCI, disk, squashfs) get this through
   `extract_closure`, which resolves each `Selected` to the same manifest
   step 1 trusted and surfaces a hash mismatch as `Error::PayloadExtract`.
   compose-fhs materializes through `pkg_install::Engine` instead. An
@@ -95,7 +95,7 @@ Verification split:
   `PayloadStore`.
 
 `mode` is chosen by the caller (FHS install passes `Online`; the
-three offline backends pass `Prebake`). `trusted_keys` is populated
+offline backends pass `Prebake`). `trusted_keys` is populated
 from the caller's trust source (TUF targets, BDFL keystore,
 sigstore, ...); `compose-core` does not fetch keys, does not assume
 a key store, and does not embed defaults.
@@ -103,7 +103,7 @@ a key store, and does not embed defaults.
 `record_installed` / `record_roots` write the composed tree's package
 database at `var/lib/pkg` using the same `pkg-state` transaction shape a
 live `pkg install` uses, so the guest's own `pkg` sees its packages.
-compose-oci and compose-disk call them; compose-fhs does not, because
+compose-oci, compose-disk and compose-squashfs call them; compose-fhs does not, because
 `pkg_install::Engine` records as part of its own transaction.
 
 ## Key invariants
@@ -124,6 +124,6 @@ compose-oci and compose-disk call them; compose-fhs does not, because
 
 ## Acceptance criteria for MVP
 
-- [x] All four composition backends implement the trait (compose-fhs, compose-slice, compose-oci, compose-disk); correctness is asserted in each backend's own tests, not here.
+- [x] All five composition backends implement the trait (compose-fhs, compose-slice, compose-oci, compose-disk, compose-squashfs); correctness is asserted in each backend's own tests, not here.
 - [x] Pipeline catches verification failures before mutation (`tests/pipeline.rs`: missing, untrusted, tampered and malformed-signature cases).
 - [x] Coverage >=90%. Re-measured 2026-09-24 after `tests/state.rs` and `tests/extract.rs` landed: 99.10% region / 99.57% line.

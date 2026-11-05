@@ -82,6 +82,7 @@ Can all start on day one, in parallel.
 |---|---|
 | `compose-fhs` | compose-core, pkg-install |
 | `compose-slice` | compose-core, pkg-sign |
+| `compose-squashfs` | compose-core, pkg-install, pkg-resolve |
 | `autobuilder-probe-*` (x11) | autobuilder-core, pkg-build, pkg-format |
 | `autobuilder-deps` | autobuilder-core (recipe parsing), pkg-format |
 | `compose-registry` | compose-core, pkg-format, pkg-resolve, pkg-tuf |
@@ -153,6 +154,7 @@ See [`design/buildroot.md`](design/buildroot.md) for the full hermetic-build mod
               |     compose-core <----------------------- pkg-resolve, pkg-payload
               |         |
               |         +--> compose-fhs
+              |         +--> compose-squashfs
               |         +--> compose-slice --> compose-oci
               |         |                  +-> compose-disk
               v

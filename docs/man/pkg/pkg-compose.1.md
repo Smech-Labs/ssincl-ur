@@ -25,6 +25,10 @@ pkg-compose - compose a closure into a deployable artifact
 *SPEC*... `--trust-key` *HEX*... [`--force`] [`--sbom` *FORMAT*]
 [`--licenses`] [`--dry-run`]
 
+`pkg compose squashfs` `--output` *PATH* `--closure` *SPEC*... `--trust-key`
+*HEX*... [`--compression` *ALG*] [`--level` *N*] [`--block-size-kib` *N*]
+[`--sbom` *FORMAT*] [`--licenses`] [`--dry-run`]
+
 # DESCRIPTION
 
 Packages are the raw material. What you actually run is something built out of
@@ -58,14 +62,14 @@ command line. Both build the same artifacts.
     line correctly. See COMPOSITION DESCRIPTORS, below.
 
 **A backend subcommand**
-:   `pkg compose root`, `slice`, `oci` and `image` take the selection and the
+:   `pkg compose root`, `slice`, `oci`, `image` and `squashfs` take the selection and the
     keys as arguments. Good for a one-off. It's also what the descriptor form
     turns into internally.
 
 You pick one or the other. Give neither and you're told so:
 
     error: compose needs either --composition=<file.toml> or a backend
-    subcommand (root | slice | oci | image); see `pkg compose --help`
+    subcommand (root | slice | oci | image | squashfs); see `pkg compose --help`
 
 # BACKENDS
 
@@ -96,11 +100,25 @@ You pick one or the other. Give neither and you're told so:
     same output removes it first, so a smaller closure never inherits the files
     and installed records of the previous one. If anything is still mounted
     under it, that compose refuses instead of deleting through the mount. The
-    same goes for the *oci* staging tree.
+    same goes for the *oci* and *squashfs* staging trees.
 
     With `--target` instead of `--output`, the image is written straight onto
     a block device, and no image file is published at all. See `--target`,
     below.
+
+`squashfs`
+:   Writes one read-only squashfs image of the whole root filesystem, for a
+    system that boots a squashfs root through its own initramfs and updates
+    by swapping the image file. There's no bootloader, partition table or
+    initramfs in it unless packages put them there, and nothing is signed:
+    the consumer signs with its own release keys. The file at `--output` is
+    the image; the tree is staged next to it at the output path with its
+    extension replaced by *.staging*, cleared first and left in place
+    afterwards, as for `image`.
+
+    The image reproduces byte for byte: every timestamp is 1, no xattrs are
+    stored, and owners and set-id bits are the manifests'. It needs
+    `mksquashfs` from squashfs-tools 4.6 or newer on `PATH`.
 
 # COMPOSITION DESCRIPTORS
 
@@ -130,13 +148,17 @@ plus the chain it resolves against. The full schema is in
 ## What does type do?
 
 `[composition].type` names the backend, which is why there's no subcommand. It
-is one of `disk`, `oci`, `wsl`, `slice`, `fhs`, `pins` or `pkgtar`:
+is one of `disk`, `oci`, `wsl`, `slice`, `squashfs`, `fhs`, `pins` or
+`pkgtar`:
 
 - `disk`: the `image` backend, shaped by the `[disk]`, `[guest]` and `[seed]`
   tables.
 - `oci`: the `oci` backend, shaped by `[oci]`.
 - `wsl`: a WSL distribution, which is the merged OCI layer as one gzip tar.
 - `slice`: the `slice` backend.
+- `squashfs`: the `squashfs` backend, shaped by an optional `[squashfs]`
+  table with `compression`, `level` and `block_size_kib`, the same values as
+  the subcommand's flags.
 - `fhs`: the `root` backend, with the database inside the tree.
 - `pins`: no artifact at all; see below.
 - `pkgtar`: refused. A bundle is made by pkg-bundle(1), which needs a
@@ -218,7 +240,7 @@ See *docs/design/bootable-images.md*.
 Without `--output`, the artifact lands beside the descriptor as
 *\<name>.\<ext>*. The extension follows the type: *.iso* for a `disk` whose
 `[disk].format` is `iso` and *.qcow2* for any other `disk`, then *.oci*,
-*.wsl*, *.erofs*, *.root* and *.pins.toml*.
+*.wsl*, *.erofs*, *.squashfs*, *.root* and *.pins.toml*.
 
 ## A composition that builds nothing
 
@@ -288,6 +310,20 @@ you want explicitly.
 
 `--layout` *MODE*
 :   (`oci` only.) `merged` or `per-slice`. Default `merged`.
+
+`--compression` *ALG*
+:   (`squashfs` only.) `gzip` (the default), `xz`, `zstd`, `lz4` or `lzo`.
+    Every kernel that reads squashfs at all reads gzip; the others depend on
+    its config.
+
+`--level` *N*
+:   (`squashfs` only.) The compression level: 1 to 9 for `gzip` and `lzo`,
+    1 to 22 for `zstd`. Refused for `xz` and `lz4`, which take none. Absent,
+    mksquashfs uses its own default.
+
+`--block-size-kib` *N*
+:   (`squashfs` only.) The data block size, a power of two from 4 to 1024.
+    Default 128.
 
 `--sbom` *FORMAT*
 :   Also write a software bill of materials beside the artifact: `spdx`,
@@ -451,6 +487,11 @@ Compose doesn't read **[install] include_subpkgs**, so name what you want:
     pkg compose oci --output /srv/oci/console \
         --layout per-slice \
         --closure +console --trust-key "$PUBKEY"
+
+## A squashfs root image
+
+    pkg compose squashfs --output /srv/appliance/root-26.2.2.squashfs \
+        --compression xz --closure +sys --trust-key "$PUBKEY"
 
 ## A bootable disk image
 
