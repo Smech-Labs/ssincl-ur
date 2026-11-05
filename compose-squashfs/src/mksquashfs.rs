@@ -247,10 +247,19 @@ mod tests {
     }
 
     /// A shell script standing in for mksquashfs.
+    /// Installed by a child process: a write fd held in this one leaks into
+    /// any test thread's fork, and exec then fails with ETXTBSY.
     fn fake(dir: &Path, body: &str) -> PathBuf {
+        let src = dir.join("mksquashfs.src");
+        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
         let p = dir.join("mksquashfs");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let st = std::process::Command::new("install")
+            .arg("-m755")
+            .arg(&src)
+            .arg(&p)
+            .status()
+            .unwrap();
+        assert!(st.success());
         p
     }
 
