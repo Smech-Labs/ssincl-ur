@@ -869,7 +869,7 @@ fn collect_manifests(
         }
     }
 
-    let evicted = match crate::ops::retract::evicted_keys(root_dir) {
+    let evicted = match repo_server::evicted_keys(root_dir) {
         Ok(e) => Some(e),
         Err(e) => {
             findings.push(Finding {

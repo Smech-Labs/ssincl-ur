@@ -597,6 +597,25 @@ fn an_evicted_build_needs_no_payload() {
     assert_eq!(repo.verify(Options::quick()).repos[0].counts.pinned_note(), "1 hash-pinned");
 }
 
+/// A pin roll copies the evicted mark verbatim: a current build carrying it
+/// still needs its payload.
+#[test]
+fn a_current_build_marked_evicted_still_needs_its_payload() {
+    let repo = deployment("Base");
+    repo.write_topology("Base");
+    let old = repo.publish("zstd", b"zstd binary", repo.seed);
+    let archive = serde_json::to_vec(&serde_json::json!({"schema": 1, "targets": {
+        &old.0: {"length": 1, "hashes": {"sha256": "00"}, "custom": {"evicted": "2026-10-31T00:00:00Z"}},
+    }}))
+    .unwrap();
+    std::fs::write(repo.root.join("metadata/archive.json"), &archive).unwrap();
+    std::fs::remove_file(repo.blob(&repo.manifest(&old.0).payload.sha256)).unwrap();
+    repo.roll(vec![old, ("metadata/archive.json".to_string(), archive)]);
+
+    let d = details(&repo.verify(Options::full()));
+    assert!(d.iter().any(|f| f.starts_with("Payloads|") && f.contains("is not on disk")), "{d:?}");
+}
+
 #[test]
 fn an_unreadable_archive_is_one_finding_not_every_superseded_payload_missing() {
     let repo = deployment("Base");

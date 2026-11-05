@@ -128,11 +128,6 @@ pub(crate) fn pkg_meta_keys(path: &Path, at: &[&str]) -> Result<BTreeSet<String>
     Ok(keys_at(&read_doc(path)?, at))
 }
 
-/// The `archive.json` keys whose target carries `custom.evicted`.
-pub(crate) fn evicted_keys(root: &Path) -> Result<BTreeSet<String>, Error> {
-    Ok(evicted_in(&read_doc(&root.join(ARCHIVE))?))
-}
-
 /// The parsed file, or `Null` when there is none.
 fn read_doc(path: &Path) -> Result<serde_json::Value, Error> {
     let bytes = match std::fs::read(path) {
