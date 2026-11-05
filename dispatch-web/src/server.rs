@@ -675,7 +675,7 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
 ];
 
 async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let artifact = is_image_test_artifact(req.uri().path());
+    let artifact = is_test_artifact(req.uri().path());
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     if artifact && sandboxed(headers) && !headers.contains_key("x-frame-options") {
@@ -689,12 +689,17 @@ async fn security_headers(req: axum::extract::Request, next: axum::middleware::N
     resp
 }
 
-/// The image-test popup frames a run's HTML report, so that one route may
-/// be framed by this origin -- and only while the dispatcher's own
-/// `sandbox` policy keeps the report scriptless and originless.
-fn is_image_test_artifact(path: &str) -> bool {
+/// The test report popups frame a run's HTML report, so a test run's
+/// artifact route (image, repro or package) may be framed by this origin --
+/// and only while the dispatcher's own `sandbox` policy keeps the report
+/// scriptless and originless.
+fn is_test_artifact(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
-    matches!(parts.as_slice(), ["", "api", "v1", "image-tests", "runs", run, "artifacts", name] if !run.is_empty() && !name.is_empty())
+    matches!(
+        parts.as_slice(),
+        ["", "api", "v1", "image-tests" | "repro-tests" | "package-tests", "runs", run, "artifacts", name]
+            if !run.is_empty() && !name.is_empty()
+    )
 }
 
 fn sandboxed(headers: &axum::http::HeaderMap) -> bool {
@@ -3564,11 +3569,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_sandboxed_image_test_artifact_may_be_framed_by_this_origin() {
-        let artifact = "/api/v1/image-tests/runs/R1/artifacts/report.html";
-        let head = framed_head(Some("sandbox"), artifact).await;
-        assert!(head.contains("x-frame-options: sameorigin"), "{head}");
-        assert!(!head.contains("script-src"), "{head}");
+    async fn only_a_sandboxed_test_artifact_may_be_framed_by_this_origin() {
+        for kind in ["image-tests", "repro-tests", "package-tests"] {
+            let head = framed_head(Some("sandbox"), &format!("/api/v1/{kind}/runs/R1/artifacts/report.html")).await;
+            assert!(head.contains("x-frame-options: sameorigin"), "{kind}: {head}");
+            assert!(!head.contains("script-src"), "{kind}: {head}");
+        }
+        let head = framed_head(Some("sandbox"), "/api/v1/builds/runs/R1/artifacts/report.html").await;
+        assert!(head.contains("x-frame-options: deny"), "{head}");
+        let artifact = "/api/v1/package-tests/runs/R1/artifacts/report.html";
         let head = framed_head(None, artifact).await;
         assert!(head.contains("x-frame-options: deny"), "{head}");
         assert!(head.contains("frame-ancestors 'none'"), "{head}");
