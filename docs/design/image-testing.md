@@ -289,7 +289,7 @@ GET /api/v1/image-tests/closure-images
 ```
 
 readable with `tester` (a host's own token) or `viewer`. It answers every
-closure that still has images on disk, and for each composition the build
+open closure that has images on disk, and for each composition the build
 its `latest` symlink points at:
 
 ```json
@@ -305,6 +305,13 @@ its `latest` symlink points at:
   those trees and is configured with no closures root of its own, so this
   is the complete set; a closure designer has reaped is simply no longer
   on disk.
+- A closure designer has abandoned or completed is left out. The
+  dispatcher cannot ask designer, so designer keeps a `closed` file beside
+  the closure's store (`closures/<name>/closed`, holding the state) in step
+  with its journal, synced by the design loop at most once a minute, and
+  removes it when the closure is revived. The images stay on disk, and on
+  the build's pages, until closure-images GC removes them; they are only no
+  longer offered for testing.
 - `latest` is the target of `<composition>/latest`; `patched` is that
   build's row in the composition's `index.json`. A composition with no
   resolvable `latest`, and a closure with no such composition, are left

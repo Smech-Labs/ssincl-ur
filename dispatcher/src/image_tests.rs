@@ -519,6 +519,15 @@ pub fn build_view(
 
 /// A closure's name: the directory holding its store, which is also the
 /// segment its images are served under.
+/// Designer's mark on a closure it has abandoned or completed, beside the
+/// store (designer's `closed_marker`). Its images stay on disk until GC
+/// takes them, but no test host is offered them.
+pub const CLOSED_MARKER: &str = "closed";
+
+fn is_closed(store: &Path) -> bool {
+    store.parent().is_some_and(|d| d.join(CLOSED_MARKER).is_file())
+}
+
 pub fn closure_name(store: &Path) -> Option<String> {
     let name = store.parent()?.file_name()?.to_str()?;
     is_name_segment(name).then(|| name.to_string())
@@ -626,7 +635,7 @@ pub fn closure_images(store: &dyn StateStore) -> Result<ImageTestClosureImages, 
     for closure_store in store.closure_compose_stores()? {
         let closure_store = PathBuf::from(closure_store);
         let Some(name) = closure_name(&closure_store) else { continue };
-        if closures.contains_key(&name) {
+        if closures.contains_key(&name) || is_closed(&closure_store) {
             continue;
         }
         let publisher = ImagePublisher::new(ClosureOverlay::images_root(&closure_store));
@@ -1100,6 +1109,7 @@ mod tests {
             ("gnome", "01K4ZNDBMQSQN1EGQHRK0P23Q3", false),
             ("kde", "01K4ZNDBMQSQN1EGQHRK0P23Q2", true),
             ("empty", "01K4ZNDBMQSQN1EGQHRK0P23Q4", false),
+            ("abandoned", "01K4ZNDBMQSQN1EGQHRK0P23Q6", true),
         ] {
             std::fs::create_dir_all(at(closure)).unwrap();
             closure_compose(&store, build, &at(closure));
@@ -1107,6 +1117,7 @@ mod tests {
                 publish(&at(closure), build, latest);
             }
         }
+        std::fs::write(closures.join("abandoned").join(CLOSED_MARKER), "abandoned\n").unwrap();
         std::fs::create_dir_all(at("reaped")).unwrap();
         closure_compose(&store, "01K4ZNDBMQSQN1EGQHRK0P23Q5", &at("reaped"));
         std::fs::remove_dir_all(closures.join("reaped")).unwrap();
@@ -1133,7 +1144,7 @@ mod tests {
                 ("kde", "live-usb", "01K4ZNDBMQSQN1EGQHRK0P23Q2", true),
                 ("gnome", "live-usb", "01K4ZNDBMQSQN1EGQHRK0P23Q1", false),
             ],
-            "latest, not the newest build; no closure without images"
+            "latest, not the newest build; no closure without images, none designer closed"
         );
     }
 
