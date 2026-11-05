@@ -17,3 +17,10 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+hex = { workspace = true }
+pkg-format = { path = "../pkg-format" }
+pkg-sign = { path = "../pkg-sign" }
+pkg-state = { path = "../pkg-state" }
+sha2 = { workspace = true }
+tar = { workspace = true }
+zstd = { workspace = true }

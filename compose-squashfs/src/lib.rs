@@ -5,8 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
+use compose_core::{Closure, Composer, CompositionOutput, TriggerMode, TriggerResults};
+
 mod error;
 mod mksquashfs;
+mod walk;
 
 pub use error::Error;
 
@@ -81,9 +84,7 @@ pub struct SquashfsComposer<'r, 's> {
     staging_dir: PathBuf,
     output: PathBuf,
     opts: SquashfsOptions,
-    #[allow(dead_code)]
     repo: &'r RepoIndex,
-    #[allow(dead_code)]
     store: &'s dyn PayloadStore,
 }
 
@@ -110,6 +111,40 @@ pub fn open<'r, 's>(
 impl SquashfsComposer<'_, '_> {
     pub fn output_path(&self) -> &Path {
         &self.output
+    }
+}
+
+impl Composer for SquashfsComposer<'_, '_> {
+    fn write_files(&mut self, closure: &Closure) -> Result<(), compose_core::Error> {
+        compose_core::extract_closure(closure, self.repo, self.store, &self.staging_dir)?;
+        // Before prebake, so the triggers see the package database and the
+        // image carries it.
+        compose_core::record_installed(&self.staging_dir, closure, self.repo)
+    }
+
+    fn apply_drops(&mut self, _closure: &Closure) -> Result<(), compose_core::Error> {
+        // Drops are staged payload files; the prebake triggers realize them.
+        Ok(())
+    }
+
+    fn run_triggers(&mut self, mode: TriggerMode) -> Result<TriggerResults, compose_core::Error> {
+        if mode != TriggerMode::Prebake {
+            return Ok(TriggerResults::default());
+        }
+        let changed = walk::changed_paths(&self.staging_dir).map_err(Error::into_compose_core)?;
+        Ok(compose_core::run_prebake_triggers(
+            &self.staging_dir,
+            &changed,
+        ))
+    }
+
+    fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
+        build_squashfs(&self.staging_dir, &self.output, &self.opts)
+            .map_err(Error::into_compose_core)?;
+        Ok(CompositionOutput {
+            artifact: self.output,
+            triggers: TriggerResults::default(),
+        })
     }
 }
 

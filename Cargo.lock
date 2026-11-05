@@ -1016,10 +1016,17 @@ name = "compose-squashfs"
 version = "0.0.0"
 dependencies = [
  "compose-core",
+ "hex",
+ "pkg-format",
  "pkg-install",
  "pkg-resolve",
+ "pkg-sign",
+ "pkg-state",
+ "sha2",
+ "tar",
  "tempfile",
  "thiserror 2.0.18",
+ "zstd",
 ]
 
 [[package]]
