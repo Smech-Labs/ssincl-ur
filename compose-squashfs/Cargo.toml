@@ -1,0 +1,19 @@
+[package]
+name = "compose-squashfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Squashfs composition backend for the Ur Project: builds one reproducible read-only squashfs root filesystem image from a package closure via compose-core's Composer pipeline."
+
+[lib]
+
+[dependencies]
+compose-core = { path = "../compose-core" }
+pkg-install = { path = "../pkg-install" }
+pkg-resolve = { path = "../pkg-resolve" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
