@@ -360,10 +360,37 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let p = fake(t.path(), &reporting("4.7.5", "exit 0"));
         match build_with(&p, t.path(), &out, &SquashfsOptions::default()) {
-            Err(Error::Io { path, .. }) => assert_eq!(path, out),
+            Err(Error::Io { path, source }) => {
+                assert_eq!(path, out);
+                assert_eq!(source.to_string(), "output is a directory");
+            }
             other => panic!("expected Io, got {other:?}"),
         }
         assert!(out.is_dir(), "a directory output must be left alone");
+    }
+
+    #[test]
+    fn an_output_that_cannot_be_examined_is_refused_before_mksquashfs_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let not_a_dir = t.path().join("file");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let out = not_a_dir.join("o.squashfs");
+        let ran = t.path().join("ran");
+        let p = fake(
+            t.path(),
+            &reporting("4.7.5", &format!("touch {}", ran.display())),
+        );
+        match build_with(&p, t.path(), &out, &SquashfsOptions::default()) {
+            Err(Error::Io { path, source }) => {
+                assert_eq!(path, out);
+                assert_eq!(source.kind(), std::io::ErrorKind::NotADirectory);
+            }
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            !ran.exists(),
+            "mksquashfs ran against an output it could not examine"
+        );
     }
 
     #[test]
