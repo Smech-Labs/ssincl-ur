@@ -30,8 +30,19 @@ pub struct VulnRuling {
 impl VulnRuling {
     /// Whether the ruling holds at `version`.
     pub fn covers(&self, version: &str) -> bool {
-        self.from_version.as_deref().is_none_or(|floor| compare(version, floor) != Ordering::Less)
+        self.from_version
+            .as_deref()
+            .is_none_or(|floor| compare(version, floor) != Ordering::Less || post_release_of(version, floor))
     }
+}
+
+// The line comparison ranks any text tail below its base, so openssh's
+// 10.6p1 would fall under a 10.6 floor; a non-pre-release tail is above it.
+fn post_release_of(version: &str, floor: &str) -> bool {
+    let Some(tail) = version.strip_prefix(floor) else { return false };
+    let tail = tail.trim_start_matches(['-', '_', '.', '~', '+']).to_ascii_lowercase();
+    tail.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !["rc", "alpha", "beta", "pre", "dev"].iter().any(|p| tail.starts_with(p))
 }
 
 /// Rule `vuln_id` (or any alias of it) not affected for every version of
@@ -104,4 +115,35 @@ pub fn rulings_for(conn: &Connection, source_name: &str) -> Result<Vec<VulnRulin
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floor(f: &str) -> VulnRuling {
+        VulnRuling {
+            source_name: "openssh".into(),
+            vuln_id: "CVE-2026-1".into(),
+            from_version: Some(f.into()),
+            rationale: "r".into(),
+            set_by: "t".into(),
+            set_at: "t".into(),
+            record_modified: None,
+        }
+    }
+
+    #[test]
+    fn a_floor_covers_its_post_release_tails() {
+        let r = floor("10.6");
+        for v in ["10.6", "10.6p1", "10.6p2", "10.6_p1", "10.7p1", "11.0"] {
+            assert!(r.covers(v), "{v}");
+        }
+        for v in ["10.5p1", "10.6rc1", "10.6_beta2", "10.6pre1", "10.5"] {
+            assert!(!r.covers(v), "{v}");
+        }
+        assert!(floor("1.0.2").covers("1.0.2a"));
+        assert!(!floor("1.0.2").covers("1.0.1z"));
+        assert!(floor("10.6p1").covers("10.6p2") && !floor("10.6p2").covers("10.6p1"));
+    }
 }
