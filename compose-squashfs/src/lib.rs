@@ -18,6 +18,8 @@ pub use pkg_resolve::RepoIndex;
 
 /// What every inode timestamp and the superblock time are pinned to.
 /// Equal to compose-disk's `mtime::ROOT_EPOCH_SECS`, for the same reason.
+/// Must also equal the mtime triggers-runner pins prebake read paths to:
+/// fc-cache records those, and any other value leaves every cache stale.
 pub const IMAGE_EPOCH_SECS: u64 = 1;
 
 /// Oldest squashfs-tools whose mksquashfs has `-reproducible`,
