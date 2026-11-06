@@ -65,7 +65,7 @@ pub fn open_at<'r, 's>(
     if layout != OciLayout::Merged {
         return Err(Error::UnsupportedLayout(layout));
     }
-    if resolved(output).starts_with(resolved(staging_dir)) {
+    if compose_core::path_within(output, staging_dir) {
         return Err(Error::OutputInsideStaging {
             output: output.into(),
             staging: staging_dir.into(),
@@ -78,30 +78,6 @@ pub fn open_at<'r, 's>(
         output: output.to_path_buf(),
         seam: Seam { repo, store },
     })
-}
-
-/// `p` with its deepest existing ancestor canonicalized and the rest applied lexically.
-fn resolved(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let comps: Vec<Component> = abs.components().collect();
-    for split in (0..=comps.len()).rev() {
-        let head: PathBuf = comps[..split].iter().collect();
-        let Ok(mut out) = head.canonicalize() else {
-            continue;
-        };
-        for c in &comps[split..] {
-            match c {
-                Component::ParentDir => {
-                    out.pop();
-                }
-                Component::Normal(n) => out.push(n),
-                _ => {}
-            }
-        }
-        return out;
-    }
-    abs
 }
 
 /// Manual because the payload store is a trait object without `Debug`.
@@ -141,11 +117,7 @@ impl Composer for OciComposer<'_, '_> {
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
-        let changed = layer::changed_paths(&self.staging_dir).map_err(Error::into_compose_core)?;
-        Ok(compose_core::run_prebake_triggers(
-            &self.staging_dir,
-            &changed,
-        ))
+        compose_core::prebake_staged(&self.staging_dir)
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {

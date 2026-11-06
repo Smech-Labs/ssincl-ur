@@ -280,13 +280,6 @@ impl<W: Write> Write for HashWriter<W> {
 }
 
 /// The `/`-rooted installed paths of everything staged, for trigger matching.
-pub(crate) fn changed_paths(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    Ok(walk(root, Owner { uid: 0, gid: 0 })?
-        .keys()
-        .map(|rel| Path::new("/").join(rel))
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
