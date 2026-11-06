@@ -3,8 +3,9 @@
 //! Shared composition pipeline and `Composer` trait for the Ur Project.
 //!
 //! Composition turns a resolved closure of packages into a deployable
-//! shape. Four backends (`compose-fhs`, `compose-slice`, `compose-oci`,
-//! `compose-disk`) implement `Composer` against the same surface. See
+//! shape. Five backends (`compose-fhs`, `compose-slice`, `compose-oci`,
+//! `compose-disk`, `compose-squashfs`) implement `Composer` against the
+//! same surface. See
 //! [`docs/components/compose-core.md`](../../docs/components/compose-core.md)
 //! for the spec and [`docs/design/composition.md`](../../docs/design/composition.md)
 //! for the pipeline rationale.
@@ -45,8 +46,8 @@ pub use triggers_runner::{STAGED_EPOCH_SECS, TriggerResult};
 /// When triggers fire relative to the materialized tree.
 ///
 /// `Online` is the FHS-install case: triggers run on the live system
-/// after the transaction commits (pkg-install owns that path). All
-/// three offline backends (slice, OCI, disk image) use `Prebake`:
+/// after the transaction commits (pkg-install owns that path). Every
+/// offline backend (slice, OCI, disk image, squashfs) uses `Prebake`:
 /// triggers run during composition, in a sandbox, against the staged
 /// tree, and the generated caches bake into the output. See
 /// [`docs/design/composition.md`](../../docs/design/composition.md) for
