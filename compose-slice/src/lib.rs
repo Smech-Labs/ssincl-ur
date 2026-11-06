@@ -97,6 +97,30 @@ pub fn open<'r, 's>(
     })
 }
 
+/// `output` is the image path, taken literally. It must not lie inside
+/// `staging_dir`, checked on resolved paths.
+pub fn open_at<'r, 's>(
+    staging_dir: &Path,
+    output: &Path,
+    mode: SliceMode,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<SliceComposer<'r, 's>, Error> {
+    if compose_core::path_within(output, staging_dir) {
+        return Err(Error::OutputInsideStaging {
+            output: output.into(),
+            staging: staging_dir.into(),
+        });
+    }
+    Ok(SliceComposer {
+        staging_dir: staging_dir.to_path_buf(),
+        mode,
+        output: output.to_path_buf(),
+        repo,
+        store,
+    })
+}
+
 impl<'r, 's> SliceComposer<'r, 's> {
     /// The path `finalize` will write the erofs image to.
     pub fn output_path(&self) -> &Path {

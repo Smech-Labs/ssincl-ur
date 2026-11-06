@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use compose_core::{Composer, TriggerMode, compose};
 use compose_slice::{
-    Error, RepoIndex, SliceManifest, SliceMode, SliceRef, build_erofs, open, sign_slice,
+    Error, RepoIndex, SliceManifest, SliceMode, SliceRef, build_erofs, open, open_at, sign_slice,
 };
 use pkg_format::{
     Deps, Drops, FileEntry, License, Manifest, MultiInstallable, PackageHeader, PayloadRef,
@@ -378,6 +378,62 @@ fn output_path_is_a_sibling_of_staging_dir() {
     std::fs::create_dir_all(&stage).unwrap();
     let composer = open(&stage, SliceMode::Base, &repo, &store).unwrap();
     assert_eq!(composer.output_path(), t.path().join("base.erofs"));
+}
+
+#[test]
+fn open_at_writes_the_image_at_the_output_path_taken_literally() {
+    if !mkfs_available() {
+        eprintln!("skip: mkfs.erofs not present");
+        return;
+    }
+    let (manifest, payload, pk) = fixture();
+    let store = MapStore::default();
+    store.insert(manifest.payload.sha256.clone(), payload);
+    let sel = Selected::from_manifest(&manifest);
+    let repo = RepoIndex::from_manifests([manifest]);
+    let closure = Closure {
+        install: vec![sel],
+        ..Closure::default()
+    };
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("base.staging");
+    std::fs::create_dir_all(&stage).unwrap();
+    let image = t.path().join("base.erofs");
+
+    let composer = open_at(&stage, &image, SliceMode::Base, &repo, &store).unwrap();
+    assert_eq!(composer.output_path(), image);
+    let out = compose(composer, closure, TriggerMode::Prebake, &repo, &[pk]).expect("compose");
+    assert_eq!(out.artifact, image);
+    assert!(std::fs::metadata(&image).unwrap().len() > 0);
+    assert!(!t.path().join("base.staging.erofs").exists());
+    assert!(stage.join(LIB.trim_start_matches('/')).is_file());
+}
+
+#[test]
+fn open_at_refuses_an_output_inside_staging_however_it_is_spelled() {
+    let repo = RepoIndex::new();
+    let store = MapStore::default();
+    let t = tempfile::tempdir().unwrap();
+    let stage = t.path().join("base.staging");
+    std::fs::create_dir_all(stage.join("usr")).unwrap();
+    std::os::unix::fs::symlink(&stage, t.path().join("alias")).unwrap();
+    for out in [
+        stage.join("base.erofs"),
+        stage.join("usr/../base.erofs"),
+        t.path().join("alias/base.erofs"),
+        stage.clone(),
+    ] {
+        match open_at(&stage, &out, SliceMode::Base, &repo, &store) {
+            Err(Error::OutputInsideStaging { output, staging }) => {
+                assert_eq!((output, staging), (out.clone(), stage.clone()))
+            }
+            Err(e) => panic!("{out:?}: expected OutputInsideStaging, got {e}"),
+            Ok(_) => panic!("{out:?}: accepted"),
+        }
+    }
+    let beside = t.path().join("base.staging/../base.erofs");
+    let c = open_at(&stage, &beside, SliceMode::Base, &repo, &store).unwrap();
+    assert_eq!(c.output_path(), beside);
 }
 
 #[test]

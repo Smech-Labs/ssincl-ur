@@ -22,6 +22,9 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[error("compose-slice: output {output} lies inside the staging tree {staging}")]
+    OutputInsideStaging { output: PathBuf, staging: PathBuf },
+
     #[error("compose-slice: io on {path}: {source}")]
     Io {
         path: PathBuf,
