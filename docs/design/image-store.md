@@ -422,7 +422,7 @@ location ~ ^/v2/(?<repo>[a-z0-9._/-]+)/manifests/(?<ref>[A-Za-z0-9_.:-]+)$ {
             application/vnd.oci.image.index.v1+json    oii; }
     try_files /v2/$repo/manifests/$ref.oim /v2/$repo/manifests/$ref.oii =404;
 }
-location ~ ^/v2/(?<repo>[a-z0-9._/-]+)/referrers/(?<ref>sha256:[0-9a-f]{64})$ {
+location ~ "^/v2/(?<repo>[a-z0-9._/-]+)/referrers/(?<ref>sha256:[0-9a-f]{64})$" {
     root <image-root>;
     types { application/vnd.oci.image.index.v1+json oii; }
     try_files /v2/$repo/referrers/$ref.oii =404;
