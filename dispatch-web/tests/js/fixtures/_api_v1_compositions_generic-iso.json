@@ -1,0 +1,59 @@
+{
+ "path": "/api/v1/compositions/generic-iso",
+ "status": 200,
+ "json": {
+  "name": "generic-iso",
+  "description": "Hybrid live ISO for providers that take nothing but an uploaded ISO",
+  "type": "disk",
+  "arch": "x86_64",
+  "version": "2026.11.2",
+  "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+  "name_matches_dir": true,
+  "last_build": {
+   "build_id": "01M6Q6EQSTYAK8871FRTHX3NB8",
+   "run_id": "01M6Q6EQST2CZRTTM1YB09HENS",
+   "published_at": "2026-11-06T01:09:53.574489166Z",
+   "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+   "closure_fingerprint": "1e1490720dd3c9be50dd8d8a93049232895234d085f2345adfa90c8055eecd74"
+  },
+  "drift": "up-to-date",
+  "composition_toml": "[composition]\nname        = \"generic-iso\"\ndescription = \"Hybrid live ISO for providers that take nothing but an uploaded ISO\"\ntype        = \"disk\"\narch        = \"x86_64\"\nversion     = \"2026.11.2\"\n\n# Chain order is file order, lowest precedence first, matching the `consumes`\n# edges a guest bakes into /etc/pkg/repos.d. Common shadows Base by name.\n#\n# Trust is per repo because it is per repo in reality: Base and Common are\n# signed by different keys, and naming only one composes 90 packages and then\n# refuses the first manifest from the other.\n[[repos]]\nname      = \"Sandcastle-Base\"\nurl       = \"http://ur-build.lan/Sandcastle/Base\"\ntuf_root  = \"/etc/pkg/sandcastle-base.root.json\"\ntrust_key_file = \"../Sandcastle-Base.keys\"\n\n[[repos]]\nname      = \"Sandcastle-Common\"\nurl       = \"http://ur-build.lan/Sandcastle/Common\"\ntuf_root  = \"/etc/pkg/sandcastle-common.root.json\"\ntrust_key_file = \"../Sandcastle-Common.keys\"\n\n[packages]\nneeded = [\n    \"+sys\",\n\n    \"linux-kernel-stable/data\",\n\n    # The boot chain: the static live-init as the initramfs /init (the\n    # initramfs has no loader or libc), isolinux for BIOS, systemd-boot for\n    # UEFI.\n    \"live-init/bin-static\",\n    \"syslinux/data\",\n    \"systemd/boot\",\n\n    # The seed arrives on a second ISO labelled cidata.\n    \"instance-setup\",\n    \"pkg\",\n    \"pkg-repo-sandcastle\",\n\n    # TUI installer\n    \"live-install\",\n\n    \"+console\",\n\n    \"sudo\",\n    \"openssh/server\",\n\n    \"qemu-guest-agent\",\n]\n\n[disk]\nformat          = \"iso\"\nfilesystem_root = \"erofs\"\nfirmware        = \"hybrid\"\nbootloader      = \"systemd-boot\"\nroot_label      = \"UR_LIVE\"\n\n# No cmdline: pkg compose derives root=live:LABEL=UR_LIVE from root_label,\n# with console=tty0 last because VNC is the console every ISO-only provider\n# offers.\n[guest]\nmachine_id        = \"0ec1a5d4b7f24c0e9a3b6d8f10245c37\"\ndhcp              = true\nseed_boot_entries = true\nboot_timeout      = 5\nboot_extra        = 0\n",
+  "builds": [
+   {
+    "build_id": "01M6Q6EQSTYAK8871FRTHX3NB8",
+    "run_id": "01M6Q6EQST2CZRTTM1YB09HENS",
+    "published_at": "2026-11-06T01:09:53.574489166Z",
+    "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+    "closure_fingerprint": "1e1490720dd3c9be50dd8d8a93049232895234d085f2345adfa90c8055eecd74"
+   },
+   {
+    "build_id": "01M6Q2QQ0H1CYX48W42DDZB8A2",
+    "run_id": "01M6Q2QQ0H15A8DN3TDMBD8SDH",
+    "published_at": "2026-11-06T00:04:52.622840309Z",
+    "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+    "closure_fingerprint": "49d1631d0951a8816d85cda1656829cd2117870cc39aa82f1169f21a0b38abe6"
+   },
+   {
+    "build_id": "01M6PYKT692C56DNYWZKCM763C",
+    "run_id": "01M6PYKT69ZX6YAD1J76VNY254",
+    "published_at": "2026-11-05T22:52:55.513038549Z",
+    "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+    "closure_fingerprint": "816a24ac8ff8353e6f2072b05cb21082eb965d651ebdcb2d8cbc7e353cbe7dc1"
+   },
+   {
+    "build_id": "01M6PN207FAYJ9HJ4SN0QZVVEY",
+    "run_id": "01M6PN207F6AN60Q1J1HNVG84H",
+    "published_at": "2026-11-05T20:05:50.676552566Z",
+    "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+    "closure_fingerprint": "a3ba532f4905c632aaeb206288e170515d5add0c0d886f7b19b3361b52cd038a"
+   },
+   {
+    "build_id": "01M6PHBNQR9AFHMAA8W1FADK1M",
+    "run_id": "01M6PHBNQRS40EKNZ5H71TCV7K",
+    "published_at": "2026-11-05T19:01:11.563417318Z",
+    "composition_sha256": "b5d577add103b5be015dd1657ccd33d5855ff660818dbff90d9c99c8071159d2",
+    "closure_fingerprint": "b310177ba07799c3e5ff1093eaa22fbcf83648b0e36470e7e10dfa340a98e91c"
+   }
+  ]
+ }
+}

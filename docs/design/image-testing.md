@@ -403,7 +403,8 @@ the closure's name, or `null` for the main store; and `reaped`, true once
 retention has removed the build from the image store.
 
 dispatch-web shows each build's "passes on N of M" (or "fails on N of M")
-headline in the images and composition pages' build tables, and in the
+headline in the images pages' build tables (`#/images/<composition>`
+lists 100 builds, reaped ones included), and in the
 closure page's images table, which reads its closure's aggregates. Clicking it
 opens a modal that frames
 the HTML report of each of the build's runs, one at a time, by artifact URL.

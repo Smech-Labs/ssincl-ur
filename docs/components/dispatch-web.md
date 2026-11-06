@@ -180,7 +180,13 @@ one binary:
   other half of that pair and go the other way -- `#/compositions`
   calls the daemon's `/api/v1/compositions`, because a descriptor's
   drift state and its compose button are live daemon state, not
-  files. That split mirrors registries (daemon) against packages
+  files. `#/compositions/<name>` is the descriptor and its compose
+  button, linking to `#/images/<name>`; `#/images/<name>` is the
+  composition's build history, its newest 100 builds with their test
+  headlines (the store's builds from `/local/images`, unioned with the
+  dispatcher's results, which outlive a reaped build), linking back to
+  the descriptor; `#/images` lists every composition's builds in the
+  store, each with its compose button. That split mirrors registries (daemon) against packages
   (local). A closure's own images (image-store.md, "Closure images")
   read the same way: `GET /local/designer/closures/{name}/images`
   and `.../images/{composition}/{build}` load
@@ -737,11 +743,12 @@ now core, not future work:
   language-server endpoints. It is the one bundled frontend asset
   (`static/editor.js`, built from `editor/` via esbuild; lazy-loaded on
   the editor routes). See [`submission-ui.md`](submission-ui.md).
-- **Image test results.** The build tables on the images and composition
-  pages, and the closure page's images table, carry a tests column headlined "passes on N of M", or "fails on N
+- **Image test results.** The build tables on the images pages, and the
+  closure page's images table, carry a tests column headlined "passes on N of M", or "fails on N
   of M" once any run fails, over (host, environment) pairs. Clicking it
   opens a modal with one button per run and that run's HTML report framed
-  below. The frame loads the artifact by URL
+  below; a reaped build's headline is plain text, its reports having gone
+  with it. The frame loads the artifact by URL
   with an empty `sandbox` attribute and the SPA never reads or writes its
   document, so the server's bare sandbox CSP is what the report runs under.
   Each run also has a page of its own under `#/test-runs` (below);

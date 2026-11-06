@@ -1,0 +1,73 @@
+{
+ "path": "/api/v1/image-tests/builds?composition=generic-iso&limit=100",
+ "status": 200,
+ "json": [
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6Q6EQSTYAK8871FRTHX3NB8",
+   "closure": null,
+   "reporting": 4,
+   "passing": 4,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-06T01:20:40Z"
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6Q2QQ0H1CYX48W42DDZB8A2",
+   "closure": null,
+   "reporting": 4,
+   "passing": 4,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-06T00:15:39Z"
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6PYKT692C56DNYWZKCM763C",
+   "closure": null,
+   "reporting": 4,
+   "passing": 4,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-05T23:06:37Z"
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6PN207FAYJ9HJ4SN0QZVVEY",
+   "closure": null,
+   "reporting": 4,
+   "passing": 3,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-05T20:17:49Z"
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6PHBNQR9AFHMAA8W1FADK1M",
+   "closure": null,
+   "reporting": 4,
+   "passing": 3,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-05T19:36:58Z"
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M6A000000000000000REAPED",
+   "closure": null,
+   "reporting": 4,
+   "passing": 3,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-05T19:36:58Z",
+   "reaped": true
+  }
+ ]
+}

@@ -6743,6 +6743,14 @@
     }
     clear(slot);
 
+    // Its builds and their test results are the images page's.
+    slot.appendChild(
+      h(
+        "p",
+        null,
+        h("a", { class: "id-composition", href: `#/images/${encodeURIComponent(name)}` }, "builds and tests"),
+      ),
+    );
     slot.appendChild(
       h(
         "table",
@@ -6758,8 +6766,18 @@
       ),
     );
 
-    // The compose button. It ignores the hold-off by design -- that knob
-    // rate-limits the sweep, and a person asking is not the sweep guessing.
+    slot.appendChild(composeActions(name));
+
+    slot.appendChild(h("h2", null, "composition.toml"));
+    slot.appendChild(h("pre", { class: "toml" }, d.composition_toml || ""));
+
+    return root;
+  }
+
+  // The compose button for one composition and the line it reports on.
+  // It ignores the hold-off by design -- that knob rate-limits the sweep,
+  // and a person asking is not the sweep guessing.
+  function composeActions(name) {
     const status = h("span", { class: "muted" });
     const button = h(
       "button",
@@ -6801,70 +6819,7 @@
       },
       "compose now",
     );
-    slot.appendChild(h("div", { class: "compose-actions" }, button, status));
-
-    slot.appendChild(h("h2", null, "composition.toml"));
-    slot.appendChild(h("pre", { class: "toml" }, d.composition_toml || ""));
-
-    const testCells = new Map();
-    slot.appendChild(h("h2", null, `builds (${(d.builds || []).length})`));
-    if (!d.builds || !d.builds.length) {
-      slot.appendChild(h("p", { class: "empty" }, "never composed"));
-      return root;
-    }
-    slot.appendChild(
-      h(
-        "table",
-        { class: "catalog-list" },
-        h(
-          "thead",
-          null,
-          h("tr", null,
-            h("th", null, "build"),
-            h("th", null, "published"),
-            h("th", null, "descriptor"),
-            h("th", null, "closure"),
-            h("th", null, "tests"),
-          ),
-        ),
-        h(
-          "tbody",
-          null,
-          ...d.builds.map((b) =>
-            h(
-              "tr",
-              null,
-              h("td", null,
-                h(
-                  "a",
-                  {
-                    class: "id-image",
-                    href: `#/images/${encodeURIComponent(name)}/${encodeURIComponent(b.build_id)}`,
-                  },
-                  b.build_id,
-                ),
-              ),
-              whenCell(b.published_at),
-              // Shown short, and flagged when it differs from what the
-              // descriptor hashes to now -- that difference IS the drift.
-              h(
-                "td",
-                {
-                  class:
-                    b.composition_sha256 === d.composition_sha256 ? "muted" : "cstate-drift",
-                  title: b.composition_sha256,
-                },
-                short12(b.composition_sha256),
-              ),
-              h("td", { class: "muted", title: b.closure_fingerprint }, short12(b.closure_fingerprint)),
-              imageTestCell(testCells, b.build_id),
-            ),
-          ),
-        ),
-      ),
-    );
-    fillImageTestCells(name, testCells);
-    return root;
+    return h("div", { class: "compose-actions" }, button, status);
   }
 
   function short12(s) {
@@ -6917,11 +6872,12 @@
           null,
           h(
             "a",
-            { class: "id-composition", href: `#/compositions/${encodeURIComponent(c.name)}` },
+            { class: "id-composition", href: `#/images/${encodeURIComponent(c.name)}` },
             c.name,
           ),
         ),
       );
+      slot.appendChild(composeActions(c.name));
       slot.appendChild(
         imageBuildsTable(c.builds, testCells, (b) =>
           `#/images/${encodeURIComponent(c.name)}/${encodeURIComponent(b.build_id)}`,
@@ -6930,6 +6886,133 @@
       fillImageTestCells(c.name, testCells);
     }
     return root;
+  }
+
+  // How many builds #/images/<name> lists: the dispatcher keeps test results
+  // for [compose] keep_test_history builds (default 100), and the image store
+  // only the newest keep_builds of them.
+  const IMAGE_HISTORY = 100;
+
+  // #/images/<name>: one composition's build history, newest first. A build
+  // still in the image store links to its page and keeps its reports; one
+  // retention has reaped keeps only its test headline, since its artifacts
+  // went with it.
+  async function viewImageHistory(name) {
+    const root = h("section");
+    root.appendChild(h("h1", null, h("span", { class: "id-composition" }, name)));
+    root.appendChild(
+      h(
+        "p",
+        null,
+        "composition: ",
+        h("a", { class: "id-composition", href: `#/compositions/${encodeURIComponent(name)}` }, name),
+      ),
+    );
+    root.appendChild(composeActions(name));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+
+    const [stored, tested] = await Promise.all([
+      fetchImages().then(
+        (d) => ({ builds: ((d.compositions || []).find((c) => c.name === name) || {}).builds || [] }),
+        (e) => ({ builds: [], error: e }),
+      ),
+      api(`/api/v1/image-tests/builds?composition=${encodeURIComponent(name)}&limit=${IMAGE_HISTORY}`).then(
+        (b) => ({ builds: b || [] }),
+        (e) => ({ builds: [], error: e }),
+      ),
+    ]);
+    clear(slot);
+    if (stored.error) slot.appendChild(h("p", { class: "empty" }, `image store unavailable: ${stored.error.message}`));
+    if (tested.error) slot.appendChild(h("p", { class: "empty" }, `test results unavailable: ${tested.error.message}`));
+
+    const onDisk = new Map(stored.builds.map((b) => [b.build_id, b]));
+    const results = new Map(tested.builds.map((b) => [b.build_id, b]));
+    // Build ids are ULIDs: their order is their age.
+    const ids = [...new Set([...onDisk.keys(), ...results.keys()])].sort().reverse().slice(0, IMAGE_HISTORY);
+    if (!ids.length) {
+      slot.appendChild(h("p", { class: "empty" }, "never composed, or nothing kept"));
+      return root;
+    }
+    slot.appendChild(
+      h(
+        "p",
+        { class: "muted" },
+        `${ids.length} build(s), ${onDisk.size} in the image store`,
+      ),
+    );
+    slot.appendChild(
+      h(
+        "table",
+        { class: "catalog-list image-builds" },
+        h(
+          "thead",
+          null,
+          h("tr", null,
+            h("th", null, "build"),
+            h("th", null, "published"),
+            h("th", null, "artifact"),
+            h("th", null, "size"),
+            h("th", null, "tests"),
+            h("th", null, ""),
+          ),
+        ),
+        h("tbody", null, ...ids.map((id) => imageHistoryRow(name, id, onDisk.get(id), results.get(id)))),
+      ),
+    );
+    return root;
+  }
+
+  function imageHistoryRow(composition, buildId, disk, tests) {
+    const href = `#/images/${encodeURIComponent(composition)}/${encodeURIComponent(buildId)}`;
+    let testsCell;
+    if (!tests) {
+      testsCell = h("td", { class: "muted" }, "untested");
+    } else {
+      const headline = imageTestHeadline(tests.passing, tests.reporting, [
+        tests.incomplete ? `${tests.incomplete} incomplete` : null,
+        tests.unverified ? `${tests.unverified} unverified` : null,
+      ]);
+      // A reaped build's reports went with it; its headline is all there is.
+      testsCell = tests.reaped
+        ? h("td", { title: "reaped: the reports went with the build" }, ...headline)
+        : h(
+            "td",
+            null,
+            h(
+              "a",
+              {
+                href: "#",
+                title: "open this build's test reports",
+                onclick: (ev) => {
+                  ev.preventDefault();
+                  openImageTestReports(composition, buildId);
+                },
+              },
+              headline,
+            ),
+          );
+    }
+    return h(
+      "tr",
+      disk ? null : { class: "muted" },
+      h("td", null, disk ? h("a", { class: "id-image", href }, buildId) : h("span", { class: "id-image" }, buildId)),
+      disk ? whenCell(disk.finished_at) : h("td", { class: "muted" }, "--"),
+      h("td", { class: "muted" }, (disk && disk.artifact) || "--"),
+      h("td", { class: "num" }, disk ? fmtBytes(disk.total_bytes) : "--"),
+      testsCell,
+      h(
+        "td",
+        null,
+        disk && disk.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
+        disk && disk.patched
+          ? h("span", { class: "cstate-drift", title: "composed with a package patch" }, " patched")
+          : null,
+        disk && !disk.signed ? h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned") : null,
+        disk ? null : h("span", { class: "muted", title: "retention removed it from the image store" }, "reaped"),
+      ),
+    );
   }
 
   // One composition's builds as the /images table. `buildHref(build)` names
@@ -19581,13 +19664,16 @@
       } else if (parts[0] === "images") {
         // #/images/<composition>/<build> -- both segments, because a build
         // id is only unique within its composition's subtree of the store.
+        // #/images/<composition> is that composition's build history.
         view =
           parts.length >= 3
             ? await viewImageDetail(
                 parts[1],
                 parts[2],
               )
-            : await viewImages();
+            : parts.length === 2
+              ? await viewImageHistory(parts[1])
+              : await viewImages();
       } else if (parts[0] === "sets") {
         view =
           parts.length >= 2
