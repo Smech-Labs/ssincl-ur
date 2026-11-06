@@ -44,8 +44,12 @@ pub fn render(doc: &Document) -> String {
             // No file list, which is what makes the absent packageVerificationCode legal.
             "filesAnalyzed": false,
             "supplier": "Organization: Ur Project",
-            // No manifest carries the upstream author today.
-            "originator": "NOASSERTION",
+            // The upstream is named by its homepage; no manifest carries its name.
+            "originator": if c.homepage.is_empty() {
+                "NOASSERTION".to_string()
+            } else {
+                format!("Organization: {}", c.homepage)
+            },
             "licenseDeclared": if c.license.trim().is_empty() { "NOASSERTION" } else { &c.license },
             // Concluding is a review this tool has not performed.
             "licenseConcluded": "NOASSERTION",
@@ -251,8 +255,10 @@ mod tests {
         let v = parse(&document(vec![c]));
         assert_eq!(v["packages"][1]["description"], "a thing");
         assert_eq!(v["packages"][1]["homepage"], "https://example.invalid/");
+        assert_eq!(v["packages"][1]["originator"], "Organization: https://example.invalid/");
         let bare = parse(&document(vec![component("a", "bin")]));
         assert!(bare["packages"][1].get("description").is_none());
         assert!(bare["packages"][1].get("homepage").is_none());
+        assert_eq!(bare["packages"][1]["originator"], "NOASSERTION");
     }
 }

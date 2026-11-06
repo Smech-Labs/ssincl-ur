@@ -88,8 +88,12 @@ pub fn rfc3339(epoch_secs: i64) -> String;  // UTC, "YYYY-MM-DDTHH:MM:SSZ"
   a DSSE envelope carry one signature and a signature cannot cross formats.
   `verify` detects the format from the body and accepts only a key the
   caller trusts.
-- **Unknowns are explicit.** SPDX `downloadLocation`, `originator`,
-  `licenseConcluded` and `copyrightText` are `NOASSERTION`; an empty
+- **Producer.** The Ur Project is the SPDX `supplier` and CycloneDX
+  `publisher`; the upstream is the `[meta] homepage`, as SPDX
+  `originator: Organization: <homepage>` and CycloneDX `manufacturer.url`,
+  and `NOASSERTION` / absent when the recipe set none.
+- **Unknowns are explicit.** SPDX `downloadLocation`, `licenseConcluded`
+  and `copyrightText` are `NOASSERTION`; an empty
   license is `NOASSERTION` in SPDX and omitted in CycloneDX.
   `licenseConcluded` is never filled: concluding is a review this tool
   has not performed.

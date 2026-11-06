@@ -87,6 +87,11 @@
           "expression": "LicenseRef-public-domain"
         }
       ],
+      "manufacturer": {
+        "url": [
+          "https://example.invalid/tz"
+        ]
+      },
       "name": "tzdata/data",
       "properties": [
         {

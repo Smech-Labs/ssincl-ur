@@ -67,6 +67,15 @@ From the installed capability graph: a component depends on another when
 it requires a soname, or a package, that the other provides\. SPDX
 \f[CR]DEPENDS_ON\f[R], CycloneDX \f[CR]dependencies\f[R]\.
 .TP
+\f[B]\f[CB]Producer\f[B]\f[R]
+Two of them, because there are two\. The Ur Project built and signed the
+package, so it's the SPDX \f[CR]supplier\f[R] and the CycloneDX \f[CR]publisher\f[R]\. The
+upstream project wrote what's in it, and it's identified by its homepage:
+SPDX \f[CR]originator\f[R] (\f[CR]Organization: \f[R]\f[I]homepage\f[R]) and CycloneDX
+\f[CR]manufacturer\.url\f[R]\. A URL rather than a name, because anyone can write
+"The MAME Project", but https://mame\.org/ is a domain someone holds and
+a certificate vouches for\.
+.TP
 \f[B]\f[CB]Tool\f[B]\f[R]
 The program that wrote the document, and its version: SPDX
 \f[CR]creationInfo\.creators\f[R] carries \f[CR]Tool: pkg\-\f[R]\f[I]version\f[R], CycloneDX
@@ -296,9 +305,10 @@ write by hand isn't signed by anything\. A document the dispatcher publishes
 into the image store is covered by that build's \f[I]image\.json\.sig\f[R] either way,
 since it's hashed into \f[I]image\.json\f[R] like every other published file\.
 .PP
-No upstream supplier\. \f[CR]originator\f[R] is \f[CR]NOASSERTION\f[R], because a manifest names
-the Ur package, not the upstream project\. It's the same missing field the
-CVE match key needs, and it should be solved once\.
+No upstream name, on purpose\. The upstream is identified by its homepage,
+not by a name, because a name is a string anyone can claim, and a domain
+someone has to hold, with a certificate to show for it\. A package with no
+homepage, one the Ur Project wrote itself, has \f[CR]originator\f[R] \f[CR]NOASSERTION\f[R]\.
 .PP
 No per\-file detail\. \f[CR]filesAnalyzed\f[R] is false, and that's what makes the
 absent \f[CR]packageVerificationCode\f[R] correct rather than missing\.

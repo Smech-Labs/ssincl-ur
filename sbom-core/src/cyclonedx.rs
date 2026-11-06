@@ -32,6 +32,7 @@ pub fn render(doc: &Document) -> String {
                 obj.insert("description".into(), json!(c.description));
             }
             if !c.homepage.is_empty() {
+                obj.insert("manufacturer".into(), json!({ "url": [c.homepage] }));
                 obj.insert(
                     "externalReferences".into(),
                     json!([{ "type": "website", "url": c.homepage }]),
@@ -182,7 +183,10 @@ mod tests {
         assert_eq!(v["components"][0]["description"], "a thing");
         assert_eq!(v["components"][0]["externalReferences"][0]["type"], "website");
         assert_eq!(v["components"][0]["externalReferences"][0]["url"], "https://example.invalid/");
+        // The upstream that made it: no name is recorded, its homepage is.
+        assert_eq!(v["components"][0]["manufacturer"]["url"][0], "https://example.invalid/");
         let bare = parse(&document(vec![component("a", "bin")]));
+        assert!(bare["components"][0].get("manufacturer").is_none());
         assert!(bare["components"][0].get("description").is_none());
         assert!(bare["components"][0].get("externalReferences").is_none());
     }

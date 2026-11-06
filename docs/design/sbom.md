@@ -56,7 +56,8 @@ attestation DAG already pins:
 
 | Required element | Source in the Ur Project |
 |---|---|
-| supplier, component name, version | `pkg-meta` N-V-R plus subpkg |
+| supplier (producer) | the Ur Project as SPDX `supplier`; the upstream as `originator`, identified by `[meta] homepage` -- a held, certificate-backed domain is a stronger identity than a name string anyone can claim |
+| component name, version | `pkg-meta` N-V-R plus subpkg |
 | other unique identifiers | the `pkg:` PURL (namespace TBD) and the payload sha256 |
 | dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |
 | component hash and algorithm | `[[output]].payload_sha256`, sha256 |

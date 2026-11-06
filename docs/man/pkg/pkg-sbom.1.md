@@ -68,6 +68,15 @@ the image and its signature.
     it requires a soname, or a package, that the other provides. SPDX
     `DEPENDS_ON`, CycloneDX `dependencies`.
 
+`Producer`
+:   Two of them, because there are two. The Ur Project built and signed the
+    package, so it's the SPDX `supplier` and the CycloneDX `publisher`. The
+    upstream project wrote what's in it, and it's identified by its homepage:
+    SPDX `originator` (`Organization: `*homepage*) and CycloneDX
+    `manufacturer.url`. A URL rather than a name, because anyone can write
+    "The MAME Project", but https://mame.org/ is a domain someone holds and
+    a certificate vouches for.
+
 `Tool`
 :   The program that wrote the document, and its version: SPDX
     `creationInfo.creators` carries `Tool: pkg-`*version*, CycloneDX
@@ -257,9 +266,10 @@ write by hand isn't signed by anything. A document the dispatcher publishes
 into the image store is covered by that build's *image.json.sig* either way,
 since it's hashed into *image.json* like every other published file.
 
-No upstream supplier. `originator` is `NOASSERTION`, because a manifest names
-the Ur package, not the upstream project. It's the same missing field the
-CVE match key needs, and it should be solved once.
+No upstream name, on purpose. The upstream is identified by its homepage,
+not by a name, because a name is a string anyone can claim, and a domain
+someone has to hold, with a certificate to show for it. A package with no
+homepage, one the Ur Project wrote itself, has `originator` `NOASSERTION`.
 
 No per-file detail. `filesAnalyzed` is false, and that's what makes the
 absent `packageVerificationCode` correct rather than missing.

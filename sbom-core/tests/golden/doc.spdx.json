@@ -104,7 +104,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "LicenseRef-public-domain",
       "name": "tzdata/data",
-      "originator": "NOASSERTION",
+      "originator": "Organization: https://example.invalid/tz",
       "supplier": "Organization: Ur Project",
       "versionInfo": "3.5.7-4"
     },
