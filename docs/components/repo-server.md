@@ -118,10 +118,12 @@ impl Repo {
         -> Result<BTreeSet<String>, Error>;
     /// `50G`, `500M`, `1T`, `200builds`.
     pub fn parse_budget(s: &str) -> Result<Budget, Error>;
-    /// The timer's pass history (`retention.json`): read, append, keep
-    /// the newest 200 entries.
+    /// The timer's `retention.json`: the timer as configured and its
+    /// passes. `record` replaces the timer, appends, keeps the newest 200
+    /// and writes through a rename; an absent file reads as empty.
     impl RetentionLog { fn read(path) -> Result<Self, Error>;
-                        fn append(path, entries) -> Result<(), Error>; }
+                        fn last(&self, repo) -> Option<&RetentionPass>;
+                        fn record(path, timer, passes) -> Result<(), Error>; }
 
     pub fn validate(&self) -> Result<ValidateReport, Error>;
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error>;
