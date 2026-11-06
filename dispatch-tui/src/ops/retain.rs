@@ -4,7 +4,7 @@
 
 use crate::error::Error;
 use crate::ops::topology::Topology;
-use crate::ops::{bless, retract, verify};
+use crate::ops::{bless, retract};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -13,7 +13,7 @@ pub const DEFAULT_KEEP: usize = 2;
 pub const DEFAULT_BUDGET_BYTES: u64 = 50 << 30;
 
 /// What the operator asked for, before it is resolved against the repo.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     /// Builds signed by a targets key only roots before this version enroll.
     pub signed_before_root: Option<u64>,
@@ -26,35 +26,18 @@ pub struct Ask {
     pub superseded: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Budget {
-    Bytes(u64),
-    Builds(usize),
-}
-
-impl Default for Budget {
-    fn default() -> Self {
-        Budget::Bytes(DEFAULT_BUDGET_BYTES)
-    }
-}
+pub use repo_server::Budget;
 
 /// `50G`, `500M`, `1T`, or `200builds`.
 pub fn parse_budget(s: &str) -> Result<Budget, Error> {
-    let bad = || Error::refused(format!("'{s}' is not a budget: use <N>M, <N>G, <N>T or <N>builds"));
-    if let Some(n) = s.strip_suffix("builds") {
-        let n: usize = n.parse().map_err(|_| bad())?;
-        return if n == 0 { Err(bad()) } else { Ok(Budget::Builds(n)) };
-    }
-    let (n, shift) = match s.char_indices().last() {
-        Some((i, 'M')) => (&s[..i], 20),
-        Some((i, 'G')) => (&s[..i], 30),
-        Some((i, 'T')) => (&s[..i], 40),
-        _ => return Err(bad()),
-    };
-    let n: u64 = n.parse().map_err(|_| bad())?;
-    match n.checked_mul(1 << shift) {
-        Some(b) if b > 0 => Ok(Budget::Bytes(b)),
-        _ => Err(bad()),
+    repo_server::parse_budget(s).map_err(refusal)
+}
+
+/// A repo-server retention refusal is the operator's to read, not a crash.
+fn refusal(e: repo_server::Error) -> Error {
+    match e {
+        repo_server::Error::RetentionRefused { message } => Error::refused(message),
+        e => e.into(),
     }
 }
 
@@ -71,6 +54,20 @@ pub fn parse_date(s: &str) -> Result<SystemTime, Error> {
     }
     pkg_tuf::parse_expires(&format!("{s}T00:00:00Z"))
         .map_err(|e| Error::refused(format!("'{s}' is not a date: {e}")))
+}
+
+impl Default for Ask {
+    fn default() -> Self {
+        Ask {
+            signed_before_root: None,
+            before: None,
+            no_provenance: false,
+            buildroot_below: None,
+            keep: 0,
+            budget: Budget::Bytes(DEFAULT_BUDGET_BYTES),
+            superseded: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,7 +116,7 @@ pub fn plan(topo: &Topology, layout: &deploy_env::Layout, repo: &str, ask: &Ask)
     }
 
     let keys = match ask.signed_before_root {
-        Some(n) => retired_keys(&t.root.join("metadata"), repo, n)?,
+        Some(n) => retired_keys(&t.root.join("metadata"), n)?,
         None => BTreeSet::new(),
     };
     let protected = protected_inputs(topo, repo)?;
@@ -136,10 +133,7 @@ pub fn plan(topo: &Topology, layout: &deploy_env::Layout, repo: &str, ask: &Ask)
 }
 
 fn policy(ask: &Ask, keys: &BTreeSet<String>) -> repo_server::RetentionPolicy {
-    let (budget_bytes, budget_builds) = match ask.budget {
-        Budget::Bytes(b) => (Some(b), None),
-        Budget::Builds(n) => (None, Some(n)),
-    };
+    let (budget_bytes, budget_builds) = ask.budget.split();
     repo_server::RetentionPolicy {
         signed_by: ask.signed_before_root.map(|_| keys.clone()),
         published_before: ask.before,
@@ -151,55 +145,22 @@ fn policy(ask: &Ask, keys: &BTreeSet<String>) -> repo_server::RetentionPolicy {
     }
 }
 
-/// Targets keys roots before `n` enroll and no root from `n` on does: the
-/// clerks a client anchored at `n` already refuses.
-fn retired_keys(meta: &Path, repo: &str, n: u64) -> Result<BTreeSet<String>, Error> {
-    let enrolled = verify::enrolled_targets_keys(meta, repo).map_err(|findings| {
-        let first = findings.first().map_or_else(String::new, |f| format!(": {} {}", f.subject, f.detail));
-        Error::refused(format!("{repo}'s root chain does not verify{first}. Run verify first."))
-    })?;
-    let cut = usize::try_from(n.saturating_sub(1)).unwrap_or(usize::MAX);
-    if n < 2 || cut >= enrolled.len() {
-        return Err(Error::refused(format!(
-            "--signed-before-root {n}: {repo} has roots 1 to {}, so it must be 2 to {}",
-            enrolled.len(),
-            enrolled.len()
-        )));
-    }
-    let live: BTreeSet<&String> = enrolled[cut..].iter().flatten().collect();
-    let keys: BTreeSet<String> = enrolled[..cut]
-        .iter()
-        .flatten()
-        .filter(|k| !live.contains(k))
-        .cloned()
-        .collect();
-    if keys.is_empty() {
-        return Err(Error::refused(format!(
-            "every targets key roots before {n} enroll is still enrolled from {n} on; \
-             nothing is signed by a retired key"
-        )));
-    }
-    Ok(keys)
+/// The clerks a client anchored at `n` already refuses, with the flag's name
+/// in the refusal.
+fn retired_keys(meta: &Path, n: u64) -> Result<BTreeSet<String>, Error> {
+    repo_server::retired_targets_keys(meta, n).map_err(|e| match refusal(e) {
+        Error::Refused { reason } if reason.starts_with("signed before root") => {
+            Error::refused(reason.replacen("signed before root", "--signed-before-root", 1))
+        }
+        e => e,
+    })
 }
 
-/// Every other local repo's current-build inputs naming `repo`. A record names
-/// the repo by its topology name, or by its pre-stream short name.
+/// Every other local repo's current-build inputs naming `repo`.
 fn protected_inputs(topo: &Topology, repo: &str) -> Result<BTreeSet<String>, Error> {
-    let mut names = vec![repo];
-    if let Some((_, short)) = repo.split_once('-') {
-        names.push(short);
-    }
-    let mut out = BTreeSet::new();
-    for other in topo.stage_repos.iter().filter(|r| r.name != repo && r.url.is_none()) {
-        if !other.root.exists() {
-            continue;
-        }
-        let inputs = repo_server::Repo::open(&other.root)?
-            .current_inputs(&names)
-            .map_err(|e| Error::refused(format!("{}: {e}; its inputs cannot be guarded", other.name)))?;
-        out.extend(inputs);
-    }
-    Ok(out)
+    let others: Vec<&Path> =
+        topo.stage_repos.iter().filter(|r| r.name != repo && r.url.is_none()).map(|r| r.root.as_path()).collect();
+    repo_server::protected_inputs(repo, &others).map_err(|e| Error::refused(format!("{e}; the inputs other repos take cannot be guarded")))
 }
 
 /// Evict the planned builds in one roll. The current-set guard is repo-server's,
@@ -231,15 +192,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn budgets_read_bytes_or_builds() {
+    fn a_budget_refusal_is_the_operators_to_read() {
         assert_eq!(parse_budget("50G").unwrap(), Budget::Bytes(50 << 30));
-        assert_eq!(parse_budget("512M").unwrap(), Budget::Bytes(512 << 20));
-        assert_eq!(parse_budget("1T").unwrap(), Budget::Bytes(1 << 40));
-        assert_eq!(parse_budget("200builds").unwrap(), Budget::Builds(200));
-        assert_eq!(parse_budget("17179869183G").unwrap(), Budget::Bytes(17179869183 << 30));
-        for bad in ["", "G", "0G", "50", "50g", "-1G", "0builds", "xbuilds", "17179869184G", "16777216T", "18446744073709551615M", "\u{e9}G"] {
-            assert!(parse_budget(bad).is_err(), "{bad}");
-        }
+        assert!(matches!(parse_budget("50"), Err(Error::Refused { .. })));
     }
 
     #[test]

@@ -1340,7 +1340,7 @@ fn retain_ask(f: &Flags) -> Result<retain::Ask, String> {
             .map(retain::parse_budget)
             .transpose()
             .map_err(|e| e.to_string())?
-            .unwrap_or_default(),
+            .unwrap_or(retain::Budget::Bytes(retain::DEFAULT_BUDGET_BYTES)),
         superseded: f.has("--superseded"),
     })
 }

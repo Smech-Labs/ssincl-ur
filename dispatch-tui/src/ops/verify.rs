@@ -490,17 +490,6 @@ fn describe_advance(repo: &str, adv: &Advance) -> String {
     )
 }
 
-/// The targets keys each root version enrolled, version 1 first, or what is
-/// wrong with the chain.
-pub(crate) fn enrolled_targets_keys(meta: &Path, repo: &str) -> Result<Vec<Vec<String>>, Vec<Finding>> {
-    let mut findings = Vec::new();
-    let chain = verify_root_chain(meta, repo, &mut findings, &mut Counts::default());
-    match chain {
-        Some((_, keys)) if findings.is_empty() => Ok(keys),
-        _ => Err(findings),
-    }
-}
-
 /// Walk every root hop, returning the newest root and the targets keys each
 /// version enrolled, version 1 first (docs/design/trust.md).
 fn verify_root_chain(
