@@ -2,7 +2,7 @@ bin.name = "pkg"
 args = ["compose", "slice", "--help"]
 status.code = 0
 stdout = """
-Compose an immutable signed erofs slice
+Compose an immutable erofs slice
 
 Usage: pkg compose slice [OPTIONS] --output <OUTPUT> --closure <CLOSURE> --trust-key <TRUST_KEY>
 
@@ -11,7 +11,7 @@ Options:
           Emit JSON output instead of human text
 
       --output <OUTPUT>
-          
+          The .erofs image to write, taken literally. The tree it is built from is staged beside it, with the extension replaced by .staging, and left there afterwards.
 
       --closure <CLOSURE>
           Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set

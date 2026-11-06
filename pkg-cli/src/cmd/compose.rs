@@ -277,7 +277,9 @@ pub fn slice(ctx: &Ctx, mut args: ComposeSliceArgs) -> Result<(), Error> {
     let store = closure_store(ctx, &prep)?;
     let Prepared { trusted, closure, repo_idx, sbom } = prep;
     let installed = closure.install.clone();
-    let composer = compose_slice::open(
+    let staging = staging_beside(&args.output)?;
+    let composer = compose_slice::open_at(
+        &staging,
         &args.output,
         compose_slice::SliceMode::Base,
         &repo_idx,
@@ -343,9 +345,7 @@ fn oci_shaped(
     let installed = closure.install.clone();
     // The layout directory is the artifact, so the tree it is built from
     // cannot be the output path -- the same split the disk backend makes.
-    let staging = args.output.with_extension("staging");
-    clear_staging(&staging)?;
-    std::fs::create_dir_all(&staging).map_err(|source| Error::Io { path: staging.clone(), source })?;
+    let staging = staging_beside(&args.output)?;
     let mut composer = compose_oci::open_at(&staging, &args.output, layout, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     composer.spec = spec;
@@ -398,20 +398,7 @@ pub fn squashfs_with(
         sbom,
     } = prep;
     let installed = closure.install.clone();
-    // The output is the image itself, so the tree it is built from goes
-    // beside it, as for oci and image -- not slice's output-is-the-tree.
-    let staging = args.output.with_extension("staging");
-    clear_staging(&staging)?;
-    std::fs::create_dir_all(&staging).map_err(|source| Error::Io {
-        path: staging.clone(),
-        source,
-    })?;
-    if let Some(parent) = args.output.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| Error::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
+    let staging = staging_beside(&args.output)?;
     let composer = compose_squashfs::open(&staging, &args.output, opts, &repo_idx, &*store)
         .map_err(|e| Error::Compose(e.to_string()))?;
     let p = verbose::phase("materialize");
@@ -430,6 +417,18 @@ pub fn squashfs_with(
     crate::cmd::sbom::emit_sidecars(ctx, &args.reports, "squashfs", &out.artifact, &sbom)?;
     print_result(ctx, &installed, &args.output);
     Ok(())
+}
+
+/// A fresh, empty staging tree for an image backend whose `output` is the
+/// artifact itself: `output` with its extension replaced by `.staging`.
+fn staging_beside(output: &Path) -> Result<std::path::PathBuf, Error> {
+    let staging = output.with_extension("staging");
+    clear_staging(&staging)?;
+    std::fs::create_dir_all(&staging).map_err(|source| Error::Io {
+        path: staging.clone(),
+        source,
+    })?;
+    Ok(staging)
 }
 
 /// The staging tree sits beside the output, and the prebake sandbox refuses a

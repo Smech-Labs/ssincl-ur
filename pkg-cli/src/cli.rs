@@ -1358,7 +1358,7 @@ pub struct ComposeInputs {
 pub enum ComposeBackend {
     #[command(about = "Materialize a closure into a target root directory (FHS)")]
     Root(ComposeRootArgs),
-    #[command(about = "Compose an immutable signed erofs slice")]
+    #[command(about = "Compose an immutable erofs slice")]
     Slice(ComposeSliceArgs),
     #[command(about = "Compose an OCI image")]
     Oci(ComposeOciArgs),
@@ -1385,7 +1385,13 @@ pub struct ComposeRootArgs {
 
 #[derive(Args, Debug)]
 pub struct ComposeSliceArgs {
-    #[arg(long, required = true)]
+    #[arg(
+        long,
+        required = true,
+        help = "The .erofs image to write, taken literally. The tree it is \
+                built from is staged beside it, with the extension replaced \
+                by .staging, and left there afterwards."
+    )]
     pub output: PathBuf,
     #[command(flatten)]
     pub inputs: ComposeInputs,

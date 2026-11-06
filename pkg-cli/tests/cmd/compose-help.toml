@@ -8,7 +8,7 @@ Usage: pkg compose [OPTIONS] [COMMAND]
 
 Commands:
   root      Materialize a closure into a target root directory (FHS)
-  slice     Compose an immutable signed erofs slice
+  slice     Compose an immutable erofs slice
   oci       Compose an OCI image
   image     Compose a bootable disk image
   squashfs  Compose a read-only squashfs root filesystem image
