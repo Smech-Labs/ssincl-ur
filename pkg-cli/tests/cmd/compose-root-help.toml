@@ -62,10 +62,16 @@ Options:
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
 
+      --sbom-sign-key <FILE>
+          Sign each SBOM with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Check one with `pkg sbom --verify`.
+
       --repos-dir <REPOS_DIR>
           Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos.
           
           [default: /etc/pkg/repos.d]
+
+      --sbom-version <N>
+          The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
 
       --pins-dir <PINS_DIR>
           Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.

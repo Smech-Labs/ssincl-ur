@@ -70,10 +70,16 @@ Options:
           
           [default: /etc/pkg/repos.d]
 
+      --sbom-sign-key <FILE>
+          Sign each SBOM with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Check one with `pkg sbom --verify`.
+
       --pins-dir <PINS_DIR>
           Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.
           
           [default: /etc/pkg/pins.d]
+
+      --sbom-version <N>
+          The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
 
       --repo-url <REPO_URL>
           Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.

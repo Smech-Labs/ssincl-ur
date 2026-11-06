@@ -364,6 +364,16 @@ Refused with \f[CR]\-\-target\f[R], like \f[CR]\-\-licenses\f[R]\. A device publ
 there's nowhere beside it for a sidecar to go\. Compose to \f[CR]\-\-output\f[R] and
 write the device from that\.
 .TP
+\f[B]\f[CB]\-\-sbom\-sign\-key\f[B] \f[BI]FILE\f[B]\f[R]
+Sign each SBOM with the Ed25519 key in \f[I]FILE\f[R], the format pkg\-keygen(1)
+writes, and write \f[I]<document>\f[R]\f[CR]\.sig\f[R] beside it\. Check it with \f[CR]pkg sbom \-\-verify\f[R]; pkg\-sbom(1) says what's signed\.
+.TP
+\f[B]\f[CB]\-\-sbom\-version\f[B] \f[BI]N\f[B]\f[R]
+The SBOM's revision for this artifact, a number from 1 up that rises
+each time it's rebuilt: a build number does\. Left out, the document
+claims no revision, because a local compose has no counter to read one
+from\.
+.TP
 \f[B]\f[CB]\-\-licenses\f[B]\f[R]
 Also write \f[I]<artifact>\f[R]\f[CR]\.licenses\.json\f[R] beside the artifact: each
 package's declared expression, the per\-file evidence behind it, and how

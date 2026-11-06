@@ -8,6 +8,9 @@ pkg-sbom - emit a software bill of materials for the installed set
 # SYNOPSIS
 
 `pkg sbom` [`--format`=*FORMAT*]... [`--output`=*PATH*] [`--name`=*NAME*]
+[`--sign-key`=*FILE*]
+
+`pkg sbom` `--verify`=*DOCUMENT* `--trust-key`=*HEX*...
 
 # DESCRIPTION
 
@@ -65,6 +68,29 @@ the image and its signature.
     it requires a soname, or a package, that the other provides. SPDX
     `DEPENDS_ON`, CycloneDX `dependencies`.
 
+`Tool`
+:   The program that wrote the document, and its version: SPDX
+    `creationInfo.creators` carries `Tool: pkg-`*version*, CycloneDX
+    `metadata.tools`. That's the writer of the document, not the builder of
+    any component in it.
+
+`Version`
+:   The document's revision for its subject, a number that only goes up. For
+    the installed system it's the number of the last committed transaction,
+    the one pkg-history(1) shows, because nothing changes what's installed
+    without one. For a composed artifact it's whatever `--sbom-version` said,
+    and nothing at all if it said nothing. CycloneDX carries it as `version`.
+    SPDX 2.3 has no field for it, so it's the subject package's
+    `versionInfo`, and it's repeated in the creation comment.
+
+    The version isn't part of the document's identifier. Roll back to a set
+    you had before and you get the old identifier with a newer version: the
+    same document, stated again later.
+
+`Signature`
+:   With `--sign-key`, a detached signature beside each document, at
+    *document*`.sig`. See "Who wrote it?" below.
+
 `Unknowns`
 :   Stated, never left out. A field with no answer carries an explicit
     `NOASSERTION`. An absent field says nothing at all, and that difference
@@ -82,6 +108,31 @@ With `SOURCE_DATE_EPOCH` unset, a report on a live system uses the current
 time. It's describing now, after all. The sidecar next to a composed
 artifact pins the epoch instead, because it has to reproduce along with the
 artifact it ships with.
+
+## Who wrote it?
+
+A document says who wrote it, but anyone can write that. A signature is how
+you prove it. `--sign-key` signs each document with an Ed25519 key, the same
+32-byte format pkg-keygen(1) makes, and writes *document*`.sig` beside it.
+That's one line, the same shape as an image's *image.json.sig*:
+
+    ed25519 <key id> <signature>
+
+The key id is the first 16 hex digits of the SHA-256 of the public key. The
+signature covers the document's exact bytes, wrapped in the DSSE
+pre-authentication encoding with the format's media type
+(`application/spdx+json`, `application/vnd.cyclonedx+json`). So a signature
+over the SPDX document can't be passed off as one over the CycloneDX
+document, and the same signature fits in a DSSE envelope unchanged.
+
+`--verify` checks one. It reads *DOCUMENT* and *DOCUMENT*`.sig`, and accepts
+the signature only if it was made by a key you passed with `--trust-key`.
+The key comes from you, never from the file. A signature file can name any
+key it likes.
+
+Because the same set renders the same bytes, a signature on a reproducible
+document means something: someone who recomposes the closure gets those
+bytes, and the signature checks against them too.
 
 # OPTIONS
 
@@ -105,6 +156,22 @@ artifact it ships with.
     machine that isn't a guess. A hostname moves, and a machine-id isn't
     public. So this is yours to say. The default, `installed-system`, claims
     nothing beyond what it is.
+
+`--sign-key=`*FILE*
+:   Sign each document written with the Ed25519 key in *FILE*, 32 raw bytes,
+    the format pkg-keygen(1) writes. Your build key, at
+    *$XDG_CONFIG_HOME/pkg/build.key*, will do. The signature goes to
+    *document*`.sig`, and its path is printed with the others. Needs
+    `--output`, since a signature is a file of its own.
+
+`--verify=`*DOCUMENT*
+:   Write nothing. Check *DOCUMENT* against the signature in
+    *DOCUMENT*`.sig` instead. Needs `--trust-key`, and can't be combined with
+    the options that write a document.
+
+`--trust-key=`*HEX*
+:   A public key, hex-encoded, that `--verify` accepts. Repeat it to accept
+    any of several.
 
 All global options apply; see pkg(1). `--json` doesn't change the document.
 The formats are the schema. The only thing it silences is the list of
@@ -141,6 +208,16 @@ written paths.
     ssh other pkg sbom --format cyclonedx | jq -r '.components[].purl' | sort > b
     diff a b
 
+## Sign it, and check it somewhere else
+
+    pkg sbom --format spdx,cyclonedx --output /srv/sbom/host \
+        --sign-key ~/.config/pkg/build.key
+
+- *Writes host.spdx.json, host.spdx.json.sig, host.cdx.json and
+  host.cdx.json.sig*
+
+    pkg sbom --verify /srv/sbom/host.spdx.json --trust-key 3a7f...c2e1
+
 ## Does it reproduce?
 
     SOURCE_DATE_EPOCH=1 pkg sbom > a.json
@@ -153,8 +230,10 @@ written paths.
 :   The document was written.
 
 `1`
-:   Two formats with no `--output`, an unknown format, a state that couldn't
-    be read, or a file that couldn't be written.
+:   Two formats with no `--output`, an unknown format, a key file that isn't
+    32 bytes, a state that couldn't be read, or a file that couldn't be
+    written. With `--verify`, a signature that's missing, malformed, by a key
+    you didn't trust, or that doesn't match the document.
 
 # FILES
 
@@ -173,11 +252,10 @@ stub on the repository side, not in the manifest, so it would be a fetch per
 component instead of something the document can just project. The payload
 digest is the anchor it would be reached through.
 
-No signature of its own. The bytes reproduce, which is the prerequisite.
-Signing them is its own step, with its own key. A document the dispatcher
-publishes into the image store is covered by that build's *image.json.sig*,
-since it's hashed into *image.json* like every other published file. One you
-wrote by hand next to a local compose isn't signed by anything.
+No signature unless you ask for one. Without `--sign-key`, a document you
+write by hand isn't signed by anything. A document the dispatcher publishes
+into the image store is covered by that build's *image.json.sig* either way,
+since it's hashed into *image.json* like every other published file.
 
 No upstream supplier. `originator` is `NOASSERTION`, because a manifest names
 the Ur package, not the upstream project. It's the same missing field the
@@ -188,6 +266,7 @@ absent `packageVerificationCode` correct rather than missing.
 
 # SEE ALSO
 
-pkg(1), pkg-license(1), pkg-compose(1), pkg-list(1), pkg-state(5)
+pkg(1), pkg-license(1), pkg-compose(1), pkg-keygen(1), pkg-list(1),
+pkg-history(1), pkg-state(5)
 
 *docs/design/sbom.md*, *docs/design/composition.md*

@@ -344,6 +344,17 @@ you want explicitly.
     there's nowhere beside it for a sidecar to go. Compose to `--output` and
     write the device from that.
 
+`--sbom-sign-key` *FILE*
+:   Sign each SBOM with the Ed25519 key in *FILE*, the format pkg-keygen(1)
+    writes, and write *\<document>*`.sig` beside it. Check it with `pkg sbom
+    --verify`; pkg-sbom(1) says what's signed.
+
+`--sbom-version` *N*
+:   The SBOM's revision for this artifact, a number from 1 up that rises
+    each time it's rebuilt: a build number does. Left out, the document
+    claims no revision, because a local compose has no counter to read one
+    from.
+
 `--licenses`
 :   Also write *\<artifact>*`.licenses.json` beside the artifact: each
     package's declared expression, the per-file evidence behind it, and how

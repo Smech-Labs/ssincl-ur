@@ -23,7 +23,11 @@ use crate::cmd::{Ctx, Error};
 use crate::common::{depgraph::DepGraph, verbose};
 
 pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
+    if let Some(path) = &args.verify {
+        return verify(ctx, path, &args.trust_key);
+    }
     let formats = parse_formats(&args.format)?;
+    let key = args.sign_key.as_deref().map(super::keygen::read_key).transpose()?;
     let doc = installed_document(ctx, &args.name)?;
     verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
 
@@ -42,9 +46,10 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
         Some(dir_or_file) => {
             for f in &formats {
                 let path = sidecar_path(dir_or_file, *f, formats.len() > 1);
-                write_document(&path, &f.render(&doc))?;
-                if !ctx.json {
-                    println!("{}", path.display());
+                for written in write_signed(&path, *f, &doc, key.as_ref())? {
+                    if !ctx.json {
+                        println!("{}", written.display());
+                    }
                 }
             }
             Ok(())
@@ -61,6 +66,9 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
 fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Error> {
     let state =
         pkg_state::open_readonly(&ctx.state_root)?;
+    // Every change to the installed set is a committed transaction, so its
+    // number is the revision that rises exactly when this document would.
+    let version = state.history()?.newest().map(|r| r.seq);
     let manifests: Vec<(PackageId, Manifest)> = state
         .list()
         .map(|(id, m)| (PackageId::new(id.name.clone(), id.subpkg.clone()), m.clone()))
@@ -73,6 +81,7 @@ fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Erro
         // that pins the epoch gets what it pinned, so a composed root's own
         // `pkg sbom` can still reproduce.
         sbom_core::source_date_epoch().unwrap_or_else(now),
+        version,
     ))
 }
 
@@ -133,13 +142,16 @@ pub fn emit_sidecars(
             // SOURCE_DATE_EPOCH means the epoch, as it does for every other
             // timestamp a compose pins.
             sbom_core::source_date_epoch().unwrap_or(0),
+            reports.sbom_version,
         );
         verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
+        let key = reports.sbom_sign_key.as_deref().map(super::keygen::read_key).transpose()?;
         for f in &formats {
             let path = beside(artifact, f.extension());
-            write_document(&path, &f.render(&doc))?;
-            if !ctx.json {
-                println!("  sbom: {}", path.display());
+            for written in write_signed(&path, *f, &doc, key.as_ref())? {
+                if !ctx.json {
+                    println!("  sbom: {}", written.display());
+                }
             }
         }
     }
@@ -174,6 +186,7 @@ fn document(
     name: String,
     manifests: &[(PackageId, Manifest)],
     created: i64,
+    version: Option<u64>,
 ) -> Document {
     let graph = DepGraph::of(manifests.iter().map(|(id, m)| (id.clone(), m)));
     // Positions first: an edge is an index into the component list, so every
@@ -211,6 +224,7 @@ fn document(
         created,
         tool: Tool { name: "pkg".into(), version: version_stamp::VERSION.to_string() },
         generation: Generation::FromManifests,
+        version,
         components,
     };
     doc.canonicalize();
@@ -262,6 +276,59 @@ fn write_document(path: &Path, body: &str) -> Result<(), Error> {
         }
     }
     std::fs::write(path, body).map_err(|e| Error::Io { path: path.to_path_buf(), source: e })
+}
+
+/// The document, and its detached signature when there is a key: the paths written.
+fn write_signed(
+    path: &Path,
+    format: Format,
+    doc: &Document,
+    key: Option<&pkg_sign::PrivateKey>,
+) -> Result<Vec<PathBuf>, Error> {
+    let body = format.render(doc);
+    write_document(path, &body)?;
+    let mut written = vec![path.to_path_buf()];
+    if let Some(key) = key {
+        let sig = signature_path(path);
+        write_document(&sig, &sbom_core::sign(format, body.as_bytes(), key))?;
+        written.push(sig);
+    }
+    Ok(written)
+}
+
+fn signature_path(document: &Path) -> PathBuf {
+    let mut name = document.as_os_str().to_os_string();
+    name.push(".sig");
+    PathBuf::from(name)
+}
+
+fn verify(ctx: &Ctx, path: &Path, trust_keys: &[String]) -> Result<(), Error> {
+    let trusted = trust_keys
+        .iter()
+        .map(|k| {
+            pkg_sign::decode_pubkey(k)
+                .map_err(|e| Error::InvalidArg(format!("--trust-key {k}: {e}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let sig_path = signature_path(path);
+    let body = std::fs::read(path).map_err(|e| Error::Io { path: path.to_path_buf(), source: e })?;
+    let sidecar = std::fs::read_to_string(&sig_path)
+        .map_err(|e| Error::Io { path: sig_path.clone(), source: e })?;
+    let key = sbom_core::verify(&body, &sidecar, &trusted)
+        .map_err(|e| Error::Sbom(format!("{}: {e}", path.display())))?;
+    let hex = pkg_sign::encode_pubkey(&key);
+    if ctx.json {
+        let v = serde_json::json!({
+            "ok": true,
+            "document": path.display().to_string(),
+            "signature": sig_path.display().to_string(),
+            "public_key": hex,
+        });
+        println!("{}", serde_json::to_string_pretty(&v).expect("json"));
+    } else {
+        println!("signature valid: {} (pubkey {hex})", path.display());
+    }
+    Ok(())
 }
 
 fn now() -> i64 {

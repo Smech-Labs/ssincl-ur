@@ -94,6 +94,12 @@ Options:
       --licenses
           Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
 
+      --sbom-sign-key <FILE>
+          Sign each SBOM with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Check one with `pkg sbom --verify`.
+
+      --sbom-version <N>
+          The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
+
   -h, --help
           Print help (see a summary with '-h')
 

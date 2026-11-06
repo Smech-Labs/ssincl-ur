@@ -7,6 +7,9 @@ pkg\-sbom \- emit a software bill of materials for the installed set
 .SH "SYNOPSIS"
 .PP
 \f[CR]pkg sbom\f[R] [\f[CR]\-\-format\f[R]=\f[I]FORMAT\f[R]]\.\.\. [\f[CR]\-\-output\f[R]=\f[I]PATH\f[R]] [\f[CR]\-\-name\f[R]=\f[I]NAME\f[R]]
+[\f[CR]\-\-sign\-key\f[R]=\f[I]FILE\f[R]]
+.PP
+\f[CR]pkg sbom\f[R] \f[CR]\-\-verify\f[R]=\f[I]DOCUMENT\f[R] \f[CR]\-\-trust\-key\f[R]=\f[I]HEX\f[R]\.\.\.
 
 .SH "DESCRIPTION"
 .PP
@@ -64,6 +67,29 @@ From the installed capability graph: a component depends on another when
 it requires a soname, or a package, that the other provides\. SPDX
 \f[CR]DEPENDS_ON\f[R], CycloneDX \f[CR]dependencies\f[R]\.
 .TP
+\f[B]\f[CB]Tool\f[B]\f[R]
+The program that wrote the document, and its version: SPDX
+\f[CR]creationInfo\.creators\f[R] carries \f[CR]Tool: pkg\-\f[R]\f[I]version\f[R], CycloneDX
+\f[CR]metadata\.tools\f[R]\. That's the writer of the document, not the builder of
+any component in it\.
+.TP
+\f[B]\f[CB]Version\f[B]\f[R]
+The document's revision for its subject, a number that only goes up\. For
+the installed system it's the number of the last committed transaction,
+the one pkg\-history(1) shows, because nothing changes what's installed
+without one\. For a composed artifact it's whatever \f[CR]\-\-sbom\-version\f[R] said,
+and nothing at all if it said nothing\. CycloneDX carries it as \f[CR]version\f[R]\.
+SPDX 2\.3 has no field for it, so it's the subject package's
+\f[CR]versionInfo\f[R], and it's repeated in the creation comment\.
+.IP
+The version isn't part of the document's identifier\. Roll back to a set
+you had before and you get the old identifier with a newer version: the
+same document, stated again later\.
+.TP
+\f[B]\f[CB]Signature\f[B]\f[R]
+With \f[CR]\-\-sign\-key\f[R], a detached signature beside each document, at
+\f[I]document\f[R]\f[CR]\.sig\f[R]\. See "Who wrote it?" below\.
+.TP
 \f[B]\f[CB]Unknowns\f[B]\f[R]
 Stated, never left out\. A field with no answer carries an explicit
 \f[CR]NOASSERTION\f[R]\. An absent field says nothing at all, and that difference
@@ -81,6 +107,35 @@ With \f[CR]SOURCE_DATE_EPOCH\f[R] unset, a report on a live system uses the curr
 time\. It's describing now, after all\. The sidecar next to a composed
 artifact pins the epoch instead, because it has to reproduce along with the
 artifact it ships with\.
+
+.SS "Who wrote it?"
+.PP
+A document says who wrote it, but anyone can write that\. A signature is how
+you prove it\. \f[CR]\-\-sign\-key\f[R] signs each document with an Ed25519 key, the same
+32\-byte format pkg\-keygen(1) makes, and writes \f[I]document\f[R]\f[CR]\.sig\f[R] beside it\.
+That's one line, the same shape as an image's \f[I]image\.json\.sig\f[R]:
+.RS
+.PP
+.nf
+ed25519 <key id> <signature>
+.fi
+.RE
+.PP
+The key id is the first 16 hex digits of the SHA\-256 of the public key\. The
+signature covers the document's exact bytes, wrapped in the DSSE
+pre\-authentication encoding with the format's media type
+(\f[CR]application/spdx+json\f[R], \f[CR]application/vnd\.cyclonedx+json\f[R])\. So a signature
+over the SPDX document can't be passed off as one over the CycloneDX
+document, and the same signature fits in a DSSE envelope unchanged\.
+.PP
+\f[CR]\-\-verify\f[R] checks one\. It reads \f[I]DOCUMENT\f[R] and \f[I]DOCUMENT\f[R]\f[CR]\.sig\f[R], and accepts
+the signature only if it was made by a key you passed with \f[CR]\-\-trust\-key\f[R]\.
+The key comes from you, never from the file\. A signature file can name any
+key it likes\.
+.PP
+Because the same set renders the same bytes, a signature on a reproducible
+document means something: someone who recomposes the closure gets those
+bytes, and the signature checks against them too\.
 
 .SH "OPTIONS"
 .TP
@@ -104,6 +159,22 @@ What the document calls its subject\. There's nothing pkg can read off a
 machine that isn't a guess\. A hostname moves, and a machine\-id isn't
 public\. So this is yours to say\. The default, \f[CR]installed\-system\f[R], claims
 nothing beyond what it is\.
+.TP
+\f[B]\f[CB]\-\-sign\-key=\f[B]\f[BI]FILE\f[B]\f[R]
+Sign each document written with the Ed25519 key in \f[I]FILE\f[R], 32 raw bytes,
+the format pkg\-keygen(1) writes\. Your build key, at
+\f[I]$XDG_CONFIG_HOME/pkg/build\.key\f[R], will do\. The signature goes to
+\f[I]document\f[R]\f[CR]\.sig\f[R], and its path is printed with the others\. Needs
+\f[CR]\-\-output\f[R], since a signature is a file of its own\.
+.TP
+\f[B]\f[CB]\-\-verify=\f[B]\f[BI]DOCUMENT\f[B]\f[R]
+Write nothing\. Check \f[I]DOCUMENT\f[R] against the signature in
+\f[I]DOCUMENT\f[R]\f[CR]\.sig\f[R] instead\. Needs \f[CR]\-\-trust\-key\f[R], and can't be combined with
+the options that write a document\.
+.TP
+\f[B]\f[CB]\-\-trust\-key=\f[B]\f[BI]HEX\f[B]\f[R]
+A public key, hex\-encoded, that \f[CR]\-\-verify\f[R] accepts\. Repeat it to accept
+any of several\.
 .PP
 All global options apply; see pkg(1)\. \f[CR]\-\-json\f[R] doesn't change the document\.
 The formats are the schema\. The only thing it silences is the list of
@@ -166,6 +237,22 @@ diff a b
 .fi
 .RE
 
+.SS "Sign it, and check it somewhere else"
+.RS
+.PP
+.nf
+pkg sbom \-\-format spdx,cyclonedx \-\-output /srv/sbom/host \e
+    \-\-sign\-key ~/\.config/pkg/build\.key
+.fi
+.RE
+.RS
+.IP \(bu 4
+\f[I]Writes host\.spdx\.json, host\.spdx\.json\.sig, host\.cdx\.json and
+host\.cdx\.json\.sig\f[R]
+.sp
+pkg sbom \-\-verify /srv/sbom/host\.spdx\.json \-\-trust\-key 3a7f\.\.\.c2e1
+.RE
+
 .SS "Does it reproduce?"
 .RS
 .PP
@@ -182,8 +269,10 @@ cmp a\.json b\.json
 The document was written\.
 .TP
 \f[B]\f[CB]1\f[B]\f[R]
-Two formats with no \f[CR]\-\-output\f[R], an unknown format, a state that couldn't
-be read, or a file that couldn't be written\.
+Two formats with no \f[CR]\-\-output\f[R], an unknown format, a key file that isn't
+32 bytes, a state that couldn't be read, or a file that couldn't be
+written\. With \f[CR]\-\-verify\f[R], a signature that's missing, malformed, by a key
+you didn't trust, or that doesn't match the document\.
 
 .SH "FILES"
 .TP
@@ -202,11 +291,10 @@ stub on the repository side, not in the manifest, so it would be a fetch per
 component instead of something the document can just project\. The payload
 digest is the anchor it would be reached through\.
 .PP
-No signature of its own\. The bytes reproduce, which is the prerequisite\.
-Signing them is its own step, with its own key\. A document the dispatcher
-publishes into the image store is covered by that build's \f[I]image\.json\.sig\f[R],
-since it's hashed into \f[I]image\.json\f[R] like every other published file\. One you
-wrote by hand next to a local compose isn't signed by anything\.
+No signature unless you ask for one\. Without \f[CR]\-\-sign\-key\f[R], a document you
+write by hand isn't signed by anything\. A document the dispatcher publishes
+into the image store is covered by that build's \f[I]image\.json\.sig\f[R] either way,
+since it's hashed into \f[I]image\.json\f[R] like every other published file\.
 .PP
 No upstream supplier\. \f[CR]originator\f[R] is \f[CR]NOASSERTION\f[R], because a manifest names
 the Ur package, not the upstream project\. It's the same missing field the
@@ -217,6 +305,7 @@ absent \f[CR]packageVerificationCode\f[R] correct rather than missing\.
 
 .SH "SEE ALSO"
 .PP
-pkg(1), pkg\-license(1), pkg\-compose(1), pkg\-list(1), pkg\-state(5)
+pkg(1), pkg\-license(1), pkg\-compose(1), pkg\-keygen(1), pkg\-list(1),
+pkg\-history(1), pkg\-state(5)
 .PP
 \f[I]docs/design/sbom\.md\f[R], \f[I]docs/design/composition\.md\f[R]

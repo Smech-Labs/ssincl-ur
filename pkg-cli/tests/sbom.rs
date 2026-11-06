@@ -211,6 +211,7 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     write_manifest_canonical(&repo_root, &m);
     write_payload_canonical(&repo_root, &m.payload.sha256, &payload);
 
+    let (key_file, signer) = signing_key(tmp.path());
     let compose = |target: &std::path::Path, sde: Option<&str>| {
         let mut cmd = Command::new(pkg_bin());
         cmd.arg("--repos-dir")
@@ -231,6 +232,10 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
                 "--sbom",
                 "spdx,cyclonedx",
                 "--licenses",
+                "--sbom-version",
+                "7",
+                "--sbom-sign-key",
+                key_file.to_str().unwrap(),
             ]);
         match sde {
             Some(v) => cmd.env("SOURCE_DATE_EPOCH", v),
@@ -271,6 +276,13 @@ fn compose_root_writes_a_sidecar_for_the_closure_it_composed() {
     assert_eq!(pkgs.len(), 2, "subject plus one component");
     assert_eq!(pkgs[1]["name"], "hello/bin");
     assert_eq!(pkgs[1]["licenseDeclared"], "GPL-3.0-or-later");
+    assert_eq!(pkgs[0]["versionInfo"], "7", "the build's revision is the subject's");
+
+    // Each document carries its own detached signature, checkable by key.
+    for doc in [&spdx, &cdx] {
+        let out = run(tmp.path(), &["sbom", "--verify", doc.to_str().unwrap(), "--trust-key", &signer]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     // A build that sets SOURCE_DATE_EPOCH gets that instant instead.
     let pinned = target.with_file_name("pinned");
@@ -298,4 +310,89 @@ fn two_repos_carrying_one_nvr_report_the_payload_that_was_selected() {
     let got = pkg_cli::cmd::sbom::collect_closure(&closure, &idx).expect("collect");
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1.payload.sha256, chosen.payload.sha256);
+}
+
+/// A key file in the `pkg keygen` format, and its public half as hex.
+fn signing_key(dir: &Path) -> (std::path::PathBuf, String) {
+    let path = dir.join("sbom.key");
+    std::fs::write(&path, [9u8; 32]).unwrap();
+    let public = pkg_sign::PrivateKey::from_bytes([9u8; 32]).public_key();
+    (path, pkg_sign::encode_pubkey(&public))
+}
+
+#[test]
+fn a_signed_document_verifies_and_an_edited_one_does_not() {
+    let (state, t) = machine();
+    let (key, signer) = signing_key(t.path());
+    let base = t.path().join("host");
+    let out = run(
+        &state,
+        &[
+            "sbom",
+            "--format",
+            "spdx,cdx",
+            "--output",
+            base.to_str().unwrap(),
+            "--sign-key",
+            key.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let spdx = t.path().join("host.spdx.json");
+    let printed = stdout(&out);
+    assert!(printed.contains("host.spdx.json.sig"), "{printed}");
+    assert!(printed.contains("host.cdx.json.sig"), "{printed}");
+
+    let verify = |doc: &Path, key: &str| {
+        run(&state, &["sbom", "--verify", doc.to_str().unwrap(), "--trust-key", key])
+    };
+    let ok = verify(&spdx, &signer);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert!(stdout(&ok).starts_with("signature valid: "), "{}", stdout(&ok));
+
+    // Someone else's key is not this author.
+    let other = pkg_sign::encode_pubkey(&pkg_sign::PrivateKey::from_bytes([1u8; 32]).public_key());
+    let bad = verify(&spdx, &other);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("not a trusted key"));
+
+    // One changed byte and the signature no longer covers what it says.
+    let body = std::fs::read_to_string(&spdx).unwrap().replace("Zlib", "MIT ");
+    std::fs::write(&spdx, body).unwrap();
+    let bad = verify(&spdx, &signer);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("does not verify"));
+}
+
+#[test]
+fn a_signature_needs_a_file_to_live_in() {
+    let (state, t) = machine();
+    let (key, _) = signing_key(t.path());
+    let out = run(&state, &["sbom", "--sign-key", key.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--output"));
+}
+
+#[test]
+fn verifying_takes_the_key_from_the_caller() {
+    let (state, t) = machine();
+    let doc = t.path().join("x.spdx.json");
+    let out = run(&state, &["sbom", "--verify", doc.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--trust-key"));
+}
+
+/// Each committed transaction is a new revision of the installed set, so the
+/// SBOM version rises with it while the document id stays content-derived.
+#[test]
+fn the_sbom_version_is_the_installed_sets_transaction() {
+    let (state, _t) = machine();
+    let first = json(&run(&state, &["sbom", "--format", "cyclonedx"]));
+    let v1 = first["version"].as_u64().unwrap();
+    support::seed_installed(&state, &[manifest("extra", "bin", "MIT")]);
+    let second = json(&run(&state, &["sbom", "--format", "cyclonedx"]));
+    assert!(second["version"].as_u64().unwrap() > v1, "{} then {}", v1, second["version"]);
+    assert_ne!(first["serialNumber"], second["serialNumber"]);
+    let spdx = json(&run(&state, &["sbom"]));
+    assert_eq!(spdx["packages"][0]["versionInfo"], second["version"].to_string());
 }

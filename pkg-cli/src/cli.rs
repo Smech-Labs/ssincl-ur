@@ -1174,6 +1174,36 @@ pub struct SbomArgs {
                 what it is."
     )]
     pub name: Option<String>,
+
+    #[arg(
+        long = "sign-key",
+        value_name = "FILE",
+        requires = "output",
+        help = "Sign each document with this Ed25519 key (32 raw bytes, the \
+                `pkg keygen` format), writing a detached <document>.sig \
+                beside it. Needs --output: a signature is a file of its own."
+    )]
+    pub sign_key: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "DOCUMENT",
+        requires = "trust_key",
+        conflicts_with_all = ["format", "output", "name", "sign_key"],
+        help = "Instead of writing a document, check DOCUMENT against the \
+                signature in DOCUMENT.sig. Needs --trust-key: the key comes \
+                from you, never from the signature file."
+    )]
+    pub verify: Option<PathBuf>,
+
+    #[arg(
+        long = "trust-key",
+        value_name = "HEX",
+        requires = "verify",
+        help = "Hex-encoded Ed25519 public key a --verify accepts \
+                (repeatable)."
+    )]
+    pub trust_key: Vec<String>,
 }
 
 #[derive(Args, Debug)]
@@ -1341,6 +1371,25 @@ pub struct ArtifactReports {
                 inside the image, at the paths the report names."
     )]
     pub licenses: bool,
+    #[arg(
+        long = "sbom-sign-key",
+        value_name = "FILE",
+        requires = "sbom",
+        help = "Sign each SBOM with this Ed25519 key (32 raw bytes, the \
+                `pkg keygen` format), writing a detached <document>.sig \
+                beside it. Check one with `pkg sbom --verify`."
+    )]
+    pub sbom_sign_key: Option<PathBuf>,
+    #[arg(
+        long = "sbom-version",
+        value_name = "N",
+        requires = "sbom",
+        value_parser = clap::value_parser!(u64).range(1..),
+        help = "The SBOM's revision for this artifact: a number that rises \
+                each time the artifact is rebuilt, such as a build number. \
+                Omitted, the document claims no revision."
+    )]
+    pub sbom_version: Option<u64>,
 }
 
 /// What a per-backend compose is built from.

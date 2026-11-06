@@ -31,16 +31,25 @@ Options:
       --name <NAME>
           What the document calls its subject. There is no identity pkg can read off a machine that is not a guess, so this is the operator's to state; the default claims nothing beyond what it is.
 
+      --sign-key <FILE>
+          Sign each document with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Needs --output: a signature is a file of its own.
+
   -v, --verbose...
           Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
+      --verify <DOCUMENT>
+          Instead of writing a document, check DOCUMENT against the signature in DOCUMENT.sig. Needs --trust-key: the key comes from you, never from the signature file.
+
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)
           
           [default: /var/lib/pkg]
+
+      --trust-key <HEX>
+          Hex-encoded Ed25519 public key a --verify accepts (repeatable).
 
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
