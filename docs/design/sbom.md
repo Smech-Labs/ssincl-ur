@@ -62,12 +62,28 @@ attestation DAG already pins:
 | component hash and algorithm | `[[output]].payload_sha256`, sha256 |
 | licenses | `[license]` in `pkg-meta`, per-file license data, `[[license_ref]]` |
 | SBOM author, timestamp | repo-server identity, `SOURCE_DATE_EPOCH` |
-| format, format version, SBOM version | serializer constants |
+| format, format version | serializer constants |
+| SBOM version | the subject's revision: the last pkg-state transaction for an installed system, the caller's `--sbom-version` for a composition; see below |
 | generation context | build-time from the recipe; see below |
-| tool name and version | **not recorded today**; see below |
-| SBOM author signature | Tier 1 inherits repo signing; **Tier 2 has none**; see below |
+| tool name and version | the writer's own, in SPDX `creators` and CycloneDX `metadata.tools`; per-component builder identity **not recorded today**; see below |
+| SBOM author signature | Tier 1 inherits repo signing; Tier 2 is signed by `sbom-core` when the caller hands it a key; see below |
 
-Four of these need design that predates neither the format nor this baseline.
+Five of these need design that predates neither the format nor this baseline.
+
+### SBOM version
+
+The document id is a content hash, so it says *what* the document states but
+not *when*, and the baseline wants a version that rises each time the SBOM for
+one subject is updated. The version is the subject's revision, supplied by the
+caller and kept out of the content hash like the clock: for an installed
+system, the sequence number of the newest committed pkg-state transaction,
+since nothing changes the installed set without one; for a composition, the
+caller's `--sbom-version` (a dispatcher build number), absent otherwise.
+Keeping it out of the hash gives the CycloneDX reading exactly: re-rendering
+a set the subject held before keeps the serialNumber and carries the newer
+version. CycloneDX takes it as `version` (1 when absent, the format's
+default for a new serial). SPDX 2.3 has no document version, so it is the
+subject package's `versionInfo` and is repeated in the creation comment.
 
 ### Generation context
 
@@ -115,6 +131,17 @@ the OCI 1.1 referrer path wants regardless, and a detached `.sig` sidecar for
 compose-fhs / compose-slice / compose-disk. Recommended over signing each
 backend's attached form separately, which would make the same document verify
 differently depending on how it shipped.
+
+The signed bytes are the DSSE pre-authentication encoding of the rendered
+document under the format's media type (`application/spdx+json`,
+`application/vnd.cyclonedx+json`), so the detached signature is the one a
+DSSE envelope would carry, and a signature over one format cannot be replayed
+onto the other. The detached sidecar is `<document>.sig`, one line in the
+`image.json.sig` shape: `ed25519 <key id> <hex signature>`, the key id the
+first 16 hex of SHA-256 over the public key. Verification takes its trusted
+keys from the caller, never from the sidecar. The key is the caller's:
+`pkg sbom --sign-key` and `pkg compose --sbom-sign-key` take a `pkg keygen`
+key file. The OCI DSSE envelope is not built yet.
 
 ### Explicitly identifying unknown information
 
@@ -182,8 +209,9 @@ story. The standard formats bake in nondeterminism that must be pinned:
   both formats, over a length-framed encoding of the whole document model
   (subject, name, tool name, generation context, and every component's every
   emitted field, with dependency edges as purls), not a random UUID. Only the
-  id itself, the timestamps and the tool version stay out, so recomposing the
-  same closure keeps its id and any change to what is said changes it.
+  id itself, the timestamps, the tool version and the SBOM version stay out,
+  so recomposing the same closure keeps its id and any change to what is said
+  changes it.
 - CycloneDX `metadata.timestamp` -> `SOURCE_DATE_EPOCH`.
 - Components canonically sorted (by purl / N-V-R) so the union is stable.
 
