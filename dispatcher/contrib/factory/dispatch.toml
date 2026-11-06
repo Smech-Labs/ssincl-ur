@@ -126,12 +126,17 @@ sweep_interval_secs = 3600
 # resolve_timeout_secs = 600
 # timeout_secs = 7200
 # Written beside every published image and hashed into image.json, so the
-# build's existing signature covers them -- no second key, no second step.
-# An empty list and licenses = false publish the image alone. A packaged
-# pkg too old to understand `compose --sbom` publishes the image anyway
-# and logs which binary to advance.
+# build's signature covers them. Each SBOM is also signed on its own with
+# the image key (images.seed), so it still verifies once it is copied away
+# from image.json, and its version is the build's Unix time. An empty list
+# and licenses = false publish the image alone. A packaged pkg too old to
+# understand `compose --sbom` publishes the image anyway and logs which
+# binary to advance.
 # sbom = ["spdx", "cyclonedx"]
 # licenses = true
+# Name each component's builder in the SBOMs and link its signed
+# provenance record. One record fetch per component.
+# sbom_provenance = true
 
 # Federated-upstream polling and cache GC: each remote stage repo (one
 # carrying a url) is fetched into the content-addressed upstream cache,

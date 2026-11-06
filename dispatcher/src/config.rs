@@ -534,6 +534,10 @@ pub struct ComposeConfig {
     /// Whether every image build emits a licence report beside its artifact.
     #[serde(default = "default_compose_licenses")]
     pub licenses: bool,
+    /// Whether each SBOM names every component's builder and links its
+    /// signed provenance record: one record fetch per component.
+    #[serde(default = "default_compose_sbom_provenance")]
+    pub sbom_provenance: bool,
     /// The topology as `/etc/pkg/repos.d` drop-ins, `(file name, body)`, for a
     /// descriptor that names its repos. Filled by [`load_config`], never read
     /// from dispatch.toml.
@@ -560,6 +564,7 @@ impl Default for ComposeConfig {
             timeout_secs: default_compose_timeout_secs(),
             sbom: default_compose_sbom(),
             licenses: default_compose_licenses(),
+            sbom_provenance: default_compose_sbom_provenance(),
             topology_drop_ins: Vec::new(),
             repos_dir_root: PathBuf::new(),
         }
@@ -614,6 +619,10 @@ fn default_compose_sbom() -> Vec<String> {
 }
 
 fn default_compose_licenses() -> bool {
+    true
+}
+
+fn default_compose_sbom_provenance() -> bool {
     true
 }
 

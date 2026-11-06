@@ -324,12 +324,23 @@ pub fn composer_version(cfg: &ComposeConfig) -> String {
 
 /// Report suffixes from pkg-sbom.1; a fixed list, not a glob, so a
 /// gigabyte intermediate beside the output is never published by accident.
-const REPORT_SUFFIXES: &[&str] = &[".spdx.json", ".cdx.json", ".licenses.json"];
+const REPORT_SUFFIXES: &[&str] =
+    &[".spdx.json", ".spdx.json.sig", ".cdx.json", ".cdx.json.sig", ".licenses.json"];
 
-/// Does the `pkg` on disk understand the report flags? A lagging distro `pkg`
-/// would fail the whole compose on an unknown flag, losing the image over a report.
-fn supports_reports(cfg: &ComposeConfig) -> bool {
-    probe(cfg, &["compose", "--help"]).is_some_and(|h| h.contains("--sbom"))
+/// `pkg compose --help`, to ask which report flags the `pkg` on disk knows. A
+/// lagging distro `pkg` would fail the whole compose on an unknown flag,
+/// losing the image over a report.
+fn compose_help(cfg: &ComposeConfig) -> String {
+    probe(cfg, &["compose", "--help"]).unwrap_or_default()
+}
+
+/// What the dispatcher stamps on each SBOM a compose writes: the image key
+/// signs it, and `version` grows with every build of one composition.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SbomStamp<'a> {
+    /// A 32-byte raw seed file, the format `pkg --sbom-sign-key` reads.
+    pub key: Option<&'a Path>,
+    pub version: Option<u64>,
 }
 
 /// One composed artifact, plus whatever reports were written beside it.
@@ -353,6 +364,7 @@ pub fn compose_descriptor(
     cfg: &ComposeConfig,
     c: &CompositionRef,
     staging: &Path,
+    stamp: SbomStamp<'_>,
 ) -> Result<Composed, Error> {
     // A resumed job reuses its job id, so an interrupted run's output could otherwise pass the exists() check below.
     remove_tree(staging).map_err(|e| Error::Publish {
@@ -382,7 +394,8 @@ pub fn compose_descriptor(
 
     // Reports are wanted by default, but never at the cost of the image.
     let wants_reports = !cfg.sbom.is_empty() || cfg.licenses;
-    let reports = wants_reports && supports_reports(cfg);
+    let help = if wants_reports { compose_help(cfg) } else { String::new() };
+    let reports = wants_reports && help.contains("--sbom");
     if wants_reports && !reports {
         eprintln!(
             "worker: {} does not understand `compose --sbom`; publishing {} with no SBOM \
@@ -403,6 +416,7 @@ pub fn compose_descriptor(
     if reports {
         if !cfg.sbom.is_empty() {
             cmd.arg(format!("--sbom={}", cfg.sbom.join(",")));
+            sbom_stamp_args(cfg, &help, stamp, &mut cmd, &c.dir_name);
         }
         if cfg.licenses {
             cmd.arg("--licenses");
@@ -448,6 +462,36 @@ pub fn compose_descriptor(
 
     let ClosureDocuments { installed, planned } = closure_documents(cfg, c, &stdout)?;
     Ok(Composed { reports: report_files(&output), artifact: output, installed, planned })
+}
+
+/// The signature, version and provenance flags, each only if this `pkg`
+/// knows it: an unsigned SBOM is still worth publishing.
+fn sbom_stamp_args(
+    cfg: &ComposeConfig,
+    help: &str,
+    stamp: SbomStamp<'_>,
+    cmd: &mut Command,
+    name: &str,
+) {
+    let mut missing = Vec::new();
+    let mut flag = |flag: &'static str, arg: Option<String>| {
+        let Some(arg) = arg else { return };
+        if help.contains(flag) {
+            cmd.arg(arg);
+        } else {
+            missing.push(flag);
+        }
+    };
+    flag("--sbom-sign-key", stamp.key.map(|k| format!("--sbom-sign-key={}", k.display())));
+    flag("--sbom-version", stamp.version.map(|v| format!("--sbom-version={v}")));
+    flag("--sbom-provenance", cfg.sbom_provenance.then(|| "--sbom-provenance".to_string()));
+    if !missing.is_empty() {
+        eprintln!(
+            "worker: {} does not understand {}; the SBOMs of {name} go without them",
+            cfg.pkg_binary.display(),
+            missing.join(", ")
+        );
+    }
 }
 
 /// The `compose-result` and `compose-plan` closures in a compose's stdout.
@@ -749,6 +793,7 @@ pub fn run_compose_job(
     let staging = staging_dir(&images_root, job.id.as_str());
     let descriptor_copy = images_root.join(format!(".descriptor-{}", job.id.as_str()));
     let repo_view = images_root.join(format!(".repo-{}", job.id.as_str()));
+    let key_dir = images_root.join(format!(".sbom-key-{}", job.id.as_str()));
 
     // Staging is cleared on every exit path: a failed tree is gigabytes in a dot-dir nobody lists.
     let result = (|| -> Result<PublishedImage, Error> {
@@ -768,7 +813,14 @@ pub fn run_compose_job(
             }
             None => c,
         };
-        let composed = compose_descriptor(&config.compose, c, &staging)?;
+        let key = sbom_key_file(config, &key_dir)?;
+        let stamp = SbomStamp {
+            key: key.as_deref(),
+            // Seconds since the epoch: rising across every build of one
+            // composition, with no counter for a reaped build to rewind.
+            version: u64::try_from(crate::clock::now_epoch()).ok().filter(|&v| v > 0),
+        };
+        let composed = compose_descriptor(&config.compose, c, &staging, stamp)?;
         let closure = match composed.installed {
             Some(installed) => installed,
             None => closure_unmoved(&config.compose, c, composed.planned)?,
@@ -790,7 +842,7 @@ pub fn run_compose_job(
         )
     })();
 
-    for dir in [&staging, &descriptor_copy, &repo_view] {
+    for dir in [&staging, &descriptor_copy, &repo_view, &key_dir] {
         if let Err(e) = remove_tree(dir) {
             eprintln!("worker: could not clear {}: {e}", dir.display());
         }
@@ -801,6 +853,33 @@ pub fn run_compose_job(
 
 /// A dot-dir under the image store, so the publisher's rename stays on one
 /// filesystem and the composition listing skips it.
+/// The image seed as the raw key file `pkg` reads, in a 0700 directory the
+/// job removes on every exit path. `None` with no image key configured.
+fn sbom_key_file(config: &Config, dir: &Path) -> Result<Option<PathBuf>, Error> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let Some(seed) = crate::config::image_signing_seed(config.trust_key_dir.as_deref())? else {
+        return Ok(None);
+    };
+    let bad = |e: std::io::Error| Error::Publish {
+        message: format!("SBOM signing key in {}: {e}", dir.display()),
+    };
+    let raw = hex::decode(&seed).map_err(|e| Error::ConfigInvalid {
+        message: format!("image signing seed: {e}"),
+    })?;
+    remove_tree(dir).map_err(bad)?;
+    std::fs::DirBuilder::new().mode(0o700).create(dir).map_err(bad)?;
+    let path = dir.join("images.key");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(&raw))
+        .map_err(bad)?;
+    Ok(Some(path))
+}
+
 pub fn staging_dir(images_root: &Path, job_id: &str) -> PathBuf {
     images_root.join(format!(".staging-{job_id}"))
 }
@@ -1048,7 +1127,7 @@ EOF"#,
         );
         let cfg = ComposeConfig { timeout_secs: 1, ..cfg_with(pkg) };
         let started = Instant::now();
-        let err = compose_descriptor(&cfg, &oci_ref(tmp.path()), &tmp.path().join("staging"))
+        let err = compose_descriptor(&cfg, &oci_ref(tmp.path()), &tmp.path().join("staging"), SbomStamp::default())
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(30));
         let msg = format!("{err}");
@@ -1101,7 +1180,7 @@ EOF"#,
             repos: Vec::new(),
             disk_format: None,
         };
-        let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging")).unwrap_err();
+        let err = compose_descriptor(&cfg_with(pkg), &c, &tmp.path().join("staging"), SbomStamp::default()).unwrap_err();
         assert!(format!("{err}").contains("wrote no artifact"), "{err}");
     }
 
@@ -1141,7 +1220,7 @@ touch "$out" "$out.spdx.json" "$out.cdx.json" "$out.licenses.json"
 exit 0"#,
         );
         let staging = tmp.path().join("staging");
-        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap();
+        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, SbomStamp::default()).unwrap();
 
         let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
         assert!(argv.contains("--sbom=spdx,cyclonedx"), "{argv}");
@@ -1182,7 +1261,7 @@ touch "$out"
 exit 0"#,
         );
         let staging = tmp.path().join("staging");
-        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap();
+        let composed = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, SbomStamp::default()).unwrap();
         assert!(composed.artifact.is_file());
         assert!(composed.reports.is_empty());
     }
@@ -1242,7 +1321,7 @@ exit 0"#,
             ..oci_ref(tmp.path())
         };
         let staging = tmp.path().join("staging");
-        let composed = compose_descriptor(&cfg_with(pkg), &c, &staging).unwrap();
+        let composed = compose_descriptor(&cfg_with(pkg), &c, &staging, SbomStamp::default()).unwrap();
 
         assert_eq!(composed.artifact, staging.join("appliance-root.squashfs"));
         assert_eq!(std::fs::read(&composed.artifact).unwrap(), b"hsqs");
@@ -1290,7 +1369,7 @@ exit 0"#,
             ..ComposeConfig::default()
         };
         let staging = tmp.path().join("staging");
-        compose_descriptor(&cfg, &oci_ref(tmp.path()), &staging).unwrap();
+        compose_descriptor(&cfg, &oci_ref(tmp.path()), &staging, SbomStamp::default()).unwrap();
         let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
         assert!(!argv.contains("--sbom"), "{argv}");
         assert!(!argv.contains("--licenses"), "{argv}");
@@ -1336,7 +1415,7 @@ exit 0"#,
             disk_format: None,
         };
 
-        let err = compose_descriptor(&cfg_with(pkg), &c, &staging).unwrap_err();
+        let err = compose_descriptor(&cfg_with(pkg), &c, &staging, SbomStamp::default()).unwrap_err();
         assert!(format!("{err}").contains("compose failed"), "{err}");
         // The partial tree is there; this is the state that used to leak.
         assert!(staging.join("container-base.staging/usr/lib/blob").is_file());
@@ -1421,7 +1500,7 @@ exit 0"#,
         std::fs::create_dir_all(staging.join("container-base")).unwrap();
         std::fs::write(staging.join("container-base/blob"), b"stale").unwrap();
         let pkg = stub_pkg(tmp.path(), "exit 0");
-        let err = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging).unwrap_err();
+        let err = compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, SbomStamp::default()).unwrap_err();
         assert!(format!("{err}").contains("wrote no artifact"), "{err}");
         assert!(!staging.join("container-base").exists());
     }
@@ -1529,6 +1608,82 @@ exit 0"#;
         run_compose_job(&cfg, &job, &run, &hot_signer(), None)
     }
 
+    /// A composer that knows every SBOM flag, recording its argv and the
+    /// key file's bytes beside the stub, where the job's cleanup cannot reach.
+    const STAMP_PKG: &str = r#"case "$*" in
+  --version) echo 'pkg 9.9.9'; exit 0 ;;
+  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance'; exit 0 ;;
+esac
+here="$(dirname "$0")"
+for a in "$@"; do case "$a" in
+  --output=*) out="${a#--output=}" ;;
+  --sbom-sign-key=*) cp "${a#--sbom-sign-key=}" "$here/key-seen"; dirname "${a#--sbom-sign-key=}" > "$here/key-dir" ;;
+esac; done
+printf '%s\n' "$*" > "$here/argv"
+mkdir -p "$out"
+touch "$out.spdx.json" "$out.spdx.json.sig" "$out.cdx.json" "$out.cdx.json.sig"
+echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,"digest":"aa"}]}'
+exit 0"#;
+
+    /// The image key signs the SBOMs through a raw copy that is gone once
+    /// the job ends, and every build carries a version and the provenance.
+    #[test]
+    fn a_job_signs_versions_and_attests_its_sboms_with_the_image_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        write_composition(tmp.path(), "container-base", OCI);
+        let keys = tmp.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let seed = keys.join("images.seed");
+        std::fs::write(&seed, format!("{}\n", "07".repeat(32))).unwrap();
+        std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut cfg = job_config(tmp.path(), stub_pkg(tmp.path(), STAMP_PKG));
+        cfg.trust_key_dir = Some(keys);
+        let (job, run) = compose_job("container-base");
+        let before = crate::clock::now_epoch();
+        let published = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap();
+        let files: Vec<&str> = published.manifest.files.iter().map(|f| f.path.as_str()).collect();
+        for sig in ["container-base.spdx.json.sig", "container-base.cdx.json.sig"] {
+            assert!(files.contains(&sig), "{files:?}");
+        }
+
+        let argv = std::fs::read_to_string(tmp.path().join("argv")).unwrap();
+        assert!(argv.contains("--sbom-sign-key="), "{argv}");
+        assert!(argv.contains("--sbom-provenance"), "{argv}");
+        let version: i64 = argv
+            .split_whitespace()
+            .find_map(|a| a.strip_prefix("--sbom-version="))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(version >= before, "{argv}");
+        assert_eq!(std::fs::read(tmp.path().join("key-seen")).unwrap(), [7u8; 32]);
+        let key_dir = std::fs::read_to_string(tmp.path().join("key-dir")).unwrap();
+        assert!(!Path::new(key_dir.trim()).exists(), "the raw key outlived the job");
+    }
+
+    /// A `pkg` that predates the stamp flags still composes, with plain SBOMs.
+    #[test]
+    fn an_older_pkg_gets_no_stamp_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"case "$*" in *--help*) echo '      --sbom <FORMAT>'; exit 0 ;; esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+[ -n "$out" ] || exit 0
+printf '%s\n' "$*" > "$(dirname "$out")/argv"
+touch "$out"
+exit 0"#,
+        );
+        let staging = tmp.path().join("staging");
+        let key = tmp.path().join("k");
+        let stamp = SbomStamp { key: Some(&key), version: Some(9) };
+        compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, stamp).unwrap();
+        let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
+        assert!(argv.contains("--sbom=spdx,cyclonedx"), "{argv}");
+        assert!(!argv.contains("--sbom-"), "{argv}");
+    }
+
     /// Resolve once: the closure recorded is the one pkg reports composing,
     /// even when a dry-run would now answer differently, and no dry-run runs.
     #[test]
@@ -1573,6 +1728,7 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
             &cfg_with(stub_pkg(tmp.path(), script)),
             &oci_ref(tmp.path()),
             &tmp.path().join("staging"),
+            SbomStamp::default(),
         )
         .unwrap_err();
         assert!(format!("{err}").contains("no digest"), "{err}");

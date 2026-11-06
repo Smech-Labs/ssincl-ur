@@ -425,6 +425,7 @@ pub struct ComposeConfig {
     pub timeout_secs: u64,          // default 7200: one real `pkg compose`; 0 = no limit
     pub sbom: Vec<String>,          // default ["spdx", "cyclonedx"]
     pub licenses: bool,             // default true
+    pub sbom_provenance: bool,      // default true: builder + provenance link per component
 }
 
 // `[converge].max_auto_retries` has the same meaning: a recipe gets 1 + N

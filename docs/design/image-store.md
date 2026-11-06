@@ -143,9 +143,18 @@ descriptor.
 
 They are written by `pkg compose --sbom --licenses` into the staging
 directory and moved into the build directory *before* the tree is hashed, so
-they land in `files` and are covered by the signature over `image.json`. No
-second key, no second signing step, and no unsigned file in a published
-build.
+they land in `files` and are covered by the signature over `image.json`, so
+no published build holds an unsigned file.
+
+An SBOM is copied away from its image, though, and then `image.json` no
+longer vouches for it. So the image key also signs each SBOM itself
+(`pkg compose --sbom-sign-key`), and the detached `<doc>.sig` is published
+beside it and listed in `files`. That signature names the image key as the
+document's author. An OCI image also carries each SBOM, and its DSSE
+envelope, as OCI 1.1 referrers inside the layout. The SBOM version is the
+build's Unix time, which keeps rising across every build of one
+composition. `[compose] sbom_provenance` (on by default) names each
+component's builder and links its provenance record.
 
 The component list in them is the closure that was composed, not a scan of
 the produced tree. See [`sbom.md`](sbom.md) and `pkg-sbom(1)`.
