@@ -1214,6 +1214,58 @@ exit 0"#,
         );
     }
 
+    /// A squashfs is a file artifact named after the composition, and pkg
+    /// stages its tree beside it: the worker passes `<name>.squashfs`, gets
+    /// the image and its sidecars back, and leaves the staging tree out of
+    /// what is published.
+    #[test]
+    fn a_squashfs_composes_to_its_named_file_and_publishes_no_staging_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = stub_pkg(
+            tmp.path(),
+            r#"case "$*" in
+  *--help*) echo '      --sbom <FORMAT>'; exit 0 ;;
+esac
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+[ -n "$out" ] || exit 0
+printf '%s\n' "$*" > "$(dirname "$out")/argv"
+mkdir -p "${out%.squashfs}.staging/usr/bin"
+touch "${out%.squashfs}.staging/usr/bin/sh"
+printf 'hsqs' > "$out"
+touch "$out.spdx.json" "$out.cdx.json" "$out.licenses.json"
+exit 0"#,
+        );
+        let c = crate::compositions::CompositionRef {
+            kind: crate::compositions::Kind::Squashfs,
+            dir_name: "appliance-root".into(),
+            declared_name: "appliance-root".into(),
+            ..oci_ref(tmp.path())
+        };
+        let staging = tmp.path().join("staging");
+        let composed = compose_descriptor(&cfg_with(pkg), &c, &staging).unwrap();
+
+        assert_eq!(composed.artifact, staging.join("appliance-root.squashfs"));
+        assert_eq!(std::fs::read(&composed.artifact).unwrap(), b"hsqs");
+        let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
+        assert!(
+            argv.contains(&format!("--output={}", composed.artifact.display())),
+            "{argv}"
+        );
+        let names: Vec<String> = composed
+            .reports
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "appliance-root.squashfs.spdx.json",
+                "appliance-root.squashfs.cdx.json",
+                "appliance-root.squashfs.licenses.json"
+            ]
+        );
+    }
+
     /// Asking for nothing asks for nothing: an operator who set `sbom = []`
     /// and `licenses = false` gets no flags and no warning.
     #[test]
