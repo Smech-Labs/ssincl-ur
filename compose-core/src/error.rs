@@ -65,4 +65,13 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+
+    /// [`crate::staged_paths`] could not list the staged tree, or met an
+    /// entry that is not a file, directory or symlink.
+    #[error("staged tree at {path}: {source}")]
+    Staged {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }

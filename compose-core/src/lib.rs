@@ -25,6 +25,7 @@ mod error;
 mod extract;
 mod pipeline;
 mod process;
+mod staged;
 mod state;
 mod triggers;
 mod verify;
@@ -33,12 +34,13 @@ pub use error::Error;
 pub use extract::extract_closure;
 pub use pipeline::compose;
 pub use process::{exit_code, spawn_missing};
+pub use staged::{path_within, prebake_staged, staged_paths};
 pub use state::{STATE_DIR, compose_context, record_installed, record_roots};
 pub use triggers::{PREBAKE_SOURCE_DATE_EPOCH, run_prebake_triggers, run_prebake_triggers_at};
 
 pub use pkg_resolve::{Closure, RepoIndex, Selected};
 pub use pkg_state::Roots;
-pub use triggers_runner::TriggerResult;
+pub use triggers_runner::{STAGED_EPOCH_SECS, TriggerResult};
 
 /// When triggers fire relative to the materialized tree.
 ///
