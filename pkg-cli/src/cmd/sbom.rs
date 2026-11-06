@@ -28,7 +28,8 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
     }
     let formats = parse_formats(&args.format)?;
     let key = args.sign_key.as_deref().map(super::keygen::read_key).transpose()?;
-    let doc = installed_document(ctx, &args.name, &suppliers(ctx))?;
+    let mut doc = installed_document(ctx, &args.name, &suppliers(ctx), args.provenance)?;
+    doc.author = key.as_ref().map(|k| pkg_sign::encode_pubkey(&k.public_key()));
     verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
 
     match &args.output {
@@ -67,6 +68,7 @@ fn installed_document(
     ctx: &Ctx,
     name: &Option<String>,
     suppliers: &BTreeMap<String, String>,
+    provenance: bool,
 ) -> Result<Document, Error> {
     let state =
         pkg_state::open_readonly(&ctx.state_root)?;
@@ -82,6 +84,7 @@ fn installed_document(
         name.clone().unwrap_or_else(|| "installed-system".to_string()),
         &manifests,
         suppliers,
+        &attestations(ctx, &manifests, provenance),
         // A report of a live system legitimately says "now" -- but a build
         // that pins the epoch gets what it pinned, so a composed root's own
         // `pkg sbom` can still reproduce.
@@ -138,11 +141,13 @@ pub fn emit_sidecars(
         .unwrap_or_else(|| artifact.display().to_string());
     if !reports.sbom.is_empty() {
         let formats = parse_formats(&reports.sbom)?;
-        let doc = document(
+        let key = reports.sbom_sign_key.as_deref().map(super::keygen::read_key).transpose()?;
+        let mut doc = document(
             Subject::Composition { kind: kind.to_string() },
             name.clone(),
             manifests,
             &suppliers(ctx),
+            &attestations(ctx, manifests, reports.sbom_provenance),
             // A document shipping alongside an artifact has to reproduce with
             // it, so there is no wall-clock fallback: an unset
             // SOURCE_DATE_EPOCH means the epoch, as it does for every other
@@ -150,8 +155,8 @@ pub fn emit_sidecars(
             sbom_core::source_date_epoch().unwrap_or(0),
             reports.sbom_version,
         );
+        doc.author = key.as_ref().map(|k| pkg_sign::encode_pubkey(&k.public_key()));
         verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
-        let key = reports.sbom_sign_key.as_deref().map(super::keygen::read_key).transpose()?;
         for f in &formats {
             let path = beside(artifact, f.extension());
             for written in write_signed(&path, *f, &doc, key.as_ref())? {
@@ -192,6 +197,7 @@ fn document(
     name: String,
     manifests: &[(PackageId, Manifest)],
     suppliers: &BTreeMap<String, String>,
+    attestations: &BTreeMap<usize, sbom_core::Attestation>,
     created: i64,
     version: Option<u64>,
 ) -> Document {
@@ -202,7 +208,8 @@ fn document(
         manifests.iter().enumerate().map(|(i, (id, _))| (id, i)).collect();
     let components = manifests
         .iter()
-        .map(|(id, m)| {
+        .enumerate()
+        .map(|(i, (id, m))| {
             let depends_on: Vec<usize> = graph
                 .edges(id)
                 .iter()
@@ -223,6 +230,7 @@ fn document(
                 homepage: m.meta.homepage.clone(),
                 signer: m.signature.public_key.to_ascii_lowercase(),
                 supplier: suppliers.get(&m.signature.public_key.to_ascii_lowercase()).cloned(),
+                attestation: attestations.get(&i).cloned(),
                 depends_on,
             }
         })
@@ -234,6 +242,7 @@ fn document(
         tool: Tool { name: "pkg".into(), version: version_stamp::VERSION.to_string() },
         generation: Generation::FromManifests,
         version,
+        author: None,
         components,
     };
     doc.canonicalize();
@@ -264,6 +273,43 @@ fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
                 cfg.name
             )),
         }
+    }
+    out
+}
+
+/// Each component's verified record, by position. A component whose record
+/// will not fetch or verify is left out and counted, never fatal: the
+/// document is still true without it, only less specific.
+fn attestations(
+    ctx: &Ctx,
+    manifests: &[(PackageId, Manifest)],
+    enabled: bool,
+) -> BTreeMap<usize, sbom_core::Attestation> {
+    let mut out = BTreeMap::new();
+    if !enabled {
+        return out;
+    }
+    let mut missed = 0usize;
+    for (i, (_, m)) in manifests.iter().enumerate() {
+        match crate::cmd::provenance::attest(ctx, m) {
+            Ok(a) => {
+                out.insert(i, a);
+            }
+            Err(e) => {
+                missed += 1;
+                verbose::log(
+                    1,
+                    format!("sbom: no provenance for {}/{}: {e}", m.package.name, m.package.subpkg),
+                );
+            }
+        }
+    }
+    if missed > 0 {
+        crate::common::progress::eprint_line(format_args!(
+            "warning: sbom: {missed} of {} component(s) have no verified provenance record \
+             (-v names them)",
+            manifests.len()
+        ));
     }
     out
 }

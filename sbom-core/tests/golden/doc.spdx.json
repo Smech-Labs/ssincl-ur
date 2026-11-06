@@ -4,12 +4,11 @@
     "comment": "generation context: projected from the signed pkg-meta manifests of exactly this set; no component was inferred by scanning the produced artifact",
     "created": "2023-11-14T22:13:20Z",
     "creators": [
-      "Tool: pkg-0.0.38",
-      "Organization: Ur Project"
+      "Tool: pkg-0.0.38"
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/94cd109be66a17bd53e7cd9671fd324501f2b9d30856d4035386fbac0b3615a7",
+  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/052436518528ee11dd367f362941b2795a99f27d61dc7c60a7df676b8f526a4a",
   "hasExtractedLicensingInfos": [
     {
       "comment": "declared by the recipe as a custom licence; the build matched no licence file, so no text is available to extract",
@@ -28,7 +27,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "NOASSERTION",
       "name": "test-image",
-      "supplier": "Organization: Ur Project",
+      "supplier": "NOASSERTION",
       "versionInfo": "NOASSERTION"
     },
     {
@@ -124,6 +123,12 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceLocator": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
           "referenceType": "purl"
+        },
+        {
+          "comment": "signed provenance record, sha256 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "referenceCategory": "OTHER",
+          "referenceLocator": "https://repo.example.invalid/Common/provenance/ee/ee/x",
+          "referenceType": "ur-provenance"
         }
       ],
       "filesAnalyzed": false,
@@ -158,6 +163,18 @@
       "originator": "NOASSERTION",
       "supplier": "NOASSERTION",
       "versionInfo": "3.5.7-4"
+    },
+    {
+      "SPDXID": "SPDXRef-Tool-dispatch-0.0.119-d6f76c6825eb",
+      "comment": "the builder a component's signed provenance record names; not part of the subject",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "name": "dispatch",
+      "primaryPackagePurpose": "APPLICATION",
+      "versionInfo": "0.0.119"
     }
   ],
   "relationships": [
@@ -195,6 +212,11 @@
       "relatedSpdxElement": "SPDXRef-Package-tzdata-data-3.5.7-4-x86-64-516f36d67dd4",
       "relationshipType": "CONTAINS",
       "spdxElementId": "SPDXRef-Subject"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",
+      "relationshipType": "BUILD_TOOL_OF",
+      "spdxElementId": "SPDXRef-Tool-dispatch-0.0.119-d6f76c6825eb"
     },
     {
       "relatedSpdxElement": "SPDXRef-Package-zlib-lib-3.5.7-4-x86-64-f3ba7c8f6219",

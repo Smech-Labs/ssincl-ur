@@ -349,6 +349,11 @@ you want explicitly.
     writes, and write *\<document>*`.sig` beside it. Check it with `pkg sbom
     --verify`; pkg-sbom(1) says what's signed.
 
+`--sbom-provenance`
+:   Also read each component's signed provenance record into the SBOM: the
+    builder that made it, and a pointer to the record. Fetched from the
+    repositories the closure came from; see `--provenance` in pkg-sbom(1).
+
 `--sbom-version` *N*
 :   The SBOM's revision for this artifact, a number from 1 up that rises
     each time it's rebuilt: a build number does. Left out, the document

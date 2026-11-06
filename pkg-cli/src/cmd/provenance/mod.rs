@@ -285,6 +285,26 @@ fn load_verified_record(root: &Path, meta_path: &Path, anchor: &Anchor) -> Resul
     })
 }
 
+/// What an SBOM projects from an installed (or composed) component's record:
+/// the stub, the blob and its signature, and the output binding to exactly
+/// `manifest` -- never the reproduction-completeness walk `verify` does.
+pub(crate) fn attest(ctx: &Ctx, manifest: &pkg_format::Manifest) -> Result<sbom_core::Attestation, Error> {
+    let p = &manifest.package;
+    let target = format!("{}/{}", p.name, p.subpkg);
+    let t = locate(ctx, &target, vec![(p.subpkg.clone(), Build::Installed(manifest.clone()))], None)?;
+    let no_extra = BTreeSet::new();
+    let v = load_verified_record(&t.root, &t.meta_path, &t.anchor(&no_extra))?;
+    let record_url = t.served_by.as_deref().map(|base| {
+        format!("{base}/provenance/{}/{}/{}", &v.record_sha[..2], &v.record_sha[2..4], v.record_sha)
+    });
+    Ok(sbom_core::Attestation {
+        builder: v.record.buildroot.builder,
+        builder_version: v.record.buildroot.builder_version,
+        record_sha256: v.record_sha,
+        record_url,
+    })
+}
+
 pub fn verify(ctx: &Ctx, args: ProvVerifyArgs) -> Result<(), Error> {
     with_cache_trim(args.cache_size, || verify_in(ctx, args))
 }
@@ -631,6 +651,8 @@ struct Target {
     meta_path: PathBuf,
     /// The build a NAME resolved to; `None` for a target given as a path.
     build: Option<Build>,
+    /// The configured repo URL the pkg-meta was fetched from; `None` when local.
+    served_by: Option<String>,
     _guard: Option<FetcherGuard>,
 }
 
@@ -668,6 +690,7 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
             root: ctx.repo_dir.clone(),
             meta_path: as_path.to_path_buf(),
             build: None,
+            served_by: None,
             _guard: None,
         });
     }
@@ -686,6 +709,7 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
                 root: ctx.repo_dir.clone(),
                 meta_path: as_path.to_path_buf(),
                 build: None,
+                served_by: None,
                 _guard: None,
             });
         }
@@ -696,6 +720,18 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
             "{target} is not installed, not published by any configured repo, nor a pkg-meta path"
         )));
     }
+    locate(ctx, target, builds, input_base)
+}
+
+/// The pkg-meta and record tree for one of `builds` (any subpkg of a build
+/// shares its record, so `bin` first): local under `--repo`, else fetched
+/// from the configured repo that serves it.
+fn locate(
+    ctx: &Ctx,
+    target: &str,
+    mut builds: Vec<(String, Build)>,
+    input_base: Option<&str>,
+) -> Result<Target, Error> {
     builds.sort_by_key(|(sub, _)| (sub != "bin", sub.clone()));
     let what = match builds[0].1 {
         Build::Installed(_) => "installed",
@@ -719,6 +755,7 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
                 root: ctx.repo_dir.clone(),
                 meta_path: meta,
                 build: Some(builds.swap_remove(i).1),
+                served_by: None,
                 _guard: None,
             });
         }
@@ -802,6 +839,7 @@ fn resolve_target(ctx: &Ctx, target: &str, input_base: Option<&str>) -> Result<T
                 root,
                 meta_path,
                 build: Some(build),
+                served_by: Some(url.trim_end_matches('/').to_string()),
                 _guard: Some(set_fetcher(fetcher)),
             });
         }
@@ -1473,6 +1511,50 @@ mod tests {
     /// bump can change what fields this build already models are taken to
     /// mean, so any verdict -- a divergence report especially -- would be
     /// about this client being stale rather than about the package.
+    /// Signs `record`, stores its blob and writes the stub beside `out_meta`.
+    fn publish_record(root: &Path, out_meta: &Path, record: &mut Record) -> String {
+        let (pk, sk) = test_key();
+        let sig = pkg_sign::sign_bytes(&sk, &record.canonical_bytes());
+        record.signature = Some(Signature {
+            algorithm: "ed25519".into(),
+            public_key: pkg_sign::encode_pubkey(&pk),
+            value: sig.to_hex(),
+        });
+        let blob = record.signed_bytes();
+        let record_sha = sha256_hex(&blob);
+        let bp = repo_layout::provenance_path(root, &record_sha).unwrap();
+        std::fs::create_dir_all(bp.parent().unwrap()).unwrap();
+        std::fs::write(&bp, &blob).unwrap();
+        std::fs::write(
+            out_meta.with_file_name("provenance.toml"),
+            stub_bytes("job-x", &format!("sha256:{record_sha}")),
+        )
+        .unwrap();
+        record_sha
+    }
+
+    #[test]
+    fn an_sbom_attestation_names_the_builder_without_walking_the_inputs() {
+        let (_tmp, root, out_meta, dp, mut record) = record_fixture();
+        record.buildroot.builder = "dispatch".into();
+        let record_sha = publish_record(&root, &out_meta, &mut record);
+        // An input missing from the repo fails verify, but not attest: it
+        // reads the record, not the reproduction.
+        std::fs::remove_file(&dp).unwrap();
+        let ctx = Ctx::for_test(&root);
+        let manifest = read_manifest(&out_meta).unwrap();
+        let a = attest(&ctx, &manifest).unwrap();
+        assert_eq!(a.builder, "dispatch");
+        assert_eq!(a.builder_version, "v0-test");
+        assert_eq!(a.record_sha256, record_sha);
+        assert_eq!(a.record_url, None, "a local repo has no published URL");
+
+        // A different build of the same coordinates is not what the record binds.
+        let mut other = manifest.clone();
+        other.payload.sha256 = "dd".repeat(32);
+        assert!(attest(&ctx, &other).is_err());
+    }
+
     #[test]
     fn a_record_from_a_newer_schema_is_refused_by_number() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();

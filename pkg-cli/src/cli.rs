@@ -1187,9 +1187,20 @@ pub struct SbomArgs {
 
     #[arg(
         long,
+        help = "Also read each component's signed provenance record, to name \
+                the builder that made it and point at the record. Fetches from \
+                the configured repos (cached under ~/.cache/pkg/provenance), so \
+                it is opt-in: without it the document is an offline report. A \
+                record that does not fetch or verify leaves that component \
+                without either."
+    )]
+    pub provenance: bool,
+
+    #[arg(
+        long,
         value_name = "DOCUMENT",
         requires = "trust_key",
-        conflicts_with_all = ["format", "output", "name", "sign_key"],
+        conflicts_with_all = ["format", "output", "name", "sign_key", "provenance"],
         help = "Instead of writing a document, check DOCUMENT against the \
                 signature in DOCUMENT.sig. Needs --trust-key: the key comes \
                 from you, never from the signature file."
@@ -1390,6 +1401,14 @@ pub struct ArtifactReports {
                 Omitted, the document claims no revision."
     )]
     pub sbom_version: Option<u64>,
+    #[arg(
+        long = "sbom-provenance",
+        requires = "sbom",
+        help = "Also read each component's signed provenance record into the \
+                SBOM: the builder that made it, and a pointer to the record. \
+                Fetched from the repos the closure came from."
+    )]
+    pub sbom_provenance: bool,
 }
 
 /// What a per-backend compose is built from.

@@ -7,7 +7,7 @@ pkg\-sbom \- emit a software bill of materials for the installed set
 .SH "SYNOPSIS"
 .PP
 \f[CR]pkg sbom\f[R] [\f[CR]\-\-format\f[R]=\f[I]FORMAT\f[R]]\.\.\. [\f[CR]\-\-output\f[R]=\f[I]PATH\f[R]] [\f[CR]\-\-name\f[R]=\f[I]NAME\f[R]]
-[\f[CR]\-\-sign\-key\f[R]=\f[I]FILE\f[R]]
+[\f[CR]\-\-sign\-key\f[R]=\f[I]FILE\f[R]] [\f[CR]\-\-provenance\f[R]]
 .PP
 \f[CR]pkg sbom\f[R] \f[CR]\-\-verify\f[R]=\f[I]DOCUMENT\f[R] \f[CR]\-\-trust\-key\f[R]=\f[I]HEX\f[R]\.\.\.
 
@@ -89,6 +89,20 @@ The program that wrote the document, and its version: SPDX
 \f[CR]creationInfo\.creators\f[R] carries \f[CR]Tool: pkg\-\f[R]\f[I]version\f[R], CycloneDX
 \f[CR]metadata\.tools\f[R]\. That's the writer of the document, not the builder of
 any component in it\.
+.IP
+The builder is a different tool, and \f[CR]\-\-provenance\f[R] names it\. Each
+component's signed provenance record says which builder made it and
+which version (\f[CR]dispatch 0\.0\.119\f[R])\. SPDX gets one package per builder,
+related to each component it built by \f[CR]BUILD_TOOL_OF\f[R]; CycloneDX gets
+\f[CR]ur:builder\f[R] and \f[CR]ur:builder\-version\f[R] properties\.
+.TP
+\f[B]\f[CB]Provenance\f[B]\f[R]
+With \f[CR]\-\-provenance\f[R], a pointer from each component to the signed record
+of the build that made it, the record a rebuild starts from (see
+pkg\-provenance(1))\. SPDX carries it as an \f[CR]ur\-provenance\f[R] external
+reference, CycloneDX as an \f[CR]attestation\f[R] external reference with the
+record's SHA\-256\. That's the part no SBOM format can express on its own:
+follow it, and you can reproduce the component offline\.
 .TP
 \f[B]\f[CB]Version\f[B]\f[R]
 The document's revision for its subject, a number that only goes up\. For
@@ -128,7 +142,10 @@ artifact it ships with\.
 .SS "Who wrote it?"
 .PP
 A document says who wrote it, but anyone can write that\. A signature is how
-you prove it\. \f[CR]\-\-sign\-key\f[R] signs each document with an Ed25519 key, the same
+you prove it\. So the author is the key: a signed document names
+\f[CR]ed25519:\f[R]\f[I]public key\f[R] as its author (SPDX \f[CR]creators\f[R], CycloneDX
+\f[CR]metadata\.authors\f[R]), and an unsigned one names only the tool, because
+nothing else about who ran it is known\. \f[CR]\-\-sign\-key\f[R] signs each document with an Ed25519 key, the same
 32\-byte format pkg\-keygen(1) makes, and writes \f[I]document\f[R]\f[CR]\.sig\f[R] beside it\.
 That's one line, the same shape as an image's \f[I]image\.json\.sig\f[R]:
 .RS
@@ -183,6 +200,13 @@ the format pkg\-keygen(1) writes\. Your build key, at
 \f[I]$XDG_CONFIG_HOME/pkg/build\.key\f[R], will do\. The signature goes to
 \f[I]document\f[R]\f[CR]\.sig\f[R], and its path is printed with the others\. Needs
 \f[CR]\-\-output\f[R], since a signature is a file of its own\.
+.TP
+\f[B]\f[CB]\-\-provenance\f[B]\f[R]
+Also read each component's signed provenance record, from the configured
+repositories, cached under \f[I]~/\.cache/pkg/provenance\f[R]\. Only the record is
+checked: its signature, that the package's own key made it, and that it
+names this exact payload as an output\. Not the reproduction walk
+\f[CR]pkg provenance verify\f[R] does, which would take minutes per package\.
 .TP
 \f[B]\f[CB]\-\-verify=\f[B]\f[BI]DOCUMENT\f[B]\f[R]
 Write nothing\. Check \f[I]DOCUMENT\f[R] against the signature in
@@ -301,12 +325,12 @@ The manifests every component is built from\.
 What this document does \f[I]not\f[R] carry yet\. All of it is recorded in
 \f[I]docs/design/sbom\.md\f[R]\.
 .PP
-No pointer from each component back to its build attestation\. That pointer
-is the thing standard SBOM formats can't express and this project can:
-follow it, and you can reproduce the component offline\. But it lives in a
-stub on the repository side, not in the manifest, so it would be a fetch per
-component instead of something the document can just project\. The payload
-digest is the anchor it would be reached through\.
+No provenance unless you ask for it\. The record lives on the repository,
+not in the manifest, so naming the builder and pointing at the record is a
+fetch per component\. That's what \f[CR]\-\-provenance\f[R] does, and why it's not the
+default: without it, this is an offline report\. With it, a record that
+won't fetch or doesn't verify leaves its component without either, and the
+count is printed as a warning\.
 .PP
 No signature unless you ask for one\. Without \f[CR]\-\-sign\-key\f[R], a document you
 write by hand isn't signed by anything\. A document the dispatcher publishes
@@ -324,6 +348,7 @@ absent \f[CR]packageVerificationCode\f[R] correct rather than missing\.
 .SH "SEE ALSO"
 .PP
 pkg(1), pkg\-license(1), pkg\-compose(1), pkg\-keygen(1), pkg\-list(1),
+pkg\-provenance(1),
 pkg\-history(1), pkg\-state(5)
 .PP
 \f[I]docs/design/sbom\.md\f[R], \f[I]docs/design/composition\.md\f[R]

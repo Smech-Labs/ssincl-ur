@@ -8,7 +8,7 @@ pkg-sbom - emit a software bill of materials for the installed set
 # SYNOPSIS
 
 `pkg sbom` [`--format`=*FORMAT*]... [`--output`=*PATH*] [`--name`=*NAME*]
-[`--sign-key`=*FILE*]
+[`--sign-key`=*FILE*] [`--provenance`]
 
 `pkg sbom` `--verify`=*DOCUMENT* `--trust-key`=*HEX*...
 
@@ -92,6 +92,20 @@ the image and its signature.
     `metadata.tools`. That's the writer of the document, not the builder of
     any component in it.
 
+    The builder is a different tool, and `--provenance` names it. Each
+    component's signed provenance record says which builder made it and
+    which version (`dispatch 0.0.119`). SPDX gets one package per builder,
+    related to each component it built by `BUILD_TOOL_OF`; CycloneDX gets
+    `ur:builder` and `ur:builder-version` properties.
+
+`Provenance`
+:   With `--provenance`, a pointer from each component to the signed record
+    of the build that made it, the record a rebuild starts from (see
+    pkg-provenance(1)). SPDX carries it as an `ur-provenance` external
+    reference, CycloneDX as an `attestation` external reference with the
+    record's SHA-256. That's the part no SBOM format can express on its own:
+    follow it, and you can reproduce the component offline.
+
 `Version`
 :   The document's revision for its subject, a number that only goes up. For
     the installed system it's the number of the last committed transaction,
@@ -130,7 +144,10 @@ artifact it ships with.
 ## Who wrote it?
 
 A document says who wrote it, but anyone can write that. A signature is how
-you prove it. `--sign-key` signs each document with an Ed25519 key, the same
+you prove it. So the author is the key: a signed document names
+`ed25519:`*public key* as its author (SPDX `creators`, CycloneDX
+`metadata.authors`), and an unsigned one names only the tool, because
+nothing else about who ran it is known. `--sign-key` signs each document with an Ed25519 key, the same
 32-byte format pkg-keygen(1) makes, and writes *document*`.sig` beside it.
 That's one line, the same shape as an image's *image.json.sig*:
 
@@ -181,6 +198,13 @@ bytes, and the signature checks against them too.
     *$XDG_CONFIG_HOME/pkg/build.key*, will do. The signature goes to
     *document*`.sig`, and its path is printed with the others. Needs
     `--output`, since a signature is a file of its own.
+
+`--provenance`
+:   Also read each component's signed provenance record, from the configured
+    repositories, cached under *~/.cache/pkg/provenance*. Only the record is
+    checked: its signature, that the package's own key made it, and that it
+    names this exact payload as an output. Not the reproduction walk
+    `pkg provenance verify` does, which would take minutes per package.
 
 `--verify=`*DOCUMENT*
 :   Write nothing. Check *DOCUMENT* against the signature in
@@ -263,12 +287,12 @@ written paths.
 What this document does *not* carry yet. All of it is recorded in
 *docs/design/sbom.md*.
 
-No pointer from each component back to its build attestation. That pointer
-is the thing standard SBOM formats can't express and this project can:
-follow it, and you can reproduce the component offline. But it lives in a
-stub on the repository side, not in the manifest, so it would be a fetch per
-component instead of something the document can just project. The payload
-digest is the anchor it would be reached through.
+No provenance unless you ask for it. The record lives on the repository,
+not in the manifest, so naming the builder and pointing at the record is a
+fetch per component. That's what `--provenance` does, and why it's not the
+default: without it, this is an offline report. With it, a record that
+won't fetch or doesn't verify leaves its component without either, and the
+count is printed as a warning.
 
 No signature unless you ask for one. Without `--sign-key`, a document you
 write by hand isn't signed by anything. A document the dispatcher publishes
@@ -286,6 +310,7 @@ absent `packageVerificationCode` correct rather than missing.
 # SEE ALSO
 
 pkg(1), pkg-license(1), pkg-compose(1), pkg-keygen(1), pkg-list(1),
+pkg-provenance(1),
 pkg-history(1), pkg-state(5)
 
 *docs/design/sbom.md*, *docs/design/composition.md*

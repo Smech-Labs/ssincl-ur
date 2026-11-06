@@ -17,7 +17,8 @@ pub fn render(doc: &Document) -> String {
         "versionInfo": doc.version.map_or_else(|| "NOASSERTION".to_string(), |v| v.to_string()),
         "downloadLocation": "NOASSERTION",
         "filesAnalyzed": false,
-        "supplier": "Organization: Ur Project",
+        // Nothing here establishes who assembled this system or image.
+        "supplier": "NOASSERTION",
         "licenseConcluded": "NOASSERTION",
         "licenseDeclared": "NOASSERTION",
         "copyrightText": "NOASSERTION",
@@ -75,6 +76,23 @@ pub fn render(doc: &Document) -> String {
         if !c.signer.is_empty() {
             obj.insert("comment".into(), json!(format!("signed by ed25519 key {}", c.signer)));
         }
+        if let Some(a) = &c.attestation {
+            // The escalation pointer: the signed record a rebuild starts from.
+            obj["externalRefs"].as_array_mut().expect("array").push(json!({
+                "referenceCategory": "OTHER",
+                "referenceType": "ur-provenance",
+                "referenceLocator": a
+                    .record_url
+                    .clone()
+                    .unwrap_or_else(|| format!("sha256:{}", a.record_sha256)),
+                "comment": format!("signed provenance record, sha256 {}", a.record_sha256),
+            }));
+            relationships.push(json!({
+                "spdxElementId": a.tool_id(),
+                "relationshipType": "BUILD_TOOL_OF",
+                "relatedSpdxElement": id,
+            }));
+        }
         packages.push(pkg);
 
         relationships.push(json!({
@@ -89,6 +107,27 @@ pub fn render(doc: &Document) -> String {
                 "relatedSpdxElement": dep.element_id(),
             }));
         }
+    }
+
+    // One package per distinct builder; not CONTAINed, since it is not in the subject.
+    let mut tools: std::collections::BTreeMap<String, &crate::Attestation> = Default::default();
+    for a in doc.components.iter().filter_map(|c| c.attestation.as_ref()) {
+        tools.entry(a.tool_id()).or_insert(a);
+    }
+    for (id, a) in tools {
+        packages.push(json!({
+            "SPDXID": id,
+            "name": a.builder,
+            "versionInfo": a.builder_version,
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": false,
+            "primaryPackagePurpose": "APPLICATION",
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+            "comment": "the builder a component's signed provenance record names; \
+                        not part of the subject",
+        }));
     }
 
     // An unmatched license is why the id is a ref, so there is no text to extract.
@@ -117,10 +156,9 @@ pub fn render(doc: &Document) -> String {
         ),
         "creationInfo": {
             "created": crate::rfc3339(doc.created),
-            "creators": [
-                format!("Tool: {}-{}", doc.tool.name, doc.tool.version),
-                "Organization: Ur Project",
-            ],
+            "creators": std::iter::once(format!("Tool: {}-{}", doc.tool.name, doc.tool.version))
+                .chain(doc.author_id().map(|a| format!("Organization: {a}")))
+                .collect::<Vec<_>>(),
             "comment": creation_comment(doc),
         },
         "packages": packages,
@@ -238,7 +276,12 @@ mod tests {
     fn the_creator_names_the_tool_and_the_generation_context() {
         let doc = document(vec![component("a", "bin")]);
         let v = parse(&doc);
-        assert_eq!(v["creationInfo"]["creators"][0], "Tool: pkg-0.0.0");
+        assert_eq!(v["creationInfo"]["creators"], serde_json::json!(["Tool: pkg-0.0.0"]));
+        let mut signed = doc.clone();
+        signed.author = Some("5e".repeat(32));
+        let v = parse(&signed);
+        assert_eq!(v["creationInfo"]["creators"][1], format!("Organization: ed25519:{}", "5e".repeat(32)));
+        assert_ne!(v["documentNamespace"], parse(&doc)["documentNamespace"]);
         assert_eq!(v["creationInfo"]["created"], "1970-01-01T00:00:00Z");
         let c = v["creationInfo"]["comment"].as_str().unwrap();
         assert!(c.contains("projected from the signed pkg-meta"), "{c}");
@@ -252,6 +295,45 @@ mod tests {
         let v = parse(&doc);
         assert!(v["packages"][0]["comment"].as_str().unwrap().contains("the oci this document"));
         assert!(v["documentNamespace"].as_str().unwrap().contains("/oci/"));
+    }
+
+    #[test]
+    fn one_builder_is_one_tool_package_and_the_build_tool_of_each_component() {
+        let att = |v: &str| crate::Attestation {
+            builder: "dispatch".into(),
+            builder_version: v.into(),
+            record_sha256: "ee".repeat(32),
+            record_url: None,
+        };
+        let mut a = component("a", "bin");
+        a.attestation = Some(att("0.0.119"));
+        let mut b = component("b", "bin");
+        b.attestation = Some(att("0.0.119"));
+        let mut c = component("c", "bin");
+        c.attestation = Some(att("0.0.68"));
+        let v = parse(&document(vec![a, b, c, component("d", "bin")]));
+        let tools: Vec<_> = v["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["SPDXID"].as_str().unwrap().starts_with("SPDXRef-Tool-"))
+            .collect();
+        assert_eq!(tools.len(), 2);
+        let edges: Vec<_> = v["relationships"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["relationshipType"] == "BUILD_TOOL_OF")
+            .collect();
+        assert_eq!(edges.len(), 3, "d has no record, so no builder");
+        // A tool is not in the subject: nothing CONTAINS it.
+        assert!(!v["relationships"].as_array().unwrap().iter().any(|r| {
+            r["relationshipType"] == "CONTAINS"
+                && r["relatedSpdxElement"].as_str().unwrap().starts_with("SPDXRef-Tool-")
+        }));
+        let p = v["packages"].as_array().unwrap().iter().find(|p| p["name"] == "a/bin").unwrap();
+        let r = p["externalRefs"].as_array().unwrap().iter().find(|r| r["referenceType"] == "ur-provenance").unwrap();
+        assert_eq!(r["referenceLocator"], format!("sha256:{}", "ee".repeat(32)));
     }
 
     #[test]

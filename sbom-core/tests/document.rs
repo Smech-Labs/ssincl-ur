@@ -16,6 +16,7 @@ fn component(name: &str, subpkg: &str, license: &str) -> Component {
         homepage: String::new(),
         signer: String::new(),
         supplier: None,
+        attestation: None,
         depends_on: Vec::new(),
     }
 }
@@ -26,6 +27,12 @@ fn doc() -> Document {
     let mut zlib = component("zlib", "lib", "Zlib");
     zlib.signer = "5e".repeat(32);
     zlib.supplier = Some("https://repo.example.invalid/Common".into());
+    zlib.attestation = Some(sbom_core::Attestation {
+        builder: "dispatch".into(),
+        builder_version: "0.0.119".into(),
+        record_sha256: "ee".repeat(32),
+        record_url: Some("https://repo.example.invalid/Common/provenance/ee/ee/x".into()),
+    });
     let mut d = Document {
         subject: Subject::Composition { kind: "slice".into() },
         name: "test-image".into(),
@@ -33,6 +40,7 @@ fn doc() -> Document {
         tool: Tool { name: "pkg".into(), version: "0.0.38".into() },
         generation: Generation::FromManifests,
         version: None,
+        author: None,
         components: vec![
             openssl,
             component("tzdata", "data", "LicenseRef-public-domain"),

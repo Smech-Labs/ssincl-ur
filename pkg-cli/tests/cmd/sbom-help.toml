@@ -40,21 +40,24 @@ Options:
       --no-progress
           Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
-      --verify <DOCUMENT>
-          Instead of writing a document, check DOCUMENT against the signature in DOCUMENT.sig. Needs --trust-key: the key comes from you, never from the signature file.
+      --provenance
+          Also read each component's signed provenance record, to name the builder that made it and point at the record. Fetches from the configured repos (cached under ~/.cache/pkg/provenance), so it is opt-in: without it the document is an offline report. A record that does not fetch or verify leaves that component without either.
 
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)
           
           [default: /var/lib/pkg]
 
-      --trust-key <HEX>
-          Hex-encoded Ed25519 public key a --verify accepts (repeatable).
+      --verify <DOCUMENT>
+          Instead of writing a document, check DOCUMENT against the signature in DOCUMENT.sig. Needs --trust-key: the key comes from you, never from the signature file.
 
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
           
           [default: /var/lib/pkg/repo]
+
+      --trust-key <HEX>
+          Hex-encoded Ed25519 public key a --verify accepts (repeatable).
 
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.

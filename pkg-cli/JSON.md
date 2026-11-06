@@ -324,7 +324,7 @@ it appears only on a branch of an `OR` they could decline. `licenses` is
 ordered by id; the human listing orders by count. Counts are per collapsed
 row, so they follow `--collapse`, unlike `packages` above.
 
-## `pkg sbom [--format spdx|cyclonedx] [--output PATH] [--name NAME] [--sign-key FILE]`
+## `pkg sbom [--format spdx|cyclonedx] [--output PATH] [--name NAME] [--sign-key FILE] [--provenance]`
 
 The one command whose stdout is **not** a pkg envelope. It emits the SBOM
 document itself -- SPDX 2.3 JSON or CycloneDX 1.6 JSON -- because the point is
@@ -354,6 +354,8 @@ The schemas are the formats' own. What the projection guarantees:
   identifier.
 - `--sign-key` writes `<document>.sig` beside each document and prints its
   path with the others.
+- `--provenance` adds each component's builder and a pointer to its signed
+  provenance record; a component whose record does not verify has neither.
 
 `pkg sbom --verify DOC --trust-key HEX` is an ordinary command: with `--json`
 it prints `{"ok": true, "document", "signature", "public_key"}`; a failure is

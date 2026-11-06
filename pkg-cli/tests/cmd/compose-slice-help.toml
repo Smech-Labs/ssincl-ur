@@ -70,6 +70,9 @@ Options:
           
           [default: /etc/pkg/repos.d]
 
+      --sbom-provenance
+          Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
+
       --pins-dir <PINS_DIR>
           Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.
           

@@ -39,6 +39,7 @@ pub struct Document {
     pub tool: Tool,              // { name, version } of the writer
     pub generation: Generation,  // FromManifests
     pub version: Option<u64>,    // the subject's revision; outside the content hash
+    pub author: Option<String>,  // hex key the document is signed with
     pub components: Vec<Component>,
 }
 impl Document { pub fn canonicalize(&mut self); }
@@ -52,6 +53,7 @@ pub struct Component {
     pub homepage: String,      // [meta], empty when unset
     pub signer: String,        // hex Ed25519 key that signed the manifest
     pub supplier: Option<String>, // URL of the repo whose root enrolled `signer`
+    pub attestation: Option<Attestation>, // builder, builder_version, record sha256 + url
     pub depends_on: Vec<usize>, // indices into Document::components
 }
 

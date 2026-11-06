@@ -346,6 +346,15 @@ fn a_signed_document_verifies_and_an_edited_one_does_not() {
     let verify = |doc: &Path, key: &str| {
         run(&state, &["sbom", "--verify", doc.to_str().unwrap(), "--trust-key", key])
     };
+    // The signing key is the author the document names; nothing else is.
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spdx).unwrap()).unwrap();
+    assert_eq!(
+        v["creationInfo"]["creators"].as_array().unwrap().last().unwrap(),
+        &serde_json::json!(format!("Organization: ed25519:{signer}"))
+    );
+    let unsigned = json(&run(&state, &["sbom"]));
+    assert_eq!(unsigned["creationInfo"]["creators"].as_array().unwrap().len(), 1, "the tool only");
+
     let ok = verify(&spdx, &signer);
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
     assert!(stdout(&ok).starts_with("signature valid: "), "{}", stdout(&ok));

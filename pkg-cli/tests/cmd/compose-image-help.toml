@@ -84,6 +84,9 @@ Options:
       --repo-url <REPO_URL>
           Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
 
+      --sbom-provenance
+          Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
+
       --tuf-root <TUF_ROOT>
           Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
 

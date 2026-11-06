@@ -39,12 +39,26 @@ pub fn render(doc: &Document) -> String {
                     .expect("array")
                     .push(json!({ "name": "ur:signer", "value": c.signer }));
             }
+            if let Some(a) = &c.attestation {
+                let props = obj["properties"].as_array_mut().expect("array");
+                props.push(json!({ "name": "ur:builder", "value": a.builder }));
+                props.push(json!({ "name": "ur:builder-version", "value": a.builder_version }));
+                props.push(json!({ "name": "ur:provenance-sha256", "value": a.record_sha256 }));
+            }
+            let mut refs: Vec<Value> = Vec::new();
             if !c.homepage.is_empty() {
                 obj.insert("manufacturer".into(), json!({ "url": [c.homepage] }));
-                obj.insert(
-                    "externalReferences".into(),
-                    json!([{ "type": "website", "url": c.homepage }]),
-                );
+                refs.push(json!({ "type": "website", "url": c.homepage }));
+            }
+            if let Some((a, url)) = c.attestation.as_ref().and_then(|a| Some((a, a.record_url.as_ref()?))) {
+                refs.push(json!({
+                    "type": "attestation",
+                    "url": url,
+                    "hashes": [{ "alg": "SHA-256", "content": a.record_sha256 }],
+                }));
+            }
+            if !refs.is_empty() {
+                obj.insert("externalReferences".into(), Value::Array(refs));
             }
             v
         })
@@ -67,7 +81,7 @@ pub fn render(doc: &Document) -> String {
         }));
     }
 
-    let root = json!({
+    let mut root = json!({
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "serialNumber": format!("urn:uuid:{}", crate::uuid_from_hash(&doc.content_hash())),
@@ -88,7 +102,6 @@ pub fn render(doc: &Document) -> String {
                 "bom-ref": subject_ref,
                 "name": doc.name,
             },
-            "supplier": { "name": "Ur Project" },
             "properties": [
                 { "name": "ur:generation", "value": doc.generation.describe() },
                 { "name": "ur:subject", "value": doc.subject.kind() },
@@ -98,6 +111,12 @@ pub fn render(doc: &Document) -> String {
         "components": components,
         "dependencies": dependencies,
     });
+    if let Some(a) = doc.author_id() {
+        root["metadata"]
+            .as_object_mut()
+            .expect("object")
+            .insert("authors".into(), json!([{ "name": a }]));
+    }
     serde_json::to_string_pretty(&root).expect("json")
 }
 
@@ -215,6 +234,42 @@ mod tests {
         assert!(comp.get("publisher").is_none(), "no name anyone could claim");
         let bare = parse(&document(vec![component("a", "bin")]));
         assert!(bare["components"][0].get("supplier").is_none());
+    }
+
+    #[test]
+    fn an_attested_component_names_its_builder_and_points_at_its_record() {
+        let mut c = component("a", "bin");
+        c.attestation = Some(crate::Attestation {
+            builder: "dispatch".into(),
+            builder_version: "0.0.119".into(),
+            record_sha256: "ee".repeat(32),
+            record_url: Some("https://repo.example.invalid/provenance/ee/ee/x".into()),
+        });
+        let v = parse(&document(vec![c.clone()]));
+        let comp = &v["components"][0];
+        let prop = |n: &str| {
+            comp["properties"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap()["value"].clone()
+        };
+        assert_eq!(prop("ur:builder"), "dispatch");
+        assert_eq!(prop("ur:builder-version"), "0.0.119");
+        let r = &comp["externalReferences"][0];
+        assert_eq!(r["type"], "attestation");
+        assert_eq!(r["hashes"][0]["content"], "ee".repeat(32));
+        // No published URL: the hash is still stated, the reference is not invented.
+        c.attestation.as_mut().unwrap().record_url = None;
+        let v = parse(&document(vec![c]));
+        assert!(v["components"][0].get("externalReferences").is_none());
+    }
+
+    #[test]
+    fn a_signed_document_names_its_key_as_author_and_an_unsigned_one_nobody() {
+        let mut doc = document(vec![component("a", "bin")]);
+        let v = parse(&doc);
+        assert!(v["metadata"].get("authors").is_none());
+        assert!(v["metadata"].get("supplier").is_none());
+        doc.author = Some("5e".repeat(32));
+        let v = parse(&doc);
+        assert_eq!(v["metadata"]["authors"][0]["name"], format!("ed25519:{}", "5e".repeat(32)));
     }
 
     #[test]

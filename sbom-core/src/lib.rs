@@ -121,6 +121,30 @@ pub struct Tool {
     pub version: String,
 }
 
+/// What a component's signed provenance record says about how it was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attestation {
+    /// The record's `builder` and `builder_version`: the tool that built it.
+    pub builder: String,
+    pub builder_version: String,
+    /// The record blob's SHA-256, its content address.
+    pub record_sha256: String,
+    /// Where the record is published, when it came from a url repo.
+    pub record_url: Option<String>,
+}
+
+impl Attestation {
+    fn tool_id(&self) -> String {
+        let raw = format!("{}-{}", self.builder, self.builder_version);
+        let sanitized: String = raw
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '-' })
+            .collect();
+        let digest = hex::encode(Sha256::digest(raw.as_bytes()));
+        format!("SPDXRef-Tool-{sanitized}-{}", &digest[..12])
+    }
+}
+
 /// One package in the set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
@@ -144,6 +168,9 @@ pub struct Component {
     /// The URL of the repo whose root chain enrolled `signer`; `None` when
     /// no configured repo vouches for it.
     pub supplier: Option<String>,
+    /// From the component's verified provenance record; `None` when the
+    /// caller did not look or the record would not verify.
+    pub attestation: Option<Attestation>,
     /// Indices into [`Document::components`]; out-of-range and self edges drop.
     pub depends_on: Vec<usize>,
 }
@@ -215,7 +242,17 @@ pub struct Document {
     /// The subject's revision, rising each time its SBOM changes; `None` when
     /// the caller has no counter. Outside the content hash, like the clock.
     pub version: Option<u64>,
+    /// The hex Ed25519 key the document is signed with, which is who wrote
+    /// it; `None` for an unsigned document, which then names only its tool.
+    pub author: Option<String>,
     pub components: Vec<Component>,
+}
+
+impl Document {
+    /// The author as both formats state it: an identity a key proves.
+    pub(crate) fn author_id(&self) -> Option<String> {
+        self.author.as_ref().map(|k| format!("ed25519:{k}"))
+    }
 }
 
 impl Document {
@@ -277,6 +314,20 @@ impl Document {
                 ] {
                     frame(&mut r, f.as_bytes());
                 }
+                match &c.attestation {
+                    None => frame(&mut r, b"-"),
+                    Some(a) => {
+                        frame(&mut r, b"+");
+                        for f in [
+                            a.builder.as_str(),
+                            &a.builder_version,
+                            &a.record_sha256,
+                            a.record_url.as_deref().unwrap_or(""),
+                        ] {
+                            frame(&mut r, f.as_bytes());
+                        }
+                    }
+                }
                 frame(&mut r, &(edges.len() as u64).to_le_bytes());
                 for e in &edges {
                     frame(&mut r, e.as_bytes());
@@ -292,6 +343,7 @@ impl Document {
             &self.name,
             &self.tool.name,
             self.generation.describe(),
+            self.author.as_deref().unwrap_or(""),
         ] {
             frame(&mut buf, f.as_bytes());
         }
@@ -391,6 +443,7 @@ mod tests {
             homepage: String::new(),
             signer: String::new(),
             supplier: None,
+            attestation: None,
             depends_on: Vec::new(),
         }
     }
@@ -403,6 +456,7 @@ mod tests {
             tool: Tool { name: "pkg".into(), version: "0.0.0".into() },
             generation: Generation::FromManifests,
             version: None,
+            author: None,
             components,
         }
     }

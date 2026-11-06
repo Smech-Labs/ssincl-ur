@@ -62,11 +62,11 @@ attestation DAG already pins:
 | dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |
 | component hash and algorithm | `[[output]].payload_sha256`, sha256 |
 | licenses | `[license]` in `pkg-meta`, per-file license data, `[[license_ref]]` |
-| SBOM author, timestamp | repo-server identity, `SOURCE_DATE_EPOCH` |
+| SBOM author, timestamp | the signing key (`ed25519:<hex>`) when signed, else the tool alone; `SOURCE_DATE_EPOCH` |
 | format, format version | serializer constants |
 | SBOM version | the subject's revision: the last pkg-state transaction for an installed system, the caller's `--sbom-version` for a composition; see below |
 | generation context | build-time from the recipe; see below |
-| tool name and version | the writer's own, in SPDX `creators` and CycloneDX `metadata.tools`; per-component builder identity **not recorded today**; see below |
+| tool name and version | the writer's own, in SPDX `creators` and CycloneDX `metadata.tools`; per component, with `--provenance`, the record's `builder` / `builder_version` (SPDX `BUILD_TOOL_OF`, CycloneDX `ur:builder`) |
 | SBOM author signature | Tier 1 inherits repo signing; Tier 2 is signed by `sbom-core` when the caller hands it a key; see below |
 
 Five of these need design that predates neither the format nor this baseline.
@@ -229,6 +229,18 @@ property pointing back at its content-addressed attestation blob under
 is the handshake; the pointer is the proof no bolt-on SBOM carries. This is
 what turns a Level-1 signed list into a Level-3 reproducible-provenance
 graph.
+
+It is opt-in (`pkg sbom --provenance`, `pkg compose --sbom-provenance`),
+because the stub lives in the repo and reading it is a fetch per component.
+Only the record is checked -- blob hash, round-trip, signature by the
+package's own key, and output binding to the exact payload -- not the
+reproduction-completeness walk, which would make a whole-system document
+cost minutes per package. SPDX carries it as an `OTHER` / `ur-provenance`
+external reference (the record URL, or `sha256:<hex>` for a local repo);
+CycloneDX as an `attestation` external reference with the record hash, and
+the hash again as `ur:provenance-sha256`. A record that does not fetch or
+verify leaves its component without pointer or builder, counted in a
+warning; the document is still written.
 
 ## Format notes
 

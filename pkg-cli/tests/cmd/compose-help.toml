@@ -100,6 +100,9 @@ Options:
       --sbom-version <N>
           The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
 
+      --sbom-provenance
+          Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
+
   -h, --help
           Print help (see a summary with '-h')
 

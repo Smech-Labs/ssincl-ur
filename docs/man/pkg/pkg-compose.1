@@ -368,6 +368,11 @@ write the device from that\.
 Sign each SBOM with the Ed25519 key in \f[I]FILE\f[R], the format pkg\-keygen(1)
 writes, and write \f[I]<document>\f[R]\f[CR]\.sig\f[R] beside it\. Check it with \f[CR]pkg sbom \-\-verify\f[R]; pkg\-sbom(1) says what's signed\.
 .TP
+\f[B]\f[CB]\-\-sbom\-provenance\f[B]\f[R]
+Also read each component's signed provenance record into the SBOM: the
+builder that made it, and a pointer to the record\. Fetched from the
+repositories the closure came from; see \f[CR]\-\-provenance\f[R] in pkg\-sbom(1)\.
+.TP
 \f[B]\f[CB]\-\-sbom\-version\f[B] \f[BI]N\f[B]\f[R]
 The SBOM's revision for this artifact, a number from 1 up that rises
 each time it's rebuilt: a build number does\. Left out, the document

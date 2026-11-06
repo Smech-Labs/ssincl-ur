@@ -111,6 +111,18 @@
     },
     {
       "bom-ref": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+      "externalReferences": [
+        {
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            }
+          ],
+          "type": "attestation",
+          "url": "https://repo.example.invalid/Common/provenance/ee/ee/x"
+        }
+      ],
       "hashes": [
         {
           "alg": "SHA-256",
@@ -139,6 +151,18 @@
         {
           "name": "ur:signer",
           "value": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+        },
+        {
+          "name": "ur:builder",
+          "value": "dispatch"
+        },
+        {
+          "name": "ur:builder-version",
+          "value": "0.0.119"
+        },
+        {
+          "name": "ur:provenance-sha256",
+          "value": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         }
       ],
       "purl": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
@@ -241,12 +265,9 @@
       },
       {
         "name": "ur:content-hash",
-        "value": "94cd109be66a17bd53e7cd9671fd324501f2b9d30856d4035386fbac0b3615a7"
+        "value": "052436518528ee11dd367f362941b2795a99f27d61dc7c60a7df676b8f526a4a"
       }
     ],
-    "supplier": {
-      "name": "Ur Project"
-    },
     "timestamp": "2023-11-14T22:13:20Z",
     "tools": {
       "components": [
@@ -258,7 +279,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:94cd109b-e66a-87bd-93e7-cd9671fd3245",
+  "serialNumber": "urn:uuid:05243651-8528-8e11-9d36-7f362941b279",
   "specVersion": "1.6",
   "version": 1
 }
