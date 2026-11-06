@@ -37,7 +37,15 @@ pub struct Retain {
     keep: usize,
     budget: usize,
     run: Run,
+    /// The dispatcher's `retention.json`: `None` when it has written none.
+    log: Result<Option<repo_server::RetentionLog>, String>,
+    log_read: Option<std::time::Instant>,
 }
+
+/// How long the standing-policy lines may go between reads of the log.
+const LOG_EVERY: Duration = Duration::from_secs(30);
+/// Passes shown for the selected repo, newest first.
+const PASSES_SHOWN: usize = 5;
 
 impl Retain {
     pub fn new(layout: deploy_env::Layout) -> Retain {
@@ -54,7 +62,19 @@ impl Retain {
             keep: retain::DEFAULT_KEEP,
             budget: 1,
             run: Run::Idle,
+            log: Ok(None),
+            log_read: None,
         }
+    }
+
+    fn read_log(&mut self) {
+        let path = self.layout.state().join("retention.json");
+        self.log = if path.exists() {
+            repo_server::RetentionLog::read(&path).map(Some).map_err(|e| e.to_string())
+        } else {
+            Ok(None)
+        };
+        self.log_read = Some(std::time::Instant::now());
     }
 
     pub fn running(&self) -> bool {
@@ -66,6 +86,7 @@ impl Retain {
     }
 
     pub fn enter(&mut self) {
+        self.read_log();
         if !self.repos.is_empty() || self.load.is_some() {
             return;
         }
@@ -105,7 +126,10 @@ impl Retain {
                 self.run = Run::Planned(plan.clone());
             }
             (Run::Confirm(_), _) => {}
-            (_, term::Key::Char('p') | term::Key::Enter) => self.start_plan(),
+            (_, term::Key::Char('p') | term::Key::Enter) => {
+                self.read_log();
+                self.start_plan();
+            }
             (Run::Planned(plan), term::Key::Char('e')) if !plan.plan.builds.is_empty() => {
                 self.run = Run::Confirm(plan.clone());
             }
@@ -193,6 +217,9 @@ impl Retain {
     }
 
     pub fn pump(&mut self) {
+        if self.log_read.is_none_or(|t| t.elapsed() >= LOG_EVERY) {
+            self.read_log();
+        }
         match &mut self.run {
             Run::Planning(slot) => match slot.lock().ok().and_then(|mut g| g.take()) {
                 Some(Ok(plan)) => self.run = Run::Planned(plan),
@@ -223,7 +250,49 @@ impl Retain {
             _ => ("plan", term::ON_BAR),
         };
         out.push_str(&term::section(title, w, style));
-        self.body(w, rows, out);
+        let standing = self.standing(SystemTime::now());
+        self.body(w, (rows as usize).saturating_sub(standing.len() + 2) as u16, out);
+        out.push_str("\r\n");
+        out.push_str(&term::section("standing policy", w, term::ON_BAR));
+        for l in standing {
+            out.push_str(&term::line(&l, w));
+        }
+    }
+
+    /// The dispatcher's timer as it last wrote it, and the selected repo's
+    /// recent passes.
+    fn standing(&self, now: SystemTime) -> Vec<String> {
+        let dim = |s: String| format!("{}{s}{}", term::DIM, term::RESET);
+        let log = match &self.log {
+            Err(e) => return vec![format!("{}cannot read retention.json: {e}{}", term::RED, term::RESET)],
+            Ok(None) => {
+                return vec![dim(
+                    "no retention.json yet: the dispatcher writes it when it starts, once it has the timer".to_string(),
+                )];
+            }
+            Ok(Some(log)) => log,
+        };
+        let t = &log.timer;
+        let mut out = vec![if !t.enabled {
+            format!("timer {}off{}: set enabled = true under [retention] in dispatch.toml", term::BOLD, term::RESET)
+        } else {
+            let mode = if t.dry_run { format!(" {}in dry run{}", term::YELLOW, term::RESET) } else { String::new() };
+            format!("timer {}on{}{mode}, every {}; {}", term::BOLD, term::RESET, every(t.interval_secs), next(log, now))
+        }];
+        let Some((repo, _)) = self.repos.get(self.repo) else { return out };
+        match t.policies.iter().find(|(name, _)| name == repo) {
+            Some((_, policy)) => out.push(format!("policy: {policy}")),
+            None => out.push(dim(format!("no [[retention.repo]] for {repo}: the timer leaves it alone"))),
+        }
+        let passes: Vec<&repo_server::RetentionPass> =
+            log.passes.iter().rev().filter(|p| &p.repo == repo).take(PASSES_SHOWN).collect();
+        if passes.is_empty() {
+            out.push(dim(format!("no pass over {repo} yet")));
+        }
+        for p in passes {
+            out.push(format!("  {}{}{}  {}", term::GREY, minute(&p.at), term::RESET, pass_line(p)));
+        }
+        out
     }
 
     fn head(&self, w: usize, out: &mut String) {
@@ -385,6 +454,56 @@ fn summary(plan: &Plan) -> Vec<String> {
         ));
     }
     out
+}
+
+fn every(secs: u64) -> String {
+    match secs {
+        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s => format!("{s}s"),
+    }
+}
+
+/// `2026-11-07T03:00:00Z` as `2026-11-07 03:00`.
+fn minute(at: &str) -> String {
+    at.get(..16).unwrap_or(at).replacen('T', " ", 1)
+}
+
+fn next(log: &repo_server::RetentionLog, now: SystemTime) -> String {
+    let Some(last) = log.passes.last() else { return "the first pass is due now".to_string() };
+    match pkg_tuf::parse_expires(&last.at) {
+        Ok(at) => {
+            let due = at + Duration::from_secs(log.timer.interval_secs);
+            if due <= now {
+                "a pass is due now".to_string()
+            } else {
+                format!("next pass {} UTC", minute(&pkg_tuf::format_expires(due)))
+            }
+        }
+        Err(_) => "a pass is due now".to_string(),
+    }
+}
+
+fn pass_line(p: &repo_server::RetentionPass) -> String {
+    let h = super::verify::human;
+    if let Some(why) = &p.error {
+        return format!("{}skipped: {why}{}", term::RED, term::RESET);
+    }
+    let (evict, reap) = if p.dry_run { ("would evict", "would reap") } else { ("evicted", "reaped") };
+    let mut line = format!(
+        "{evict} {} build(s), {} for the next gc; gc {reap} {} blob(s), {}",
+        p.builds,
+        h(p.frees_bytes),
+        p.gc_blobs,
+        h(p.gc_bytes)
+    );
+    if p.over_budget > 0 {
+        line.push_str(&format!("; {} over budget", p.over_budget));
+    }
+    if p.dry_run {
+        line.push_str(&format!(" {}(dry run){}", term::YELLOW, term::RESET));
+    }
+    line
 }
 
 fn roots(meta: &std::path::Path) -> u64 {
@@ -618,5 +737,97 @@ mod tests {
             assert_ne!(field(&t.ask()), before, "{k}");
         }
         assert!(!t.adjust(term::Key::Char('x')));
+    }
+
+    fn log(enabled: bool, dry_run: bool, passes: Vec<repo_server::RetentionPass>) -> repo_server::RetentionLog {
+        repo_server::RetentionLog {
+            timer: repo_server::RetentionTimer {
+                enabled,
+                dry_run,
+                interval_secs: 86_400,
+                policies: vec![("Sandcastle-Base".into(), "published over 365 days ago; keep 2, budget 50G per pass".into())],
+            },
+            passes,
+        }
+    }
+
+    fn pass(repo: &str, at: &str, builds: usize) -> repo_server::RetentionPass {
+        repo_server::RetentionPass { repo: repo.into(), at: at.into(), builds, gc_blobs: 7, gc_bytes: 3 << 30, ..Default::default() }
+    }
+
+    #[test]
+    fn with_no_log_the_tab_says_the_dispatcher_has_written_none() {
+        let f = frame(&tab());
+        assert!(f.contains("STANDING POLICY"), "{f}");
+        assert!(f.contains("no retention.json yet"), "{f}");
+    }
+
+    #[test]
+    fn the_standing_policy_shows_the_timer_the_policy_and_the_newest_passes() {
+        let mut t = tab();
+        let mut passes: Vec<_> = (1..=7).map(|d| pass("Sandcastle-Base", &format!("2026-11-0{d}T03:00:00Z"), d)).collect();
+        passes.push(pass("Sandcastle-Common", "2026-11-08T03:00:00Z", 99));
+        passes.push(repo_server::RetentionPass {
+            error: Some("no gated seed to sign the eviction with".into()),
+            ..pass("Sandcastle-Base", "2026-11-08T03:00:00Z", 0)
+        });
+        t.log = Ok(Some(log(true, false, passes)));
+        let f = frame(&t);
+        assert!(f.contains("timer on, every 1d"), "{f}");
+        assert!(f.contains("policy: published over 365 days ago"), "{f}");
+        let newest = f.find("2026-11-08 03:00  skipped: no gated seed").unwrap();
+        let older = f.find("2026-11-07 03:00  evicted 7 build(s)").unwrap();
+        assert!(newest < older, "{f}");
+        assert!(f.contains("gc reaped 7 blob(s), 3.0G"), "{f}");
+        assert!(!f.contains("2026-11-03 03:00"), "five passes at most: {f}");
+        assert!(!f.contains("99 build(s)"), "another repo's pass: {f}");
+        let next = next(t.log.as_ref().unwrap().as_ref().unwrap(), pkg_tuf::parse_expires("2026-11-08T12:00:00Z").unwrap());
+        assert_eq!(next, "next pass 2026-11-09 03:00 UTC");
+        assert_eq!(
+            super::next(&log(true, false, Vec::new()), SystemTime::now()),
+            "the first pass is due now"
+        );
+
+        t.adjust(term::Key::Char('r'));
+        let f = frame(&t);
+        assert!(f.contains("no [[retention.repo]] for Sandcastle-Common"), "{f}");
+        assert!(f.contains("evicted 99 build(s)"), "{f}");
+    }
+
+    #[test]
+    fn a_dry_run_and_an_off_timer_say_so() {
+        let mut t = tab();
+        t.log = Ok(Some(log(true, true, vec![repo_server::RetentionPass { dry_run: true, ..pass("Sandcastle-Base", "2026-11-01T00:00:00Z", 4) }])));
+        let f = frame(&t);
+        assert!(f.contains("timer on in dry run"), "{f}");
+        assert!(f.contains("a pass is due now"), "{f}");
+        assert!(f.contains("would evict 4 build(s)") && f.contains("gc would reap 7") && f.contains("(dry run)"), "{f}");
+        t.log = Ok(Some(log(false, false, Vec::new())));
+        assert!(frame(&t).contains("timer off: set enabled = true"), "{}", frame(&t));
+        t.log = Err("bad json".into());
+        assert!(frame(&t).contains("cannot read retention.json: bad json"));
+    }
+
+    #[test]
+    fn the_tab_reads_the_log_from_the_state_directory() {
+        let (d, mut t) = published();
+        let layout = deploy_env::Layout::under(d.path());
+        std::fs::create_dir_all(layout.state()).unwrap();
+        let path = layout.state().join("retention.json");
+        repo_server::RetentionLog::record(&path, log(true, false, Vec::new()).timer, vec![pass(BASE, "2026-11-05T03:00:00Z", 2)]).unwrap();
+        t.enter();
+        assert!(frame(&t).contains("2026-11-05 03:00  evicted 2 build(s)"), "{}", frame(&t));
+        std::fs::write(&path, "{").unwrap();
+        t.key(term::Key::Char('p'), &crate::ui::tests::Fake::from_json(r#"{"repos":[]}"#));
+        settle(&mut t);
+        assert!(frame(&t).contains("cannot read retention.json"), "{}", frame(&t));
+    }
+
+    #[test]
+    fn intervals_read_in_the_largest_whole_unit() {
+        assert_eq!(every(86_400 * 2), "2d");
+        assert_eq!(every(7200), "2h");
+        assert_eq!(every(90), "90s");
+        assert_eq!(minute("bad"), "bad");
     }
 }
