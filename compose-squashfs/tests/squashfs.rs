@@ -109,27 +109,75 @@ const SYSUSERS: &[u8] = b"u fixture - \"Fixture user\"\n";
 const TTY_GID: u32 = 5;
 
 enum Item {
-    Dir(&'static str, u32),
-    File(&'static str, &'static [u8], u32, u32),
-    Link(&'static str, &'static str),
-    Hard(&'static str, &'static str, &'static [u8], u32),
+    Dir(String, u32),
+    File(String, Vec<u8>, u32, u32),
+    Link(String, String),
+    Hard(String, String, Vec<u8>, u32),
 }
 
-const ITEMS: &[Item] = &[
-    Item::Dir("/usr/share/fixture", 0o750),
-    Item::File("/usr/share/fixture/data", DATA, 0o644, 0),
-    Item::File("/usr/bin/tool", TOOL, 0o755, 0),
-    Item::Link("/usr/bin/tool-link", "tool"),
-    Item::File("/usr/lib/libfixture.so.1", LIB, 0o755, 0),
-    Item::Hard(
-        "/usr/lib/libfixture-alias.so.1",
-        "/usr/lib/libfixture.so.1",
-        LIB,
-        0o755,
-    ),
-    Item::File("/usr/bin/wall", WALL, 0o2755, TTY_GID),
-    Item::File("/usr/lib/sysusers.d/fixture.conf", SYSUSERS, 0o644, 0),
-];
+/// Long enough to need a GNU long name in the payload tar.
+fn long_path() -> String {
+    format!("/usr/share/fixture/{}/{}", "d".repeat(60), "f".repeat(80))
+}
+
+/// Incompressible, so it spans many data blocks at any block size and
+/// leaves a tail for a fragment.
+fn big() -> Vec<u8> {
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    (0..300_017)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn items() -> Vec<Item> {
+    use Item::*;
+    let s = |p: &str| p.to_string();
+    vec![
+        Dir(s("/usr/share/fixture"), 0o750),
+        File(s("/usr/share/fixture/data"), DATA.to_vec(), 0o644, 0),
+        File(s("/usr/bin/tool"), TOOL.to_vec(), 0o755, 0),
+        Link(s("/usr/bin/tool-link"), s("tool")),
+        File(s("/usr/lib/libfixture.so.1"), LIB.to_vec(), 0o755, 0),
+        Hard(
+            s("/usr/lib/libfixture-alias.so.1"),
+            s("/usr/lib/libfixture.so.1"),
+            LIB.to_vec(),
+            0o755,
+        ),
+        File(s("/usr/bin/wall"), WALL.to_vec(), 0o2755, TTY_GID),
+        File(
+            s("/usr/lib/sysusers.d/fixture.conf"),
+            SYSUSERS.to_vec(),
+            0o644,
+            0,
+        ),
+        Dir(s("/var/empty-dir"), 0o755),
+        Dir(s("/root"), 0o700),
+        File(s("/root/.profile"), b"PS1='# '\n".to_vec(), 0o600, 0),
+        File(s("/usr/share/fixture/empty"), Vec::new(), 0o644, 0),
+        File(s("/usr/share/fixture/big"), big(), 0o644, 0),
+        File(
+            s("/usr/share/fixture/with space.txt"),
+            b"spaced\n".to_vec(),
+            0o644,
+            0,
+        ),
+        File(long_path(), b"long\n".to_vec(), 0o644, 0),
+        Link(s("/usr/share/fixture/dangling"), s("/nonexistent/target")),
+        Dir(s("/usr/share/ro"), 0o555),
+        File(
+            s("/usr/share/ro/inside"),
+            b"under a read-only dir\n".to_vec(),
+            0o444,
+            0,
+        ),
+    ]
+}
 
 fn regular(path: &str, c: &[u8], mode: u32, gid: u32) -> FileEntry {
     FileEntry::Regular(RegularFile {
@@ -145,7 +193,7 @@ fn regular(path: &str, c: &[u8], mode: u32, gid: u32) -> FileEntry {
 
 /// The payload by hand: pkg-payload's writer emits no hardlinks, and the
 /// pair is one of the things this backend must carry into the image.
-fn payload() -> Vec<u8> {
+fn payload(items: &[Item]) -> Vec<u8> {
     let enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
     let mut b = tar::Builder::new(enc);
     let header = |kind: tar::EntryType, mode: u32, size: u64| {
@@ -156,22 +204,22 @@ fn payload() -> Vec<u8> {
         h.set_mtime(0);
         h
     };
-    for item in ITEMS {
-        match *item {
+    for item in items {
+        match item {
             Item::Dir(p, mode) => {
-                let mut h = header(tar::EntryType::Directory, mode, 0);
+                let mut h = header(tar::EntryType::Directory, *mode, 0);
                 b.append_data(&mut h, &p[1..], std::io::empty()).unwrap();
             }
             Item::File(p, c, mode, _) => {
-                let mut h = header(tar::EntryType::Regular, mode, c.len() as u64);
-                b.append_data(&mut h, &p[1..], c).unwrap();
+                let mut h = header(tar::EntryType::Regular, *mode, c.len() as u64);
+                b.append_data(&mut h, &p[1..], c.as_slice()).unwrap();
             }
             Item::Link(p, target) => {
                 let mut h = header(tar::EntryType::Symlink, 0o777, 0);
                 b.append_link(&mut h, &p[1..], target).unwrap();
             }
             Item::Hard(p, target, _, mode) => {
-                let mut h = header(tar::EntryType::Link, mode, 0);
+                let mut h = header(tar::EntryType::Link, *mode, 0);
                 b.append_link(&mut h, &p[1..], &target[1..]).unwrap();
             }
         }
@@ -180,26 +228,27 @@ fn payload() -> Vec<u8> {
 }
 
 fn fixture() -> (RepoIndex, MapStore, Closure, pkg_sign::PublicKey) {
-    let files = ITEMS
+    let items = items();
+    let files = items
         .iter()
-        .map(|item| match *item {
+        .map(|item| match item {
             Item::Dir(p, mode) => FileEntry::Directory(DirectoryEntry {
-                path: p.into(),
-                mode,
+                path: p.clone(),
+                mode: *mode,
                 uid: 0,
                 gid: 0,
             }),
-            Item::File(p, c, mode, gid) => regular(p, c, mode, gid),
+            Item::File(p, c, mode, gid) => regular(p, c, *mode, *gid),
             Item::Link(p, target) => FileEntry::Symlink(SymlinkEntry {
-                path: p.into(),
-                target: target.into(),
+                path: p.clone(),
+                target: target.clone(),
                 uid: 0,
                 gid: 0,
             }),
-            Item::Hard(p, _, c, mode) => regular(p, c, mode, 0),
+            Item::Hard(p, _, c, mode) => regular(p, c, *mode, 0),
         })
         .collect();
-    let bytes = payload();
+    let bytes = payload(&items);
     let mut m = Manifest {
         meta: Default::default(),
         package: PackageHeader {
@@ -266,12 +315,18 @@ fn list(image: &Path) -> BTreeMap<String, Row> {
     );
     let mut rows = BTreeMap::new();
     for line in String::from_utf8(out.stdout).unwrap().lines() {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        if w.len() < 6 || !w[5].starts_with("squashfs-root") {
+        // Five fields, then the path, which may hold spaces, then an
+        // optional " -> target".
+        let w: Vec<&str> = line.split_whitespace().take(5).collect();
+        let Some(at) = line.find(" squashfs-root") else {
             continue;
-        }
+        };
+        let rest = &line[at + " squashfs-root".len()..];
+        let (path, target) = match rest.split_once(" -> ") {
+            Some((p, t)) => (p, Some(t.to_string())),
+            None => (rest, None),
+        };
         let (uid, gid) = w[1].split_once('/').unwrap();
-        let path = w[5].strip_prefix("squashfs-root").unwrap();
         rows.insert(
             if path.is_empty() {
                 "/".to_string()
@@ -283,7 +338,7 @@ fn list(image: &Path) -> BTreeMap<String, Row> {
                 uid: uid.parse().unwrap(),
                 gid: gid.parse().unwrap(),
                 time: format!("{} {}", w[3], w[4]),
-                target: (w.get(6) == Some(&"->")).then(|| w[7].to_string()),
+                target,
             },
         );
     }
@@ -584,4 +639,133 @@ fn a_finalize_failure_reaches_the_pipeline_as_a_backend_error() {
         }
         other => panic!("expected Backend, got {other:?}"),
     }
+}
+
+/// Every staged path, keyed `/`-rooted: kind, mode, owner, size and either
+/// the content digest or the link target.
+fn tree(root: &Path) -> BTreeMap<String, String> {
+    fn rec(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let rel = format!("/{}", p.strip_prefix(root).unwrap().display());
+            let what = if m.file_type().is_symlink() {
+                format!("link {}", std::fs::read_link(&p).unwrap().display())
+            } else if m.is_dir() {
+                rec(root, &p, out);
+                "dir".to_string()
+            } else {
+                format!(
+                    "file {} {}",
+                    m.len(),
+                    sha256_hex(&std::fs::read(&p).unwrap())
+                )
+            };
+            let mode = if m.file_type().is_symlink() {
+                0
+            } else {
+                m.mode() & 0o7777
+            };
+            out.insert(
+                rel,
+                format!(
+                    "{what} {mode:o} {}:{} nlink={}",
+                    m.uid(),
+                    m.gid(),
+                    m.nlink()
+                ),
+            );
+        }
+    }
+    let mut out = BTreeMap::new();
+    rec(root, root, &mut out);
+    out
+}
+
+/// What went in is what comes out: every path the staged tree holds, with
+/// its kind, mode, owner, bytes and link count, at the smallest and largest
+/// block sizes. Catches anything mksquashfs drops or rewrites -- an empty
+/// directory, a zero-length file, a long name, a name with a space, a file
+/// beneath a read-only directory, a dangling symlink.
+#[test]
+fn the_image_round_trips_the_staged_tree_at_every_block_size_edge() {
+    if !mksquashfs_available() {
+        eprintln!("skip: mksquashfs not present");
+        return;
+    }
+    if as_root("the_image_round_trips_the_staged_tree_at_every_block_size_edge").is_none() {
+        return;
+    }
+    for kib in [4u32, 1024] {
+        let t = tempfile::tempdir().unwrap();
+        let opts = SquashfsOptions {
+            compression: Compression::Zstd { level: Some(1) },
+            block_size: kib * 1024,
+        };
+        let (staging, out) = compose_fixture(t.path(), opts);
+        let x = t.path().join("x");
+        let st = Command::new("unsquashfs")
+            .args(["-q", "-d"])
+            .arg(&x)
+            .arg(&out.artifact)
+            .output()
+            .unwrap();
+        assert!(
+            st.status.success(),
+            "{}",
+            String::from_utf8_lossy(&st.stderr)
+        );
+
+        let (want, got) = (tree(&staging), tree(&x));
+        let only = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+            a.keys()
+                .filter(|k| !b.contains_key(*k))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            only(&want, &got),
+            Vec::<String>::new(),
+            "{kib} KiB: staged but not in the image"
+        );
+        assert_eq!(
+            only(&got, &want),
+            Vec::<String>::new(),
+            "{kib} KiB: in the image but never staged"
+        );
+        for (k, v) in &want {
+            assert_eq!(&got[k], v, "{kib} KiB: {k}");
+        }
+        for p in [
+            "/var/empty-dir",
+            "/usr/share/fixture/empty",
+            "/usr/share/fixture/big",
+            "/usr/share/ro/inside",
+        ] {
+            assert!(want.contains_key(p), "fixture lost {p}");
+        }
+        assert!(want.contains_key(&long_path()));
+        for e in walkdir_mtimes(&x) {
+            assert_eq!(
+                e.1,
+                IMAGE_EPOCH_SECS as i64,
+                "{kib} KiB: {} mtime",
+                e.0.display()
+            );
+        }
+    }
+}
+
+fn walkdir_mtimes(root: &Path) -> Vec<(PathBuf, i64)> {
+    let mut out = vec![(root.to_path_buf(), std::fs::metadata(root).unwrap().mtime())];
+    for e in std::fs::read_dir(root).unwrap() {
+        let p = e.unwrap().path();
+        let m = std::fs::symlink_metadata(&p).unwrap();
+        if m.is_dir() {
+            out.extend(walkdir_mtimes(&p));
+        } else {
+            out.push((p, m.mtime()));
+        }
+    }
+    out
 }
