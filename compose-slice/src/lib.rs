@@ -122,7 +122,7 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
-        self.prebake().map_err(Error::into_compose_core)
+        compose_core::prebake_staged(&self.staging_dir)
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
@@ -139,19 +139,6 @@ impl<'r, 's> Composer for SliceComposer<'r, 's> {
             artifact: self.output,
             triggers: TriggerResults::default(),
         })
-    }
-}
-
-impl<'r, 's> SliceComposer<'r, 's> {
-    fn prebake(&self) -> Result<TriggerResults, Error> {
-        // Logical install paths ("/usr/lib/..."), not staged paths --
-        // trigger rules match on the FHS path; triggers-runner roots
-        // execution at staging_dir in Prebake mode.
-        let changed: Vec<PathBuf> = walk_paths(&self.staging_dir)?
-            .iter()
-            .map(|rel| Path::new("/").join(rel))
-            .collect();
-        Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
     }
 }
 
