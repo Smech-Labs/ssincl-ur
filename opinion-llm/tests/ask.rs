@@ -79,8 +79,8 @@ fn exec_gets_system_schema_and_prompt_on_stdin_and_its_model_is_the_one_asked_fo
         (stdin.find("SYS").unwrap(), stdin.find("{\"type\":\"object\"}").unwrap(), stdin.find("the prompt").unwrap());
     assert!(sys < schema && schema < prompt, "{stdin}");
 
-    let bare = ask(&llm(Backend::Exec, cmd.clone(), None, 30), "S", "{}", "p").unwrap();
-    assert_eq!(bare.model, cmd, "with no --model the command is credited");
+    let bare = ask(&llm(Backend::Exec, format!("{cmd} --api-key sk-secret"), None, 30), "S", "{}", "p").unwrap();
+    assert_eq!(bare.model, "model", "with no --model only the program's name is credited");
 }
 
 #[test]

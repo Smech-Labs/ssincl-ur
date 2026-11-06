@@ -140,7 +140,10 @@ impl Llm {
             Backend::Exec => {
                 let text = String::from_utf8_lossy(&stdout);
                 let output = extract_json(&text).ok_or("reply carries no JSON object")?;
-                let model = self.model.clone().unwrap_or_else(|| argv.join(" "));
+                // Only the program's name: the arguments may carry a key or URL.
+                let model = self.model.clone().unwrap_or_else(|| {
+                    std::path::Path::new(&argv[0]).file_name().map_or_else(|| argv[0].clone(), |n| n.to_string_lossy().into_owned())
+                });
                 Ok(Reply { model, output, cost_usd: None })
             }
         }
