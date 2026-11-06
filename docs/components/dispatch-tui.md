@@ -150,7 +150,13 @@ a worker thread so the keyboard stays live.
   `v`, `f` and `s` step the selectors (retired key by root, publish age,
   no provenance, Buildroot floor, everything superseded), `+`/`-` the
   keep count and `b` the budget; `p` plans, `e` arms the eviction and `y`
-  runs it. Any settings key drops the plan on screen.
+  runs it. Any settings key drops the plan on screen. A plan made here
+  is one-shot. Below it, the tab shows the dispatcher's standing
+  policy for the selected repo and its most recent passes, read from
+  `retention.json` in the state directory: when each pass ran, how
+  many builds it evicted, what gc reaped, and any refusal. It also
+  shows whether the timer is on, off, or in dry run, and when the next
+  pass is due.
 - **Rollback (`ops/rollback.rs`, tab 8).** Takes a package in a
   registry's primary repo back to an earlier build, as one action: pick
   the repo, the package, then the build to return to from the builds the

@@ -106,6 +106,23 @@ impl Repo {
     /// a repo named in `from` (the cross-repo guard for that repo's plan).
     pub fn current_inputs(&self, from: &[&str]) -> Result<BTreeSet<String>, Error>;
 
+    // Free functions shared by dispatch-tui's retain and the dispatcher's
+    // retention timer, so both make the same plan.
+    /// The targets keys only roots before `before_root` enroll, from the
+    /// verified root chain under `meta`.
+    pub fn retired_targets_keys(meta: &Path, before_root: u64)
+        -> Result<BTreeSet<String>, Error>;
+    /// Every `others` repo's current_inputs naming `repo`, by its full
+    /// name or its short name after the first `-`.
+    pub fn protected_inputs(repo: &str, others: &[&Path])
+        -> Result<BTreeSet<String>, Error>;
+    /// `50G`, `500M`, `1T`, `200builds`.
+    pub fn parse_budget(s: &str) -> Result<Budget, Error>;
+    /// The timer's pass history (`retention.json`): read, append, keep
+    /// the newest 200 entries.
+    impl RetentionLog { fn read(path) -> Result<Self, Error>;
+                        fn append(path, entries) -> Result<(), Error>; }
+
     pub fn validate(&self) -> Result<ValidateReport, Error>;
     pub fn gc(&self, min_age: Duration) -> Result<GcStats, Error>;
     pub fn gc_with_source_retention(&self, min_age: Duration,

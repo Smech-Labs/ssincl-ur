@@ -375,6 +375,20 @@ Guards always hold, whatever the selectors say:
 
 A **budget** (bytes reclaimed, or builds) caps one pass, so a repo is cut down a little at a time. The reclaim reported is what the next gc would free: payloads every one of whose manifests is evicted or planned, minus the guarded ones.
 
+### One pass, or a standing policy
+
+A pass planned with `dispatch-tui retain` or on its tab 9 is **one-shot**. Its age cutoff becomes a fixed date when it is planned, it evicts once, and nothing of it is kept. The reclaim waits for a gc.
+
+A **standing policy** is the dispatcher's `[retention]` section (see [dispatcher.md](../components/dispatcher.md#repo-retention)). Each `[[retention.repo]]` entry names one repo and the same selectors, guards and budget. Its age is `older_than_days`, which is measured from the clock again on every pass. Once a day by default, the daemon makes one pass over each listed repo:
+
+1. gc, reaping what the previous pass evicted, since its `min_age` has passed;
+2. a plan under the guards above;
+3. eviction of that plan, up to the budget, signed with the repo's gated seed.
+
+The policy keeps applying for as long as it is configured. Builds age into it, are superseded into it, and each pass takes the oldest of them within the budget. Removing the entry stops it. Builds it has already evicted stay evicted until they are republished.
+
+The timer is off unless `enabled = true`. With `dry_run = true` it plans and gc-plans each repo but writes nothing. Each pass is appended to `retention.json` in the dispatcher's state directory: when it ran, the policy it applied, what it evicted, what gc reaped, and any refusal. Tab 9 shows that history below its plan. A pass is due when the newest entry in that file is older than the interval, so restarting the daemon does not cause extra passes.
+
 ### Not yet decided
 
 How long evicted metadata stays. For now it stays; the cost is roughly 2.2 GB of pkg-meta across both Sandcastle repos plus `archive.json` growth. A later horizon would batch-retract evicted entries, after which their records reap on the source windows above.

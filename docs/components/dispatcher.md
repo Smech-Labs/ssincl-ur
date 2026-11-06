@@ -651,8 +651,62 @@ Three drivers share one pure decision core (`plan_sweep`):
 
 Reclamation is intentionally narrow: it never touches the
 content-addressed fetch cache (`<state_dir>/cache/`, shared across
-jobs and cheap to keep) or any stage repo. Orphan stage-repo blob
-collection is the separate, still-deferred `stage-repo gc`.
+jobs and cheap to keep) or any stage repo. Repo payloads are reclaimed
+by the retention timer below.
+
+## Repo retention
+
+A standing payload-eviction policy for published stage repos
+([design/repo.md](../design/repo.md#one-pass-or-a-standing-policy)).
+It lives in an optional `[retention]` section (`RetentionConfig`) and
+is off by default:
+
+| Field              | Default | Meaning |
+| ------------------ | ------- | ------- |
+| `enabled`          | `false` | Master switch for the timer. |
+| `dry_run`          | `false` | Plan and gc-plan only; nothing is evicted or deleted. |
+| `interval_secs`    | `86400` | Time between passes. |
+| `gc_min_age_secs`  | `86400` | gc's `min_age` for each pass's reap. |
+
+One `[[retention.repo]]` per repo the timer manages:
+
+| Field                | Default | Meaning |
+| -------------------- | ------- | ------- |
+| `name`               | --      | A native, published topology repo. |
+| `signed_before_root` | unset   | Builds signed by a targets key only roots before `N` enroll. |
+| `older_than_days`    | unset   | Builds published more than this many days before the pass. |
+| `no_provenance`      | `false` | Builds with no provenance stub. |
+| `buildroot_below`    | unset   | Builds whose record names `Buildroot-<G>` with `G` below this. |
+| `superseded`         | `false` | With no selector: every superseded build past `keep`. |
+| `keep`               | `2`     | Superseded builds kept per name, the revert guarantee. |
+| `budget`             | `"50G"` | Per pass: `<N>M`, `<N>G`, `<N>T` or `<N>builds`. |
+
+`validate()` refuses an entry with no selector and no `superseded`, a
+budget that does not parse, a `signed_before_root` below 2, and the
+same repo named twice.
+
+The loop wakes every ten minutes and makes a pass when the newest
+entry in `<state_dir>/retention.json` is at least `interval_secs` old,
+so restarts do not add passes. A pass takes each entry in order, on a
+blocking thread. For each one it:
+
+1. resolves the repo against the live topology. It refuses a repo that
+   is unknown, a federated mirror, listed in `blessed-bases.list`, or
+   has no gated seed;
+2. runs `Repo::gc(gc_min_age_secs)`;
+3. plans with `repo_server::Repo::retention_plan`. The retired keys
+   come from `repo_server::retired_targets_keys`, and the cross-repo
+   guard from `repo_server::protected_inputs` over every other native
+   repo;
+4. runs `Repo::evict` with the repo's signer and the trust freshness
+   publication uses.
+
+A refusal or error skips that repo for the pass, is logged, and is
+recorded, and the pass moves on to the next entry. Each pass appends
+one entry per repo to `retention.json` (`repo_server::RetentionLog`,
+the last 200 entries) and one audit row per eviction (`subject
+"daemon"`, action `retention-evict`). The mirror push carries the
+deletions to the public server.
 
 ## Trust heartbeat
 
