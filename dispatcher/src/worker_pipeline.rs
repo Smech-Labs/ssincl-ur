@@ -3768,6 +3768,7 @@ mod tests {
             alerts: Default::default(),
             repro_tests: Default::default(),
             package_tests: Default::default(),
+            retention: Default::default(),
             converge: Default::default(),
             federation: Default::default(),
             compose: Default::default(),

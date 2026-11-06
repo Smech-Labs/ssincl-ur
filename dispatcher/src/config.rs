@@ -186,6 +186,10 @@ pub struct Config {
     /// may be omitted. See [`PackageTestsConfig`].
     #[serde(default)]
     pub package_tests: PackageTestsConfig,
+    /// The standing payload-eviction policy for published repos. Off unless
+    /// enabled; the section may be omitted. See [`RetentionConfig`].
+    #[serde(default)]
+    pub retention: RetentionConfig,
     /// Gated directory holding one `<repo-name>.seed` file per publishing
     /// stage repo -- the hex Ed25519 seed that repo signs with.
     ///
@@ -229,6 +233,7 @@ impl std::fmt::Debug for Config {
             alerts,
             repro_tests,
             package_tests,
+            retention,
             trust_key_dir,
         } = self;
         f.debug_struct("Config")
@@ -255,6 +260,7 @@ impl std::fmt::Debug for Config {
             .field("alerts", alerts)
             .field("repro_tests", repro_tests)
             .field("package_tests", package_tests)
+            .field("retention", retention)
             .field("trust_key_dir", trust_key_dir)
             .finish()
     }
@@ -953,6 +959,132 @@ impl PackageTestsConfig {
     }
 }
 
+/// docs/components/dispatcher.md, "Repo retention". The timer is off unless
+/// `enabled`; `dry_run` plans and gc-plans without writing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default = "default_retention_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default = "default_retention_interval_secs")]
+    pub gc_min_age_secs: u64,
+    #[serde(default, rename = "repo")]
+    pub repos: Vec<RetentionRepoConfig>,
+    /// Set by `load_config`: `blessed-bases.list` in the config directory.
+    #[serde(skip)]
+    pub blessed_list: Option<PathBuf>,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        RetentionConfig {
+            enabled: false,
+            dry_run: false,
+            interval_secs: default_retention_interval_secs(),
+            gc_min_age_secs: default_retention_interval_secs(),
+            repos: Vec::new(),
+            blessed_list: None,
+        }
+    }
+}
+
+/// One repo the timer manages: the selectors of `dispatch-tui retain`, with
+/// the age relative to each pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionRepoConfig {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_before_root: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_than_days: Option<u64>,
+    #[serde(default)]
+    pub no_provenance: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buildroot_below: Option<u32>,
+    #[serde(default)]
+    pub superseded: bool,
+    #[serde(default = "default_retention_keep")]
+    pub keep: usize,
+    #[serde(default = "default_retention_budget")]
+    pub budget: String,
+}
+
+impl RetentionRepoConfig {
+    fn selects(&self) -> bool {
+        self.signed_before_root.is_some()
+            || self.older_than_days.is_some()
+            || self.no_provenance
+            || self.buildroot_below.is_some()
+    }
+
+    /// The policy as one line, for the log and the TUI.
+    pub fn describe(&self) -> String {
+        let mut what = Vec::new();
+        if let Some(n) = self.signed_before_root {
+            what.push(format!("signed by a key only roots before {n} enroll"));
+        }
+        if let Some(d) = self.older_than_days {
+            what.push(format!("published over {d} days ago"));
+        }
+        if self.no_provenance {
+            what.push("no provenance".to_string());
+        }
+        if let Some(g) = self.buildroot_below {
+            what.push(format!("built below Buildroot-{g}"));
+        }
+        if what.is_empty() {
+            what.push("every superseded build".to_string());
+        }
+        format!("{}; keep {}, budget {} per pass", what.join(" and "), self.keep, self.budget)
+    }
+}
+
+impl RetentionConfig {
+    pub fn validate(&self) -> Result<(), Error> {
+        let bad = |message: String| Err(Error::ConfigInvalid { message: format!("[retention] {message}") });
+        if self.interval_secs == 0 {
+            return bad("interval_secs must be at least 1".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for r in &self.repos {
+            if !seen.insert(r.name.as_str()) {
+                return bad(format!("{} is named twice", r.name));
+            }
+            if !r.selects() && !r.superseded {
+                return bad(format!(
+                    "{}: name a selector (signed_before_root, older_than_days, no_provenance, \
+                     buildroot_below), or superseded = true",
+                    r.name
+                ));
+            }
+            if r.signed_before_root.is_some_and(|n| n < 2) {
+                return bad(format!("{}: signed_before_root must be at least 2", r.name));
+            }
+            if let Err(e) = repo_server::parse_budget(&r.budget) {
+                return bad(format!("{}: {e}", r.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_retention_interval_secs() -> u64 {
+    86_400
+}
+
+fn default_retention_keep() -> usize {
+    2
+}
+
+fn default_retention_budget() -> String {
+    "50G".to_string()
+}
+
 fn default_library_refresh_secs() -> u64 {
     300
 }
@@ -1195,6 +1327,7 @@ impl Config {
     pub fn validate(&self) -> Result<(), Error> {
         self.trust.validate()?;
         self.package_tests.validate()?;
+        self.retention.validate()?;
         validate_topology(&self.registries, &self.stage_repos)
     }
 
@@ -1897,6 +2030,7 @@ pub fn load_config(layout: &deploy_env::Layout) -> Result<Config, Error> {
     normalize_scratch_floor(&mut cfg.stage_repos, &scratch);
     cfg.compose.topology_drop_ins = crate::worker_compose::render_drop_ins(&cfg.stage_repos);
     cfg.compose.repos_dir_root = layout.state().join("compose-repos.d");
+    cfg.retention.blessed_list = Some(layout.config_file("blessed-bases.list"));
     cfg.validate()?;
     Ok(cfg)
 }
@@ -2001,6 +2135,7 @@ mod tests {
             alerts: Default::default(),
             repro_tests: Default::default(),
             package_tests: Default::default(),
+            retention: Default::default(),
             converge: ConvergeConfig::default(),
             compose: crate::config::ComposeConfig::default(),
             federation: FederationConfig::default(),

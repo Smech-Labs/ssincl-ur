@@ -205,6 +205,22 @@ sweep_interval_secs = 3600
 # max_secs = 3600
 # exclude = []
 
+# Repo retention (docs/components/dispatcher.md, "Repo retention"): a
+# standing payload-eviction policy, off by default. Once per interval_secs
+# the daemon runs gc on each listed repo, reaping what the last pass evicted,
+# then evicts the oldest builds its policy picks, within its budget. dry_run
+# plans and gc-plans only. Passes are logged to retention.json in the state
+# directory; dispatch-tui's tab 9 shows them. One [[retention.repo]] table
+# per repo: name, then any of signed_before_root, older_than_days,
+# no_provenance, buildroot_below, or superseded = true, plus keep (2) and
+# budget ("50G"), as dispatch-tui retain takes them.
+[retention]
+# enabled = false
+# dry_run = false
+# interval_secs = 86400
+# gc_min_age_secs = 86400
+# repo = []
+
 # dispatch-web's listener; the daemon ignores this section. Loopback by
 # default. To serve the LAN, bind a wider address and name the host names
 # browsers use (localhost, this machine's hostname and IP literals are

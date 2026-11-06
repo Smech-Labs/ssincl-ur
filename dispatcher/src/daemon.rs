@@ -385,6 +385,12 @@ impl Daemon {
             tokio::spawn(federation_gc_loop(self.config.clone()));
         }
 
+        tokio::spawn(retention_loop(
+            self.config.clone(),
+            self.app_state.topology.clone(),
+            self.app_state.store.clone(),
+        ));
+
         tokio::spawn(event_republish_loop(self.app_state.clone()));
 
         // The first refresh is the startup backfill, kept off the accept path.
@@ -679,6 +685,52 @@ async fn federation_gc_loop(config: Config) {
             }
             Ok(Err(e)) => eprintln!("federation-gc: sweep failed: {e}"),
             Err(e) => eprintln!("federation-gc: sweep task join error: {e}"),
+        }
+    }
+}
+
+/// The retention timer (docs/components/dispatcher.md, "Repo retention").
+/// The timer as configured is written on startup whether or not it is on, so
+/// the TUI never shows a stale one; a pass runs when the log's newest is an
+/// interval old, so a restart adds none.
+async fn retention_loop(
+    config: Config,
+    topology: crate::config::SharedTopology,
+    store: Arc<dyn crate::state::StateStore>,
+) {
+    let path = crate::retention::log_path(&config.state_dir);
+    let timer = crate::retention::timer(&config.retention);
+    let (p, t) = (path.clone(), timer.clone());
+    match tokio::task::spawn_blocking(move || repo_server::RetentionLog::record(&p, t, Vec::new())).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("retention: cannot write {}: {e}", path.display()),
+        Err(e) => eprintln!("retention: join error: {e}"),
+    }
+    if !config.retention.enabled || config.retention.repos.is_empty() {
+        return;
+    }
+    let mut interval = tokio::time::interval(crate::retention::WAKE);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let cfg = config_with_topology(&config, &topology);
+        let (p, t, store) = (path.clone(), timer.clone(), store.clone());
+        let outcome = tokio::task::spawn_blocking(move || {
+            let log = repo_server::RetentionLog::read(&p).unwrap_or_default();
+            let now = std::time::SystemTime::now();
+            let every = std::time::Duration::from_secs(cfg.retention.interval_secs);
+            if !crate::retention::due(&log, every, now) {
+                return Ok(());
+            }
+            let passes = crate::retention::run_pass(&cfg, now);
+            crate::retention::report(&passes, &*store);
+            repo_server::RetentionLog::record(&p, t, passes)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("retention: cannot record the pass: {e}"),
+            Err(e) => eprintln!("retention: pass task join error: {e}"),
         }
     }
 }

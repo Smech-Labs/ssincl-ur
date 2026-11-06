@@ -53,6 +53,7 @@ mod heartbeat;
 mod image_tests;
 mod repro_keep;
 mod repro_tests;
+mod retention;
 mod package_tests;
 mod layout;
 mod pin_reconcile;
@@ -98,8 +99,8 @@ pub use compositions::{
 pub use fixed_point::{Coord, Divergence, FixedPoint, compare, files_root};
 pub use round::{DispatcherRoundEnv, RoundEnv, RoundOutcome, StageProgress, run_round};
 pub use config::{
-    ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, PackageTestsConfig, RegistryConfig, SharedTopology,
-    StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
+    ComposeConfig, Config, GcConfig, IMAGE_SIGNING_KEY, PackageTestsConfig, RegistryConfig, RetentionConfig,
+    RetentionRepoConfig, SharedTopology, StageRepoConfig, StageRepoKind, Topology, WorkerMode, image_signing_seed, load_config,
     overlay_trust_keys, signing_key_path,
 };
 pub use pin_reconcile::{
@@ -111,6 +112,7 @@ pub use gc::{
     reap_work_dir_now, run_sweep,
 };
 pub use daemon::Daemon;
+pub use retention::{due as retention_due, run_pass as run_retention_pass};
 pub use package_tests::{Library, PackageTestsState};
 pub use error::Error;
 pub use layout::{LayoutControl, LayoutWriter};
