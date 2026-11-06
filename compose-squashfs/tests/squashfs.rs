@@ -563,8 +563,10 @@ fn a_special_file_in_staging_fails_the_trigger_walk() {
         &store,
     )
     .unwrap();
-    let e = c.run_triggers(TriggerMode::Prebake).unwrap_err();
-    assert!(e.to_string().contains("unsupported file type"), "{e}");
+    match c.run_triggers(TriggerMode::Prebake) {
+        Err(compose_core::Error::Staged { path, .. }) => assert_eq!(path, t.path().join("p")),
+        other => panic!("expected Staged, got {other:?}"),
+    }
 }
 
 #[test]

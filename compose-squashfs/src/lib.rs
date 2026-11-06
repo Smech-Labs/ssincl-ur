@@ -9,18 +9,15 @@ use compose_core::{Closure, Composer, CompositionOutput, TriggerMode, TriggerRes
 
 mod error;
 mod mksquashfs;
-mod walk;
 
 pub use error::Error;
 
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;
 
-/// What every inode timestamp and the superblock time are pinned to.
-/// Equal to compose-disk's `mtime::ROOT_EPOCH_SECS`, for the same reason.
-/// Must also equal the mtime triggers-runner pins prebake read paths to:
-/// fc-cache records those, and any other value leaves every cache stale.
-pub const IMAGE_EPOCH_SECS: u64 = 1;
+/// What every inode timestamp and the superblock time are pinned to: the
+/// epoch prebake dated the trigger inputs to, or fc-cache's caches go stale.
+pub const IMAGE_EPOCH_SECS: u64 = compose_core::STAGED_EPOCH_SECS;
 
 /// Oldest squashfs-tools whose mksquashfs has `-reproducible`,
 /// `-root-uid`/`-root-gid`/`-root-mode` and `-mkfs-time`/`-all-time`.
@@ -133,11 +130,7 @@ impl Composer for SquashfsComposer<'_, '_> {
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
-        let changed = walk::changed_paths(&self.staging_dir).map_err(Error::into_compose_core)?;
-        Ok(compose_core::run_prebake_triggers(
-            &self.staging_dir,
-            &changed,
-        ))
+        compose_core::prebake_staged(&self.staging_dir)
     }
 
     fn finalize(self) -> Result<CompositionOutput, compose_core::Error> {
@@ -167,33 +160,8 @@ pub fn build_squashfs(staging: &Path, output: &Path, opts: &SquashfsOptions) -> 
     mksquashfs::build_with(Path::new("mksquashfs"), staging, output, opts)
 }
 
-/// `p` with its deepest existing ancestor canonicalized and the rest applied
-/// lexically. Copied from compose-oci's private helper.
-fn resolved(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let comps: Vec<Component> = abs.components().collect();
-    for split in (0..=comps.len()).rev() {
-        let head: PathBuf = comps[..split].iter().collect();
-        let Ok(mut out) = head.canonicalize() else {
-            continue;
-        };
-        for c in &comps[split..] {
-            match c {
-                Component::ParentDir => {
-                    out.pop();
-                }
-                Component::Normal(n) => out.push(n),
-                _ => {}
-            }
-        }
-        return out;
-    }
-    abs
-}
-
 fn check_output_outside(staging: &Path, output: &Path) -> Result<(), Error> {
-    if resolved(output).starts_with(resolved(staging)) {
+    if compose_core::path_within(output, staging) {
         return Err(Error::OutputInsideStaging {
             output: output.into(),
             staging: staging.into(),
@@ -376,10 +344,5 @@ mod tests {
             &NoStore,
         );
         assert!(matches!(r, Err(Error::OutputInsideStaging { .. })));
-    }
-
-    #[test]
-    fn resolved_keeps_a_relative_path_absolute() {
-        assert!(resolved(Path::new("relative/x")).is_absolute());
     }
 }
