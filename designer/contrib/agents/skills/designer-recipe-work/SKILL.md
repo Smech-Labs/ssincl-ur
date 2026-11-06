@@ -262,8 +262,12 @@ original block and your closure.
    registry, and the package would promote into the wrong repo:
 
    ```
-   closure_create name=<account>-<topic>-<YYYYMMDD> registry=<registry> paused=true
+   closure_create name=<topic>-<YYYYMMDD> registry=<registry> paused=true
    ```
+
+   Name it for the work (`ntfs-3g-drop-merged-patches-20261105`), never
+   with your account or agent name in front: the closure row already
+   records `created_by`.
 
    To rebuild a canonical recipe unchanged (to test a fix elsewhere, or
    after a dependency changed), skip to step 7 after

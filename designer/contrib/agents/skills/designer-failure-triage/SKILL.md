@@ -136,7 +136,7 @@ Each prompt carries, self-contained:
 - package, target version, registry, the blocked target id and last
   attempt id, and the error lines you already read;
 - your classification and anything you already established;
-- its closure: `closure_create name=<account>-<pkg>-<version>-<YYYYMMDD>
+- its closure: `closure_create name=<pkg>-<version>-<YYYYMMDD>
   registry=<registry> paused=true`;
 - the loop: stage, `recipe_lint` until clean, `candidate_submit`,
   verify the landed files, `closure_resume`, follow the build, iterate
