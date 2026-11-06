@@ -282,3 +282,121 @@ fn a_dry_run_writes_nothing() {
     assert!(!f.path("appliance-root.squashfs").exists());
     assert!(!f.path("appliance-root.staging").exists());
 }
+
+/// Exactly the invocation the dispatcher's compose worker makes: stdout is
+/// nothing but JSON documents, the plan then the result, and the result
+/// names the artifact and the closure it was composed from.
+#[test]
+fn the_dispatcher_invocation_gets_a_plan_and_a_result_and_nothing_else() {
+    if !mksquashfs_available() {
+        eprintln!("skip: mksquashfs not present");
+        return;
+    }
+    let f = Fixture::new();
+    let desc = f.descriptor("");
+    let image = f.path("staging/appliance-root.squashfs");
+    let out = f.pkg(&[
+        &format!("--composition={}", desc.display()),
+        &format!("--output={}", image.display()),
+        "--json",
+        "--sbom=spdx,cyclonedx",
+        "--licenses",
+    ]);
+    ok(&out);
+    let docs: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|e| {
+            panic!(
+                "stdout is not only JSON ({e}):\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        });
+    assert_eq!(docs.len(), 2, "{docs:#?}");
+    assert_eq!(docs[0]["kind"], "compose-plan");
+    assert_eq!(docs[1]["kind"], "compose-result");
+    assert_eq!(docs[1]["ok"], true);
+    assert_eq!(docs[1]["output"], image.display().to_string());
+    assert_eq!(docs[1]["install"], docs[0]["install"]);
+    assert_eq!(docs[1]["install"][0]["name"], "hello");
+    for side in ["spdx.json", "cdx.json", "licenses.json"] {
+        assert!(
+            f.path(&format!("staging/appliance-root.squashfs.{side}"))
+                .is_file(),
+            "{side}"
+        );
+    }
+    assert!(f.path("staging/appliance-root.staging").is_dir());
+}
+
+/// The image and every sidecar, composed twice from the same descriptor, are
+/// the same bytes: the backend's own determinism carried through pkg's
+/// resolve, staging, user namespace and reports.
+#[test]
+fn a_squashfs_composition_and_its_sidecars_are_byte_reproducible() {
+    if !mksquashfs_available() {
+        eprintln!("skip: mksquashfs not present");
+        return;
+    }
+    let f = Fixture::new();
+    let desc = f.descriptor("[squashfs]\ncompression = \"xz\"\n");
+    let names = [
+        "appliance-root.squashfs",
+        "appliance-root.squashfs.spdx.json",
+        "appliance-root.squashfs.cdx.json",
+        "appliance-root.squashfs.licenses.json",
+    ];
+    let compose = || {
+        ok(&f.pkg(&[
+            &format!("--composition={}", desc.display()),
+            "--sbom=spdx,cyclonedx",
+            "--licenses",
+        ]));
+        names.map(|n| std::fs::read(f.path(n)).unwrap())
+    };
+    let first = compose();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = compose();
+    for (i, n) in names.iter().enumerate() {
+        assert!(first[i] == second[i], "{n} differs between two composes");
+    }
+}
+
+/// A relative descriptor path used to stage relatively too, and the prebake
+/// sandbox refuses a relative sysroot per trigger, silently: an image with no
+/// /etc/passwd. The output must come out absolute.
+#[test]
+fn a_relative_descriptor_path_composes_to_an_absolute_output() {
+    if !mksquashfs_available() {
+        eprintln!("skip: mksquashfs not present");
+        return;
+    }
+    let f = Fixture::new();
+    f.descriptor("");
+    let mut cmd = Command::new(pkg_bin());
+    cmd.current_dir(f.path(""))
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .arg("--config")
+        .arg(support::empty_config())
+        .args([
+            "--repo",
+            "repo",
+            "compose",
+            "--composition=composition.toml",
+        ]);
+    for k in &f.keys {
+        cmd.args(["--trust-key", k]);
+    }
+    let out = cmd.output().unwrap();
+    ok(&out);
+    let want = format!(
+        "composed squashfs: {}",
+        f.path("appliance-root.squashfs").display()
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(&want),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
