@@ -350,14 +350,101 @@ store overlaid on the repos the descriptor names.
   dispatcher's GC sweep prunes the results of builds a closure reap took
   away. See [`image-testing.md`](image-testing.md), "Closure images".
 
+## Registry view
+
+The download tree -- the promoted builds, laid out as
+`<stream>/<composition>/<arch>/<version>/` and shipped to the download
+server as plain files -- carries a read-only view of its OCI layouts in the
+shape of the OCI distribution spec's pull API. `podman pull` and
+`docker pull` work against it, and the server still runs no code: every
+response is a static file, and promotion writes them.
+
+```console
+$ podman pull download.ur.foo-projects.org/sandcastle/container-base:2026.11.1
+$ podman pull download.ur.foo-projects.org/sandcastle/container-base@sha256:<digest>
+```
+
+- **Names.** The repository is `<stream>/<composition>` with the stream
+  lowercased, since a registry name cannot hold capitals. The arch is not
+  in the name.
+- **Tags.** Every promoted version is a tag, and `latest` is the highest
+  version, compared as three integers as everywhere else. A version
+  promoted for one arch tags that arch's image manifest itself, so the
+  tag resolves to the digest the Download page lists. A version promoted
+  for more than one arch tags a generated image index with one entry per
+  arch, and a client picks its own.
+- **Referrers.** Every manifest has a referrers response, empty or not,
+  listing the artifact manifests (SBOM, signature) whose `subject` it is,
+  as the layout's `index.json` records them. Filtering by `artifactType` is
+  left to the client, which the spec allows when the response does not say
+  it filtered.
+- **Nothing new to trust.** Each blob and manifest served is a file a signed
+  `image.json` lists at that digest; promotion links only those. The
+  generated files -- tags, the multi-arch index, referrers -- are derived
+  from them and carry no claim of their own. What a reader checks is
+  unchanged: the manifest digest, against `image.json` or the Download page.
+
+The view lives in the download tree under `v2/`:
+
+```
+v2 -> v2.<hash>/                          swapped by rename
+v2.<hash>/<stream>/<composition>/
+  manifests/<tag>.oim | .oii              image manifest | image index
+  manifests/sha256:<hex>.oim | .oii       the same, by digest
+  blobs/sha256:<hex>                      link into a version's layout
+  referrers/sha256:<hex>.oii              image index of referrers
+  tags/list                               {"name", "tags"}
+```
+
+The extension carries the media type, which a client reads from
+`Content-Type` and not from the body; a static server can only know it from
+the path. Links are relative and stay inside the tree, so the tree ships as
+it is.
+
+Promotion rebuilds the whole view from the tree on every run, never by
+adding to it, so a version removed from the tree leaves the view with the
+next promotion or reindex. The new view is written beside the old under its
+content hash, and the `v2` link is swapped onto it by rename: a reader
+mid-pull keeps the old one until the next request, and a mirror that holds
+deletions for a grace period keeps it longer.
+
+Served with one block beside the existing ones, where `<image-root>` is the
+directory served as `/image/`:
+
+```nginx
+location = /v2/ {
+    default_type application/json;
+    return 200 '{}';
+}
+location ~ ^/v2/(?<repo>[a-z0-9._/-]+)/manifests/(?<ref>[A-Za-z0-9_.:-]+)$ {
+    root <image-root>;
+    types { application/vnd.oci.image.manifest.v1+json oim;
+            application/vnd.oci.image.index.v1+json    oii; }
+    try_files /v2/$repo/manifests/$ref.oim /v2/$repo/manifests/$ref.oii =404;
+}
+location ~ ^/v2/(?<repo>[a-z0-9._/-]+)/referrers/(?<ref>sha256:[0-9a-f]{64})$ {
+    root <image-root>;
+    types { application/vnd.oci.image.index.v1+json oii; }
+    try_files /v2/$repo/referrers/$ref.oii =404;
+}
+location ~ ^/v2/[a-z0-9._/-]+/tags/list$ {
+    root <image-root>;
+    default_type application/json;
+}
+location /v2/ {
+    root <image-root>;
+    default_type application/octet-stream;
+}
+```
+
+The API has to sit at the root of a host: a registry name cannot carry a
+path prefix, so the view is `/v2/` and not `/image/v2/`.
+
 ## What is deliberately not here
 
-- **An OCI distribution endpoint.** The store holds OCI image-layout
-  directories, which is the shape a registry client pushes *from*, not a
-  registry. `podman pull` does not work against it; reaching an image means
-  `skopeo copy oci:...` or reading the layout directly. A read-only `/v2/`
-  surface over this store is a natural next step and does not change the
-  layout.
+- **A writable registry.** The registry view above is pull-only. There is
+  no push, no `_catalog`, no authentication and no upload session; an
+  image reaches the download tree by promotion and no other way.
 - **Mirroring and promotion.** Moving an artifact from one store to
   another, the composition-side peer of stage-to-release, is `promotion.md`
   when it is written.
