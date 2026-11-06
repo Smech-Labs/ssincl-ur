@@ -8,7 +8,11 @@ use std::collections::BTreeSet;
 use sha2::{Digest, Sha256};
 
 mod cyclonedx;
+mod sign;
 mod spdx;
+
+pub use pkg_sign::{PrivateKey, PublicKey};
+pub use sign::{key_id, sign, signing_input, verify, SignatureError};
 
 /// Which serializer to render with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +35,26 @@ impl Format {
             "spdx" => Some(Format::Spdx),
             "cyclonedx" | "cdx" => Some(Format::CycloneDx),
             _ => None,
+        }
+    }
+
+    /// The media type the signature binds the document to.
+    pub fn payload_type(self) -> &'static str {
+        match self {
+            Format::Spdx => "application/spdx+json",
+            Format::CycloneDx => "application/vnd.cyclonedx+json",
+        }
+    }
+
+    /// Which format a rendered document is, read from its own header.
+    pub fn detect(body: &[u8]) -> Option<Format> {
+        let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+        if v.get("spdxVersion").is_some_and(serde_json::Value::is_string) {
+            Some(Format::Spdx)
+        } else if v.get("bomFormat").and_then(serde_json::Value::as_str) == Some("CycloneDX") {
+            Some(Format::CycloneDx)
+        } else {
+            None
         }
     }
 
@@ -182,6 +206,9 @@ pub struct Document {
     pub created: i64,
     pub tool: Tool,
     pub generation: Generation,
+    /// The subject's revision, rising each time its SBOM changes; `None` when
+    /// the caller has no counter. Outside the content hash, like the clock.
+    pub version: Option<u64>,
     pub components: Vec<Component>,
 }
 
@@ -365,6 +392,7 @@ mod tests {
             created: 0,
             tool: Tool { name: "pkg".into(), version: "0.0.0".into() },
             generation: Generation::FromManifests,
+            version: None,
             components,
         }
     }
@@ -453,10 +481,45 @@ mod tests {
         let mut b = a.clone();
         b.created = 1_700_000_000;
         b.tool.version = "9".into();
+        b.version = Some(42);
         assert_eq!(a.content_hash(), b.content_hash());
         // But not the components.
         a.components.push(component("b", "bin"));
         assert_ne!(a.content_hash(), b.content_hash());
+    }
+
+    #[test]
+    fn a_rendered_document_names_its_own_format() {
+        let doc = document(vec![component("a", "bin")]);
+        for f in [Format::Spdx, Format::CycloneDx] {
+            assert_eq!(Format::detect(f.render(&doc).as_bytes()), Some(f));
+        }
+        assert_eq!(Format::detect(br#"{"spdxVersion":2}"#), None);
+        assert_eq!(Format::detect(br#"{"bomFormat":"SWID"}"#), None);
+        assert_eq!(Format::detect(b"["), None);
+    }
+
+    #[test]
+    fn the_sbom_version_reaches_both_formats() {
+        let mut doc = document(vec![component("a", "bin")]);
+        let spdx = |d: &Document| -> serde_json::Value {
+            serde_json::from_str(&Format::Spdx.render(d)).unwrap()
+        };
+        let cdx = |d: &Document| -> serde_json::Value {
+            serde_json::from_str(&Format::CycloneDx.render(d)).unwrap()
+        };
+        assert_eq!(spdx(&doc)["packages"][0]["versionInfo"], "NOASSERTION");
+        assert_eq!(cdx(&doc)["version"], 1);
+        let before = (spdx(&doc)["documentNamespace"].clone(), cdx(&doc)["serialNumber"].clone());
+        doc.version = Some(17);
+        assert_eq!(spdx(&doc)["packages"][0]["versionInfo"], "17");
+        assert!(spdx(&doc)["creationInfo"]["comment"]
+            .as_str()
+            .unwrap()
+            .ends_with("; sbom version: 17"));
+        assert_eq!(cdx(&doc)["version"], 17);
+        // A newer revision of the same set is the same document, later.
+        assert_eq!(before, (spdx(&doc)["documentNamespace"].clone(), cdx(&doc)["serialNumber"].clone()));
     }
 
     fn pair() -> Document {

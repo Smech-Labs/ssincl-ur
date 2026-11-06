@@ -3721,6 +3721,7 @@ name = "sbom-core"
 version = "0.0.0"
 dependencies = [
  "hex",
+ "pkg-sign",
  "proptest",
  "serde_json",
  "sha2",

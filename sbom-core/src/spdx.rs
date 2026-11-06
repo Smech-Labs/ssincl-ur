@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::{Document, Generation};
+use crate::Document;
 
 const SUBJECT_ID: &str = "SPDXRef-Subject";
 
@@ -13,7 +13,8 @@ pub fn render(doc: &Document) -> String {
     packages.push(json!({
         "SPDXID": SUBJECT_ID,
         "name": doc.name,
-        "versionInfo": "NOASSERTION",
+        // SPDX 2.3 has no document version; the subject's revision is the SBOM's.
+        "versionInfo": doc.version.map_or_else(|| "NOASSERTION".to_string(), |v| v.to_string()),
         "downloadLocation": "NOASSERTION",
         "filesAnalyzed": false,
         "supplier": "Organization: Ur Project",
@@ -109,7 +110,7 @@ pub fn render(doc: &Document) -> String {
                 format!("Tool: {}-{}", doc.tool.name, doc.tool.version),
                 "Organization: Ur Project",
             ],
-            "comment": generation_comment(doc.generation),
+            "comment": creation_comment(doc),
         },
         "packages": packages,
         "relationships": relationships,
@@ -122,8 +123,12 @@ pub fn render(doc: &Document) -> String {
     serde_json::to_string_pretty(&root).expect("json")
 }
 
-fn generation_comment(g: Generation) -> String {
-    format!("generation context: {}", g.describe())
+fn creation_comment(doc: &Document) -> String {
+    let g = format!("generation context: {}", doc.generation.describe());
+    match doc.version {
+        Some(v) => format!("{g}; sbom version: {v}"),
+        None => g,
+    }
 }
 
 #[cfg(test)]

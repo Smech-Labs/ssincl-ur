@@ -13,6 +13,7 @@ description = "Projection of Ur Project package facts into SPDX and CycloneDX SB
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+pkg-sign = { path = "../pkg-sign" }
 
 [dev-dependencies]
 proptest = "1"

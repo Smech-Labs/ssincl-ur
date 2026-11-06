@@ -27,6 +27,7 @@ fn doc() -> Document {
         created: 1_700_000_000,
         tool: Tool { name: "pkg".into(), version: "0.0.38".into() },
         generation: Generation::FromManifests,
+        version: None,
         components: vec![
             openssl,
             component("tzdata", "data", "LicenseRef-public-domain"),

@@ -62,7 +62,9 @@ pub fn render(doc: &Document) -> String {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
         "serialNumber": format!("urn:uuid:{}", crate::uuid_from_hash(&doc.content_hash())),
-        "version": 1,
+        // A new serialNumber starts at 1; a re-render of the same set later in
+        // the subject's history keeps the serial and carries the newer revision.
+        "version": doc.version.unwrap_or(1),
         "metadata": {
             "timestamp": crate::rfc3339(doc.created),
             "tools": {

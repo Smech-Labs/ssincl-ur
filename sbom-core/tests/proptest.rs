@@ -37,14 +37,22 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
 fn document() -> impl Strategy<Value = Document> {
     (1usize..6)
         .prop_flat_map(|n| {
-            (prop::collection::vec(component(n), n), text(), any::<i64>(), text(), any::<bool>())
+            (
+                prop::collection::vec(component(n), n),
+                text(),
+                any::<i64>(),
+                text(),
+                any::<bool>(),
+                any::<Option<u64>>(),
+            )
         })
-        .prop_map(|(components, name, created, kind, installed)| Document {
+        .prop_map(|(components, name, created, kind, installed, version)| Document {
             subject: if installed { Subject::InstalledSystem } else { Subject::Composition { kind } },
             name,
             created,
             tool: Tool { name: "pkg".into(), version: "0".into() },
             generation: Generation::FromManifests,
+            version,
             components,
         })
 }

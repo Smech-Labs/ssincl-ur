@@ -14,7 +14,8 @@ FromManifests generation only.
 
 ## Position in architecture
 
-- **Depends on:** `serde_json`, `sha2`, `hex`. No I/O, no unsafe code.
+- **Depends on:** `pkg-sign` (Ed25519), `serde_json`, `sha2`, `hex`. No
+  I/O, no unsafe code.
 - **Depended on by:** `pkg-cli` (`pkg sbom` for the installed system,
   `pkg compose --sbom` for a composed artifact), `pkg-state` (uses
   `source_date_epoch` and `rfc3339` for history timestamps).
@@ -26,6 +27,8 @@ pub enum Format { Spdx, CycloneDx }
 impl Format {
     pub fn parse(s: &str) -> Option<Format>;       // "spdx" | "cyclonedx" | "cdx", any case
     pub fn extension(self) -> &'static str;        // "spdx.json" | "cdx.json"
+    pub fn payload_type(self) -> &'static str;     // the media type a signature binds
+    pub fn detect(body: &[u8]) -> Option<Format>;  // from the document's own header
     pub fn render(self, doc: &Document) -> String; // pretty JSON
 }
 
@@ -35,6 +38,7 @@ pub struct Document {
     pub created: i64,            // epoch seconds from the caller, never the clock
     pub tool: Tool,              // { name, version } of the writer
     pub generation: Generation,  // FromManifests
+    pub version: Option<u64>,    // the subject's revision; outside the content hash
     pub components: Vec<Component>,
 }
 impl Document { pub fn canonicalize(&mut self); }
@@ -48,6 +52,13 @@ pub struct Component {
     pub homepage: String,      // [meta], empty when unset
     pub depends_on: Vec<usize>, // indices into Document::components
 }
+
+pub fn signing_input(format: Format, body: &[u8]) -> Vec<u8>; // DSSE PAE
+pub fn sign(format: Format, body: &[u8], key: &PrivateKey) -> String; // "ed25519 <key id> <hex>\n"
+pub fn verify(body: &[u8], sidecar: &str, trusted: &[PublicKey])
+    -> Result<PublicKey, SignatureError>;
+pub fn key_id(key: &PublicKey) -> String;   // first 16 hex of SHA-256 over the key
+pub use pkg_sign::{PrivateKey, PublicKey};
 
 pub fn source_date_epoch() -> Option<i64>;  // SOURCE_DATE_EPOCH, if it parses
 pub fn rfc3339(epoch_secs: i64) -> String;  // UTC, "YYYY-MM-DDTHH:MM:SSZ"
@@ -69,7 +80,14 @@ pub fn rfc3339(epoch_secs: i64) -> String;  // UTC, "YYYY-MM-DDTHH:MM:SSZ"
   the CycloneDX `serialNumber` (a version-8 UUID) derive from a content
   hash of the subject, name, tool name, generation and every component
   fact, not from the clock or the tool version, so recomposing the same
-  set keeps its id. `created` is the caller's value.
+  set keeps its id. `created` is the caller's value. `version` stays out
+  of the hash too: CycloneDX `version` (1 when `None`), SPDX subject
+  `versionInfo` (`NOASSERTION` when `None`) and the creation comment.
+- **Signature.** Ed25519 over the DSSE pre-authentication encoding of the
+  rendered bytes under the format's media type, so the detached `.sig` and
+  a DSSE envelope carry one signature and a signature cannot cross formats.
+  `verify` detects the format from the body and accepts only a key the
+  caller trusts.
 - **Unknowns are explicit.** SPDX `downloadLocation`, `originator`,
   `licenseConcluded` and `copyrightText` are `NOASSERTION`; an empty
   license is `NOASSERTION` in SPDX and omitted in CycloneDX.
