@@ -617,3 +617,15 @@ fn random_histories_plan_what_gc_then_frees() {
         }
     }
 }
+
+#[test]
+fn protected_inputs_match_the_full_or_short_name_across_repos() {
+    let (a, b, c) = (Fixture::new(), Fixture::new(), Fixture::new());
+    a.publish("app", "1", 1, NEW_KEY, &[("bin", b"app-1")], &[("app", "1", 1)]);
+    a.attest(("app", "1", 1), &["bin"], 1, "Sandcastle-Base", &[("Sandcastle-Base", "full")]);
+    b.publish("lib", "1", 1, NEW_KEY, &[("bin", b"lib-1")], &[("lib", "1", 1)]);
+    b.attest(("lib", "1", 1), &["bin"], 1, "Base", &[("Base", "short"), ("Other", "no")]);
+    let gone = c.root().join("never-published");
+    let got = repo_server::protected_inputs("Sandcastle-Base", &[a.root(), b.root(), gone.as_path()]).unwrap();
+    assert_eq!(got, ["full".to_string(), "short".to_string()].into());
+}

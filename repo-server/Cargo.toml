@@ -15,6 +15,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+serde = { workspace = true }
 rustix = { version = "1", features = ["fs"] }
 repo-layout = { path = "../repo-layout" }
 pkg-format = { path = "../pkg-format" }

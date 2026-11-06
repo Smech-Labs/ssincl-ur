@@ -81,6 +81,9 @@ pub enum Error {
 
     #[error("root refused: {message}")]
     RootRefused { message: String },
+
+    #[error("retention refused: {message}")]
+    RetentionRefused { message: String },
 }
 
 impl Error {

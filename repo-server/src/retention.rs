@@ -497,3 +497,191 @@ mod tests {
         assert_eq!(buildroot_generation("Buildroot-x.1"), None);
     }
 }
+
+/// What one pass may take: bytes the next gc frees, or builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Budget {
+    Bytes(u64),
+    Builds(usize),
+}
+
+impl Budget {
+    /// The `(budget_bytes, budget_builds)` pair of a [`RetentionPolicy`].
+    pub fn split(self) -> (Option<u64>, Option<usize>) {
+        match self {
+            Budget::Bytes(b) => (Some(b), None),
+            Budget::Builds(n) => (None, Some(n)),
+        }
+    }
+}
+
+/// `50G`, `500M`, `1T`, or `200builds`.
+pub fn parse_budget(s: &str) -> Result<Budget, Error> {
+    let bad = || Error::RetentionRefused {
+        message: format!("'{s}' is not a budget: use <N>M, <N>G, <N>T or <N>builds"),
+    };
+    if let Some(n) = s.strip_suffix("builds") {
+        let n: usize = n.parse().map_err(|_| bad())?;
+        return if n == 0 { Err(bad()) } else { Ok(Budget::Builds(n)) };
+    }
+    let (n, shift) = match s.char_indices().last() {
+        Some((i, 'M')) => (&s[..i], 20),
+        Some((i, 'G')) => (&s[..i], 30),
+        Some((i, 'T')) => (&s[..i], 40),
+        _ => return Err(bad()),
+    };
+    let n: u64 = n.parse().map_err(|_| bad())?;
+    match n.checked_mul(1 << shift) {
+        Some(b) if b > 0 => Ok(Budget::Bytes(b)),
+        _ => Err(bad()),
+    }
+}
+
+/// Targets keys roots before `before_root` enroll and no root from it on
+/// does: the keys a client anchored at `before_root` already refuses. The
+/// chain under `meta` is verified hop by hop, as a client walks it.
+pub fn retired_targets_keys(meta: &Path, before_root: u64) -> Result<BTreeSet<String>, Error> {
+    let refused = |message: String| Error::RetentionRefused { message };
+    let mut enrolled: Vec<Vec<String>> = Vec::new();
+    let mut trusted: Option<pkg_tuf::Root> = None;
+    for n in 1u64.. {
+        let path = meta.join(format!("{n}.root.json"));
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let root = pkg_tuf::verify_root(&bytes, trusted.as_ref())
+            .map_err(|e| refused(format!("{n}.root.json did not verify: {e}")))?;
+        if root.version != n {
+            return Err(refused(format!("{n}.root.json declares version {}", root.version)));
+        }
+        enrolled.push(targets_keys(&root));
+        trusted = Some(root);
+    }
+    let cut = usize::try_from(before_root.saturating_sub(1)).unwrap_or(usize::MAX);
+    if before_root < 2 || cut >= enrolled.len() {
+        return Err(refused(format!(
+            "signed before root {before_root}: the repo has roots 1 to {}, so it must be 2 to {}",
+            enrolled.len(),
+            enrolled.len()
+        )));
+    }
+    let live: BTreeSet<&String> = enrolled[cut..].iter().flatten().collect();
+    let keys: BTreeSet<String> =
+        enrolled[..cut].iter().flatten().filter(|k| !live.contains(k)).cloned().collect();
+    if keys.is_empty() {
+        return Err(refused(format!(
+            "every targets key roots before {before_root} enroll is still enrolled from \
+             {before_root} on; nothing is signed by a retired key"
+        )));
+    }
+    Ok(keys)
+}
+
+fn targets_keys(root: &pkg_tuf::Root) -> Vec<String> {
+    let Ok(role) = root.role(pkg_tuf::RoleName::Targets) else {
+        return Vec::new();
+    };
+    role.keyids
+        .iter()
+        .filter_map(|id| root.keys.get(id))
+        .filter(|k| k.keytype == "ed25519")
+        .map(|k| k.keyval.public.to_ascii_lowercase())
+        .collect()
+}
+
+/// The payload shas the current builds of every repo in `others` take as
+/// inputs from `repo`. A record names a repo by its topology name, or by its
+/// pre-stream short name, the part after the first `-`.
+pub fn protected_inputs(repo: &str, others: &[&Path]) -> Result<BTreeSet<String>, Error> {
+    let mut names = vec![repo];
+    if let Some((_, short)) = repo.split_once('-') {
+        names.push(short);
+    }
+    let mut out = BTreeSet::new();
+    for root in others.iter().filter(|r| r.exists()) {
+        out.extend(Repo::open(root)?.current_inputs(&names)?);
+    }
+    Ok(out)
+}
+
+/// Entries `RetentionLog::append` keeps, newest last.
+pub const RETENTION_LOG_KEEP: usize = 200;
+
+/// The dispatcher's retention timer as configured, and its passes:
+/// `retention.json` in the dispatcher's state directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetentionLog {
+    #[serde(default)]
+    pub timer: RetentionTimer,
+    /// Oldest first.
+    #[serde(default)]
+    pub passes: Vec<RetentionPass>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetentionTimer {
+    pub enabled: bool,
+    pub dry_run: bool,
+    pub interval_secs: u64,
+    /// Repo name and its policy, as one line.
+    #[serde(default)]
+    pub policies: Vec<(String, String)>,
+}
+
+/// One repo in one pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RetentionPass {
+    pub repo: String,
+    /// RFC 3339 UTC.
+    pub at: String,
+    pub dry_run: bool,
+    pub policy: String,
+    /// Planned, or with `dry_run` false, evicted.
+    pub builds: usize,
+    pub evicted_keys: usize,
+    /// What the next gc frees for the planned builds.
+    pub frees_bytes: u64,
+    pub over_budget: usize,
+    pub already_evicted: usize,
+    /// Reaped, or with `dry_run`, what gc would reap.
+    pub gc_blobs: usize,
+    pub gc_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl RetentionLog {
+    /// An absent file is an empty log.
+    pub fn read(path: &Path) -> Result<RetentionLog, Error> {
+        match std::fs::read(path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::RetentionRefused {
+                message: format!("{}: {e}", path.display()),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RetentionLog::default()),
+            Err(source) => Err(Error::Io { path: path.to_path_buf(), source }),
+        }
+    }
+
+    /// The newest pass's time for `repo`, if any.
+    pub fn last(&self, repo: &str) -> Option<&RetentionPass> {
+        self.passes.iter().rev().find(|p| p.repo == repo)
+    }
+
+    /// Replace the timer, add `passes`, keep the newest entries, and write
+    /// the file through a rename.
+    pub fn record(path: &Path, timer: RetentionTimer, passes: Vec<RetentionPass>) -> Result<(), Error> {
+        let mut log = RetentionLog::read(path).unwrap_or_default();
+        log.timer = timer;
+        log.passes.extend(passes);
+        let drop = log.passes.len().saturating_sub(RETENTION_LOG_KEEP);
+        log.passes.drain(..drop);
+        let bytes = serde_json::to_vec_pretty(&log).map_err(|e| Error::RetentionRefused {
+            message: format!("{}: {e}", path.display()),
+        })?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes).map_err(|source| Error::Io { path: tmp.clone(), source })?;
+        std::fs::rename(&tmp, path).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+    }
+}
