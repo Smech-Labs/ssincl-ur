@@ -263,8 +263,9 @@ pkg compose squashfs --output PATH --closure SPEC... --trust-key HEX...
   compose through the existing `clear_staging`, so a smaller closure
   never inherits the files of a larger one and a tree with mounts
   under it is refused. The staging tree is left in place afterwards.
-  Do **not** copy `pkg compose slice`'s handling, where `--output`
-  names the staging directory and the image lands beside it.
+  (`pkg compose slice` once took `--output` as the staging directory
+  and wrote the image beside it, so a descriptor's `<name>.erofs`
+  became `<name>.erofs.erofs`; it now stages the same way.)
 - SBOM and licence sidecars go through `sbom::emit_sidecars` with kind
   `"squashfs"`. `--json` output and `print_result` work as for the
   other subcommands.

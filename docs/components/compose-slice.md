@@ -42,6 +42,14 @@ pub fn open<'r, 's>(
     store: &'s dyn PayloadStore,
 ) -> Result<SliceComposer<'r, 's>, Error>;
 
+pub fn open_at<'r, 's>(
+    staging_dir: &Path,
+    output: &Path,
+    mode: SliceMode,
+    repo: &'r RepoIndex,
+    store: &'s dyn PayloadStore,
+) -> Result<SliceComposer<'r, 's>, Error>;
+
 impl<'r, 's> Composer for SliceComposer<'r, 's> { /* ... */ }
 
 pub fn build_erofs(staging_dir: &Path, output: &Path) -> Result<SliceManifest, Error>;
@@ -54,7 +62,7 @@ pub fn sign_slice(slice: &Path, key: &PrivateKey) -> Result<Signature, Error>;
 
 **Not wired in production.** The only caller, `pkg compose slice`, composes in `SliceMode::Base` and writes an unsigned image: it takes no signing key and no base slice, and `finalize` returns only the artifact path, so `SliceManifest`, `SliceRef::from_manifest`, `sign_slice` and additive mode are reachable from tests alone. Wiring `--sign-key` / `--base` waits for a consumer (a slice verifier or stacker).
 
-The erofs output path is derived in `open` as a sibling of `staging_dir` (`<parent>/<name>.erofs`) so the image is never nested inside the directory being imaged. `CompositionOutput.artifact` points at it. `SliceComposer::output_path()` exposes it pre-finalize for callers that need the path early.
+`open` derives the erofs output path as a sibling of `staging_dir` (`<parent>/<name>.erofs`) so the image is never nested inside the directory being imaged. `open_at` takes the output path literally instead, and refuses one inside `staging_dir` (`Error::OutputInsideStaging`, checked on resolved paths through `compose_core::path_within`). `pkg compose slice` uses `open_at`: its `--output` is the image, and the tree is staged at `--output` with its extension replaced by `.staging`, as for the oci, image and squashfs subcommands, so a descriptor's default `<name>.erofs` is the file written. `CompositionOutput.artifact` points at the image. `SliceComposer::output_path()` exposes it pre-finalize for callers that need the path early.
 
 ## apply_drops scope
 

@@ -80,7 +80,10 @@ You pick one or the other. Give neither and you're told so:
     into it, tar it up, or boot it.
 
 `slice`
-:   Writes an immutable, signed erofs slice.
+:   Writes an immutable erofs slice. The file at `--output` is the image; the
+    tree is staged next to it at the output path with its extension replaced
+    by *.staging*, cleared first and left in place afterwards, as for `image`.
+    The slice is not signed.
 
 `oci`
 :   Writes an OCI image layout. `--layout` picks the layer layout: `merged`
@@ -100,7 +103,7 @@ You pick one or the other. Give neither and you're told so:
     same output removes it first, so a smaller closure never inherits the files
     and installed records of the previous one. If anything is still mounted
     under it, that compose refuses instead of deleting through the mount. The
-    same goes for the *oci* and *squashfs* staging trees.
+    same goes for the *slice*, *oci* and *squashfs* staging trees.
 
     With `--target` instead of `--output`, the image is written straight onto
     a block device, and no image file is published at all. See `--target`,

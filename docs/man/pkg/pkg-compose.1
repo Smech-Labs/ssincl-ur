@@ -83,7 +83,10 @@ the same path a live system uses\. So the result stands on its own: chroot
 into it, tar it up, or boot it\.
 .TP
 \f[B]\f[CB]slice\f[B]\f[R]
-Writes an immutable, signed erofs slice\.
+Writes an immutable erofs slice\. The file at \f[CR]\-\-output\f[R] is the image; the
+tree is staged next to it at the output path with its extension replaced
+by \f[I]\.staging\f[R], cleared first and left in place afterwards, as for \f[CR]image\f[R]\.
+The slice is not signed\.
 .TP
 \f[B]\f[CB]oci\f[B]\f[R]
 Writes an OCI image layout\. \f[CR]\-\-layout\f[R] picks the layer layout: \f[CR]merged\f[R]
@@ -103,7 +106,7 @@ The staging tree is left in place afterwards\. The next compose into the
 same output removes it first, so a smaller closure never inherits the files
 and installed records of the previous one\. If anything is still mounted
 under it, that compose refuses instead of deleting through the mount\. The
-same goes for the \f[I]oci\f[R] and \f[I]squashfs\f[R] staging trees\.
+same goes for the \f[I]slice\f[R], \f[I]oci\f[R] and \f[I]squashfs\f[R] staging trees\.
 .IP
 With \f[CR]\-\-target\f[R] instead of \f[CR]\-\-output\f[R], the image is written straight onto
 a block device, and no image file is published at all\. See \f[CR]\-\-target\f[R],
