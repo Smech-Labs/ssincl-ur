@@ -24,6 +24,11 @@ pub enum RunMode { Online, Prebake }
 
 pub fn open(mode: RunMode, root: &Path) -> Runner;
 
+/// The mtime a staged root's trigger read paths are pinned to (see invariants).
+/// Public because an image that re-dates its tree must use the same value, or
+/// every fc-cache cache prebake wrote is stale in the image.
+pub const STAGED_EPOCH_SECS: u64 = 1;
+
 impl Runner {
     pub fn with_source_date_epoch(self, secs: u64) -> Runner;  // Prebake only; see invariants
     pub fn run(&mut self, affected: &[&TriggerRule]) -> Vec<TriggerResult>;
@@ -73,7 +78,7 @@ Consumers count `is_failure()`, which is false for `Success` and `Skipped`; ther
 - Online-only rules (`systemctl-daemon-reload`, `systemctl-daemon-reexec`, `systemd-tmpfiles`, `boot-manager-update`, `sshd-try-restart`) are reported `Skipped`, not run, whenever the run is confined: in Prebake, and Online at a root other than `/`, where there is no live manager to talk to.
 - A rule whose command is not installed is `Skipped`, not a failure.
 - Every rule handed in yields at least one `TriggerResult`, including ones that do not run.
-- Against a staged root (not `/`), each affected rule's declared read paths are mtime-pinned to epoch 1 before dispatch, so tools that record input mtimes (fc-cache) produce reproducible output. Never done against `/`.
+- Against a staged root (not `/`), each affected rule's declared read paths are mtime-pinned to `STAGED_EPOCH_SECS` (1) before dispatch, so tools that record input mtimes (fc-cache) produce reproducible output. Never done against `/`.
 - Failure policy is the consumer's, not the runner's: online failures are warnings (the transaction has already committed); prebake failures should fail the composition.
 - Output is captured into `TriggerResult`; the runner itself logs nothing.
 

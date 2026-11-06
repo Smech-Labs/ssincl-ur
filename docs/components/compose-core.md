@@ -41,6 +41,10 @@ pub fn run_prebake_triggers(staging_dir: &Path, changed: &[PathBuf]) -> TriggerR
 pub const PREBAKE_SOURCE_DATE_EPOCH: u64 = 1_767_225_600;  // 2026-01-01T00:00:00Z
 pub fn run_prebake_triggers_at(staging_dir: &Path, changed: &[PathBuf],
                                source_date_epoch: u64) -> TriggerResults;  // panics below 86400
+pub fn staged_paths(staging_dir: &Path) -> Result<Vec<PathBuf>, Error>;  // files + symlinks, `/`-rooted, sorted
+pub fn prebake_staged(staging_dir: &Path) -> Result<TriggerResults, Error>; // staged_paths + run_prebake_triggers
+pub use triggers_runner::STAGED_EPOCH_SECS;          // every image backend's tree epoch
+pub fn path_within(path: &Path, dir: &Path) -> bool; // on resolved paths
 pub const STATE_DIR: &str = "var/lib/pkg";
 pub fn record_installed(staging: &Path, closure: &Closure, repo: &RepoIndex) -> Result<(), Error>;
 pub fn record_roots(staging: &Path, roots: &Roots) -> Result<(), Error>;
@@ -53,11 +57,32 @@ pub enum Error {
     Backend(Box<dyn Error + Send + Sync>),
     PayloadStore { sha256, source: io::Error }, PayloadExtract(pkg_payload::Error),
     State { path, detail },
+    Staged { path, source: io::Error },   // staged_paths: unreadable dir or a special file
 }
 
 // Re-exports: pkg_resolve::{Closure, RepoIndex, Selected}, pkg_state::Roots,
 // triggers_runner::TriggerResult. pkg_sign::PublicKey is not re-exported.
 ```
+
+`staged_paths` is the one changed-path walk every offline backend hands
+to prebake: each staged file and symlink, as the logical `/`-rooted path
+trigger rules match on, sorted. Directories are structural and not
+listed; a symlink to a directory is listed and not descended. Anything
+else -- a fifo, socket or device node -- is `Error::Staged`: the payload
+format has no such entries, so one in the tree came from somewhere it
+should not have. `prebake_staged` is that walk and `run_prebake_triggers`
+in one call.
+
+`STAGED_EPOCH_SECS` is the mtime triggers-runner pins a staged tree's
+trigger read paths to before prebake. A backend that re-dates its tree
+(erofs `-T`, mksquashfs `-all-time`) must use this value: fc-cache
+records directory mtimes in its caches, and an image dated otherwise
+ships every font cache stale.
+
+`path_within` says whether `path` lies at or below `dir` once both are
+resolved: the deepest existing ancestor canonicalized, the rest applied
+lexically, so symlinked parents and `..` do not hide an output inside
+its own staging tree.
 
 The `compose()` function runs the shared pipeline:
 
