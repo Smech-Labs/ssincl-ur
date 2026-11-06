@@ -226,7 +226,7 @@ and the output changes.
 Schema 6 adds two fields to `[buildroot]`:
 
 ```toml
-builder         = "ur"                       # producing tool tree, stable identifier
+builder         = "dispatch"                 # producing tool tree, stable identifier
 builder_version = "v0.3.1-42-gda5cbbe3"      # git describe of the workspace that built it
 ```
 

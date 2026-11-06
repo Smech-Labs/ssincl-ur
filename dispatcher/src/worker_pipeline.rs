@@ -2428,7 +2428,7 @@ fn format_installed(p: &pkg_sysroot::InstalledPackage, repo: &str) -> String {
 
 /// The tool tree that produces these records. Stable across versions -- it
 /// names the implementation, while `builder_version` names the build of it.
-const BUILDER: &str = "ur";
+const BUILDER: &str = "dispatch";
 
 /// Pin the flag contract (schema 7): the `probes.toml` this build ran under.
 /// Publishes the policy text via `publish` and returns the sha to record.
@@ -4135,7 +4135,7 @@ mod tests {
                 published: 1751200000,
                 env_fingerprint: "sha256:e".into(),
                 winning_probe: "make".into(),
-                builder: "ur".into(),
+                builder: BUILDER.into(),
                 builder_version: "v0-test".into(),
                 probe_policy_sha256: String::new(),
             },
