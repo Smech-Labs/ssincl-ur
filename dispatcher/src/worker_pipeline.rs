@@ -128,15 +128,28 @@ fn run_compose(
     // reaped build directory would have the drift check comparing against
     // an image nobody can fetch.
     let results = crate::image_tests::BlobStore::new(&cfg.test_results_root());
+    let composition = &published.manifest.composition;
+    let reaped_at = crate::clock::now_rfc3339();
+    let mut unlink = Vec::new();
     for id in &reaped {
         if overlay.is_none() {
             store.forget_composition_build(id)?;
+            // A main-store build's results outlive it as history, without
+            // their artifacts (docs/design/image-testing.md, "Retention").
+            unlink.extend(store.retire_image_test_build(composition, id, &reaped_at)?);
+        } else {
+            // A closure's builds are experiments, not the composition's
+            // history: their results go with them.
+            unlink.extend(store.forget_image_test_build(composition, id)?);
         }
-        // Test results live exactly as long as the build they describe.
-        for sha in store.forget_image_test_build(&published.manifest.composition, id)? {
-            if let Err(e) = results.remove(&sha) {
-                eprintln!("worker: unlink test artifact {sha}: {e}");
-            }
+    }
+    if overlay.is_none() && !reaped.is_empty() {
+        let keep = cfg.compose.keep_test_history.max(cfg.compose.keep_builds);
+        unlink.extend(store.trim_image_test_history(composition, keep)?);
+    }
+    for sha in unlink {
+        if let Err(e) = results.remove(&sha) {
+            eprintln!("worker: unlink test artifact {sha}: {e}");
         }
     }
 

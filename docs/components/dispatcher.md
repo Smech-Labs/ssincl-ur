@@ -418,6 +418,8 @@ pub struct ComposeConfig {
     pub retry_base_secs: u64,       // default 3600, doubling per consecutive failure
     pub max_auto_retries: u32,      // default 3: retries AFTER the first attempt (1 + N)
     pub keep_builds: usize,         // default 5; retention, per composition
+    pub keep_test_history: usize,   // default 100: builds per composition whose test
+                                    // results outlive them, without artifacts
     pub resolve_timeout_secs: u64,  // default 600: `pkg compose --dry-run` and the
                                     // --version/--help probes; 0 = no limit
     pub timeout_secs: u64,          // default 7200: one real `pkg compose`; 0 = no limit

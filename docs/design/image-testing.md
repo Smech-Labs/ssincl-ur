@@ -104,7 +104,7 @@ repeats both.
 | `403 Forbidden` | The token is not `tester`, or its `sub` is not a valid host name. |
 | `404 Not Found` | No such composition or build was ever published, in the main store or under any closure. |
 | `409 Conflict` | This id exists with different content, or belongs to another host. A run is immutable; a re-test is a new run id. |
-| `410 Gone` | The build's compose job exists but its build directory does not: retention reaped it, a closure-images GC removed it, or designer reaped the whole closure. Its results would be deleted with it. |
+| `410 Gone` | The build's compose job exists but its build directory does not: retention reaped it, a closure-images GC removed it, or designer reaped the whole closure. Nobody can fetch it to test it any more. |
 | `422 Unprocessable Entity` | The report's `image.files` do not match the build's `image.json`, or `image.closure` names a closure other than the one the build was found under: the host tested something other than what it names. |
 
 Both `200` and `201` return:
@@ -351,16 +351,26 @@ The records live in `orchestrator.db`:
 - `image_test_artifacts` -- `(run_id, name, sha256, size, media_type)`.
   Whether the blob is present is the filesystem's answer, not a column that
   can drift from it.
+- `image_test_runs.reaped_at` -- when retention reaped the build; `NULL`
+  while it is on disk.
 
 ## Retention
 
-Results live exactly as long as the build they describe. When the image
-store reaps a build (the compose worker, after publishing), the same step
-deletes that build's runs, checks and artifact rows, then unlinks every blob
-no remaining run references. `latest` is never reaped, so its results never
-are either.
+A main-store build's results outlive it as history. When the image store
+reaps a build (the compose worker, after publishing), the same step keeps
+that build's runs, checks and reports, marks the runs `reaped_at`, deletes
+their artifact rows, and unlinks every blob no remaining run references. The
+screenshots and console logs are what take the space, and they are only
+worth reading while the image they show can still be fetched and booted;
+the counts, the check matrix and the report's messages are a few kilobytes
+a run and are what a composition's history is read for. Then the
+composition's oldest results go: `[compose] keep_test_history` (default
+100, never fewer than `keep_builds`) builds with results are kept, newest
+first by build id, and every run of an older one is deleted. `latest` is
+never reaped, so its artifacts never are either.
 
-A closure image's results follow the same rule. Every path that removes a
+A closure image's results live exactly as long as the build: a closure's
+builds are experiments, not the composition's history. Every path that removes a
 closure build removes its results in the same step: the retention after a
 closure compose (the per-composition count under that closure's
 `images/`), and `POST /api/v1/closure-images/gc`, which deletes the runs,
@@ -371,9 +381,9 @@ GC sweep additionally prunes the results of every closure build whose
 build directory no longer exists, or whose compose job no longer says
 where it was.
 
-Reaping by build keeps one clock for one lifecycle. A separate result
-retention would either delete the results of an image still being served,
-or keep results about an image nobody can fetch any more.
+Both clocks run off the build: artifacts go when the build does, so no
+image still served loses its evidence, and results go when the composition
+has `keep_test_history` newer builds with results.
 
 ## Reading
 
@@ -382,14 +392,15 @@ All require `viewer`, except the closure-images discovery above, which a
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/v1/image-tests/builds?composition=&closure=&limit=` | Per build, newest first: how many `(host, environment)` triples reported, how many pass, how many fail, how many runs are incomplete or unverified, and the newest report time. Main-store builds only, unless `closure=` names a closure, in which case that closure's builds only: a closure's experiments never show up in a composition's own history. |
+| `GET /api/v1/image-tests/builds?composition=&closure=&limit=` | Per build, newest first: how many `(host, environment)` triples reported, how many pass, how many fail, how many runs are incomplete or unverified, the newest report time, and whether the build has been `reaped` (its results are history, without artifacts). Main-store builds only, unless `closure=` names a closure, in which case that closure's builds only: a closure's experiments never show up in a composition's own history. |
 | `GET /api/v1/image-tests/builds/{composition}/{build_id}` | The build view: every triple's newest run, and one row per check id with each triple's status in it. Build ids are unique across stores, so no closure is needed to name one. |
 | `GET /api/v1/image-tests/runs?composition=&build_id=&host=&closure=&limit=` | Run summaries, newest first. Without `closure=`, runs of every store; with it, that closure's only. |
 | `GET /api/v1/image-tests/runs/{run_id}` | The full run: report, host, derived counts and verdict, completeness, and which artifacts are present. |
 | `GET /api/v1/image-tests/runs/{run_id}/artifacts/{name}` | The artifact's bytes under its declared media type. |
 
 Run summaries, build summaries and the build view all carry `closure`:
-the closure's name, or `null` for the main store.
+the closure's name, or `null` for the main store; and `reaped`, true once
+retention has removed the build from the image store.
 
 dispatch-web shows each build's "passes on N of M" (or "fails on N of M")
 headline in the images and composition pages' build tables, and in the

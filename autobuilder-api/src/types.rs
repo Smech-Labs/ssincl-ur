@@ -781,6 +781,10 @@ pub struct ImageTestRunSummary {
     pub passed: bool,
     /// Every declared artifact is present.
     pub complete: bool,
+    /// Retention has removed the build from the image store: the run's
+    /// counts, checks and report are kept, its artifacts are not.
+    #[serde(default)]
+    pub reaped: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -804,6 +808,10 @@ pub struct ImageTestBuildSummary {
     pub incomplete: u32,
     pub unverified: u32,
     pub latest_report_at: String,
+    /// Retention has removed the build from the image store; its results
+    /// are history, without their artifacts.
+    #[serde(default)]
+    pub reaped: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -826,6 +834,9 @@ pub struct ImageTestBuildView {
     pub closure: Option<String>,
     pub runs: Vec<ImageTestRunSummary>,
     pub checks: Vec<ImageTestCheckRow>,
+    /// Retention has removed the build from the image store.
+    #[serde(default)]
+    pub reaped: bool,
 }
 
 /// `GET /api/v1/image-tests/closure-images`: every closure with images on

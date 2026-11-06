@@ -459,6 +459,11 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX idx_package_test_artifacts_sha256 ON package_test_artifacts(sha256);
      ",
+    // An image test run outlives the build it tested: when retention reaps
+    // the build, its runs keep their counts, checks and report and lose their
+    // artifacts, and reaped_at says when. docs/design/image-testing.md,
+    // "Retention".
+    "ALTER TABLE image_test_runs ADD COLUMN reaped_at TEXT;",
 ];
 
 impl SqliteStateStore {
@@ -805,7 +810,7 @@ fn row_to_audit(row: &Row<'_>) -> rusqlite::Result<AuditEntry> {
 /// [`image_test_run_row`].
 const IMAGE_TEST_RUN_COLUMNS: &str = "run_id, host, composition, build_id, environment, \
      environment_kind, started_at, finished_at, received_at, signature_verified, pass_count, \
-     fail_count, skip_count, error_count, report_sha256, closure";
+     fail_count, skip_count, error_count, report_sha256, closure, reaped_at";
 
 /// Every test kind's run table: run ids are one namespace across them
 /// (docs/design/package-test-results.md, "Uploads: one endpoint").
@@ -845,6 +850,40 @@ fn unknown_token(col: usize, what: &str, value: &str) -> rusqlite::Error {
     )
 }
 
+/// The blobs the runs of one build cite.
+fn cited_image_test_blobs(
+    tx: &rusqlite::Transaction,
+    composition: &str,
+    build_id: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = tx.prepare(
+        "SELECT DISTINCT a.sha256
+         FROM image_test_artifacts a JOIN image_test_runs r ON r.run_id = a.run_id
+         WHERE r.composition = ?1 AND r.build_id = ?2",
+    )?;
+    let rows = stmt.query_map(params![composition, build_id], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// Those of `cited` that no run cites any more.
+fn uncited_image_test_blobs(
+    tx: &rusqlite::Transaction,
+    cited: Vec<String>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut orphaned = Vec::new();
+    for sha in cited {
+        let still: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM image_test_artifacts WHERE sha256 = ?1",
+            params![sha],
+            |r| r.get(0),
+        )?;
+        if still == 0 {
+            orphaned.push(sha);
+        }
+    }
+    Ok(orphaned)
+}
+
 fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunRecord> {
     let kind: String = row.get(5)?;
     Ok(crate::state::ImageTestRunRecord {
@@ -867,6 +906,7 @@ fn image_test_run_row(row: &Row) -> rusqlite::Result<crate::state::ImageTestRunR
         },
         report_sha256: row.get(14)?,
         closure: row.get(15)?,
+        reaped_at: row.get(16)?,
     })
 }
 
@@ -1995,30 +2035,64 @@ impl StateStore for SqliteStateStore {
     ) -> Result<Vec<String>, Error> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        let cited: Vec<String> = {
-            let mut stmt = tx.prepare(
-                "SELECT DISTINCT a.sha256
-                 FROM image_test_artifacts a JOIN image_test_runs r ON r.run_id = a.run_id
-                 WHERE r.composition = ?1 AND r.build_id = ?2",
-            )?;
-            let rows = stmt.query_map(params![composition, build_id], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()?
-        };
+        let cited = cited_image_test_blobs(&tx, composition, build_id)?;
         tx.execute(
             "DELETE FROM image_test_runs WHERE composition = ?1 AND build_id = ?2",
             params![composition, build_id],
         )?;
-        let mut orphaned = Vec::new();
-        for sha in cited {
-            let still: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM image_test_artifacts WHERE sha256 = ?1",
-                params![sha],
-                |r| r.get(0),
+        let orphaned = uncited_image_test_blobs(&tx, cited)?;
+        tx.commit()?;
+        Ok(orphaned)
+    }
+
+    fn retire_image_test_build(
+        &self,
+        composition: &str,
+        build_id: &str,
+        reaped_at: &str,
+    ) -> Result<Vec<String>, Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let cited = cited_image_test_blobs(&tx, composition, build_id)?;
+        tx.execute(
+            "DELETE FROM image_test_artifacts WHERE run_id IN
+                (SELECT run_id FROM image_test_runs WHERE composition = ?1 AND build_id = ?2)",
+            params![composition, build_id],
+        )?;
+        tx.execute(
+            "UPDATE image_test_runs SET reaped_at = ?3
+             WHERE composition = ?1 AND build_id = ?2 AND reaped_at IS NULL",
+            params![composition, build_id, reaped_at],
+        )?;
+        let orphaned = uncited_image_test_blobs(&tx, cited)?;
+        tx.commit()?;
+        Ok(orphaned)
+    }
+
+    fn trim_image_test_history(&self, composition: &str, keep: usize) -> Result<Vec<String>, Error> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let old: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT build_id FROM image_test_runs
+                 WHERE composition = ?1 AND closure IS NULL
+                 ORDER BY build_id DESC LIMIT -1 OFFSET ?2",
             )?;
-            if still == 0 {
-                orphaned.push(sha);
-            }
+            let rows = stmt.query_map(params![composition, keep as i64], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()?
+        };
+        let mut cited = Vec::new();
+        for build_id in &old {
+            cited.extend(cited_image_test_blobs(&tx, composition, build_id)?);
+            tx.execute(
+                "DELETE FROM image_test_runs
+                 WHERE composition = ?1 AND build_id = ?2 AND closure IS NULL",
+                params![composition, build_id],
+            )?;
         }
+        cited.sort();
+        cited.dedup();
+        let orphaned = uncited_image_test_blobs(&tx, cited)?;
         tx.commit()?;
         Ok(orphaned)
     }
@@ -3634,6 +3708,7 @@ mod v19_tests {
             signature_verified: false,
             counts: autobuilder_api::ImageTestCounts { pass: 1, fail: 1, skip: 0, error: 2 },
             report_sha256: format!("digest-{run_id}"),
+            reaped_at: None,
         };
         let checks = vec![crate::state::ImageTestCheckRecord {
             run_id: run_id.into(),
@@ -3737,6 +3812,53 @@ mod v19_tests {
         assert!(store.image_test_artifacts("R1").unwrap().is_empty(), "artifact rows cascade");
         assert!(store.image_test_run("R2").unwrap().is_some());
         assert!(store.forget_image_test_build("generic-cloud", "b1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_retired_build_keeps_its_runs_and_checks_but_not_its_artifacts() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, build, blobs) in [
+            ("R1", "b1", vec![("log", "shared"), ("shot.png", "only-b1")]),
+            ("R2", "b2", vec![("log", "shared")]),
+        ] {
+            let (run, checks, artifacts) = itest_rows(id, "lab-1", build, "2026-09-13T10:00:00Z", &blobs);
+            store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+        }
+        let at = "2026-09-14T00:00:00Z";
+        assert_eq!(store.retire_image_test_build("generic-cloud", "b1", at).unwrap(), ["only-b1"]);
+        let run = store.image_test_run("R1").unwrap().expect("the run is kept");
+        assert_eq!(run.reaped_at.as_deref(), Some(at));
+        assert_eq!(store.image_test_checks("R1").unwrap().len(), 1, "checks are kept");
+        assert_eq!(store.image_test_report("R1").unwrap().as_deref(), Some("{}"), "so is the report");
+        assert!(store.image_test_artifacts("R1").unwrap().is_empty(), "artifacts are not");
+        assert!(store.image_test_run("R2").unwrap().unwrap().reaped_at.is_none());
+        assert_eq!(store.image_test_artifacts("R2").unwrap().len(), 1);
+
+        // Retiring again changes nothing, and keeps the first reaped_at.
+        assert!(store.retire_image_test_build("generic-cloud", "b1", "later").unwrap().is_empty());
+        assert_eq!(store.image_test_run("R1").unwrap().unwrap().reaped_at.as_deref(), Some(at));
+    }
+
+    #[test]
+    fn trimming_keeps_the_newest_builds_and_leaves_closures_alone() {
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        for (id, build) in [("R1", "b1"), ("R2", "b2"), ("R3", "b3"), ("R4", "b3")] {
+            let blob = format!("blob-{build}");
+            let (run, checks, artifacts) =
+                itest_rows(id, "lab-1", build, "2026-09-13T10:00:00Z", &[("log", blob.as_str())]);
+            store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+        }
+        let (mut run, checks, artifacts) = itest_rows("C1", "lab-1", "b0", "2026-09-13T10:00:00Z", &[]);
+        run.closure = Some("gnome".into());
+        store.insert_image_test_run(&run, "{}", &checks, &artifacts).unwrap();
+
+        assert_eq!(store.trim_image_test_history("generic-cloud", 2).unwrap(), ["blob-b1"]);
+        assert!(store.image_test_run("R1").unwrap().is_none());
+        for kept in ["R2", "R3", "R4", "C1"] {
+            assert!(store.image_test_run(kept).unwrap().is_some(), "{kept}");
+        }
+        assert!(store.trim_image_test_history("generic-cloud", 2).unwrap().is_empty());
+        assert!(store.trim_image_test_history("other", 0).unwrap().is_empty());
     }
 
     #[test]

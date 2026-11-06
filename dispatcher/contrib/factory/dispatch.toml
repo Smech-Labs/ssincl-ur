@@ -112,6 +112,10 @@ sweep_interval_secs = 3600
 # of magnitude in size, and a global count would let one composition's
 # cadence evict another's history.
 # keep_builds = 5
+# Builds per composition whose test results are kept. A reaped build's runs
+# stay, without their screenshots and logs, so the history reaches back past
+# the builds on disk. Never fewer than keep_builds.
+# keep_test_history = 100
 # The binary a compose job execs. It owns the descriptor parser and enters
 # its own user namespace, so the daemon does not link the backends.
 # pkg_binary = "/usr/bin/pkg"

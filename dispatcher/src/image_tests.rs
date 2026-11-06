@@ -372,6 +372,7 @@ pub fn records(
         signature_verified: r.image.signature_verified,
         counts: counts(r),
         report_sha256: report_digest(r),
+        reaped_at: None,
     };
     let checks = r
         .checks
@@ -417,6 +418,7 @@ pub fn summary(rec: &ImageTestRunRecord, complete: bool) -> ImageTestRunSummary 
         counts: rec.counts,
         passed: passed(&rec.counts),
         complete,
+        reaped: rec.reaped_at.is_some(),
     }
 }
 
@@ -458,6 +460,7 @@ pub fn build_summaries(runs: Vec<ImageTestRunSummary>) -> Vec<ImageTestBuildSumm
                 .unwrap_or_default()
                 .to_string();
             let newest = newest_per_pair(runs);
+            let reaped = newest.iter().any(|r| r.reaped);
             let count = |f: fn(&ImageTestRunSummary) -> bool| {
                 newest.iter().filter(|r| f(r)).count() as u32
             };
@@ -471,6 +474,7 @@ pub fn build_summaries(runs: Vec<ImageTestRunSummary>) -> Vec<ImageTestBuildSumm
                 incomplete: count(|r| !r.complete),
                 unverified: count(|r| !r.signature_verified),
                 latest_report_at,
+                reaped,
             }
         })
         .collect();
@@ -508,12 +512,14 @@ pub fn build_view(
             rows[at].statuses[col] = Some(c.status);
         }
     }
+    let reaped = runs.iter().any(|r| r.reaped);
     ImageTestBuildView {
         composition: composition.to_string(),
         build_id: build_id.to_string(),
         closure,
         runs,
         checks: rows,
+        reaped,
     }
 }
 
@@ -1222,6 +1228,7 @@ mod tests {
             },
             passed,
             complete: true,
+            reaped: false,
         }
     }
 

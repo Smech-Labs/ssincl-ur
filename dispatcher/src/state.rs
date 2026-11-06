@@ -101,6 +101,8 @@ pub struct ImageTestRunRecord {
     pub signature_verified: bool,
     pub counts: autobuilder_api::ImageTestCounts,
     pub report_sha256: String,
+    /// When retention reaped the build; its artifacts went with it.
+    pub reaped_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -531,8 +533,25 @@ pub trait StateStore: Send + Sync {
     fn image_test_blob_declarations(&self, _sha256: &str) -> Result<Vec<(String, u64)>, Error> {
         Ok(Vec::new())
     }
+    /// Keep the runs of a build retention has reaped as history: drop their
+    /// artifacts, mark them reaped, and return the blobs no run cites any
+    /// more.
+    fn retire_image_test_build(
+        &self,
+        _composition: &str,
+        _build_id: &str,
+        _reaped_at: &str,
+    ) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+    /// Delete the main-store runs of every build of `composition` but the
+    /// newest `keep` with results, and return the blobs no run cites any
+    /// more.
+    fn trim_image_test_history(&self, _composition: &str, _keep: usize) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
     /// Delete every run of one build, and return the blobs no remaining run
-    /// cites. Called when retention reaps the build.
+    /// cites. Called when a build's results go with it: a closure's.
     fn forget_image_test_build(
         &self,
         _composition: &str,
@@ -895,6 +914,7 @@ mod tests {
             signature_verified: false,
             counts: autobuilder_api::ImageTestCounts { pass: 0, fail: 0, skip: 0, error: 0 },
             report_sha256: "d".into(),
+            reaped_at: None,
         };
         assert!(matches!(s.insert_image_test_run(&record, "{}", &[], &[]), Err(Error::NotImplemented)));
         assert!(s.image_test_runs(&ImageTestRunFilter::default()).unwrap().is_empty());

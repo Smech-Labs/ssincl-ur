@@ -5174,6 +5174,42 @@ async fn image_test_build_view_counts_hosts_not_runs() {
     assert_eq!(ids, vec![ITEST_RUN_B, ITEST_RUN_A]);
 }
 
+#[tokio::test]
+async fn image_test_results_outlive_a_reaped_build_without_their_artifacts() {
+    let fx = build_fixture();
+    publish_itest_build(&fx);
+    let lab1 = mint_token_for(Role::Tester, "lab-1");
+    let viewer = mint_token(Role::Viewer);
+    let report = itest_report(ITEST_RUN_A, ITEST_BUILD, "fail", "2026-09-13T10:01:00Z");
+    let (status, _) = itest_put(&fx, &run_uri(ITEST_RUN_A), &lab1, json_bytes(&report)).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // What the compose worker does once retention reaps the build.
+    fx.state
+        .retire_image_test_build("generic-cloud", ITEST_BUILD, "2026-09-20T00:00:00Z")
+        .unwrap();
+
+    let (_, body) = itest_get(&fx, "/api/v1/image-tests/builds?composition=generic-cloud", &viewer).await;
+    let builds: Vec<autobuilder_api::ImageTestBuildSummary> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(builds.len(), 1, "the reaped build is still listed");
+    let b = &builds[0];
+    assert!(b.reaped);
+    assert_eq!((b.reporting, b.failing, b.incomplete), (1, 1, 0), "nothing is missing that is still declared");
+
+    let uri = format!("/api/v1/image-tests/builds/generic-cloud/{ITEST_BUILD}");
+    let (_, body) = itest_get(&fx, &uri, &viewer).await;
+    let view: autobuilder_api::ImageTestBuildView = serde_json::from_slice(&body).unwrap();
+    assert!(view.reaped);
+    assert!(view.runs[0].reaped);
+    assert!(!view.checks.is_empty(), "the matrix is kept");
+
+    let (status, body) = itest_get(&fx, &run_uri(ITEST_RUN_A), &viewer).await;
+    assert_eq!(status, StatusCode::OK, "so is the report");
+    let run: autobuilder_api::ImageTestRun = serde_json::from_slice(&body).unwrap();
+    assert!(run.summary.reaped);
+    assert!(run.artifacts_present.is_empty());
+}
+
 const ITEST_CLOSURE_BUILD: &str = "01K4ZNDBMQSQN1EGQHRK0P23Q5";
 
 fn itest_closure_store(fx: &Fixture) -> std::path::PathBuf {

@@ -1535,6 +1535,7 @@ components:
         counts:             { $ref: '#/components/schemas/ImageTestCounts' }
         passed:             { type: boolean, description: 'No fail and no error check.' }
         complete:           { type: boolean, description: 'Every declared artifact is present.' }
+        reaped:             { type: boolean, description: 'Retention removed the build from the image store; counts, checks and report are kept, artifacts are not.' }
 
     ImageTestRun:
       type: object
@@ -1564,6 +1565,7 @@ components:
         incomplete:       { type: integer, format: int32 }
         unverified:       { type: integer, format: int32 }
         latest_report_at: { type: string, format: date-time }
+        reaped:           { type: boolean, description: 'Retention removed the build from the image store; its results are kept without their artifacts.' }
 
     ImageTestCheckRow:
       type: object
@@ -1801,6 +1803,7 @@ components:
         checks:
           type: array
           items: { $ref: '#/components/schemas/ImageTestCheckRow' }
+        reaped: { type: boolean, description: 'Retention removed the build from the image store.' }
 
     PackageTestReason:
       type: string

@@ -535,6 +535,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         counts: tcounts,
         passed: true,
         complete: false,
+        reaped: false,
     };
     m.insert(s("ImageTestRunSummary"), Shape::Object(keys(&tsummary)));
 
@@ -555,6 +556,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         incomplete: 0,
         unverified: 0,
         latest_report_at: "t".into(),
+        reaped: false,
     };
     m.insert(s("ImageTestBuildSummary"), Shape::Object(keys(&tbuild)));
 
@@ -572,6 +574,7 @@ fn rust_shapes() -> BTreeMap<String, Shape> {
         closure: Some("gnome".into()),
         runs: vec![tsummary],
         checks: vec![trow],
+        reaped: false,
     };
     m.insert(s("ImageTestBuildView"), Shape::Object(keys(&tview)));
 

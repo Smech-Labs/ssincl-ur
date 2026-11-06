@@ -492,6 +492,12 @@ pub struct ComposeConfig {
     /// composition's cadence silently evict another's history.
     #[serde(default = "default_compose_keep_builds")]
     pub keep_builds: usize,
+    /// Builds per composition whose test results are kept. A reaped build's
+    /// runs stay, without their artifacts, so a composition's test history
+    /// reaches back past the builds still on disk; never fewer than
+    /// `keep_builds`.
+    #[serde(default = "default_compose_keep_test_history")]
+    pub keep_test_history: usize,
     /// The `pkg` binary a compose job execs.
     ///
     /// The daemon does not link the compose-* backends: it runs
@@ -542,6 +548,7 @@ impl Default for ComposeConfig {
             retry_base_secs: default_compose_retry_base_secs(),
             max_auto_retries: default_compose_max_auto_retries(),
             keep_builds: default_compose_keep_builds(),
+            keep_test_history: default_compose_keep_test_history(),
             pkg_binary: default_pkg_binary(),
             resolve_timeout_secs: default_compose_resolve_timeout_secs(),
             timeout_secs: default_compose_timeout_secs(),
@@ -587,6 +594,10 @@ fn default_compose_timeout_secs() -> u64 {
 
 fn default_compose_keep_builds() -> usize {
     5
+}
+
+fn default_compose_keep_test_history() -> usize {
+    100
 }
 
 /// Both, by default. They answer different asks -- SPDX is the procurement
