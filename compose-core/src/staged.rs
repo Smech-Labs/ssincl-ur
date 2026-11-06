@@ -117,6 +117,38 @@ mod tests {
         assert!(prebake_staged(t.path()).unwrap().results.is_empty());
     }
 
+    /// Dispatch, not success: the tree carries no systemd-sysusers to run,
+    /// but the staged drop must reach the rule that would realize it.
+    #[test]
+    fn prebake_staged_dispatches_the_rules_its_paths_match() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("usr/lib/sysusers.d")).unwrap();
+        std::fs::write(t.path().join("usr/lib/sysusers.d/x.conf"), b"u x - -\n").unwrap();
+        let rules: Vec<String> = prebake_staged(t.path())
+            .unwrap()
+            .results
+            .into_iter()
+            .map(|r| r.rule_name)
+            .collect();
+        assert_eq!(rules, ["systemd-sysusers"]);
+    }
+
+    #[test]
+    fn prebake_staged_refuses_what_staged_paths_refuses() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(t.path().join("p"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(matches!(
+            prebake_staged(t.path()),
+            Err(Error::Staged { .. })
+        ));
+    }
+
     #[test]
     fn a_fifo_is_refused_by_path() {
         let t = tempfile::tempdir().unwrap();
