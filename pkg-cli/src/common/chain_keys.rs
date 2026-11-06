@@ -60,6 +60,22 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
     keys_of(name, &roots)
 }
 
+/// [`url_targets_keys`] without the network: the anchor and the saved roots
+/// leading into it. A rotation past the anchor is not seen, so its new
+/// clerk's key is missing -- an unknown, never a wrong answer.
+pub fn pinned_targets_keys(name: &str, anchor: &Path) -> Result<Vec<String>, Error> {
+    let start = std::fs::read(anchor).map_err(|source| Error::Io {
+        path: anchor.to_path_buf(),
+        source,
+    })?;
+    let version = pkg_tuf::verify_root(&start, None)
+        .map_err(|e| Error::Repo(format!("{name}: anchor {} does not verify: {e}", anchor.display())))?
+        .version;
+    let mut chain = saved_roots(anchor, version);
+    chain.push(start.clone());
+    keys_of(name, &chain).or_else(|_| keys_of(name, &[start]))
+}
+
 /// Where `pkg repo add` keeps the roots older than `anchor` that it
 /// authenticated: `<stem>.roots/` beside `<stem>.root.json`.
 pub fn saved_roots_dir(anchor: &Path) -> PathBuf {
@@ -187,6 +203,27 @@ mod tests {
         let mut want = vec![hex(1), hex(3), hex(4)];
         want.sort();
         assert_eq!(targets_keys(&cfg).unwrap(), want);
+    }
+
+    #[test]
+    fn a_pinned_chain_is_read_from_disk_alone() {
+        let chain = rotated();
+        let tmp = tempfile::tempdir().unwrap();
+        let anchor = tmp.path().join("r.root.json");
+        std::fs::write(&anchor, &chain[2]).unwrap();
+        // Only the anchor: its own clerk, no earlier one.
+        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), vec![hex(4)]);
+        let saved = saved_roots_dir(&anchor);
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join("1.root.json"), &chain[0]).unwrap();
+        std::fs::write(saved.join("2.root.json"), &chain[1]).unwrap();
+        let mut want = vec![hex(1), hex(3), hex(4)];
+        want.sort();
+        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), want);
+        // Saved roots that do not lead in fall back to the anchor alone.
+        std::fs::write(saved.join("2.root.json"), &chain[0]).unwrap();
+        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), vec![hex(4)]);
+        assert!(pinned_targets_keys("R", &tmp.path().join("missing.root.json")).is_err());
     }
 
     #[test]

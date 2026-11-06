@@ -138,6 +138,12 @@ pub struct Component {
     pub description: String,
     /// `[meta] homepage`, empty when the recipe set none.
     pub homepage: String,
+    /// The hex Ed25519 key that signed the manifest, empty when unsigned:
+    /// the producer's identity, which a name string cannot be.
+    pub signer: String,
+    /// The URL of the repo whose root chain enrolled `signer`; `None` when
+    /// no configured repo vouches for it.
+    pub supplier: Option<String>,
     /// Indices into [`Document::components`]; out-of-range and self edges drop.
     pub depends_on: Vec<usize>,
 }
@@ -266,6 +272,8 @@ impl Document {
                     &c.license,
                     &c.description,
                     &c.homepage,
+                    &c.signer,
+                    c.supplier.as_deref().unwrap_or(""),
                 ] {
                     frame(&mut r, f.as_bytes());
                 }
@@ -381,6 +389,8 @@ mod tests {
             license: "MIT".into(),
             description: String::new(),
             homepage: String::new(),
+            signer: String::new(),
+            supplier: None,
             depends_on: Vec::new(),
         }
     }

@@ -43,7 +43,11 @@ pub fn render(doc: &Document) -> String {
             "downloadLocation": "NOASSERTION",
             // No file list, which is what makes the absent packageVerificationCode legal.
             "filesAnalyzed": false,
-            "supplier": "Organization: Ur Project",
+            // The repo that vouches for the signing key, by URL, not by a claimable name.
+            "supplier": c.supplier.as_ref().map_or_else(
+                || "NOASSERTION".to_string(),
+                |url| format!("Organization: {url}"),
+            ),
             // The upstream is named by its homepage; no manifest carries its name.
             "originator": if c.homepage.is_empty() {
                 "NOASSERTION".to_string()
@@ -67,6 +71,9 @@ pub fn render(doc: &Document) -> String {
         }
         if !c.homepage.is_empty() {
             obj.insert("homepage".into(), json!(c.homepage));
+        }
+        if !c.signer.is_empty() {
+            obj.insert("comment".into(), json!(format!("signed by ed25519 key {}", c.signer)));
         }
         packages.push(pkg);
 

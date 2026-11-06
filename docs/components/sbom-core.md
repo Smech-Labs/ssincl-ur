@@ -50,6 +50,8 @@ pub struct Component {
     pub license: String,       // [license] spdx, verbatim
     pub description: String,   // [meta], empty when unset
     pub homepage: String,      // [meta], empty when unset
+    pub signer: String,        // hex Ed25519 key that signed the manifest
+    pub supplier: Option<String>, // URL of the repo whose root enrolled `signer`
     pub depends_on: Vec<usize>, // indices into Document::components
 }
 
@@ -88,8 +90,11 @@ pub fn rfc3339(epoch_secs: i64) -> String;  // UTC, "YYYY-MM-DDTHH:MM:SSZ"
   a DSSE envelope carry one signature and a signature cannot cross formats.
   `verify` detects the format from the body and accepts only a key the
   caller trusts.
-- **Producer.** The Ur Project is the SPDX `supplier` and CycloneDX
-  `publisher`; the upstream is the `[meta] homepage`, as SPDX
+- **Producer.** The supplier is the caller's `supplier` URL, the repo
+  that vouches for `signer` (SPDX `supplier: Organization: <url>`,
+  CycloneDX `supplier.url`; `NOASSERTION` / absent when `None`), and the
+  signing key rides in every component (SPDX `comment`, CycloneDX
+  `ur:signer`). The upstream is the `[meta] homepage`, as SPDX
   `originator: Organization: <homepage>` and CycloneDX `manufacturer.url`,
   and `NOASSERTION` / absent when the recipe set none.
 - **Unknowns are explicit.** SPDX `downloadLocation`, `licenseConcluded`

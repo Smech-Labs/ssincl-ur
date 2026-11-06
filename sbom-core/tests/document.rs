@@ -14,6 +14,8 @@ fn component(name: &str, subpkg: &str, license: &str) -> Component {
         license: license.into(),
         description: String::new(),
         homepage: String::new(),
+        signer: String::new(),
+        supplier: None,
         depends_on: Vec::new(),
     }
 }
@@ -21,6 +23,9 @@ fn component(name: &str, subpkg: &str, license: &str) -> Component {
 fn doc() -> Document {
     let mut openssl = component("openssl", "bin", "Apache-2.0");
     openssl.depends_on = vec![2];
+    let mut zlib = component("zlib", "lib", "Zlib");
+    zlib.signer = "5e".repeat(32);
+    zlib.supplier = Some("https://repo.example.invalid/Common".into());
     let mut d = Document {
         subject: Subject::Composition { kind: "slice".into() },
         name: "test-image".into(),
@@ -31,7 +36,7 @@ fn doc() -> Document {
         components: vec![
             openssl,
             component("tzdata", "data", "LicenseRef-public-domain"),
-            component("zlib", "lib", "Zlib"),
+            zlib,
         ],
     };
     d.canonicalize();
@@ -123,7 +128,11 @@ fn spdx_carries_the_minimum_elements() {
     // The per-component six: supplier, name, version, id, hash, licence.
     let pkgs = v["packages"].as_array().unwrap();
     let p = pkgs.iter().find(|p| p["name"] == "zlib/lib").expect("zlib present");
-    assert_eq!(p["supplier"], "Organization: Ur Project");
+    assert_eq!(p["supplier"], "Organization: https://repo.example.invalid/Common");
+    assert_eq!(p["comment"], format!("signed by ed25519 key {}", "5e".repeat(32)));
+    // A key no configured repo vouches for is no supplier anyone can name.
+    let tz = pkgs.iter().find(|p| p["name"] == "tzdata/data").expect("tzdata present");
+    assert_eq!(tz["supplier"], "NOASSERTION");
     assert_eq!(p["versionInfo"], "3.5.7-4");
     assert_eq!(p["licenseDeclared"], "Zlib");
     assert_eq!(p["checksums"][0]["algorithm"], "SHA256");

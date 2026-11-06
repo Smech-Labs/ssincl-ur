@@ -14,9 +14,15 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
         (text(), text(), text(), any::<u32>(), text()),
         ("[0-9a-f]{64}", any::<u64>(), text(), text(), text()),
         prop::collection::vec(0..n + 2, 0..4),
+        ("[0-9a-f]{0,64}", prop::option::of(text())),
     )
         .prop_map(
-            |((name, subpkg, version, release, arch), (sha, size, license, description, homepage), deps)| {
+            |(
+                (name, subpkg, version, release, arch),
+                (sha, size, license, description, homepage),
+                deps,
+                (signer, supplier),
+            )| {
                 Component {
                     name,
                     subpkg,
@@ -28,6 +34,8 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
                     license,
                     description,
                     homepage,
+                    signer,
+                    supplier,
                     depends_on: deps,
                 }
             },

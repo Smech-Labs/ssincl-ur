@@ -28,7 +28,7 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
     }
     let formats = parse_formats(&args.format)?;
     let key = args.sign_key.as_deref().map(super::keygen::read_key).transpose()?;
-    let doc = installed_document(ctx, &args.name)?;
+    let doc = installed_document(ctx, &args.name, &suppliers(ctx))?;
     verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
 
     match &args.output {
@@ -63,7 +63,11 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
 /// pkg can read that is not a guess -- hostnames move, machine-ids are not
 /// public -- so the caller says, and the default says nothing more than what
 /// it is.
-fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Error> {
+fn installed_document(
+    ctx: &Ctx,
+    name: &Option<String>,
+    suppliers: &BTreeMap<String, String>,
+) -> Result<Document, Error> {
     let state =
         pkg_state::open_readonly(&ctx.state_root)?;
     // Every change to the installed set is a committed transaction, so its
@@ -77,6 +81,7 @@ fn installed_document(ctx: &Ctx, name: &Option<String>) -> Result<Document, Erro
         Subject::InstalledSystem,
         name.clone().unwrap_or_else(|| "installed-system".to_string()),
         &manifests,
+        suppliers,
         // A report of a live system legitimately says "now" -- but a build
         // that pins the epoch gets what it pinned, so a composed root's own
         // `pkg sbom` can still reproduce.
@@ -137,6 +142,7 @@ pub fn emit_sidecars(
             Subject::Composition { kind: kind.to_string() },
             name.clone(),
             manifests,
+            &suppliers(ctx),
             // A document shipping alongside an artifact has to reproduce with
             // it, so there is no wall-clock fallback: an unset
             // SOURCE_DATE_EPOCH means the epoch, as it does for every other
@@ -185,6 +191,7 @@ fn document(
     subject: Subject,
     name: String,
     manifests: &[(PackageId, Manifest)],
+    suppliers: &BTreeMap<String, String>,
     created: i64,
     version: Option<u64>,
 ) -> Document {
@@ -214,6 +221,8 @@ fn document(
                 license: m.license.spdx.clone(),
                 description: m.meta.description.clone(),
                 homepage: m.meta.homepage.clone(),
+                signer: m.signature.public_key.to_ascii_lowercase(),
+                supplier: suppliers.get(&m.signature.public_key.to_ascii_lowercase()).cloned(),
                 depends_on,
             }
         })
@@ -229,6 +238,34 @@ fn document(
     };
     doc.canonicalize();
     doc
+}
+
+/// Each signing key a configured url repo's pinned root chain enrolled, to
+/// that repo's URL: a domain the repo holds, where a name is only a claim.
+/// Offline on purpose, so a report never touches the network. A local path
+/// repo has no such identity, and a chain that cannot be read is a warning:
+/// its packages say NOASSERTION rather than the document failing.
+fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
+    let mut repos: Vec<&crate::common::repos::RepoConfig> =
+        ctx.configured.iter().filter(|r| r.enabled).collect();
+    // The highest priority repo is the one a key is credited to.
+    repos.sort_by_key(|r| std::cmp::Reverse(r.priority));
+    let mut out = BTreeMap::new();
+    for cfg in repos {
+        let (Some(url), Some(anchor)) = (&cfg.url, &cfg.tuf_root) else { continue };
+        match crate::common::chain_keys::pinned_targets_keys(&cfg.name, anchor) {
+            Ok(keys) => {
+                for k in keys {
+                    out.entry(k).or_insert_with(|| url.trim_end_matches('/').to_string());
+                }
+            }
+            Err(e) => crate::common::progress::eprint_line(format_args!(
+                "warning: sbom: no supplier for {}'s packages: {e}",
+                cfg.name
+            )),
+        }
+    }
+    out
 }
 
 fn parse_formats(specs: &[String]) -> Result<Vec<Format>, Error> {

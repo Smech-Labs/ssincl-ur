@@ -29,7 +29,6 @@
           "value": "4096"
         }
       ],
-      "publisher": "Ur Project",
       "purl": "pkg:rpm/ur/acl@3.5.7-4?arch=x86_64&subpkg=lib",
       "type": "library",
       "version": "3.5.7-4"
@@ -62,7 +61,6 @@
           "value": "4096"
         }
       ],
-      "publisher": "Ur Project",
       "purl": "pkg:rpm/ur/openssl@3.5.7-4?arch=x86_64&subpkg=bin",
       "type": "library",
       "version": "3.5.7-4"
@@ -107,7 +105,6 @@
           "value": "4096"
         }
       ],
-      "publisher": "Ur Project",
       "purl": "pkg:rpm/ur/tzdata@3.5.7-4?arch=x86_64&subpkg=data",
       "type": "library",
       "version": "3.5.7-4"
@@ -138,10 +135,18 @@
         {
           "name": "ur:payload-size",
           "value": "4096"
+        },
+        {
+          "name": "ur:signer",
+          "value": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
         }
       ],
-      "publisher": "Ur Project",
       "purl": "pkg:rpm/ur/zlib@3.5.7-4?arch=x86_64&subpkg=lib",
+      "supplier": {
+        "url": [
+          "https://repo.example.invalid/Common"
+        ]
+      },
       "type": "library",
       "version": "3.5.7-4"
     },
@@ -173,7 +178,6 @@
           "value": "4096"
         }
       ],
-      "publisher": "Ur Project",
       "purl": "pkg:rpm/ur/zstd@3.5.7-4?arch=x86_64&subpkg=bin",
       "type": "library",
       "version": "3.5.7-4"
@@ -237,7 +241,7 @@
       },
       {
         "name": "ur:content-hash",
-        "value": "d84a1a8e5bab4934f25db1174271d806c235794f6d1fe9bd7e62d83a0e25ad32"
+        "value": "94cd109be66a17bd53e7cd9671fd324501f2b9d30856d4035386fbac0b3615a7"
       }
     ],
     "supplier": {
@@ -254,7 +258,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:d84a1a8e-5bab-8934-b25d-b1174271d806",
+  "serialNumber": "urn:uuid:94cd109b-e66a-87bd-93e7-cd9671fd3245",
   "specVersion": "1.6",
   "version": 1
 }

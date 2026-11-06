@@ -9,7 +9,7 @@
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/d84a1a8e5bab4934f25db1174271d806c235794f6d1fe9bd7e62d83a0e25ad32",
+  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/94cd109be66a17bd53e7cd9671fd324501f2b9d30856d4035386fbac0b3615a7",
   "hasExtractedLicensingInfos": [
     {
       "comment": "declared by the recipe as a custom licence; the build matched no licence file, so no text is available to extract",
@@ -53,7 +53,7 @@
       "licenseDeclared": "LGPL-2.1-or-later",
       "name": "acl/lib",
       "originator": "NOASSERTION",
-      "supplier": "Organization: Ur Project",
+      "supplier": "NOASSERTION",
       "versionInfo": "3.5.7-4"
     },
     {
@@ -78,7 +78,7 @@
       "licenseDeclared": "Apache-2.0",
       "name": "openssl/bin",
       "originator": "NOASSERTION",
-      "supplier": "Organization: Ur Project",
+      "supplier": "NOASSERTION",
       "versionInfo": "3.5.7-4"
     },
     {
@@ -105,7 +105,7 @@
       "licenseDeclared": "LicenseRef-public-domain",
       "name": "tzdata/data",
       "originator": "Organization: https://example.invalid/tz",
-      "supplier": "Organization: Ur Project",
+      "supplier": "NOASSERTION",
       "versionInfo": "3.5.7-4"
     },
     {
@@ -116,6 +116,7 @@
           "checksumValue": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
         }
       ],
+      "comment": "signed by ed25519 key 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "externalRefs": [
@@ -130,7 +131,7 @@
       "licenseDeclared": "Zlib",
       "name": "zlib/lib",
       "originator": "NOASSERTION",
-      "supplier": "Organization: Ur Project",
+      "supplier": "Organization: https://repo.example.invalid/Common",
       "versionInfo": "3.5.7-4"
     },
     {
@@ -155,7 +156,7 @@
       "licenseDeclared": "BSD-3-Clause",
       "name": "zstd/bin",
       "originator": "NOASSERTION",
-      "supplier": "Organization: Ur Project",
+      "supplier": "NOASSERTION",
       "versionInfo": "3.5.7-4"
     }
   ],

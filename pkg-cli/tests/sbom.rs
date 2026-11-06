@@ -396,3 +396,67 @@ fn the_sbom_version_is_the_installed_sets_transaction() {
     let spdx = json(&run(&state, &["sbom"]));
     assert_eq!(spdx["packages"][0]["versionInfo"], second["version"].to_string());
 }
+
+/// A manifest signed by `seed`'s key.
+fn signed(name: &str, seed: u8) -> Manifest {
+    let mut m = manifest(name, "bin", "MIT");
+    let sk = pkg_sign::PrivateKey::from_bytes([seed; 32]);
+    m.signature.public_key = pkg_sign::encode_pubkey(&sk.public_key());
+    m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+    m
+}
+
+/// A repos.d entry for a url repo whose pinned root enrolls `seed` as its
+/// targets key. Nothing is fetched: the supplier is read from the anchor.
+fn repos_dir_vouching_for(dir: &Path, seed: u8) -> std::path::PathBuf {
+    use pkg_tuf::{RoleName, Root, Signer};
+    let key = Signer::new(pkg_sign::PrivateKey::from_bytes([seed; 32])).unwrap();
+    let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
+    for role in [RoleName::Root, RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, &key).unwrap();
+    }
+    let anchor = dir.join("vouch.root.json");
+    std::fs::write(&anchor, key.sign_role(r).unwrap().to_json_bytes().unwrap()).unwrap();
+    let repos = dir.join("repos.d");
+    std::fs::create_dir_all(&repos).unwrap();
+    std::fs::write(
+        repos.join("10-vouch.toml"),
+        format!(
+            "name = \"Vouch\"\nurl = \"https://repo.example.invalid/Vouch/\"\ntuf_root = \"{}\"\n",
+            anchor.display()
+        ),
+    )
+    .unwrap();
+    repos
+}
+
+/// The producer is the repo whose root enrolled the signing key, by URL; a
+/// key no configured repo vouches for credits nobody, and says whose it is.
+#[test]
+fn the_supplier_is_the_repo_whose_chain_enrolled_the_signer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    support::seed_installed(&state, &[signed("ours", 5), signed("theirs", 6)]);
+    let repos = repos_dir_vouching_for(tmp.path(), 5);
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(&repos)
+        .arg("--config")
+        .arg(support::empty_config())
+        .arg("--state-root")
+        .arg(&state)
+        .env("SOURCE_DATE_EPOCH", "1")
+        .args(["sbom"])
+        .output()
+        .expect("spawn pkg");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v = json(&out);
+    let pkg = |n: &str| {
+        v["packages"].as_array().unwrap().iter().find(|p| p["name"] == n).cloned().unwrap()
+    };
+    assert_eq!(pkg("ours/bin")["supplier"], "Organization: https://repo.example.invalid/Vouch");
+    assert_eq!(pkg("theirs/bin")["supplier"], "NOASSERTION");
+    let theirs = pkg_sign::encode_pubkey(&pkg_sign::PrivateKey::from_bytes([6; 32]).public_key());
+    assert_eq!(pkg("theirs/bin")["comment"], format!("signed by ed25519 key {theirs}"));
+}

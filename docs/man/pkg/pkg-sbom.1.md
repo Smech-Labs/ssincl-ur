@@ -69,9 +69,18 @@ the image and its signature.
     `DEPENDS_ON`, CycloneDX `dependencies`.
 
 `Producer`
-:   Two of them, because there are two. The Ur Project built and signed the
-    package, so it's the SPDX `supplier` and the CycloneDX `publisher`. The
-    upstream project wrote what's in it, and it's identified by its homepage:
+:   Two of them, because there are two. Whoever built and signed the package
+    is its supplier, and that's identified by the key that signed it, not by
+    a name. The key is in every component: an SPDX `comment` of `signed by
+    ed25519 key `*hex*, a CycloneDX `ur:signer` property. The supplier is
+    the repository whose root chain enrolled that key, named by its URL:
+    SPDX `supplier` (`Organization: `*url*), CycloneDX `supplier.url`. A key
+    no configured repository vouches for, say one from a `pkg build` of your
+    own, gets `NOASSERTION`. That's read from the root anchors in
+    pkg-repos.d(5) and the roots saved beside them, never fetched, so a key
+    a repository enrolled after its anchor was last updated isn't known yet.
+
+    The upstream project wrote what's in it, and it's identified by its homepage:
     SPDX `originator` (`Organization: `*homepage*) and CycloneDX
     `manufacturer.url`. A URL rather than a name, because anyone can write
     "The MAME Project", but https://mame.org/ is a domain someone holds and

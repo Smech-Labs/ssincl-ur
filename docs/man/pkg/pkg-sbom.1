@@ -68,9 +68,17 @@ it requires a soname, or a package, that the other provides\. SPDX
 \f[CR]DEPENDS_ON\f[R], CycloneDX \f[CR]dependencies\f[R]\.
 .TP
 \f[B]\f[CB]Producer\f[B]\f[R]
-Two of them, because there are two\. The Ur Project built and signed the
-package, so it's the SPDX \f[CR]supplier\f[R] and the CycloneDX \f[CR]publisher\f[R]\. The
-upstream project wrote what's in it, and it's identified by its homepage:
+Two of them, because there are two\. Whoever built and signed the package
+is its supplier, and that's identified by the key that signed it, not by
+a name\. The key is in every component: an SPDX \f[CR]comment\f[R] of \f[CR]signed by ed25519 key \f[R]\f[I]hex\f[R], a CycloneDX \f[CR]ur:signer\f[R] property\. The supplier is
+the repository whose root chain enrolled that key, named by its URL:
+SPDX \f[CR]supplier\f[R] (\f[CR]Organization: \f[R]\f[I]url\f[R]), CycloneDX \f[CR]supplier\.url\f[R]\. A key
+no configured repository vouches for, say one from a \f[CR]pkg build\f[R] of your
+own, gets \f[CR]NOASSERTION\f[R]\. That's read from the root anchors in
+pkg\-repos\.d(5) and the roots saved beside them, never fetched, so a key
+a repository enrolled after its anchor was last updated isn't known yet\.
+.IP
+The upstream project wrote what's in it, and it's identified by its homepage:
 SPDX \f[CR]originator\f[R] (\f[CR]Organization: \f[R]\f[I]homepage\f[R]) and CycloneDX
 \f[CR]manufacturer\.url\f[R]\. A URL rather than a name, because anyone can write
 "The MAME Project", but https://mame\.org/ is a domain someone holds and

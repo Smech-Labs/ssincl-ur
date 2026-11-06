@@ -16,7 +16,6 @@ pub fn render(doc: &Document) -> String {
                 "name": c.token(),
                 "version": c.vr(),
                 "purl": c.purl(),
-                "publisher": "Ur Project",
                 "hashes": [{ "alg": "SHA-256", "content": c.payload_sha256 }],
                 "properties": [
                     { "name": "ur:subpkg", "value": c.subpkg },
@@ -30,6 +29,15 @@ pub fn render(doc: &Document) -> String {
             }
             if !c.description.is_empty() {
                 obj.insert("description".into(), json!(c.description));
+            }
+            if let Some(url) = &c.supplier {
+                obj.insert("supplier".into(), json!({ "url": [url] }));
+            }
+            if !c.signer.is_empty() {
+                obj["properties"]
+                    .as_array_mut()
+                    .expect("array")
+                    .push(json!({ "name": "ur:signer", "value": c.signer }));
             }
             if !c.homepage.is_empty() {
                 obj.insert("manufacturer".into(), json!({ "url": [c.homepage] }));
@@ -189,6 +197,24 @@ mod tests {
         assert!(bare["components"][0].get("manufacturer").is_none());
         assert!(bare["components"][0].get("description").is_none());
         assert!(bare["components"][0].get("externalReferences").is_none());
+    }
+
+    #[test]
+    fn the_supplier_is_the_repo_that_vouches_for_the_signer() {
+        let mut c = component("a", "bin");
+        c.signer = "5e".repeat(32);
+        c.supplier = Some("https://repo.example.invalid/Common".into());
+        let v = parse(&document(vec![c]));
+        let comp = &v["components"][0];
+        assert_eq!(comp["supplier"]["url"][0], "https://repo.example.invalid/Common");
+        assert!(comp["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "ur:signer" && p["value"] == "5e".repeat(32)));
+        assert!(comp.get("publisher").is_none(), "no name anyone could claim");
+        let bare = parse(&document(vec![component("a", "bin")]));
+        assert!(bare["components"][0].get("supplier").is_none());
     }
 
     #[test]
