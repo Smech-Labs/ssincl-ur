@@ -60,19 +60,42 @@ fn a_real_closure_survives_the_flattened_mtimes() {
              tuf_root = \"/etc/pkg/sandcastle-base.root.json\"\n\n\
              [[repos]]\nname = \"Sandcastle-Common\"\nurl = \"{base}/Common\"\n\
              tuf_root = \"/etc/pkg/sandcastle-common.root.json\"\nconsumes = [\"Sandcastle-Base\"]\n\n\
-             [packages]\nneeded = [\"filesystem\", \"systemd\", \"python\", \"fontconfig\", \"dejavu-fonts\"]\n"
+             [packages]\nneeded = [\"filesystem\", \"pkg\", \"systemd\", \"python\", \"fontconfig\", \"dejavu-fonts\"]\n"
         ),
     )
     .unwrap();
-    let out = Command::new(support::pkg_bin())
-        .arg("--config")
-        .arg(support::empty_config())
-        .arg("compose")
-        .arg(format!("--composition={}", desc.display()))
-        .output()
-        .expect("spawn pkg");
-    ok("pkg compose", &out);
+    let compose = || {
+        let out = Command::new(support::pkg_bin())
+            .arg("--config")
+            .arg(support::empty_config())
+            .arg("--json")
+            .arg("compose")
+            .arg(format!("--composition={}", desc.display()))
+            .output()
+            .expect("spawn pkg");
+        ok("pkg compose", &out);
+        let docs: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&out.stdout)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .expect("compose --json");
+        docs.last().expect("a compose-result")["install"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
     let image = tmp.path().join("live.squashfs");
+    let composed = compose();
+    let first = std::fs::read(&image).unwrap();
+    // Prebake runs real tools here (ldconfig, sysusers, fc-cache, hwdb,
+    // mandb): any of them leaking a clock, a pid or a hash seed shows up
+    // as a second compose that differs.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    compose();
+    assert!(
+        first == std::fs::read(&image).unwrap(),
+        "two composes of a real closure differ"
+    );
+    drop(first);
 
     // As this user: unsquashfs restores every mtime and leaves owners alone,
     // and the namespace below makes this user root for the checks.
@@ -150,6 +173,37 @@ fn a_real_closure_survives_the_flattened_mtimes() {
         );
     }
     assert!(log.contains("DejaVu"), "no fonts listed:\n{log}");
+
+    // The guest's own pkg reads the database the composer recorded, and every
+    // packaged file in the image is the one its manifest names.
+    let out = in_image(&root, &[], &["/usr/bin/pkg", "list"]);
+    ok("pkg list", &out);
+    let names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect();
+    assert!(
+        names.iter().any(|n| n == "pkg") && names.iter().any(|n| n == "systemd"),
+        "{names:?}"
+    );
+    let mut argv = vec!["/usr/bin/pkg", "verify"];
+    argv.extend(names.iter().map(String::as_str));
+    let out = in_image(&root, &[], &argv);
+    ok("pkg verify", &out);
+    let report = String::from_utf8_lossy(&out.stdout);
+    let checked = report
+        .lines()
+        .filter(|l| l.trim_start().starts_with("ok "))
+        .count();
+    let bad: Vec<&str> = report
+        .lines()
+        .filter(|l| l.starts_with(' ') && !l.trim_start().starts_with("ok "))
+        .collect();
+    assert!(bad.is_empty(), "pkg verify in the image: {bad:#?}");
+    assert!(
+        checked > 1000,
+        "pkg verify checked only {checked} files of {composed} subpackages"
+    );
 
     // Prebake leaves files owned by mapped ids; clear them as their owner.
     let _ = Command::new("unshare")
