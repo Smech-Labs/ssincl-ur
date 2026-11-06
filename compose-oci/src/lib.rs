@@ -11,10 +11,12 @@ pub mod bundle;
 mod error;
 mod image;
 mod layer;
+mod referrer;
 
 pub use error::Error;
 pub use image::{ImageSpec, oci_arch, read_layer_digest};
 pub use layer::Blob;
+pub use referrer::{attach_referrer, image_manifest};
 
 pub use pkg_install::PayloadStore;
 pub use pkg_resolve::RepoIndex;

@@ -35,6 +35,11 @@ pub fn open_at<'r, 's>(staging_dir: &Path, output: &Path, layout: OciLayout,
 pub struct ImageSpec { architecture, os, env, cmd, labels, ref_name }  // Default: amd64, linux, /bin/bash, "latest"
 pub fn oci_arch(machine: &str) -> &str;        // x86_64 -> amd64, aarch64 -> arm64
 pub fn read_layer_digest(root: &Path) -> Result<String, Error>;
+pub fn image_manifest(root: &Path) -> Result<Blob, Error>;  // the index's non-artifact manifest
+pub fn attach_referrer(root: &Path, subject: &Blob, artifact_type: &str,
+                       content_media_type: &str, content: &[u8]) -> Result<Blob, Error>;
+    // OCI 1.1 artifact manifest (empty config, one layer, `subject`), listed in
+    // index.json with its artifactType; idempotent for identical bytes
 pub struct Blob { pub digest: String, pub size: u64 }
 
 pub mod bundle {
