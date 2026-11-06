@@ -625,34 +625,6 @@ impl DiskImageComposer<'_, '_> {
         let seed_bytes = self.spec.seed.as_ref().map_or(0, SeedSpec::partition_bytes);
         GptLayout::new_with_seed(total, self.spec.esp_bytes, seed_bytes)
     }
-
-    /// Run the ruleset against the staged tree. Rules match FHS paths, so the
-    /// changed set is `/`-rooted; `triggers-runner` roots execution at the
-    /// staging dir and presents it as `/`.
-    fn prebake(&self) -> Result<TriggerResults, Error> {
-        let changed = collect_changed(&self.staging_dir)?;
-        Ok(compose_core::run_prebake_triggers(&self.staging_dir, &changed))
-    }
-}
-
-fn collect_changed(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    fn rec(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), Error> {
-        for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
-            let ent = ent.map_err(|e| Error::io(dir, e))?;
-            let path = ent.path();
-            let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(&path, e))?;
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                rec(root, &path, out)?;
-            } else {
-                let rel = path.strip_prefix(root).unwrap();
-                out.push(Path::new("/").join(rel));
-            }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    rec(root, root, &mut out)?;
-    Ok(out)
 }
 
 impl Composer for DiskImageComposer<'_, '_> {
@@ -682,7 +654,7 @@ impl Composer for DiskImageComposer<'_, '_> {
         if mode != TriggerMode::Prebake {
             return Ok(TriggerResults::default());
         }
-        self.prebake().map_err(Error::into_compose_core)
+        compose_core::prebake_staged(&self.staging_dir)
     }
 
     /// Lay out and fill the raw disk image from the staged tree.
@@ -797,17 +769,6 @@ pub(crate) fn write_stand_in(path: &Path, script: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn collect_changed_returns_root_rooted_paths_for_files_and_symlinks() {
-        let staging = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(staging.path().join("usr/bin")).unwrap();
-        std::fs::write(staging.path().join("usr/bin/sh"), b"x").unwrap();
-        std::os::unix::fs::symlink("sh", staging.path().join("usr/bin/bash")).unwrap();
-        let changed = collect_changed(staging.path()).unwrap();
-        assert!(changed.contains(&PathBuf::from("/usr/bin/sh")));
-        assert!(changed.contains(&PathBuf::from("/usr/bin/bash")));
-    }
 
     struct NoStore;
 

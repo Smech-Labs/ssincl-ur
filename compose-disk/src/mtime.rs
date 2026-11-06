@@ -20,8 +20,10 @@ use crate::error::Error;
 /// What a root filesystem's own timestamps are pinned to.
 ///
 /// 1, not 0: a zero mtime reads as "unset" to enough tools that it is worth
-/// avoiding, and erofs's `-T` takes it literally either way.
-pub const ROOT_EPOCH_SECS: u64 = 1;
+/// avoiding, and erofs's `-T` takes it literally either way. It is prebake's
+/// epoch, not merely equal to it: fc-cache records the mtimes prebake set, and
+/// a root dated otherwise ships every font cache stale.
+pub const ROOT_EPOCH_SECS: u64 = compose_core::STAGED_EPOCH_SECS;
 
 /// What a FAT volume's entries are dated.
 ///
