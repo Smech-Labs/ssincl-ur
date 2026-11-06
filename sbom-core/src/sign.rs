@@ -28,6 +28,37 @@ pub fn sign(format: Format, body: &[u8], key: &PrivateKey) -> String {
     format!("{} {} {}\n", pkg_sign::ALGORITHM, key_id(&key.public_key()), sig.to_hex())
 }
 
+/// The media type of a DSSE envelope, as an OCI layer and artifact type.
+pub const DSSE_MEDIA_TYPE: &str = "application/vnd.dsse.envelope.v1+json";
+
+/// The same signature as [`sign`], as a DSSE envelope carrying the document.
+pub fn envelope(format: Format, body: &[u8], key: &PrivateKey) -> String {
+    let sig = pkg_sign::sign_bytes(key, &signing_input(format, body));
+    let v = serde_json::json!({
+        "payloadType": format.payload_type(),
+        "payload": base64(body),
+        "signatures": [{ "keyid": key_id(&key.public_key()), "sig": base64(sig.as_bytes()) }],
+    });
+    serde_json::to_string(&v).expect("json")
+}
+
+/// Standard alphabet, padded: what DSSE specifies.
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | ((b as u32) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureError {
     /// Not one `algorithm key-id signature` line.
@@ -151,6 +182,35 @@ mod tests {
         );
         assert_eq!(verify(b"{}", "ed25519 a b", &k), Err(SignatureError::UnknownFormat));
         assert_eq!(verify(b"not json", "ed25519 a b", &k), Err(SignatureError::UnknownFormat));
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_4648_vectors() {
+        for (raw, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(raw.as_bytes()), enc);
+        }
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    fn the_envelope_carries_the_detached_signature() {
+        let k = key(7);
+        let env: serde_json::Value = serde_json::from_str(&envelope(Format::Spdx, SPDX, &k)).unwrap();
+        assert_eq!(env["payloadType"], "application/spdx+json");
+        assert_eq!(env["payload"], base64(SPDX));
+        let line = sign(Format::Spdx, SPDX, &k);
+        let hex_sig = line.split_whitespace().nth(2).unwrap();
+        let raw = pkg_sign::Signature::from_hex(hex_sig).unwrap();
+        assert_eq!(env["signatures"][0]["sig"], base64(raw.as_bytes()));
+        assert_eq!(env["signatures"][0]["keyid"], key_id(&k.public_key()));
     }
 
     #[test]

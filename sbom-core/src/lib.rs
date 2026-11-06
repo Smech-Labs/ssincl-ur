@@ -12,7 +12,7 @@ mod sign;
 mod spdx;
 
 pub use pkg_sign::{PrivateKey, PublicKey};
-pub use sign::{key_id, sign, signing_input, verify, SignatureError};
+pub use sign::{envelope, key_id, sign, signing_input, verify, SignatureError, DSSE_MEDIA_TYPE};
 
 /// Which serializer to render with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
