@@ -160,7 +160,9 @@ signature covers the document's exact bytes, wrapped in the DSSE
 pre\-authentication encoding with the format's media type
 (\f[CR]application/spdx+json\f[R], \f[CR]application/vnd\.cyclonedx+json\f[R])\. So a signature
 over the SPDX document can't be passed off as one over the CycloneDX
-document, and the same signature fits in a DSSE envelope unchanged\.
+document, and the same signature fits in a DSSE envelope unchanged\. An OCI
+image from pkg\-compose(1) carries exactly that: the envelope is attached to
+the image beside the SBOM, as a referrer of it\.
 .PP
 \f[CR]\-\-verify\f[R] checks one\. It reads \f[I]DOCUMENT\f[R] and \f[I]DOCUMENT\f[R]\f[CR]\.sig\f[R], and accepts
 the signature only if it was made by a key you passed with \f[CR]\-\-trust\-key\f[R]\.

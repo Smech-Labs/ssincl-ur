@@ -469,3 +469,60 @@ fn the_supplier_is_the_repo_whose_chain_enrolled_the_signer() {
     let theirs = pkg_sign::encode_pubkey(&pkg_sign::PrivateKey::from_bytes([6; 32]).public_key());
     assert_eq!(pkg("theirs/bin")["comment"], format!("signed by ed25519 key {theirs}"));
 }
+
+/// An OCI image carries its SBOMs where scanners look: a referrer per format
+/// whose subject is the image, and with a key, the DSSE envelope as a
+/// referrer of that, so a reader of the SBOM is never handed an envelope.
+#[test]
+fn an_oci_image_carries_its_sboms_as_referrers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let content = b"hello\n";
+    let m = support::manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content);
+    let (mut m, payload) = support::build_payload(m, "/usr/bin/hello", content);
+    let trust_key = support::sign_in_place(&mut m);
+    write_manifest_canonical(&repo_root, &m);
+    write_payload_canonical(&repo_root, &m.payload.sha256, &payload);
+    let (key_file, _) = signing_key(tmp.path());
+    let img = tmp.path().join("img");
+    let out = Command::new(pkg_bin())
+        .arg("--repos-dir")
+        .arg(support::empty_repos_dir())
+        .args(["--repo", repo_root.to_str().unwrap(), "compose", "oci"])
+        .args(["--output", img.to_str().unwrap(), "--closure", "hello", "--trust-key", &trust_key])
+        .args(["--sbom", "spdx,cyclonedx", "--sbom-sign-key", key_file.to_str().unwrap()])
+        .output()
+        .expect("spawn pkg");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap() };
+    let blob = |d: &serde_json::Value| img.join("blobs/sha256").join(d.as_str().unwrap().trim_start_matches("sha256:"));
+    let index = read(&img.join("index.json"));
+    let manifests = index["manifests"].as_array().unwrap();
+    let image = &manifests[0];
+    assert!(image.get("artifactType").is_none());
+    let of_type = |t: &str| manifests.iter().filter(|d| d["artifactType"] == t).collect::<Vec<_>>();
+
+    for (ty, sidecar) in [
+        ("application/spdx+json", "img.spdx.json"),
+        ("application/vnd.cyclonedx+json", "img.cdx.json"),
+    ] {
+        let refs = of_type(ty);
+        assert_eq!(refs.len(), 1, "{ty}");
+        let m = read(&blob(&refs[0]["digest"]));
+        assert_eq!(m["subject"]["digest"], image["digest"]);
+        // The referrer's layer is the sidecar, byte for byte.
+        assert_eq!(std::fs::read(blob(&m["layers"][0]["digest"])).unwrap(), std::fs::read(tmp.path().join(sidecar)).unwrap());
+    }
+    let envs = of_type("application/vnd.dsse.envelope.v1+json");
+    assert_eq!(envs.len(), 2, "one envelope per signed document");
+    let sbom_digests: Vec<_> = manifests.iter().filter(|d| d["artifactType"].as_str().is_some_and(|t| !t.contains("dsse"))).map(|d| d["digest"].clone()).collect();
+    for e in envs {
+        let m = read(&blob(&e["digest"]));
+        assert!(sbom_digests.contains(&m["subject"]["digest"]), "an envelope's subject is its SBOM");
+        let env = read(&blob(&m["layers"][0]["digest"]));
+        assert!(env["payloadType"].as_str().unwrap().starts_with("application/"));
+        assert_eq!(env["signatures"].as_array().unwrap().len(), 1);
+    }
+}

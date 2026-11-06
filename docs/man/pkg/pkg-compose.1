@@ -360,6 +360,10 @@ something\. Its timestamp is pinned rather than read from the clock, so it
 reproduces along with the artifact\. See pkg\-sbom(1) for what the
 projection guarantees\.
 .IP
+An \f[CR]oci\f[R] image also carries each document inside it, as an OCI 1\.1
+referrer of the image manifest, which is where scanners and \f[CR]oras discover\f[R] look\. With \f[CR]\-\-sbom\-sign\-key\f[R], the DSSE envelope of each is a
+referrer of its SBOM in turn\.
+.IP
 Refused with \f[CR]\-\-target\f[R], like \f[CR]\-\-licenses\f[R]\. A device publishes no file, so
 there's nowhere beside it for a sidecar to go\. Compose to \f[CR]\-\-output\f[R] and
 write the device from that\.

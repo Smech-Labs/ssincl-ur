@@ -142,7 +142,11 @@ onto the other. The detached sidecar is `<document>.sig`, one line in the
 first 16 hex of SHA-256 over the public key. Verification takes its trusted
 keys from the caller, never from the sidecar. The key is the caller's:
 `pkg sbom --sign-key` and `pkg compose --sbom-sign-key` take a `pkg keygen`
-key file. The OCI DSSE envelope is not built yet.
+key file. For compose-oci the document is an OCI 1.1 referrer of the image
+(`artifactType` the format's media type, the document its one layer), and
+with a key the DSSE envelope is a second referrer whose subject is the SBOM
+referrer, the pattern cosign uses for signing a referrer. A scanner reading
+SBOM referrers is handed the SBOM, not an envelope it would have to unwrap.
 
 ### Explicitly identifying unknown information
 

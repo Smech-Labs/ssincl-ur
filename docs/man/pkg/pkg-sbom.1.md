@@ -158,7 +158,9 @@ signature covers the document's exact bytes, wrapped in the DSSE
 pre-authentication encoding with the format's media type
 (`application/spdx+json`, `application/vnd.cyclonedx+json`). So a signature
 over the SPDX document can't be passed off as one over the CycloneDX
-document, and the same signature fits in a DSSE envelope unchanged.
+document, and the same signature fits in a DSSE envelope unchanged. An OCI
+image from pkg-compose(1) carries exactly that: the envelope is attached to
+the image beside the SBOM, as a referrer of it.
 
 `--verify` checks one. It reads *DOCUMENT* and *DOCUMENT*`.sig`, and accepts
 the signature only if it was made by a key you passed with `--trust-key`.

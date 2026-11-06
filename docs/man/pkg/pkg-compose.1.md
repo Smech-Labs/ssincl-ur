@@ -340,6 +340,11 @@ you want explicitly.
     reproduces along with the artifact. See pkg-sbom(1) for what the
     projection guarantees.
 
+    An `oci` image also carries each document inside it, as an OCI 1.1
+    referrer of the image manifest, which is where scanners and `oras
+    discover` look. With `--sbom-sign-key`, the DSSE envelope of each is a
+    referrer of its SBOM in turn.
+
     Refused with `--target`, like `--licenses`. A device publishes no file, so
     there's nowhere beside it for a sidecar to go. Compose to `--output` and
     write the device from that.

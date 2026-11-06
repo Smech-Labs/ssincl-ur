@@ -164,6 +164,12 @@ pub fn emit_sidecars(
                     println!("  sbom: {}", written.display());
                 }
             }
+            if kind == "oci" {
+                attach_to_image(artifact, *f, &doc, key.as_ref())?;
+                if !ctx.json {
+                    println!("  sbom: attached to {} as an OCI referrer", artifact.display());
+                }
+            }
         }
     }
     if reports.licenses {
@@ -377,6 +383,28 @@ fn write_signed(
         written.push(sig);
     }
     Ok(written)
+}
+
+/// The document as an OCI 1.1 referrer of the image, where scanners and
+/// `oras discover` look; with a key, its DSSE envelope as a referrer of that,
+/// so a tool reading the SBOM is handed the SBOM and not an envelope.
+fn attach_to_image(
+    layout: &Path,
+    format: Format,
+    doc: &Document,
+    key: Option<&pkg_sign::PrivateKey>,
+) -> Result<(), Error> {
+    let oci = |e: compose_oci::Error| Error::Sbom(format!("attach to {}: {e}", layout.display()));
+    let body = format.render(doc);
+    let image = compose_oci::image_manifest(layout).map_err(oci)?;
+    let ty = format.payload_type();
+    let sbom = compose_oci::attach_referrer(layout, &image, ty, ty, body.as_bytes()).map_err(oci)?;
+    if let Some(key) = key {
+        let env = sbom_core::envelope(format, body.as_bytes(), key);
+        let dsse = sbom_core::DSSE_MEDIA_TYPE;
+        compose_oci::attach_referrer(layout, &sbom, dsse, dsse, env.as_bytes()).map_err(oci)?;
+    }
+    Ok(())
 }
 
 fn signature_path(document: &Path) -> PathBuf {
