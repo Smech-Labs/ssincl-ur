@@ -311,7 +311,11 @@ fn the_layer_carries_the_staged_modes_and_normalizes_ownership() {
         let h = e.header();
         assert_eq!(h.uid().unwrap(), 0, "ownership must be normalized");
         assert_eq!(h.gid().unwrap(), 0, "ownership must be normalized");
-        assert_eq!(h.mtime().unwrap(), 0, "mtime must be fixed");
+        assert_eq!(
+            h.mtime().unwrap(),
+            compose_core::STAGED_EPOCH_SECS,
+            "every entry is dated prebake's epoch"
+        );
         modes.insert(
             e.path().unwrap().to_string_lossy().into_owned(),
             h.mode().unwrap() & 0o7777,

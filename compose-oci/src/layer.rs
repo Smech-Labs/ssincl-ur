@@ -114,7 +114,9 @@ fn append<W: Write>(
         .ok_or_else(|| Error::NonUtf8Path { path: rel.into() })?;
 
     let mut header = Header::new_gnu();
-    header.set_mtime(0);
+    // Prebake's epoch: fc-cache recorded the font directories at it, and a
+    // layer dated anything else ships every cache stale.
+    header.set_mtime(compose_core::STAGED_EPOCH_SECS);
     let owner = match staged {
         Staged::Dir { owner, .. } | Staged::File { owner, .. } => *owner,
         Staged::Symlink { .. } => Owner { uid: 0, gid: 0 },
