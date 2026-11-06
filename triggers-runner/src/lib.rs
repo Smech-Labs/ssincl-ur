@@ -11,4 +11,4 @@ mod runner;
 mod tail;
 mod uid;
 
-pub use runner::{ExecError, ExecStatus, RunMode, Runner, TriggerResult, open};
+pub use runner::{ExecError, ExecStatus, RunMode, Runner, STAGED_EPOCH_SECS, TriggerResult, open};

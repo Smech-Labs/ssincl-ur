@@ -47,7 +47,8 @@ pub enum RunMode {
 }
 
 /// What a staged tree's trigger inputs are dated; 1 because tools read 0 as unset.
-const STAGED_EPOCH_SECS: u64 = 1;
+/// An image that re-dates its tree must use this too, or fc-cache's caches go stale.
+pub const STAGED_EPOCH_SECS: u64 = 1;
 
 /// Set `path`, and everything beneath it when it is a real directory, to
 /// `secs`. This runs in the parent, where an absolute symlink in the stage
