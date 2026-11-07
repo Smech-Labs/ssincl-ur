@@ -249,9 +249,9 @@ async function main() {
   const ptests = await render(win, "#/package-tests");
   const prow = ptests.querySelectorAll("tbody tr").filter((r) => r.textContent.includes("NetworkManager-1.51.4-2"));
   check(prow.length === 2, `#/package-tests has one row per host, not a sum: ${prow.length}`);
-  check(prow[0] && prow[0].children[4].textContent === "7" && prow[0].children[5].textContent === "2", "#/package-tests lab-1 counts");
-  check(prow[1] && prow[1].children[4].textContent === "9", "#/package-tests lab-2 counts are its own");
-  check(prow[0] && prow[0].children[2].querySelector(".host-chip"), "#/package-tests labels the host with the host chip");
+  check(prow[0] && prow[0].children[5].textContent === "7" && prow[0].children[6].textContent === "2", "#/package-tests lab-1 counts");
+  check(prow[1] && prow[1].children[5].textContent === "9", "#/package-tests lab-2 counts are its own");
+  check(prow[0] && prow[0].children[3].querySelector(".host-chip"), "#/package-tests labels the host with the host chip");
   const regs = await render(win, "#/registries");
   check(regs.querySelectorAll(".facet-chip .id-registry").length > 0, "#/registries chips carry the registry colour");
   check(regs.querySelector("input.facet-q"), "#/registries has the q: box");

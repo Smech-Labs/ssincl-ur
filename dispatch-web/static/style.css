@@ -659,15 +659,15 @@ table.runs {
 /* The images page draws one build table per composition, one under the
    next. Auto layout sized each from its own contents, so no two lined up;
    fixed layout and one ladder make them the same table repeated. SIX
-   columns: build | published | artifact | size | tests | flags. Positional,
+   columns: build | artifact | size | tests | flags | published. Positional,
    like table.upstreams: inserting a column means redoing the ladder, and
    assets.rs checks the count and the sum. */
 table.image-builds { table-layout: fixed; }
 table.image-builds th:nth-child(1), table.image-builds td:nth-child(1) { width: 25%; }
-table.image-builds th:nth-child(2), table.image-builds td:nth-child(2) { width: 10%; }
-table.image-builds th:nth-child(3), table.image-builds td:nth-child(3) { width: 20%; }
-table.image-builds th:nth-child(4), table.image-builds td:nth-child(4) { width: 9%; }
-table.image-builds th:nth-child(5), table.image-builds td:nth-child(5) { width: 26%; }
+table.image-builds th:nth-child(2), table.image-builds td:nth-child(2) { width: 20%; }
+table.image-builds th:nth-child(3), table.image-builds td:nth-child(3) { width: 9%; }
+table.image-builds th:nth-child(4), table.image-builds td:nth-child(4) { width: 26%; }
+table.image-builds th:nth-child(5), table.image-builds td:nth-child(5) { width: 10%; }
 table.image-builds th:nth-child(6), table.image-builds td:nth-child(6) { width: 10%; }
 
 /* Runs timeline: the recipes hint is the wide column; when / run id /
@@ -782,34 +782,11 @@ table.malware-rules td.muted { color: var(--fg-mute); }
 }
 .spread-bar i { display: block; height: 100%; background: var(--fg-mute); }
 
-/* Findings and verdicts KEEP the default fixed layout, unlike the two
-   above. Evidence is head-capped at 512 bytes and never wraps, so under
-   auto layout the table sizes to the longest one and runs off the right
-   of the page -- measured at 1400px wide, the evidence column pushed a
-   horizontal scrollbar onto the whole document. Fixed layout plus a
-   pinned path and button column leaves the remainder to evidence, which
-   then ellipses inside the viewport the way every other list here
-   does. The full text is on the row's title attribute. */
-table.malware-findings td:first-child, table.malware-findings th:first-child {
-  width: 24em;
-}
-table.malware-findings td:last-child, table.malware-findings th:last-child {
-  width: 6em;
-}
 /* A finding a curator has already answered: amber, matching the word
    "waived" everywhere else in the review surfaces. Set aside is not the
    same as clean, so it does not get the green. */
 .mal-waived { color: var(--warn); font-family: var(--mono); }
 
-table.malware-verdicts td:first-child, table.malware-verdicts th:first-child {
-  width: 8em;
-}
-table.malware-verdicts td:nth-child(3), table.malware-verdicts th:nth-child(3) {
-  width: 10em;
-}
-table.malware-verdicts td:last-child, table.malware-verdicts th:last-child {
-  width: 13em;
-}
 
 /* Scans: the package name and the timestamp are fixed-shape, the rest
    are badges. Nothing here needs to grow, so let the table size to its
@@ -1660,7 +1637,7 @@ ul.activity-list {
 }
 ul.activity-list li.activity-item {
   display: grid;
-  grid-template-columns: 6.5em 1.5em 7em 11em 7em 16em 1fr;
+  grid-template-columns: 1.5em 16em 7em 7em 11em minmax(0, 1fr) 6.5em;
   gap: 0 0.6em;
   padding: 0.35em 0.7em;
   border-bottom: 1px solid #f0f0f0;

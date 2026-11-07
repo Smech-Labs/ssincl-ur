@@ -3265,13 +3265,13 @@
         return h(
           "li",
           { class: `activity-item activity-${e.source}`, title: e.tooltip || "" },
-          h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
           renderOutcome(e.outcome),
-          h("span", { class: chip.cls, title: e.source }, chip.text),
-          h("span", { class: "activity-kind" }, e.kind || ""),
-          renderActor(e.actor),
           renderActivityId(e.id),
+          h("span", { class: chip.cls, title: e.source }, chip.text),
+          renderActor(e.actor),
+          h("span", { class: "activity-kind" }, e.kind || ""),
           renderEntity(e.entity, e.href),
+          h("span", { class: "activity-when", title: e.ts }, fmtAgo(e.ts)),
         );
       }),
     );
@@ -3693,13 +3693,13 @@
           "tr",
           null,
           h("th", null, "build"),
-          h("th", null, "status"),
           h("th", null, "packages"),
           h("th", null, "target"),
-          h("th", null, "started"),
-          h("th", null, "duration"),
+          h("th", null, "status"),
           h("th", null, "jobs"),
           h("th", null, "progress"),
+          h("th", null, "started"),
+          h("th", null, "duration"),
         ),
       ),
       h(
@@ -3723,13 +3723,13 @@
               null,
               h("a", { class: "id-build", href: `#/builds/${encodeURIComponent(r.run_id)}` }, r.run_id),
             ),
-            h("td", null, renderBuildStatusStrip(r.states)),
             h("td", { class: "build-packages" }, renderBuildPackages(r)),
             h("td", null, renderBuildTarget(r.target)),
-            h("td", null, fmtAgo(r.anchor_at)),
-            h("td", null, dur != null ? fmtDuration(dur) : "--"),
+            h("td", null, renderBuildStatusStrip(r.states)),
             h("td", null, String(r.jobs.length)),
             h("td", null, live ? renderLivePhaseCell(r.jobs[0]) : renderBuildProgress(r)),
+            h("td", null, fmtAgo(r.anchor_at)),
+            h("td", null, dur != null ? fmtDuration(dur) : "--"),
           );
         });
         })(),
@@ -4056,9 +4056,9 @@
         { class: "build-failures-table" },
         h("thead", null,
           h("tr", null,
+            h("th", null, "job"),
             h("th", null, "package"),
             h("th", null, "state"),
-            h("th", null, "job"),
             h("th", null, "log"),
           ),
         ),
@@ -4066,12 +4066,12 @@
           failed.map((j) =>
             h("tr", null,
               h("td", null,
+                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
+              ),
+              h("td", null,
                 jobSubjectCell(j, recipeMap, `#/jobs/${encodeURIComponent(j.id)}`),
               ),
               h("td", { class: stateClass(j.state) }, j.state),
-              h("td", null,
-                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
-              ),
               h("td", { class: "log-path", title: j.log_path || "" },
                 j.log_path || "--",
               ),
@@ -4098,24 +4098,24 @@
         { class: "build-jobs-table" },
         h("thead", null,
           h("tr", null,
+            h("th", null, "job"),
             h("th", null, "package"),
             h("th", null, "state"),
             h("th", null, "duration"),
-            h("th", null, "job"),
           ),
         ),
         h("tbody", null,
           items.map((j) =>
             h("tr", { class: stateClass(j.state) },
+              h("td", { title: j.id },
+                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
+              ),
               h("td", null,
                 jobSubjectCell(j, recipeMap, `#/jobs/${encodeURIComponent(j.id)}`),
               ),
               h("td", { class: stateClass(j.state) }, j.state),
               h("td", null,
                 j.duration_s != null ? fmtDuration(j.duration_s) : "--",
-              ),
-              h("td", { title: j.id },
-                h("a", { class: "id-job", href: `#/jobs/${encodeURIComponent(j.id)}` }, j.id),
               ),
             ),
           ),
@@ -5026,14 +5026,14 @@
         h(
           "tr",
           null,
-          showRegistry ? h("th", null, "registry") : null,
           h("th", null, "name"),
           h("th", null, "version"),
           h("th", null, "release"),
-          h("th", null, "description"),
+          showRegistry ? h("th", null, "registry") : null,
           h("th", null, "license"),
           h("th", null, "build deps"),
           h("th", null, "patches"),
+          h("th", null, "description"),
         ),
       ),
       h(
@@ -5044,9 +5044,6 @@
           return h(
             "tr",
             null,
-            showRegistry
-              ? h("td", null, h("span", { class: "id-registry" }, reg))
-              : null,
             h(
               "td",
               null,
@@ -5061,10 +5058,13 @@
             ),
             h("td", null, r.version || "--"),
             h("td", null, r.release != null ? String(r.release) : "--"),
-            h("td", { class: "desc", title: r.description || "" }, r.description || ""),
+            showRegistry
+              ? h("td", null, h("span", { class: "id-registry" }, reg))
+              : null,
             h("td", null, r.license_hint || ""),
             h("td", null, String(r.build_deps_count || 0)),
             h("td", null, r.has_patches ? "yes" : ""),
+            h("td", { class: "desc", title: r.description || "" }, r.description || ""),
           );
         }),
       ),
@@ -6137,10 +6137,10 @@
           "tr",
           null,
           h("th", null, "target"),
-          h("th", null, "closure"),
-          h("th", null, "registry"),
           h("th", null, "recipe"),
           h("th", null, "version"),
+          h("th", null, "closure"),
+          h("th", null, "registry"),
           h("th", null, "state"),
         ),
       ),
@@ -6172,16 +6172,6 @@
             h(
               "td",
               null,
-              h("a", { class: "id-closure", href: closureHref(c.closure) }, c.closure),
-            ),
-            h(
-              "td",
-              null,
-              h("span", { class: "id-registry" }, c.registry || "(default)"),
-            ),
-            h(
-              "td",
-              null,
               h(
                 "a",
                 {
@@ -6192,6 +6182,16 @@
               ),
             ),
             h("td", null, vr),
+            h(
+              "td",
+              null,
+              h("a", { class: "id-closure", href: closureHref(c.closure) }, c.closure),
+            ),
+            h(
+              "td",
+              null,
+              h("span", { class: "id-registry" }, c.registry || "(default)"),
+            ),
             c.state === "proposed"
               ? h(
                   "td",
@@ -6846,13 +6846,13 @@
         ),
         h("td", null, c.type || "--"),
         h("td", { class: "muted" }, c.version || "--"),
-        h("td", { class: "desc", title: c.description || "" }, c.description || ""),
         h("td", null, driftLabel(c, inFlight.get(c.name))),
         h(
           "td",
           { class: "muted", title: c.last_build ? c.last_build.published_at : "" },
           c.last_build ? fmtAgo(c.last_build.published_at) : "never",
         ),
+        h("td", { class: "desc", title: c.description || "" }, c.description || ""),
       ),
     );
 
@@ -6869,9 +6869,9 @@
             h("th", null, "composition"),
             h("th", null, "type"),
             h("th", null, "version"),
-            h("th", null, "description"),
             h("th", null, "state"),
             h("th", null, "last built"),
+            h("th", null, "description"),
           ),
         ),
         h("tbody", null, ...rows),
@@ -7107,11 +7107,11 @@
           null,
           h("tr", null,
             h("th", null, "build"),
-            h("th", null, "published"),
             h("th", null, "artifact"),
             h("th", null, "size"),
             h("th", null, "tests"),
             h("th", null, ""),
+            h("th", null, "published"),
           ),
         ),
         h("tbody", null, ...ids.map((id) => imageHistoryRow(name, id, onDisk.get(id), results.get(id)))),
@@ -7154,7 +7154,6 @@
       "tr",
       disk ? null : { class: "muted" },
       h("td", null, disk ? h("a", { class: "id-image", href }, buildId) : h("span", { class: "id-image" }, buildId)),
-      disk ? whenCell(disk.finished_at) : h("td", { class: "muted" }, "--"),
       h("td", { class: "muted" }, (disk && disk.artifact) || "--"),
       h("td", { class: "num" }, disk ? fmtBytes(disk.total_bytes) : "--"),
       testsCell,
@@ -7168,6 +7167,7 @@
         disk && !disk.signed ? h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned") : null,
         disk ? null : h("span", { class: "muted", title: "retention removed it from the image store" }, "reaped"),
       ),
+      disk ? whenCell(disk.finished_at) : h("td", { class: "muted" }, "--"),
     );
   }
 
@@ -7183,11 +7183,11 @@
         null,
         h("tr", null,
           h("th", null, "build"),
-          h("th", null, "published"),
           h("th", null, "artifact"),
           h("th", null, "size"),
           h("th", null, "tests"),
           h("th", null, ""),
+          h("th", null, "published"),
         ),
       ),
       h(
@@ -7198,7 +7198,6 @@
             "tr",
             null,
             h("td", null, h("a", { class: "id-image", href: buildHref(b) }, b.build_id)),
-            whenCell(b.finished_at),
             h("td", { class: "muted" }, b.artifact || "--"),
             h("td", { class: "num" }, fmtBytes(b.total_bytes)),
             imageTestCell(testCells, b.build_id),
@@ -7216,6 +7215,7 @@
                 ? null
                 : h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned"),
             ),
+            whenCell(b.finished_at),
           ),
         ),
       ),
@@ -7517,12 +7517,12 @@
               null,
               h("th", null, "build"),
               h("th", null, "verdict"),
-              h("th", null, "found"),
               h("th", { title: "results for this build that did not reproduce, of all its results" }, "failed"),
-              h("th", null, "cleared"),
               h("th", null, "cleared by"),
               h("th", { title: "results for the clearing build that reproduced, of all its results" }, "reproduced"),
               h("th", null, "evidence"),
+              h("th", null, "found"),
+              h("th", null, "cleared"),
             ),
           ),
           h(
@@ -7542,11 +7542,7 @@
                     ? h("span", { class: "muted", title: f.verdict }, by ? "cleared" : "dropped")
                     : reproVerdict(f.verdict),
                 ),
-                h("td", { class: "muted" }, reproDate(f.found_at)),
                 h("td", null, `${f.failures} of ${f.rebuilds}`),
-                c
-                  ? h("td", { class: "muted" }, reproDate(c.at))
-                  : h("td", null, h("span", { class: "cstate-bad" }, "open")),
                 h(
                   "td",
                   by ? { title: `${by.record} (run ${by.run_id})` } : null,
@@ -7568,6 +7564,10 @@
                       ? reproEvidence(histories[i])
                       : [h("span", { class: "muted" }, "not loaded")]),
                 ),
+                h("td", { class: "muted" }, reproDate(f.found_at)),
+                c
+                  ? h("td", { class: "muted" }, reproDate(c.at))
+                  : h("td", null, h("span", { class: "cstate-bad" }, "open")),
               );
             }),
           ),
@@ -7601,9 +7601,9 @@
               null,
               h("th", null, "build"),
               errorPair ? null : h("th", null, "host / environment"),
-              h("th", null, "message"),
               h("th", null, "evidence"),
               h("th", null, "when"),
+              h("th", null, "message"),
             ),
           ),
           h(
@@ -7618,7 +7618,6 @@
                 null,
                 h("td", { title: b.record }, reproBuildLink(b.name, b.version, b.release)),
                 errorPair ? null : h("td", null, hostEnv(p.host, p.environment)),
-                h("td", { title: msgs.join("\n") }, msgs.length ? msgs[msgs.length - 1].slice(0, 160) : "--"),
                 h(
                   "td",
                   null,
@@ -7630,6 +7629,7 @@
                     : [h("span", { class: "muted" }, "--")]),
                 ),
                 h("td", { class: "muted", title: p.finished_at }, fmtAgo(p.finished_at)),
+                h("td", { title: msgs.join("\n") }, msgs.length ? msgs[msgs.length - 1].slice(0, 160) : "--"),
               );
             }),
           ),
@@ -9343,9 +9343,9 @@
           h("th", null, "name"),
           h("th", null, "recipe"),
           h("th", null, "state"),
-          h("th", null, "updated"),
           h("th", null, "rank"),
           h("th", null, "attempts"),
+          h("th", null, "updated"),
         ),
       ),
       h(
@@ -9396,9 +9396,9 @@
             ),
             recipeCell,
             h("td", { class: `target-state ${stateClass(t.state)}` }, t.state),
-            h("td", null, fmtAgo(t.updated_at)),
             h("td", null, String(t.topo_rank)),
             h("td", null, String(t.attempts_used)),
+            h("td", null, fmtAgo(t.updated_at)),
           );
         }),
       ),
@@ -9477,9 +9477,9 @@
           "tr",
           null,
           h("th", null, "actions"),
-          h("th", null, "when"),
           h("th", null, "target"),
           h("th", null, "closure"),
+          h("th", null, "when"),
           h("th", null, "rationale"),
         ),
       ),
@@ -9511,7 +9511,6 @@
             "tr",
             null,
             h("td", { class: "actions" }, actionCell),
-            h("td", null, fmtAgo(p.decided_at || p.created_at)),
             h("td", { title: targetTitle },
               targetCellLink(
                 p,
@@ -9527,6 +9526,7 @@
                 ? h("a", { class: "id-closure", href: closureHref(p.closure_name) }, p.closure_name)
                 : "--",
             ),
+            h("td", null, fmtAgo(p.decided_at || p.created_at)),
             h("td", { class: "rationale", title: p.rationale || "" }, ellipsize(p.rationale, 120)),
           );
         }),
@@ -9545,10 +9545,10 @@
           "tr",
           null,
           h("th", null, "actions"),
-          h("th", null, "when"),
           h("th", null, "kind"),
           h("th", null, "target"),
           h("th", null, "closure"),
+          h("th", null, "when"),
           h("th", null, "summary"),
         ),
       ),
@@ -9570,7 +9570,6 @@
               { class: "actions" },
               ...blockResolveButtons(b.id),
             ),
-            h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "kind" }, b.kind),
             h("td", { title: targetTitle },
               targetCellLink(b, designerTargetLabel(b)),
@@ -9580,6 +9579,7 @@
                 ? h("a", { class: "id-closure", href: closureHref(b.closure_name) }, b.closure_name)
                 : "",
             ),
+            h("td", null, fmtAgo(b.created_at)),
             h("td", { class: "summary", title: b.summary || "" }, ellipsize(b.summary, 120)),
           );
         }),
@@ -10037,7 +10037,8 @@
         h(
           "tr",
           null,
-          h("th", null, "when"),
+          h("th", null, ""),
+          h("th", null, "build"),
           h("th", null, "target"),
           // `parent` is only navigationally useful on the target
           // detail page (parent attempts are sibling rows above);
@@ -10047,8 +10048,7 @@
           h("th", null, "parent"),
           h("th", null, "verdict"),
           h("th", null, "budget"),
-          h("th", null, "build"),
-          h("th", null, "review"),
+          h("th", null, "when"),
         ),
       ),
       h(
@@ -10066,17 +10066,19 @@
           return h(
             "tr",
             { "data-attempt-id": a.id },
-            h("td", null, fmtAgo(a.created_at)),
-            h("td", { title: targetTitle },
-              targetCellLink(a, designerTargetLabel(a)),
-            ),
-            h("td", null, attemptParentChip(a)),
             h(
               "td",
-              { class: a.verdict === "fail" ? stateClass("failed") : null },
-              a.verdict || "--",
+              null,
+              h(
+                "button",
+                {
+                  class: "act",
+                  title: "show this attempt's recipe + pkg-meta diff vs the target repo",
+                  onclick: (ev) => toggleAttemptDiffRow(ev.currentTarget, a.id),
+                },
+                "diff",
+              ),
             ),
-            h("td", null, a.budget_class || "--"),
             h(
               "td",
               { title: a.run_id || "" },
@@ -10094,19 +10096,17 @@
                   )
                 : "--",
             ),
+            h("td", { title: targetTitle },
+              targetCellLink(a, designerTargetLabel(a)),
+            ),
+            h("td", null, attemptParentChip(a)),
             h(
               "td",
-              null,
-              h(
-                "button",
-                {
-                  class: "act",
-                  title: "show this attempt's recipe + pkg-meta diff vs the target repo",
-                  onclick: (ev) => toggleAttemptDiffRow(ev.currentTarget, a.id),
-                },
-                "diff",
-              ),
+              { class: a.verdict === "fail" ? stateClass("failed") : null },
+              a.verdict || "--",
             ),
+            h("td", null, a.budget_class || "--"),
+            h("td", null, fmtAgo(a.created_at)),
           );
         }),
       ),
@@ -11581,11 +11581,11 @@
         h(
           "tr",
           null,
-          h("th", null, "when"),
           h("th", null, "subject"),
           h("th", null, "action"),
           h("th", null, "target"),
           h("th", null, "token"),
+          h("th", null, "when"),
         ),
       ),
       h(
@@ -11595,7 +11595,6 @@
           h(
             "tr",
             null,
-            h("td", null, fmtAgo(e.ts)),
             h("td", null, e.subject || "--"),
             h("td", { class: "action" }, e.action || "--"),
             h(
@@ -11608,6 +11607,7 @@
               { class: "sha", title: e.token_claims_hash || "" },
               (e.token_claims_hash || "--").slice(0, 12),
             ),
+            h("td", null, fmtAgo(e.ts)),
           ),
         ),
       ),
@@ -13048,11 +13048,11 @@
           "tr",
           null,
           h("th", null, "job id"),
-          h("th", { class: "num" }, "age"),
           h("th", null, "n-v-r"),
           h("th", { class: "num" }, "pkgs"),
           h("th", { class: "num" }, "compressed"),
           h("th", { class: "num" }, "uncompressed"),
+          h("th", { class: "num" }, "age"),
         ),
       ),
       h(
@@ -13079,11 +13079,11 @@
                 ? h("span", { class: "scratch-orphan-tag", title: "no matching job in the dispatcher DB -- on-disk only" }, " orphan")
                 : null,
             ),
-            h("td", { class: "num", title: r.ts || "" }, fmtAgo(r.ts)),
             h("td", null, scratchNvrLabel(r.a)),
             h("td", { class: "num" }, String(r.pkgs)),
             h("td", { class: "num" }, fmtBytes(r.compressed)),
             h("td", { class: "num" }, fmtBytes(r.uncompressed)),
+            h("td", { class: "num", title: r.ts || "" }, fmtAgo(r.ts)),
           ),
         ),
       ),
@@ -13347,10 +13347,10 @@
         h(
           "tr",
           null,
-          h("th", null, "when"),
           h("th", null, "run id"),
           showRepo ? h("th", null, "repo") : null,
           h("th", null, "recipes"),
+          h("th", null, "when"),
         ),
       ),
       h(
@@ -13361,7 +13361,6 @@
           return h(
             "tr",
             null,
-            h("td", { class: "ts", title: iso }, iso ? fmtAgo(iso) : "--"),
             h(
               "td",
               null,
@@ -13391,6 +13390,7 @@
               renderRunRecipes(r),
               r.manifest_present ? null : h("span", { class: "cstate-bad" }, " no manifest"),
             ),
+            h("td", { class: "ts", title: iso }, iso ? fmtAgo(iso) : "--"),
           );
         }),
       ),
@@ -13715,9 +13715,9 @@
             h(
               "tr",
               null,
+              h("th", null, ""),
               h("th", null, "recipe"),
               h("th", null, "why"),
-              h("th", null, "action"),
             ),
           ),
           h(
@@ -13728,9 +13728,9 @@
               return h(
                 "tr",
                 null,
+                h("td", null, rebuildBtn(reg.registry, s.name, reg.repo)),
                 h("td", null, h("span", { class: "id-recipe" }, s.name)),
                 h("td", { class: r.cls }, r.text),
-                h("td", null, rebuildBtn(reg.registry, s.name, reg.repo)),
               );
             }),
           ),
@@ -14374,15 +14374,15 @@
       wrap.appendChild(h("h3", null, "verdict history"));
       wrap.appendChild(h("table", { class: "malware-verdicts" }, [
         h("thead", null, h("tr", null, [
-          h("th", null, "status"), h("th", null, "rationale"),
-          h("th", null, "by"), h("th", null, "at"),
+          h("th", null, "status"), h("th", null, "by"),
+          h("th", null, "at"), h("th", null, "rationale"),
         ])),
         h("tbody", null, verdicts.map((v) =>
           h("tr", null, [
             h("td", null, malStatusBadge(v.status)),
-            h("td", { title: v.rationale }, v.rationale),
             h("td", { class: "mono" }, v.decided_by),
             h("td", { class: "mono muted" }, String(v.decided_at || "").slice(0, 19)),
+            h("td", { title: v.rationale }, v.rationale),
           ]),
         )),
       ]));
@@ -14417,9 +14417,9 @@
             // What the title shows is everything the journal holds: the
             // engine head-caps evidence at MAX_EVIDENCE_BYTES when it
             // records the finding, so there is nothing further to reveal.
+            h("td", null, f.waived ? malWaivedBadge(f.waived) : malWaiveBtn(f, scan)),
             h("td", { class: "mono", title: f.path }, f.path),
             h("td", { class: "mono", title: f.evidence }, f.evidence),
-            h("td", null, f.waived ? malWaivedBadge(f.waived) : malWaiveBtn(f, scan)),
           ]),
         )),
       ]));
@@ -14601,13 +14601,14 @@
     // itself rather than dragging the whole page sideways with it.
     wrap.appendChild(h("div", { class: "table-scroll" }, h("table", { class: "malware-rules" }, [
       h("thead", null, h("tr", null, [
+        h("th", null, ""),
         h("th", null, "rule"), h("th", null, "status"), h("th", null, "severity"),
         h("th", { class: "num" }, "packages"), h("th", { class: "num" }, "spread"),
         h("th", { class: "num" }, "hits"), h("th", { class: "num" }, "waived"),
-        h("th", null, ""),
       ])),
       h("tbody", null, sorted.map((r) =>
         h("tr", null, [
+          h("td", { class: "actions" }, malRuleActions(r)),
           h("td", { class: "mono rule-id" }, r.rule_id),
           // Disposition sits beside the name: whether a rule gates is
           // the first thing to know about it, and severity only says
@@ -14618,7 +14619,6 @@
           h("td", { class: "mono num spread" }, malSpread(r)),
           h("td", { class: "mono num muted" }, String(r.hits_this_ruleset || 0)),
           h("td", { class: "mono num muted" }, String(r.waived_count || 0)),
-          h("td", { class: "actions" }, malRuleActions(r)),
         ]),
       )),
     ])));
@@ -15094,13 +15094,13 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(v.status)),
-            clampTd(null, v.rationale),
             h("td", { class: "muted" }, v.decided_by),
             whenCell(v.decided_at),
+            clampTd(null, v.rationale),
           ),
         );
       wrap.appendChild(
-        licenseSection("verdict history", verdicts.length, ["verdict", "rationale", "by", "when"], rows),
+        licenseSection("verdict history", verdicts.length, ["verdict", "by", "when", "rationale"], rows),
       );
     }
     cveFillV1Shadow(g, shadow, shadowNote, idSlot);
@@ -15370,16 +15370,16 @@
           h("td", { class: "actions" }, h("a", { href: `#/cve/groups/${encodeURIComponent(p.group_id)}` }, p.version)),
           h("td", null, cveStatusBadge(p.verdict.status)),
           clampTd({ class: "mono" }, (p.shared || []).join(", ")),
-          clampTd(null, p.verdict.rationale),
           h("td", { class: "muted" }, p.verdict.decided_by),
           whenCell(p.verdict.decided_at),
+          clampTd(null, p.verdict.rationale),
         ),
       );
       wrap.appendChild(
         licenseSection(
           "earlier rulings on the same vulnerabilities",
           prior.length,
-          ["version", "verdict", "shared", "rationale", "by", "when"],
+          ["version", "verdict", "shared", "by", "when", "rationale"],
           rows,
         ),
       );
@@ -15394,13 +15394,13 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(r.status)),
-            clampTd(null, r.rationale),
             h("td", { class: "muted" }, r.recommended_by),
             whenCell(r.recommended_at),
+            clampTd(null, r.rationale),
           ),
         );
       wrap.appendChild(
-        licenseSection("recommendations (advisory)", recs.length, ["recommends", "rationale", "by", "when"], rows),
+        licenseSection("recommendations (advisory)", recs.length, ["recommends", "by", "when", "rationale"], rows),
       );
     }
     const verdicts = g.verdicts || [];
@@ -15413,13 +15413,13 @@
             "tr",
             null,
             h("td", null, cveStatusBadge(v.status)),
-            clampTd(null, v.rationale),
             h("td", { class: "muted" }, v.decided_by),
             whenCell(v.decided_at),
+            clampTd(null, v.rationale),
           ),
         );
       wrap.appendChild(
-        licenseSection("verdict history", verdicts.length, ["verdict", "rationale", "by", "when"], rows),
+        licenseSection("verdict history", verdicts.length, ["verdict", "by", "when", "rationale"], rows),
       );
     }
     return wrap;
@@ -16258,9 +16258,9 @@
         "tr",
         null,
         h("td", { class: "mono", title: (v.aliases || []).length ? `also ${v.aliases.join(", ")}` : null }, cveIdLink(v.vuln_id)),
-        h("td", { class: "mono" }, (v.published || "").slice(0, 10) || "--"),
         h("td", { class: "mono" }, cveCvss(v.cvss_score)),
         clampTd({ class: "muted" }, (v.evidence || []).map((ev) => `${ev.source}: ${cveEvidenceText(ev)}`).join("; ")),
+        h("td", { class: "mono" }, (v.published || "").slice(0, 10) || "--"),
         clampTd({ class: "muted" }, v.summary || ""),
       ),
     );
@@ -16269,7 +16269,7 @@
       "div",
       { class: "license-corpus" },
       vulns.length
-        ? licenseSection("records", n, ["record", "published", "cvss", "says", "summary"], vrows)
+        ? licenseSection("records", n, ["record", "cvss", "says", "published", "summary"], vrows)
         : h("div", { class: "license-section" }, h("h3", null, "records (0)"), h("p", { class: "note" }, "no indexed record carries this key")),
     );
     if (n > vulns.length) recs.appendChild(h("p", { class: "muted" }, `newest ${vulns.length} of ${n} shown`));
@@ -17802,16 +17802,16 @@
             decideBtn("resolve", "ok", () => licenseScanResolve(s)),
           ]),
           h("td", null, scanDetailLink(s, s.recipe, "id-recipe")),
-          h("td", null, s.review_reason || "--"),
           h("td", null, scanDetailLink(
             s, String(s.unknown_unresolved != null ? s.unknown_unresolved : 0))),
           h("td", { class: "muted", title: s.note || "" }, s.attached_by || "?"),
-          whenCell(s.attached_at),
           aggregateCell(s.aggregate),
+          whenCell(s.attached_at),
+          h("td", null, s.review_reason || "--"),
         ),
       );
       wrap.appendChild(licenseSection("scans needing review", pending.length,
-        ["actions", "recipe", "reason", "unknowns", "scanned by", "when", "computed aggregate"],
+        ["actions", "recipe", "unknowns", "scanned by", "computed aggregate", "when", "reason"],
         body));
     }
 
@@ -17824,12 +17824,12 @@
           h("td", null, h("span", { class: `scan-status ${s.status}` }, s.status)),
           h("td", { class: "muted", title: s.note || "" },
             s.status === "resolved" ? (s.resolved_by || "?") : (s.attached_by || "?")),
-          whenCell(s.status === "resolved" ? s.resolved_at : s.attached_at),
           aggregateCell(s.aggregate),
+          whenCell(s.status === "resolved" ? s.resolved_at : s.attached_at),
         ),
       );
       audit.appendChild(licenseSection("recorded scans", decided.length,
-        ["recipe", "status", "by", "when", "aggregate"], body));
+        ["recipe", "status", "by", "aggregate", "when"], body));
     }
     return { review: wrap, audit };
   }
@@ -18916,15 +18916,15 @@
         null,
         h("td", { class: "actions" }, actions),
         licenseSpdxCell(p.spdx),
+        licenseSnippetCell(p),
         h("td", null, p.status),
         h("td", null, String(p.hit_count != null ? p.hit_count : 0)),
         h("td", null, p.decided_by || "?"),
         whenCell(p.decided_at),
-        licenseSnippetCell(p),
       );
     });
     return licenseSection("active", rows.length,
-      ["actions", "spdx", "state", "hits", "reviewed by", "when", "snippet"], body);
+      ["actions", "spdx", "snippet", "state", "hits", "reviewed by", "when"], body);
   }
 
   // Terminal buckets (rejected / retired). Both are status=retired; they
@@ -18937,15 +18937,15 @@
         "tr",
         null,
         licenseSpdxCell(p.spdx),
+        licenseSnippetCell(p),
         h("td", null, p.decided_by || "?"),
         whenCell(p.decided_at),
         h("td", { class: "muted reason", title: p.retire_reason || "" },
           ellipsize(p.retire_reason || "--", 40)),
-        licenseSnippetCell(p),
       ),
     );
     return licenseSection(title, rows.length,
-      ["spdx", "reviewed by", "when", "reason", "snippet"], body);
+      ["spdx", "snippet", "reviewed by", "when", "reason"], body);
   }
 
   // Side-by-side review modal for one license pattern: the matched
@@ -20651,7 +20651,7 @@
           h(
             "tr",
             null,
-            ["n-v-r", "registry", "host", "result", "pass", "fail", "error", "skip", "finished", "run"].map((x) => h("th", null, x)),
+            ["run", "n-v-r", "registry", "host", "result", "pass", "fail", "error", "skip", "finished"].map((x) => h("th", null, x)),
           ),
         ),
         h(
@@ -20661,6 +20661,7 @@
             h(
               "tr",
               { class: r.current ? "" : "fg-mute", title: r.current ? "" : "not the current build's tests" },
+              h("td", null, testRunLink("package", r.run_id, r.run_id)),
               h("td", null, h("a", { class: "id-package", href: nvrHref(p.name, p.version, p.release) }, `${p.name}-${p.version}-${p.release}`)),
               h("td", null, h("span", { class: "id-registry" }, p.registry || "-")),
               h("td", null, hostChip(r.host, packageTestsHref({ ...f, host: r.host }))),
@@ -20670,7 +20671,6 @@
               h("td", { class: r.counts.error ? "num t-warn" : "num" }, String(r.counts.error)),
               h("td", { class: "num" }, String(r.counts.skip)),
               h("td", { title: r.finished_at || "" }, fmtAgo(r.finished_at)),
-              h("td", null, testRunLink("package", r.run_id, r.run_id)),
             ),
           ),
         ),
@@ -21053,15 +21053,15 @@
           h(
             "tr",
             null,
-            h("th", null, "received"),
-            h("th", null, "kind"),
             h("th", null, "run"),
+            h("th", null, "kind"),
             h("th", null, "host"),
             h("th", null, "tested"),
-            h("th", null, "why"),
             h("th", null, "result"),
             h("th", null, "counts"),
             h("th", null, "took"),
+            h("th", null, "received"),
+            h("th", null, "why"),
           ),
         ),
         h(
@@ -21075,15 +21075,15 @@
             return h(
               "tr",
               null,
-              h("td", { title: s.received_at || "" }, fmtAgo(s.received_at || s.finished_at)),
-              h("td", null, r.kind),
               h("td", null, testRunLink(r.kind, s.run_id, s.run_id)),
+              h("td", null, r.kind),
               h("td", null, hostChip(s.host, testRunsHref({ ...f, host: s.host }))),
               h("td", null, testRunSubject(r.kind, s)),
-              h("td", { class: "fg-mute" }, s.reason || ""),
               h("td", null, testRunVerdictSpan(r.verdict)),
               h("td", { class: "fg-mute" }, testRunCounts(r.kind, s)),
               h("td", { class: "num" }, took == null ? "" : fmtDuration(took)),
+              h("td", { title: s.received_at || "" }, fmtAgo(s.received_at || s.finished_at)),
+              h("td", { class: "fg-mute" }, s.reason || ""),
             );
           }),
         ),
@@ -21115,7 +21115,7 @@
     return h(
       "table",
       { class: "audit test-run-checks" },
-      h("thead", null, h("tr", null, h("th", null, "result"), h("th", null, "check"), h("th", null, "took"), h("th", null, "said"))),
+      h("thead", null, h("tr", null, h("th", null, "check"), h("th", null, "result"), h("th", null, "took"), h("th", null, "said"))),
       h(
         "tbody",
         null,
@@ -21123,8 +21123,8 @@
           h(
             "tr",
             null,
-            h("td", null, testRunVerdictSpan(c.status || "?")),
             h("td", { title: c.title || "" }, h("div", { class: "mono" }, c.id), h("div", { class: "fg-mute" }, c.title || "")),
+            h("td", null, testRunVerdictSpan(c.status || "?")),
             h("td", { class: "num" }, c.duration_ms != null ? `${(c.duration_ms / 1000).toFixed(1)}s` : ""),
             h(
               "td",
@@ -21147,7 +21147,7 @@
     return h(
       "table",
       { class: "audit test-run-checks" },
-      h("thead", null, h("tr", null, h("th", null, "result"), h("th", null, "build"), h("th", null, "outputs"), h("th", null, "took"), h("th", null, "said"))),
+      h("thead", null, h("tr", null, h("th", null, "build"), h("th", null, "result"), h("th", null, "outputs"), h("th", null, "took"), h("th", null, "said"))),
       h(
         "tbody",
         null,
@@ -21156,8 +21156,8 @@
           return h(
             "tr",
             null,
-            h("td", null, testRunVerdictSpan(r.verdict === "reproduced" ? "pass" : r.verdict || "?"), r.verdict && r.verdict !== "reproduced" ? ` ${r.verdict}` : ""),
             h("td", { title: r.record || "" }, h("a", { class: "id-package", href: nvrHref(r.name, r.version, r.release) }, `${r.name}-${r.version}-${r.release}`)),
+            h("td", null, testRunVerdictSpan(r.verdict === "reproduced" ? "pass" : r.verdict || "?"), r.verdict && r.verdict !== "reproduced" ? ` ${r.verdict}` : ""),
             h("td", { class: "fg-mute" }, `${o.matched || 0}/${o.total || 0} matched` + (o.diverged ? `, ${o.diverged} diverged` : "") + (o.missing ? `, ${o.missing} missing` : "")),
             h("td", { class: "num" }, r.duration_ms != null ? `${(r.duration_ms / 1000).toFixed(1)}s` : ""),
             h("td", null, testRunMessages(r.messages)),
