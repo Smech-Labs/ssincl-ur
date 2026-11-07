@@ -23306,7 +23306,145 @@
     }
   }
 
+  // -- Table column fitting ------------------------------------------
+
+  // Every list table is sized here, not per table in style.css. Auto
+  // layout under the nowrap rule widens a column to its longest cell, so
+  // one long description ran a table thousands of pixels off the page.
+  const FIT_SAMPLE = 400;
+  const FIT_SKIP = ["meta", "image-builds", "upstreams"];
+
+  function fitColumnCount(t) {
+    for (const r of t.rows) {
+      if ([...r.cells].every((c) => c.colSpan === 1)) return r.cells.length;
+    }
+    return 0;
+  }
+
+  function fitTable(t) {
+    if (!t.isConnected || t.dataset.fit === "off") return;
+    if (FIT_SKIP.some((c) => t.classList.contains(c))) return;
+    const host = t.parentElement;
+    if (!host) return;
+    const hs = getComputedStyle(host);
+    const avail = host.clientWidth - parseFloat(hs.paddingLeft) - parseFloat(hs.paddingRight);
+    const n = fitColumnCount(t);
+    if (avail <= 0 || n === 0) return;
+    const range = document.createRange();
+    const cols = Array.from({ length: n }, () => ({ head: 0, cells: [] }));
+    let pad = null;
+    let sampled = 0;
+    for (const r of t.rows) {
+      if (r.cells.length !== n) continue;
+      const isHead = r.parentElement.tagName === "THEAD";
+      if (!isHead && sampled >= FIT_SAMPLE) continue;
+      if (!isHead) sampled++;
+      for (let i = 0; i < n; i++) {
+        const c = r.cells[i];
+        if (pad === null) {
+          const cs = getComputedStyle(c);
+          pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 1;
+        }
+        range.selectNodeContents(c);
+        const w = Math.ceil(range.getBoundingClientRect().width + pad);
+        if (isHead) cols[i].head = Math.max(cols[i].head, w);
+        else cols[i].cells.push(w);
+      }
+    }
+    const em = parseFloat(getComputedStyle(t).fontSize) || 14;
+    for (const c of cols) {
+      c.cells.sort((a, b) => a - b);
+      const top = c.cells.length ? c.cells[c.cells.length - 1] : 0;
+      const p95 = c.cells.length ? c.cells[Math.floor((c.cells.length - 1) * 0.95)] : 0;
+      const head = Math.min(c.head, 14 * em);
+      c.max = Math.max(top, head, 2 * em);
+      c.want = c.max <= 10 * em ? c.max : Math.max(p95, head, 2 * em);
+    }
+    let widths;
+    const sumMax = cols.reduce((s, c) => s + c.max, 0);
+    const sumWant = cols.reduce((s, c) => s + c.want, 0);
+    if (sumMax <= avail) {
+      widths = cols.map((c) => c.max);
+      let wide = 0;
+      for (let i = 1; i < n; i++) if (cols[i].max > cols[wide].max) wide = i;
+      widths[wide] += avail - sumMax;
+    } else if (sumWant <= avail) {
+      widths = cols.map((c) => c.want);
+      const need = cols.reduce((s, c) => s + (c.max - c.want), 0);
+      const slack = avail - sumWant;
+      widths = widths.map((w, i) => w + (need ? (slack * (cols[i].max - cols[i].want)) / need : 0));
+    } else {
+      widths = new Array(n);
+      const order = [...cols.keys()].sort((a, b) => cols[a].want - cols[b].want);
+      let left = avail;
+      let k = n;
+      for (const i of order) {
+        const share = left / k;
+        widths[i] = Math.min(cols[i].want, share);
+        left -= widths[i];
+        k--;
+      }
+    }
+    let cg = t.querySelector(":scope > colgroup[data-fit]");
+    if (!cg) {
+      cg = document.createElement("colgroup");
+      cg.dataset.fit = "";
+      t.insertBefore(cg, t.firstChild);
+    }
+    while (cg.children.length > n) cg.lastChild.remove();
+    while (cg.children.length < n) cg.appendChild(document.createElement("col"));
+    widths.forEach((w, i) => {
+      cg.children[i].style.width = `${Math.floor(w)}px`;
+    });
+    t.style.tableLayout = "fixed";
+    t.style.width = `${Math.floor(widths.reduce((s, w) => s + Math.floor(w), 0))}px`;
+  }
+
+  const fitPending = new Set();
+  let fitFrame = 0;
+  function queueFit(t) {
+    fitPending.add(t);
+    if (!fitFrame) {
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0;
+        const list = [...fitPending];
+        fitPending.clear();
+        for (const x of list) fitTable(x);
+      });
+    }
+  }
+  function queueFitWithin(node) {
+    if (node.nodeType !== 1) return;
+    if (node.tagName === "TABLE") queueFit(node);
+    for (const t of node.querySelectorAll("table")) queueFit(t);
+  }
+
+  function installTableFit() {
+    new MutationObserver((muts) => {
+      for (const m of muts) {
+        const tgt = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+        if (!tgt || tgt.tagName === "COLGROUP" || tgt.tagName === "COL") continue;
+        if (m.type === "attributes") {
+          queueFitWithin(tgt);
+          continue;
+        }
+        const own = tgt.closest("table");
+        if (own) queueFit(own);
+        for (const a of m.addedNodes) queueFitWithin(a);
+      }
+    }).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["hidden", "open"],
+    });
+    document.addEventListener("toggle", (e) => queueFitWithin(e.target), true);
+    window.addEventListener("resize", () => queueFitWithin(document.body));
+  }
+
   function init() {
+    installTableFit();
     const main = document.getElementById("main");
     if (main && main.parentNode) {
       main.parentNode.insertBefore(buildNav(), main);
