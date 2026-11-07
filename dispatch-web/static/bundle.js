@@ -13238,8 +13238,6 @@
           h("th", null, "run id"),
           showRepo ? h("th", null, "repo") : null,
           h("th", null, "recipes"),
-          h("th", null, "manifest"),
-          h("th", null, "signed"),
         ),
       ),
       h(
@@ -13274,9 +13272,12 @@
                   ),
                 )
               : null,
-            h("td", { class: "run-recipes" }, renderRunRecipes(r)),
-            h("td", null, r.manifest_present ? "yes" : "no"),
-            h("td", null, r.manifest_sig_present ? "yes" : "no"),
+            h(
+              "td",
+              { class: "run-recipes" },
+              renderRunRecipes(r),
+              r.manifest_present ? null : h("span", { class: "cstate-bad" }, " no manifest"),
+            ),
           );
         }),
       ),
