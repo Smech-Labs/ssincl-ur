@@ -5769,13 +5769,7 @@
     );
     const actions = h("div", { class: "recipe-actions" });
     root.appendChild(actions);
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        presetClosure ? `saves into closure ${presetClosure}` : null,
-      ),
-    );
+    if (presetClosure) root.appendChild(h("p", { class: "note" }, `saves into closure ${presetClosure}`));
     const host = h("div", { class: "editor-host" });
     root.appendChild(host);
     host.appendChild(renderLoading());

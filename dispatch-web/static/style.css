@@ -1089,7 +1089,10 @@ table.builds td.build-packages {
 }
 .fg-mute { color: var(--fg-mute); }
 
-table.meta { width: auto; }
+table.meta { width: auto; max-width: 100%; table-layout: auto; }
+table.meta th { white-space: nowrap; }
+table.meta td { overflow-wrap: anywhere; min-width: 0; }
+table.meta td * { white-space: normal; overflow-wrap: anywhere; }
 table.meta th {
   background: transparent;
   text-align: right;
@@ -2850,6 +2853,7 @@ button.chip mark.booked-term { font-size: inherit; }
   margin: 0.7em 0;
 }
 .ref-body pre.md-pre code { background: none; padding: 0; font-size: 1em; }
+.ref-body :not(pre) > code { overflow-wrap: anywhere; }
 .ref-body .md-quote {
   margin: 0.7em 0;
   padding: 0.1em 0.9em;
