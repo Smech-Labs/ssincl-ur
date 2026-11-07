@@ -2345,6 +2345,8 @@
 
   // filterPanel in one node, for a renderer that returns a single element.
   function filtered(node, placeholder, groups) {
+    const isList = /^(TABLE|UL|OL)$/.test(node.tagName) || node.classList.contains("filter-rows");
+    if (!isList && !groups) return filterTableIn(node, placeholder);
     const parts = filterPanel(node, placeholder, groups);
     return parts.length > 1 ? h("div", { class: "filtered" }, parts) : node;
   }
@@ -14399,12 +14401,12 @@
       if (!byRule.has(f.rule_id)) byRule.set(f.rule_id, []);
       byRule.get(f.rule_id).push(f);
     }
-    const out = h("div");
+    const out = h("div", { class: "filter-rows" });
     for (const [ruleId, rows] of byRule) {
       out.appendChild(h("h4", null, [ruleId, " ", malSevBadge(rows[0].severity), ` (${rows.length})`]));
       out.appendChild(h("table", { class: "malware-findings" }, [
         h("thead", null, h("tr", null, [
-          h("th", null, "path"), h("th", null, "evidence"), h("th", null, ""),
+          h("th", null, ""), h("th", null, "path"), h("th", null, "evidence"),
         ])),
         h("tbody", null, rows.map((f) =>
           h("tr", null, [
