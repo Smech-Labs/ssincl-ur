@@ -3009,3 +3009,12 @@ table.test-run-checks .mono { font-family: var(--mono); }
   vertical-align: baseline;
 }
 a.host-chip:hover { text-decoration: none; filter: brightness(1.2); }
+
+/* A status label is never outlined: a coloured border is what an action
+   button looks like. Labels take a tint of their own colour instead. */
+.cve-tier, .cve-stmt, .cve-old, .search-hit .search-pin-tag, .topo-badge,
+.blessed-badge, .retired-badge, .df-tag, .diff-badge {
+  border: 0;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.cve-tier-unversioned, .cve-stmt-unknown { font-style: italic; }
