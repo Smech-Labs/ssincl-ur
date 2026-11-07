@@ -70,6 +70,7 @@ const REVIEWED_HREFS: &[&str] = &[
     "entity.href || fallbackHref",
     "facetHref",
     "c.href, title",
+    "`${path}?${q.toString()}`",
     "search.clearHref",
     "packageTestsHref(",
     "idInfo.href",

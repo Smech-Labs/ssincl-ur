@@ -2326,6 +2326,51 @@
     return wrap;
   }
 
+  // A page that would stack several long tables shows one at a time: the
+  // headings matching `selector` each start a part, everything before the
+  // first stays on every part, and ?part=<slug> picks the one shown.
+  function tabSplit(container, selector) {
+    const heads = [...container.querySelectorAll(selector)];
+    if (heads.length < 2) return container;
+    const slug = (t) => t.replace(/\s*\(.*$/, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const parts = heads.map((hd) => ({ key: slug(hd.textContent), label: hd.textContent.trim() }));
+    const hash = window.location.hash || "#/";
+    const qAt = hash.indexOf("?");
+    const path = qAt < 0 ? hash : hash.slice(0, qAt);
+    const params = new URLSearchParams(qAt < 0 ? "" : hash.slice(qAt + 1));
+    let idx = parts.findIndex((x) => x.key === params.get("part"));
+    if (idx < 0) idx = 0;
+    let cur = -1;
+    let first = null;
+    const walk = (node) => {
+      for (const c of [...node.children]) {
+        const hi = heads.indexOf(c);
+        if (hi >= 0) {
+          if (!first) first = c;
+          cur = hi;
+          c.style.display = "none";
+        } else if (heads.some((hd) => c.contains(hd))) {
+          if (!first) first = c;
+          walk(c);
+        } else if (cur >= 0 && cur !== idx) {
+          c.style.display = "none";
+        }
+      }
+    };
+    walk(container);
+    const bar = h(
+      "div",
+      { class: "subnav" },
+      parts.map((x, i) => {
+        const q = new URLSearchParams(params);
+        q.set("part", x.key);
+        return h("a", { href: `${path}?${q.toString()}`, class: i === idx ? "subnav-active" : null }, x.label);
+      }),
+    );
+    first.parentNode.insertBefore(bar, first);
+    return container;
+  }
+
   function hasAny(filters) {
     if (filters.q) return true;
     for (const facet of FACETS) if (filters[facet.key].size) return true;
@@ -7551,7 +7596,7 @@
         ),
       ),
     );
-    return root;
+    return tabSplit(root, "h2");
   }
 
   // -- Image test results (docs/design/image-testing.md) -------------
@@ -8697,14 +8742,14 @@
       wrap.appendChild(renderBlocksTable(d.open_blocks));
     }
 
-    wrap.appendChild(h("h2", null, "recent attempts"));
+    wrap.appendChild(h("h2", null, `recent attempts (${(d.recent_attempts || []).length})`));
     if (!d.recent_attempts.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
       wrap.appendChild(renderAttemptsTable(d.recent_attempts));
     }
 
-    return wrap;
+    return tabSplit(wrap, "h2");
   }
 
   // Lifecycle + retention buttons for one closure row. Pause/resume is
@@ -12512,8 +12557,9 @@
           : h("div", { class: "err" }, `trust read failed: ${res.reason}`));
         return root;
       }
-      if (res.data.repo) slot.appendChild(h("h2", null, res.data.repo));
+      if (res.data.repo) slot.appendChild(h("h2", { class: "part" }, res.data.repo));
       slot.appendChild(renderTrust(res.data));
+      tabSplit(slot, "h2.part");
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -12552,7 +12598,7 @@
       return ks.every((k) => k === ks[0]) ? null : "role keys differ";
     };
     const wrap = h("div", { class: "trust-keys" });
-    wrap.appendChild(h("h2", null, `root keys by repo (${repos.length})`));
+    wrap.appendChild(h("h2", { class: "part" }, `root keys by repo (${repos.length})`));
     wrap.appendChild(
       h(
         "table",
@@ -12596,7 +12642,7 @@
         ),
       ),
     );
-    wrap.appendChild(h("h3", null, `distinct keys (${users.size})`));
+    wrap.appendChild(h("h2", { class: "part" }, `distinct keys (${users.size})`));
     wrap.appendChild(
       h(
         "table",
@@ -19165,7 +19211,7 @@
       for (const d of r.dangling || []) dangling.push([r.repo, d]);
     }
     if (dangling.length) {
-      sec.appendChild(h("h3", null, "Dangling requires"));
+      sec.appendChild(h("h3", { class: "part" }, `dangling requires (${dangling.length})`));
       sec.appendChild(
         scTable(
           ["repo", "package", "version", "crate", "wants", "repo provides"],
@@ -19202,7 +19248,7 @@
       }
     }
     if (shared.length) {
-      sec.appendChild(h("h3", null, `Crates with more than one provider (${shared.length})`));
+      sec.appendChild(h("h3", { class: "part" }, `shared providers (${shared.length})`));
       sec.appendChild(
         scTable(
           ["repo", "crate", "providers", "consumers"],
@@ -19345,6 +19391,7 @@
       return sec;
     }
     const nvr = (v, r) => (v ? `${v}-${r}` : "-");
+    sec.appendChild(h("h3", { class: "part" }, `drifted recipes (${rows.length})`));
     sec.appendChild(
       scTable(
         ["", "repo", "package", "built", "registry", "detail"],
@@ -19392,6 +19439,7 @@
     slot.appendChild(renderCoherence(data.repos));
     slot.appendChild(renderWaves(data));
     slot.appendChild(renderDrift(data.drift));
+    tabSplit(slot, "h2, h3.part");
     return root;
   }
 

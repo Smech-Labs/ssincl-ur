@@ -244,7 +244,7 @@ nav a:hover { text-decoration: underline; }
 .navtypes a.t-composition { color: var(--c-composition); }
 .navtypes a.t-image       { color: var(--c-image); }
 
-.topology .subnav {
+.subnav {
   display: flex;
   flex-wrap: wrap;
   gap: 0 1.1em;
@@ -253,8 +253,8 @@ nav a:hover { text-decoration: underline; }
   border-bottom: 1px solid var(--border);
   font-family: var(--mono);
 }
-.topology .subnav a { color: var(--link); text-decoration: none; }
-.topology .subnav a.subnav-active {
+.subnav a { color: var(--link); text-decoration: none; }
+.subnav a.subnav-active {
   color: var(--fg);
   font-weight: bold;
   text-decoration: underline;
