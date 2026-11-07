@@ -43,6 +43,17 @@
       else el.appendChild(document.createTextNode(String(c)));
     }
   }
+  function hostChip(name, href) {
+    const label = name || "?";
+    return href
+      ? h("a", { class: "host-chip", href, title: `test host ${label}` }, label)
+      : h("span", { class: "host-chip", title: `test host ${label}` }, label);
+  }
+
+  function hostEnv(host, env) {
+    return [hostChip(host), env ? h("span", { class: "muted" }, ` ${env}`) : null];
+  }
+
   function clear(el) {
     while (el.firstChild) el.removeChild(el.firstChild);
   }
@@ -2163,8 +2174,11 @@
       // `build` is a package build and `compose` a composition build --
       // two pipelines, one feed, and the pair is the whole reason this
       // facet distinguishes them (see eventsFromJobs).
-      values: ["build", "compose", "dispatch", "cancel", "attempt", "proposal", "block", "repo-sync"],
-      match: (e, v) => e.kind === v || (e.kind || "").startsWith(v + "."),
+      values: ["build", "compose", "test", "dispatch", "cancel", "attempt", "proposal", "block", "repo-sync"],
+      match: (e, v) =>
+        v === "test"
+          ? !!e.testHost || /(^|-)test(-|$)/.test(e.kind || "")
+          : e.kind === v || (e.kind || "").startsWith(v + "."),
     },
   ];
 
@@ -2595,6 +2609,7 @@
         // (dev = CLI, designer = autonomous loop, mcp = future
         // MCP-server-held token).
         subject: r.subject || "unknown",
+        testHost: !!testKind,
         // Audit rows are informational -- the row records that an
         // action was logged, not whether the action's downstream
         // work passed or failed. Outcome stays blank.
@@ -2643,6 +2658,9 @@
   // Audit chips break out by subject (dev / designer / mcp / ...);
   // other sources stay one chip per source.
   function activityChip(e) {
+    if (e.source === "audit" && e.testHost) {
+      return { text: e.subject, cls: "activity-source host-chip" };
+    }
     if (e.source === "audit") {
       const subj = e.subject || "unknown";
       const slug = subj.toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "unknown";
@@ -7328,7 +7346,7 @@
         "p",
         null,
         summary.hosts === 1 && runPair
-          ? `${summary.builds} current build(s) tested on ${runPair}: `
+          ? [`${summary.builds} current build(s) tested on `, hostEnv(runs[0].host, runs[0].environment), ": "]
           : `${summary.builds} current build(s) tested on ${summary.hosts} host(s): `,
         ...reproCounts(summary.counts),
         h("span", { class: "muted" }, ` -- last report ${fmtAgo(summary.latest_report_at)}`),
@@ -7461,7 +7479,7 @@
                 "tr",
                 null,
                 h("td", { title: b.record }, reproBuildLink(b.name, b.version, b.release)),
-                errorPair ? null : h("td", null, `${p.host} / ${p.environment}`),
+                errorPair ? null : h("td", null, hostEnv(p.host, p.environment)),
                 h("td", { title: msgs.join("\n") }, msgs.length ? msgs[msgs.length - 1].slice(0, 160) : "--"),
                 h(
                   "td",
@@ -7513,7 +7531,7 @@
               "tr",
               null,
               h("td", { class: "muted", title: r.run_id }, r.run_id),
-              runPair ? null : h("td", null, `${r.host} / ${r.environment}`),
+              runPair ? null : h("td", null, hostEnv(r.host, r.environment)),
               h(
                 "td",
                 null,
@@ -7620,8 +7638,9 @@
           onclick: () => show(i),
         },
         h("span", { class: r.passed ? "itest-pass" : "itest-fail" }, r.passed ? "pass" : "fail"),
-        ` ${r.host} `,
-        h("span", { class: "muted" }, r.environment),
+        " ",
+        hostChip(r.host),
+        h("span", { class: "muted" }, ` ${r.environment}`),
         r.complete ? null : h("span", { class: "cstate-drift" }, " incomplete"),
         r.signature_verified ? null : h("span", { class: "cstate-drift" }, " unverified"),
       ),
@@ -20812,7 +20831,9 @@
     const s = run.summary || {};
     head.append(
       testRunVerdictSpan(testRunVerdict(kind, s)),
-      ` ${s.host || "?"} `,
+      " ",
+      hostChip(s.host),
+      " ",
       kind === "repro" ? null : testRunSubject(kind, s),
       h("span", { class: "muted" }, ` ${testRunCounts(kind, s)}`),
       h("a", { class: "itest-open", href: testRunHref(kind, runId) }, "run details"),
@@ -21013,7 +21034,7 @@
               h("td", { title: s.received_at || "" }, fmtAgo(s.received_at || s.finished_at)),
               h("td", null, r.kind),
               h("td", null, testRunLink(r.kind, s.run_id, s.run_id)),
-              h("td", null, h("a", { href: testRunsHref({ ...f, host: s.host }) }, s.host || "?")),
+              h("td", null, hostChip(s.host, testRunsHref({ ...f, host: s.host }))),
               h("td", null, testRunSubject(r.kind, s)),
               h("td", { class: "fg-mute" }, s.reason || ""),
               h("td", null, testRunVerdictSpan(r.verdict)),
@@ -21145,7 +21166,7 @@
         ["record", pkg ? pkg.record : s.record],
         ["why", s.reason],
         ["closure", s.closure],
-        ["host", h("a", { href: testRunsHref({ host: s.host }) }, s.host || "?")],
+        ["host", hostChip(s.host, testRunsHref({ host: s.host }))],
         ["started", s.started_at],
         ["finished", s.finished_at ? `${s.finished_at} (took ${took})` : null],
         ["received", s.received_at],

@@ -1681,7 +1681,7 @@ ul.activity-list {
 }
 ul.activity-list li.activity-item {
   display: grid;
-  grid-template-columns: 6.5em 1.5em 5em 11em 7em 16em 1fr;
+  grid-template-columns: 6.5em 1.5em 7em 11em 7em 16em 1fr;
   gap: 0 0.6em;
   padding: 0.35em 0.7em;
   border-bottom: 1px solid #f0f0f0;
@@ -3020,3 +3020,17 @@ table.test-run-checks .mono { font-family: var(--mono); }
 .test-run-inputs { margin: 1em 0; }
 .itest-runs.test-run-head { align-items: baseline; }
 .itest-runs .itest-open + .itest-open { margin-left: 0.8em; }
+
+.host-chip {
+  display: inline-block;
+  background: #0b5fff;
+  color: #fff;
+  border-radius: 3px;
+  padding: 0 0.4em;
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 0.85em;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+a.host-chip:hover { text-decoration: none; filter: brightness(1.2); }
