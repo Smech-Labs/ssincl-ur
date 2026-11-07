@@ -1624,7 +1624,6 @@
       spec.tip
         ? h("p", { class: "gate-tip-next" }, h("span", { class: "err-lbl" }, "What to do"), spec.tip)
         : null,
-      h("p", { class: "gate-tip-foot" }, "click the button for the full explanation"),
     );
   }
 
@@ -5745,9 +5744,7 @@
       h(
         "p",
         { class: "note" },
-        presetClosure
-          ? `Live lint is on. On first save this recipe is filed into closure '${presetClosure}' as an editable candidate (release bumped); 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).`
-          : "Live lint is on. 'save as candidate' clones this recipe into an editable candidate (release bumped) and writes your edits; 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
+        presetClosure ? `saves into closure ${presetClosure}` : null,
       ),
     );
     const host = h("div", { class: "editor-host" });
@@ -5805,13 +5802,6 @@
     );
     const actions = h("div", { class: "recipe-actions" });
     root.appendChild(actions);
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Editing a candidate. Live lint is on; 'save' writes your edits, 'build & preview' runs it and opens the designer target. Use the file tabs to edit patch blobs ('+ patch' to add, 'delete file' to remove).",
-      ),
-    );
     const host = h("div", { class: "editor-host" });
     root.appendChild(host);
     host.appendChild(renderLoading());
@@ -5847,13 +5837,6 @@
     const root = h("section", { class: "recipe-editor" });
     root.appendChild(
       h("h1", null, h("a", { href: "#/registries" }, "registries"), " / new recipe"),
-    );
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Fetch an upstream tarball and open it as an editable recipe candidate. Every submission builds before review. Leave closure blank for a fresh web-new-<name> closure, or target an existing one (e.g. to add a dependency into the same closure).",
-      ),
     );
     const nameI = h("input", { type: "text", placeholder: "package name" });
     const urlI = h("input", {
@@ -5987,13 +5970,6 @@
   async function viewCandidates() {
     const root = h("section");
     root.appendChild(h("h1", null, "Candidates"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Editable recipe candidates across all closures. Click one to open it in the editor.",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -6146,12 +6122,7 @@
       h(
         "p",
         { class: "catalog-note" },
-        `catalog.toml revision ${c.revision}, signed ${c.generated_at}: the static definition. ` +
-          "Routing (realizes, primary, floors) lives in the topology -- see the ",
-        h("a", { href: "#/topology?tab=graph" }, "graph"),
-        " -- and each repo's current root is on the ",
-        h("a", { href: "#/topology?tab=trust" }, "trust"),
-        " tab.",
+        `catalog.toml revision ${c.revision}, signed ${c.generated_at}`,
       ),
     );
     wrap.appendChild(
@@ -6419,13 +6390,6 @@
   async function viewFederation() {
     const root = h("section");
     root.appendChild(h("h1", null, "Federation"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "muted" },
-        "Federated bases consumed from upstream peers, mirrored (TUF-verified) into the local build base.",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -13224,8 +13188,7 @@
         h(
           "p",
           { class: "note repo-retired-note" },
-          "retired: this repo is on disk but not declared in topology.toml. " +
-            "The daemon no longer builds it; its tree has not been reaped.",
+          "retired: on disk, not in topology.toml",
         ),
       );
     }
@@ -14521,9 +14484,7 @@
     const scanned = (data && data.packages_scanned) || 0;
     wrap.appendChild(
       h("p", { class: "muted" }, [
-        `ruleset ${(data && data.ruleset_version) || "?"}, ${scanned} package(s) scanned. `,
-        "Promotion turns on SPREAD, not hit count: a rule concentrated in a few packages is ",
-        "waivable, one spread across half the distribution is not.",
+        `ruleset ${(data && data.ruleset_version) || "?"}, ${scanned} package(s) scanned`,
       ]),
     );
     // Ascending spread: the promotable candidates surface first.
@@ -14640,9 +14601,8 @@
         "p",
         { class: "note" },
         h("a", { href: "#/cve/review" }, "identity review"),
-        " -- proposed identities with their evidence; ",
+        "  ",
         h("a", { href: "#/cve/identities" }, "identity queue"),
-        " -- unmapped packages and identities awaiting a curator",
       ),
     );
     const reviewSlot = h("div");
@@ -14753,10 +14713,6 @@
     if (open.length) wrap.appendChild(licenseSection("needs review", open.length, reviewHead, open.map(reviewRow)));
     if (openOld.length) {
       const sec = licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow));
-      sec.insertBefore(
-        h("p", { class: "note" }, "Superseded: a repo pins a newer version of each. Nothing gates on these; a CVE that also hits the pinned version shows on its group above."),
-        sec.childNodes[1] || null,
-      );
       wrap.appendChild(h("details", { class: "cve-old-groups" }, h("summary", null, `needs review, old versions (${openOld.length})`), sec));
     }
     if (fixedOnBranch.length) {
@@ -15089,8 +15045,7 @@
           { class: "note" },
           `${source} is `,
           cveCoverageBadge(p.coverage),
-          ": the promotion gate refuses it until an identity other than a Red Hat name is confirmed, or it is marked first party. " +
-            "Candidates are ranked by opinion, then by how many records carry them.",
+          ": the promotion gate refuses it until an identity other than a Red Hat name is confirmed, or it is marked first party.",
         ),
       );
       const fp = cveFirstPartyOpinion(p.opinions);
@@ -16536,9 +16491,8 @@
         h(
           "p",
           { class: "note" },
-          "Packages the gate refuses which the opinion reader judged first party (ours, no outside CVE source) at ",
+          "opinion ",
           pick,
-          ". First party passes the gate; Ur Project advisories cover these.",
         ),
       );
       if (!rows.length) return;
@@ -16609,9 +16563,8 @@
         h(
           "p",
           { class: "note" },
-          "Pending identities of packages the gate refuses, which the opinion reader judged the same project at ",
+          "opinion ",
           pick,
-          ", on keys no other package holds. Read the rationales; confirm or reject each, or confirm a page of fifty at once.",
         ),
       );
       if (!rows.length) return;
@@ -16653,14 +16606,6 @@
         return;
       }
       const exact = "exact key: the recipe's own registry package or source repository, held by no other package";
-      sec.appendChild(
-        h(
-          "p",
-          { class: "note" },
-          "Derived osv and repo identities taken from the recipe's own registry package or source repository, held by no other package. " +
-            "Each can only name its package; confirm or reject each, or confirm a page of fifty at once.",
-        ),
-      );
       sec.appendChild(
         h(
           "details",
@@ -16733,7 +16678,6 @@
       { class: "license-section" },
       h("h3", null, "find a package"),
       input,
-      h("p", { class: "note" }, "opens any package, mapped or not, to add or decide its identities"),
       out,
     );
   }
@@ -16745,13 +16689,6 @@
     const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
     root.appendChild(h("h1", null, "CVE identities"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "A package matches vulnerability records only through its identities. Confirming or rejecting one is a curator decision; agents propose them with a stated basis. Confirm shows what the identity would match before you submit.",
-      ),
-    );
     const idRow = (i) =>
       h(
         "tr",
@@ -17270,13 +17207,6 @@
     const shell = dialogShell(`${source} -- link it to its CVE source`, null, { cls: "modal-cve-review", bare: true, anchored: false });
     const body = h("div", { class: "cve-review-body" });
     shell.dialog.appendChild(body);
-    body.appendChild(
-      h(
-        "p",
-        { class: "muted" },
-        `Each block is a name CVE records might use for our ${source}. Accept when the CVEs under it are about our ${source}; reject when they are about something else.`,
-      ),
-    );
     body.appendChild(h("p", null, "linked now: ", cveReviewCurrent(current)));
     const status = h("p", { class: "muted" }, `checking what ${mine.length} names match ...`);
     body.appendChild(status);
@@ -17400,13 +17330,6 @@
     const root = h("section", { class: "cve-page" });
     root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE"), "  ", h("a", { href: "#/cve/identities" }, "identity queue")));
     root.appendChild(h("h1", null, "CVE name review"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        "Every Sandcastle package needs a link to the names CVE records use for it. One row per package with names waiting for a decision; packages linked to nothing come first. mismatch rejects the suggested name at once and moves on to the next.",
-      ),
-    );
     const status = h("p", { class: "muted" }, "loading names ...");
     root.appendChild(status);
     const slot = h("div");
@@ -19207,18 +19130,6 @@
     const sec = h("section");
     sec.appendChild(h("h2", null, "Coherence"));
     sec.appendChild(
-      h(
-        "p",
-        { class: "desc" },
-        "A rustlib: require is an exact hash match with no compatible " +
-          "fallback, so a require naming a hash nothing provides is a " +
-          "package that can no longer be rebuilt -- and at promotion it is " +
-          "a refused flush. Zero dangling is the only passing answer. " +
-          "Anything else: rebuild the consumer if the crate still provides " +
-          "some other hash, file the crate if it provides none.",
-      ),
-    );
-    sec.appendChild(
       scTable(
         ["", "repo", "manifests", "crates", "consumers", "edges", "dangling"],
         repos.map((r) => {
@@ -19293,14 +19204,6 @@
     if (shared.length) {
       sec.appendChild(h("h3", null, `Crates with more than one provider (${shared.length})`));
       sec.appendChild(
-        h(
-          "p",
-          { class: "desc" },
-          "Legal when two semver lines coexist. Also how a --extern can " +
-            "bind the wrong rlib, so worth a look rather than a warning.",
-        ),
-      );
-      sec.appendChild(
         scTable(
           ["repo", "crate", "providers", "consumers"],
           shared.map(([repo, c, names]) =>
@@ -19333,17 +19236,6 @@
   function renderWaves(data) {
     const sec = h("section");
     sec.appendChild(h("h2", null, "Wave heads"));
-    sec.appendChild(
-      h(
-        "p",
-        { class: "desc" },
-        "A lock closure lands all-or-none, so the question is which member " +
-          "the set is still waiting for. Read decided/members: equal means " +
-          "nothing holds the flush. Abandoned members are outside the " +
-          "denominator (withdrawing one is a decision, not an omission) and " +
-          "unplanned targets are outside the gate entirely.",
-      ),
-    );
     if (data.waves_reason) {
       sec.appendChild(h("p", { class: "empty" }, `no wave heads: ${data.waves_reason}`));
       return sec;
@@ -19413,21 +19305,6 @@
   function renderDrift(drift) {
     const sec = h("section");
     sec.appendChild(h("h2", null, "Recipe drift"));
-    sec.appendChild(
-      h(
-        "p",
-        { class: "desc" },
-        "The recipe tree a published build was cut from, against the " +
-          "registry's tree today. Compared by bundle address, so a dropped " +
-          "comment or a dropped patches/ entry counts -- neither is visible " +
-          "to a diff of parsed recipe fields. modified is the alarm: what " +
-          "shipped is not what the recipe says. orphaned means a published " +
-          "package no recipe can rebuild. unpinned is not a defect but a " +
-          "blind spot -- those predate schema-5 provenance, which is the " +
-          "field that pins a build to its recipe, so drift cannot be " +
-          "answered for them until they are rebuilt.",
-      ),
-    );
     sec.appendChild(
       scTable(
         ["", "repo", "compared", "clean", "modified", "unbuilt", "orphaned", "unpinned", "unreadable"],
@@ -20486,8 +20363,8 @@
       wrap.appendChild(
         h(
           "p",
-          { class: "s-failed", title: "these rows are polled on schedule but have learned nothing about their upstream in over a month" },
-          `${c.stale} with no successful check in 30 days -- broken backend config, not slow upstreams`,
+          { class: "s-failed" },
+          `${c.stale} with no successful check in 30 days`,
         ),
       );
     }
@@ -21027,13 +20904,6 @@
     };
     const root = h("section");
     root.appendChild(h("h1", null, "Test runs"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "fg-mute" },
-        "Every run a test host uploaded, newest first. A run opens its checks, messages, uploaded files and what it ran on.",
-      ),
-    );
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());

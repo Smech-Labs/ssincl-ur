@@ -233,9 +233,10 @@ async function main() {
 
   // CVE views read both group shapes: the identity matcher's and schema 6.
   const has = (text, want, what) => check(text.includes(want), `${what}: missing ${JSON.stringify(want)}`);
-  let t = (await render(win, "#/cve")).textContent;
+  const cvePage = await render(win, "#/cve");
+  let t = cvePage.textContent;
   has(t, "no CVE data 1", "#/cve stats: an unmapped clean group is not counted clean");
-  has(t, "unmapped", "#/cve coverage column");
+  check(cvePage.querySelectorAll(".cve-coverage-mapped").length > 0, "#/cve coverage column");
   has(t, "advice", "#/cve recommendation badge");
   has(t, "identity queue", "#/cve link to the queue");
   has(t, "CVE-2026-7000", "#/cve exposure vuln_id");
