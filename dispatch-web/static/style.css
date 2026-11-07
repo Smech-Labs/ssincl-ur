@@ -945,13 +945,7 @@ table.malware-scans td:first-child { max-width: 20em; }
 }
 /* -- per-target unified review overview -- */
 .review-overview { margin: 0.6em 0 1.4em; }
-/* Auto layout: every column sizes to its content (kept on one line via
-   nowrap) EXCEPT the freeform column, which is the single flexible one --
-   it takes the remaining width and wraps (long tokens included). That caps
-   the table at --page-width without padding the small columns. */
-.review-overview table.review-rows {
-  width: 100%; border-collapse: collapse; table-layout: auto;
-}
+.review-overview table.review-rows { width: 100%; border-collapse: collapse; }
 .review-overview .review-rows th {
   text-align: left; font-weight: 400; color: var(--fg-mute);
   font-size: 0.85em; padding: 0.2em 0.7em; border-bottom: 1px solid var(--border);
@@ -962,14 +956,7 @@ table.malware-scans td:first-child { max-width: 20em; }
   vertical-align: middle; white-space: nowrap;
 }
 .review-overview .review-dim { font-weight: 600; }
-/* Freeform column takes the remaining width and ellipsizes (full text in
-   the cell's title). `max-width: 0` is the table-cell ellipsis idiom: it
-   lets the column be sized by the table (leftover space) rather than its
-   content, so text-overflow can clip; nowrap is inherited from the td
-   default above. */
-.review-overview .review-rows td.review-free {
-  width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis;
-}
+.review-overview .review-rows td.review-free { overflow: hidden; text-overflow: ellipsis; }
 /* state-column semantic (matches the license/CVE status hues): yellow =
    action needed, blue = reviewed by a person. green/auto come from the
    scan-status/cve-status classes the license and CVE states reuse. */

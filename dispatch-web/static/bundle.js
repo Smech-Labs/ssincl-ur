@@ -10685,8 +10685,8 @@
     return h(
       "tr",
       null,
-      h("td", { class: "review-dim" }, title),
       h("td", { class: "actions" }, dispo || h("span", { class: "muted" }, "--")),
+      h("td", { class: "review-dim" }, title),
       h("td", { class: "review-state" }, state),
       h("td", { class: "review-detail" }, detail || h("span", { class: "muted" }, "--")),
       h("td", { class: "review-free" }, freeform || h("span", { class: "muted" }, "--")),
@@ -11199,11 +11199,10 @@
           h(
             "tr",
             null,
-            h("th", null, ""),
             h("th", null, "disposition"),
-            h("th", null, "state"),
-            h("th", null, "detail"),
             h("th", null, ""),
+            h("th", null, "state"),
+            h("th", { colspan: "2" }, "detail"),
           ),
         ),
         h(
