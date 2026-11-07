@@ -4842,32 +4842,16 @@
   }
 
   function renderRegistrySelect(regs, active) {
-    const select = h(
-      "select",
+    return facetBar([
       {
-        onchange: (ev) => {
-          const v = ev.target.value;
-          window.location.hash = v
-            ? `#/registries?reg=${encodeURIComponent(v)}`
-            : "#/registries";
-        },
+        label: "registry",
+        chips: regs.map((r) => ({
+          text: r.name,
+          active: r.name === active,
+          href: `#/registries${r.name === active ? "" : `?reg=${encodeURIComponent(r.name)}`}`,
+        })),
       },
-      h("option", { value: "" }, `all registries (${regs.length})`),
-      ...regs.map((r) =>
-        h(
-          "option",
-          { value: r.name, selected: r.name === active ? "selected" : null },
-          r.name,
-        ),
-      ),
-    );
-    return h(
-      "p",
-      { class: "filter" },
-      "registry: ",
-      select,
-      active ? " (filtered)" : null,
-    );
+    ]);
   }
 
   function renderRegistryMeta(r) {
@@ -11457,26 +11441,19 @@
     const root = h("section");
     root.appendChild(h("h1", null, "Audit"));
 
-    // Crude limit chooser. The dispatcher caps at 1000.
-    const limitPicker = h("div", { class: "audit-controls" });
-    const limits = [50, 200, 500, 1000];
+    // The dispatcher caps at 1000.
     const current = parseInt(
       (new URLSearchParams(window.location.hash.split("?")[1] || "")).get("limit"),
       10,
     ) || 200;
-    for (const n of limits) {
-      const a = h(
-        "a",
+    root.appendChild(
+      facetBar([
         {
-          href: `#/audit?limit=${n}`,
-          class: n === current ? "active" : "",
+          label: "show",
+          chips: [50, 200, 500, 1000].map((n) => ({ text: `last ${n}`, active: n === current, href: `#/audit?limit=${n}` })),
         },
-        `last ${n}`,
-      );
-      limitPicker.appendChild(a);
-      limitPicker.appendChild(document.createTextNode(" "));
-    }
-    root.appendChild(limitPicker);
+      ]),
+    );
 
     const slot = h("div");
     root.appendChild(slot);
@@ -11664,31 +11641,17 @@
     // rewrites the URL hash; the router picks up the new ?repo=
     // and re-renders.
     if (filterOptions.length) {
-      const select = h(
-        "select",
-        {
-          onchange: (ev) => {
-            const v = ev.target.value;
-            window.location.hash = v ? `#/packages?repo=${encodeURIComponent(v)}` : "#/packages";
-          },
-        },
-        h("option", { value: "" }, `all repos (${filterOptions.length})`),
-        ...filterOptions.map((r) =>
-          h(
-            "option",
-            { value: r.name, selected: r.name === activeRepo ? "selected" : null },
-            r.name,
-          ),
-        ),
-      );
       wrap.appendChild(
-        h(
-          "p",
-          { class: "filter" },
-          "repo: ",
-          select,
-          activeRepo ? " (filtered)" : null,
-        ),
+        facetBar([
+          {
+            label: "repo",
+            chips: filterOptions.map((r) => ({
+              text: r.name,
+              active: r.name === activeRepo,
+              href: `#/packages${r.name === activeRepo ? "" : `?repo=${encodeURIComponent(r.name)}`}`,
+            })),
+          },
+        ]),
       );
     }
 
@@ -16292,7 +16255,7 @@
       );
       const head = h("h3");
       const stats = h("p", { class: "note" });
-      const filter = h("input", { type: "search", class: "mono", placeholder: "filter by package name", value: cveGateFilter });
+      const filter = h("input", { type: "search", class: "facet-q", placeholder: "package name", value: cveGateFilter });
       const body = h("tbody");
       const more = h("p", { class: "actions" });
       let shown = CVE_GATE_SHOWN;
@@ -16300,7 +16263,7 @@
       sec.append(
         head,
         stats,
-        h("p", null, filter),
+        h("div", { class: "activity-filters" }, h("div", { class: "facet-group" }, h("span", { class: "facet-label" }, "q:"), filter)),
         h(
           "table",
           { class: "cve-review" },
