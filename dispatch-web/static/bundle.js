@@ -2329,16 +2329,16 @@
   // A page that would stack several long tables shows one at a time: the
   // headings matching `selector` each start a part, everything before the
   // first stays on every part, and ?part=<slug> picks the one shown.
-  function tabSplit(container, selector) {
+  function tabSplit(container, selector, dflt) {
     const heads = [...container.querySelectorAll(selector)];
     if (heads.length < 2) return container;
     const slug = (t) => t.replace(/\s*\(.*$/, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    const parts = heads.map((hd) => ({ key: slug(hd.textContent), label: hd.textContent.trim() }));
+    const parts = heads.map((hd) => ({ key: hd.dataset.part || slug(hd.textContent), label: hd.textContent.trim() }));
     const hash = window.location.hash || "#/";
     const qAt = hash.indexOf("?");
     const path = qAt < 0 ? hash : hash.slice(0, qAt);
     const params = new URLSearchParams(qAt < 0 ? "" : hash.slice(qAt + 1));
-    let idx = parts.findIndex((x) => x.key === params.get("part"));
+    let idx = parts.findIndex((x) => x.key === (params.get("part") || dflt));
     if (idx < 0) idx = 0;
     let cur = -1;
     let first = null;
@@ -2790,7 +2790,7 @@
         outcome,
         kind: "attempt",
         entity,
-        href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer",
+        href: a.run_id ? `#/builds/${encodeURIComponent(a.run_id)}` : "#/designer?part=recent-attempts",
         // Scratch build ULID -- the navigational anchor for the
         // attempt. Amber so it visually matches the build-detail
         // page and the attempts table.
@@ -2880,7 +2880,7 @@
           label,
           href: b.target_id ? targetHref(b.target_id) : undefined,
         },
-        href: "#/designer",
+        href: "#/designer?part=open-blocks",
         id: targetIdInfo(b.target_id || b.closure_id),
         tooltip: b.summary || "",
       });
@@ -12514,9 +12514,9 @@
           : h("div", { class: "err" }, `trust read failed: ${res.reason}`));
         return root;
       }
-      if (res.data.repo) slot.appendChild(h("h2", { class: "part" }, res.data.repo));
+      if (res.data.repo) slot.appendChild(h("h2", { class: "part", "data-part": "repo" }, res.data.repo));
       slot.appendChild(renderTrust(res.data));
-      tabSplit(slot, "h2.part");
+      tabSplit(slot, "h2.part", want ? "repo" : null);
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -23399,7 +23399,7 @@
       cg.children[i].style.width = `${Math.floor(w)}px`;
     });
     t.style.tableLayout = "fixed";
-    t.style.width = `${Math.floor(widths.reduce((s, w) => s + Math.floor(w), 0))}px`;
+    t.style.width = "100%";
   }
 
   const fitPending = new Set();

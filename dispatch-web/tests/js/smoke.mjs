@@ -295,6 +295,14 @@ async function main() {
   const act = await render(win, "#/");
   await settle();
   check(act.querySelectorAll("a.activity-id").some((a) => a.getAttribute("href") === "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK"), "activity: a test upload's id opens its run");
+  check(act.querySelectorAll("a.facet-chip").some((a) => /^test \([1-9]/.test(a.textContent)), "activity: the kind facet counts test uploads");
+  check(act.querySelectorAll(".host-chip").length > 0, "activity: a test upload is labelled with the host chip");
+  const des = await render(win, "#/designer");
+  check(des.querySelectorAll(".subnav a").length === 3, `#/designer splits into three parts: ${des.querySelectorAll(".subnav a").length}`);
+  const blocks = await render(win, "#/designer?part=open-blocks");
+  const on = blocks.querySelector(".subnav a.subnav-active");
+  check(on && on.textContent.startsWith("open blocks"), "#/designer?part=open-blocks shows the blocks part");
+  check(!(await render(win, "#/runs")).textContent.includes("signed"), "#/runs has no constant signed column");
   t = (await render(win, "#/reproducibility")).textContent;
   has(t, "1 open, 3 cleared", "#/reproducibility findings heading");
   has(t, "2.62.0.1-3", "#/reproducibility superseding N-V-R");
