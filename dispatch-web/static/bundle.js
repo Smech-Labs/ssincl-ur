@@ -2205,87 +2205,63 @@
     });
   }
 
-  // Mutate the URL hash's query string. Path stays the activity
-  // landing ('/'); listening for hashchange triggers route() which
-  // re-renders with the new filters.
-  function setActivityHash(filters) {
+  function activityHash(filters) {
     const params = new URLSearchParams();
     for (const facet of FACETS) {
-      if (filters[facet.key].size) {
-        params.set(facet.key, [...filters[facet.key]].join(","));
-      }
+      if (filters[facet.key].size) params.set(facet.key, [...filters[facet.key]].join(","));
     }
     if (filters.q) params.set("q", filters.q);
     const qs = params.toString();
-    window.location.hash = qs ? `#/?${qs}` : "#/";
-  }
-
-  function toggleFacetValue(filters, facetKey, value) {
-    const sel = new Set(filters[facetKey]);
-    if (sel.has(value)) sel.delete(value);
-    else sel.add(value);
-    const next = { ...filters, [facetKey]: sel };
-    setActivityHash(next);
-  }
-
-  function clearFilters() {
-    window.location.hash = "#/";
+    return qs ? `#/?${qs}` : "#/";
   }
 
   function renderActivityFilters(filters, counts) {
-    const wrap = h("div", { class: "activity-filters" });
-    for (const facet of FACETS) {
-      const group = h(
-        "div",
-        { class: "facet-group" },
-        h("span", { class: "facet-label" }, `${facet.label}:`),
-        facet.values.map((v) => {
-          const active = filters[facet.key].has(v);
-          const n = counts[facet.key].get(v) || 0;
-          return h(
-            "a",
-            {
-              class: `facet-chip${active ? " active" : ""}`,
-              href: "#",
-              onclick: (ev) => {
-                ev.preventDefault();
-                toggleFacetValue(filters, facet.key, v);
-              },
-            },
-            `${v} (${n})`,
-          );
-        }),
-      );
-      wrap.appendChild(group);
-    }
-    const textBox = h("input", {
-      class: "facet-q",
-      type: "search",
-      placeholder: "match entity / kind / tooltip",
-      value: filters.q,
-    });
-    textBox.addEventListener("change", () => {
-      const next = { ...filters, q: textBox.value.trim().toLowerCase() };
-      setActivityHash(next);
-    });
-    const qWrap = h("div", { class: "facet-group" },
-      h("span", { class: "facet-label" }, "q:"),
-      textBox,
-      filters.q || hasAny(filters)
-        ? h("a", {
-            class: "facet-chip",
-            href: "#",
-            onclick: (e) => { e.preventDefault(); clearFilters(); },
-          }, "clear")
-        : null,
+    const toggled = (key, v) => {
+      const sel = new Set(filters[key]);
+      if (sel.has(v)) sel.delete(v);
+      else sel.add(v);
+      return activityHash({ ...filters, [key]: sel });
+    };
+    return facetBar(
+      FACETS.map((facet) => ({
+        label: facet.label,
+        chips: facet.values.map((v) => ({
+          text: v,
+          count: counts[facet.key].get(v) || 0,
+          active: filters[facet.key].has(v),
+          href: toggled(facet.key, v),
+          deco: facetDeco[facet.key],
+        })),
+      })),
+      {
+        value: filters.q,
+        placeholder: "match entity / kind / tooltip",
+        onq: (q) => {
+          window.location.hash = activityHash({ ...filters, q: q.toLowerCase() });
+        },
+        clearHref: hasAny(filters) ? "#/" : null,
+      },
     );
-    wrap.appendChild(qWrap);
-    return wrap;
   }
 
-  // The activity feed's filter layout for any page: one labelled row of
-  // chips per facet, then the free-text box. A chip is a link; `onq`
-  // receives the trimmed text on change.
+  // How a facet's values look as chips: the colour or badge the value
+  // has in the tables it filters.
+  const facetDeco = {
+    registry: (v) => h("span", { class: "id-registry" }, v),
+    repo: (v) => h("span", { class: "id-repo" }, v),
+    host: (v) => h("span", { class: "host-chip" }, v),
+    source: (v) => h("span", { class: `activity-source activity-source-${v}` }, v),
+    outcome: (v) => h("span", { class: v === "none" ? "fg-mute" : `activity-outcome-${v}` }, v),
+    bad: (v) => h("span", { class: "itest-fail" }, v),
+    muted: (v) => h("span", { class: "fg-mute" }, v),
+  };
+
+  // One filter panel for every list page: a labelled row of chips per
+  // facet, then the q: box. A chip is a link ({text, href, active, count,
+  // deco} or {text, active, onclick} for a chip that re-renders in place).
+  // `search` filters a rendered list's rows ({list, placeholder}) or data
+  // held in the page ({run(q) -> [shown, total], placeholder}), both as you
+  // type, or data behind a route ({value, placeholder, onq}) on change.
   function facetBar(groups, search) {
     const wrap = h("div", { class: "activity-filters" });
     for (const g of groups) {
@@ -2298,32 +2274,162 @@
           g.chips.map((c) =>
             h(
               "a",
-              { class: `facet-chip${c.active ? " active" : ""}`, href: c.href, title: c.title || null },
-              c.count == null ? c.text : `${c.text} (${c.count})`,
+              {
+                class: `facet-chip${c.active ? " active" : ""}`,
+                href: c.href || "#",
+                title: c.title || null,
+                onclick: c.onclick
+                  ? (ev) => {
+                      ev.preventDefault();
+                      c.onclick();
+                    }
+                  : null,
+              },
+              c.deco ? c.deco(c.text) : c.text,
+              c.count == null ? null : ` (${c.count})`,
             ),
           ),
         ),
       );
     }
     if (search) {
-      const box = h("input", {
-        class: "facet-q",
-        type: "search",
-        placeholder: search.placeholder || "",
-        value: search.value || "",
-      });
-      box.addEventListener("change", () => search.onq(box.value.trim()));
-      wrap.appendChild(
-        h(
-          "div",
-          { class: "facet-group" },
-          h("span", { class: "facet-label" }, "q:"),
-          box,
-          search.clearHref ? h("a", { class: "facet-chip", href: search.clearHref }, "clear") : null,
-        ),
-      );
+      const box = h("input", { class: "facet-q", type: "search", placeholder: search.placeholder || "" });
+      const group = h("div", { class: "facet-group" }, h("span", { class: "facet-label" }, "q:"), box);
+      if (search.list || search.run) {
+        const count = h("span", { class: "facet-count" });
+        group.appendChild(count);
+        if (search.list) bindRowFilter(search.list, box, count);
+        else bindFilter(box, count, search.run);
+      } else {
+        box.value = search.value || "";
+        box.addEventListener("change", () => search.onq(box.value.trim()));
+      }
+      if (search.clearHref) group.appendChild(h("a", { class: "facet-chip", href: search.clearHref }, "clear"));
+      wrap.appendChild(group);
     }
     return wrap;
+  }
+
+  // The panel for a list: its chips, plus the q: box when `node` is the
+  // rendered list -- a table, a ul/ol, or a .filter-rows box of them (an
+  // empty-state paragraph gets the chips alone).
+  function filterBar(groups, node, placeholder, clearHref) {
+    const list = node && (/^(TABLE|UL|OL)$/.test(node.tagName) || node.classList.contains("filter-rows")) ? node : null;
+    if (!list && !groups.some((g) => g.chips.length)) return null;
+    return facetBar(groups, list ? { list, placeholder: placeholder || "filter rows", clearHref } : null);
+  }
+
+  // For a renderer that built its list straight into `wrap`: the panel
+  // goes in front of the last table there.
+  function filterTableIn(wrap, placeholder) {
+    const tables = wrap.children ? [...wrap.children].filter((c) => c.tagName === "TABLE") : [];
+    const t = tables[tables.length - 1];
+    const bar = t && filterBar([], t, placeholder);
+    if (bar) wrap.insertBefore(bar, t);
+    return wrap;
+  }
+
+  // Every list table a view built inline gets its panel; key/value tables
+  // and lists of `min` rows or fewer do not.
+  function filterEachTable(container, placeholder, min) {
+    for (const t of [...container.querySelectorAll("table")]) {
+      if (t.classList.contains("meta") || t.parentElement.closest("table")) continue;
+      const rows = [...t.tBodies].reduce((n, b) => n + b.rows.length, 0);
+      if (min && rows <= min) continue;
+      const at = t.parentElement.classList.contains("table-scroll") ? t.parentElement : t;
+      const bar = filterBar([], t, placeholder);
+      if (bar) at.parentNode.insertBefore(bar, at);
+    }
+    return container;
+  }
+
+  // filterPanel in one node, for a renderer that returns a single element.
+  function filtered(node, placeholder, groups) {
+    const parts = filterPanel(node, placeholder, groups);
+    return parts.length > 1 ? h("div", { class: "filtered" }, parts) : node;
+  }
+
+  // The panel, then the list.
+  function filterPanel(node, placeholder, groups, clearHref) {
+    return [filterBar(groups || [], node, placeholder, clearHref), node].filter(Boolean);
+  }
+
+  function hashParam(key) {
+    const hash = window.location.hash || "";
+    const at = hash.indexOf("?");
+    return new URLSearchParams(at < 0 ? "" : hash.slice(at + 1)).get(key) || "";
+  }
+
+  // Rewrites one query parameter of the hash without a hashchange, so the
+  // page is not rebuilt and a reload or a shared link keeps the value.
+  function setHashParam(key, value) {
+    const hash = window.location.hash || "#/";
+    const at = hash.indexOf("?");
+    const path = at < 0 ? hash : hash.slice(0, at);
+    const q = new URLSearchParams(at < 0 ? "" : hash.slice(at + 1));
+    if (value) q.set(key, value);
+    else q.delete(key);
+    const qs = q.toString();
+    const next = qs ? `${path}?${qs}` : path;
+    if (next !== hash) history.replaceState(null, "", next);
+  }
+
+  // Each filtered list on a page keeps its own ?filter=, ?filter2=, ...
+  // in render order; route() starts the count again.
+  let filterSeq = 0;
+
+  function filterRows(node) {
+    const tables = node.tagName === "TABLE" ? [node] : [...node.querySelectorAll("table")];
+    if (tables.length) return tables.flatMap((t) => [...t.tBodies].flatMap((b) => [...b.rows]));
+    return [...node.querySelectorAll("li")];
+  }
+
+  // The q: box's plumbing: its own ?filter= key, a debounce, and the
+  // "shown of total" count. `run(q)` does the filtering.
+  function bindFilter(box, count, run) {
+    const key = filterSeq++ ? `filter${filterSeq}` : "filter";
+    const apply = () => {
+      const q = box.value.trim().toLowerCase();
+      const [shown, total] = run(q);
+      count.textContent = q ? `${shown} of ${total}` : `${total}`;
+      return q;
+    };
+    let timer = 0;
+    box.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setHashParam(key, apply()), 120);
+    });
+    box.value = hashParam(key);
+    apply();
+    return apply;
+  }
+
+  // Rows match on their text and every title inside them, so a value that
+  // only shows on hover (a record hash, a full path) still finds its row.
+  function rowMatchText(r) {
+    return [r.textContent, r.title || "", ...[...r.querySelectorAll("[title]")].map((e) => e.title)]
+      .join(" ")
+      .toLowerCase();
+  }
+
+  function bindRowFilter(node, box, count) {
+    const text = new WeakMap();
+    const apply = bindFilter(box, count, (q) => {
+      let shown = 0;
+      const rows = filterRows(node);
+      for (const r of rows) {
+        let t = text.get(r);
+        if (t === undefined) text.set(r, (t = rowMatchText(r)));
+        const ok = !q || t.includes(q);
+        r.style.display = ok ? "" : "none";
+        if (ok) shown++;
+      }
+      return [shown, rows.length];
+    });
+    if (typeof MutationObserver !== "undefined") {
+      const watch = node.tagName === "TABLE" ? [...node.tBodies] : [node];
+      for (const w of watch) new MutationObserver(() => apply()).observe(w, { childList: true, subtree: w === node });
+    }
   }
 
   // A page that would stack several long tables shows one at a time: the
@@ -3237,7 +3343,7 @@
         runClosureMap(runIndex),
       );
       clear(slot);
-      slot.appendChild(renderBuildsTable(builds));
+      slot.appendChild(filtered(renderBuildsTable(builds), "build, package, target"));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -3710,9 +3816,9 @@
       slot.appendChild(renderBuildHeader(buildId, jobs, recipeMap, run, closure));
       const failed = jobs.filter((j) => j.state === "failed" || j.state === "cancelled");
       if (failed.length > 0) {
-        slot.appendChild(renderBuildFailures(failed, recipeMap));
+        slot.appendChild(filtered(renderBuildFailures(failed, recipeMap), "package, error"));
       }
-      slot.appendChild(renderBuildJobs(jobs, recipeMap));
+      slot.appendChild(filtered(renderBuildJobs(jobs, recipeMap), "job, package, state"));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -4583,7 +4689,7 @@
     const lang = sorted.filter((r) => isLangSubpkg(r.subpkg));
     const wrap = h("div", { class: "subpkg-outputs" });
     if (nonLang.length) {
-      wrap.appendChild(outputsTable(nonLang, activeSubpkg, onSubpkgClick));
+      wrap.appendChild(filtered(outputsTable(nonLang, activeSubpkg, onSubpkgClick), "subpackage, arch"));
     }
     if (lang.length) {
       const count = new Set(lang.map((r) => r.subpkg)).size;
@@ -4595,7 +4701,7 @@
           "details",
           { class: "lang-section", open: open ? "open" : null },
           h("summary", null, `lang/* (${count} subpackage${count === 1 ? "" : "s"})`),
-          outputsTable(lang, activeSubpkg, onSubpkgClick),
+          filtered(outputsTable(lang, activeSubpkg, onSubpkgClick), "subpackage, language"),
         ),
       );
     }
@@ -4801,7 +4907,9 @@
         slot.appendChild(h("p", { class: "empty" }, "no registries configured"));
         return root;
       }
-      slot.appendChild(renderRegistrySelect(regs, active));
+      const table = renderRecipesTable(active, recipes, { showRegistry: !active });
+      const bar = filterBar([registryFacet(regs, active)], table, "name, version, description, license");
+      if (bar) slot.appendChild(bar);
       const meta = active && regs.find((r) => r.name === active);
       if (meta) slot.appendChild(renderRegistryMeta(meta));
       if (failed.length) {
@@ -4815,9 +4923,7 @@
         );
       }
       if (problems.length) slot.appendChild(renderRecipeProblems(problems, !active));
-      slot.appendChild(
-        renderRecipesTable(active, recipes, { showRegistry: !active }),
-      );
+      slot.appendChild(table);
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -4841,17 +4947,17 @@
     );
   }
 
-  function renderRegistrySelect(regs, active) {
-    return facetBar([
-      {
-        label: "registry",
-        chips: regs.map((r) => ({
-          text: r.name,
-          active: r.name === active,
-          href: `#/registries${r.name === active ? "" : `?reg=${encodeURIComponent(r.name)}`}`,
-        })),
-      },
-    ]);
+  function registryFacet(regs, active) {
+    return {
+      label: "registry",
+      chips: regs.map((r) => ({
+        text: r.name,
+        count: r.recipes_total,
+        active: r.name === active,
+        deco: facetDeco.registry,
+        href: `#/registries${r.name === active ? "" : `?reg=${encodeURIComponent(r.name)}`}`,
+      })),
+    };
   }
 
   function renderRegistryMeta(r) {
@@ -4896,7 +5002,7 @@
       clear(slot);
       const problems = (l && l.problems) || [];
       if (problems.length) slot.appendChild(renderRecipeProblems(problems, false));
-      slot.appendChild(renderRecipesTable(registryName, (l && l.recipes) || []));
+      slot.append(...filterPanel(renderRecipesTable(registryName, (l && l.recipes) || []), "name, version, description, license"));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -6010,7 +6116,7 @@
         slot.appendChild(h("p", { class: "empty" }, "no candidates"));
         return root;
       }
-      slot.appendChild(renderCandidatesTable(rows));
+      slot.appendChild(filtered(renderCandidatesTable(rows), "target, closure, recipe, version"));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -7009,7 +7115,7 @@
         h("tbody", null, ...ids.map((id) => imageHistoryRow(name, id, onDisk.get(id), results.get(id)))),
       ),
     );
-    return root;
+    return filterEachTable(root, "build, artifact, flags");
   }
 
   function imageHistoryRow(composition, buildId, disk, tests) {
@@ -7239,7 +7345,7 @@
         ),
       ),
     );
-    return root;
+    return filterEachTable(root, "repo, package, version", FILTER_MIN);
   }
 
   // -- Reproducibility (docs/design/repro-testing.md) ----------------
@@ -7574,7 +7680,7 @@
         ),
       ),
     );
-    return tabSplit(root, "h2");
+    return tabSplit(filterEachTable(root, "build, host, message"), "h2");
   }
 
   // -- Image test results (docs/design/image-testing.md) -------------
@@ -7872,7 +7978,7 @@
         h("tbody", null, ...rows),
       ),
     );
-    return root;
+    return filterEachTable(root, "set, members");
   }
 
   async function viewSetDetail(name) {
@@ -7983,7 +8089,7 @@
         h("tbody", null, ...u.members.map(memberRow)),
       ),
     );
-    return root;
+    return filterEachTable(root, "member, package", FILTER_MIN);
   }
 
   async function viewStages() {
@@ -8369,7 +8475,7 @@
       afterResolve: () => refresh(),
     };
     tableEl = renderClosureTargetsTable(c, opts);
-    slot.appendChild(tableEl);
+    slot.append(...filterPanel(h("div", { class: "filter-rows" }, tableEl), "package, state, kind"));
     return root;
   }
 
@@ -8571,7 +8677,7 @@
       wrap.appendChild(h("p", { class: "empty" }, "(no closures loaded)"));
     } else {
       const d = designerRes.data;
-      wrap.appendChild(renderClosuresTable(d.closures));
+      wrap.appendChild(filtered(renderClosuresTable(d.closures), "closure, registry"));
       // Per-closure contents live on the closure detail page
       // (#/closures/<name>), reached by clicking a closure name above.
       const settled = d.closures.filter((c) => closureSettledIdle(c) != null);
@@ -8710,21 +8816,21 @@
     if (!d.pending_proposals.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
-      wrap.appendChild(renderProposalsTable(d.pending_proposals));
+      wrap.appendChild(filtered(renderProposalsTable(d.pending_proposals), "target, closure, rationale"));
     }
 
     wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
     if (!d.open_blocks.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
-      wrap.appendChild(renderBlocksTable(d.open_blocks));
+      wrap.appendChild(filtered(renderBlocksTable(d.open_blocks), "kind, target, closure, summary"));
     }
 
     wrap.appendChild(h("h2", null, `recent attempts (${(d.recent_attempts || []).length})`));
     if (!d.recent_attempts.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
-      wrap.appendChild(renderAttemptsTable(d.recent_attempts));
+      wrap.appendChild(filtered(renderAttemptsTable(d.recent_attempts), "target, verdict, build"));
     }
 
     return tabSplit(wrap, "h2");
@@ -11255,21 +11361,21 @@
       // Same table shape as the main designer view's recent
       // decisions; the SPA already paints state-classed badges
       // for approved / rejected / withdrawn via stateClass.
-      wrap.appendChild(renderProposalsTable(d.decided_proposals));
+      wrap.appendChild(filtered(renderProposalsTable(d.decided_proposals), "target, closure, rationale"));
     }
 
     wrap.appendChild(h("h2", null, `open blocks (${d.open_blocks.length})`));
     if (!d.open_blocks.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
-      wrap.appendChild(renderBlocksTable(d.open_blocks));
+      wrap.appendChild(filtered(renderBlocksTable(d.open_blocks), "kind, target, closure, summary"));
     }
 
     wrap.appendChild(h("h2", null, `attempts (${d.attempts.length})`));
     if (!d.attempts.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
-      wrap.appendChild(renderAttemptsTable(d.attempts));
+      wrap.appendChild(filtered(renderAttemptsTable(d.attempts), "target, verdict, build"));
     }
 
     return wrap;
@@ -11440,14 +11546,12 @@
       (new URLSearchParams(window.location.hash.split("?")[1] || "")).get("limit"),
       10,
     ) || 200;
-    root.appendChild(
-      facetBar([
-        {
-          label: "show",
-          chips: [50, 200, 500, 1000].map((n) => ({ text: `last ${n}`, active: n === current, href: `#/audit?limit=${n}` })),
-        },
-      ]),
-    );
+    const groups = [
+      {
+        label: "show",
+        chips: [50, 200, 500, 1000].map((n) => ({ text: `last ${n}`, active: n === current, href: `#/audit?limit=${n}` })),
+      },
+    ];
 
     const slot = h("div");
     root.appendChild(slot);
@@ -11455,7 +11559,7 @@
     try {
       const entries = await api(`/api/v1/audit?limit=${current}`);
       clear(slot);
-      slot.appendChild(renderAuditTable(entries));
+      slot.append(...filterPanel(renderAuditTable(entries), "subject, action, target", groups));
     } catch (e) {
       clear(slot);
       slot.appendChild(renderError(e));
@@ -11631,23 +11735,22 @@
     const filterOptions = (opts && opts.filterOptions) || d.repos_included || [];
     const wrap = h("div", { class: "packages-detail" });
 
-    // Filter chip: dropdown over every known repo. Changing it
-    // rewrites the URL hash; the router picks up the new ?repo=
-    // and re-renders.
-    if (filterOptions.length) {
-      wrap.appendChild(
-        facetBar([
-          {
-            label: "repo",
-            chips: filterOptions.map((r) => ({
-              text: r.name,
-              active: r.name === activeRepo,
-              href: `#/packages${r.name === activeRepo ? "" : `?repo=${encodeURIComponent(r.name)}`}`,
-            })),
-          },
-        ]),
-      );
-    }
+    const groups = [
+      {
+        label: "repo",
+        chips: filterOptions.map((r) => ({
+          text: r.name,
+          active: r.name === activeRepo,
+          deco: facetDeco.repo,
+          href: `#/packages${r.name === activeRepo ? "" : `?repo=${encodeURIComponent(r.name)}`}`,
+        })),
+      },
+    ];
+    const withBar = (node) => {
+      const bar = filterBar(groups, node, "n-v-r, repo, subpackage, arch");
+      if (bar) wrap.insertBefore(bar, wrap.firstChild);
+      return wrap;
+    };
 
     // Flatten the server's name -> subpackage -> versions tree
     // into one row per (name, version, release). That's the
@@ -11659,7 +11762,7 @@
     wrap.appendChild(h("h2", null, `packages (${builds.length})`));
     if (!builds.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(no packages published)"));
-      return wrap;
+      return withBar(null);
     }
 
     wrap.appendChild(
@@ -11716,7 +11819,7 @@
         ),
       ),
     );
-    return wrap;
+    return withBar(wrap.lastChild);
   }
 
   // rpmvercmp-equivalent, mirroring pkg-resolve::vercmp so the SPA
@@ -12929,7 +13032,7 @@
       sec.appendChild(h("p", { class: "empty" }, "(no scratch attempts published)"));
       return sec;
     }
-    sec.appendChild(renderScratchAttempts(scratch.rows, scratch.totals));
+    sec.appendChild(filtered(renderScratchAttempts(scratch.rows, scratch.totals), "package, closure"));
     return sec;
   }
 
@@ -13335,7 +13438,7 @@
       );
       return root;
     }
-    slot.appendChild(renderRunsTable(d.runs, { showRepo: true }));
+    slot.appendChild(filtered(renderRunsTable(d.runs, { showRepo: true }), "run id, repo, recipe"));
     return root;
   }
 
@@ -13683,7 +13786,7 @@
         ),
       );
     }
-    return wrap;
+    return filterEachTable(wrap, "recipe, waiting on", FILTER_MIN);
   }
 
   // -- Router --------------------------------------------------------
@@ -14124,7 +14227,7 @@
 
     wrap.appendChild(h("h2", null, `needs review (${open.length})`));
     wrap.appendChild(
-      open.length ? malScanTable(open) : h("p", { class: "muted" }, "review queue is clear."),
+      open.length ? filtered(malScanTable(open), "package, version") : h("p", { class: "muted" }, "review queue is clear."),
     );
     if (stats) {
       const st = stats.per_status || {};
@@ -14242,7 +14345,7 @@
     wrap.appendChild(h("h3", null, `gating findings (${gating.length})`));
     wrap.appendChild(
       gating.length
-        ? malFindingTable(gating, scan)
+        ? filtered(malFindingTable(gating, scan), "path, rule, evidence")
         : h(
             "p",
             { class: "muted" },
@@ -14254,7 +14357,7 @@
 
     if (waived.length) {
       wrap.appendChild(h("h3", null, `waived (${waived.length})`));
-      wrap.appendChild(malFindingTable(waived, scan));
+      wrap.appendChild(filtered(malFindingTable(waived, scan), "path, rule, evidence"));
     }
 
     if (shadow.length) {
@@ -14262,7 +14365,7 @@
       // -- what a rule WOULD have caught -- and mixing them into the
       // gating list is how a review surface starts lying.
       wrap.appendChild(h("h3", null, ["would have fired ", malShadowNote(shadow.length)]));
-      wrap.appendChild(malFindingTable(shadow, scan));
+      wrap.appendChild(filtered(malFindingTable(shadow, scan), "path, rule, evidence"));
     }
 
     const verdicts = scan.verdicts || [];
@@ -14518,7 +14621,7 @@
         ]),
       )),
     ])));
-    return wrap;
+    return filterEachTable(wrap, "rule, severity");
   }
 
   // Spread is the number the promotion decision turns on, and thirteen
@@ -16070,6 +16173,7 @@
         );
       }
     };
+    filterEachTable(wrap);
     return { wrap, load: () => load(firstPath) };
   }
 
@@ -16413,11 +16517,17 @@
   function cveBulkPages(rows, headers, cellsOf, opts) {
     const wrap = h("div");
     let page = 0;
+    let visible = rows;
+    const text = new Map();
+    const textOf = (r) => {
+      if (!text.has(r)) text.set(r, rowMatchText(h("tr", null, cellsOf(r))));
+      return text.get(r);
+    };
     const paint = () => {
       clear(wrap);
-      const pages = Math.max(1, Math.ceil(rows.length / CVE_BULK_PAGE));
+      const pages = Math.max(1, Math.ceil(visible.length / CVE_BULK_PAGE));
       page = Math.min(page, pages - 1);
-      const on = rows.slice(page * CVE_BULK_PAGE, (page + 1) * CVE_BULK_PAGE);
+      const on = visible.slice(page * CVE_BULK_PAGE, (page + 1) * CVE_BULK_PAGE);
       const open = on.filter((r) => !r.done);
       const go = (to, label) => h("button", { class: "act", disabled: to < 0 || to >= pages, onclick: () => { page = to; paint(); } }, label);
       const pageBtn = decideBtn(`${opts.page.label} (${open.length})`, "ok", () => opts.page.run(open), paint, opts.page.title);
@@ -16435,8 +16545,16 @@
         h("table", { class: "license-patterns" }, h("thead", null, h("tr", null, ["", ...headers].map((x) => h("th", null, x)))), h("tbody", null, body)),
       );
     };
-    paint();
-    return wrap;
+    const panel = facetBar(opts.groups || [], {
+      placeholder: opts.placeholder || "package, key",
+      run: (q) => {
+        visible = q ? rows.filter((r) => textOf(r).includes(q)) : rows;
+        page = 0;
+        paint();
+        return [visible.length, rows.length];
+      },
+    });
+    return h("div", null, panel, wrap);
   }
 
   // Confirm or reject per row, and "confirm this page" with one note.
@@ -16485,20 +16603,14 @@
       }
       clear(sec);
       sec.appendChild(h("h3", null, `first-party opinions (${rows.length})`));
-      const pick = h(
-        "select",
-        { onchange: (ev) => { min = ev.target.value; load(); } },
-        OPINION_MINS.map((m) => h("option", m === min ? { value: m, selected: "selected" } : { value: m }, `${Math.round(Number(m) * 100)}% or more`)),
-      );
-      sec.appendChild(
-        h(
-          "p",
-          { class: "note" },
-          "opinion ",
-          pick,
-        ),
-      );
-      if (!rows.length) return;
+      const groups = [opinionGroup(min, (m) => {
+        min = m;
+        load();
+      })];
+      if (!rows.length) {
+        sec.appendChild(facetBar(groups));
+        return;
+      }
       sec.appendChild(
         cveBulkPages(
           rows,
@@ -16508,6 +16620,7 @@
             cveOpinionCell(r.opinion),
           ],
           {
+            groups,
             acts: (r, done) => [cveFirstPartyBtn(r.source_name, r.opinion, done("first party"))],
             page: {
               label: "first party, this page",
@@ -16541,6 +16654,13 @@
   // Pending rows the reader judged the same project at a chosen
   // confidence, held by no other package, decided a page at a time.
   const OPINION_MINS = ["0.95", "0.9", "0.8"];
+
+  function opinionGroup(min, pick) {
+    return {
+      label: "opinion",
+      chips: OPINION_MINS.map((m) => ({ text: `>= ${Math.round(Number(m) * 100)}%`, active: m === min, onclick: () => pick(m) })),
+    };
+  }
   function cveOpinionBacked() {
     const sec = h("div", { class: "license-section" });
     let min = "0.9";
@@ -16557,20 +16677,14 @@
       }
       clear(sec);
       sec.appendChild(h("h3", null, `opinion-backed keys (${rows.length})`));
-      const pick = h(
-        "select",
-        { onchange: (ev) => { min = ev.target.value; load(); } },
-        OPINION_MINS.map((m) => h("option", m === min ? { value: m, selected: "selected" } : { value: m }, `${Math.round(Number(m) * 100)}% or more`)),
-      );
-      sec.appendChild(
-        h(
-          "p",
-          { class: "note" },
-          "opinion ",
-          pick,
-        ),
-      );
-      if (!rows.length) return;
+      const groups = [opinionGroup(min, (m) => {
+        min = m;
+        load();
+      })];
+      if (!rows.length) {
+        sec.appendChild(facetBar(groups));
+        return;
+      }
       const pct = Math.round(Number(min) * 100);
       sec.appendChild(
         cveBulkPages(
@@ -16583,7 +16697,7 @@
             h("td", { class: "muted" }, String(r.state).toLowerCase()),
             cveOpinionCell(r.opinion),
           ],
-          cveIdentityBulkOpts((r) => cveOpinionNote(r.opinion), `the opinion reader judged each the same project at ${pct}% or more; rationales read`),
+          { ...cveIdentityBulkOpts((r) => cveOpinionNote(r.opinion), `the opinion reader judged each the same project at ${pct}% or more; rationales read`), groups },
         ),
       );
     };
@@ -17442,7 +17556,7 @@
     slot.appendChild(unlinked.length ? table(unlinked, false) : h("p", { class: "muted" }, "none"));
     slot.appendChild(h("h2", null, `linked, with more names waiting (${rest.length})`));
     slot.appendChild(rest.length ? table(rest, true) : h("p", { class: "muted" }, "none"));
-    return root;
+    return filterEachTable(root, "package, name");
   }
 
   // Editor for the per-source branch-line projection (autobuilder-cve
@@ -18737,17 +18851,22 @@
   function whenCell(iso) {
     return h("td", { class: "muted", title: iso || "" }, iso ? fmtAgo(iso) : "--");
   }
+  // A section past FILTER_MIN rows gets the q: box; a short one would only
+  // carry an empty control.
+  const FILTER_MIN = 10;
+
   function licenseSection(title, count, headerCells, rows) {
+    const table = h(
+      "table",
+      { class: "license-patterns" },
+      h("thead", null, h("tr", null, headerCells.map((c) => h("th", null, c)))),
+      h("tbody", null, rows),
+    );
     return h(
       "div",
       { class: "license-section" },
       h("h3", null, `${title} (${count})`),
-      h(
-        "table",
-        { class: "license-patterns" },
-        h("thead", null, h("tr", null, headerCells.map((c) => h("th", null, c)))),
-        h("tbody", null, rows),
-      ),
+      rows.length > FILTER_MIN ? filterPanel(table) : table,
     );
   }
 
@@ -19108,12 +19227,13 @@
   }
 
   function scTable(headers, rows) {
-    return h(
+    const table = h(
       "table",
       { class: "catalog-list" },
       h("thead", null, h("tr", null, ...headers.map((t) => h("th", null, t)))),
       h("tbody", null, ...rows),
     );
+    return rows.length > FILTER_MIN ? filtered(table) : table;
   }
 
   // Verdict cell. Reuses renderOutcome so the glyph carries shape as
@@ -19414,6 +19534,7 @@
   // the current content does not blink out on every tick.
   async function route(opts) {
     const gen = ++routeGen;
+    filterSeq = 0;
     // The card is positioned from a rect and anchored to a button this
     // repaint is about to drop, and a removed button fires no mouseleave.
     hideGateTip();
@@ -19742,14 +19863,6 @@
       value: q,
       autofocus: "autofocus",
     });
-    const kindSel = h(
-      "select",
-      { class: "search-kind" },
-      h("option", { value: "" }, "all kinds"),
-      SEARCH_KINDS.map(([v, label]) =>
-        h("option", v === kind ? { value: v, selected: "selected" } : { value: v }, label),
-      ),
-    );
     const repoInput = h("input", {
       type: "text",
       class: "search-repo",
@@ -19766,14 +19879,13 @@
           if (!text) return;
           window.location.hash = searchHash({
             q: text,
-            kind: kindSel.value,
+            kind,
             repo: repoInput.value.trim(),
             offset: 0,
           });
         },
       },
       input,
-      kindSel,
       repoInput,
       h("button", { type: "submit" }, "search"),
     );
@@ -19894,6 +20006,17 @@
     // A capped facet folded only the best-ranked slice of its matches, so its
     // count is a floor.
     const facetCountText = (f) => `${f.count}${f.capped ? "+" : ""}`;
+    const kindGroup = {
+      label: "kind",
+      chips: facets.map((f) => ({
+        text: f.label,
+        count: facetCountText(f),
+        active: f.kind === kind,
+        href: searchHash({ q, kind: f.kind === kind ? "" : f.kind, repo, offset: 0 }),
+      })),
+    };
+    const results = h("div", { class: "filter-rows" });
+    const resultsPanel = () => facetBar([kindGroup], { list: results, placeholder: "filter these results" });
 
     if (!kind) {
       // All-kinds: the per-facet count chips as a quick index, then a short
@@ -19910,19 +20033,7 @@
           `${data.total} hit${data.total === 1 ? "" : "s"} across ${facets.length} type${facets.length === 1 ? "" : "s"} -- ${freshness}`,
         ),
       );
-      const summary = h("div", { class: "search-facets" });
-      for (const f of facets) {
-        summary.appendChild(
-          h(
-            "a",
-            { class: "search-facet", href: searchHash({ q, kind: f.kind, repo, offset: 0 }) },
-            f.label,
-            " ",
-            h("span", { class: "search-facet-count fg-mute" }, `(${facetCountText(f)})`),
-          ),
-        );
-      }
-      slot.appendChild(summary);
+
 
       for (const g of data.groups) {
         const gf = facets.find((f) => f.kind === g.kind) || {};
@@ -19953,8 +20064,9 @@
             ),
           );
         }
-        slot.appendChild(sec);
+        results.appendChild(sec);
       }
+      slot.append(resultsPanel(), results);
       return root;
     }
 
@@ -19974,26 +20086,6 @@
         ` / ${scopedLabel}: ${data.total === 0 ? "no hits" : `showing ${from}-${to} of ${data.total}${(facets.find((f) => f.kind === kind) || {}).capped ? "+" : ""}`} -- ${freshness}`,
       ),
     );
-
-    // Sibling facet chips so the user can jump kinds without going back.
-    if (facets.length > 1) {
-      const chips = h("div", { class: "search-facets" });
-      for (const f of facets) {
-        chips.appendChild(
-          h(
-            "a",
-            {
-              class: f.kind === kind ? "search-facet is-active" : "search-facet",
-              href: searchHash({ q, kind: f.kind, repo, offset: 0 }),
-            },
-            f.label,
-            " ",
-            h("span", { class: "search-facet-count fg-mute" }, `(${facetCountText(f)})`),
-          ),
-        );
-      }
-      slot.appendChild(chips);
-    }
 
     if (!data.groups.length) {
       slot.appendChild(
@@ -20024,8 +20116,9 @@
         list.appendChild(hitLi(g, hit));
       }
       sec.appendChild(list);
-      slot.appendChild(sec);
+      results.appendChild(sec);
     }
+    slot.append(resultsPanel(), results);
 
     const hasPrev = offset > 0;
     const hasNext = offset + shownCount < data.total;
@@ -20459,7 +20552,7 @@
         ),
       ),
     );
-    return wrap;
+    return filterTableIn(wrap, "upstream, registry, status, version");
   }
 
   function fetchTests() {
@@ -20500,7 +20593,6 @@
       host: query.get("host") || "",
       result: query.get("result") || "",
       registry: query.get("registry") || "",
-      q: query.get("q") || "",
     };
     const root = h("section");
     root.appendChild(h("h1", null, "Package tests"));
@@ -20518,46 +20610,37 @@
       (!f.host || x.r.host === f.host) &&
       (!f.registry || x.p.registry === f.registry) &&
       (f.result !== "failing" || failing(x)) &&
-      (f.result !== "stale" || !x.r.current) &&
-      (!f.q || x.p.name.toLowerCase().includes(f.q.toLowerCase()));
+      (f.result !== "stale" || !x.r.current);
     const values = (key) => [...new Set(all.map(key).filter(Boolean))].sort();
     const n = (pred) => all.filter(pred).length;
-    const chip = (key, value, text, count) => ({
+    const chip = (key, value, text, count, deco) => ({
       text,
       count,
+      deco,
       active: f[key] === value,
       href: packageTestsHref({ ...f, [key]: f[key] === value ? "" : value }),
     });
-    slot.appendChild(
-      facetBar(
-        [
-          {
-            label: "result",
-            chips: [
-              chip("result", "failing", "not passing", n(failing)),
-              chip("result", "stale", "not current", n((x) => !x.r.current)),
-            ],
-          },
-          { label: "registry", chips: values((x) => x.p.registry).map((v) => chip("registry", v, v, n((x) => x.p.registry === v))) },
-          { label: "host", chips: values((x) => x.r.host).map((v) => chip("host", v, v, n((x) => x.r.host === v))) },
+    const groups = [
+      {
+        label: "result",
+        chips: [
+          chip("result", "failing", "not passing", n(failing), facetDeco.bad),
+          chip("result", "stale", "not current", n((x) => !x.r.current), facetDeco.muted),
         ],
-        {
-          value: f.q,
-          placeholder: "package name",
-          onq: (q) => {
-            window.location.hash = packageTestsHref({ ...f, q });
-          },
-          clearHref: f.host || f.result || f.registry || f.q ? "#/package-tests" : null,
-        },
-      ),
-    );
+      },
+      {
+        label: "registry",
+        chips: values((x) => x.p.registry).map((v) => chip("registry", v, v, n((x) => x.p.registry === v), facetDeco.registry)),
+      },
+      { label: "host", chips: values((x) => x.r.host).map((v) => chip("host", v, v, n((x) => x.r.host === v), facetDeco.host)) },
+    ];
+    const clearHref = f.host || f.result || f.registry ? "#/package-tests" : null;
     const shown = all.filter(matches);
-    slot.appendChild(h("p", { class: "fg-mute" }, `${shown.length} of ${all.length} results`));
     if (!shown.length) {
-      slot.appendChild(h("p", { class: "empty" }, all.length ? "(no results match)" : "(no package tests yet)"));
+      slot.append(...filterPanel(h("p", { class: "empty" }, all.length ? "(no results match)" : "(no package tests yet)"), null, groups));
       return root;
     }
-    slot.appendChild(
+    const table =
       h(
         "table",
         { class: "package-tests" },
@@ -20590,8 +20673,8 @@
             ),
           ),
         ),
-      ),
-    );
+      );
+    slot.append(...filterPanel(table, "package, host, run id", groups, clearHref));
     return root;
   }
 
@@ -20729,7 +20812,7 @@
         ),
       ),
     );
-    return wrap;
+    return filterTableIn(wrap, "package, registry, status");
   }
 
   // -- Test runs: every upload a test host made, of any kind -----------
@@ -20892,11 +20975,6 @@
     if (f.kind && r.kind !== f.kind) return false;
     if (f.host && r.s.host !== f.host) return false;
     if (f.result === "failing" && r.verdict === "pass") return false;
-    if (f.q) {
-      const s = r.s;
-      const text = [r.s.run_id, s.name, s.composition, s.build_id, s.reason, s.closure].filter(Boolean).join(" ");
-      if (!text.toLowerCase().includes(f.q.toLowerCase())) return false;
-    }
     return true;
   }
 
@@ -20905,7 +20983,6 @@
       kind: query.get("kind") || "",
       host: query.get("host") || "",
       result: query.get("result") || "",
-      q: query.get("q") || "",
     };
     const root = h("section");
     root.appendChild(h("h1", null, "Test runs"));
@@ -20936,47 +21013,36 @@
     });
 
     const hosts = [...new Set(all.map((r) => r.s.host).filter(Boolean))].sort();
-    const chip = (key, value, text, count) => ({
+    const chip = (key, value, text, count, deco) => ({
       text,
       count,
+      deco,
       active: f[key] === value,
       href: testRunsHref({ ...f, [key]: f[key] === value ? "" : value }),
     });
     const n = (pred) => all.filter(pred).length;
-    slot.appendChild(
-      facetBar(
-        [
-          {
-            label: "kind",
-            chips: Object.keys(TEST_RUN_KINDS).map((k) => chip("kind", k, k, n((r) => r.kind === k))),
-          },
-          {
-            label: "result",
-            chips: [chip("result", "failing", "not passing", n((r) => r.verdict !== "pass"))],
-          },
-          {
-            label: "host",
-            chips: hosts.map((x) => chip("host", x, x, n((r) => r.s.host === x))),
-          },
-        ],
-        {
-          value: f.q,
-          placeholder: "package, composition, build or run id",
-          onq: (q) => {
-            window.location.hash = testRunsHref({ ...f, q });
-          },
-          clearHref: f.kind || f.host || f.result || f.q ? "#/test-runs" : null,
-        },
-      ),
-    );
+    const groups = [
+      {
+        label: "kind",
+        chips: Object.keys(TEST_RUN_KINDS).map((k) => chip("kind", k, k, n((r) => r.kind === k))),
+      },
+      {
+        label: "result",
+        chips: [chip("result", "failing", "not passing", n((r) => r.verdict !== "pass"), facetDeco.bad)],
+      },
+      {
+        label: "host",
+        chips: hosts.map((x) => chip("host", x, x, n((r) => r.s.host === x), facetDeco.host)),
+      },
+    ];
+    const clearHref = f.kind || f.host || f.result ? "#/test-runs" : null;
 
     const shown = all.filter((r) => testRunMatches(r, f));
-    slot.appendChild(h("p", { class: "fg-mute" }, `${shown.length} of ${all.length} runs`));
     if (!shown.length) {
-      slot.appendChild(h("p", { class: "empty" }, all.length ? "(no runs match)" : "(no test runs yet)"));
+      slot.append(...filterPanel(h("p", { class: "empty" }, all.length ? "(no runs match)" : "(no test runs yet)"), null, groups));
       return root;
     }
-    slot.appendChild(
+    const table =
       h(
         "table",
         { class: "audit test-runs" },
@@ -21000,7 +21066,7 @@
         h(
           "tbody",
           null,
-          shown.slice(0, 1000).map((r) => {
+          shown.map((r) => {
             const s = r.s;
             const took = s.started_at && s.finished_at
               ? Math.round((Date.parse(s.finished_at) - Date.parse(s.started_at)) / 1000)
@@ -21020,8 +21086,8 @@
             );
           }),
         ),
-      ),
-    );
+      );
+    slot.append(...filterPanel(table, "package, composition, build, run id, why", groups, clearHref));
     return root;
   }
 
@@ -21190,10 +21256,10 @@
 
     if (kind === "repro") {
       root.appendChild(h("h2", null, "Builds"));
-      root.appendChild(testRunReproResults(rep.results || []));
+      root.appendChild(filtered(testRunReproResults(rep.results || []), "build, verdict"));
     } else {
       root.appendChild(h("h2", null, "Checks"));
-      root.appendChild(testRunChecks(kind, runId, rep.checks || [], present));
+      root.appendChild(filtered(testRunChecks(kind, runId, rep.checks || [], present), "check, message"));
     }
 
     if (pkg && (pkg.inputs || []).length) {

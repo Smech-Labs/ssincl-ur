@@ -1651,6 +1651,9 @@ button.btn:hover { border-color: var(--fg-mute); }
   background: var(--link);
   color: #fff;
 }
+.facet-chip.active > span { color: #fff; background: transparent; }
+.facet-chip > .activity-source, .facet-chip > .host-chip { font-size: 0.9em; vertical-align: middle; line-height: 1.3; }
+.facet-count { color: var(--fg-mute); margin-left: 0.4em; }
 .facet-q {
   font-family: var(--mono);
   font-size: 0.9em;
@@ -2762,24 +2765,6 @@ button.chip mark.booked-term { font-size: inherit; }
 }
 .search-hit.search-pinned .search-text { font-weight: 600; }
 
-.search-facets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5em 0.75em;
-  margin: 0 0 1.5em;
-}
-.search-facet {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0.35em;
-  padding: 0.3em 0.7em;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  text-decoration: none;
-}
-.search-facet:hover { border-color: var(--link); color: var(--link); }
-.search-facet.is-active { border-color: var(--link); color: var(--link); font-weight: 600; }
-.search-facet-count { font-size: 0.9em; }
 .search-pager {
   display: flex;
   gap: 1.5em;

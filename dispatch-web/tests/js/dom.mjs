@@ -154,6 +154,14 @@ class Element extends Node {
   get hidden() { return this.attrs.has("hidden"); }
   set hidden(v) { if (v) this.setAttribute("hidden", ""); else this.removeAttribute("hidden"); }
   get href() { return this.attrs.get("href") || ""; }
+  get title() { return this.attrs.get("title") || ""; }
+  set title(v) { this.setAttribute("title", v); }
+  get tBodies() { return this.children.filter((c) => c.tagName === "TBODY"); }
+  get rows() {
+    const own = this.children.filter((c) => c.tagName === "TR");
+    return own.concat(...this.children.filter((c) => /^T(HEAD|BODY|FOOT)$/.test(c.tagName)).map((s) => s.rows));
+  }
+  get cells() { return this.children.filter((c) => c.tagName === "TD" || c.tagName === "TH"); }
   set href(v) { this.setAttribute("href", v); }
   get innerText() { return this.textContent; }
   set innerText(v) { this.textContent = v; }
