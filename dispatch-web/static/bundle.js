@@ -2284,6 +2284,49 @@
     return wrap;
   }
 
+  // The activity feed's filter layout for any page: one labelled row of
+  // chips per facet, then the free-text box. A chip is a link; `onq`
+  // receives the trimmed text on change.
+  function facetBar(groups, search) {
+    const wrap = h("div", { class: "activity-filters" });
+    for (const g of groups) {
+      if (!g.chips.length) continue;
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "facet-group" },
+          h("span", { class: "facet-label" }, `${g.label}:`),
+          g.chips.map((c) =>
+            h(
+              "a",
+              { class: `facet-chip${c.active ? " active" : ""}`, href: c.href, title: c.title || null },
+              c.count == null ? c.text : `${c.text} (${c.count})`,
+            ),
+          ),
+        ),
+      );
+    }
+    if (search) {
+      const box = h("input", {
+        class: "facet-q",
+        type: "search",
+        placeholder: search.placeholder || "",
+        value: search.value || "",
+      });
+      box.addEventListener("change", () => search.onq(box.value.trim()));
+      wrap.appendChild(
+        h(
+          "div",
+          { class: "facet-group" },
+          h("span", { class: "facet-label" }, "q:"),
+          box,
+          search.clearHref ? h("a", { class: "facet-chip", href: search.clearHref }, "clear") : null,
+        ),
+      );
+    }
+    return wrap;
+  }
+
   function hasAny(filters) {
     if (filters.q) return true;
     for (const facet of FACETS) if (filters[facet.key].size) return true;
@@ -19711,6 +19754,8 @@
         view = parts.length >= 3 ? await viewTestRun(parts[1], parts[2]) : await viewTestRuns(query);
       } else if (parts[0] === "tests") {
         view = await viewTests();
+      } else if (parts[0] === "package-tests") {
+        view = await viewPackageTests(query);
       } else if (parts[0] === "reproducibility") {
         view = await viewReproducibility();
       } else if (parts[0] === "reference") {
@@ -20541,16 +20586,11 @@
 
   async function viewTests() {
     const root = h("section");
-    root.appendChild(h("h1", null, "tests"));
+    root.appendChild(h("h1", null, "Unit tests"));
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
-    // Functional results are advisory beside the check phase: a dispatcher
-    // without them still shows the check-phase table.
-    const [res, functional] = await Promise.all([
-      fetchTests(),
-      api("/api/v1/package-tests/packages").catch(() => null),
-    ]);
+    const res = await fetchTests();
     clear(slot);
     if (!res.ok && res.status === 404) {
       slot.appendChild(h("p", { class: "empty" }, `no test data yet: ${res.reason}`));
@@ -20560,46 +20600,117 @@
       slot.appendChild(h("div", { class: "err" }, `tests read failed: ${res.reason}`));
       return root;
     }
-    slot.appendChild(renderTests(res.data, functionalByName(functional)));
+    slot.appendChild(renderTests(res.data));
     return root;
   }
 
-  // Package test results (docs/design/package-test-results.md), summed per
-  // package over each host's newest result for its realizing-repo build.
-  function functionalByName(rows) {
-    const out = new Map();
-    for (const row of rows || []) {
-      const f = { pass: 0, fail: 0, error: 0, skip: 0, hosts: 0, stale: false, nvr: "" };
-      f.nvr = `${row.name}-${row.version}-${row.release}`;
-      f.name = row.name;
-      for (const r of row.results || []) {
-        f.pass += r.counts.pass;
-        f.fail += r.counts.fail;
-        f.error += r.counts.error;
-        f.skip += r.counts.skip;
-        f.hosts += 1;
-        if (!r.current) f.stale = true;
-      }
-      if (!out.has(row.name)) out.set(row.name, f);
-    }
-    return out;
+  function packageTestsHref(f) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+    const qs = q.toString();
+    return qs ? `#/package-tests?${qs}` : "#/package-tests";
   }
 
-  // The functional group's cells: blank when no host tested the package.
-  function functionalCells(f) {
-    if (!f || !f.hosts) return [h("td"), h("td"), h("td"), h("td"), h("td", { class: "fg-mute" }, "-")];
-    const title = `${f.nvr}: newest result per host` + (f.stale ? "; some are not current" : "");
-    return [
-      h("td", { class: "num" }, String(f.pass)),
-      h("td", { class: f.fail ? "num s-failed" : "num" }, String(f.fail)),
-      h("td", { class: f.error ? "num t-warn" : "num" }, String(f.error)),
-      h("td", { class: "num" }, String(f.skip)),
-      h(
-        "td",
-        { class: f.stale ? "num fg-mute" : "num", title },
-        h("a", { href: testRunsHref({ kind: "package", q: f.name }) }, f.stale ? `${f.hosts} *` : String(f.hosts)),
+  // One row per package and host: each host's newest result for the
+  // package's current build, never summed across hosts.
+  async function viewPackageTests(query) {
+    const f = {
+      host: query.get("host") || "",
+      result: query.get("result") || "",
+      registry: query.get("registry") || "",
+      q: query.get("q") || "",
+    };
+    const root = h("section");
+    root.appendChild(h("h1", null, "Package tests"));
+    const slot = h("div");
+    root.appendChild(slot);
+    slot.appendChild(renderLoading());
+    const pkgs = await api("/api/v1/package-tests/packages");
+    clear(slot);
+    const all = [];
+    for (const p of pkgs || []) {
+      for (const r of p.results || []) all.push({ p, r });
+    }
+    const failing = (x) => !x.r.passed;
+    const matches = (x) =>
+      (!f.host || x.r.host === f.host) &&
+      (!f.registry || x.p.registry === f.registry) &&
+      (f.result !== "failing" || failing(x)) &&
+      (f.result !== "stale" || !x.r.current) &&
+      (!f.q || x.p.name.toLowerCase().includes(f.q.toLowerCase()));
+    const values = (key) => [...new Set(all.map(key).filter(Boolean))].sort();
+    const n = (pred) => all.filter(pred).length;
+    const chip = (key, value, text, count) => ({
+      text,
+      count,
+      active: f[key] === value,
+      href: packageTestsHref({ ...f, [key]: f[key] === value ? "" : value }),
+    });
+    slot.appendChild(
+      facetBar(
+        [
+          {
+            label: "result",
+            chips: [
+              chip("result", "failing", "not passing", n(failing)),
+              chip("result", "stale", "not current", n((x) => !x.r.current)),
+            ],
+          },
+          { label: "registry", chips: values((x) => x.p.registry).map((v) => chip("registry", v, v, n((x) => x.p.registry === v))) },
+          { label: "host", chips: values((x) => x.r.host).map((v) => chip("host", v, v, n((x) => x.r.host === v))) },
+        ],
+        {
+          value: f.q,
+          placeholder: "package name",
+          onq: (q) => {
+            window.location.hash = packageTestsHref({ ...f, q });
+          },
+          clearHref: f.host || f.result || f.registry || f.q ? "#/package-tests" : null,
+        },
       ),
-    ];
+    );
+    const shown = all.filter(matches);
+    slot.appendChild(h("p", { class: "fg-mute" }, `${shown.length} of ${all.length} results`));
+    if (!shown.length) {
+      slot.appendChild(h("p", { class: "empty" }, all.length ? "(no results match)" : "(no package tests yet)"));
+      return root;
+    }
+    slot.appendChild(
+      h(
+        "table",
+        { class: "package-tests" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            ["n-v-r", "registry", "host", "result", "pass", "fail", "error", "skip", "finished", "run"].map((x) => h("th", null, x)),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          shown.map(({ p, r }) =>
+            h(
+              "tr",
+              { class: r.current ? "" : "fg-mute", title: r.current ? "" : "not the current build's tests" },
+              h("td", null, h("a", { class: "id-package", href: nvrHref(p.name, p.version, p.release) }, `${p.name}-${p.version}-${p.release}`)),
+              h("td", null, h("span", { class: "id-registry" }, p.registry || "-")),
+              h("td", null, hostChip(r.host, packageTestsHref({ ...f, host: r.host }))),
+              h("td", null, testRunVerdictSpan(r.passed ? "pass" : "fail")),
+              h("td", { class: "num" }, String(r.counts.pass)),
+              h("td", { class: r.counts.fail ? "num s-failed" : "num" }, String(r.counts.fail)),
+              h("td", { class: r.counts.error ? "num t-warn" : "num" }, String(r.counts.error)),
+              h("td", { class: "num" }, String(r.counts.skip)),
+              h("td", { title: r.finished_at || "" }, fmtAgo(r.finished_at)),
+              h("td", null, testRunLink("package", r.run_id, r.run_id)),
+            ),
+          ),
+        ),
+      ),
+    );
+    return root;
   }
 
   function testFailing(p) {
@@ -20645,8 +20756,7 @@
     return h("td", null, h("span", { class: cls, title }, v.status.toLowerCase()));
   }
 
-  function renderTests(d, functional) {
-    functional = functional || new Map();
+  function renderTests(d) {
     const wrap = h("div");
     const s = d.summary;
     wrap.appendChild(
@@ -20673,14 +20783,6 @@
           h(
             "tr",
             null,
-            h("th", { colspan: "3" }),
-            h("th", { colspan: "5" }, "check phase"),
-            h("th", { colspan: "5", title: "package tests on test hosts; * marks a result that is not current" }, "functional"),
-            h("th"),
-          ),
-          h(
-            "tr",
-            null,
             h("th", null, "n-v-r"),
             h("th", null, "registry"),
             h("th", null, "status"),
@@ -20689,11 +20791,6 @@
             h("th", null, "skip"),
             h("th", null, "error"),
             h("th", null, "xfail"),
-            h("th", null, "pass"),
-            h("th", null, "fail"),
-            h("th", null, "error"),
-            h("th", null, "skip"),
-            h("th", null, "hosts"),
             h("th", null, "verdict"),
           ),
         ),
@@ -20744,7 +20841,6 @@
               noResults ? h("td") : testCountCell(p.counts.skipped, dl && dl.skipped, false),
               noResults ? h("td") : testCountCell(p.counts.errored, dl && dl.errored, true),
               noResults ? h("td") : testCountCell(p.counts.xfailed, dl && dl.xfailed, false),
-              ...functionalCells(functional.get(p.recipe)),
               noResults ? h("td") : testVerdictCell(p),
             );
           }),
@@ -20885,10 +20981,9 @@
 
   function testRunCounts(kind, s) {
     const c = s.counts || {};
-    if (kind === "repro") {
-      return `${c.reproduced || 0} reproduced, ${c.diverged || 0} diverged, ${c.incomplete || 0} incomplete, ${c.error || 0} error`;
-    }
-    return `${c.pass || 0} pass, ${c.fail || 0} fail, ${c.error || 0} error, ${c.skip || 0} skip`;
+    const keys = kind === "repro" ? ["reproduced", "diverged", "incomplete", "error"] : ["pass", "fail", "error", "skip"];
+    const parts = keys.filter((k) => c[k]).map((k) => `${c[k]} ${k}`);
+    return parts.length ? parts.join(", ") : "nothing ran";
   }
 
   // What a run tested, linked where a page for it exists.
@@ -20965,34 +21060,40 @@
       return x < y ? 1 : x > y ? -1 : 0;
     });
 
-    const chip = (label, next) => {
-      const href = testRunsHref({ ...f, ...next });
-      const on = testRunsHref(f) === href;
-      return h("a", { href, class: on ? "active" : "" }, label);
-    };
     const hosts = [...new Set(all.map((r) => r.s.host).filter(Boolean))].sort();
-    const controls = h(
-      "div",
-      { class: "audit-controls" },
-      chip("all kinds", { kind: "" }),
-      ...Object.keys(TEST_RUN_KINDS).map((k) => chip(k, { kind: k })),
-      " | ",
-      chip("any result", { result: "" }),
-      chip("not passing", { result: "failing" }),
-      " | ",
-      chip("any host", { host: "" }),
-      ...hosts.map((x) => chip(x, { host: x })),
-    );
-    const search = h("input", {
-      type: "search",
-      placeholder: "package, composition, build or run id",
-      value: f.q,
-      onchange: (ev) => {
-        window.location.hash = testRunsHref({ ...f, q: ev.target.value.trim() });
-      },
+    const chip = (key, value, text, count) => ({
+      text,
+      count,
+      active: f[key] === value,
+      href: testRunsHref({ ...f, [key]: f[key] === value ? "" : value }),
     });
-    slot.appendChild(controls);
-    slot.appendChild(h("div", { class: "audit-controls" }, search));
+    const n = (pred) => all.filter(pred).length;
+    slot.appendChild(
+      facetBar(
+        [
+          {
+            label: "kind",
+            chips: Object.keys(TEST_RUN_KINDS).map((k) => chip("kind", k, k, n((r) => r.kind === k))),
+          },
+          {
+            label: "result",
+            chips: [chip("result", "failing", "not passing", n((r) => r.verdict !== "pass"))],
+          },
+          {
+            label: "host",
+            chips: hosts.map((x) => chip("host", x, x, n((r) => r.s.host === x))),
+          },
+        ],
+        {
+          value: f.q,
+          placeholder: "package, composition, build or run id",
+          onq: (q) => {
+            window.location.hash = testRunsHref({ ...f, q });
+          },
+          clearHref: f.kind || f.host || f.result || f.q ? "#/test-runs" : null,
+        },
+      ),
+    );
 
     const shown = all.filter((r) => testRunMatches(r, f));
     slot.appendChild(h("p", { class: "fg-mute" }, `${shown.length} of ${all.length} runs`));
@@ -21345,11 +21446,15 @@
         ["#/candidates", "candidates"],
       ]),
       h("a", { href: "#/search" }, "search"),
+      navGroup("#/test-runs", "tests", [
+        ["#/tests", "unit tests"],
+        ["#/package-tests", "package tests"],
+        ["#/test-runs?kind=image", "image tests"],
+        ["#/reproducibility", "reproducibility tests"],
+        ["#/test-runs", "all test runs"],
+      ]),
       navGroup("#/upstreams", "supply-chain", [
         ["#/upstreams", "upstreams"],
-        ["#/tests", "tests"],
-        ["#/test-runs", "test runs"],
-        ["#/reproducibility", "reproducibility"],
         ["#/license", "license"],
         ["#/cve", "cve"],
         ["#/malware", "malware"],
@@ -23442,6 +23547,7 @@
   }
 
   function installTableFit() {
+    if (typeof MutationObserver === "undefined") return;
     new MutationObserver((muts) => {
       for (const m of muts) {
         const tgt = m.target.nodeType === 1 ? m.target : m.target.parentElement;

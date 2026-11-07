@@ -242,13 +242,17 @@ async function main() {
   has(t, "requested", "#/cve exposure bump state");
   const tests = await render(win, "#/tests");
   t = tests.textContent;
-  has(t, "functional", "#/tests functional column group");
-  has(t, "2 *", "#/tests functional host count marks a result that is not current");
+  check(!t.includes("functional"), "#/tests is the check phase alone");
   const nm = tests.querySelectorAll("tr").find((r) => r.textContent.includes("NetworkManager-1.51.4-2"));
-  check(nm && nm.children.length === 14, `#/tests row has the functional cells: ${nm && nm.children.length}`);
-  check(nm && nm.children[8].textContent === "16" && nm.children[9].textContent === "2", "#/tests functional sums");
-  check(nm && nm.children[12].querySelector("a") && nm.children[12].querySelector("a").getAttribute("href") === "#/test-runs?kind=package&q=NetworkManager",
-    "#/tests functional host count opens the package's runs");
+  check(nm && nm.children.length === 9, `#/tests row has only check-phase cells: ${nm && nm.children.length}`);
+  const ptests = await render(win, "#/package-tests");
+  const prow = ptests.querySelectorAll("tbody tr").filter((r) => r.textContent.includes("NetworkManager-1.51.4-2"));
+  check(prow.length === 2, `#/package-tests has one row per host, not a sum: ${prow.length}`);
+  check(prow[0] && prow[0].children[4].textContent === "7" && prow[0].children[5].textContent === "2", "#/package-tests lab-1 counts");
+  check(prow[1] && prow[1].children[4].textContent === "9", "#/package-tests lab-2 counts are its own");
+  check(prow[0] && prow[0].children[2].querySelector(".host-chip"), "#/package-tests labels the host with the host chip");
+  t = (await render(win, "#/package-tests?result=failing")).textContent;
+  check(t.includes("lab-1") && t.includes("1 of 2 results"), "#/package-tests filters to failing results");
   const runs = await render(win, "#/test-runs");
   t = runs.textContent;
   has(t, "perl-File-Which", "#/test-runs lists package runs");
