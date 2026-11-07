@@ -10686,7 +10686,7 @@
       "tr",
       null,
       h("td", { class: "actions" }, dispo || h("span", { class: "muted" }, "--")),
-      h("td", { class: "review-dim" }, title),
+      h("td", { class: "review-dim fit-max" }, title),
       h("td", { class: "review-state" }, state),
       h("td", { class: "review-detail" }, detail || h("span", { class: "muted" }, "--")),
       h("td", { class: "review-free" }, freeform || h("span", { class: "muted" }, "--")),
@@ -23400,7 +23400,7 @@
     const n = fitColumnCount(t);
     if (avail <= 0 || n === 0) return;
     const range = document.createRange();
-    const cols = Array.from({ length: n }, () => ({ head: 0, cells: [] }));
+    const cols = Array.from({ length: n }, () => ({ head: 0, cells: [], fixed: false }));
     let pad = null;
     let sampled = 0;
     for (const r of t.rows) {
@@ -23418,6 +23418,9 @@
         const w = Math.ceil(range.getBoundingClientRect().width + pad);
         if (isHead) cols[i].head = Math.max(cols[i].head, w);
         else cols[i].cells.push(w);
+        if (!isHead && (c.classList.contains("actions") || c.classList.contains("fit-max"))) {
+          cols[i].fixed = true;
+        }
       }
     }
     const em = parseFloat(getComputedStyle(t).fontSize) || 14;
@@ -23427,7 +23430,7 @@
       const p95 = c.cells.length ? c.cells[Math.floor((c.cells.length - 1) * 0.95)] : 0;
       const head = Math.min(c.head, 14 * em);
       c.max = Math.max(top, head, 2 * em);
-      c.want = c.max <= 10 * em ? c.max : Math.max(p95, head, 2 * em);
+      c.want = c.fixed || c.max <= 10 * em ? c.max : Math.max(p95, head, 2 * em);
     }
     let widths;
     const sumMax = cols.reduce((s, c) => s + c.max, 0);
@@ -23444,12 +23447,14 @@
       widths = widths.map((w, i) => w + (need ? (slack * (cols[i].max - cols[i].want)) / need : 0));
     } else {
       widths = new Array(n);
-      const order = [...cols.keys()].sort((a, b) => cols[a].want - cols[b].want);
+      const order = [...cols.keys()].sort(
+        (a, b) => cols[b].fixed - cols[a].fixed || cols[a].want - cols[b].want,
+      );
       let left = avail;
       let k = n;
       for (const i of order) {
         const share = left / k;
-        widths[i] = Math.min(cols[i].want, share);
+        widths[i] = cols[i].fixed ? cols[i].want : Math.min(cols[i].want, share);
         left -= widths[i];
         k--;
       }
