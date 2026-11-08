@@ -23546,6 +23546,20 @@
     return 0;
   }
 
+  // Wide enough for approve | withdraw | reject.
+  const FIT_ACTIONS_EM = 16;
+
+  // An action cell that only links somewhere ("review", "view") is not a
+  // disposition column and stays as narrow as its link.
+  function fitLinkOnly(c) {
+    let any = false;
+    for (const k of c.children) {
+      if (k.tagName !== "A") return false;
+      any = true;
+    }
+    return any;
+  }
+
   function fitTable(t) {
     if (sortHold.delete(t)) return;
     if (!t.isConnected || t.dataset.fit === "off") return;
@@ -23557,7 +23571,7 @@
     const n = fitColumnCount(t);
     if (avail <= 0 || n === 0) return;
     const range = document.createRange();
-    const cols = Array.from({ length: n }, () => ({ head: 0, cells: [], fixed: false }));
+    const cols = Array.from({ length: n }, () => ({ head: 0, cells: [], fixed: false, links: true }));
     let pad = null;
     let sampled = 0;
     for (const r of t.rows) {
@@ -23577,7 +23591,8 @@
         else cols[i].cells.push(w);
         if (!isHead && (c.classList.contains("actions") || c.classList.contains("fit-max"))) {
           cols[i].fixed = true;
-        }
+          if (c.classList.contains("actions") && !fitLinkOnly(c)) cols[i].links = false;
+        } else if (!isHead) cols[i].links = false;
       }
     }
     const em = parseFloat(getComputedStyle(t).fontSize) || 14;
@@ -23587,6 +23602,9 @@
       const p95 = c.cells.length ? c.cells[Math.floor((c.cells.length - 1) * 0.95)] : 0;
       const head = Math.min(c.head, 14 * em);
       c.max = Math.max(top, head, 2 * em);
+      // A disposition column holds its width when its buttons go (a
+      // decided row), so the columns after it never shift left.
+      if (c.fixed && !c.links) c.max = Math.max(c.max, FIT_ACTIONS_EM * em);
       c.want = c.fixed || c.max <= 10 * em ? c.max : Math.max(p95, head, 2 * em);
     }
     let widths;
