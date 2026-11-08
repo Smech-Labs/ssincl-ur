@@ -23,7 +23,7 @@ pub(crate) fn tools_list_result() -> Value {
             {
                 "name": "target_inspect",
                 "description":
-                    "Inspect a target by ULID; returns the row plus its attempt ladder (oldest-first).",
+                    "Inspect a target by ULID; returns the row, its credit (the external contributor and pull request, null for our own work) and its attempt ladder (oldest-first).",
                 "inputSchema": {
                     "type": "object",
                     "properties": { "id": { "type": "string" } },

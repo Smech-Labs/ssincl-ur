@@ -771,6 +771,8 @@ mod tests {
         let first = payload(&call_with_ctx(&ctx, "candidate_submit", base.clone()));
         let tid = crate::id::TargetId::from(first["target_id"].as_str().unwrap().to_string());
         assert!(j.target_credit(&tid).unwrap().is_empty());
+        let inspect = || crate::mcp::tool_target_inspect(&j, &json!({ "id": tid.as_str() })).unwrap();
+        assert_eq!(inspect()["credit"], Value::Null, "our own work carries no credit");
 
         let mut credited = base.clone();
         credited["contributor"] = json!("Dan P <1+dp@users.noreply.github.com>");
@@ -780,6 +782,14 @@ mod tests {
         let credit = j.target_credit(&tid).unwrap();
         assert_eq!(credit.contributor.unwrap().email, "1+dp@users.noreply.github.com");
         assert_eq!(credit.pull_request.as_deref(), Some("https://code.example/o/r/pulls/3"));
+        assert_eq!(
+            inspect()["credit"],
+            json!({
+                "contributor": { "name": "Dan P", "email": "1+dp@users.noreply.github.com" },
+                "pull_request": "https://code.example/o/r/pulls/3",
+            }),
+            "target_inspect shows the external author",
+        );
 
         plant_candidate(&tmp.path().join("work"), "capstone", "5.0.9", 2);
         let bumped = payload(&call_with_ctx(&ctx, "candidate_submit", base));

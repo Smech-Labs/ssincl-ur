@@ -129,6 +129,17 @@ pub(crate) fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Val
     let attempts = journal
         .list_attempts_for_target(&id)
         .map_err(|e| format!("sqlite: {e}"))?;
+    // An external contribution: who authored it and the pull request it
+    // came from; null for our own work.
+    let credit = journal.target_credit(&id).map_err(|e| format!("sqlite: {e}"))?;
+    let credit = if credit.is_empty() {
+        Value::Null
+    } else {
+        json!({
+            "contributor": credit.contributor.map(|c| json!({ "name": c.name, "email": c.email })),
+            "pull_request": credit.pull_request,
+        })
+    };
 
     let attempt_ladder: Vec<Value> = attempts
         .into_iter()
@@ -166,6 +177,7 @@ pub(crate) fn tool_target_inspect(journal: &Journal, args: &Value) -> Result<Val
         "cause": target.cause,
         // Members of one plan promote all-or-none.
         "plan_id": target.plan_id,
+        "credit": credit,
         "attempts": attempt_ladder,
     }))
 }
