@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::core::Engine;
 use crate::error::Error;
 
-pub const PROTOCOL_VERSION: &str = "2025-03-26";
+pub use mcp_stdio::PROTOCOL_VERSION;
 pub const SERVER_NAME: &str = "upstream-resolver-mcp";
 pub const SERVER_VERSION: &str = version_stamp::VERSION;
 

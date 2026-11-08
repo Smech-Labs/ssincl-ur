@@ -55,7 +55,7 @@ use write_tools::{
     tool_target_retry, tool_target_revert_accept,
 };
 
-pub const PROTOCOL_VERSION: &str = "2025-03-26";
+pub use mcp_stdio::PROTOCOL_VERSION;
 pub const SERVER_NAME: &str = "designer-mcp";
 pub const SERVER_VERSION: &str = version_stamp::VERSION;
 
