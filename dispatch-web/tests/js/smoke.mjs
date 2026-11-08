@@ -167,7 +167,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, h };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -516,6 +516,37 @@ async function main() {
     for (const want of ["1.3.1 and newer not affected", "not affected from ...", "not affected, every version", "accept"]) check(btns.includes(want), `vuln page lacks button ${want}: ${btns.join(" | ")}`);
     check(tx.includes("packages it names (1)"), "vuln page: the packages it names");
     check(t.querySelectorAll("a").some((a) => a.getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-7000"), "vuln page: NVD link");
+  }
+  {
+    // Sorting: ages, counts behind a glyph, empties last, colspans, a
+    // spanning detail row travelling with its row, and back to the start.
+    const { h } = d;
+    const row = (name, age, n, ver) => h("tr", null, h("td", null, name), h("td", null, age), h("td", null, n), h("td", null, ver));
+    const t = h(
+      "table",
+      null,
+      h("thead", null, h("tr", null, h("th", { colspan: "2" }, "name"), h("th", null, "n"), h("th", null, "ver"))),
+      h(
+        "tbody",
+        null,
+        row("b", "3h ago", "\u25cb 53", "1.10.0"),
+        h("tr", null, h("td", { colspan: "4" }, "detail of b")),
+        row("a", "16w", "--", "1.9.2"),
+        row("c", "59m30s", "\u25cf 7", "1.2"),
+      ),
+    );
+    const names = () => t.tBodies[0].rows.map((r) => r.cells[0].textContent).join(",");
+    const ths = t.tHead.rows[0].cells;
+    d.sortTableBy(ths[0]);
+    check(names() === "a,b,detail of b,c", `sort by name, detail row follows: ${names()}`);
+    d.sortTableBy(ths[1]);
+    check(names() === "c,b,detail of b,a", `sort by count past the glyph, empty last: ${names()}`);
+    d.sortTableBy(ths[1]);
+    check(names() === "b,detail of b,c,a", `descending, empty still last: ${names()}`);
+    d.sortTableBy(ths[1]);
+    check(names() === "b,detail of b,a,c" && !ths[1].getAttribute("data-sorted"), `third click restores the order: ${names()}`);
+    d.sortTableBy(ths[2]);
+    check(names() === "c,a,b,detail of b", `versions sort numerically: ${names()}`);
   }
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);

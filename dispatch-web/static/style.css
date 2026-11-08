@@ -627,6 +627,21 @@ th, td {
    values wrap there so long paths stay readable. */
 table.meta td { white-space: normal; overflow: visible; text-overflow: clip; }
 th { background: #f1f1f1; font-weight: 600; }
+/* Sortable headers: the arrow sits in the right padding, absolutely
+   placed, so a sort never changes a header's width. */
+table:not(.meta):not([data-sort="off"]) > thead th { cursor: pointer; }
+thead th[data-sorted] { position: relative; }
+thead th[data-sorted]::after {
+  content: "";
+  position: absolute;
+  right: 0.15em;
+  top: 50%;
+  margin-top: -2px;
+  border-left: 3px solid transparent;
+  border-right: 3px solid transparent;
+}
+thead th[data-sorted="asc"]::after { border-bottom: 4px solid var(--fg-mute); }
+thead th[data-sorted="desc"]::after { border-top: 4px solid var(--fg-mute); }
 tr:hover td { background: #f8f8f8; }
 
 /* Data tables with widely varying column widths (short

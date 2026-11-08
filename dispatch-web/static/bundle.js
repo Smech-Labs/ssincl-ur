@@ -3065,7 +3065,7 @@
     const title = (opts && opts.title) || `${d}/${t}`;
     return h(
       "span",
-      { class: "progress-bar", title },
+      { class: "progress-bar", title, "data-sort": String(d / t) },
       PROGRESS_FILL.repeat(filled) + PROGRESS_VOID.repeat(width - filled),
     );
   }
@@ -23558,6 +23558,7 @@
   }
 
   function fitTable(t) {
+    if (sortHold.delete(t)) return;
     if (!t.isConnected || t.dataset.fit === "off") return;
     if (FIT_SKIP.some((c) => t.classList.contains(c))) return;
     const host = t.parentElement;
@@ -23660,6 +23661,145 @@
     for (const t of node.querySelectorAll("table")) queueFit(t);
   }
 
+  // -- Sortable tables ---------------------------------------------------
+
+  // Click a column header to sort its table: ascending, descending, then
+  // the order it came in. Rows move, the columns do not: a sort never
+  // re-fits the table, and the arrow sits in the header's padding.
+  const sortHold = new WeakSet();
+  const SORT_EMPTY = /^(|-+|none|never|n\/a|\?)$/i;
+  const SORT_ISO = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/;
+  const SORT_UNITS = {
+    s: 1, sec: 1, secs: 1, second: 1, seconds: 1,
+    m: 60, min: 60, mins: 60, minute: 60, minutes: 60,
+    h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600,
+    d: 86400, day: 86400, days: 86400,
+    w: 604800, wk: 604800, week: 604800, weeks: 604800,
+    mo: 2592000, month: 2592000, months: 2592000,
+    y: 31536000, yr: 31536000, year: 31536000, years: 31536000,
+  };
+  const SORT_SIZES = { b: 1, k: 1e3, kb: 1e3, kib: 1024, m: 1e6, mb: 1e6, mib: 1048576, g: 1e9, gb: 1e9, gib: 1073741824, t: 1e12, tb: 1e12, tib: 1099511627776 };
+
+  // A cell's sort value: data-sort when the renderer set one, a timestamp
+  // in its title, else its text read as a number, an age, a size, or a
+  // string compared with its digit runs as numbers (versions, ids).
+  const sortCache = new WeakMap();
+  const sortOrigin = new WeakMap();
+
+  function sortValue(c) {
+    if (!c) return null;
+    if (!sortCache.has(c)) sortCache.set(c, readSortValue(c));
+    return sortCache.get(c);
+  }
+
+  function readSortValue(c) {
+    const marked = c.dataset.sort != null ? c : c.querySelector("[data-sort]");
+    const given = marked ? marked.dataset.sort : null;
+    if (given != null) {
+      const n = Number(given);
+      return given === "" ? null : Number.isFinite(n) ? { k: "n", n } : { k: "s", s: sortKeyText(given) };
+    }
+    const full = c.textContent.replace(/\s+/g, " ").trim();
+    if (SORT_EMPTY.test(full)) return null;
+    // A status glyph in front of a count or an age does not decide the order.
+    const text = full.replace(/^[^\w(+-]+\s*/, "") || full;
+    const tip = (c.title || (c.firstElementChild && c.firstElementChild.title) || "").trim();
+    if (SORT_ISO.test(tip)) {
+      const t = Date.parse(tip);
+      if (Number.isFinite(t)) return { k: "t", n: -t };
+    }
+    const num = /^[-+]?\d[\d,]*(\.\d+)?%?$/.exec(text);
+    if (num) return { k: "n", n: parseFloat(text.replace(/[,%]/g, "")) };
+    if (/^just now$/i.test(text)) return { k: "t", n: 0 };
+    if (/^(\d+(?:\.\d+)?\s*[a-z]+\s*)+(ago)?$/i.test(text)) {
+      let secs = 0;
+      let ok = true;
+      for (const [, n, u] of text.replace(/\s*ago$/i, "").matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/gi)) {
+        const unit = SORT_UNITS[u.toLowerCase()];
+        if (!unit) ok = false;
+        else secs += parseFloat(n) * unit;
+      }
+      if (ok) return { k: "t", n: secs };
+    }
+    const size = /^(\d+(?:\.\d+)?)\s*([kmgt]i?b?|b)$/i.exec(text);
+    if (size && SORT_SIZES[size[2].toLowerCase()]) return { k: "z", n: parseFloat(size[1]) * SORT_SIZES[size[2].toLowerCase()] };
+    return { k: "s", s: sortKeyText(full) };
+  }
+
+  // Text compared case-blind with its digit runs as numbers (versions,
+  // ids), precomputed so a 20k-row sort stays a plain string compare.
+  function sortKeyText(t) {
+    return t.toLowerCase().replace(/\d+/g, (d) => d.replace(/^0+(?=\d)/, "").padStart(16, "0"));
+  }
+
+  function sortCompare(a, b) {
+    if (a.k === b.k && a.k !== "s") return a.n - b.n;
+    const x = a.k === "s" ? a.s : sortKeyText(String(a.n));
+    const y = b.k === "s" ? b.s : sortKeyText(String(b.n));
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+
+  // The cell under header column `col`, counting colspans on both sides.
+  function sortCell(row, col) {
+    let at = 0;
+    for (const c of row.cells) {
+      const span = c.colSpan || 1;
+      if (col < at + span) return col === at ? c : null;
+      at += span;
+    }
+    return null;
+  }
+
+  function sortableTable(t) {
+    return t && t.tHead && !t.classList.contains("meta") && t.dataset.sort !== "off";
+  }
+
+  function sortTableBy(th) {
+    const t = th.closest("table");
+    const head = th.parentElement;
+    let col = 0;
+    for (const c of head.cells) {
+      if (c === th) break;
+      col += c.colSpan || 1;
+    }
+    const prev = th.dataset.sorted;
+    const dir = prev === "asc" ? "desc" : prev === "desc" ? "" : "asc";
+    for (const c of t.tHead.querySelectorAll("th")) delete c.dataset.sorted;
+    if (dir) th.dataset.sorted = dir;
+    for (const body of t.tBodies) {
+      // A row with a single spanning cell (an expanded detail, a note)
+      // travels with the row above it.
+      const groups = [];
+      for (const r of [...body.rows]) {
+        const tail = r.cells.length === 1 && r.cells[0].colSpan > 1 && groups.length;
+        if (tail) groups[groups.length - 1].rows.push(r);
+        else {
+          if (!sortOrigin.has(r)) sortOrigin.set(r, groups.length);
+          groups.push({ rows: [r], v: sortValue(sortCell(r, col)), i: sortOrigin.get(r) });
+        }
+      }
+      if (groups.length < 2) continue;
+      groups.sort((a, b) => {
+        if (!dir) return a.i - b.i;
+        if (!a.v || !b.v) return a.v ? -1 : b.v ? 1 : a.i - b.i;
+        return (dir === "asc" ? sortCompare(a.v, b.v) : sortCompare(b.v, a.v)) || a.i - b.i;
+      });
+      sortHold.add(t);
+      const order = groups.flatMap((g) => g.rows);
+      if (body.replaceChildren) body.replaceChildren(...order);
+      else for (const r of order) body.appendChild(r);
+    }
+  }
+
+  function installTableSort() {
+    document.addEventListener("click", (ev) => {
+      const th = ev.target.closest && ev.target.closest("thead th");
+      if (!th || ev.target.closest("a, button, input, select, label")) return;
+      if (!sortableTable(th.closest("table")) || !th.textContent.trim()) return;
+      sortTableBy(th);
+    });
+  }
+
   function installTableFit() {
     if (typeof MutationObserver === "undefined") return;
     new MutationObserver((muts) => {
@@ -23687,6 +23827,7 @@
 
   function init() {
     installTableFit();
+    installTableSort();
     const main = document.getElementById("main");
     if (main && main.parentNode) {
       main.parentNode.insertBefore(buildNav(), main);

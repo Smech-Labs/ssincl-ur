@@ -141,6 +141,10 @@ class Element extends Node {
         el.setAttribute(`data-${String(k).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`, v);
         return true;
       },
+      deleteProperty: (_t, k) => {
+        el.removeAttribute(`data-${String(k).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+        return true;
+      },
     });
   }
   setAttribute(k, v) { this.attrs.set(String(k).toLowerCase(), String(v)); }
@@ -156,6 +160,8 @@ class Element extends Node {
   get href() { return this.attrs.get("href") || ""; }
   get title() { return this.attrs.get("title") || ""; }
   set title(v) { this.setAttribute("title", v); }
+  get tHead() { return this.children.find((c) => c.tagName === "THEAD") || null; }
+  get colSpan() { return Number(this.getAttribute("colspan")) || 1; }
   get tBodies() { return this.children.filter((c) => c.tagName === "TBODY"); }
   get rows() {
     const own = this.children.filter((c) => c.tagName === "TR");
