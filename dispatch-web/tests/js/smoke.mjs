@@ -167,7 +167,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, h };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, h };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -557,6 +557,17 @@ async function main() {
     const at = t.tBodies[0].rows.indexOf(slot);
     check(at > 0 && t.tBodies[0].rows[at - 1].cells[0].textContent === "c", `empty detail slot follows its row: ${at}`);
     check(names() === "a,b,detail of b,c,_", `in-place change re-read: ${names()}`);
+  }
+  {
+    // An outside contribution names its author at the top of the target page.
+    check(d.targetCreditRows(null) === null, "no credit, no author row");
+    const rows = d.targetCreditRows({ contributor_name: "Dan P", contributor_email: "dp@example.org", pull_request: "https://code.example/o/r/pulls/3" });
+    const box = d.h("dl", null, rows);
+    const a = box.querySelectorAll("a");
+    check(box.textContent.includes("external author") && box.textContent.includes("Dan P <dp@example.org>"), `credit row: ${box.textContent}`);
+    check(a.length === 1 && a[0].getAttribute("href") === "https://code.example/o/r/pulls/3", "credit row links the pull request");
+    const bad = d.h("dl", null, d.targetCreditRows({ contributor_name: null, contributor_email: null, pull_request: "javascript:alert(1)" }));
+    check(bad.querySelectorAll("a").length === 0 && bad.textContent.includes("(not named)"), "a non-http pull request is not linked");
   }
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);

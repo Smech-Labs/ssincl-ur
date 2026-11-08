@@ -412,6 +412,17 @@ pub struct TargetDetailView {
     /// The recorded curator verdict on this target's test regression, if
     /// any (newest). `None` when undisposed or the journal predates 0017.
     pub test_verdict: Option<TestVerdictView>,
+    /// Who wrote an externally contributed candidate and the pull request
+    /// it came from (`target_credits`, migration 0029). `None` for our own
+    /// work or a journal that predates the table.
+    pub credit: Option<CreditView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct CreditView {
+    pub contributor_name: Option<String>,
+    pub contributor_email: Option<String>,
+    pub pull_request: Option<String>,
 }
 
 /// One upstream source whose sha differs between the canonical
@@ -730,6 +741,7 @@ pub fn load_target_detail(
         canonical_recipe_nvr(&topology, &target.name, test_registry.as_deref());
     let test_verdict = load_test_verdict_for_target(&conn, &target.id)
         .map_err(|e| format!("test verdict: {e}"))?;
+    let credit = load_credit_for_target(&conn, &target.id).map_err(|e| format!("credit: {e}"))?;
 
     Ok(TargetDetailView {
         target,
@@ -746,7 +758,31 @@ pub fn load_target_detail(
         canonical_test_nvr,
         test_registry,
         test_verdict,
+        credit,
     })
+}
+
+/// The target's external credit. An all-empty row carries nothing, so it
+/// reads as `None` like a missing one.
+fn load_credit_for_target(conn: &Connection, target_id: &str) -> rusqlite::Result<Option<CreditView>> {
+    if !table_exists(conn, "target_credits")? {
+        return Ok(None);
+    }
+    let row = conn
+        .query_row(
+            "SELECT contributor_name, contributor_email, pull_request \
+             FROM target_credits WHERE target_id = ?1",
+            rusqlite::params![target_id],
+            |row| {
+                Ok(CreditView {
+                    contributor_name: row.get(0)?,
+                    contributor_email: row.get(1)?,
+                    pull_request: row.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.filter(|c| c.contributor_name.is_some() || c.pull_request.is_some()))
 }
 
 /// The newest `build_metrics` row for `(closure_id, recipe_name)` -- the
@@ -2338,6 +2374,7 @@ release = 1
         assert!(v.canonical_test_nvr.is_none());
         assert!(v.test_registry.is_none());
         assert!(v.test_verdict.is_none());
+        assert!(v.credit.is_none(), "pre-0029: no target_credits table, no credit");
     }
 
     fn topology_toml(registries: &[(&str, &str)]) -> String {
@@ -2536,6 +2573,37 @@ release = 1
             load_target_detail(&p, Some(&topology_beside(&p)), "t1").unwrap().test_registry.as_deref(),
             Some("edge")
         );
+    }
+
+    #[test]
+    fn load_target_detail_carries_the_external_credit() {
+        let (_tmp, p) = empty_target_detail_journal();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE target_credits (
+                     target_id TEXT PRIMARY KEY, contributor_name TEXT, contributor_email TEXT,
+                     pull_request TEXT, updated_at TEXT NOT NULL);
+                 INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t1', 'c1', 'bash', 'proposed', 'https://example');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t2', 'c1', 'zsh', 'proposed', 'https://example');
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t3', 'c1', 'fish', 'proposed', 'https://example');
+                 INSERT INTO target_credits VALUES
+                     ('t1', 'Dan P', '1+dp@users.noreply.github.com', 'https://code.example/o/r/pulls/3', 't0'),
+                     ('t3', NULL, NULL, NULL, 't0');",
+            )
+            .unwrap();
+        }
+        let topo = topology_beside(&p);
+        let credit = load_target_detail(&p, Some(&topo), "t1").unwrap().credit.expect("credit");
+        assert_eq!(credit.contributor_name.as_deref(), Some("Dan P"));
+        assert_eq!(credit.contributor_email.as_deref(), Some("1+dp@users.noreply.github.com"));
+        assert_eq!(credit.pull_request.as_deref(), Some("https://code.example/o/r/pulls/3"));
+        assert!(load_target_detail(&p, Some(&topo), "t2").unwrap().credit.is_none(), "no row");
+        assert!(load_target_detail(&p, Some(&topo), "t3").unwrap().credit.is_none(), "empty row");
     }
 
     #[test]

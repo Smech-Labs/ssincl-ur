@@ -2335,6 +2335,8 @@ table.license-patterns a.snippet-link:hover { color: var(--fg); text-decoration:
 }
 .designer-target-detail .target-meta dd { margin: 0; }
 .designer-target-detail .target-meta dd.empty { color: var(--fg-mute); }
+.designer-target-detail .target-meta dt.target-credit,
+.designer-target-detail .target-meta .credit-who { color: var(--warn); }
 /* The license row reuses the License view's cell vocabulary
    (.scan-status hues live with their siblings next to
    .license-corpus above). */

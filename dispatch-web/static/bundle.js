@@ -11229,6 +11229,24 @@
     );
   }
 
+  // An outside contribution names its author up front: the promotion
+  // commit will carry that author, not the approver.
+  function targetCreditRows(c) {
+    if (!c) return null;
+    const who = c.contributor_name ? `${c.contributor_name} <${c.contributor_email || ""}>` : null;
+    return [
+      h("dt", { class: "target-credit" }, "external author"),
+      h(
+        "dd",
+        { class: "target-credit" },
+        who ? h("span", { class: "credit-who" }, who) : h("span", { class: "fg-mute" }, "(not named)"),
+        safeUrl(c.pull_request)
+          ? [" ", h("a", { href: safeUrl(c.pull_request), rel: "noopener noreferrer", target: "_blank" }, "pull request")]
+          : null,
+      ),
+    ];
+  }
+
   function renderTargetDetail(d, targetId, onSubpkgClick, cve, testing, malware) {
     const wrap = h("div", { class: "designer-target-detail" });
     const t = d.target;
@@ -11264,6 +11282,7 @@
       { class: "target-meta" },
       h("dt", null, "name"),
       h("dd", null, h("span", { class: "id-target" }, label)),
+      targetCreditRows(d.credit),
       h("dt", null, "state"),
       h("dd", null, h("span", { class: stateClass(t.state) }, t.state)),
       h("dt", null, "closure"),
