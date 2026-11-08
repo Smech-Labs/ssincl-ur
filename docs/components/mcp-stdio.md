@@ -22,6 +22,10 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 
+/// The one MCP protocol revision every server reports in its
+/// `initialize` result and `Client::initialize` requests.
+pub const PROTOCOL_VERSION: &str = "2025-03-26";
+
 /// One parsed request: method name + params + id (None for
 /// notifications, which get no response).
 pub struct Request { pub method: String, pub params: serde_json::Value, pub id: Option<serde_json::Value> }

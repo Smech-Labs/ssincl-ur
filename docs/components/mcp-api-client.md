@@ -32,7 +32,6 @@ list and its tool -> endpoint table.
 pub struct Surface {
     pub server_name: &'static str,
     pub server_version: &'static str,
-    pub protocol_version: &'static str,
     pub tools_list: fn() -> Value,                 // full list
     pub unroutable: &'static [&'static str],       // hidden from tools/list
     pub route: fn(&str, &Value) -> Result<Call, RouteError>,
