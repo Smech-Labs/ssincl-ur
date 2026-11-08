@@ -535,7 +535,7 @@ async function main() {
         row("c", "59m30s", "\u25cf 7", "1.2"),
       ),
     );
-    const names = () => t.tBodies[0].rows.map((r) => r.cells[0].textContent).join(",");
+    const names = () => t.tBodies[0].rows.map((r) => (r.cells[0] ? r.cells[0].textContent : "_")).join(",");
     const ths = t.tHead.rows[0].cells;
     d.sortTableBy(ths[0]);
     check(names() === "a,b,detail of b,c", `sort by name, detail row follows: ${names()}`);
@@ -547,6 +547,16 @@ async function main() {
     check(names() === "b,detail of b,a,c" && !ths[1].getAttribute("data-sorted"), `third click restores the order: ${names()}`);
     d.sortTableBy(ths[2]);
     check(names() === "c,a,b,detail of b", `versions sort numerically: ${names()}`);
+    // A closed detail slot (no cells yet) stays under its row, and a cell
+    // changed in place (a live build) sorts by its new value.
+    const slot = h("tr");
+    t.tBodies[0].insertBefore(slot, t.tBodies[0].rows[1]);
+    t.tBodies[0].rows[0].cells[3].textContent = "9.9";
+    d.sortTableBy(ths[1]);
+    d.sortTableBy(ths[2]);
+    const at = t.tBodies[0].rows.indexOf(slot);
+    check(at > 0 && t.tBodies[0].rows[at - 1].cells[0].textContent === "c", `empty detail slot follows its row: ${at}`);
+    check(names() === "a,b,detail of b,c,_", `in-place change re-read: ${names()}`);
   }
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);

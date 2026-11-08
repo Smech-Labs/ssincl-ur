@@ -23683,16 +23683,12 @@
   // A cell's sort value: data-sort when the renderer set one, a timestamp
   // in its title, else its text read as a number, an age, a size, or a
   // string compared with its digit runs as numbers (versions, ids).
-  const sortCache = new WeakMap();
   const sortOrigin = new WeakMap();
+  let sortSeq = 0;
 
+  // Read fresh on every sort: live rows (build phases) change in place.
   function sortValue(c) {
     if (!c) return null;
-    if (!sortCache.has(c)) sortCache.set(c, readSortValue(c));
-    return sortCache.get(c);
-  }
-
-  function readSortValue(c) {
     const marked = c.dataset.sort != null ? c : c.querySelector("[data-sort]");
     const given = marked ? marked.dataset.sort : null;
     if (given != null) {
@@ -23767,14 +23763,14 @@
     for (const c of t.tHead.querySelectorAll("th")) delete c.dataset.sorted;
     if (dir) th.dataset.sorted = dir;
     for (const body of t.tBodies) {
-      // A row with a single spanning cell (an expanded detail, a note)
-      // travels with the row above it.
+      // A row with a single spanning cell (an expanded detail, a note) or
+      // none yet (a closed detail slot) travels with the row above it.
       const groups = [];
       for (const r of [...body.rows]) {
-        const tail = r.cells.length === 1 && r.cells[0].colSpan > 1 && groups.length;
+        const tail = (r.cells.length === 0 || (r.cells.length === 1 && r.cells[0].colSpan > 1)) && groups.length;
         if (tail) groups[groups.length - 1].rows.push(r);
         else {
-          if (!sortOrigin.has(r)) sortOrigin.set(r, groups.length);
+          if (!sortOrigin.has(r)) sortOrigin.set(r, sortSeq++);
           groups.push({ rows: [r], v: sortValue(sortCell(r, col)), i: sortOrigin.get(r) });
         }
       }
