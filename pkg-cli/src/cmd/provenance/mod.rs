@@ -1555,6 +1555,26 @@ mod tests {
         assert!(attest(&ctx, &other).is_err());
     }
 
+    /// More components than fetch threads, every other one a build the
+    /// record does not bind: each answer lands at its own component.
+    #[test]
+    fn sbom_attestations_in_parallel_keep_each_answer_with_its_component() {
+        let (_tmp, root, out_meta, _dp, mut record) = record_fixture();
+        let record_sha = publish_record(&root, &out_meta, &mut record);
+        let ctx = Ctx::for_test(&root);
+        let good = read_manifest(&out_meta).unwrap();
+        let mut bad = good.clone();
+        bad.payload.sha256 = "dd".repeat(32);
+        let id = pkg_resolve::PackageId::new("acl", "lib");
+        let manifests: Vec<_> = (0..20)
+            .map(|i| (id.clone(), if i % 2 == 0 { good.clone() } else { bad.clone() }))
+            .collect();
+        let found = crate::cmd::sbom::attestations(&ctx, &manifests, true);
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), (0..20).step_by(2).collect::<Vec<_>>());
+        assert!(found.values().all(|a| a.record_sha256 == record_sha));
+        assert!(crate::cmd::sbom::attestations(&ctx, &manifests, false).is_empty());
+    }
+
     #[test]
     fn a_record_from_a_newer_schema_is_refused_by_number() {
         let (_tmp, root, out_meta, _dp, mut record) = record_fixture();

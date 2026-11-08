@@ -286,7 +286,10 @@ fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
 /// Each component's verified record, by position. A component whose record
 /// will not fetch or verify is left out and counted, never fatal: the
 /// document is still true without it, only less specific.
-fn attestations(
+/// Records fetched at once by `--provenance`.
+const ATTEST_THREADS: usize = 8;
+
+pub(crate) fn attestations(
     ctx: &Ctx,
     manifests: &[(PackageId, Manifest)],
     enabled: bool,
@@ -295,14 +298,38 @@ fn attestations(
     if !enabled {
         return out;
     }
+    // Each record is a few small round trips, so the wall clock is latency;
+    // the fetcher is thread-local and cache writes rename into place.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = ATTEST_THREADS.min(manifests.len()).max(1);
+    let found: Vec<(usize, Result<sbom_core::Attestation, Error>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((_, m)) = manifests.get(i) else { break };
+                        mine.push((i, crate::cmd::provenance::attest(ctx, m)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        let mut all: Vec<_> =
+            workers.into_iter().flat_map(|w| w.join().expect("attest worker panicked")).collect();
+        all.sort_by_key(|(i, _)| *i);
+        all
+    });
     let mut missed = 0usize;
-    for (i, (_, m)) in manifests.iter().enumerate() {
-        match crate::cmd::provenance::attest(ctx, m) {
+    for (i, r) in found {
+        match r {
             Ok(a) => {
                 out.insert(i, a);
             }
             Err(e) => {
                 missed += 1;
+                let m = &manifests[i].1;
                 verbose::log(
                     1,
                     format!("sbom: no provenance for {}/{}: {e}", m.package.name, m.package.subpkg),
