@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 pub mod client;
 pub use client::{Client, ClientError, SpawnedClient};
 
+/// The MCP revision every server reports and the client requests.
+pub const PROTOCOL_VERSION: &str = "2025-03-26";
+
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;

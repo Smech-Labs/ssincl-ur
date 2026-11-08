@@ -155,7 +155,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         let result = self.request(
             "initialize",
             json!({
-                "protocolVersion": "2025-03-26",
+                "protocolVersion": crate::PROTOCOL_VERSION,
                 "clientInfo": { "name": name, "version": version },
                 "capabilities": {},
             }),
