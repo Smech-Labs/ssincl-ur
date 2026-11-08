@@ -14828,16 +14828,7 @@
           `  |  settled ${settled.length}  |  clean ${clean - noData}  |  no CVE data ${noData}  |  total ${groups.length}`,
       ),
     );
-    if (!open.length) {
-      wrap.appendChild(
-        h(
-          "div",
-          { class: "license-section" },
-          h("h3", null, "needs review (0)"),
-          h("p", { class: "empty" }, "no open CVE groups -- queue clear"),
-        ),
-      );
-    }
+    if (!open.length) wrap.appendChild(emptySection("needs review", "no open CVE groups -- queue clear"));
     const reviewRow = (g) =>
       h(
         "tr",
@@ -14865,8 +14856,13 @@
       "scanned",
     ];
     if (open.length) wrap.appendChild(licenseSection("needs review", open.length, reviewHead, open.map(reviewRow)));
-    if (openOld.length) wrap.appendChild(licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow)));
-    if (fixedOnBranch.length) {
+    wrap.appendChild(
+      openOld.length
+        ? licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow))
+        : emptySection("old versions", "no open groups on superseded versions"),
+    );
+    if (!fixedOnBranch.length) audit.appendChild(emptySection("fixed on branch", "no group is fixed only on our branch"));
+    else {
       const rows = fixedOnBranch.map((g) =>
         h(
           "tr",
@@ -14887,7 +14883,8 @@
         ),
       );
     }
-    if (settled.length) {
+    if (!settled.length) audit.appendChild(emptySection("settled", "no decided groups yet"));
+    else {
       const rows = settled.map((g) =>
         h(
           "tr",
@@ -14915,14 +14912,7 @@
   function renderCveExposures(exposures, pkgMap) {
     const wrap = h("div", { class: "license-corpus" });
     if (!exposures.length) {
-      wrap.appendChild(
-        h(
-          "div",
-          { class: "license-section" },
-          h("h3", null, "post-promotion exposures (0)"),
-          h("p", { class: "empty" }, "no exposures -- promoted packages match no new CVEs"),
-        ),
-      );
+      wrap.appendChild(emptySection("post-promotion exposures", "no exposures -- promoted packages match no new CVEs"));
       return wrap;
     }
     const rows = exposures
@@ -17833,12 +17823,7 @@
       String(b.attached_at).localeCompare(String(a.attached_at)));
 
     if (!pending.length) {
-      wrap.appendChild(h(
-        "div",
-        { class: "license-section" },
-        h("h3", null, "scans needing review (0)"),
-        h("p", { class: "empty" }, "no ambiguous scans -- queue clear"),
-      ));
+      wrap.appendChild(emptySection("scans needing review", "no ambiguous scans -- queue clear"));
     } else {
       const body = pending.map((s) =>
         h(
@@ -17861,7 +17846,8 @@
         body));
     }
 
-    if (decided.length) {
+    if (!decided.length) audit.appendChild(emptySection("recorded scans", "no scans recorded yet"));
+    else {
       const body = decided.map((s) =>
         h(
           "tr",
@@ -18813,10 +18799,6 @@
   function renderLicenseCorpus(_stats, patterns) {
     const wrap = h("div", { class: "license-corpus" });
     const audit = h("div", { class: "license-corpus" });
-    if (!patterns.length) {
-      wrap.appendChild(h("p", { class: "corpus-stats" }, "no patterns yet"));
-      return { review: wrap, audit };
-    }
     const buckets = { pending: [], active: [], rejected: [], retired: [] };
     for (const p of patterns) buckets[licenseBucket(p)].push(p);
     // Counts come from the patterns themselves so the rejected/retired
@@ -18838,11 +18820,19 @@
     buckets.retired.sort(byDecided);
 
     wrap.appendChild(renderPendingSection(buckets.pending));
-    if (buckets.active.length) audit.appendChild(renderActiveSection(buckets.active));
-    if (buckets.rejected.length)
-      audit.appendChild(renderTerminalSection("rejected patterns", buckets.rejected));
-    if (buckets.retired.length)
-      audit.appendChild(renderTerminalSection("retired patterns", buckets.retired));
+    audit.appendChild(
+      buckets.active.length ? renderActiveSection(buckets.active) : emptySection("active patterns", "no active patterns"),
+    );
+    audit.appendChild(
+      buckets.rejected.length
+        ? renderTerminalSection("rejected patterns", buckets.rejected)
+        : emptySection("rejected patterns", "no rejected patterns"),
+    );
+    audit.appendChild(
+      buckets.retired.length
+        ? renderTerminalSection("retired patterns", buckets.retired)
+        : emptySection("retired patterns", "no retired patterns"),
+    );
     return { review: wrap, audit };
   }
 
@@ -18902,6 +18892,12 @@
   // carry an empty control.
   const FILTER_MIN = 10;
 
+  // An empty part keeps its tab, so a page's split bar is the same
+  // whatever the data.
+  function emptySection(title, note) {
+    return h("div", { class: "license-section" }, h("h3", null, `${title} (0)`), h("p", { class: "empty" }, note));
+  }
+
   function licenseSection(title, count, headerCells, rows) {
     const table = h(
       "table",
@@ -18921,14 +18917,7 @@
   // column names the seeder (machine) so it can never be mistaken for a
   // human review. Accept (correct -> active) or reject (wrong) dequeues.
   function renderPendingSection(rows) {
-    if (!rows.length) {
-      return h(
-        "div",
-        { class: "license-section" },
-        h("h3", null, "patterns needing review (0)"),
-        h("p", { class: "empty" }, "nothing awaiting review -- queue clear"),
-      );
-    }
+    if (!rows.length) return emptySection("patterns needing review", "nothing awaiting review -- queue clear");
     const body = rows.map((p) =>
       h(
         "tr",

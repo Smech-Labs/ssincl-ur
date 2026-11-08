@@ -562,6 +562,12 @@ async function main() {
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;
   check(rt.includes("needs review (1)") && rt.includes("old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
+  {
+    // An empty part keeps its heading, so the split bar never loses a tab.
+    const none = d.renderCveGroups([], pinMap);
+    const heads = [...none.review.querySelectorAll("h3"), ...none.audit.querySelectorAll("h3")].map((x) => x.textContent).join("|");
+    check(heads === "needs review (0)|old versions (0)|fixed on branch (0)|settled (0)", `empty cve parts keep their headings: ${heads}`);
+  }
   check(rt.includes("openssl-3.0.7 pinned") && rt.includes("zlib-1.3.1 old"), "pin tags on the rows");
   const rk = (u) => d.cveSourceRepoKey(u);
   check(rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/pyside-setup-everywhere-src-6.11.3.tar.xz") === "download.qt.io/official_releases/qtforpython/pyside6", `source repo key: ${rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/x-6.11.3.tar.xz")}`);
