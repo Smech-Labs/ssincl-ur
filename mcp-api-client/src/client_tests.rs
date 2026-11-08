@@ -177,7 +177,6 @@ fn surface() -> Surface {
     Surface {
         server_name: "t",
         server_version: "0",
-        protocol_version: "2025-03-26",
         tools_list: tools,
         unroutable: &[],
         route,

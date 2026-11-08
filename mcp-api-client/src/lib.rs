@@ -33,7 +33,6 @@ pub enum RouteError {
 pub struct Surface {
     pub server_name: &'static str,
     pub server_version: &'static str,
-    pub protocol_version: &'static str,
     /// The full tool list; `unroutable` entries are hidden from clients.
     pub tools_list: fn() -> Value,
     pub unroutable: &'static [&'static str],
@@ -147,7 +146,7 @@ fn handle_request(client: &ApiClient, s: &Surface, req: Request) -> Option<Strin
 
 fn initialize_result(s: &Surface) -> Value {
     json!({
-        "protocolVersion": s.protocol_version,
+        "protocolVersion": mcp_stdio::PROTOCOL_VERSION,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": s.server_name, "version": s.server_version },
     })
@@ -352,7 +351,6 @@ mod tests {
         Surface {
             server_name: "t",
             server_version: "0",
-            protocol_version: "2025-03-26",
             tools_list: tools,
             unroutable: &["local_only"],
             route,
@@ -455,7 +453,7 @@ mod tests {
     fn initialize_names_the_server() {
         let v = initialize_result(&surface());
         assert_eq!(v["serverInfo"]["name"], "t");
-        assert_eq!(v["protocolVersion"], "2025-03-26");
+        assert_eq!(v["protocolVersion"], mcp_stdio::PROTOCOL_VERSION);
     }
 
     #[test]

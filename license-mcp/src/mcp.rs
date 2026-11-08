@@ -7,7 +7,6 @@ use crate::error::Error;
 use crate::journal::Journal;
 use crate::rows::{BlacklistEntry, TranslationEntry};
 
-pub const PROTOCOL_VERSION: &str = "2025-03-26";
 pub const SERVER_NAME: &str = "license-mcp";
 pub const SERVER_VERSION: &str = version_stamp::VERSION;
 

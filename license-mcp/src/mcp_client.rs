@@ -11,7 +11,6 @@ pub fn surface() -> Surface {
     Surface {
         server_name: crate::mcp::SERVER_NAME,
         server_version: crate::mcp::SERVER_VERSION,
-        protocol_version: crate::mcp::PROTOCOL_VERSION,
         tools_list: crate::mcp::tools_list_result,
         unroutable: &[],
         route,

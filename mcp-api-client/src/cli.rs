@@ -126,7 +126,7 @@ pub fn serve<I: Iterator<Item = String>>(
     // stderr only: stdout carries JSON-RPC framing.
     eprintln!(
         "{bin} serve: ready (protocol {}, via {})",
-        surface.protocol_version,
+        mcp_stdio::PROTOCOL_VERSION,
         flags.socket.display()
     );
     if let Err(e) = crate::serve_stdio(&client, surface) {
@@ -317,7 +317,6 @@ mod tests {
         Surface {
             server_name: "t",
             server_version: "0",
-            protocol_version: "2025-03-26",
             tools_list: tools,
             unroutable: &[],
             route,
