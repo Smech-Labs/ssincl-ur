@@ -19753,7 +19753,7 @@
       } else if (parts[0] === "topology") {
         view = await viewTopology(query);
       } else if (parts[0] === "upstreams") {
-        view = await viewUpstreams();
+        view = await viewUpstreams(query);
       } else if (parts[0] === "test-runs") {
         view = parts.length >= 3 ? await viewTestRun(parts[1], parts[2]) : await viewTestRuns(query);
       } else if (parts[0] === "tests") {
@@ -20150,7 +20150,7 @@
     return localGet("/local/upstreams");
   }
 
-  async function viewUpstreams() {
+  async function viewUpstreams(query) {
     const root = h("section");
     root.appendChild(h("h1", null, "Upstreams"));
     const slot = h("div");
@@ -20166,8 +20166,65 @@
       slot.appendChild(h("div", { class: "err" }, `upstreams read failed: ${res.reason}`));
       return root;
     }
-    slot.appendChild(renderUpstreams(res.data));
+    const f = {};
+    for (const k of ["part", "status", "lastok", "registry", "flag"]) f[k] = query.get(k) || "";
+    slot.appendChild(renderUpstreams(res.data, f));
     return root;
+  }
+
+  function upstreamsHref(f) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+    const qs = q.toString();
+    return qs ? `#/upstreams?${qs}` : "#/upstreams";
+  }
+
+  function upstreamStatus(u) {
+    return u.state === "unwatchable" || u.state === "disabled" ? u.state : u.outcome;
+  }
+
+  function upstreamLastOk(u) {
+    if (!u.last_success) return "never";
+    return u.stale ? "over 30 days" : "within 30 days";
+  }
+
+  const UPSTREAM_FLAGS = {
+    behind: (u) => !!u.available,
+    "wrong branch": (u) => u.flagged,
+    "in review": (u) => !!u.target,
+  };
+
+  // Why the watcher flagged a row: it saw an older version than the
+  // recipe's (the backend follows the wrong project or tag scheme), or a
+  // newer one across a release-series boundary.
+  function upstreamFlagReason(u) {
+    if (u.outcome === "downgrade") return "downgrade";
+    if (/series-cross/.test(u.detail || "")) return "series cross";
+    return u.outcome;
+  }
+
+  function upstreamObserved(u) {
+    if (u.available) return u.available;
+    const m = /observed (\S+)/.exec(u.detail || "");
+    return m ? m[1] : null;
+  }
+
+  // assign can only express anitya, github and index; a cratesio or
+  // metacpan row would be refused. Its track is edited on its own.
+  function upstreamAssignable(u) {
+    return ["anitya", "github", "index", "none", undefined, null, ""].includes(u.backend_kind);
+  }
+
+  function upstreamActionButtons(u) {
+    return [
+      upstreamAssignable(u)
+        ? decideBtn("assign", "ok", () => assignUpstreamRun(u), undefined, "point the watcher at the right project or tag scheme")
+        : null,
+      decideBtn("track", "mid", () => editTrackRun(u), undefined, "pin the release series with a version track"),
+      u.state === "disabled"
+        ? null
+        : decideBtn("disable", "no", () => disableUpstreamRun(u.name), undefined, "stop watching this recipe"),
+    ];
   }
 
   function upstreamOutcomeClass(u) {
@@ -20393,9 +20450,7 @@
       h(
         "div",
         { class: "modal-foot" },
-        // assign can only express anitya, github and index; a cratesio or
-        // metacpan row would be refused. Its track is edited on its own.
-        ["anitya", "github", "index", "none", undefined, null, ""].includes(u.backend_kind)
+        upstreamAssignable(u)
           ? h("button", { class: "act", onclick: act(() => assignUpstreamRun(u)) }, "assign")
           : null,
         h("button", { class: "act", onclick: act(() => editTrackRun(u)) }, "edit track"),
@@ -20444,12 +20499,8 @@
     }
   }
 
-  function renderUpstreams(d) {
+  function renderUpstreams(d, f) {
     const wrap = h("div");
-
-    // Everything lives in the one sorted table below: rows needing a
-    // backend decision (unwatchable) and poll errors bubble to the top,
-    // disabled rows sink to the bottom, with inline assign/disable.
     const c = d.counts;
     wrap.appendChild(
       h(
@@ -20458,36 +20509,117 @@
         `${c.watched} watched, ${c.unwatchable} unwatchable, ${c.disabled} disabled`,
       ),
     );
-    if (c.stale) {
-      wrap.appendChild(
-        h(
-          "p",
-          { class: "s-failed" },
-          `${c.stale} with no successful check in 30 days`,
-        ),
-      );
-    }
-
-    const flagged = d.upstreams.filter((u) => u.flagged);
-    if (flagged.length) {
-      wrap.appendChild(h("h2", null, "flagged -- branch decision needed"));
-      wrap.appendChild(
-        h(
-          "ul",
-          { class: "up-flagged" },
-          flagged.map((u) =>
-            h("li", null, h("span", { class: "up-flag" }, u.name), `: ${u.detail}`),
-          ),
-        ),
-      );
-    }
-
     if (!d.upstreams.length) {
       wrap.appendChild(h("p", { class: "empty" }, "no watched upstreams"));
       return wrap;
     }
+    const tests = {
+      status: (u, v) => upstreamStatus(u) === v,
+      lastok: (u, v) => upstreamLastOk(u) === v,
+      registry: (u, v) => u.registry === v,
+      flag: (u, v) => !!UPSTREAM_FLAGS[v] && UPSTREAM_FLAGS[v](u),
+    };
+    const keys = Object.keys(tests);
+    const matches = (u, skip) => keys.every((k) => k === skip || !f[k] || tests[k](u, f[k]));
+    const parts = [
+      { key: "flagged", label: "flagged", rows: d.upstreams.filter((u) => u.flagged), table: upstreamsFlaggedTable },
+      { key: "all", label: "all upstreams", rows: d.upstreams, table: upstreamsAllTable },
+    ];
+    for (const part of parts) {
+      const pf = { ...f, part: part.key };
+      const chipsFor = (key, values, deco) =>
+        values.map((v) => ({
+          text: v,
+          deco,
+          count: part.rows.filter((u) => tests[key](u, v) && matches(u, key)).length,
+          active: f[key] === v,
+          href: upstreamsHref({ ...pf, [key]: f[key] === v ? "" : v }),
+        })).filter((c) => c.count || c.active);
+      const seen = (fn) => [...new Set(part.rows.map(fn).filter(Boolean))].sort();
+      const flags = Object.keys(UPSTREAM_FLAGS).filter(
+        (k) => !(part.key === "flagged" && k === "wrong branch") && part.rows.some(UPSTREAM_FLAGS[k]),
+      );
+      const groups = [
+        { label: "status", chips: chipsFor("status", seen(upstreamStatus), upstreamStatusDeco) },
+        { label: "last ok", chips: chipsFor("lastok", ["within 30 days", "over 30 days", "never"].filter((v) => part.rows.some((u) => upstreamLastOk(u) === v)), (v) => h("span", { class: v === "within 30 days" ? "s-succeeded" : "s-failed" }, v)) },
+        { label: "flag", chips: chipsFor("flag", flags, (v) => h("span", { class: v === "behind" ? "up-behind" : v === "wrong branch" ? "up-flag" : "id-target" }, v)) },
+        { label: "registry", chips: chipsFor("registry", seen((u) => u.registry), facetDeco.registry) },
+      ];
+      const shown = part.rows.filter((u) => matches(u));
+      const any = keys.some((k) => f[k]);
+      const node = shown.length
+        ? part.table(shown)
+        : h("p", { class: "empty" }, part.rows.length ? "nothing matches these filters" : `nothing ${part.label}`);
+      wrap.appendChild(h("h2", { class: "part", "data-part": part.key }, `${part.label} (${part.rows.length})`));
+      for (const n of filterPanel(node, "upstream, registry, status, version, detail", groups, any ? upstreamsHref({ part: part.key }) : null)) {
+        wrap.appendChild(n);
+      }
+    }
+    return tabSplit(wrap, "h2.part", "flagged");
+  }
 
-    wrap.appendChild(
+  function upstreamStatusDeco(v) {
+    const cls =
+      v === "error"
+        ? "s-failed"
+        : v === "downgrade" || v === "unwatchable" || v === "off-track"
+          ? "up-behind"
+          : v === "submitted" || v === "unchanged" || v === "already-current"
+            ? "s-succeeded"
+            : "fg-mute";
+    return h("span", { class: cls }, v);
+  }
+
+  function upstreamsFlaggedTable(rows) {
+    return h(
+      "table",
+      { class: "upstreams-flagged" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", null, "actions"),
+          h("th", null, "upstream"),
+          h("th", null, "registry"),
+          h("th", null, "flag"),
+          h("th", { title: "the recipe's version -> the version the watcher saw" }, "version"),
+          h("th", null, "target"),
+          h("th", { title: "how long since a poll actually reached this upstream" }, "last ok"),
+          h("th", null, "detail"),
+        ),
+      ),
+      h(
+        "tbody",
+        null,
+        rows.map((u) => {
+          const seen = upstreamObserved(u);
+          return h(
+            "tr",
+            null,
+            h("td", { class: "actions" }, upstreamActionButtons(u)),
+            h(
+              "td",
+              null,
+              h("span", { class: "id-recipe up-name", title: "details", onclick: () => openUpstreamDetail(u) }, u.name),
+            ),
+            h("td", null, u.registry ? h("span", { class: "id-registry" }, u.registry) : h("span", { class: "fg-mute" }, "-")),
+            h("td", { class: "up-flag" }, upstreamFlagReason(u)),
+            h("td", { class: "mono fit-max" }, seen ? `${u.current} -> ${seen}` : u.current),
+            u.target
+              ? h("td", null, h("a", { class: "id-target", href: targetHref(u.target), title: u.target }, shortHash(u.target)))
+              : h("td", { class: "fg-mute" }, "-"),
+            h("td", { class: u.stale ? "s-failed" : "fg-mute" }, u.last_success_age),
+            h("td", { class: "fg-mute", title: u.detail || "" }, u.detail || ""),
+          );
+        }),
+      ),
+    );
+  }
+
+  function upstreamsAllTable(rows) {
+    return (
       h(
         "table",
         { class: "upstreams" },
@@ -20509,7 +20641,7 @@
         h(
           "tbody",
           null,
-          d.upstreams.map((u) =>
+          rows.map((u) =>
             h(
               "tr",
               null,
@@ -20551,9 +20683,8 @@
             ),
           ),
         ),
-      ),
+      )
     );
-    return filterTableIn(wrap, "upstream, registry, status, version");
   }
 
   function fetchTests() {

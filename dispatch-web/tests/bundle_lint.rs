@@ -74,6 +74,7 @@ const REVIEWED_HREFS: &[&str] = &[
     "`${path}?${q.toString()}`",
     "search.clearHref",
     "packageTestsHref(",
+    "upstreamsHref(",
     "idInfo.href",
     "linkable",
     "name ? `#/images/",
