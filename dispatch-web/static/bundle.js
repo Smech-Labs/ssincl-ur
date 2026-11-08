@@ -2437,7 +2437,7 @@
   // A page that would stack several long tables shows one at a time: the
   // headings matching `selector` each start a part, everything before the
   // first stays on every part, and ?part=<slug> picks the one shown.
-  function tabSplit(container, selector, dflt) {
+  function tabSplit(container, selector, dflt, extra) {
     const heads = [...container.querySelectorAll(selector)];
     if (heads.length < 2) return container;
     const slug = (t) => t.replace(/\s*\(.*$/, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -2466,17 +2466,28 @@
       }
     };
     walk(container);
-    const bar = h(
+    const tabs = parts.map((x) => {
+      const q = new URLSearchParams(params);
+      q.set("part", x.key);
+      return { key: x.key, label: x.label, href: `${path}?${q.toString()}` };
+    });
+    first.parentNode.insertBefore(routeTabs(tabs.concat(extra || []), parts[idx].key), first);
+    return container;
+  }
+
+  // The one page-split bar: a row of tabs, the active one underlined. A
+  // "name (count)" label shows its count muted. `tabs` are {key, label,
+  // href}; a tab's href may be another route.
+  function routeTabs(tabs, active) {
+    const label = (t) => {
+      const m = /^(.*) \((\d+)\)$/.exec(t);
+      return m ? [m[1], h("span", { class: "subnav-count" }, m[2])] : t;
+    };
+    return h(
       "div",
       { class: "subnav" },
-      parts.map((x, i) => {
-        const q = new URLSearchParams(params);
-        q.set("part", x.key);
-        return h("a", { href: `${path}?${q.toString()}`, class: i === idx ? "subnav-active" : null }, x.label);
-      }),
+      tabs.map((t) => h("a", { href: t.href, class: t.key === active ? "subnav-active" : null }, label(t.label))),
     );
-    first.parentNode.insertBefore(bar, first);
-    return container;
   }
 
   function hasAny(filters) {
@@ -14163,6 +14174,8 @@
   async function viewMalwareScans() {
     const root = h("section");
     root.appendChild(h("h1", null, "malware"));
+    const bar = malwareTabs("scans");
+    root.appendChild(bar);
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -14179,6 +14192,7 @@
         apiGet("/malware/v1/stats").catch(() => null),
       ]);
       clear(slot);
+      bar.replaceWith(malwareTabs("scans", malCurrentOnly(scans || []).length));
       if ((scans || []).length >= MALWARE_QUEUE_LIMIT) slot.appendChild(truncatedNote(MALWARE_QUEUE_LIMIT));
       slot.appendChild(renderMalwareScans(scans || [], stats));
     } catch (e) {
@@ -14226,7 +14240,6 @@
     }
     const open = malCurrentOnly(scans);
 
-    wrap.appendChild(h("h2", null, `needs review (${open.length})`));
     wrap.appendChild(
       open.length ? filtered(malScanTable(open), "package, version") : h("p", { class: "muted" }, "review queue is clear."),
     );
@@ -14569,7 +14582,8 @@
 
   async function viewMalwareRules() {
     const root = h("section");
-    root.appendChild(h("h1", null, "malware rules"));
+    root.appendChild(h("h1", null, "malware"));
+    root.appendChild(malwareTabs("rules"));
     const slot = h("div");
     root.appendChild(slot);
     slot.appendChild(renderLoading());
@@ -14581,8 +14595,17 @@
       clear(slot);
       slot.appendChild(renderError(e));
     }
-    root.appendChild(h("p", null, h("a", { href: "#/malware" }, "<- back to malware")));
     return root;
+  }
+
+  function malwareTabs(active, open) {
+    return routeTabs(
+      [
+        { key: "scans", label: open == null ? "needs review" : `needs review (${open})`, href: "#/malware" },
+        { key: "rules", label: "rules", href: "#/malware/rules" },
+      ],
+      active,
+    );
   }
 
   function renderMalwareRules(data) {
@@ -14703,15 +14726,8 @@
   async function viewCveGroups() {
     const root = h("section", { class: "cve-page" });
     root.appendChild(h("h1", null, "CVE"));
-    root.appendChild(
-      h(
-        "p",
-        { class: "note" },
-        h("a", { href: "#/cve/review" }, "identity review"),
-        "  ",
-        h("a", { href: "#/cve/identities" }, "identity queue"),
-      ),
-    );
+    const statsSlot = h("div");
+    root.appendChild(statsSlot);
     const reviewSlot = h("div");
     const auditSlot = h("div");
     const exposureSlot = h("div");
@@ -14745,7 +14761,38 @@
       clear(exposureSlot);
       exposureSlot.appendChild(renderError(e));
     }
+    splitSections(root, statsSlot, "needs-review", CVE_ROUTE_TABS);
+    if (!root.querySelector(".subnav")) root.insertBefore(cveTabs("needs-review"), statsSlot);
     return root;
+  }
+
+  // A sectioned page shows one section at a time: its tables' headings
+  // become the tabs and the stats lines move above them, onto every part.
+  function splitSections(root, statsSlot, dflt, extra) {
+    for (const p of root.querySelectorAll("p.corpus-stats")) {
+      if (!p.closest(".license-section")) statsSlot.appendChild(p);
+    }
+    return tabSplit(root, ".license-section h3", dflt, extra);
+  }
+
+  const CVE_ROUTE_TABS = [
+    { key: "review", label: "identity review", href: "#/cve/review" },
+    { key: "identities", label: "identity queue", href: "#/cve/identities" },
+  ];
+
+  // The bar on the identity pages: the groups page's parts, then these.
+  function cveTabs(active) {
+    const parts = [
+      ["needs-review", "needs review"],
+      ["old-versions", "old versions"],
+      ["fixed-on-branch", "fixed on branch"],
+      ["settled", "settled"],
+      ["post-promotion-exposures", "post-promotion exposures"],
+    ];
+    return routeTabs(
+      parts.map(([key, label]) => ({ key, label, href: `#/cve?part=${key}` })).concat(CVE_ROUTE_TABS),
+      active,
+    );
   }
 
   function renderCveGroups(groups, pkgMap) {
@@ -14818,10 +14865,7 @@
       "scanned",
     ];
     if (open.length) wrap.appendChild(licenseSection("needs review", open.length, reviewHead, open.map(reviewRow)));
-    if (openOld.length) {
-      const sec = licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow));
-      wrap.appendChild(h("details", { class: "cve-old-groups" }, h("summary", null, `needs review, old versions (${openOld.length})`), sec));
-    }
+    if (openOld.length) wrap.appendChild(licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow)));
     if (fixedOnBranch.length) {
       const rows = fixedOnBranch.map((g) =>
         h(
@@ -14836,7 +14880,7 @@
       );
       audit.appendChild(
         licenseSection(
-          "fixed on branch (auto-cleared)",
+          "fixed on branch",
           fixedOnBranch.length,
           ["", "package", "live / total", "highest sev", "scanned"],
           rows,
@@ -16805,8 +16849,8 @@
   // nothing until confirmed), then derived rows (matching, unconfirmed).
   async function viewCveIdentities() {
     const root = h("section", { class: "cve-page" });
-    root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE")));
-    root.appendChild(h("h1", null, "CVE identities"));
+    root.appendChild(h("h1", null, "CVE"));
+    root.appendChild(cveTabs("identities"));
     const idRow = (i) =>
       h(
         "tr",
@@ -17446,8 +17490,8 @@
 
   async function viewCveReview() {
     const root = h("section", { class: "cve-page" });
-    root.appendChild(h("p", null, h("a", { href: "#/cve" }, "<- back to CVE"), "  ", h("a", { href: "#/cve/identities" }, "identity queue")));
-    root.appendChild(h("h1", null, "CVE name review"));
+    root.appendChild(h("h1", null, "CVE"));
+    root.appendChild(cveTabs("review"));
     const status = h("p", { class: "muted" }, "loading names ...");
     root.appendChild(status);
     const slot = h("div");
@@ -17722,6 +17766,8 @@
   async function viewLicenseCorpus() {
     const root = h("section");
     root.appendChild(h("h1", null, "License"));
+    const statsSlot = h("div");
+    root.appendChild(statsSlot);
     // Review work sits ABOVE the audit record: both needs-review
     // sections (scan verdicts, then pattern candidates) come
     // first; recorded scans and decided patterns follow. The two
@@ -17762,7 +17808,7 @@
       clear(corpusReviewSlot);
       corpusReviewSlot.appendChild(renderError(e));
     }
-    return root;
+    return splitSections(root, statsSlot);
   }
 
   // -- License scans (recipe verdicts) -------------------------------
@@ -18794,9 +18840,9 @@
     wrap.appendChild(renderPendingSection(buckets.pending));
     if (buckets.active.length) audit.appendChild(renderActiveSection(buckets.active));
     if (buckets.rejected.length)
-      audit.appendChild(renderTerminalSection("rejected", buckets.rejected));
+      audit.appendChild(renderTerminalSection("rejected patterns", buckets.rejected));
     if (buckets.retired.length)
-      audit.appendChild(renderTerminalSection("retired", buckets.retired));
+      audit.appendChild(renderTerminalSection("retired patterns", buckets.retired));
     return { review: wrap, audit };
   }
 
@@ -18879,7 +18925,7 @@
       return h(
         "div",
         { class: "license-section" },
-        h("h3", null, "pending review (0)"),
+        h("h3", null, "patterns needing review (0)"),
         h("p", { class: "empty" }, "nothing awaiting review -- queue clear"),
       );
     }
@@ -18896,7 +18942,7 @@
         h("td", { class: "muted" }, `seeded by ${p.created_by || "?"}`),
       ),
     );
-    return licenseSection("pending review", rows.length,
+    return licenseSection("patterns needing review", rows.length,
       ["actions", "spdx", "snippet", "source"], body);
   }
 
@@ -18923,7 +18969,7 @@
         whenCell(p.decided_at),
       );
     });
-    return licenseSection("active", rows.length,
+    return licenseSection("active patterns", rows.length,
       ["actions", "spdx", "snippet", "state", "hits", "reviewed by", "when"], body);
   }
 
@@ -19252,7 +19298,7 @@
 
   function renderCoherence(repos) {
     const sec = h("section");
-    sec.appendChild(h("h2", null, "Coherence"));
+    sec.appendChild(h("h2", null, "coherence"));
     sec.appendChild(
       scTable(
         ["", "repo", "manifests", "crates", "consumers", "edges", "dangling"],
@@ -19359,7 +19405,7 @@
 
   function renderWaves(data) {
     const sec = h("section");
-    sec.appendChild(h("h2", null, "Wave heads"));
+    sec.appendChild(h("h2", null, "wave heads"));
     if (data.waves_reason) {
       sec.appendChild(h("p", { class: "empty" }, `no wave heads: ${data.waves_reason}`));
       return sec;
@@ -19428,7 +19474,7 @@
 
   function renderDrift(drift) {
     const sec = h("section");
-    sec.appendChild(h("h2", null, "Recipe drift"));
+    sec.appendChild(h("h2", null, "recipe drift"));
     sec.appendChild(
       scTable(
         ["", "repo", "compared", "clean", "modified", "unbuilt", "orphaned", "unpinned", "unreadable"],
@@ -22861,19 +22907,9 @@
     ];
     const want = (query && query.get("tab")) || "graph";
     const active = tabs.find((t) => t[0] === want) || tabs[0];
-    const bar = h(
-      "div",
-      { class: "subnav" },
-      tabs.map(([key, label]) =>
-        h(
-          "a",
-          {
-            href: `#/topology?tab=${key}`,
-            class: key === active[0] ? "subnav-active" : null,
-          },
-          label,
-        ),
-      ),
+    const bar = routeTabs(
+      tabs.map(([key, label]) => ({ key, label, href: `#/topology?tab=${key}` })),
+      active[0],
     );
     const body = await active[2](query);
     return h("section", { class: "topology" }, bar, body);

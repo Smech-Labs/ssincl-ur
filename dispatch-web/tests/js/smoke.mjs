@@ -309,6 +309,19 @@ async function main() {
   check(act.querySelectorAll("a.activity-id").some((a) => a.getAttribute("href") === "#/test-runs/repro/01M6M1FV4P8MZZHVR2E4BC52NK"), "activity: a test upload's id opens its run");
   check(act.querySelectorAll("a.facet-chip").some((a) => /^test \([1-9]/.test(a.textContent)), "activity: the kind facet counts test uploads");
   check(act.querySelectorAll(".host-chip").length > 0, "activity: a test upload is labelled with the host chip");
+  {
+    const cve = await render(win, "#/cve");
+    await settle();
+    const tabs = cve.querySelectorAll(".subnav a").map((a) => a.textContent);
+    check(tabs.length >= 4 && tabs.includes("identity review") && tabs.includes("identity queue"), `#/cve is split with the identity pages in its bar: ${tabs.join(" | ")}`);
+    check(cve.querySelectorAll(".subnav a.subnav-active").length === 1, "#/cve shows one part");
+    const idq = await render(win, "#/cve/identities");
+    const on = idq.querySelector(".subnav a.subnav-active");
+    check(on && on.textContent === "identity queue", "#/cve/identities carries the CVE bar");
+    const mal = await render(win, "#/malware");
+    const mtabs = mal.querySelectorAll(".subnav a").map((a) => a.textContent);
+    check(mtabs.length === 2 && mtabs[0].startsWith("needs review") && mtabs[1] === "rules", `#/malware bar: ${mtabs.join(" | ")}`);
+  }
   const des = await render(win, "#/designer");
   check(des.querySelectorAll(".subnav a").length === 3, `#/designer splits into three parts: ${des.querySelectorAll(".subnav a").length}`);
   const blocks = await render(win, "#/designer?part=open-blocks");
@@ -507,7 +520,7 @@ async function main() {
   const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;
-  check(rt.includes("needs review (1)") && rt.includes("needs review, old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
+  check(rt.includes("needs review (1)") && rt.includes("old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
   check(rt.includes("openssl-3.0.7 pinned") && rt.includes("zlib-1.3.1 old"), "pin tags on the rows");
   const rk = (u) => d.cveSourceRepoKey(u);
   check(rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/pyside-setup-everywhere-src-6.11.3.tar.xz") === "download.qt.io/official_releases/qtforpython/pyside6", `source repo key: ${rk("https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.11.3-src/x-6.11.3.tar.xz")}`);

@@ -254,6 +254,7 @@ nav a:hover { text-decoration: underline; }
   font-family: var(--mono);
 }
 .subnav a { color: var(--link); text-decoration: none; }
+.subnav-count { color: var(--fg-mute); font-weight: normal; margin-left: 0.4em; }
 .subnav a.subnav-active {
   color: var(--fg);
   font-weight: bold;
