@@ -499,6 +499,12 @@ args = ["install", "-g", "--prefix=$staging/usr", "--offline", "--no-audit", "--
 # ---- pep517 (modern Python) ------------------------------------------
 [probe.pep517]
 phases = ["install"]
+# A C, C++ or Cython extension is compiled during `pip install`, by
+# setuptools, scikit-build-core or meson-python, all of which read CFLAGS,
+# CXXFLAGS and LDFLAGS. Without these an extension builds with no -g, no
+# build-id and no hardening, and its debugsrc comes out empty.
+inject_repro = true
+inject_floor = true
 [[probe.pep517.env]]
 key = "PYTHONDONTWRITEBYTECODE"
 value = "1"
@@ -508,6 +514,16 @@ value = "0"
 [[probe.pep517.env]]
 key = "PIP_NO_INPUT"
 value = "1"
+# scikit-build-core's defaults are a Release build, whose -O3 -DNDEBUG
+# comes after CFLAGS, and `cmake --install --strip`, which removes the
+# debug info before the split. The cmake probe's build type, and no strip.
+# Other backends ignore both.
+[[probe.pep517.env]]
+key = "SKBUILD_CMAKE_BUILD_TYPE"
+value = "RelWithDebInfo"
+[[probe.pep517.env]]
+key = "SKBUILD_INSTALL_STRIP"
+value = "false"
 
 [probe.pep517.install]
 command = "/usr/bin/pip3"
@@ -526,6 +542,9 @@ args = [
 # ---- setuptools (legacy Python) --------------------------------------
 [probe.setuptools]
 phases = ["build", "install"]
+# As pep517: distutils appends CFLAGS and LDFLAGS to Python's own.
+inject_repro = true
+inject_floor = true
 [[probe.setuptools.env]]
 key = "PYTHONDONTWRITEBYTECODE"
 value = "1"
