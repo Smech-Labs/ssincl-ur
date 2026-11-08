@@ -15090,7 +15090,7 @@
       const cveRow = (m) =>
         h(
           "tr",
-          { class: m.sources.length > 1 ? "cve-corroborated" : null },
+          null,
           h(
             "td",
             { class: "mono" },

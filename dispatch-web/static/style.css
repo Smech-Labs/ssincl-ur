@@ -506,18 +506,16 @@ nav a:hover { text-decoration: underline; }
 .topo-pending-node { margin-bottom: 6px; }
 .topo-pending-name { color: var(--fg); }
 /* Colour says what KIND of edit it is: add, remove, or swap one value for
-   another. The left rule carries it so the text stays readable. */
+   another. */
 .topo-pending-line {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  padding: 1px 0 1px 7px;
-  margin-left: 4px;
-  border-left: 3px solid var(--warn);
+  padding: 1px 0;
+  color: var(--warn);
 }
-.topo-pending-line.change { border-left-color: var(--warn); color: var(--warn); }
-.topo-pending-line.remove { border-left-color: var(--fail); color: var(--fail); }
-.topo-pending-line.add { border-left-color: var(--ok); color: var(--ok); }
+.topo-pending-line.remove { color: var(--fail); }
+.topo-pending-line.add { color: var(--ok); }
 .topo-pending-text { flex: 1; min-width: 0; word-break: break-word; }
 .topo-pending-drop {
   font: inherit;
@@ -829,7 +827,6 @@ table.malware-scans td:first-child { max-width: 20em; }
 }
 /* A corroborated CVE (multiple sources) is higher-confidence: keep it
    plain but let the single-source tail read as muted by contrast. */
-.license-corpus tr.cve-corroborated > td:first-child { border-left: 2px solid var(--ok); }
 .cve-status { font-family: var(--mono); }
 /* CVE status colors -- shared by the CVE SPA and the target review overview
    (unscoped). Unified state semantic: yellow = needs action, green =
@@ -884,7 +881,7 @@ table.malware-scans td:first-child { max-width: 20em; }
 .cve-opinion-sameproject { color: var(--ok); }
 .cve-opinion-different { color: var(--fail); }
 .cve-opinion-unsure, .cve-opinion-firstparty { color: var(--warn); }
-.cve-decision { border-left: 3px solid var(--warn); padding-left: 0.8em; }
+.cve-decision { border: 1px solid var(--warn); border-radius: 4px; padding: 0.2em 0.8em; }
 .cve-review-new { color: var(--warn); font-weight: 700; }
 .cve-review-done > td { opacity: 0.5; }
 .cve-review-done > td.actions { opacity: 1; }
@@ -2013,7 +2010,8 @@ button.chip.mono {
   row-gap: 0.2em;
   margin: 0;
   padding: 0.5em 0.7em;
-  border-left: 3px solid var(--fail);
+  border: 1px solid var(--fail);
+  border-radius: 4px;
   background: rgba(0, 0, 0, 0.03);
 }
 .err-facts > div { display: contents; }
@@ -2418,16 +2416,15 @@ table.converge-blocked td:first-child { font-family: var(--mono); }
   padding: 0.8em 1em;
   margin-bottom: 1.2em;
   border: 1px solid var(--border);
-  border-left-width: 6px;
   border-radius: 4px;
 }
 .fixed-point-status { font-weight: 700; letter-spacing: 0.02em; }
 .fixed-point-detail { font-family: var(--mono); font-size: 0.9em; color: var(--fg-mute); }
-.fixed-point-pass { border-left-color: var(--ok); background: #f3fbf5; }
+.fixed-point-pass { border-color: var(--ok); background: #f3fbf5; }
 .fixed-point-pass .fixed-point-status { color: var(--ok); }
-.fixed-point-fail { border-left-color: var(--fail); background: #fff5f5; }
+.fixed-point-fail { border-color: var(--fail); background: #fff5f5; }
 .fixed-point-fail .fixed-point-status { color: var(--fail); }
-.fixed-point-unknown { border-left-color: var(--fg-mute); }
+.fixed-point-unknown { border-color: var(--fg-mute); }
 .fixed-point-unknown .fixed-point-status { color: var(--fg-mute); }
 /* The repo pair the attestation proved equal, and the repo it blessed --
    the part of the banner that says WHICH bytes are a fixed point. */
@@ -2760,11 +2757,9 @@ button.chip mark.booked-term { font-size: inherit; }
   text-decoration: none;
   padding: 0.15em 0.4em;
   border-radius: 3px;
-  border-left: 2px solid transparent;
 }
 .ref-side a:hover, .ref-toc a:hover { background: var(--bg-panel); }
 .ref-side a.ref-side-active {
-  border-left-color: var(--link);
   background: var(--bg-panel);
   font-weight: 600;
 }
@@ -2850,10 +2845,7 @@ button.chip mark.booked-term { font-size: inherit; }
   border-radius: 4px;
   background: var(--bg-panel);
 }
-.stage-mode-bar.on {
-  border-color: var(--warn);
-  border-left-width: 4px;
-}
+.stage-mode-bar.on { border-color: var(--warn); }
 .stage-mode-label {
   font-family: var(--mono);
   font-size: 0.9em;
