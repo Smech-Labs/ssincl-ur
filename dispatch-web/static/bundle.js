@@ -23594,9 +23594,13 @@
     const sumWant = cols.reduce((s, c) => s + c.want, 0);
     if (sumMax <= avail) {
       widths = cols.map((c) => c.max);
-      let wide = 0;
-      for (let i = 1; i < n; i++) if (cols[i].max > cols[wide].max) wide = i;
-      widths[wide] += avail - sumMax;
+      // Spare width goes to the widest free column; an action column
+      // never stretches into an empty band.
+      let wide = -1;
+      for (let i = 0; i < n; i++) {
+        if (!cols[i].fixed && (wide < 0 || cols[i].max > cols[wide].max)) wide = i;
+      }
+      widths[wide < 0 ? n - 1 : wide] += avail - sumMax;
     } else if (sumWant <= avail) {
       widths = cols.map((c) => c.want);
       const need = cols.reduce((s, c) => s + (c.max - c.want), 0);
