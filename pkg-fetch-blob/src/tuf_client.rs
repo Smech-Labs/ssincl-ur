@@ -298,6 +298,9 @@ pub struct TufClient {
     walked_digest: OnceLock<Option<String>>,
     /// Where the rotation walk led; `root` stays what the operator pinned.
     rotated_root: OnceLock<Root>,
+    /// The bytes of every root the walk adopted past `root`, oldest first.
+    /// Set with [`Self::rotated_root`], so only once the whole walk passed.
+    walked_roots: OnceLock<Vec<Vec<u8>>>,
     /// `trusted_versions` rebased onto [`Self::rotated_root`]: a role whose
     /// keys the walk saw replaced loses its floor (TUF 5.3.11). Set with it.
     floor: OnceLock<Option<TrustedVersions>>,
@@ -363,6 +366,7 @@ impl TufClient {
             anchor_digest: None,
             walked_digest: OnceLock::new(),
             rotated_root: OnceLock::new(),
+            walked_roots: OnceLock::new(),
             floor: OnceLock::new(),
             timestamp: OnceLock::new(),
             view: OnceLock::new(),
@@ -694,6 +698,7 @@ impl TufClient {
         let mut trusted: Option<Root> = None;
         let mut trusted_digest: Option<String> = None;
         let mut walked: Vec<Root> = Vec::new();
+        let mut walked_bytes: Vec<Vec<u8>> = Vec::new();
         let mut version = self.root.version;
         loop {
             let next = version
@@ -736,6 +741,7 @@ impl TufClient {
                 }
             }
             walked.push(root.clone());
+            walked_bytes.push(bytes);
             trusted = Some(root);
             trusted_digest = Some(digest);
             version = next;
@@ -766,8 +772,17 @@ impl TufClient {
             .map_err(|e| Error::TufChain(e.to_string()))?;
         let _ = self.floor.set(floor);
         let _ = self.walked_digest.set(trusted_digest);
+        let _ = self.walked_roots.set(walked_bytes);
         let _ = self.rotated_root.set(newest);
         Ok(())
+    }
+
+    /// The roots this client's walk adopted past its pinned one, oldest
+    /// first, as fetched. Empty until a walk has fully passed -- every hop,
+    /// the fork check, the floor and the newest root's expiry -- and empty
+    /// when the repo has not rotated past the pin.
+    pub fn walked_roots(&self) -> &[Vec<u8>] {
+        self.walked_roots.get().map_or(&[], Vec::as_slice)
     }
 
     /// One role document, from the cache when the timestamp pins the same

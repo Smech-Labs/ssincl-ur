@@ -412,6 +412,45 @@ fn refresh_walks_a_multi_hop_chain() {
     assert_eq!(client.trusted_root().version, 3);
 }
 
+// What the walk adopted is handed out byte for byte, so a caller can keep it
+// and re-verify the same chain later without the network.
+#[test]
+fn the_walked_roots_are_the_fetched_bytes_oldest_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let r2 = fresh_signer();
+    let r3 = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &signer, &r2, &signer);
+    write_rotated_root(tmp.path(), 3, &r2, &r3, &signer);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert!(client.walked_roots().is_empty(), "nothing before a walk");
+    client.refresh().expect("refresh");
+    let on_disk = |v: u64| std::fs::read(tmp.path().join(format!("metadata/{v}.root.json"))).unwrap();
+    assert_eq!(client.walked_roots(), [on_disk(2), on_disk(3)]);
+}
+
+// A walk that fails part way hands out nothing, not the hops before the break.
+#[test]
+fn a_failed_walk_hands_out_no_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let signer = fresh_signer();
+    publish_one(tmp.path(), &signer, "libfoo", b"foo-payload");
+    let root_bytes = std::fs::read(tmp.path().join("metadata/1.root.json")).unwrap();
+    let r2 = fresh_signer();
+    write_rotated_root(tmp.path(), 2, &signer, &r2, &signer);
+    let stranger = fresh_signer();
+    write_rotated_root(tmp.path(), 3, &stranger, &stranger, &stranger);
+
+    let server = StaticServer::new(tmp.path().to_path_buf());
+    let client = TufClient::with_root_bytes(&server.base_url, &root_bytes).unwrap();
+    assert!(client.refresh().is_err());
+    assert!(client.walked_roots().is_empty());
+}
+
 // A stranger publishing "root v2" with their own keys must not be followed:
 // the hop is present and self-consistent but is not signed by v1's root key.
 #[test]
