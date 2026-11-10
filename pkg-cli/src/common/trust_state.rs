@@ -85,6 +85,9 @@ pub fn forget(url: &str, anchor: &Anchor) {
     if let Some(p) = path(url, anchor) {
         let _ = std::fs::remove_file(p);
     }
+    if let Some(d) = roots_dir(url, anchor) {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// The floor recorded for this repo, or `None` for first contact.
@@ -178,6 +181,69 @@ pub fn record(
     let _ = repo_layout::atomic_write(&path, &body);
 }
 
+/// Where the roots past this repo's anchor are kept, one file per version.
+fn roots_dir(url: &str, anchor: &Anchor) -> Option<PathBuf> {
+    Some(dir()?.join(format!("{}.roots", key(url, anchor))))
+}
+
+/// Keep the roots a client's walk adopted past the anchor, so an offline
+/// reader can verify the same chain this machine did.
+///
+/// Only ever adds. A version already held under another digest is a fork,
+/// which the walk refuses only at the floor's own version, so nothing is
+/// written at or past it: the reader's chain stays the first one seen.
+/// Nothing here is trusted on read either -- see [`roots_after`].
+pub fn record_roots(url: &str, anchor: &Anchor, roots: &[Vec<u8>]) {
+    if roots.is_empty() {
+        return;
+    }
+    let Some(dir) = roots_dir(url, anchor) else {
+        return;
+    };
+    let Some(_lock) = lock(dir.parent().expect("a directory under the trust dir")) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    for bytes in roots {
+        let Ok(root) = pkg_tuf::verify_root(bytes, None) else {
+            return;
+        };
+        let Ok(digest) = pkg_fetch_blob::tuf_client::root_digest(bytes) else {
+            return;
+        };
+        let path = dir.join(format!("{}.root.json", root.version));
+        match std::fs::read(&path) {
+            Ok(held) => match pkg_fetch_blob::tuf_client::root_digest(&held) {
+                Ok(d) if d == digest => continue,
+                _ => return,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return,
+        }
+        if repo_layout::atomic_write(&path, bytes).is_err() {
+            return;
+        }
+    }
+}
+
+/// The roots kept past the anchor, from version `after + 1` up to the first
+/// gap. As read from disk and unverified: whoever can write the state root
+/// can put anything here, so the caller re-verifies every hop from the anchor.
+pub fn roots_after(url: &str, anchor: &Anchor, after: u64) -> Vec<Vec<u8>> {
+    let Some(dir) = roots_dir(url, anchor) else {
+        return Vec::new();
+    };
+    (1..=MAX_KEPT_ROOTS)
+        .map_while(|i| after.checked_add(i))
+        .map_while(|v| std::fs::read(dir.join(format!("{v}.root.json"))).ok())
+        .collect()
+}
+
+/// Same bound a client refresh walks under.
+const MAX_KEPT_ROOTS: u64 = 1024;
+
 /// The trust dir's exclusive lock, held until the returned file drops. `None`
 /// when it cannot be taken, and then nothing is recorded.
 fn lock(dir: &Path) -> Option<std::fs::File> {
@@ -190,6 +256,14 @@ fn lock(dir: &Path) -> Option<std::fs::File> {
         .ok()?;
     rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive).ok()?;
     Some(f)
+}
+
+/// Tests share one process-wide root, so every test that sets it runs under
+/// this lock and points it at its own directory.
+#[cfg(test)]
+pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -205,12 +279,7 @@ mod tests {
         }
     }
 
-    // The tests share one process-wide root, so they run under one lock and
-    // point it at their own directory.
-    fn guard() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    use super::test_guard as guard;
 
     #[test]
     fn a_recorded_floor_comes_back() {
@@ -274,6 +343,100 @@ mod tests {
             load(url, &Anchor::new(Path::new("/elsewhere.json"), b"root A")),
             Some(versions(1, 9, 9, 9))
         );
+    }
+
+    fn chain() -> Vec<Vec<u8>> {
+        let s = |b: u8| pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([b; 32])).unwrap();
+        let (k1, k2) = (s(1), s(2));
+        let root = |v: u64, key: &pkg_tuf::Signer, signers: &[&pkg_tuf::Signer]| {
+            let mut r = pkg_tuf::Root::new(v, "2099-01-01T00:00:00Z".into());
+            for role in [
+                pkg_tuf::RoleName::Root,
+                pkg_tuf::RoleName::Targets,
+                pkg_tuf::RoleName::Snapshot,
+                pkg_tuf::RoleName::Timestamp,
+            ] {
+                pkg_tuf::enroll(&mut r, role, key).unwrap();
+            }
+            let mut env = signers[0].sign_role(r).unwrap();
+            for x in &signers[1..] {
+                env = x.cosign(env).unwrap();
+            }
+            env.to_json_bytes().unwrap()
+        };
+        vec![root(1, &k1, &[&k1]), root(2, &k2, &[&k2, &k1]), root(3, &k2, &[&k2])]
+    }
+
+    #[test]
+    fn kept_roots_come_back_in_order_and_go_with_the_repo() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let c = chain();
+        let anchor = &Anchor::new(Path::new("/anchor.json"), &c[0]);
+        assert!(roots_after("u", anchor, 1).is_empty());
+        record_roots("u", anchor, &c[1..]);
+        assert_eq!(roots_after("u", anchor, 1), c[1..]);
+        assert_eq!(roots_after("u", anchor, 2), c[2..]);
+        // Another anchor is another trust relationship.
+        assert!(roots_after("u", &Anchor::new(Path::new("/anchor.json"), b"x"), 1).is_empty());
+        forget("u", anchor);
+        assert!(roots_after("u", anchor, 1).is_empty());
+    }
+
+    // A second, different root at a version already kept is a fork: the
+    // first one stays, and nothing past it is added from the other branch.
+    #[test]
+    fn a_kept_root_is_never_replaced() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        set_root(tmp.path());
+        let c = chain();
+        let anchor = &Anchor::new(Path::new("/anchor.json"), &c[0]);
+        record_roots("u", anchor, &c[1..2]);
+        let fork = c[0].clone();
+        let mut forked: serde_json::Value = serde_json::from_slice(&fork).unwrap();
+        forked["signed"]["version"] = 2.into();
+        // Not a valid root at all: refused before anything is written.
+        record_roots("u", anchor, &[serde_json::to_vec(&forked).unwrap(), c[2].clone()]);
+        assert_eq!(roots_after("u", anchor, 1), c[1..2]);
+        // A genuine root carrying v2's version but another body: kept out.
+        let other = chain_with_other_v2();
+        record_roots("u", anchor, &other[1..]);
+        assert_eq!(roots_after("u", anchor, 1), c[1..2]);
+        // The same root again changes nothing and adds what follows it.
+        record_roots("u", anchor, &c[1..]);
+        assert_eq!(roots_after("u", anchor, 1), c[1..]);
+    }
+
+    fn chain_with_other_v2() -> Vec<Vec<u8>> {
+        let s = |b: u8| pkg_tuf::Signer::new(pkg_sign::PrivateKey::from_bytes([b; 32])).unwrap();
+        let (k1, k5) = (s(1), s(5));
+        let mut r = pkg_tuf::Root::new(2, "2099-01-01T00:00:00Z".into());
+        for role in [
+            pkg_tuf::RoleName::Root,
+            pkg_tuf::RoleName::Targets,
+            pkg_tuf::RoleName::Snapshot,
+            pkg_tuf::RoleName::Timestamp,
+        ] {
+            pkg_tuf::enroll(&mut r, role, &k5).unwrap();
+        }
+        let env = k5.sign_role(r).unwrap();
+        let v2 = k1.cosign(env).unwrap().to_json_bytes().unwrap();
+        vec![chain()[0].clone(), v2]
+    }
+
+    #[test]
+    fn keeping_roots_without_a_state_root_is_silent() {
+        let _g = guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let not_a_dir = tmp.path().join("file");
+        std::fs::write(&not_a_dir, b"").unwrap();
+        set_root(&not_a_dir);
+        let c = chain();
+        let anchor = &Anchor::new(Path::new("/anchor.json"), &c[0]);
+        record_roots("u", anchor, &c[1..]);
+        assert!(roots_after("u", anchor, 1).is_empty());
     }
 
     #[test]

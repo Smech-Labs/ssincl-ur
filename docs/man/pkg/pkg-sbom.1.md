@@ -77,8 +77,12 @@ the image and its signature.
     SPDX `supplier` (`Organization: `*url*), CycloneDX `supplier.url`. A key
     no configured repository vouches for, say one from a `pkg build` of your
     own, gets `NOASSERTION`. That's read from the root anchors in
-    pkg-repos.d(5) and the roots saved beside them, never fetched, so a key
-    a repository enrolled after its anchor was last updated isn't known yet.
+    pkg-repos.d(5), the roots saved beside them, and the newer roots the
+    last refresh of each repository walked to and kept under the state
+    root. Every one of those is checked again, each signed by the one
+    before it, starting from the anchor. Nothing is fetched, so a key a
+    repository enrolled since this machine last refreshed it isn't known
+    yet.
 
     The upstream project wrote what's in it, and it's identified by its homepage:
     SPDX `originator` (`Organization: `*homepage*) and CycloneDX

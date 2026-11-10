@@ -268,7 +268,7 @@ fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for cfg in repos {
         let (Some(url), Some(anchor)) = (&cfg.url, &cfg.tuf_root) else { continue };
-        match crate::common::chain_keys::pinned_targets_keys(&cfg.name, anchor) {
+        match crate::common::chain_keys::pinned_targets_keys(&cfg.name, url, anchor) {
             Ok(keys) => {
                 for k in keys {
                     out.entry(k).or_insert_with(|| url.trim_end_matches('/').to_string());
@@ -283,12 +283,12 @@ fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
     out
 }
 
-/// Each component's verified record, by position. A component whose record
-/// will not fetch or verify is left out and counted, never fatal: the
-/// document is still true without it, only less specific.
 /// Records fetched at once by `--provenance`.
 const ATTEST_THREADS: usize = 8;
 
+/// Each component's verified record, by position. A component whose record
+/// will not fetch or verify is left out and counted, never fatal: the
+/// document is still true without it, only less specific.
 pub(crate) fn attestations(
     ctx: &Ctx,
     manifests: &[(PackageId, Manifest)],

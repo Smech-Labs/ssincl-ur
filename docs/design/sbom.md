@@ -56,7 +56,7 @@ attestation DAG already pins:
 
 | Required element | Source in the Ur Project |
 |---|---|
-| supplier (producer) | the signing key in every component, and as SPDX `supplier` the URL of the repo whose pinned root chain enrolled it (`NOASSERTION` when none does); the upstream as `originator`, identified by `[meta] homepage` -- a held, certificate-backed domain is a stronger identity than a name string anyone can claim |
+| supplier (producer) | the signing key in every component, and as SPDX `supplier` the URL of the repo whose root chain enrolled it, read offline: the pinned anchor, the roots saved before it, and the roots past it that this machine's last refresh walked and kept under `<state>/trust/`, each re-verified from the anchor and, at the rollback floor's version, against its recorded digest (`NOASSERTION` when none does, or when no refresh has seen the rotation yet); the upstream as `originator`, identified by `[meta] homepage` -- a held, certificate-backed domain is a stronger identity than a name string anyone can claim |
 | component name, version | `pkg-meta` N-V-R plus subpkg |
 | other unique identifiers | the `pkg:` PURL (namespace TBD) and the payload sha256 |
 | dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |

@@ -1198,6 +1198,7 @@ pub fn record_trusted_versions() {
         }
         let digest = client.trusted_root_digest().ok();
         trust_state::record(url, anchor, seen, client.effective_floor(), digest);
+        trust_state::record_roots(url, anchor, client.walked_roots());
     }
 }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cmd::Error;
 use crate::common::repos::RepoConfig;
+use crate::common::trust_state;
 
 /// Same bound a client refresh walks under.
 const MAX_ROOTS: u64 = 1024;
@@ -60,20 +61,46 @@ pub fn url_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<Stri
     keys_of(name, &roots)
 }
 
-/// [`url_targets_keys`] without the network: the anchor and the saved roots
-/// leading into it. A rotation past the anchor is not seen, so its new
-/// clerk's key is missing -- an unknown, never a wrong answer.
-pub fn pinned_targets_keys(name: &str, anchor: &Path) -> Result<Vec<String>, Error> {
+/// [`url_targets_keys`] without the network: the saved roots leading into
+/// the anchor, the anchor, and the roots a refresh walked past it and kept
+/// ([`trust_state::roots_after`]). A rotation no refresh has seen yet is
+/// missing, so its new clerk's key is -- an unknown, never a wrong answer.
+pub fn pinned_targets_keys(name: &str, url: &str, anchor: &Path) -> Result<Vec<String>, Error> {
     let start = std::fs::read(anchor).map_err(|source| Error::Io {
         path: anchor.to_path_buf(),
         source,
     })?;
-    let version = pkg_tuf::verify_root(&start, None)
-        .map_err(|e| Error::Repo(format!("{name}: anchor {} does not verify: {e}", anchor.display())))?
-        .version;
-    let mut chain = saved_roots(anchor, version);
+    let pinned = pkg_tuf::verify_root(&start, None)
+        .map_err(|e| Error::Repo(format!("{name}: anchor {} does not verify: {e}", anchor.display())))?;
+    let newer = kept_roots(url, &trust_state::Anchor::new(anchor, &start), &pinned);
+    let mut chain = saved_roots(anchor, pinned.version);
     chain.push(start.clone());
-    keys_of(name, &chain).or_else(|_| keys_of(name, &[start]))
+    chain.extend(newer.iter().cloned());
+    keys_of(name, &chain)
+        .or_else(|_| keys_of(name, &[&[start.clone()][..], &newer].concat()))
+        .or_else(|_| keys_of(name, &[start]))
+}
+
+/// The kept roots past `pinned` that verify hop by hop from it, up to the
+/// first that does not. A root at the version the floor records must also
+/// carry the digest recorded there, so a fork signed by a retired root key
+/// is cut off where the client itself would refuse it.
+fn kept_roots(url: &str, anchor: &trust_state::Anchor, pinned: &pkg_tuf::Root) -> Vec<Vec<u8>> {
+    let floor = trust_state::root_digest(url, anchor);
+    let mut prev = pinned.clone();
+    let mut out = Vec::new();
+    for bytes in trust_state::roots_after(url, anchor, pinned.version) {
+        let Ok(root) = pkg_tuf::verify_root(&bytes, Some(&prev)) else { break };
+        if let Some((v, want)) = &floor {
+            let digest = pkg_fetch_blob::tuf_client::root_digest(&bytes).ok();
+            if root.version == *v && digest.as_ref() != Some(want) {
+                break;
+            }
+        }
+        out.push(bytes);
+        prev = root;
+    }
+    out
 }
 
 /// Where `pkg repo add` keeps the roots older than `anchor` that it
@@ -207,23 +234,110 @@ mod tests {
 
     #[test]
     fn a_pinned_chain_is_read_from_disk_alone() {
+        let _g = trust_state::test_guard();
         let chain = rotated();
         let tmp = tempfile::tempdir().unwrap();
+        trust_state::set_root(&tmp.path().join("state"));
         let anchor = tmp.path().join("r.root.json");
         std::fs::write(&anchor, &chain[2]).unwrap();
         // Only the anchor: its own clerk, no earlier one.
-        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), vec![hex(4)]);
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), vec![hex(4)]);
         let saved = saved_roots_dir(&anchor);
         std::fs::create_dir_all(&saved).unwrap();
         std::fs::write(saved.join("1.root.json"), &chain[0]).unwrap();
         std::fs::write(saved.join("2.root.json"), &chain[1]).unwrap();
         let mut want = vec![hex(1), hex(3), hex(4)];
         want.sort();
-        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), want);
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), want);
         // Saved roots that do not lead in fall back to the anchor alone.
         std::fs::write(saved.join("2.root.json"), &chain[0]).unwrap();
-        assert_eq!(pinned_targets_keys("R", &anchor).unwrap(), vec![hex(4)]);
-        assert!(pinned_targets_keys("R", &tmp.path().join("missing.root.json")).is_err());
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), vec![hex(4)]);
+        assert!(pinned_targets_keys("R", URL, &tmp.path().join("missing.root.json")).is_err());
+    }
+
+    const URL: &str = "https://repo.example/R";
+
+    /// A refresh walked v2 and v3 past a v1 anchor and kept them: the SBOM's
+    /// offline lookup now sees the clerks they enrolled.
+    #[test]
+    fn roots_a_refresh_kept_past_the_anchor_are_read_offline() {
+        let _g = trust_state::test_guard();
+        let chain = rotated();
+        let tmp = tempfile::tempdir().unwrap();
+        trust_state::set_root(&tmp.path().join("state"));
+        let anchor = tmp.path().join("r.root.json");
+        std::fs::write(&anchor, &chain[0]).unwrap();
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), vec![hex(1)]);
+        let a = trust_state::Anchor::new(&anchor, &chain[0]);
+        trust_state::record_roots(URL, &a, &chain[1..]);
+        let all = sorted(vec![hex(1), hex(3), hex(4)]);
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), all);
+        // Kept for another URL is another repo's chain.
+        assert_eq!(pinned_targets_keys("R", "https://other/R", &anchor).unwrap(), vec![hex(1)]);
+    }
+
+    /// Whoever can write the state root can plant a root file; it counts
+    /// only if the root before it signed it.
+    #[test]
+    fn a_planted_root_past_the_anchor_adds_no_key() {
+        let _g = trust_state::test_guard();
+        let chain = rotated();
+        let tmp = tempfile::tempdir().unwrap();
+        trust_state::set_root(&tmp.path().join("state"));
+        let anchor = tmp.path().join("r.root.json");
+        std::fs::write(&anchor, &chain[0]).unwrap();
+        let a = trust_state::Anchor::new(&anchor, &chain[0]);
+        trust_state::record_roots(URL, &a, &chain[1..2]);
+        assert_eq!(trust_state::roots_after(URL, &a, 1), chain[1..2]);
+        let kept = tmp.path().join("state/trust").read_dir().unwrap().flatten()
+            .find(|e| e.path().extension().is_some_and(|x| x == "roots"))
+            .unwrap()
+            .path();
+        let rogue = signer(9);
+        std::fs::write(kept.join("3.root.json"), root(3, &rogue, &rogue, &[&rogue])).unwrap();
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), sorted(vec![hex(1), hex(3)]));
+        // Nor does one that skips a version.
+        std::fs::remove_file(kept.join("3.root.json")).unwrap();
+        std::fs::write(kept.join("3.root.json"), &chain[1]).unwrap();
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), sorted(vec![hex(1), hex(3)]));
+    }
+
+    /// A kept root at the floor's version must be the root the floor
+    /// recorded: a fork there is cut off with everything after it.
+    #[test]
+    fn a_kept_root_off_the_recorded_digest_is_cut_off() {
+        let _g = trust_state::test_guard();
+        let chain = rotated();
+        let tmp = tempfile::tempdir().unwrap();
+        trust_state::set_root(&tmp.path().join("state"));
+        let anchor = tmp.path().join("r.root.json");
+        std::fs::write(&anchor, &chain[0]).unwrap();
+        let a = trust_state::Anchor::new(&anchor, &chain[0]);
+        trust_state::record_roots(URL, &a, &chain[1..]);
+        let floor = pkg_fetch_blob::TrustedVersions { root: 2, timestamp: 1, snapshot: 1, targets: 1 };
+        trust_state::record(URL, &a, floor, None, Some("ff".repeat(32)));
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), vec![hex(1)]);
+        let right = pkg_fetch_blob::tuf_client::root_digest(&chain[1]).unwrap();
+        trust_state::record(URL, &a, floor, None, Some(right));
+        let all = sorted(vec![hex(1), hex(3), hex(4)]);
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), all);
+    }
+
+    /// Saved roots before the anchor that do not lead into it are dropped
+    /// without losing the kept roots after it.
+    #[test]
+    fn bad_saved_roots_before_the_anchor_keep_the_ones_after_it() {
+        let _g = trust_state::test_guard();
+        let chain = rotated();
+        let tmp = tempfile::tempdir().unwrap();
+        trust_state::set_root(&tmp.path().join("state"));
+        let anchor = tmp.path().join("r.root.json");
+        std::fs::write(&anchor, &chain[1]).unwrap();
+        let saved = saved_roots_dir(&anchor);
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join("1.root.json"), &chain[2]).unwrap();
+        trust_state::record_roots(URL, &trust_state::Anchor::new(&anchor, &chain[1]), &chain[2..]);
+        assert_eq!(pinned_targets_keys("R", URL, &anchor).unwrap(), sorted(vec![hex(3), hex(4)]));
     }
 
     #[test]

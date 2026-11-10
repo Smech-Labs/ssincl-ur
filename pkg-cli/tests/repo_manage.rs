@@ -1441,3 +1441,66 @@ fn list_trust_reports_a_floor_and_every_failure_on_its_own_row() {
     assert!(by("Common")["current"]["error"].as_str().unwrap().contains("2.root.json"));
     assert_eq!(by("Local")["seen_root_version"], serde_json::Value::Null);
 }
+
+/// A clerk enrolled by a rotation past the pinned anchor: once any command
+/// has refreshed the repo and walked to it, the offline SBOM lookup credits
+/// that clerk's packages to the repo instead of reading NOASSERTION.
+#[test]
+fn a_clerk_enrolled_past_the_anchor_is_credited_once_a_refresh_walked_to_it() {
+    use pkg_tuf::RoleName;
+    let tmp = tempfile::tempdir().unwrap();
+    let serve_root = tmp.path().join("srv");
+    let repo_root = serve_root.join("Common");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let online = support::RepoKey::fresh();
+    let content = b"#!/bin/sh\necho hi\n";
+    let m = support::manifest_with_one_file("hi", "1.0.0", "/usr/bin/hi", content);
+    let (m, bytes) = support::build_payload(m, "/usr/bin/hi", content);
+    let items = [support::publish_item(&m, &bytes)];
+    let pins = PinSet { current: support::current_of(&items), ..Default::default() };
+    support::publish_pinned(&repo_root, &items, pins, &online);
+    let fx = serve(tmp, serve_root);
+    assert!(fx.add("Common").status.success());
+
+    let clerk_key = pkg_sign::PrivateKey::from_bytes([42; 32]);
+    let clerk = pkg_tuf::Signer::new(clerk_key.clone()).unwrap();
+    let offline = fresh_signer();
+    let v1 = std::fs::read(repo_root.join("metadata/1.root.json")).unwrap();
+    let mut r = pkg_tuf::verify_root(&v1, None).unwrap();
+    r.version = 2;
+    r.keys.clear();
+    r.roles.clear();
+    pkg_tuf::enroll(&mut r, RoleName::Root, &offline).unwrap();
+    for role in [RoleName::Targets, RoleName::Snapshot, RoleName::Timestamp] {
+        pkg_tuf::enroll(&mut r, role, &clerk).unwrap();
+    }
+    let v2 = online.tuf.cosign(offline.sign_role(r).unwrap()).unwrap().to_json_bytes().unwrap();
+    repo_server::Repo::open(&repo_root).unwrap().install_root(&v2, &clerk).unwrap();
+
+    let mut installed = support::manifest_with_one_file("new", "1.0.0", "/usr/bin/new", b"x");
+    installed.signature.public_key = pkg_sign::encode_pubkey(&clerk_key.public_key());
+    installed.signature.value = pkg_sign::sign(&clerk_key, &installed).to_hex();
+    support::seed_installed(&fx.state_root(), &[installed]);
+    let supplier = |fx: &Fixture| {
+        let out = fx.pkg(&["sbom"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let v = json(&out);
+        let p = v["packages"].as_array().unwrap().iter().find(|p| {
+            p["name"].as_str().is_some_and(|n| n.starts_with("new/"))
+        });
+        p.unwrap()["supplier"].as_str().unwrap().to_string()
+    };
+    assert_eq!(supplier(&fx), "NOASSERTION", "no refresh has seen v2 yet");
+
+    let out = fx.pkg(&["list", "--all"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let kept: Vec<_> = std::fs::read_dir(fx.state_root().join("trust"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "roots"))
+        .map(|e| e.path().join("2.root.json"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), v2, "kept as served");
+    assert_eq!(supplier(&fx), format!("Organization: {}", fx.url("Common")));
+}
