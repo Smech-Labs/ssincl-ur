@@ -140,7 +140,15 @@ impl World {
     }
 
     fn rollback(&self, to: Option<u64>, transient: bool) -> Result<(), pkg_cli::cmd::Error> {
-        let args = RollbackArgs { to, transient, dry_run: false, force: false, trust: Default::default() };
+        let args = RollbackArgs {
+            to,
+            transient,
+            dry_run: false,
+            force: false,
+            trust: Default::default(),
+            no_verify: false,
+            pin_only: None,
+        };
         pkg_cli::cmd::rollback::run_at(&self.ctx(), args, &self.rootfs, &self.proc_dir)
     }
 

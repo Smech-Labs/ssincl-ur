@@ -121,6 +121,11 @@ fn libfloor(version: &str, lib: &[u8]) -> Vec<PublishItem> {
     ]
 }
 
+/// An unrelated package, so a bare upgrade moves more than pkg.
+fn other(version: &str) -> PublishItem {
+    item("other", "data", version, "/usr/share/other/VERSION", version.as_bytes(), &[], &[])
+}
+
 fn pins(names: &[(&str, &str)]) -> PinSet {
     PinSet {
         current: names.iter().map(|(n, v)| (n.to_string(), Nvr { version: v.to_string(), release: 1 })).collect(),
@@ -147,7 +152,8 @@ fn world() -> World {
     let key = RepoKey::fresh();
     let mut v1 = libfloor("1", &art.lib1);
     v1.push(item("pkg", "bin", "1.0.0", "/usr/bin/pkg", &art.real_pkg, &[], &[]));
-    publish_pinned(&repo, &v1, pins(&[("pkg", "1.0.0"), ("libfloor", "1")]), &key);
+    v1.push(other("1"));
+    publish_pinned(&repo, &v1, pins(&[("pkg", "1.0.0"), ("libfloor", "1"), ("other", "1")]), &key);
     let server = StaticServer::new(repo.clone());
 
     let root = tmp.path().join("root");
@@ -168,7 +174,7 @@ fn world() -> World {
     // The bootstrap: the real pkg, from outside, installs itself and libfloor.
     std::fs::copy(tmp.path().join("pkg"), root.join("usr/bin/pkg")).unwrap();
     let w = World { _tmp: tmp, repo, root, key, art, _server: server };
-    let out = w.pkg(&["--yes", "install", "pkg", "libfloor"]);
+    let out = w.pkg(&["--yes", "install", "pkg", "libfloor", "other"]);
     assert!(out.status.success(), "bootstrap install: {}", text(&out));
     assert_eq!(w.installed("pkg", "bin"), "1.0.0");
     assert_eq!(w.installed("libfloor", "lib"), "1");
@@ -239,6 +245,20 @@ impl World {
         std::fs::read(self.root.join("usr/bin/pkg")).unwrap()
     }
 
+    /// Every name any pins file holds.
+    fn pinned_names(&self) -> Vec<String> {
+        let dir = self.root.join("etc/pkg/pins.d");
+        let mut out = Vec::new();
+        for f in self.rollback_pins() {
+            let doc: toml::Value = toml::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap();
+            for p in doc.get("pin").and_then(|p| p.as_array()).into_iter().flatten() {
+                out.push(p["name"].as_str().unwrap().to_string());
+            }
+        }
+        out.sort();
+        out
+    }
+
     fn rollback_pins(&self) -> Vec<String> {
         let dir = self.root.join("etc/pkg/pins.d");
         let mut out: Vec<String> = std::fs::read_dir(&dir)
@@ -271,7 +291,7 @@ fn upgrading_pkg_moves_the_library_it_was_built_against() {
         &[(Capability::soname("libfloor.so.1"), String::new())],
         &[],
     ));
-    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "2")]);
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "2"), ("other", "1")]);
 
     let out = w.pkg(&["--yes", "upgrade", "pkg"]);
     assert!(out.status.success(), "{}", text(&out));
@@ -298,6 +318,7 @@ fn assert_undone(w: &World, out: &Output) {
     let ran = w.pkg(&["--version"]);
     assert!(ran.status.success(), "the restored pkg runs: {}", text(&ran));
     assert_eq!(w.rollback_pins().len(), 1, "{:?}", w.rollback_pins());
+    assert_eq!(w.pinned_names(), vec!["pkg".to_string()], "the undo pins pkg alone");
 }
 
 fn publish_pkg2_alone(w: &World) {
@@ -310,7 +331,7 @@ fn publish_pkg2_alone(w: &World) {
         &[(Capability::soname("libfloor.so.1"), String::new())],
         &[],
     )];
-    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "1")]);
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "1"), ("other", "1")]);
 }
 
 #[test]
@@ -327,11 +348,57 @@ fn a_self_upgrade_to_a_pkg_that_cannot_start_is_undone() {
     assert_eq!(w.binary(), w.art.real_pkg);
 }
 
+/// A bare upgrade that also moves an unrelated package is undone whole, but
+/// only pkg is pinned: the next upgrade moves the rest and holds pkg.
 #[test]
 #[ignore]
-fn a_bare_upgrade_to_a_pkg_that_cannot_start_is_undone() {
+fn a_bare_upgrade_to_a_pkg_that_cannot_start_is_undone_and_pins_pkg_alone() {
     let w = world();
-    publish_pkg2_alone(&w);
+    let v2 = [
+        item("pkg", "bin", "2.0.0", "/usr/bin/pkg", &w.art.stub, &[(Capability::soname("libfloor.so.1"), String::new())], &[]),
+        other("2"),
+    ];
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "1"), ("other", "2")]);
     let out = w.pkg(&["--yes", "upgrade"]);
     assert_undone(&w, &out);
+    assert_eq!(w.installed("other", "data"), "1", "the whole transaction was undone");
+
+    let again = w.pkg(&["--yes", "upgrade"]);
+    assert!(again.status.success(), "{}", text(&again));
+    assert_eq!(w.installed("other", "data"), "2", "the unpinned rest moves on");
+    assert_eq!(w.installed("pkg", "bin"), "1.0.0");
+    assert_eq!(w.binary(), w.art.real_pkg);
+}
+
+/// `pkg install pkg=<build>` replaces pkg just as an upgrade does.
+#[test]
+#[ignore]
+fn installing_a_pkg_that_cannot_start_is_undone() {
+    let w = world();
+    publish_pkg2_alone(&w);
+    let out = w.pkg(&["--yes", "install", "pkg=2.0.0"]);
+    assert_undone(&w, &out);
+}
+
+/// Offline, or with the old build gone from the repo, the undo cannot fetch
+/// what it would restore. The binary saved before the transaction goes back,
+/// so pkg still works, and the error says the records name the new build.
+#[test]
+#[ignore]
+fn when_the_undo_cannot_fetch_the_old_build_the_saved_binary_goes_back() {
+    let w = world();
+    let installed = w.root.join("var/lib/pkg/installed/pkg/bin/manifest.toml");
+    let sha = pkg_format::parse(&std::fs::read(&installed).unwrap()).unwrap().payload.sha256;
+    publish_pkg2_alone(&w);
+    let blob = w.repo.join("data").join(&sha[..2]).join(&sha[2..4]).join(&sha);
+    std::fs::remove_file(&blob).unwrap_or_else(|e| panic!("{}: {e}", blob.display()));
+
+    let out = w.pkg(&["--yes", "upgrade", "pkg"]);
+    let all = text(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("FLOOR_2") && all.contains("failed"), "{all}");
+    assert!(all.contains("was put back directly, so pkg works again"), "{all}");
+    assert_eq!(w.binary(), w.art.real_pkg, "the real pkg is back on disk");
+    assert!(w.pkg(&["--version"]).status.success());
+    assert_eq!(w.installed("pkg", "bin"), "2.0.0", "the records still name the new build, as the error says");
 }

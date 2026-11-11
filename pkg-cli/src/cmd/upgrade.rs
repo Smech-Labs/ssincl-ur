@@ -219,6 +219,9 @@ pub(crate) struct ApplyRun<'a> {
     /// Names a plan must not install, upgrade or remove: what a self-upgrade
     /// cannot read. Refused outright, `--force` or not.
     pub untouchable: std::collections::BTreeMap<String, u32>,
+    /// Whether a transaction replacing `/usr/bin/pkg` must prove the new one
+    /// runs ([`PkgSwap`]). Off only for the undo of one that did not.
+    pub verify_pkg: bool,
 }
 
 impl Default for ApplyRun<'_> {
@@ -240,6 +243,7 @@ impl Default for ApplyRun<'_> {
             context: None,
             op: crate::common::confirm::Op::Upgrade,
             untouchable: Default::default(),
+            verify_pkg: true,
         }
     }
 }
@@ -367,9 +371,7 @@ pub(crate) fn apply_goals_with(
         Some(s) => s,
         None => store,
     };
-    let replaces_pkg = run.kind != "rollback"
-        && run.rootfs == std::path::Path::new("/")
-        && planned_builds(&plan).any(|s| s.id.name == "pkg" && s.id.subpkg == "bin");
+    let swap = if run.verify_pkg { PkgSwap::prepare(ctx, &run.rootfs, &plan)? } else { None };
     let mut engine = open_engine(ctx, repo_idx, manifests, store, run)?;
     let mut options = pkg_install::ApplyOptions {
         before_commit: run.before_commit.take(),
@@ -394,12 +396,8 @@ pub(crate) fn apply_goals_with(
     println!("{}", super::install::render_result_with(&result, ctx.json, &after));
     crate::common::triggers::report(&result.triggers_run);
     crate::common::history::after_commit(ctx, &result);
-    // This process is the old pkg, still running from the inode it started
-    // from; once the new binary fails to start, nothing else can undo this.
-    if replaces_pkg {
-        if let Err(why) = pkg_runs(&run.rootfs) {
-            return Err(undo_unrunnable_pkg(ctx, result.seq, run, &why));
-        }
+    if let Some(swap) = swap {
+        swap.verify(ctx, result.seq, &run.rootfs, &run.proc_dir)?;
     }
     // Only reached on a committed transaction: a dry run returned above, and a
     // failed apply short-circuited on `?`, leaving the staged bytes for the
@@ -408,7 +406,129 @@ pub(crate) fn apply_goals_with(
     refused.map_or(Ok(()), Err)
 }
 
-/// Run `<rootfs>/usr/bin/pkg --version`; `Err` says how it failed.
+/// A transaction that replaces `/usr/bin/pkg` on the live system, guarded.
+/// The outgoing binary is copied aside first; after the commit the new one
+/// has to run and read this system's records, or the transaction is undone by
+/// this process -- the old pkg, still running from the inode it started from,
+/// and once the new binary fails to start the only thing that can.
+pub(crate) struct PkgSwap {
+    backup: std::path::PathBuf,
+}
+
+impl PkgSwap {
+    /// `Some` when `plan` installs or replaces `pkg/bin` on `/`. Another root
+    /// cannot run its own binaries without being entered.
+    pub(crate) fn prepare(ctx: &Ctx, rootfs: &std::path::Path, plan: &pkg_install::Plan) -> Result<Option<Self>, Error> {
+        if rootfs != std::path::Path::new("/")
+            || !planned_builds(plan).any(|s| s.id.name == "pkg" && s.id.subpkg == "bin")
+        {
+            return Ok(None);
+        }
+        let bin = rootfs.join("usr/bin/pkg");
+        let backup = ctx.state_root.join("pkg.previous");
+        if bin.exists() {
+            std::fs::copy(&bin, &backup).map_err(|source| Error::Io { path: backup.clone(), source })?;
+        }
+        Ok(Some(Self { backup }))
+    }
+
+    /// After the commit: `Ok` when the new pkg runs; else undo and say how it went.
+    pub(crate) fn verify(
+        self,
+        ctx: &Ctx,
+        seq: Option<u64>,
+        rootfs: &std::path::Path,
+        proc_dir: &std::path::Path,
+    ) -> Result<(), Error> {
+        match pkg_runs(rootfs) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&self.backup);
+                Ok(())
+            }
+            Err(why) => Err(self.undo(ctx, seq, rootfs, proc_dir, &why)),
+        }
+    }
+
+    /// Undo transaction `seq` as `pkg rollback` would, pinning pkg alone so
+    /// the next upgrade does not repeat it while everything else stays free to
+    /// move. If that cannot be done -- no network, the old build evicted --
+    /// put the saved binary back directly, so a working pkg remains.
+    fn undo(&self, ctx: &Ctx, seq: Option<u64>, rootfs: &std::path::Path, proc_dir: &std::path::Path, why: &str) -> Error {
+        crate::common::progress::eprint_line(format_args!(
+            "the new pkg does not run ({why}); undoing transaction #{}",
+            seq.map_or("?".to_string(), |n| n.to_string())
+        ));
+        let Some(seq) = seq else {
+            return self.restore(rootfs, why, "the transaction recorded no number to undo");
+        };
+        // The operator already said yes to the transaction this undoes.
+        let undo_ctx = Ctx { assume_yes: true, ..ctx.clone() };
+        crate::common::HUSH_HISTORY_NOTES.store(true, std::sync::atomic::Ordering::Relaxed);
+        let args = crate::cli::RollbackArgs {
+            to: Some(seq - 1),
+            transient: false,
+            dry_run: false,
+            force: false,
+            trust: Default::default(),
+            no_verify: true,
+            pin_only: Some(vec!["pkg".to_string()]),
+        };
+        match super::rollback::run_at(&undo_ctx, args, rootfs, proc_dir) {
+            Err(e) => self.restore(rootfs, why, &format!("undoing transaction #{seq} failed: {e}")),
+            Ok(()) => match pkg_runs(rootfs) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&self.backup);
+                    Error::Install(format!(
+                        "the new pkg does not run ({why}); transaction #{seq} was undone and pkg is pinned \
+                         at its previous build (`pkg pin` shows it; `sudo pkg unpin pkg` once a fixed build is published)"
+                    ))
+                }
+                Err(again) => self.restore(
+                    rootfs,
+                    why,
+                    &format!("transaction #{seq} was undone, but the restored pkg does not run either ({again})"),
+                ),
+            },
+        }
+    }
+
+    /// Put the binary saved before the transaction back over `/usr/bin/pkg`.
+    fn restore(&self, rootfs: &std::path::Path, why: &str, what_failed: &str) -> Error {
+        let fail = |more: String| {
+            Error::Install(format!("the new pkg does not run ({why}); {what_failed}; {more}; reinstall pkg by hand"))
+        };
+        if !self.backup.exists() {
+            return fail("there is no copy of the previous pkg to put back".into());
+        }
+        let bin = rootfs.join("usr/bin/pkg");
+        let tmp = rootfs.join("usr/bin/.pkg.restore");
+        let put_back = std::fs::copy(&self.backup, &tmp)
+            .and_then(|_| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|_| std::fs::rename(&tmp, &bin));
+        if let Err(e) = put_back {
+            return fail(format!("putting the previous binary back failed ({e})"));
+        }
+        match pkg_runs(rootfs) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&self.backup);
+                Error::Install(format!(
+                    "the new pkg does not run ({why}); {what_failed}. The previous /usr/bin/pkg was put back \
+                     directly, so pkg works again, but its records still name the new build: run \
+                     `sudo pkg rollback` once the repos are reachable"
+                ))
+            }
+            Err(e) => fail(format!("the previous binary put back does not run either ({e})")),
+        }
+    }
+}
+
+/// Run `<rootfs>/usr/bin/pkg history`: it starts, reads the configuration and
+/// opens the installed state, read-only and offline. `--version` alone would
+/// pass a pkg too old to read records a newer one wrote. `Err` says how it
+/// failed.
 fn pkg_runs(rootfs: &std::path::Path) -> Result<(), String> {
     pkg_runs_within(rootfs, PKG_RUNS_TIMEOUT)
 }
@@ -417,7 +537,7 @@ fn pkg_runs_within(rootfs: &std::path::Path, timeout: std::time::Duration) -> Re
     use std::io::Read;
     let bin = rootfs.join("usr/bin/pkg");
     let mut child = std::process::Command::new(&bin)
-        .arg("--version")
+        .arg("history")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -431,7 +551,7 @@ fn pkg_runs_within(rootfs: &std::path::Path, timeout: std::time::Duration) -> Re
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("no answer to --version in {}s", timeout.as_secs()));
+            return Err(format!("no answer in {}s", timeout.as_secs()));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
@@ -450,43 +570,6 @@ fn pkg_runs_within(rootfs: &std::path::Path, timeout: std::time::Duration) -> Re
 }
 
 const PKG_RUNS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Undo transaction `seq` from this still-running process, as `pkg rollback`
-/// would, and say what happened. The rollback pins what it restores, so the
-/// next upgrade does not repeat the attempt.
-fn undo_unrunnable_pkg(ctx: &Ctx, seq: Option<u64>, run: &ApplyRun<'_>, why: &str) -> Error {
-    let Some(seq) = seq else {
-        return Error::Install(format!("the new pkg does not run ({why}), and the transaction recorded no number to undo; reinstall pkg by hand"));
-    };
-    crate::common::progress::eprint_line(format_args!(
-        "the new pkg does not run ({why}); undoing transaction #{seq}"
-    ));
-    // The operator already said yes to the transaction this undoes.
-    let undo_ctx = Ctx { assume_yes: true, ..ctx.clone() };
-    crate::common::HUSH_HISTORY_NOTES.store(true, std::sync::atomic::Ordering::Relaxed);
-    let args = crate::cli::RollbackArgs {
-        to: Some(seq - 1),
-        transient: false,
-        dry_run: false,
-        force: false,
-        trust: Default::default(),
-    };
-    match super::rollback::run_at(&undo_ctx, args, &run.rootfs, &run.proc_dir) {
-        Err(e) => Error::Install(format!(
-            "the new pkg does not run ({why}), and undoing transaction #{seq} failed: {e}; reinstall pkg by hand"
-        )),
-        Ok(()) => match pkg_runs(&run.rootfs) {
-            Ok(()) => Error::Install(format!(
-                "the new pkg does not run ({why}); transaction #{seq} was undone and the restored \
-                 packages are pinned at their previous builds (`pkg pin` lists them; `pkg unpin` once a fixed build is published)"
-            )),
-            Err(again) => Error::Install(format!(
-                "the new pkg does not run ({why}); transaction #{seq} was undone, but the restored pkg \
-                 does not run either ({again}); reinstall pkg by hand"
-            )),
-        },
-    }
-}
 
 /// What the line under a running transaction says it is applying.
 fn applying(op: crate::common::confirm::Op) -> &'static str {
@@ -566,7 +649,17 @@ pub(crate) fn upgrade_goals(
         let (mut ids, notes) = crate::common::sets::select_installed(&installed, names, Some(chain), refuse)?;
         skipped.extend(notes);
         if crate::common::is_self_upgrade(names) {
-            for name in runtime_closure_names(chain, &ids)? {
+            let closure = runtime_closure_names(chain, &ids)?;
+            // Held, such a name would let pkg move without what it runs on.
+            if let Some((name, schema)) = closure.iter().find_map(|n| chain.needs_schema(n).map(|s| (n, s))) {
+                return Err(Error::Resolve(format!(
+                    "pkg runs on {name}, which the repos publish in manifest schema {schema}, newer than this \
+                     pkg reads (up to {}); upgrading pkg without it could leave pkg unable to start, so \
+                     nothing was changed. Install a newer pkg by hand",
+                    pkg_format::SCHEMA
+                )));
+            }
+            for name in closure {
                 for id in installed.iter().filter(|id| id.name == name) {
                     if !ids.contains(id) {
                         ids.push(id.clone());
@@ -872,7 +965,7 @@ mod tests {
         let hung = fake_pkg("exec sleep 30");
         assert_eq!(
             pkg_runs_within(hung.path(), std::time::Duration::from_millis(200)),
-            Err("no answer to --version in 0s".into())
+            Err("no answer in 0s".into())
         );
         let missing = tempfile::tempdir().unwrap();
         assert!(pkg_runs(missing.path()).unwrap_err().contains("usr/bin/pkg"));
@@ -933,6 +1026,75 @@ mod tests {
         };
         assert_eq!(converged(&["pkg"]), vec!["libx/data", "libx/lib", "pkg/bin"]);
         assert_eq!(converged(&["other"]), vec!["other/bin"], "only a self-upgrade widens");
+    }
+
+    // pkg needs libx, and some of libx is in a schema this pkg cannot read:
+    // the self-upgrade refuses rather than moving pkg without libx.
+    #[test]
+    fn a_self_upgrade_refuses_when_its_runtime_closure_holds_a_newer_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pkg1 = manifest("pkg", "bin", "1", &"a1".repeat(32));
+        pkg1.deps.requires.insert(pkg_format::Capability::soname("libx.so.1"), String::new());
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(pkg1).unwrap();
+        tx.commit().unwrap();
+
+        let mut pkg2 = manifest("pkg", "bin", "2", &"d1".repeat(32));
+        pkg2.deps.requires.insert(pkg_format::Capability::soname("libx.so.1"), String::new());
+        let mut libx_lib = manifest("libx", "lib", "2", &"e1".repeat(32));
+        libx_lib.deps.provides.insert(pkg_format::Capability::soname("libx.so.1"), Default::default());
+        let pins = [("pkg", "2"), ("libx", "2")].iter().map(|(n, v)| (n.to_string(), (v.to_string(), 1))).collect();
+        let mut incomplete = crate::common::chain::Incomplete::new();
+        incomplete.insert("libx".to_string(), Some(pkg_format::SCHEMA + 1));
+        let chain = crate::common::chain::RepoChain::new(vec![crate::common::chain::ChainRepo {
+            name: "Common".into(),
+            index: pkg_resolve::RepoIndex::from_manifests(vec![pkg2, libx_lib]),
+            pins,
+            sets: Default::default(),
+            stream: None,
+            incomplete,
+        }]);
+        let err = upgrade_goals(&chain, &state, &["pkg".to_string()], &[], "").err().expect("refused").to_string();
+        assert!(err.contains("pkg runs on libx") && err.contains("nothing was changed"), "{err}");
+    }
+
+    fn swap_in(root: &std::path::Path, backup: &str) -> PkgSwap {
+        let p = root.join("pkg.previous");
+        std::fs::write(&p, format!("#!/bin/sh\n{backup}\n")).unwrap();
+        PkgSwap { backup: p }
+    }
+
+    // When the undo cannot run -- offline, the old build evicted -- the binary
+    // saved before the transaction goes back, so a working pkg remains.
+    #[test]
+    fn a_failed_undo_puts_the_saved_binary_back() {
+        let root = fake_pkg("exit 1");
+        let swap = swap_in(root.path(), "exit 0");
+        let err = swap.restore(root.path(), "exit 1: broken", "undoing transaction #4 failed: offline").to_string();
+        assert!(err.contains("was put back directly, so pkg works again") && err.contains("sudo pkg rollback"), "{err}");
+        assert_eq!(pkg_runs(root.path()), Ok(()), "the saved binary is in place and runs");
+        assert!(!root.path().join("pkg.previous").exists(), "and the copy is gone");
+        assert!(!root.path().join("usr/bin/.pkg.restore").exists());
+    }
+
+    #[test]
+    fn with_no_saved_binary_or_a_broken_one_the_error_says_so() {
+        let root = fake_pkg("exit 1");
+        let none = PkgSwap { backup: root.path().join("pkg.previous") };
+        assert!(none.restore(root.path(), "w", "f").to_string().contains("there is no copy of the previous pkg to put back"));
+        let bad = swap_in(root.path(), "exit 2");
+        let err = bad.restore(root.path(), "w", "f").to_string();
+        assert!(err.contains("the previous binary put back does not run either") && err.contains("reinstall pkg by hand"), "{err}");
+    }
+
+    #[test]
+    fn a_new_pkg_that_runs_drops_the_saved_copy() {
+        let root = fake_pkg("exit 0");
+        let swap = swap_in(root.path(), "exit 0");
+        let ctx = Ctx::for_test(root.path());
+        swap.verify(&ctx, Some(3), root.path(), std::path::Path::new("/proc")).unwrap();
+        assert!(!root.path().join("pkg.previous").exists());
     }
 
     #[test]

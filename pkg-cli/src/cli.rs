@@ -737,6 +737,13 @@ pub struct RollbackArgs {
     pub force: bool,
     #[command(flatten)]
     pub trust: RunTrustArgs,
+    /// Set by the in-process undo of a pkg that does not run: the restored
+    /// pkg is not checked again, so a broken one cannot loop.
+    #[arg(skip)]
+    pub no_verify: bool,
+    /// Pin only these names (the undo pins pkg alone), not every name moved.
+    #[arg(skip)]
+    pub pin_only: Option<Vec<String>>,
 }
 
 /// Keys a manifest may be signed with for this one run, beyond those its

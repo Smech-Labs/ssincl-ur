@@ -127,28 +127,6 @@ differently. The difference matters.
     would change any of those packages, or if `pkg` itself is one of them.
     Then run the upgrade again. See *docs/design/manifest-schema.md*.
 
-# UPGRADING PKG ITSELF
-
-`pkg upgrade pkg` converges more than `pkg`. It also moves every installed
-package in the pinned `pkg`'s runtime dependency closure onto its pin, whole
-packages, subpackages and all. A `pkg` built against a newer C library than
-this system has needs that library moved with it, and nothing in its
-requirements would say so.
-
-Any upgrade that replaces `/usr/bin/pkg` then runs the new binary once, with
-`--version`, before calling itself done. If it does not run, the transaction is
-undone on the spot, the restored packages are pinned, and the command fails
-with what the new binary printed:
-
-    the new pkg does not run (exit 1: /usr/bin/pkg: version `GLIBC_2.45' not found ...); undoing transaction #42
-    ...
-    error: install: the new pkg does not run (...); transaction #42 was undone and the
-    restored packages are pinned at their previous builds (`pkg pin` lists them; `pkg
-    unpin` once a fixed build is published)
-
-The check only runs on a live system (`/`), never inside a root `pkg` is
-composing.
-
 **A name a local pin holds stays at its pin.**
 :   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
     name where it is and tells you, with both builds and the pins file:
@@ -157,6 +135,36 @@ composing.
 
     `--force` doesn't get past a pin. Release it with `pkg unpin` first; see
     pkg-pin(1).
+
+# UPGRADING PKG ITSELF
+
+`pkg upgrade pkg` converges more than `pkg`. It also moves every installed
+package in the pinned `pkg`'s runtime dependency closure onto its pin, whole
+packages, subpackages and all. A `pkg` built against a newer C library than
+this system has needs that library moved with it, and nothing in its
+requirements would say so. If anything in that closure is published in a
+manifest schema this `pkg` can't read, it refuses instead of moving `pkg`
+without it.
+
+Anything that replaces `/usr/bin/pkg` -- an upgrade, `pkg install
+pkg=`*build*, a rollback -- copies the old binary aside first, then runs the
+new one once with `history` before calling itself done. That starts it, reads
+the configuration and opens the installed records. If it fails, the
+transaction is undone on the spot, `pkg` alone is pinned at its previous
+build, and the command fails with what the new binary printed:
+
+    the new pkg does not run (exit 1: /usr/bin/pkg: version `GLIBC_2.45' not found ...); undoing transaction #42
+    ...
+    error: install: the new pkg does not run (...); transaction #42 was undone and pkg is pinned
+    at its previous build (`pkg pin` shows it; `sudo pkg unpin pkg` once a fixed build is published)
+
+When the undo can't fetch what it would restore -- no network, or the repo no
+longer serves the old build -- the saved binary is put back directly instead.
+`pkg` works again, but its records still name the new build until you run
+`sudo pkg rollback` with the repos reachable; the error says so.
+
+The check only runs on a live system (`/`), never inside a root `pkg` is
+composing.
 
 # CONVERGING ONTO A BUILD
 

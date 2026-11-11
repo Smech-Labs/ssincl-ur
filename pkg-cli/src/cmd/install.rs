@@ -125,6 +125,7 @@ pub fn run_at(
         Some(s) => s,
         None => &*store,
     };
+    let swap = super::upgrade::PkgSwap::prepare(ctx, rootfs, &plan)?;
     let mut engine = pkg_install::Engine::open_full(
         &ctx.state_root,
         &repo_idx,
@@ -147,6 +148,9 @@ pub fn run_at(
     println!("{}", render_result(&result, ctx.json));
     crate::common::triggers::report(&result.triggers_run);
     crate::common::history::after_commit(ctx, &result);
+    if let Some(swap) = swap {
+        swap.verify(ctx, result.seq, rootfs, proc_dir)?;
+    }
     // install keeps nothing staged: the prefetch's copies are installed now.
     super::upgrade::reclaim_staged_quietly(ctx);
     Ok(())

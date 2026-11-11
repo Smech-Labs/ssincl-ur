@@ -144,6 +144,7 @@ pub fn run_at(
             context: None,
             op: crate::common::confirm::Op::Upgrade,
             untouchable: Default::default(),
+            verify_pkg: true,
         },
     )?;
     if !args.dry_run && !ctx.json {

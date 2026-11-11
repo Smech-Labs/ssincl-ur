@@ -75,7 +75,10 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
     pins.refuse_moves(&located.selected)?;
 
     let goals = goals(&located.selected, &installed);
-    let wanted = pins_for(&target, &pins, local_pins::below_full(&chain));
+    let mut wanted = pins_for(&target, &pins, local_pins::below_full(&chain));
+    if let Some(only) = &args.pin_only {
+        wanted.retain(|p| only.contains(&p.name));
+    }
     let (new_pins, forward) = if args.transient { (Vec::new(), wanted.len()) } else { (wanted, 0) };
     let pinned: Vec<String> = new_pins.iter().map(|p| p.name.clone()).collect();
     if !ctx.json && !args.transient {
@@ -163,6 +166,7 @@ pub fn run_at(ctx: &Ctx, args: RollbackArgs, rootfs: &Path, proc_dir: &Path) -> 
         after_apply: Some(&after),
         context: Some(context),
         op: crate::common::confirm::Op::Rollback,
+        verify_pkg: !args.no_verify,
         ..Default::default()
     };
     let applied = super::upgrade::apply_goals_with(ctx, &located.index, &manifests, &*store, goals, &run);

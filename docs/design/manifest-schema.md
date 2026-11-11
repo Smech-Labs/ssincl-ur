@@ -166,6 +166,11 @@ refuses one too, as a backstop. Only a repo with v1 retired publishes v2 alone,
 and its next roll unpins and removes the v1 earlier rolls left. Retiring v1 is
 a release decision taken once every client reads v2.
 
+A client reads v2 and falls back to v1 when v2 cannot be fetched or decoded:
+a repo still publishing v1 holds nothing above schema 1, so no stub is lost. An
+index that names one manifest twice is not believed, since a duplicate can make
+the count agree while a sibling subpkg goes unnamed and reads as shed.
+
 **Without an index**, a client fetching `pkg-meta` per key applies the same
 line-1 check per manifest, and a too-new manifest becomes the same stub.
 
@@ -214,8 +219,23 @@ it fails with the same refusal `pkg upgrade` gives (exit 1).
 The one exception is the way out: a command scoped to `pkg` itself
 (`pkg upgrade pkg`, `pkg stage-update pkg`). It is refused when `pkg` itself is
 one of the unreadable names, and its plan is refused, `--force` or not, if it
-would install, upgrade or remove any of them. The producer keeps that from
-happening (see "Relation to `min_pkg`").
+would install, upgrade or remove any of them, or if anything in `pkg`'s own
+runtime closure is one of them -- holding it would let `pkg` move without what
+it runs on. The producer keeps that from happening (see "Relation to
+`min_pkg`").
+
+The stop rule reads the configured repos, never the local pins in front of
+them: a name held by a pin in pkg-pins.d(5) whose repo build is unreadable
+still stops the command, and a local pin on `pkg` itself is named as what
+stands in the way rather than hiding that a newer `pkg` is published. The
+refusal names the repos carrying the unreadable packages, so one third-party
+repo holding every update back can be found and parked
+(`pkg repo disable`). `pkg compose` and `pkg bundle create` stop as well: what
+they build is installed somewhere else.
+
+The client's index cache is keyed on the `SCHEMA` and `SCHEMA_MIN` of the
+`pkg` that wrote it, so a `pkg` that reads more never inherits an older one's
+stubs, and one with a higher floor never its below-floor manifests.
 
 **A self-upgrade converges `pkg`'s whole runtime closure, not `pkg` alone.**
 The libraries `pkg` links are bare-soname providers (`libc.so.6`,
@@ -229,17 +249,26 @@ its pin, as a bare upgrade would converge them. Whole names, so a library
 moves with its `data` and `bin` siblings rather than tripping their `=`
 requires.
 
-**Any transaction that changes `pkg/bin` proves the new binary runs before it
-counts as done.** After the commit, the process that applied it -- the old
-`pkg`, still running from the inode it was started from -- executes the new
-`/usr/bin/pkg --version`. If that fails, it undoes the transaction in-process,
-as `pkg rollback` would, pins what it restored so the next upgrade does not
-repeat the attempt, and fails naming the error the new binary printed. This
-covers what convergence cannot foresee, such as a producer that published a
-`pkg` against a library build it never published. The staged copies of the
-transaction's payloads are kept until the check passes. Only a live system is
-checked: a transaction into another root (`pkg compose`, a test root) cannot
-run that root's binaries without entering it.
+**Any transaction that installs or replaces `pkg/bin` proves the new binary
+works before it counts as done** -- an upgrade, `pkg install pkg=<build>`, a
+`pkg rollback`, an offline or bundle apply alike. The outgoing `/usr/bin/pkg` is
+copied aside first. After the commit, the process that applied it -- the old
+`pkg`, still running from the inode it was started from -- runs the new
+`/usr/bin/pkg history`, which starts the binary, reads the configuration and
+opens the installed records read-only. `--version` alone would pass a `pkg`
+too old to read records a newer one wrote, which would then lock every later
+command out. If the check fails, the transaction is undone in-process, as
+`pkg rollback` would, and `pkg` alone is pinned at its previous build: the
+next upgrade does not repeat the attempt, and everything else stays free to
+move. If the undo itself cannot run -- no network, the old build evicted
+from the repo -- the saved binary is put back over `/usr/bin/pkg` directly, so
+a working `pkg` remains; its records then still name the new build until a
+`pkg rollback` with the repos reachable, and the error says so. The undo of an
+undo is never checked again, so a broken restore cannot loop. This covers what
+convergence cannot foresee, such as a producer that published a `pkg` against
+a library build it never published. Only a live system is checked: a
+transaction into another root (`pkg compose`, a test root) cannot run that
+root's binaries without entering it.
 
 The automatic self-upgrade, with a re-exec once it has committed, is a later
 change. It waits until every client runs a `pkg` that recognises schemas, so
