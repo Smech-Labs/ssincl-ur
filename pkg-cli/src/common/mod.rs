@@ -265,7 +265,7 @@ pub struct CurrentRepo {
     /// Names the chain publishes in a manifest schema this pkg cannot read
     /// ([`chain::RepoChain::needs_newer_pkg`]); the index holds only part of
     /// each, so none may be installed from it.
-    pub needs_newer: std::collections::BTreeMap<String, u32>,
+    pub needs_newer: NeedsNewer,
 }
 
 /// Like [`repo_index_for`], but also surfaces the packages a pointerless
@@ -296,7 +296,7 @@ pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error>
     Ok(CurrentRepo {
         index: chain.shadowed_index(),
         ambiguous: std::collections::BTreeMap::new(),
-        needs_newer: chain.needs_newer_pkg(),
+        needs_newer: NeedsNewer::of_chain(ctx, &chain),
     })
 }
 
@@ -377,35 +377,99 @@ pub fn build_chain(
         |f| build_chain_inner(ctx, provisional, f),
         |c| c.repos.iter().map(|r| &r.index).collect(),
     )?;
-    if !ctx.json {
-        if let Some(line) = needs_newer_pkg_line(&chain.needs_newer_pkg()) {
-            crate::common::progress::eprint_line(format_args!("{line}"));
-        }
-    }
+    NeedsNewer::of_chain(ctx, &chain).report(ctx.json);
     local_pins::on_top(ctx, chain, facet)
 }
 
-/// Refuse a command that would install or upgrade from the chain while it
-/// publishes anything in a manifest schema this pkg cannot read. Working
-/// around those names would be a partial upgrade: a binary moved onto a
-/// library left behind. Upgrading pkg is the way forward, never a subset.
-pub fn refuse_needs_newer(names: &std::collections::BTreeMap<String, u32>) -> Result<(), Error> {
-    let Some(schema) = names.values().max() else {
-        return Ok(());
-    };
-    let list: Vec<&str> = names.keys().map(String::as_str).collect();
-    Err(Error::Resolve(format!(
-        "{} package(s) in the configured repos are published in a manifest schema newer than this \
-         pkg reads (schema {schema}, this pkg reads up to {}): {}; nothing was changed. \
-         Run: sudo pkg upgrade pkg",
-        names.len(),
-        pkg_format::SCHEMA,
-        list.join(", ")
-    )))
+/// What the chain publishes that this pkg cannot read, and whether a pkg
+/// other than this one is published to read it. Without one, "upgrade pkg"
+/// is advice that goes nowhere, so the wording changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeedsNewer {
+    pub names: std::collections::BTreeMap<String, u32>,
+    pub pkg_published: bool,
 }
 
+impl NeedsNewer {
+    /// From the full chain: `pkg_published` when the chain pins a `pkg/bin`
+    /// whose payload is not the installed one.
+    pub fn of_chain(ctx: &Ctx, chain: &chain::RepoChain) -> Self {
+        let names = chain.needs_newer_pkg();
+        if names.is_empty() {
+            return Self::default();
+        }
+        let pinned = chain.pinned(&pkg_resolve::PackageId::new("pkg", "bin")).map(|m| m.payload.sha256.clone());
+        let installed = pkg_state::open_readonly(&ctx.state_root).ok().and_then(|s| {
+            s.list()
+                .find(|(id, _)| id.name == "pkg" && id.subpkg == "bin")
+                .map(|(_, m)| m.payload.sha256.clone())
+        });
+        Self { names, pkg_published: pinned.is_some() && pinned != installed }
+    }
+
+    fn schema(&self) -> Option<u32> {
+        self.names.values().max().copied()
+    }
+
+    fn list(&self) -> String {
+        self.names.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The one line naming every such package, or nothing when there is none.
+    pub fn line(&self) -> Option<String> {
+        let schema = self.schema()?;
+        let fix = if self.pkg_published {
+            "run: sudo pkg upgrade pkg".to_string()
+        } else {
+            format!("no pkg that reads schema {schema} is published yet")
+        };
+        Some(format!("needs a newer pkg (schema {schema}, this pkg reads {}): {} -- {fix}", pkg_format::SCHEMA, self.list()))
+    }
+
+    /// [`Self::line`] on stderr, once per process: a command that builds the
+    /// chain twice, or undoes a transaction through `pkg rollback`, says it once.
+    pub fn report(&self, json: bool) {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if json {
+            return;
+        }
+        if let Some(line) = self.line() {
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::common::progress::eprint_line(format_args!("{line}"));
+            }
+        }
+    }
+
+    /// Refuse a command that would install or upgrade from the chain while it
+    /// publishes anything this pkg cannot read. Working around those names
+    /// would be a partial upgrade: a binary moved onto a library left behind.
+    /// Upgrading pkg is the way forward, never a subset.
+    pub fn refuse(&self) -> Result<(), Error> {
+        let Some(schema) = self.schema() else {
+            return Ok(());
+        };
+        let fix = if self.pkg_published {
+            "Run: sudo pkg upgrade pkg".to_string()
+        } else {
+            format!("No pkg that reads schema {schema} is published yet, so nothing can be upgraded until one is")
+        };
+        Err(Error::Resolve(format!(
+            "{} package(s) in the configured repos are published in a manifest schema newer than this \
+             pkg reads (schema {schema}, this pkg reads up to {}): {}; nothing was changed. {fix}",
+            self.names.len(),
+            pkg_format::SCHEMA,
+            self.list()
+        )))
+    }
+}
+
+/// Set by an in-process undo: the builds it restores are the ones just
+/// replaced, so which older builds a repo has evicted is not the operator's
+/// concern there.
+pub(crate) static HUSH_HISTORY_NOTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether `names` scope a command to `pkg` itself: the one upgrade allowed
-/// while [`refuse_needs_newer`] refuses the rest.
+/// while [`NeedsNewer::refuse`] refuses the rest.
 pub fn is_self_upgrade(names: &[String]) -> bool {
     !names.is_empty() && names.iter().all(|n| n == "pkg" || n.starts_with("pkg/"))
 }
@@ -423,18 +487,6 @@ pub fn self_upgrade_guard(
         )));
     }
     Ok(chain.needs_newer_pkg())
-}
-
-/// The one line naming every package the chain publishes in a manifest schema
-/// this pkg cannot read, or nothing when there is none.
-pub fn needs_newer_pkg_line(names: &std::collections::BTreeMap<String, u32>) -> Option<String> {
-    let schema = names.values().max()?;
-    let list: Vec<&str> = names.keys().map(String::as_str).collect();
-    Some(format!(
-        "needs a newer pkg (schema {schema}, this pkg reads {}): {} -- run: sudo pkg upgrade pkg",
-        pkg_format::SCHEMA,
-        list.join(", ")
-    ))
 }
 
 /// Build at `facet`, and build again at [`repo::Facet::Full`] if the result
@@ -1382,13 +1434,14 @@ pub fn pin_chain(
     let mut repos = Vec::new();
     for (name, src) in ordered_repo_srcs_cached(ctx, cache)? {
         let p = verbose::phase(format!("pins {name}"));
-        let (map, backed, source) = src_pins(&src, cache, provisional)?;
+        let (map, schemas, backed, source) = src_pins(&src, cache, provisional)?;
         p.done_with(format!("{} pin(s) [{source:?}]", map.len()));
         repos.push(pins::PinnedRepo {
             name,
             pins: map,
             pin_backed: backed,
             source,
+            schemas,
         });
     }
     verbose::log(
@@ -1410,24 +1463,28 @@ pub fn pin_chain(
 pub fn label_pin_chain(ctx: &Ctx) -> Result<pins::PinChain, Error> {
     let mut repos = Vec::new();
     for (name, src) in label_srcs(ctx)? {
-        let (pins, pin_backed, source) = match &src {
+        let (pins, schemas, pin_backed, source) = match &src {
             RepoSrc::Local(_) => src_pins(&src, None, false)?,
             RepoSrc::Remote { url, root } => {
                 parsed_pins(label_target(url, root, repo_server_pins_key())?)
             }
         };
-        repos.push(pins::PinnedRepo { name, pins, pin_backed, source });
+        repos.push(pins::PinnedRepo { name, pins, pin_backed, source, schemas });
     }
     Ok(pins::PinChain::from_repos(repos))
 }
 
-fn parsed_pins(got: Option<(Vec<u8>, pins::PinSource)>) -> (chain::Pins, bool, pins::PinSource) {
+/// A repo's pins as the cheap tier reads them: the map, the schemas its
+/// pins record, whether it published a pin file, and where it came from.
+type SrcPins = (chain::Pins, std::collections::BTreeMap<String, u32>, bool, pins::PinSource);
+
+fn parsed_pins(got: Option<(Vec<u8>, pins::PinSource)>) -> SrcPins {
     match got {
         Some((bytes, source)) => match chain::parse_pins(&bytes) {
-            Some(p) => (p, true, source),
-            None => (chain::Pins::new(), false, source),
+            Some(p) => (p, chain::parse_pin_schemas(&bytes), true, source),
+            None => (chain::Pins::new(), Default::default(), false, source),
         },
-        None => (chain::Pins::new(), false, pins::PinSource::Network),
+        None => (chain::Pins::new(), Default::default(), false, pins::PinSource::Network),
     }
 }
 
@@ -1436,14 +1493,18 @@ fn src_pins(
     src: &RepoSrc,
     cache: Option<&pkg_fetch_blob::MetadataCache>,
     provisional: bool,
-) -> Result<(chain::Pins, bool, pins::PinSource), Error> {
+) -> Result<SrcPins, Error> {
     match src {
         RepoSrc::Local(dir) => {
             // A remote repo serves only the staged file, so it needs no such
             // choice.
+            let schemas = repo::pin_tier(dir, provisional)?
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|b| chain::parse_pin_schemas(&b))
+                .unwrap_or_default();
             match local_pins(dir, provisional)? {
-                Some(p) => Ok((p, true, pins::PinSource::Local)),
-                None => Ok((chain::Pins::new(), false, pins::PinSource::Local)),
+                Some(p) => Ok((p, schemas, true, pins::PinSource::Local)),
+                None => Ok((chain::Pins::new(), schemas, false, pins::PinSource::Local)),
             }
         }
         RepoSrc::Remote { url, root } => Ok(parsed_pins(remote_pins_cached(url, root, cache)?)),
@@ -1486,7 +1547,7 @@ fn history_index(
             idx.insert(m);
         }
     }
-    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: chain.needs_newer_pkg() })
+    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: NeedsNewer::of_chain(ctx, &chain) })
 }
 
 /// Every build of `names` any repo in the chain has published, current or
@@ -1561,7 +1622,7 @@ fn archived_of(
             !gone
         })
         .collect();
-    for (name, n) in &evicted {
+    for (name, n) in evicted.iter().filter(|_| !HUSH_HISTORY_NOTES.load(std::sync::atomic::Ordering::Relaxed)) {
         crate::common::progress::eprint_line(format_args!(
             "note: {n} older {name} package(s) in {label} are evicted: the repo keeps their \
              metadata but no longer serves their payload, so they cannot be installed"
@@ -2288,22 +2349,42 @@ mod tests {
         assert!(!super::is_self_upgrade(&v(&["+base"])));
     }
 
-    #[test]
-    fn refuse_needs_newer_stops_on_any_name_and_says_why() {
-        assert!(super::refuse_needs_newer(&Default::default()).is_ok());
-        let names = [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect();
-        let err = super::refuse_needs_newer(&names).unwrap_err().to_string();
-        for want in ["2 package(s)", "schema 3", "bar, foo", "nothing was changed", "sudo pkg upgrade pkg"] {
-            assert!(err.contains(want), "{want:?} missing: {err}");
+    fn needs(pkg_published: bool) -> super::NeedsNewer {
+        super::NeedsNewer {
+            names: [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect(),
+            pkg_published,
         }
     }
 
     #[test]
-    fn the_needs_newer_line_names_every_package_and_the_fix() {
-        assert_eq!(super::needs_newer_pkg_line(&Default::default()), None);
-        let names = [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect();
+    fn refusing_stops_on_any_name_and_says_why() {
+        assert!(super::NeedsNewer::default().refuse().is_ok());
+        let err = needs(true).refuse().unwrap_err().to_string();
+        for want in ["2 package(s)", "schema 3", "bar, foo", "nothing was changed", "Run: sudo pkg upgrade pkg"] {
+            assert!(err.contains(want), "{want:?} missing: {err}");
+        }
+    }
+
+    // With the newest pkg already installed, "upgrade pkg" goes nowhere.
+    #[test]
+    fn with_no_newer_pkg_published_the_advice_says_so_instead() {
+        let err = needs(false).refuse().unwrap_err().to_string();
+        assert!(err.contains("No pkg that reads schema 3 is published yet, so nothing can be upgraded until one is"), "{err}");
+        assert!(!err.contains("upgrade pkg"), "{err}");
         assert_eq!(
-            super::needs_newer_pkg_line(&names).unwrap(),
+            needs(false).line().unwrap(),
+            format!(
+                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo -- no pkg that reads schema 3 is published yet",
+                pkg_format::SCHEMA
+            )
+        );
+    }
+
+    #[test]
+    fn the_needs_newer_line_names_every_package_and_the_fix() {
+        assert_eq!(super::NeedsNewer::default().line(), None);
+        assert_eq!(
+            needs(true).line().unwrap(),
             format!(
                 "needs a newer pkg (schema 3, this pkg reads {}): bar, foo -- run: sudo pkg upgrade pkg",
                 pkg_format::SCHEMA

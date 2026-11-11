@@ -53,7 +53,7 @@ pub fn run_at(
 ) -> Result<(), Error> {
     let target = Target::read(file)?;
     let chain = build_chain(ctx, false, Facet::Resolve)?;
-    crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+    crate::common::NeedsNewer::of_chain(ctx, &chain).refuse()?;
     let located = locate(ctx, &chain, &target)?;
 
     let state =

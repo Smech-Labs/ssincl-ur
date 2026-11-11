@@ -236,6 +236,16 @@ unchanged:
 Held packages alone don't make it 100, and neither do names held by a pin. A
 held package isn't an update.
 
+While a repository publishes a package in a manifest schema newer than this
+`pkg` reads, `pkg upgrade` refuses everything except upgrading `pkg` itself,
+and `check-update` answers accordingly, in both tiers. It prints
+
+    needs a newer pkg (schema 2, this pkg reads 1): foo -- run: sudo pkg upgrade pkg
+
+and lists `pkg` as the one update (exit 100). When the newest `pkg` is the one
+installed, nothing can be applied, and it fails with the same message `pkg
+upgrade` gives (exit 1). See *docs/design/manifest-schema.md*.
+
 # SEE ALSO
 
 pkg(1), pkg-stage-update(1), pkg-upgrade(1), pkg-list(1), pkg-pin(1),

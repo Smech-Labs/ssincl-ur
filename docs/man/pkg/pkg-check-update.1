@@ -306,6 +306,19 @@ package that isn't installed\.
 .PP
 Held packages alone don't make it 100, and neither do names held by a pin\. A
 held package isn't an update\.
+.PP
+While a repository publishes a package in a manifest schema newer than this
+\f[CR]pkg\f[R] reads, \f[CR]pkg upgrade\f[R] refuses everything except upgrading \f[CR]pkg\f[R] itself,
+and \f[CR]check\-update\f[R] answers accordingly, in both tiers\. It prints
+.RS
+.PP
+.nf
+needs a newer pkg (schema 2, this pkg reads 1): foo \-\- run: sudo pkg upgrade pkg
+.fi
+.RE
+.PP
+and lists \f[CR]pkg\f[R] as the one update (exit 100)\. When the newest \f[CR]pkg\f[R] is the one
+installed, nothing can be applied, and it fails with the same message \f[CR]pkg upgrade\f[R] gives (exit 1)\. See \f[I]docs/design/manifest\-schema\.md\f[R]\.
 
 .SH "SEE ALSO"
 .PP

@@ -229,6 +229,23 @@ fn pins_of(doc: &serde_json::Value) -> Result<Pins, String> {
     Ok(out)
 }
 
+/// The `"schema"` a pin file records on a pin whose current manifests are
+/// above schema 1: what a newer pkg is needed for, read without the index.
+pub fn parse_pin_schemas(bytes: &[u8]) -> BTreeMap<String, u32> {
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return BTreeMap::new();
+    };
+    let Some(pins) = doc.get("pins").and_then(|p| p.as_object()) else {
+        return BTreeMap::new();
+    };
+    pins.iter()
+        .filter_map(|(name, e)| {
+            let schema = u32::try_from(e.get("schema")?.as_u64()?).ok()?;
+            (schema > 1).then(|| (name.clone(), schema))
+        })
+        .collect()
+}
+
 /// A pin file read once: the pin map plus the repo-level facts published
 /// beside it. Every field is empty for bytes that are not JSON.
 #[derive(Debug, Default)]
@@ -583,6 +600,18 @@ mod tests {
         let pins = pins_from_index(&idx);
         assert_eq!(pins.get("a"), Some(&("1.0".to_string(), 1)));
         assert!(!pins.contains_key("b"), "two N-V-Rs -> no pin, never a max");
+    }
+
+    #[test]
+    fn a_pin_files_schemas_are_its_pins_above_schema_1() {
+        let bytes = br#"{"schema":1,"pins":{
+            "a":{"version":"1","release":1},
+            "b":{"version":"1","release":1,"schema":9},
+            "c":{"version":"1","release":1,"schema":1},
+            "d":{"version":"1","release":1,"schema":"9"}}}"#;
+        assert_eq!(parse_pin_schemas(bytes).into_iter().collect::<Vec<_>>(), vec![("b".to_string(), 9)]);
+        assert!(parse_pin_schemas(b"not json").is_empty());
+        assert!(parse_pin_schemas(br#"{"schema":1}"#).is_empty());
     }
 
     // Only the repo that answers for a name speaks for its schema: a stub in a

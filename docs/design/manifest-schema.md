@@ -177,14 +177,30 @@ has a manifest the client could not read), with the schema as the reason:
 
       needs a newer pkg (schema 2, this pkg reads 1): foo, bar -- run: sudo pkg upgrade pkg
 
+  printed once per command, however many times the command builds the chain.
+  When the `pkg` the chain pins is the one already installed, that advice goes
+  nowhere, and the line and every refusal say instead that no pkg reading
+  that schema is published yet.
+
+**The pin file says it too, for the cheap tier.** `pkg check-update` by
+default reads only each repo's pin file, never the index, so a stub is
+invisible to it. The producer therefore records a `"schema"` key on every pin
+whose current manifests derive above schema 1 -- the highest schema among the
+name's subpkgs -- and on no other pin, so a repo where everything is schema 1
+publishes the pin file it always did. A client reads the key the way it reads
+a stub.
+
 **While the chain carries any such name, nothing is installed or upgraded from
 it: the client stops, or it upgrades pkg.** A partial upgrade that holds the
 unreadable names and converges the rest can move a binary onto a library that
 stays behind, and a system in that state may not boot. So `upgrade`,
 `upgrade --to`, `stage-update`, `install` (versioned or not) and
 `offline bundle-create` refuse before planning, naming every such package and
-the fix, and change nothing. Commands that only read (`list`, `info`,
-`check-update`) still answer, with the line above.
+the fix, and change nothing. Commands that only read (`list`, `info`) still
+answer, with the line above. `check-update`, in either tier, reports what
+`pkg upgrade` can do: the line, and of the available updates only `pkg`
+itself (exit 100); with no newer `pkg` published, nothing can be applied, and
+it fails with the same refusal `pkg upgrade` gives (exit 1).
 
 The one exception is the way out: a command scoped to `pkg` itself
 (`pkg upgrade pkg`, `pkg stage-update pkg`). It is refused when `pkg` itself is

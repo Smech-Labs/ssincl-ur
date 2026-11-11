@@ -109,7 +109,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     let chain = crate::common::build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
     // A name with an unreadable subpkg would ship without it, and the
     // receiving side reads a subpkg missing from the bundle as shed.
-    crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+    crate::common::NeedsNewer::of_chain(ctx, &chain).refuse()?;
     let p = verbose::phase(format!("converge {} name(s)", pins.names().len()));
     let (goals, held) = converge_goals(&chain, &pins);
     p.done_with(format!("{} goal(s), {} held", goals.len(), held.len()));

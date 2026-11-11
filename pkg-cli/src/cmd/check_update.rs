@@ -30,17 +30,31 @@ pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
     let installed = installed_nvrs(ctx, &args.names)?;
     let pins = local_pins::load_quiet(ctx)?;
     let names = Some(installed.keys().map(String::as_str).collect());
-    let (mut available, held, by_pin, tier) = if args.exact {
+    let (mut available, held, by_pin, tier, needs) = if args.exact {
         let (rows, chain) = exact_rows(ctx, &args, &installed)?;
         let by_pin = local_pins::held(&pins, names, local_pins::below_full(&chain));
-        (rows, Vec::new(), by_pin, "exact")
+        (rows, Vec::new(), by_pin, "exact", crate::common::NeedsNewer::of_chain(ctx, &chain))
     } else {
         let (a, h, chain) = pin_rows(ctx, &args, &installed)?;
         let by_pin = local_pins::held(&pins, names, local_pins::below_pins(&chain));
-        (a, h, by_pin, "pins")
+        let needs = crate::common::NeedsNewer {
+            names: chain.needs_newer_pkg(),
+            pkg_published: a.iter().any(|r| r.name == "pkg"),
+        };
+        (a, h, by_pin, "pins", needs)
     };
     // Applying these takes an operator decision, not an upgrade.
     available.retain(|r| pins.get(&r.name).is_none());
+    // While the chain carries what this pkg cannot read, upgrading pkg is the
+    // only update that can be applied; reporting the rest as available would
+    // promise what `pkg upgrade` refuses.
+    if !needs.names.is_empty() {
+        needs.report(ctx.json);
+        available.retain(|r| r.name == "pkg");
+        if available.is_empty() {
+            needs.refuse()?;
+        }
+    }
     emit(ctx, &available, &held, &by_pin, tier);
     Ok(if available.is_empty() {
         ExitCode::SUCCESS

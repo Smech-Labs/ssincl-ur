@@ -51,7 +51,7 @@ pub fn run_at(
         .collect();
     let (goals, repo_idx) = if !pinned.is_empty() {
         let cr = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
-        crate::common::refuse_needs_newer(&cr.needs_newer)?;
+        cr.needs_newer.refuse()?;
         refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
@@ -64,7 +64,7 @@ pub fn run_at(
         (goals, cr.index)
     } else {
         let cr = current_repo(ctx, crate::common::repo::Facet::Resolve)?;
-        crate::common::refuse_needs_newer(&cr.needs_newer)?;
+        cr.needs_newer.refuse()?;
         refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {

@@ -1221,7 +1221,8 @@ fn every_change_from_the_chain_stops_while_a_package_needs_a_newer_pkg() {
     ] {
         f.next_command();
         let err = try_run_pkg(&f, args).expect_err(&format!("{args:?} must stop")).to_string();
-        for want in ["schema 9", "pkg0001", "nothing was changed", "sudo pkg upgrade pkg"] {
+        // The fixture publishes no pkg package, so upgrading pkg is no way out.
+        for want in ["schema 9", "pkg0001", "nothing was changed", "No pkg that reads schema 9 is published yet"] {
             assert!(err.contains(want), "{args:?}: {want:?} missing: {err}");
         }
     }
@@ -1272,3 +1273,34 @@ fn a_pkg_published_in_a_newer_schema_cannot_upgrade_itself() {
     assert!(err.contains("Install a newer pkg by hand"), "{err}");
 }
 
+
+/// Record `schema` on `name`'s pin, as repo-server does for a name whose
+/// current manifests derive above schema 1.
+fn add_pin_schema(f: &Fixture, name: &str, schema: u32) {
+    let key = "metadata/provisional_pins.json";
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(f.repo_root.join(key)).unwrap()).unwrap();
+    doc["pins"][name]["schema"] = schema.into();
+    f.republish_target(key, &serde_json::to_vec(&doc).unwrap());
+}
+
+/// check-update reports what `pkg upgrade` can do. While a package needs a
+/// newer pkg and none is published, that is nothing, in either tier. The
+/// cheap tier reads only pin files, so the pin file's schema is what tells it.
+#[test]
+fn check_update_stops_in_both_tiers_while_a_package_needs_a_newer_pkg() {
+    let _g = env_lock();
+    let f = big_fixture();
+    publish_v2_with_schema_9(&f, "pkg0001");
+    f.cold_cache("check-update-stop");
+    f.next_command();
+    try_run_pkg(&f, &["check-update"]).expect("without the pin's schema the cheap tier cannot know");
+
+    add_pin_schema(&f, "pkg0001", 9);
+    for args in [&["check-update"][..], &["check-update", "--exact"]] {
+        f.next_command();
+        let err = try_run_pkg(&f, args).expect_err(&format!("{args:?} must stop")).to_string();
+        for want in ["schema 9", "pkg0001", "nothing was changed", "No pkg that reads schema 9 is published yet"] {
+            assert!(err.contains(want), "{args:?}: {want:?} missing: {err}");
+        }
+    }
+}

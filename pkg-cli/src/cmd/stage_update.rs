@@ -70,7 +70,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     let untouchable = if crate::common::is_self_upgrade(&args.names) {
         crate::common::self_upgrade_guard(&chain)?
     } else {
-        crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+        crate::common::NeedsNewer::of_chain(ctx, &chain).refuse()?;
         Default::default()
     };
     let state = pkg_state::open_readonly(&ctx.state_root)?;

@@ -47,6 +47,9 @@ pub struct PinnedRepo {
     /// caller warns, because the cheap tier's answer is then incomplete.
     pub pin_backed: bool,
     pub source: PinSource,
+    /// Names this repo's pin file says are published above schema 1, with the
+    /// schema ([`crate::common::chain::parse_pin_schemas`]).
+    pub schemas: BTreeMap<String, u32>,
 }
 
 /// Repos in precedence order, highest first.
@@ -63,6 +66,22 @@ impl PinChain {
         self.repos
             .iter()
             .find_map(|r| r.pins.get(name).map(|nvr| (r.name.as_str(), nvr)))
+    }
+
+    /// Every name the repo answering for it publishes in a manifest schema
+    /// newer than this pkg reads, with that schema. The cheap tier's
+    /// counterpart of `RepoChain::needs_newer_pkg`.
+    pub fn needs_newer_pkg(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for r in &self.repos {
+            for (name, schema) in &r.schemas {
+                let answers = self.repos.iter().find(|w| w.pins.contains_key(name));
+                if *schema > pkg_format::SCHEMA && answers.is_some_and(|w| std::ptr::eq(w, r)) {
+                    out.insert(name.clone(), *schema);
+                }
+            }
+        }
+        out
     }
 
     /// Repos that published no pin file. Their names cannot be answered
@@ -137,6 +156,7 @@ mod tests {
                 .collect(),
             pin_backed: true,
             source: PinSource::Local,
+            schemas: BTreeMap::new(),
         }
     }
 
@@ -239,4 +259,21 @@ mod tests {
         let chain = PinChain::from_repos(vec![repo("Base", &[("a", "1.0", 1)]), dev]);
         assert_eq!(chain.unbacked(), vec!["Dev"]);
     }
+
+    #[test]
+    fn the_cheap_tier_needs_newer_follows_the_answering_repo() {
+        let mut common = repo("Common", &[("foo", "2", 1), ("tar", "2", 1)]);
+        common.schemas.insert("foo".into(), pkg_format::SCHEMA + 1);
+        let mut base = repo("Base", &[("tar", "1", 1), ("zip", "1", 1)]);
+        base.schemas.insert("tar".into(), pkg_format::SCHEMA + 5);
+        base.schemas.insert("zip".into(), pkg_format::SCHEMA + 2);
+        base.schemas.insert("gone".into(), pkg_format::SCHEMA + 2);
+        let chain = PinChain::from_repos(vec![common, base]);
+        assert_eq!(
+            chain.needs_newer_pkg().into_iter().collect::<Vec<_>>(),
+            vec![("foo".to_string(), pkg_format::SCHEMA + 1), ("zip".to_string(), pkg_format::SCHEMA + 2)],
+            "Common answers for tar; Base pins no `gone`"
+        );
+    }
+
 }

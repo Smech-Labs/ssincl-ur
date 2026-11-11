@@ -16,7 +16,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let untouchable = if crate::common::is_self_upgrade(&args.names) {
         crate::common::self_upgrade_guard(&chain)?
     } else {
-        crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+        crate::common::NeedsNewer::of_chain(ctx, &chain).refuse()?;
         Default::default()
     };
 
@@ -463,6 +463,7 @@ fn undo_unrunnable_pkg(ctx: &Ctx, seq: Option<u64>, run: &ApplyRun<'_>, why: &st
     ));
     // The operator already said yes to the transaction this undoes.
     let undo_ctx = Ctx { assume_yes: true, ..ctx.clone() };
+    crate::common::HUSH_HISTORY_NOTES.store(true, std::sync::atomic::Ordering::Relaxed);
     let args = crate::cli::RollbackArgs {
         to: Some(seq - 1),
         transient: false,
