@@ -327,6 +327,12 @@ store overlaid on the repos the descriptor names.
   `patch`, under the same signature, beside the unpatched descriptor's
   `composition_sha256`; the build's `index.json` row says `patched =
   true`. A patched image is never mistaken for the composition as written.
+- **Stale.** designer's closure image list marks a build `stale` when the
+  closure store now holds a newer N-V-R of a package the image's
+  `closure` names, or the same N-V-R at another payload digest. A store
+  package the image never took does not count, nor does one evicted back
+  to base since: the flag says the closure rebuilt what this image holds,
+  not that a compose today would resolve the same set.
 - **Same image key.** A closure image is signed exactly as a store build is.
   It is no less "what this composition produced"; what keeps it off a
   download site is that it is never in `images/`, the only tree a promotion
