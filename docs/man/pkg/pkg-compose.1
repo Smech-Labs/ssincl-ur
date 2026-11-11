@@ -378,10 +378,11 @@ builder that made it, and a pointer to the record\. Fetched from the
 repositories the closure came from; see \f[CR]\-\-provenance\f[R] in pkg\-sbom(1)\.
 .TP
 \f[B]\f[CB]\-\-sbom\-version\f[B] \f[BI]N\f[B]\f[R]
-The SBOM's revision for this artifact, a number from 1 up that rises
-each time it's rebuilt: a build number does\. Left out, the document
-claims no revision, because a local compose has no counter to read one
-from\.
+The SBOM's revision for this artifact, a number from 1 up\. It is part
+of the signed document, so it must depend only on the inputs: a build
+number or the clock makes two composes of one closure differ\. Left
+out, the document claims no revision; its id already changes whenever
+its content does\.
 .TP
 \f[B]\f[CB]\-\-licenses\f[B]\f[R]
 Also write \f[I]<artifact>\f[R]\f[CR]\.licenses\.json\f[R] beside the artifact: each

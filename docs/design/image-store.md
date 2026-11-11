@@ -151,9 +151,10 @@ longer vouches for it. So the image key also signs each SBOM itself
 (`pkg compose --sbom-sign-key`), and the detached `<doc>.sig` is published
 beside it and listed in `files`. That signature names the image key as the
 document's author. An OCI image also carries each SBOM, and its DSSE
-envelope, as OCI 1.1 referrers inside the layout. The SBOM version is the
-build's Unix time, which keeps rising across every build of one
-composition. `[compose] sbom_provenance` (on by default) names each
+envelope, as OCI 1.1 referrers inside the layout. The dispatcher passes no
+SBOM version: the SBOMs of two builds of one closure must be byte-identical,
+like the image, and the document id already changes with the closure (see
+[`sbom.md`](sbom.md)). `[compose] sbom_provenance` (on by default) names each
 component's builder and links its provenance record.
 
 The component list in them is the closure that was composed, not a scan of

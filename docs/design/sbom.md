@@ -64,7 +64,7 @@ attestation DAG already pins:
 | licenses | `[license]` in `pkg-meta`, per-file license data, `[[license_ref]]` |
 | SBOM author, timestamp | the signing key (`ed25519:<hex>`) when signed, else the tool alone; `SOURCE_DATE_EPOCH` |
 | format, format version | serializer constants |
-| SBOM version | the subject's revision: the last pkg-state transaction for an installed system, the caller's `--sbom-version` for a composition; see below |
+| SBOM version | the subject's revision: the last pkg-state transaction for an installed system; for a composition, the format default, since its id already names its content; see below |
 | generation context | build-time from the recipe; see below |
 | tool name and version | the writer's own, in SPDX `creators` and CycloneDX `metadata.tools`; per component, with `--provenance`, the record's `builder` / `builder_version` (SPDX `BUILD_TOOL_OF`, CycloneDX `ur:builder`) |
 | SBOM author signature | Tier 1 inherits repo signing; Tier 2 is signed by `sbom-core` when the caller hands it a key; see below |
@@ -78,8 +78,14 @@ not *when*, and the baseline wants a version that rises each time the SBOM for
 one subject is updated. The version is the subject's revision, supplied by the
 caller and kept out of the content hash like the clock: for an installed
 system, the sequence number of the newest committed pkg-state transaction,
-since nothing changes the installed set without one; for a composition, the
-caller's `--sbom-version` (a dispatcher build number), absent otherwise.
+since nothing changes the installed set without one. A composition carries
+none: its document id is a hash of what it states, so a recompose of the
+same closure is the same document, not a revision of it, and a changed
+closure is a new document. A per-build number such as a build counter or
+the build's clock would make two builds of one closure differ in signed
+bytes, which the reproducibility gate below forbids. `pkg compose
+--sbom-version` remains for a caller with a revision that depends only on
+the inputs.
 Keeping it out of the hash gives the CycloneDX reading exactly: re-rendering
 a set the subject held before keeps the serialNumber and carries the newer
 version. CycloneDX takes it as `version` (1 when absent, the format's

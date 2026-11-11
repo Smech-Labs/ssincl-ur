@@ -360,10 +360,11 @@ you want explicitly.
     repositories the closure came from; see `--provenance` in pkg-sbom(1).
 
 `--sbom-version` *N*
-:   The SBOM's revision for this artifact, a number from 1 up that rises
-    each time it's rebuilt: a build number does. Left out, the document
-    claims no revision, because a local compose has no counter to read one
-    from.
+:   The SBOM's revision for this artifact, a number from 1 up. It is part
+    of the signed document, so it must depend only on the inputs: a build
+    number or the clock makes two composes of one closure differ. Left
+    out, the document claims no revision; its id already changes whenever
+    its content does.
 
 `--licenses`
 :   Also write *\<artifact>*`.licenses.json` beside the artifact: each
