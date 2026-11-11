@@ -72,12 +72,21 @@ impl PinChain {
     /// newer than this pkg reads, with that schema. The cheap tier's
     /// counterpart of `RepoChain::needs_newer_pkg`.
     pub fn needs_newer_pkg(&self) -> BTreeMap<String, u32> {
+        self.needs_newer_by_repo().into_iter().map(|(name, (schema, _))| (name, schema)).collect()
+    }
+
+    /// The repos publishing the names [`Self::needs_newer_pkg`] lists.
+    pub fn needs_newer_repos(&self) -> BTreeSet<String> {
+        self.needs_newer_by_repo().into_values().map(|(_, repo)| repo).collect()
+    }
+
+    fn needs_newer_by_repo(&self) -> BTreeMap<String, (u32, String)> {
         let mut out = BTreeMap::new();
         for r in &self.repos {
             for (name, schema) in &r.schemas {
                 let answers = self.repos.iter().find(|w| w.pins.contains_key(name));
                 if *schema > pkg_format::SCHEMA && answers.is_some_and(|w| std::ptr::eq(w, r)) {
-                    out.insert(name.clone(), *schema);
+                    out.insert(name.clone(), (*schema, r.name.clone()));
                 }
             }
         }

@@ -225,7 +225,12 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
     // A configured chain answers this itself, with name-level shadowing and
     // each repo's own pin map -- the same path the interactive commands take.
     if !ctx.configured.is_empty() {
-        return Ok(build_chain(ctx, false, facet)?.shadowed_index());
+        // compose and bundle create, the callers, build what another system
+        // installs: an image or bundle missing what this pkg cannot read is
+        // the partial upgrade, made somewhere else.
+        let chain = build_chain(ctx, false, facet)?;
+        NeedsNewer::of_chain(ctx, &chain).refuse()?;
+        return Ok(chain.shadowed_index());
     }
     let loaded = interp_answerable(
         facet,
@@ -387,24 +392,37 @@ pub fn build_chain(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NeedsNewer {
     pub names: std::collections::BTreeMap<String, u32>,
+    /// The repos publishing them, named so a third-party repo holding every
+    /// update back can be found and parked.
+    pub repos: std::collections::BTreeSet<String>,
     pub pkg_published: bool,
+    /// pkg is held by a local pin, which has to go before it can move.
+    pub pkg_pinned: bool,
 }
 
 impl NeedsNewer {
     /// From the full chain: `pkg_published` when the chain pins a `pkg/bin`
     /// whose payload is not the installed one.
+    /// A local pin on pkg does not hide a published one: the repos answer
+    /// that, and the pin is reported as what stands in the way.
     pub fn of_chain(ctx: &Ctx, chain: &chain::RepoChain) -> Self {
         let names = chain.needs_newer_pkg();
         if names.is_empty() {
             return Self::default();
         }
-        let pinned = chain.pinned(&pkg_resolve::PackageId::new("pkg", "bin")).map(|m| m.payload.sha256.clone());
+        let id = pkg_resolve::PackageId::new("pkg", "bin");
+        let published = chain.pinned_in_repos(&id).map(|m| m.payload.sha256.clone());
         let installed = pkg_state::open_readonly(&ctx.state_root).ok().and_then(|s| {
             s.list()
                 .find(|(id, _)| id.name == "pkg" && id.subpkg == "bin")
                 .map(|(_, m)| m.payload.sha256.clone())
         });
-        Self { names, pkg_published: pinned.is_some() && pinned != installed }
+        Self {
+            names,
+            repos: chain.needs_newer_repos(),
+            pkg_published: published.is_some() && published != installed,
+            pkg_pinned: chain.winner("pkg").is_some_and(|r| r.name == local_pins::CHAIN_NAME),
+        }
     }
 
     fn schema(&self) -> Option<u32> {
@@ -415,15 +433,28 @@ impl NeedsNewer {
         self.names.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
     }
 
+    fn repo_list(&self) -> String {
+        self.repos.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+    }
+
+    fn fix(&self, schema: u32) -> String {
+        match (self.pkg_published, self.pkg_pinned) {
+            (true, true) => "pkg is held by a local pin: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg".into(),
+            (true, false) => "run: sudo pkg upgrade pkg".into(),
+            (false, _) => format!("no pkg that reads schema {schema} is published yet"),
+        }
+    }
+
     /// The one line naming every such package, or nothing when there is none.
     pub fn line(&self) -> Option<String> {
         let schema = self.schema()?;
-        let fix = if self.pkg_published {
-            "run: sudo pkg upgrade pkg".to_string()
-        } else {
-            format!("no pkg that reads schema {schema} is published yet")
-        };
-        Some(format!("needs a newer pkg (schema {schema}, this pkg reads {}): {} -- {fix}", pkg_format::SCHEMA, self.list()))
+        Some(format!(
+            "needs a newer pkg (schema {schema}, this pkg reads {}): {} [{}] -- {}",
+            pkg_format::SCHEMA,
+            self.list(),
+            self.repo_list(),
+            self.fix(schema)
+        ))
     }
 
     /// [`Self::line`] on stderr, once per process: a command that builds the
@@ -449,16 +480,20 @@ impl NeedsNewer {
             return Ok(());
         };
         let fix = if self.pkg_published {
-            "Run: sudo pkg upgrade pkg".to_string()
+            let fix = self.fix(schema);
+            let mut c = fix.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(fix)
         } else {
             format!("No pkg that reads schema {schema} is published yet, so nothing can be upgraded until one is")
         };
         Err(Error::Resolve(format!(
             "{} package(s) in the configured repos are published in a manifest schema newer than this \
-             pkg reads (schema {schema}, this pkg reads up to {}): {}; nothing was changed. {fix}",
+             pkg reads (schema {schema}, this pkg reads up to {}): {}, from {}; nothing was changed. {fix}. \
+             Parking a repo (sudo pkg repo disable <name>) stops it from holding back the others.",
             self.names.len(),
             pkg_format::SCHEMA,
-            self.list()
+            self.list(),
+            self.repo_list()
         )))
     }
 }
@@ -1992,27 +2027,36 @@ fn published_resolve_index(
     keys: &[&String],
     tokens: &[String],
 ) -> Result<Result<(pkg_resolve::RepoIndex, Vec<index_codec::Skipped>), String>, Error> {
-    let Some((key, target)) = [RESOLVE_INDEX_V2_KEY, RESOLVE_INDEX_KEY]
-        .into_iter()
-        .find_map(|k| view.target(k).map(|t| (k, t)))
-    else {
-        return Ok(Err("publishes no resolve-index".into()));
-    };
+    // v2 first; v1 when v2 cannot be used. A repo still publishing v1 holds
+    // nothing above schema 1, so falling back loses no stub.
     let t = std::time::Instant::now();
-    let bytes = match target_bytes_cached(client, key, target) {
-        Ok(b) => b,
-        // A repo that advertises an index but cannot serve it is a repo
-        // problem, not a reason to fail a command the manifests can answer.
-        Err(e) => return Ok(Err(format!("advertises a resolve-index it cannot serve ({e})"))),
-    };
-    let decoded = match key {
-        RESOLVE_INDEX_V2_KEY => pkg_format::index::decode_v2(&bytes).map(|d| (d.manifests, d.stubs)),
-        _ => pkg_format::index::decode(&bytes).map(|m| (m, Vec::new())),
-    };
-    let Some((manifests, stubs)) = decoded else {
-        return Ok(Err(
-            "publishes a resolve-index this build cannot read (a newer format?)".into(),
-        ));
+    let mut why = "publishes no resolve-index".to_string();
+    let mut found = None;
+    for key in [RESOLVE_INDEX_V2_KEY, RESOLVE_INDEX_KEY] {
+        let Some(target) = view.target(key) else { continue };
+        let bytes = match target_bytes_cached(client, key, target) {
+            Ok(b) => b,
+            // A repo that advertises an index but cannot serve it is a repo
+            // problem, not a reason to fail a command the manifests can answer.
+            Err(e) => {
+                why = format!("advertises a resolve-index it cannot serve ({e})");
+                continue;
+            }
+        };
+        let decoded = match key {
+            RESOLVE_INDEX_V2_KEY => pkg_format::index::decode_v2(&bytes).map(|d| (d.manifests, d.stubs)),
+            _ => pkg_format::index::decode(&bytes).map(|m| (m, Vec::new())),
+        };
+        match decoded {
+            Some(d) => {
+                found = Some((bytes, d));
+                break;
+            }
+            None => why = "publishes a resolve-index this build cannot read (a newer format?)".into(),
+        }
+    }
+    let Some((bytes, (manifests, stubs))) = found else {
+        return Ok(Err(why));
     };
     // The pointer says which manifests are current. An index that does not
     // cover exactly those describes a different set than targets.json does,
@@ -2031,6 +2075,13 @@ fn published_resolve_index(
     let (Some(manifest_tokens), Some(stub_keys)) = (manifest_tokens, stub_keys) else {
         return Ok(Err("publishes a resolve-index naming manifests the current set does not".into()));
     };
+    // A duplicate would make the count agree while a key goes unnamed, and an
+    // unnamed sibling subpkg reads as shed.
+    let mut seen = std::collections::HashSet::new();
+    let all_keys = manifests.iter().map(|m| target_key_of(&m.package)).chain(stub_keys.iter().cloned());
+    if !all_keys.into_iter().all(|k| seen.insert(k)) {
+        return Ok(Err("publishes a resolve-index naming a manifest twice".into()));
+    }
     if covered != tokens.len() {
         return Ok(Err(format!(
             "publishes a resolve-index covering {covered} of {} current manifest(s)",
@@ -2352,7 +2403,9 @@ mod tests {
     fn needs(pkg_published: bool) -> super::NeedsNewer {
         super::NeedsNewer {
             names: [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect(),
+            repos: ["Third-Party".to_string()].into_iter().collect(),
             pkg_published,
+            pkg_pinned: false,
         }
     }
 
@@ -2360,9 +2413,25 @@ mod tests {
     fn refusing_stops_on_any_name_and_says_why() {
         assert!(super::NeedsNewer::default().refuse().is_ok());
         let err = needs(true).refuse().unwrap_err().to_string();
-        for want in ["2 package(s)", "schema 3", "bar, foo", "nothing was changed", "Run: sudo pkg upgrade pkg"] {
+        for want in [
+            "2 package(s)",
+            "schema 3",
+            "bar, foo, from Third-Party",
+            "nothing was changed",
+            "Run: sudo pkg upgrade pkg",
+            "sudo pkg repo disable <name>",
+        ] {
             assert!(err.contains(want), "{want:?} missing: {err}");
         }
+    }
+
+    // A local pin on pkg does not make a published pkg disappear; it is what
+    // has to go first.
+    #[test]
+    fn a_locally_pinned_pkg_is_named_as_the_obstacle() {
+        let n = super::NeedsNewer { pkg_pinned: true, ..needs(true) };
+        assert!(n.line().unwrap().ends_with("pkg is held by a local pin: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg"));
+        assert!(n.refuse().unwrap_err().to_string().contains("Pkg is held by a local pin: run: sudo pkg unpin pkg"));
     }
 
     // With the newest pkg already installed, "upgrade pkg" goes nowhere.
@@ -2374,7 +2443,7 @@ mod tests {
         assert_eq!(
             needs(false).line().unwrap(),
             format!(
-                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo -- no pkg that reads schema 3 is published yet",
+                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo [Third-Party] -- no pkg that reads schema 3 is published yet",
                 pkg_format::SCHEMA
             )
         );
@@ -2386,7 +2455,7 @@ mod tests {
         assert_eq!(
             needs(true).line().unwrap(),
             format!(
-                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo -- run: sudo pkg upgrade pkg",
+                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo [Third-Party] -- run: sudo pkg upgrade pkg",
                 pkg_format::SCHEMA
             )
         );

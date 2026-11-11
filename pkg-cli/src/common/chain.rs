@@ -83,10 +83,29 @@ impl RepoChain {
             .find(|r| r.index.manifests().any(|m| m.package.name == name))
     }
 
+    /// [`Self::winner`] among the configured repos, ignoring the local pins
+    /// layer: a local pin decides which build is installed, never whether the
+    /// repos carry something this pkg cannot read, or a newer pkg.
+    fn repo_winner(&self, name: &str) -> Option<&ChainRepo> {
+        let repos = || self.repos.iter().filter(|r| r.name != crate::common::local_pins::CHAIN_NAME);
+        if let Some(r) = repos().find(|r| r.pins.contains_key(name)) {
+            return Some(r);
+        }
+        repos().find(|r| r.index.manifests().any(|m| m.package.name == name))
+    }
+
     /// The artifact the winning pin names for `id`, or None when no repo in
     /// the chain names one (the package is orphaned -- held, never guessed at).
     pub fn pinned(&self, id: &PackageId) -> Option<&Manifest> {
-        let repo = self.winner(&id.name)?;
+        Self::pinned_from(self.winner(&id.name)?, id)
+    }
+
+    /// [`Self::pinned`] as the configured repos answer it, a local pin aside.
+    pub fn pinned_in_repos(&self, id: &PackageId) -> Option<&Manifest> {
+        Self::pinned_from(self.repo_winner(&id.name)?, id)
+    }
+
+    fn pinned_from<'a>(repo: &'a ChainRepo, id: &PackageId) -> Option<&'a Manifest> {
         match repo.pins.get(&id.name) {
             Some((version, release)) => repo
                 .index
@@ -156,18 +175,32 @@ impl RepoChain {
     /// subpkgs in, when this pkg cannot read it. Such a name is held whole:
     /// converging the subpkgs this pkg can read would skew them against the
     /// ones it cannot.
+    /// Answered by the configured repo that publishes `name`, local pins
+    /// aside, and only above this build's schema: a stub a cache recorded for
+    /// an older pkg is not one for this one.
     pub fn needs_schema(&self, name: &str) -> Option<u32> {
-        self.winner(name)?.incomplete.get(name).copied().flatten()
+        let schema = self.repo_winner(name)?.incomplete.get(name).copied().flatten()?;
+        (schema > pkg_format::SCHEMA).then_some(schema)
     }
 
     /// Every name [`Self::needs_schema`] answers for, with its schema.
     pub fn needs_newer_pkg(&self) -> BTreeMap<String, u32> {
+        self.needs_newer_by_repo().into_iter().map(|(name, (schema, _))| (name, schema)).collect()
+    }
+
+    /// The repos publishing the names [`Self::needs_newer_pkg`] lists.
+    pub fn needs_newer_repos(&self) -> BTreeSet<String> {
+        self.needs_newer_by_repo().into_values().map(|(_, repo)| repo).collect()
+    }
+
+    fn needs_newer_by_repo(&self) -> BTreeMap<String, (u32, String)> {
         let mut out = BTreeMap::new();
         for r in &self.repos {
-            for (name, schema) in &r.incomplete {
-                let Some(schema) = schema else { continue };
-                if self.winner(name).is_some_and(|w| std::ptr::eq(w, r)) {
-                    out.insert(name.clone(), *schema);
+            for name in r.incomplete.keys() {
+                if self.repo_winner(name).is_some_and(|w| std::ptr::eq(w, r)) {
+                    if let Some(schema) = self.needs_schema(name) {
+                        out.insert(name.clone(), (schema, r.name.clone()));
+                    }
                 }
             }
         }
@@ -612,6 +645,27 @@ mod tests {
         assert_eq!(parse_pin_schemas(bytes).into_iter().collect::<Vec<_>>(), vec![("b".to_string(), 9)]);
         assert!(parse_pin_schemas(b"not json").is_empty());
         assert!(parse_pin_schemas(br#"{"schema":1}"#).is_empty());
+    }
+
+    // A local pin decides the build installed, not whether the repos publish
+    // something this pkg cannot read -- and a stub recorded for a schema this
+    // build reads is not one.
+    #[test]
+    fn a_local_pin_does_not_hide_a_newer_schema_and_old_stubs_do_not_count() {
+        let mut pinsd = repo(crate::common::local_pins::CHAIN_NAME, vec![m("foo", "bin", "1", 1, BASE_BUILD)], &[("foo", "1", 1)]);
+        pinsd.incomplete.clear();
+        let mut common = repo("Common", vec![m("pkg", "bin", "2", 1, COMMON_BUILD)], &[("foo", "2", 1), ("pkg", "2", 1), ("old", "1", 1)]);
+        common.incomplete.insert("foo".into(), Some(pkg_format::SCHEMA + 1));
+        common.incomplete.insert("old".into(), Some(pkg_format::SCHEMA));
+        let chain = RepoChain::new(vec![pinsd, common]);
+        assert_eq!(chain.winner("foo").unwrap().name, crate::common::local_pins::CHAIN_NAME);
+        assert_eq!(chain.needs_schema("foo"), Some(pkg_format::SCHEMA + 1), "the pin does not hide it");
+        assert_eq!(chain.needs_schema("old"), None, "a stub this build can read is no stub");
+        assert_eq!(chain.needs_newer_repos().into_iter().collect::<Vec<_>>(), vec!["Common".to_string()]);
+        let id = PackageId::new("foo", "bin");
+        assert_eq!(chain.pinned(&id).unwrap().package.version, "1", "the pin still decides the build");
+        assert!(chain.pinned_in_repos(&id).is_none(), "Common's foo 2 is the unreadable stub");
+        assert_eq!(chain.pinned_in_repos(&PackageId::new("pkg", "bin")).unwrap().package.version, "2");
     }
 
     // Only the repo that answers for a name speaks for its schema: a stub in a

@@ -368,11 +368,74 @@ fn an_undecodable_index_falls_back_to_manifests() {
     let f = fixture();
     f.cold_cache("undecodable");
     f.republish_target(RESOLVE_INDEX_V2_FILE, b"this is not a resolution index");
+    f.republish_target(RESOLVE_INDEX_FILE, b"this is not a resolution index either");
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
     assert_eq!(names_of(&idx), f.names);
     assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3);
+}
+
+/// A repo that still publishes v1 holds nothing above schema 1, so a v2 that
+/// will not decode is no reason to leave the index path.
+#[test]
+fn an_undecodable_v2_falls_back_to_v1() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("v2-broken");
+    f.republish_target(RESOLVE_INDEX_V2_FILE, b"this is not a resolution index");
+    f.next_command();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    assert_eq!(names_of(&idx), f.names);
+    let hits = f.server.take_hits();
+    assert!(pkg_meta_gets(&hits).is_empty(), "v1 answered: {hits:?}");
+    assert!(hits.iter().any(|h| h.ends_with("resolve-index")), "{hits:?}");
+}
+
+/// Two entries for one key keep the count right while another key goes
+/// unnamed, and an unnamed sibling reads as shed. Refused, not believed.
+#[test]
+fn an_index_naming_a_manifest_twice_is_not_believed() {
+    let _g = env_lock();
+    let f = fixture();
+    f.cold_cache("dup-a");
+    let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    let mut ms: Vec<pkg_format::Manifest> = full.manifests().cloned().collect();
+    pkg_format::index::canonical_order(&mut ms);
+    ms[2] = ms[1].clone();
+    let dup = pkg_format::index::encode_v2(&ms);
+    f.republish_target(RESOLVE_INDEX_V2_FILE, &dup);
+    f.republish_target(RESOLVE_INDEX_FILE, &pkg_format::index::encode(&ms));
+
+    f.cold_cache("dup-b");
+    f.next_command();
+    f.server.take_hits();
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
+    assert_eq!(names_of(&idx), f.names, "the duplicate must not stand in for the missing one");
+    assert_eq!(pkg_meta_gets(&f.server.take_hits()).len(), 3);
+}
+
+/// bundle create builds what another system installs; it stops like upgrade.
+#[test]
+fn bundle_create_stops_while_a_package_needs_a_newer_pkg() {
+    let _g = env_lock();
+    let f = big_fixture();
+    publish_v2_with_schema_9(&f, "pkg0001");
+    f.cold_cache("bundle-stop");
+    f.next_command();
+    let key = f.tmp.path().join("build.key");
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    let out = f.tmp.path().join("p.bundle");
+    let err = try_run_pkg(
+        &f,
+        &["bundle", "create", "--output", out.to_str().unwrap(), "--closure", "pkg0002", "--sign-key", key.to_str().unwrap()],
+    )
+    .expect_err("refused")
+    .to_string();
+    assert!(err.contains("schema 9") && err.contains("nothing was changed"), "{err}");
+    assert!(!out.exists());
 }
 
 /// An index that decodes but describes a different set than the pointer does
@@ -1055,7 +1118,10 @@ fn a_broken_index_on_a_big_repo_is_refused_rather_than_walked() {
     type Breaker = fn(&Fixture);
     let breaks: [(&str, Breaker); 2] = [
         ("unpinned", |f| f.unpin_index()),
-        ("undecodable", |f| f.republish_target(RESOLVE_INDEX_V2_FILE, b"not an index")),
+        ("undecodable", |f| {
+            f.republish_target(RESOLVE_INDEX_V2_FILE, b"not an index");
+            f.republish_target(RESOLVE_INDEX_FILE, b"not an index either");
+        }),
     ];
     for (tag, break_it) in breaks {
         let f = big_fixture();

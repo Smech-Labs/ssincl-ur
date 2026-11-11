@@ -39,7 +39,9 @@ pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
         let by_pin = local_pins::held(&pins, names, local_pins::below_pins(&chain));
         let needs = crate::common::NeedsNewer {
             names: chain.needs_newer_pkg(),
+            repos: chain.needs_newer_repos(),
             pkg_published: a.iter().any(|r| r.name == "pkg"),
+            pkg_pinned: pins.get("pkg").is_some(),
         };
         (a, h, by_pin, "pins", needs)
     };

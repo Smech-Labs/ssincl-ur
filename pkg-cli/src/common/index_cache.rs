@@ -51,6 +51,11 @@ impl Key {
         let mut h = Sha256::new();
         h.update(b"pkg-index-key\0");
         h.update(index_codec::VERSION.to_le_bytes());
+        // Which entries are stubs depends on the schemas this build reads, so
+        // a pkg that reads more never inherits an older one's stubs, and one
+        // with a higher floor never its below-floor manifests.
+        h.update(pkg_format::SCHEMA.to_le_bytes());
+        h.update(pkg_format::SCHEMA_MIN.to_le_bytes());
         h.update(format!("{facet:?}\0").as_bytes());
         h.update(what.as_bytes());
         h.update(b"\0");
