@@ -553,7 +553,7 @@ pub(crate) fn retire_txn_dir(txn_dir: &Path) -> Result<(), Error> {
 fn walk_subpkgs(cursor: &Path, out: &mut BTreeMap<PackageId, Manifest>) -> Result<(), Error> {
     let manifest_path = cursor.join(MANIFEST_FILE);
     if let Some(bytes) = unless_gone(&manifest_path, fs::read(&manifest_path))? {
-        let manifest = pkg_format::parse(&bytes).map_err(|e| Error::parse(&manifest_path, e))?;
+        let manifest = pkg_format::parse_installed(&bytes).map_err(|e| Error::parse(&manifest_path, e))?;
         out.insert(PackageId::from_manifest(&manifest), manifest);
         // Don't return: a multi-installable package's variants live in
         // sibling subdirectories one level deeper, e.g.

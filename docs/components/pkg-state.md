@@ -249,6 +249,12 @@ pub mod fuzz {
 ## Key invariants
 
 - All state changes go through `Transaction`.
+- **Installed records are read at every manifest schema pkg-format knows**
+  (`pkg_format::parse_installed`, floor 1 whatever `SCHEMA_MIN` says), so
+  retiring a schema never makes a system unreadable. A record above
+  `SCHEMA` -- a newer pkg wrote it and pkg was rolled back -- is
+  `Error::NewerSchema`, never a parse error. See
+  `design/manifest-schema.md`.
 - **No partial state visible to other readers, and the two sides get there
   differently.** A writer is serialized: `State::open` and `Transaction` take
   the exclusive `flock(2)` below, so a writer never observes another writer's

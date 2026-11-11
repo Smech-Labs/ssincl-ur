@@ -16,6 +16,14 @@ pub enum Error {
         source: pkg_format::Error,
     },
 
+    /// An installed record a newer pkg wrote: this one cannot manage the
+    /// system until pkg is upgraded again.
+    #[error(
+        "installed record {path:?} is manifest schema {found}, newer than this pkg reads (up to {supported}); \
+         a newer pkg managed this system -- upgrade pkg before using this one"
+    )]
+    NewerSchema { path: PathBuf, found: u32, supported: u32 },
+
     #[error("roots file parse error at {path:?}: {source}")]
     RootsParse {
         path: PathBuf,
@@ -80,9 +88,16 @@ impl Error {
     }
 
     pub(crate) fn parse(path: &Path, source: pkg_format::Error) -> Self {
-        Error::Parse {
-            path: path.to_path_buf(),
-            source,
+        match source {
+            pkg_format::Error::SchemaTooNew { found, supported } => Error::NewerSchema {
+                path: path.to_path_buf(),
+                found,
+                supported,
+            },
+            source => Error::Parse {
+                path: path.to_path_buf(),
+                source,
+            },
         }
     }
 }

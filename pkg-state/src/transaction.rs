@@ -217,7 +217,7 @@ impl<'a> Transaction<'a> {
                 continue;
             }
             let bytes = fs::read(&on_disk).map_err(|e| Error::io(&on_disk, e))?;
-            let existing = pkg_format::parse(&bytes).map_err(|e| Error::parse(&on_disk, e))?;
+            let existing = pkg_format::parse_installed(&bytes).map_err(|e| Error::parse(&on_disk, e))?;
             if PackageId::from_manifest(&existing) != *id {
                 return Err(Error::UntrackableId {
                     id: id.clone(),

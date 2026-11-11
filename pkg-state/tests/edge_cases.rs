@@ -1060,3 +1060,42 @@ fn recovery_restores_roots_parked_beside_a_package_named_roots_toml() {
     assert_versions(root, &[("roots.toml", "1.0.0")]);
     assert!(has(State::open(root).unwrap()), "recovery");
 }
+
+// A record a newer pkg wrote (pkg rolled back since) is named as such, never
+// reported as a corrupt manifest.
+#[test]
+fn an_installed_record_in_a_newer_schema_says_a_newer_pkg_wrote_it() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(manifest("foo", "bin", vec![regular("/usr/bin/foo")])).unwrap();
+    txn.commit().unwrap();
+    drop(state);
+
+    let record = tmp.path().join("installed/foo/bin/manifest.toml");
+    let body = fs::read(&record).unwrap();
+    fs::write(&record, [b"schema = 9\n\n".as_slice(), &body].concat()).unwrap();
+
+    let Err(err) = State::open(tmp.path()) else { panic!("a newer record is refused") };
+    match &err {
+        pkg_state::Error::NewerSchema { path, found, supported } => {
+            assert_eq!((path, *found, *supported), (&record, 9, pkg_format::SCHEMA));
+        }
+        other => panic!("want NewerSchema, got {other:?}"),
+    }
+    assert!(err.to_string().contains("a newer pkg managed this system"), "{err}");
+}
+
+#[test]
+fn a_malformed_installed_record_is_still_a_parse_error() {
+    let tmp = TempDir::new().unwrap();
+    let mut state = State::open(tmp.path()).unwrap();
+    let mut txn = state.begin_transaction().unwrap();
+    txn.add(manifest("foo", "bin", vec![regular("/usr/bin/foo")])).unwrap();
+    txn.commit().unwrap();
+    drop(state);
+    fs::write(tmp.path().join("installed/foo/bin/manifest.toml"), b"not = [toml").unwrap();
+    let Err(err) = State::open(tmp.path()) else { panic!("refused") };
+    assert!(matches!(err, pkg_state::Error::Parse { .. }), "{err:?}");
+}
+
