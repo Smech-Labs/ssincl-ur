@@ -526,3 +526,60 @@ fn an_oci_image_carries_its_sboms_as_referrers() {
         assert_eq!(env["signatures"].as_array().unwrap().len(), 1);
     }
 }
+
+/// Two composes of one closure, seconds apart and with no
+/// SOURCE_DATE_EPOCH, write the same image and the same signed SBOMs, byte
+/// for byte: nothing in them reads the clock.
+#[test]
+fn an_oci_image_and_its_sboms_reproduce_seconds_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let content = b"hello\n";
+    let m = support::manifest_with_one_file("hello", "1.0.0", "/usr/bin/hello", content);
+    let (mut m, payload) = support::build_payload(m, "/usr/bin/hello", content);
+    let trust_key = support::sign_in_place(&mut m);
+    write_manifest_canonical(&repo_root, &m);
+    write_payload_canonical(&repo_root, &m.payload.sha256, &payload);
+    let (key_file, _) = signing_key(tmp.path());
+
+    let compose = |dir: &str| {
+        let out_dir = tmp.path().join(dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let img = out_dir.join("img");
+        let out = Command::new(pkg_bin())
+            .env_remove("SOURCE_DATE_EPOCH")
+            .arg("--repos-dir")
+            .arg(support::empty_repos_dir())
+            .args(["--repo", repo_root.to_str().unwrap(), "compose", "oci"])
+            .args(["--output", img.to_str().unwrap(), "--closure", "hello", "--trust-key", &trust_key])
+            .args(["--sbom", "spdx,cyclonedx", "--sbom-sign-key", key_file.to_str().unwrap(), "--licenses"])
+            .output()
+            .expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let mut files = std::collections::BTreeMap::new();
+        let mut todo = vec![out_dir.clone()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    let rel = p.strip_prefix(&out_dir).unwrap().display().to_string();
+                    files.insert(rel, std::fs::read(&p).unwrap());
+                }
+            }
+        }
+        files
+    };
+    let first = compose("a");
+    for want in ["img.spdx.json", "img.spdx.json.sig", "img.cdx.json", "img.cdx.json.sig", "img/index.json"] {
+        assert!(first.contains_key(want), "{want} missing: {:?}", first.keys().collect::<Vec<_>>());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let second = compose("b");
+    assert_eq!(first.keys().collect::<Vec<_>>(), second.keys().collect::<Vec<_>>());
+    for (path, bytes) in &first {
+        assert!(bytes == &second[path], "{path} differs between two composes of one closure");
+    }
+}
