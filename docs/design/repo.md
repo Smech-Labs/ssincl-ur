@@ -143,6 +143,8 @@ install (exact): ... + current.json                         # only to verify a p
 search  (cold):  ... + archive.json                         # unbounded, on demand
 ```
 
+**`resolve-index` is versioned by target name.** Its container can carry entries in a manifest schema newer than the reader, as stubs the reader recognises and reports; each container version is published under its own key (`metadata/resolve-index`, `metadata/resolve-index.v2`) so a producer serves every version a live client reads. See [`manifest-schema.md`](manifest-schema.md#the-resolution-index).
+
 **This stays inside the four-role TUF model.** `current.json` inherits integrity from its hash in the re-signed `targets.json`, and freshness plus rollback-resistance from the targets version bump and timestamp/snapshot -- the identical argument the archive split already makes. No delegated-targets support is required in `pkg-tuf`, and the hashed-bin escape hatch under "What's still open" stays unspent.
 
 **It is not a trade against the install path.** A `Facet::Full` command needs the per-manifest hashes and fetches them either way: 4.25 MB inside `targets.json` today, 2 KB plus 4.2 MB of `current.json` after. Net neutral there, 60x on the path that reads four entries.

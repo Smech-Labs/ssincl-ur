@@ -290,6 +290,15 @@ Length checks here are not the cryptographic check. `pkg-sign` still
 verifies the signature against the canonical bytes; this layer just
 ensures malformed shapes never reach that code.
 
+## Schema version
+
+A manifest's first line declares its schema, `schema = N`, for N >= 2; a
+manifest without that line is schema 1, which is every manifest published so
+far. The schema is derived from the content, never stamped, and each `pkg`
+hardcodes the range it reads. The contract -- line 1, derivation, the
+too-new / retired errors, installed-state and retirement rules -- is
+[`manifest-schema.md`](manifest-schema.md).
+
 ## Why TOML
 
 - Human-readable when needed (debugging, autobuilder PR review).
