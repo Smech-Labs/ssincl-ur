@@ -114,16 +114,18 @@ differently. The difference matters.
     A repository that can't answer for the name *at all* is a reason to hold.
     Never a reason to remove.
 
-**A name published in a newer manifest schema is held whole.**
+**A package published in a newer manifest schema stops the upgrade.**
 :   A repository can publish a package in a manifest schema newer than this
-    `pkg` reads. Every installed subpackage of that name is left alone, even
-    the ones this `pkg` could read, so the package never ends up split across
-    two releases. Every command that reads the chain says so once, on stderr:
+    `pkg` reads. While any repository in the chain does, `pkg upgrade` changes
+    nothing at all, not even the packages this `pkg` could read: a partial
+    upgrade could move a program onto a library left behind. It names every
+    such package and says what to do:
 
         needs a newer pkg (schema 2, this pkg reads 1): foo, bar -- run: sudo pkg upgrade pkg
 
-    Upgrade `pkg` itself and run the upgrade again. See
-    *docs/design/manifest-schema.md*.
+    `pkg upgrade pkg` is the one upgrade still allowed. It is refused if it
+    would change any of those packages, or if `pkg` itself is one of them.
+    Then run the upgrade again. See *docs/design/manifest-schema.md*.
 
 **A name a local pin holds stays at its pin.**
 :   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
@@ -267,9 +269,8 @@ entries came out of superseded history, and how many installed packages the
 file leaves alone. After a committed transaction, another line confirms every
 entry is at its digest.
 
-Under `--json`, the plan document gains `orphaned` (held names), `held_roots`,
-`held_by_pin` and `needs_newer_pkg` (`id` and `schema` for each subpackage held
-because its package is published in a newer manifest schema). With `--to` it also gains `target` (`file`, `format`,
+Under `--json`, the plan document gains `orphaned` (held names), `held_roots`
+and `held_by_pin`. With `--to` it also gains `target` (`file`, `format`,
 `entries`, `composition`, `build_id`), `from_history` and `untouched`, and the
 result document gains `target`, `converged` and `roots_added`. See
 *pkg-cli/JSON.md*.

@@ -67,6 +67,12 @@ pub fn run(ctx: &Ctx, args: StageUpdateArgs) -> Result<(), Error> {
 /// come from.
 fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Error> {
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
+    let untouchable = if crate::common::is_self_upgrade(&args.names) {
+        crate::common::self_upgrade_guard(&chain)?
+    } else {
+        crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+        Default::default()
+    };
     let state = pkg_state::open_readonly(&ctx.state_root)?;
     let super::upgrade::UpgradeGoals { goals, skipped, .. } = super::upgrade::upgrade_goals(
         &chain,
@@ -84,9 +90,9 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     let store = payload_store_uncached(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?;
     let engine = pkg_install::open_with_manifests(&ctx.state_root, &repo_idx, &*store, &manifests)?;
-    verbose::timed("resolve + plan", || {
-        engine.plan(&goals).map_err(Error::from)
-    })
+    let plan = verbose::timed("resolve + plan", || engine.plan(&goals).map_err(Error::from))?;
+    super::upgrade::refuse_untouched(&plan, &untouchable)?;
+    Ok(plan)
 }
 
 pub(crate) fn staged_path(dir: &std::path::Path, sha256: &str) -> Option<std::path::PathBuf> {

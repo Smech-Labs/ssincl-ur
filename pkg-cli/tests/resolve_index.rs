@@ -1204,18 +1204,71 @@ fn a_too_new_manifest_marks_its_name_as_needing_a_newer_pkg() {
     }
 }
 
+/// While anything in the chain needs a newer pkg, nothing installs or
+/// upgrades from it, readable or not: the way forward is upgrading pkg.
 #[test]
-fn installing_a_name_that_needs_a_newer_pkg_is_refused_with_the_fix() {
+fn every_change_from_the_chain_stops_while_a_package_needs_a_newer_pkg() {
     let _g = env_lock();
     let f = big_fixture();
     publish_v2_with_schema_9(&f, "pkg0001");
-    f.cold_cache("install-stub");
-    f.next_command();
+    f.cold_cache("stop");
+    for args in [
+        &["install", "--dry-run", "pkg0001"][..],
+        &["install", "--dry-run", "pkg0002"],
+        &["install", "--dry-run", "pkg0002=1.0.0"],
+        &["upgrade", "--dry-run"],
+        &["stage-update"],
+    ] {
+        f.next_command();
+        let err = try_run_pkg(&f, args).expect_err(&format!("{args:?} must stop")).to_string();
+        for want in ["schema 9", "pkg0001", "nothing was changed", "sudo pkg upgrade pkg"] {
+            assert!(err.contains(want), "{args:?}: {want:?} missing: {err}");
+        }
+    }
+}
 
-    let err = try_run_pkg(&f, &["install", "--dry-run", "pkg0001"]).expect_err("refused").to_string();
-    assert!(err.contains("manifest schema 9"), "{err}");
-    assert!(err.contains("sudo pkg upgrade pkg"), "{err}");
+/// `pkg/bin` and a consumer of it, both readable, plus `foo` whose v2 entry
+/// is schema 9 unless `pkg_too`, in which case pkg's is as well.
+fn self_upgrade_fixture(pkg_too: bool) -> Fixture {
+    let f = fixture_named(["foo", "pkg"].iter().map(|n| n.to_string()).collect());
+    f.cold_cache("self-seed");
     f.next_command();
-    try_run_pkg(&f, &["install", "--dry-run", "pkg0002"]).expect("a readable name still installs");
+    let full = repo_index_for(&f.ctx(), Facet::Full).expect("index");
+    support::seed_installed(&f.tmp.path().join("state"), &full.manifests().cloned().collect::<Vec<_>>());
+    let mut ms: Vec<pkg_format::Manifest> =
+        repo_index_for(&f.ctx(), Facet::Resolve).expect("index").manifests().cloned().collect();
+    pkg_format::index::canonical_order(&mut ms);
+    let derive: fn(&pkg_format::Manifest) -> u32 = if pkg_too {
+        |m| if m.package.name == "foo" || m.package.name == "pkg" { 9 } else { 1 }
+    } else {
+        |m| if m.package.name == "foo" { 9 } else { 1 }
+    };
+    f.republish_target(RESOLVE_INDEX_V2_FILE, &pkg_format::index::encode_v2_derived(&ms, derive));
+    f
+}
+
+#[test]
+fn pkg_can_still_upgrade_itself_while_the_rest_stops() {
+    let _g = env_lock();
+    let f = self_upgrade_fixture(false);
+    f.cold_cache("self");
+    f.next_command();
+    try_run_pkg(&f, &["upgrade", "--dry-run", "pkg"]).expect("the self-upgrade is the way out");
+    f.next_command();
+    try_run_pkg(&f, &["stage-update", "pkg"]).expect("and it can be staged");
+    f.next_command();
+    let err = try_run_pkg(&f, &["upgrade", "--dry-run", "pkg", "foo"]).expect_err("not a self-upgrade").to_string();
+    assert!(err.contains("nothing was changed"), "{err}");
+}
+
+#[test]
+fn a_pkg_published_in_a_newer_schema_cannot_upgrade_itself() {
+    let _g = env_lock();
+    let f = self_upgrade_fixture(true);
+    f.cold_cache("self-stuck");
+    f.next_command();
+    let err = try_run_pkg(&f, &["upgrade", "--dry-run", "pkg"]).expect_err("refused").to_string();
+    assert!(err.contains("pkg itself is published in manifest schema 9"), "{err}");
+    assert!(err.contains("Install a newer pkg by hand"), "{err}");
 }
 

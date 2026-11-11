@@ -125,11 +125,12 @@ held (no repo in the chain pins these): foo/bin, foo/lib
 A repository that can't answer for the name \f[I]at all\f[R] is a reason to hold\.
 Never a reason to remove\.
 .TP
-\f[B]\f[B]A name published in a newer manifest schema is held whole\.\f[B]\f[R]
+\f[B]\f[B]A package published in a newer manifest schema stops the upgrade\.\f[B]\f[R]
 A repository can publish a package in a manifest schema newer than this
-\f[CR]pkg\f[R] reads\. Every installed subpackage of that name is left alone, even
-the ones this \f[CR]pkg\f[R] could read, so the package never ends up split across
-two releases\. Every command that reads the chain says so once, on stderr:
+\f[CR]pkg\f[R] reads\. While any repository in the chain does, \f[CR]pkg upgrade\f[R] changes
+nothing at all, not even the packages this \f[CR]pkg\f[R] could read: a partial
+upgrade could move a program onto a library left behind\. It names every
+such package and says what to do:
 .RS
 .PP
 .nf
@@ -137,8 +138,9 @@ needs a newer pkg (schema 2, this pkg reads 1): foo, bar \-\- run: sudo pkg upgr
 .fi
 .RE
 .IP
-Upgrade \f[CR]pkg\f[R] itself and run the upgrade again\. See
-\f[I]docs/design/manifest\-schema\.md\f[R]\.
+\f[CR]pkg upgrade pkg\f[R] is the one upgrade still allowed\. It is refused if it
+would change any of those packages, or if \f[CR]pkg\f[R] itself is one of them\.
+Then run the upgrade again\. See \f[I]docs/design/manifest\-schema\.md\f[R]\.
 .TP
 \f[B]\f[B]A name a local pin holds stays at its pin\.\f[B]\f[R]
 Pins in pkg\-pins\.d(5) sit above every repository\. The upgrade leaves the
@@ -300,9 +302,8 @@ entries came out of superseded history, and how many installed packages the
 file leaves alone\. After a committed transaction, another line confirms every
 entry is at its digest\.
 .PP
-Under \f[CR]\-\-json\f[R], the plan document gains \f[CR]orphaned\f[R] (held names), \f[CR]held_roots\f[R],
-\f[CR]held_by_pin\f[R] and \f[CR]needs_newer_pkg\f[R] (\f[CR]id\f[R] and \f[CR]schema\f[R] for each subpackage held
-because its package is published in a newer manifest schema)\. With \f[CR]\-\-to\f[R] it also gains \f[CR]target\f[R] (\f[CR]file\f[R], \f[CR]format\f[R],
+Under \f[CR]\-\-json\f[R], the plan document gains \f[CR]orphaned\f[R] (held names), \f[CR]held_roots\f[R]
+and \f[CR]held_by_pin\f[R]\. With \f[CR]\-\-to\f[R] it also gains \f[CR]target\f[R] (\f[CR]file\f[R], \f[CR]format\f[R],
 \f[CR]entries\f[R], \f[CR]composition\f[R], \f[CR]build_id\f[R]), \f[CR]from_history\f[R] and \f[CR]untouched\f[R], and the
 result document gains \f[CR]target\f[R], \f[CR]converged\f[R] and \f[CR]roots_added\f[R]\. See
 \f[I]pkg\-cli/JSON\.md\f[R]\.

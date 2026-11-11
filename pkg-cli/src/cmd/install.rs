@@ -51,6 +51,7 @@ pub fn run_at(
         .collect();
     let (goals, repo_idx) = if !pinned.is_empty() {
         let cr = repo_index_for_history(ctx, crate::common::repo::Facet::Resolve, &pinned)?;
+        crate::common::refuse_needs_newer(&cr.needs_newer)?;
         refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
@@ -63,7 +64,7 @@ pub fn run_at(
         (goals, cr.index)
     } else {
         let cr = current_repo(ctx, crate::common::repo::Facet::Resolve)?;
-        refuse_needs_newer(&cr, &specs)?;
+        crate::common::refuse_needs_newer(&cr.needs_newer)?;
         refuse_wholly_ambiguous(&cr, &specs)?;
         let goals = expand_spec_goals(&cr.index, &specs, &repos, ctx)?;
         for g in &goals {
@@ -229,22 +230,6 @@ pub(crate) fn log_plan_items(plan: &pkg_install::Plan) {
 
 /// A name every build of which is ambiguous is absent from the current index,
 /// so expansion would call it unknown. Say why instead.
-/// Refuse a name the chain publishes partly in a manifest schema this pkg
-/// cannot read: installing the subpkgs it can read would split the package.
-fn refuse_needs_newer(cr: &crate::common::CurrentRepo, specs: &[String]) -> Result<(), Error> {
-    for s in specs {
-        let name = split_subpkg(split_version(s).0).0;
-        if let Some(schema) = cr.needs_newer.get(name) {
-            return Err(Error::Resolve(format!(
-                "{name} is published in manifest schema {schema}, and this pkg reads up to {}; \
-                 run: sudo pkg upgrade pkg, then install it",
-                pkg_format::SCHEMA
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn refuse_wholly_ambiguous(cr: &crate::common::CurrentRepo, specs: &[String]) -> Result<(), Error> {
     for s in specs {
         let (spec, None) = split_version(s) else {

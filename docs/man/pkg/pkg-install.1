@@ -43,9 +43,10 @@ A set, expanded across the whole chain to its members before anything else
 happens\. See pkg\-sets(7)\. A member that no repository pins is held and
 reported, and the install goes ahead with the rest\.
 .PP
-A name the winning repository publishes in a manifest schema newer than this
-\f[CR]pkg\f[R] reads is refused, with the fix: upgrade \f[CR]pkg\f[R] first
-(\f[CR]sudo pkg upgrade pkg\f[R]), then install it\.
+While any repository in the chain publishes a package in a manifest schema
+newer than this \f[CR]pkg\f[R] reads, \f[CR]pkg install\f[R] installs nothing, whatever it is
+asked for, and names those packages with the fix: upgrade \f[CR]pkg\f[R] first
+(\f[CR]sudo pkg upgrade pkg\f[R]), then install\.
 
 .SS "Why install something that's already installed?"
 .PP

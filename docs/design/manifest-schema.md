@@ -174,17 +174,29 @@ has a manifest the client could not read), with the schema as the reason:
 - above all, it is never grounds to remove: a subpackage whose new manifest is a
   stub is not "a subpackage the pin no longer carries", and `pkg upgrade` holds
   it rather than emitting `Goal::Remove`;
-- it is reported on its own line, never folded into "no repo in the chain pins
-  these":
+- every command that reads the chain reports it on its own line, never folded
+  into "no repo in the chain pins these":
 
       needs a newer pkg (schema 2, this pkg reads 1): foo, bar -- run: sudo pkg upgrade pkg
 
-  and under `--json` as `needs_newer_pkg`, each entry with its coordinate and
-  schema.
+**While the chain carries any such name, nothing is installed or upgraded from
+it: the client stops, or it upgrades pkg.** A partial upgrade that holds the
+unreadable names and converges the rest can move a binary onto a library that
+stays behind, and a system in that state may not boot. So `upgrade`,
+`upgrade --to`, `stage-update`, `install` (versioned or not) and
+`offline bundle-create` refuse before planning, naming every such package and
+the fix, and change nothing. Commands that only read (`list`, `info`,
+`check-update`) still answer, with the line above.
 
-The self-upgrade that acts on this automatically is a separate change (see
-"Relation to `min_pkg`" below). This contract only guarantees that the client
-recognises the case and names it.
+The one exception is the way out: a command scoped to `pkg` itself
+(`pkg upgrade pkg`, `pkg stage-update pkg`). It is refused when `pkg` itself is
+one of the unreadable names, and its plan is refused, `--force` or not, if it
+would install, upgrade or remove any of them. The producer keeps that from
+happening (see "Relation to `min_pkg`").
+
+The automatic self-upgrade, with a re-exec once it has committed, is a later
+change. It waits until every client runs a `pkg` that recognises schemas, so
+that no client older than this document ever meets a schema-2 manifest.
 
 ### A retired manifest
 
@@ -244,7 +256,9 @@ automatic self-upgrade are a later change, built on this one.
 The self-upgrade path has one constraint this contract creates: **`pkg` and its
 dependency closure must stay readable by the previous `SCHEMA`** in the roll
 that first publishes a schema, or the client that needs the upgrade cannot read
-the upgrade.
+the upgrade. This is a producer gate, not advice: promotion refuses a roll in
+which `pkg` or anything in its closure is above the previous schema. Without it
+the self-upgrade is refused and a client is left with a hand install.
 
 ## Testing
 

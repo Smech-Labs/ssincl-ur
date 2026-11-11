@@ -53,6 +53,7 @@ pub fn run_at(
 ) -> Result<(), Error> {
     let target = Target::read(file)?;
     let chain = build_chain(ctx, false, Facet::Resolve)?;
+    crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
     let located = locate(ctx, &chain, &target)?;
 
     let state =
@@ -142,6 +143,7 @@ pub fn run_at(
             before_commit: Default::default(),
             context: None,
             op: crate::common::confirm::Op::Upgrade,
+            untouchable: Default::default(),
         },
     )?;
     if !args.dry_run && !ctx.json {

@@ -44,9 +44,10 @@ Each *spec* is one of these:
     happens. See pkg-sets(7). A member that no repository pins is held and
     reported, and the install goes ahead with the rest.
 
-A name the winning repository publishes in a manifest schema newer than this
-`pkg` reads is refused, with the fix: upgrade `pkg` first
-(`sudo pkg upgrade pkg`), then install it.
+While any repository in the chain publishes a package in a manifest schema
+newer than this `pkg` reads, `pkg install` installs nothing, whatever it is
+asked for, and names those packages with the fix: upgrade `pkg` first
+(`sudo pkg upgrade pkg`), then install.
 
 ## Why install something that's already installed?
 

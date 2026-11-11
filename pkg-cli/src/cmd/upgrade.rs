@@ -13,6 +13,12 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         return super::upgrade_to::run(ctx, &args, file);
     }
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
+    let untouchable = if crate::common::is_self_upgrade(&args.names) {
+        crate::common::self_upgrade_guard(&chain)?
+    } else {
+        crate::common::refuse_needs_newer(&chain.needs_newer_pkg())?;
+        Default::default()
+    };
 
     let state: State =
         pkg_state::open(&ctx.state_root)?;
@@ -58,7 +64,6 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         orphaned.iter().map(|id| id.to_string()).collect::<Vec<_>>().into(),
     );
     plan_fields.insert("held_roots".into(), held_roots.clone().into());
-    plan_fields.insert("needs_newer_pkg".into(), needs_newer_json(&needs_newer));
     plan_fields.insert("skipped".into(), skipped.into());
     apply_goals_with(
         ctx,
@@ -75,6 +80,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
             // concurrently before extraction is the whole point.
             prefetch: true,
             plan_fields,
+            untouchable,
             ..ApplyRun::default()
         },
     )
@@ -210,6 +216,9 @@ pub(crate) struct ApplyRun<'a> {
     pub context: Option<pkg_state::TxnContext>,
     /// What the confirmation gate asks under.
     pub op: crate::common::confirm::Op,
+    /// Names a plan must not install, upgrade or remove: what a self-upgrade
+    /// cannot read. Refused outright, `--force` or not.
+    pub untouchable: std::collections::BTreeMap<String, u32>,
 }
 
 impl Default for ApplyRun<'_> {
@@ -230,6 +239,7 @@ impl Default for ApplyRun<'_> {
             before_commit: std::cell::Cell::new(None),
             context: None,
             op: crate::common::confirm::Op::Upgrade,
+            untouchable: Default::default(),
         }
     }
 }
@@ -309,6 +319,7 @@ pub(crate) fn apply_goals_with(
             plan.gc_checks.len(),
         ),
     );
+    refuse_untouched(&plan, &run.untouchable)?;
     if let Some(vet) = run.vet {
         let refused = vet(&plan)?;
         if !refused.is_empty() && !force {
@@ -539,14 +550,26 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
     );
 }
 
-/// `needs_newer` for the plan document: one `{id, schema}` per held subpkg.
-/// The text line comes from the chain, once per command.
-pub(crate) fn needs_newer_json(needs_newer: &[(PackageId, u32)]) -> serde_json::Value {
-    needs_newer
-        .iter()
-        .map(|(id, schema)| serde_json::json!({ "id": id.to_string(), "schema": schema }))
-        .collect::<Vec<_>>()
-        .into()
+/// Refuse a plan that installs, upgrades or removes any of `untouchable`.
+pub(crate) fn refuse_untouched(
+    plan: &pkg_install::Plan,
+    untouchable: &std::collections::BTreeMap<String, u32>,
+) -> Result<(), Error> {
+    let touched: std::collections::BTreeMap<String, u32> = planned_builds(plan)
+        .map(|s| &s.id)
+        .chain(plan.closure.remove.iter().map(|s| &s.id))
+        .filter_map(|id| untouchable.get(&id.name).map(|schema| (id.name.clone(), *schema)))
+        .collect();
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = touched.keys().map(String::as_str).collect();
+    Err(Error::Resolve(format!(
+        "upgrading pkg would also change {}, published in a manifest schema newer than this pkg reads \
+         (up to {}); nothing was changed. Install a newer pkg by hand",
+        names.join(", "),
+        pkg_format::SCHEMA
+    )))
 }
 
 /// Selection roots a bare upgrade could not expand. Held like an orphan, and
@@ -677,10 +700,34 @@ mod tests {
             "only bar is converged: {:?}",
             got.goals
         );
-        assert_eq!(
-            needs_newer_json(&got.needs_newer),
-            serde_json::json!([{ "id": "foo/bin", "schema": 2 }, { "id": "foo/lib", "schema": 2 }])
-        );
+    }
+
+    fn sel(name: &str, subpkg: &str) -> pkg_resolve::Selected {
+        pkg_resolve::Selected::from_manifest(&manifest(name, subpkg, "2", &"e1".repeat(32)))
+    }
+
+    fn plan(closure: pkg_resolve::Closure) -> pkg_install::Plan {
+        pkg_install::Plan { closure, fetches: vec![], gc_checks: vec![], estimated_disk: 0, relaxed: vec![] }
+    }
+
+    // A self-upgrade may change nothing pkg cannot read: not as an install,
+    // an upgrade's new side, or a removal. --force has no say here.
+    #[test]
+    fn a_plan_touching_an_untouchable_name_is_refused_every_way() {
+        let untouchable: std::collections::BTreeMap<String, u32> = [("foo".to_string(), 2)].into_iter().collect();
+        let empty = plan(Default::default());
+        assert!(refuse_untouched(&empty, &untouchable).is_ok());
+        let only_pkg = plan(pkg_resolve::Closure { install: vec![sel("pkg", "bin")], ..Default::default() });
+        assert!(refuse_untouched(&only_pkg, &untouchable).is_ok());
+        for closure in [
+            pkg_resolve::Closure { install: vec![sel("foo", "lib")], ..Default::default() },
+            pkg_resolve::Closure { upgrade: vec![(sel("bar", "bin"), sel("foo", "lib"))], ..Default::default() },
+            pkg_resolve::Closure { remove: vec![sel("foo", "doc")], ..Default::default() },
+        ] {
+            let err = refuse_untouched(&plan(closure), &untouchable).unwrap_err().to_string();
+            assert!(err.contains("foo") && err.contains("nothing was changed"), "{err}");
+        }
+        assert!(refuse_untouched(&plan(Default::default()), &Default::default()).is_ok());
     }
 
     #[test]

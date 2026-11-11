@@ -385,6 +385,46 @@ pub fn build_chain(
     local_pins::on_top(ctx, chain, facet)
 }
 
+/// Refuse a command that would install or upgrade from the chain while it
+/// publishes anything in a manifest schema this pkg cannot read. Working
+/// around those names would be a partial upgrade: a binary moved onto a
+/// library left behind. Upgrading pkg is the way forward, never a subset.
+pub fn refuse_needs_newer(names: &std::collections::BTreeMap<String, u32>) -> Result<(), Error> {
+    let Some(schema) = names.values().max() else {
+        return Ok(());
+    };
+    let list: Vec<&str> = names.keys().map(String::as_str).collect();
+    Err(Error::Resolve(format!(
+        "{} package(s) in the configured repos are published in a manifest schema newer than this \
+         pkg reads (schema {schema}, this pkg reads up to {}): {}; nothing was changed. \
+         Run: sudo pkg upgrade pkg",
+        names.len(),
+        pkg_format::SCHEMA,
+        list.join(", ")
+    )))
+}
+
+/// Whether `names` scope a command to `pkg` itself: the one upgrade allowed
+/// while [`refuse_needs_newer`] refuses the rest.
+pub fn is_self_upgrade(names: &[String]) -> bool {
+    !names.is_empty() && names.iter().all(|n| n == "pkg" || n.starts_with("pkg/"))
+}
+
+/// For a self-upgrade: refuse when `pkg` itself cannot be read, and return
+/// the names its plan must not touch.
+pub fn self_upgrade_guard(
+    chain: &chain::RepoChain,
+) -> Result<std::collections::BTreeMap<String, u32>, Error> {
+    if let Some(schema) = chain.needs_schema("pkg") {
+        return Err(Error::Resolve(format!(
+            "pkg itself is published in manifest schema {schema}, newer than this pkg reads (up to {}); \
+             this pkg cannot upgrade itself. Install a newer pkg by hand",
+            pkg_format::SCHEMA
+        )));
+    }
+    Ok(chain.needs_newer_pkg())
+}
+
 /// The one line naming every package the chain publishes in a manifest schema
 /// this pkg cannot read, or nothing when there is none.
 pub fn needs_newer_pkg_line(names: &std::collections::BTreeMap<String, u32>) -> Option<String> {
@@ -1439,13 +1479,14 @@ fn history_index(
         p.done_with(index_detail(&index));
         return Ok(CurrentRepo { index, ambiguous: current.ambiguous, needs_newer: Default::default() });
     }
-    let mut idx = repo_index_uncheck(ctx, facet)?;
+    let chain = build_chain(ctx, false, facet)?;
+    let mut idx = chain.shadowed_index();
     for m in builds_of(ctx, facet, names)? {
         if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
             idx.insert(m);
         }
     }
-    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: Default::default() })
+    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: chain.needs_newer_pkg() })
 }
 
 /// Every build of `names` any repo in the chain has published, current or
@@ -2234,6 +2275,27 @@ mod tests {
             got.into_iter().collect::<Vec<_>>(),
             vec![("bar".to_string(), None), ("foo".to_string(), Some(3))]
         );
+    }
+
+    #[test]
+    fn only_a_command_scoped_to_pkg_is_a_self_upgrade() {
+        let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::is_self_upgrade(&v(&["pkg"])));
+        assert!(super::is_self_upgrade(&v(&["pkg/bin", "pkg/data"])));
+        assert!(!super::is_self_upgrade(&v(&[])), "a bare upgrade is everything");
+        assert!(!super::is_self_upgrade(&v(&["pkg", "openssl"])));
+        assert!(!super::is_self_upgrade(&v(&["pkgconf"])));
+        assert!(!super::is_self_upgrade(&v(&["+base"])));
+    }
+
+    #[test]
+    fn refuse_needs_newer_stops_on_any_name_and_says_why() {
+        assert!(super::refuse_needs_newer(&Default::default()).is_ok());
+        let names = [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect();
+        let err = super::refuse_needs_newer(&names).unwrap_err().to_string();
+        for want in ["2 package(s)", "schema 3", "bar, foo", "nothing was changed", "sudo pkg upgrade pkg"] {
+            assert!(err.contains(want), "{want:?} missing: {err}");
+        }
     }
 
     #[test]
