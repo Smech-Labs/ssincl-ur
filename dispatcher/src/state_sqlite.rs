@@ -2317,6 +2317,11 @@ impl StateStore for SqliteStateStore {
                         AND coalesce(json_extract(x.result, '$.outputs.missing'), 0) = 0
                         AND coalesce(json_extract(x.result, '$.outputs.extra'), 0) = 0
                         AND coalesce(json_extract(x.result, '$.outputs.unverified'), 0) > 0
+                    WHEN x.verdict = 'incomplete' AND json_valid(x.result) THEN EXISTS (
+                        SELECT 1 FROM json_each(x.result, '$.messages') m
+                        WHERE m.value LIKE '%(os error 5)%' OR m.value LIKE '%(os error 28)%'
+                           OR m.value LIKE '%(os error 30)%' OR m.value LIKE '%(os error 122)%'
+                           OR m.value LIKE '%cache write%')
                     ELSE 0 END
              FROM repro_test_results x JOIN repro_test_runs r ON r.run_id = x.run_id
              ORDER BY r.received_at DESC, r.run_id DESC, x.ord",
@@ -4041,6 +4046,23 @@ mod v19_tests {
         store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
         let miss: Vec<_> = store.repro_test_lines().unwrap().into_iter().map(|l| (l.record, l.harness_miss)).collect();
         assert_eq!(miss, [("miss".into(), true), ("real".into(), false), ("pass".into(), false)]);
+    }
+
+    #[test]
+    fn an_incomplete_result_from_a_full_host_disk_is_a_harness_miss() {
+        use autobuilder_api::ReproTestVerdict::*;
+        let store = SqliteStateStore::open_in_memory().unwrap();
+        let (run, mut results, artifacts) =
+            rtest_rows("R1", "lab-1", "2026-10-06T10:00:00Z", &[("full", Incomplete), ("gone", Incomplete)], &[]);
+        results[0].result.messages = vec![
+            "provenance: source 4d75 MISSING from sources/ (/c/4d): provenance: cache write /c/4d.partial: \
+             No space left on device (os error 28)"
+                .into(),
+        ];
+        results[1].result.messages = vec!["provenance: source 4d75 MISSING from sources/ (/c/4d): not on repo server".into()];
+        store.insert_repro_test_run(&run, "{}", &results, &artifacts).unwrap();
+        let miss: Vec<_> = store.repro_test_lines().unwrap().into_iter().map(|l| (l.record, l.harness_miss)).collect();
+        assert_eq!(miss, [("full".into(), true), ("gone".into(), false)]);
     }
 
     #[test]
