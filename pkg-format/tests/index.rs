@@ -500,3 +500,47 @@ fn soak_zstd_levels() {
             z.len() as f64 / 1048576.0, enc.as_secs_f64(), t.elapsed().as_secs_f64());
     }
 }
+
+#[test]
+fn v2_round_trips_every_field_shape_in_order() {
+    let want = vec![kitchen_sink(), minimal()];
+    for bytes in [index::encode_v2(&want), index::encode_v2_uncompressed(&want)] {
+        let got = index::decode_v2(&bytes).expect("decodes");
+        assert_eq!(got.manifests, want);
+        assert!(got.stubs.is_empty());
+    }
+    let reversed: Vec<Manifest> = want.iter().rev().cloned().collect();
+    assert_eq!(index::decode_v2(&index::encode_v2(&reversed)).unwrap().manifests, reversed);
+}
+
+#[test]
+fn v2_is_byte_identical_for_identical_input() {
+    assert_eq!(index::encode_v2(&[kitchen_sink(), minimal()]), index::encode_v2(&[kitchen_sink(), minimal()]));
+}
+
+// A client picks the container by target name; a blob of the other version
+// must never be read as this one.
+#[test]
+fn the_containers_never_read_each_other() {
+    let ms = [kitchen_sink(), minimal()];
+    assert!(index::decode(&index::encode_v2(&ms)).is_none());
+    assert!(index::decode_v2(&index::encode(&ms)).is_none());
+    assert!(index::decode(&index::encode_v2_uncompressed(&ms)).is_none());
+    assert!(index::decode_v2(&index::encode_uncompressed(&ms)).is_none());
+}
+
+#[test]
+fn anything_but_the_exact_v2_bytes_decodes_to_nothing() {
+    let good = index::encode_v2(&[kitchen_sink(), minimal()]);
+    assert!(index::decode_v2(&good).is_some());
+    assert!(index::decode_v2(b"").is_none());
+    let mut trailing = good.clone();
+    trailing.push(0);
+    assert!(index::decode_v2(&trailing).is_none(), "trailing bytes");
+    for cut in 1..good.len() {
+        assert!(index::decode_v2(&good[..cut]).is_none(), "truncated at {cut}");
+    }
+    let mut flipped = good.clone();
+    flipped[good.len() / 2] ^= 1;
+    assert!(index::decode_v2(&flipped).is_none(), "bit flip");
+}

@@ -138,6 +138,10 @@ exists, is pinned at that N-V-R, and needs a newer `pkg`. Body encodings are
 additive per schema, as the manifest is, so a decoder reads every body at or
 below its `SCHEMA`.
 
+An entry below `SCHEMA_MIN` is a stub too, marked retired. An entry whose body
+does not decode exactly, or whose schema disagrees with what its content
+derives, fails the whole index: that is a malformed artifact, not a newer one.
+
 A schema bump then never needs a container bump. The container's own version
 rises only when the container changes, and each container version is published
 under its own target name, so a producer can serve every version a live client
@@ -148,7 +152,9 @@ at `metadata/resolve-index.v2`. A client reads the newest container it knows
 that `targets.json` lists. v1 cannot encode a schema-2 manifest, so **no schema-2
 manifest is published until v1 is retired**, which happens once every client
 runs a `pkg` that reads v2. A client older than this document never sees a
-schema it cannot read.
+schema it cannot read. The v1 encoder enforces the rule: it panics on a
+manifest above schema 1 rather than leave it out, since an index missing one
+pinned subpackage tells a client that subpackage was shed.
 
 **Without an index**, a client fetching `pkg-meta` per key applies the same
 line-1 check per manifest, and a too-new manifest becomes the same stub.

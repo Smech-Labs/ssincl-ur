@@ -64,7 +64,12 @@ producer and a consumer downstream cannot drift apart:
 /// only way to make one. Order is the caller's -- `encode` never sorts,
 /// so a publisher calls `canonical_order` first and a local cache keeps
 /// its build order.
-pub mod index;       // retains_file, facet, canonical_order, encode, encode_uncompressed, decode
+/// Two containers: v1 (`encode`, `decode`; schema-1 entries only, and
+/// `encode` panics on anything newer) and v2 (`encode_v2`, `decode_v2`),
+/// whose entries carry a schema so an unreadable one decodes as a `Stub`
+/// (`StubReason::TooNew` / `Retired`) beside the `Decoded` manifests.
+pub mod index;       // retains_file, facet, canonical_order, encode, encode_uncompressed, decode,
+                     // encode_v2, encode_v2_uncompressed, decode_v2, Decoded, Stub, StubReason
 
 /// Buildroot attestation records and their discovery stubs.
 pub mod provenance;  // Record, Stub, parse_record, parse_stub, stub_bytes
