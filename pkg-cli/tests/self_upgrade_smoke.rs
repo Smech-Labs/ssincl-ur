@@ -1,0 +1,337 @@
+//! Smoke tests for upgrading pkg itself: the real pkg binary, the real
+//! dynamic loader and a real root, entered with `unshare -r` and `chroot`.
+//! Nothing here is simulated at the resolver level -- whether the new binary
+//! starts is decided by ld.so against the libraries actually on disk.
+//!
+//! The library pkg is made to need is `libfloor.so.1`, built here: v2 adds a
+//! `FLOOR_2` symbol version, and the new "pkg" is a C program that calls it.
+//! Like libc, libfloor is a bare-soname provider, so the requirement on it
+//! carries no floor and only convergence moves it.
+//!
+//! Ignored by default: they need gcc, strip, unshare and user namespaces.
+//!   cargo test -p pkg-cli --test self_upgrade_smoke -- --ignored --test-threads=1
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pkg_format::{Capability, FileEntry, ProvideAttrs, RegularFile};
+use repo_server::{Nvr, PinSet, PublishItem};
+use support::{RepoKey, StaticServer, build_payload, fixture_manifest, publish_item, publish_pinned};
+
+const LIB: &str = "/usr/lib64/floor/libfloor.so.1";
+
+struct Artifacts {
+    lib1: Vec<u8>,
+    lib2: Vec<u8>,
+    stub: Vec<u8>,
+    real_pkg: Vec<u8>,
+}
+
+fn run(cmd: &mut Command) -> Output {
+    let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "{cmd:?}: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn build(dir: &Path) -> Artifacts {
+    let w = |name: &str, body: &str| std::fs::write(dir.join(name), body).unwrap();
+    w("floor1.c", "int floor_one(void) { return 1; }\n");
+    w("floor1.map", "FLOOR_1 { global: floor_one; local: *; };\n");
+    w("floor2.c", "int floor_one(void) { return 1; }\nint floor_two(void) { return 2; }\n");
+    w(
+        "floor2.map",
+        "FLOOR_1 { global: floor_one; local: *; };\nFLOOR_2 { global: floor_two; } FLOOR_1;\n",
+    );
+    w(
+        "stub.c",
+        "#include <stdio.h>\nint floor_two(void);\n\
+         int main(void) { printf(\"pkg 2.0.0\\n\"); return floor_two() == 2 ? 0 : 1; }\n",
+    );
+    for v in ["1", "2"] {
+        std::fs::create_dir_all(dir.join(format!("v{v}"))).unwrap();
+        run(Command::new("gcc").current_dir(dir).args([
+            "-shared",
+            "-fPIC",
+            "-Wl,-soname,libfloor.so.1",
+            &format!("-Wl,--version-script=floor{v}.map"),
+            "-o",
+            &format!("v{v}/libfloor.so.1"),
+            &format!("floor{v}.c"),
+        ]));
+    }
+    run(Command::new("gcc").current_dir(dir).args([
+        "-o",
+        "stub",
+        "stub.c",
+        "v2/libfloor.so.1",
+        "-Wl,-rpath,/usr/lib64/floor",
+    ]));
+    run(Command::new("strip").arg("-o").arg(dir.join("pkg")).arg(env!("CARGO_BIN_EXE_pkg")));
+    let read = |p: &str| std::fs::read(dir.join(p)).unwrap();
+    Artifacts { lib1: read("v1/libfloor.so.1"), lib2: read("v2/libfloor.so.1"), stub: read("stub"), real_pkg: read("pkg") }
+}
+
+fn item(
+    name: &str,
+    subpkg: &str,
+    version: &str,
+    path: &str,
+    content: &[u8],
+    requires: &[(Capability, String)],
+    provides: &[Capability],
+) -> PublishItem {
+    let mut m = fixture_manifest(name, version);
+    m.package.subpkg = subpkg.into();
+    m.files = vec![FileEntry::Regular(RegularFile {
+        path: path.into(),
+        mode: 0o755,
+        sha256: support::sha256_hex(content),
+        size: content.len() as u64,
+        uid: 0,
+        gid: 0,
+        build_id: None,
+    })];
+    m.deps.requires = requires.iter().cloned().collect();
+    m.deps.provides = provides.iter().map(|c| (c.clone(), ProvideAttrs { abi: None })).collect();
+    let (m, bytes) = build_payload(m, path, content);
+    publish_item(&m, &bytes)
+}
+
+/// libfloor `version`, as `lib` (the soname, requiring its `data` sibling at
+/// exactly this version, as the autobuilder emits) and `data`.
+fn libfloor(version: &str, lib: &[u8]) -> Vec<PublishItem> {
+    vec![
+        item(
+            "libfloor",
+            "lib",
+            version,
+            LIB,
+            lib,
+            &[(Capability::package("libfloor/data"), format!("={version}"))],
+            &[Capability::soname("libfloor.so.1")],
+        ),
+        item("libfloor", "data", version, "/usr/share/floor/VERSION", version.as_bytes(), &[], &[]),
+    ]
+}
+
+fn pins(names: &[(&str, &str)]) -> PinSet {
+    PinSet {
+        current: names.iter().map(|(n, v)| (n.to_string(), Nvr { version: v.to_string(), release: 1 })).collect(),
+        ..Default::default()
+    }
+}
+
+struct World {
+    _tmp: tempfile::TempDir,
+    repo: PathBuf,
+    root: PathBuf,
+    key: RepoKey,
+    art: Artifacts,
+    _server: StaticServer,
+}
+
+/// A root with the real pkg 1.0.0 and libfloor 1 installed through the real
+/// pkg from a published repo, and that repo, still pinned at them.
+fn world() -> World {
+    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let art = build(tmp.path());
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let key = RepoKey::fresh();
+    let mut v1 = libfloor("1", &art.lib1);
+    v1.push(item("pkg", "bin", "1.0.0", "/usr/bin/pkg", &art.real_pkg, &[], &[]));
+    publish_pinned(&repo, &v1, pins(&[("pkg", "1.0.0"), ("libfloor", "1")]), &key);
+    let server = StaticServer::new(repo.clone());
+
+    let root = tmp.path().join("root");
+    for lib in loader_and_libs(&tmp.path().join("pkg")).into_iter().chain(loader_and_libs(&tmp.path().join("stub"))) {
+        let dst = root.join(lib.trim_start_matches('/'));
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(&lib, &dst).unwrap();
+    }
+    for d in ["dev", "tmp", "var/lib/pkg", "var/cache", "etc/pkg/repos.d", "usr/bin"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    std::fs::copy(repo.join("metadata/1.root.json"), root.join("etc/pkg/test.root.json")).unwrap();
+    std::fs::write(
+        root.join("etc/pkg/repos.d/test.toml"),
+        format!("name = \"test\"\nurl = \"{}\"\ntuf_root = \"/etc/pkg/test.root.json\"\n", server.base_url),
+    )
+    .unwrap();
+    // The bootstrap: the real pkg, from outside, installs itself and libfloor.
+    std::fs::copy(tmp.path().join("pkg"), root.join("usr/bin/pkg")).unwrap();
+    let w = World { _tmp: tmp, repo, root, key, art, _server: server };
+    let out = w.pkg(&["--yes", "install", "pkg", "libfloor"]);
+    assert!(out.status.success(), "bootstrap install: {}", text(&out));
+    assert_eq!(w.installed("pkg", "bin"), "1.0.0");
+    assert_eq!(w.installed("libfloor", "lib"), "1");
+    assert!(w.pkg(&["--version"]).status.success(), "the real pkg runs in the root");
+    w
+}
+
+/// Every path `ldd` names for `bin`: its libraries, and the loader both at
+/// the path PT_INTERP asks for and the one it resolves to.
+fn loader_and_libs(bin: &Path) -> Vec<String> {
+    let out = run(Command::new("ldd").arg(bin));
+    let mut paths = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            [asked, "=>", real, ..] if real.starts_with('/') => {
+                paths.push(real.to_string());
+                if asked.starts_with('/') {
+                    paths.push(asked.to_string());
+                }
+            }
+            [interp, ..] if interp.starts_with('/') => paths.push(interp.to_string()),
+            _ => {}
+        }
+    }
+    paths.retain(|p| !p.contains("libfloor"));
+    paths
+}
+
+fn text(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+impl World {
+    /// Run `argv` inside the root: a user namespace as uid 0, its own mount
+    /// namespace with the host /dev bound in, a clean environment.
+    fn chroot(&self, argv: &[&str]) -> Output {
+        Command::new("unshare")
+            .args(["-r", "--mount", "sh", "-c"])
+            .arg(
+                "mount --rbind /dev \"$0/dev\" && exec env -i PATH=/usr/bin:/usr/sbin HOME=/root \
+                 XDG_CACHE_HOME=/var/cache chroot \"$0\" \"$@\"",
+            )
+            .arg(&self.root)
+            .args(argv)
+            .output()
+            .expect("unshare")
+    }
+
+    fn pkg(&self, args: &[&str]) -> Output {
+        let mut argv = vec!["/usr/bin/pkg"];
+        argv.extend_from_slice(args);
+        self.chroot(&argv)
+    }
+
+    fn publish(&self, items: &[PublishItem], at: &[(&str, &str)]) {
+        publish_pinned(&self.repo, items, pins(at), &self.key);
+    }
+
+    fn installed(&self, name: &str, subpkg: &str) -> String {
+        let p = self.root.join("var/lib/pkg/installed").join(name).join(subpkg).join("manifest.toml");
+        let m = pkg_format::parse(&std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap();
+        m.package.version
+    }
+
+    fn binary(&self) -> Vec<u8> {
+        std::fs::read(self.root.join("usr/bin/pkg")).unwrap()
+    }
+
+    fn rollback_pins(&self) -> Vec<String> {
+        let dir = self.root.join("etc/pkg/pins.d");
+        let mut out: Vec<String> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".toml"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+}
+
+/// pkg 2 needs a libfloor symbol only libfloor 2 has, and pkg 2's requires
+/// cannot say so. The self-upgrade moves libfloor because it converges pkg's
+/// whole runtime closure, so the new binary starts.
+#[test]
+#[ignore]
+fn upgrading_pkg_moves_the_library_it_was_built_against() {
+    let w = world();
+    let mut v2 = libfloor("2", &w.art.lib2);
+    v2.push(item(
+        "pkg",
+        "bin",
+        "2.0.0",
+        "/usr/bin/pkg",
+        &w.art.stub,
+        &[(Capability::soname("libfloor.so.1"), String::new())],
+        &[],
+    ));
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "2")]);
+
+    let out = w.pkg(&["--yes", "upgrade", "pkg"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(w.installed("pkg", "bin"), "2.0.0");
+    assert_eq!(w.installed("libfloor", "lib"), "2", "the library moved with pkg");
+    assert_eq!(w.installed("libfloor", "data"), "2", "and its sibling with it");
+    let ran = w.chroot(&["/usr/bin/pkg"]);
+    assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "pkg 2.0.0");
+    assert!(w.rollback_pins().is_empty());
+}
+
+/// The producer published pkg 2 but never the libfloor it was built against:
+/// convergence has nothing to move, the new binary cannot start, and the old
+/// pkg -- still running -- undoes the transaction and pins what it restored.
+fn assert_undone(w: &World, out: &Output) {
+    let all = text(out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("the new pkg does not run"), "{all}");
+    assert!(all.contains("FLOOR_2"), "the loader's own complaint is named: {all}");
+    assert!(all.contains("was undone"), "{all}");
+    assert_eq!(w.installed("pkg", "bin"), "1.0.0");
+    assert_eq!(w.binary(), w.art.real_pkg, "the real pkg is back on disk");
+    let ran = w.pkg(&["--version"]);
+    assert!(ran.status.success(), "the restored pkg runs: {}", text(&ran));
+    assert_eq!(w.rollback_pins().len(), 1, "{:?}", w.rollback_pins());
+}
+
+fn publish_pkg2_alone(w: &World) {
+    let v2 = [item(
+        "pkg",
+        "bin",
+        "2.0.0",
+        "/usr/bin/pkg",
+        &w.art.stub,
+        &[(Capability::soname("libfloor.so.1"), String::new())],
+        &[],
+    )];
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "1")]);
+}
+
+#[test]
+#[ignore]
+fn a_self_upgrade_to_a_pkg_that_cannot_start_is_undone() {
+    let w = world();
+    publish_pkg2_alone(&w);
+    let out = w.pkg(&["--yes", "upgrade", "pkg"]);
+    assert_undone(&w, &out);
+
+    // The pin keeps the next attempt from repeating it.
+    let again = w.pkg(&["--yes", "upgrade", "pkg"]);
+    assert!(text(&again).contains("held by pin"), "{}", text(&again));
+    assert_eq!(w.binary(), w.art.real_pkg);
+}
+
+#[test]
+#[ignore]
+fn a_bare_upgrade_to_a_pkg_that_cannot_start_is_undone() {
+    let w = world();
+    publish_pkg2_alone(&w);
+    let out = w.pkg(&["--yes", "upgrade"]);
+    assert_undone(&w, &out);
+}
