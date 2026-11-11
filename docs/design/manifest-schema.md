@@ -118,13 +118,11 @@ Callers decide on the variant, never on message text.
 
 ### Features by schema
 
-| schema | introduced | features |
-|---|---|---|
-| 1 | -- | everything in [`format.md`](format.md) as of 2026-11-10 |
-
-Each new row names the features that derive it. The first candidate is file
-capabilities (`security.capability` on regular files), which the payload format
-cannot carry today.
+The features each schema adds, the entry format a feature is specified in, and
+the client changes that are not schema changes and need a different gate, are
+in [`manifest-schema-register.md`](manifest-schema-register.md). Schema 1 is
+everything in [`format.md`](format.md) as of 2026-11-10; the first planned
+schema-2 feature is file capabilities.
 
 ## The resolution index
 

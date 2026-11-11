@@ -1,0 +1,233 @@
+# Manifest schema register
+
+The register of what each manifest schema adds, and of the client changes that
+are *not* schema changes and need a different gate. The contract this register
+serves -- line 1, derivation, the stop rule, retirement -- is
+[`manifest-schema.md`](manifest-schema.md). `pkg_format::schema::derive` is the
+code side of this register: a row here and a rule there land in the same
+commit, and neither exists without the other.
+
+## Which changes are schema changes
+
+A change to what pkg does with a package falls into exactly one of three
+kinds. Deciding which comes first, because each has its own gate.
+
+**A. Manifest format.** A new key, table or value shape that a `pkg-meta`
+carries. An older pkg cannot parse it. This is a schema feature: it gets a row
+below, it is derived from content, and an older client stops on it
+(`SchemaTooNew`) rather than misreading it.
+
+**B. Client interpretation.** The manifest bytes are unchanged, but what pkg
+does with them changes: which subpkgs a bare name expands to, which trigger a
+dropped file fires, how a require is matched. An older client reads the same
+manifests and quietly does the old thing. Derivation cannot see this -- there
+is no new byte to derive from -- so it is **not** a schema feature. Its gates
+are listed under "Client rules" below.
+
+**C. Producer only.** Classify rules deciding which files land in which subpkg,
+autodep, build flags, recipe tables. The manifests change content but not
+shape, and any pkg that reads the schema reads them correctly. No gate, unless
+the change only works with a client that interprets it differently -- then it
+is a B change as well, and gated as one.
+
+The test for A versus B: *does an older pkg, given the new manifest, fail to
+parse it?* If yes, A. If it parses and does something wrong, B. A B change can
+be turned into an A change by moving the rule into the manifest as data (see
+"Making a client rule manifest data"), which is how a B change becomes
+something an older client refuses instead of gets wrong.
+
+## Entry format
+
+Every schema feature row carries these fields. A row is written when the
+feature is designed, with status `planned`, and completed when it lands.
+
+- **schema** -- the schema the feature first appears in. Features are added in
+  schema order; a schema can hold several.
+- **name** -- a stable kebab-case identifier, used for the rule in
+  `schema::derive` and in tests.
+- **status** -- `planned`, `landed` (with the pkg version and commit that
+  shipped it), or `retired` (with the schema floor that retired it).
+- **manifest surface** -- the exact keys, their value grammar, and the
+  canonical form: key order, quoting, and where in the manifest they sit.
+- **used when** -- the predicate `derive` tests. It is true only when the
+  feature changes the bytes, never when the build merely knows the feature.
+- **empty form** -- what a manifest that does not use the feature looks like.
+  It must be byte-identical to the previous schema's writer output, so
+  rebuilds reproduce across the bump.
+- **producer** -- what emits it (autobuilder, pkg-build, a recipe table) and
+  any lint that refuses a build which would lose it.
+- **client** -- what a pkg that reads the schema does with it: install,
+  verify, compose.
+- **other surfaces** -- every artifact besides the manifest that must carry
+  it: the resolve-index body encoding, the pkg-cli index cache codec, the
+  payload, composers, offline bundles.
+- **tests** -- the golden-bytes test for the empty form, a round trip for the
+  used form, and the client behaviour.
+
+## Schema features
+
+### Schema 1
+
+| name | status | features |
+|---|---|---|
+| baseline | landed (every manifest to date) | everything in [`format.md`](format.md) as of 2026-11-10: `[package]`, `[payload]`, `[deps]` with namespaced capabilities and `abi` attributes, `[multi-installable]`, `[drops]` (sysusers, tmpfiles, preset), `[license]`, `[meta]`, `[[files]]` with mode, uid, gid and build_id, `[signature]` |
+
+Schema 1 has no line 1. Its manifests are every `pkg-meta` published before
+the first row below lands.
+
+### Schema 2 (planned)
+
+#### file-capabilities
+
+- **schema** -- 2.
+- **name** -- `file-capabilities`.
+- **status** -- planned. Nothing emits it; `derive` has no rule for it.
+- **manifest surface** -- an optional `caps` key on a `type = "regular"`
+  `[[files]]` entry. The value is the file's `security.capability` extended
+  attribute. Open: its spelling. Either the raw `vfs_cap_data` revision-2
+  structure as lowercase hex (exact, no parser beyond hex), or a strict subset
+  of the libcap text form (`cap_net_raw=ep`, readable in review). Revision 3
+  (a namespaced root uid) is refused: a distribution file has no user
+  namespace. Canonical position: after `build_id`.
+- **used when** -- any regular file entry carries a non-empty `caps`.
+- **empty form** -- no `caps` key on any entry. Such a manifest stays schema 1.
+- **producer** -- staging captures `security.capability` from the install tree
+  (pkg-sandbox already keeps `CAP_SETFCAP` in the build set, so a recipe's
+  `setcap` succeeds). Today that xattr is dropped silently when the payload is
+  packed; the autobuilder must either record it in `caps` or refuse the build,
+  and a lint names the file. A capability on anything but a regular file is
+  refused.
+- **client** -- pkg-install applies the attribute after extraction and before
+  the commit rename, and `pkg verify` compares it. The manifest, not the tar,
+  is the source of truth: the payload keeps carrying no xattrs, so payload
+  bytes and their reproducibility do not change.
+- **other surfaces** -- the resolve-index v2 body for schema 2 appends the
+  `caps` value per regular file entry it retains; `pkg_format::index` decodes
+  it for schema 2 bodies only. The pkg-cli index cache codec follows. The
+  disk and squashfs/erofs composers must write `security.capability` while
+  still dropping every other xattr (`compose-squashfs` passes `-no-xattrs`
+  today). Offline bundles carry the manifest unchanged.
+- **tests** -- golden bytes: a manifest with no `caps` is identical to the
+  schema-1 writer. Round trip with `caps`. An older pkg stops on it. Install
+  sets the attribute; verify catches its removal; a composed image keeps it
+  and no host label.
+
+The motivating cases are binaries that are setuid today only for one
+capability (`ping` for `cap_net_raw`, `newuidmap` and `newgidmap` for
+`cap_setuid` / `cap_setgid`).
+
+## Client rules (not schema features)
+
+These change what pkg does without changing a manifest byte. A client that
+predates the change reads every manifest and applies the old rule, so the
+manifest schema cannot gate them. Each entry here records the rule, where it
+lives, and how a change to it is shipped.
+
+Until the repo-level gate exists, the procedure for a change of this kind is
+the one 2026-10-13 taught (glibc 2.44-9, about 330 new `glibc/locale/*`
+subpkgs, published 38 minutes after the pkg 0.0.84 that excluded them, so
+clients still on 0.0.83 installed them all): **the pkg release carrying the
+rule ships and is installed on every client before the repo change that relies
+on it is published.** Installed, not published. The planned gate is a signed
+`min_pkg` in the pins file ([`manifest-schema.md`](manifest-schema.md),
+"Relation to `min_pkg`"); with it, the repo change and its floor can ship in
+one roll and an older client stops or upgrades itself.
+
+### Subpkg expansion
+
+- **What** -- which subpkgs a bare name means: everything the winning
+  repository carries except the `NON_RUNTIME` classes (`debug`, `debugsrc`,
+  `source`, `man`, `doc`, `info`, `lang`, `dev`, `staticdev`, `server`,
+  `locale`, `python`, `perl`, `bash`, `lua`), plus `[install]
+  include_subpkgs`. See [`naming.md`](naming.md).
+- **Where** -- `compose_disk::NON_RUNTIME` (`compose-disk/src/selection.rs`),
+  used by `pkg_cli::common::subpkg::select_runtime` and every composer.
+- **Changes ship as** -- B. Adding a class to `NON_RUNTIME` is safe for an older
+  client only while no repo publishes a subpkg of that class; publishing one
+  first is the glibc locale case. Removing a class makes older clients skip
+  content newer ones install.
+- **Log** --
+  - pkg 0.0.84 (commit 91bdaa7f, 2026-10-13): `locale` added.
+
+### Trigger ruleset
+
+- **What** -- the fixed, system-owned `(watch-glob, command)` rules that run
+  after a transaction. Packages do not author triggers; they drop files where
+  a rule watches. See [`triggers.md`](triggers.md).
+- **Where** -- `triggers-core/src/default.rs`.
+- **Changes ship as** -- B. A new rule, or a new glob on an existing one, has to
+  be on every client before a package that relies on it (drops a file only that
+  rule handles) is published; an older client installs the file and never runs
+  the command. Changing or removing a rule is the same in reverse.
+- **Log** -- the ruleset as listed in [`triggers.md`](triggers.md) is the
+  baseline.
+
+### Dependency matching
+
+- **What** -- how a `requires` constraint is matched against a provider:
+  version comparison, `abi` attribute floors, namespace semantics.
+- **Where** -- `pkg-resolve`.
+- **Changes ship as** -- B for a change in meaning of an existing constraint
+  shape. A new constraint shape or a new capability namespace an older parser
+  refuses is A: it gets a schema row.
+
+## Producer changes (neither)
+
+Classify rules, autodep passes, probe policy, toolchain flags, recipe tables,
+and which subpkg a file lands in are producer changes. They change manifest
+content within the current schema and need no client gate, with two
+exceptions that make them B changes as well:
+
+- a classify change that creates a subpkg in a class a client rule treats
+  specially (a new `NON_RUNTIME` class, a new class that should be one);
+- a change that drops files into a path a trigger rule only newer clients have.
+
+## Making a client rule manifest data
+
+A B rule can become an A feature by moving it into the manifest: for example a
+`class` key in `[package]` stating whether a subpkg is runtime, instead of the
+client deriving that from the subpkg name. An older client then refuses
+manifests that carry it instead of applying a stale rule. The cost is that a
+feature used by every manifest raises every manifest's schema at once: a flag
+day, safe only once every client reads the new schema. No rule has been moved
+so far.
+
+## Other versioned artifacts
+
+These carry their own versions, separate from the manifest schema. Listed so a
+change to one is not mistaken for a schema change, and so their compatibility
+rules sit in one place.
+
+- **resolve-index container** -- `pkg_format::index::VERSION` (v1) and
+  `VERSION_V2`. Each version is published under its own target name and an
+  older client never reads a newer container. v1 stays published for years;
+  the producer withdraws it rather than write it partially. See
+  [`repo.md`](repo.md).
+- **pkg-cli index cache** -- `index_codec::VERSION`, local to a client. A bump
+  orphans old cache entries; nothing crosses a machine.
+- **provenance records** -- `pkg_format::provenance` `schema`, per record,
+  with its own back-compat rules.
+- **pins files** -- `pins.json`, `provisional_pins.json`. Read with unknown keys
+  ignored, so a new key (`consumes`, `stream`, `min_pkg`, a retired-names list)
+  is invisible to an older client. That is safe for informational keys and is
+  exactly why a key a client must act on needs the client shipped first.
+- **current.json** -- parsed with unknown fields refused
+  (`pkg-tuf/src/current.rs`). A new field there breaks every older client
+  before any schema check can run, so it needs the publish-both-forms
+  transition `repo.md` describes, never a plain addition.
+
+## Adding a schema feature
+
+1. Write the row here with status `planned`, every field filled in or marked
+   open.
+2. Settle the open points; update [`format.md`](format.md) with the manifest
+   surface.
+3. One commit in pkg-format: the parser and writer for the surface, the
+   `derive` rule, `SCHEMA` raised if this is the schema's first feature, the
+   index body encoding, and the tests the row lists.
+4. Producer and client support in their own crates, each in its own commit.
+5. Before any repo publishes a manifest that uses it: every client runs a pkg
+   with this `SCHEMA` or the automatic self-upgrade, and the producer gate that
+   keeps `pkg`'s own closure at the previous schema is in place
+   ([`manifest-schema.md`](manifest-schema.md)).
+6. Mark the row `landed` with the pkg version and commit.
