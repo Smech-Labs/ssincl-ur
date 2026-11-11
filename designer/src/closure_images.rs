@@ -278,17 +278,19 @@ fn served(url: Option<&str>, closure: &str, composition: &str) -> Option<String>
 pub fn list(dirs: &DataDirs, journal: &Journal, name: &str, url: Option<&str>) -> Result<Value, Refusal> {
     closure(journal, name)?;
     let root = dirs.closure_images(name);
+    let store = StoreIndex::read(&dirs.closure_store(name));
     let mut comps = Vec::new();
     let (mut builds_total, mut bytes_total) = (0u64, 0u64);
     for comp in subdirs(&root) {
-        let mut builds = builds_of(&root.join(&comp));
+        let comp_dir = root.join(&comp);
+        let mut builds = builds_of(&comp_dir);
         let base = served(url, name, &comp);
-        if let Some(base) = &base {
-            for b in &mut builds {
-                if let Some(id) = b["build_id"].as_str() {
-                    b["url"] = json!(format!("{base}/builds/{id}/"));
-                }
+        for b in &mut builds {
+            let Some(id) = b["build_id"].as_str().map(str::to_owned) else { continue };
+            if let Some(base) = &base {
+                b["url"] = json!(format!("{base}/builds/{id}/"));
             }
+            b["stale"] = json!(store.outdates(&comp_dir.join("builds").join(&id).join("image.json")));
         }
         let bytes: u64 = builds.iter().filter_map(|b| b["total_bytes"].as_u64()).sum();
         builds_total += builds.len() as u64;
@@ -457,6 +459,72 @@ fn subdirs(dir: &Path) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// The closure store's packages by `(name, subpkg, arch)`, for telling
+/// whether an image predates what the store holds now.
+struct StoreIndex {
+    pkgs: std::collections::HashMap<(String, String, String), Vec<(String, u64, std::path::PathBuf)>>,
+}
+
+impl StoreIndex {
+    fn read(store: &Path) -> Self {
+        let mut pkgs: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+        let root = store.join("pkgs");
+        for n in subdirs(&root) {
+            for s in subdirs(&root.join(&n)) {
+                for v in subdirs(&root.join(&n).join(&s)) {
+                    for r in subdirs(&root.join(&n).join(&s).join(&v)) {
+                        let Ok(rel) = r.parse::<u64>() else { continue };
+                        let rdir = root.join(&n).join(&s).join(&v).join(&r);
+                        for a in subdirs(&rdir) {
+                            let meta = rdir.join(&a).join("pkg-meta");
+                            if meta.is_file() {
+                                pkgs.entry((n.clone(), s.clone(), a)).or_default().push((v.clone(), rel, meta));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        StoreIndex { pkgs }
+    }
+
+    /// True when an entry of the image's package closure has a newer build
+    /// in the store, or a same-N-V-R rebuild with another payload. A store
+    /// package the image never took does not count: it did not change what
+    /// this image holds.
+    fn outdates(&self, image_json: &Path) -> bool {
+        if self.pkgs.is_empty() {
+            return false;
+        }
+        let Some(m) = std::fs::read(image_json).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+            return false;
+        };
+        let arch = m["arch"].as_str().unwrap_or("");
+        m["closure"].as_array().into_iter().flatten().any(|e| {
+            let (Some(name), Some(sub), Some(ver)) = (e["name"].as_str(), e["subpkg"].as_str(), e["version"].as_str())
+            else {
+                return false;
+            };
+            let rel = e["release"].as_u64().unwrap_or(0);
+            let digest = e["digest"].as_str().unwrap_or("");
+            [arch, "noarch"].iter().any(|a| {
+                let Some(builds) = self.pkgs.get(&(name.to_owned(), sub.to_owned(), (*a).to_owned())) else {
+                    return false;
+                };
+                builds.iter().any(|(v, r, meta)| match pkg_resolve::cmp_nvr(v, *r, ver, rel) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => !digest.is_empty() && payload_sha256(meta).is_some_and(|d| d != digest),
+                    std::cmp::Ordering::Less => false,
+                })
+            })
+        })
+    }
+}
+
+fn payload_sha256(meta: &Path) -> Option<String> {
+    Some(pkg_format::parse(&std::fs::read(meta).ok()?).ok()?.payload.sha256)
 }
 
 fn latest_of(comp_dir: &Path) -> Option<String> {
@@ -636,6 +704,64 @@ mod tests {
         assert_eq!(live["builds"][0]["build_id"], "j-2");
         assert_eq!(live["builds"][0]["url"], "http://h/closure-images/gnome/live-usb/builds/j-2/");
         assert_eq!(list(&dirs, &j, "ghost", None).unwrap_err().status, 404);
+    }
+
+    fn store_pkg(dirs: &DataDirs, name: &str, ver: &str, rel: u32, arch: &str, sha: &str) {
+        let dir = dirs.closure_store("gnome").join("pkgs").join(name).join("bin").join(ver).join(rel.to_string()).join(arch);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = pkg_format::parse(
+            format!(
+                "[package]\nname = \"{name}\"\nsubpkg = \"bin\"\nversion = \"{ver}\"\nrelease = {rel}\narch = \"{arch}\"\n\n\
+                 [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{}\"\nsize = 0\n\n[license]\nspdx = \"MIT\"\n\n\
+                 [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{}\"\nvalue = \"{}\"\n",
+                "0".repeat(64),
+                "0".repeat(64),
+                "0".repeat(128),
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        m.payload.sha256 = sha.into();
+        std::fs::write(dir.join("pkg-meta"), pkg_format::write(&m)).unwrap();
+    }
+
+    fn image_with(dirs: &DataDirs, id: &str, ver: &str, rel: u32, digest: &str) {
+        write_build(dirs, "live-usb", id, 1);
+        let p = dirs.closure_images("gnome").join("live-usb/builds").join(id).join("image.json");
+        let mut m: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        m["arch"] = json!("x86_64");
+        m["closure"] = json!([
+            { "name": "mutter", "subpkg": "bin", "version": ver, "release": rel, "digest": digest },
+            { "name": "glibc", "subpkg": "lib", "version": "2.41", "release": 1, "digest": "g" },
+        ]);
+        std::fs::write(&p, m.to_string()).unwrap();
+    }
+
+    #[test]
+    fn list_marks_an_image_the_store_has_moved_past() {
+        let (_t, dirs, j) = fixture();
+        image_with(&dirs, "j-1", "49.0", 1, &"a".repeat(64));
+        image_with(&dirs, "j-2", "49.0", 2, &"b".repeat(64));
+        image_with(&dirs, "j-3", "49.0", 2, &"c".repeat(64));
+        image_with(&dirs, "j-4", "50.0", 1, &"d".repeat(64));
+        let stale = |dirs: &DataDirs| -> Vec<(String, bool)> {
+            list(dirs, &j, "gnome", None).unwrap()["compositions"][0]["builds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| (b["build_id"].as_str().unwrap().to_owned(), b["stale"].as_bool().unwrap()))
+                .collect()
+        };
+        assert!(stale(&dirs).iter().all(|(_, s)| !s), "an empty store outdates nothing");
+
+        store_pkg(&dirs, "mutter", "49.0", 1, "x86_64", &"a".repeat(64));
+        store_pkg(&dirs, "mutter", "49.0", 2, "x86_64", &"b".repeat(64));
+        store_pkg(&dirs, "gnome-weather", "50.0", 1, "x86_64", &"e".repeat(64));
+        let got: std::collections::HashMap<_, _> = stale(&dirs).into_iter().collect();
+        assert!(got["j-1"], "a newer release in the store");
+        assert!(!got["j-2"], "the store's newest, same payload");
+        assert!(got["j-3"], "same N-V-R, rebuilt payload");
+        assert!(!got["j-4"], "the image is ahead of the store");
     }
 
     #[test]
