@@ -219,7 +219,10 @@ stays open until a new pin replaces it.
 The one exception is a **harness miss**: every failing result the record
 has is `diverged` with outputs that are only unverified -- none diverged,
 missing or extra -- so the harness could not compare an output (an
-unfetchable published pkg-meta) and no rebuilt byte differed. A pass
+unfetchable published pkg-meta) and no rebuilt byte differed; or
+`incomplete` with a message naming the test host's own storage failing
+(`os error` 5, 28, 30 or 122, or a failed `cache write`), which an older
+harness filed as an archive fault rather than `error`. A pass
 received after the newest of those failures clears it, under the same
 rule that no pair's newest result is `diverged` or `incomplete`. The
 record clears itself: the clearing names its own record, and `cleared_at`
