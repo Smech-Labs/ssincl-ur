@@ -605,21 +605,25 @@ Note: stdout therefore contains two JSON documents back-to-back when an
 apply runs. Consumers should use a streaming parser or split on top-level
 braces. (Open question: pin to a single envelope. Tracked in STATUS notes.)
 
-`pkg upgrade` adds two fields to its plan document:
+`pkg upgrade` adds three fields to its plan document:
 
 ```
 {
   ...the plan fields above...,
-  "orphaned":   [ "<name>/<subpkg>", ... ],
-  "held_roots": [ "<root>", ... ]
+  "orphaned":        [ "<name>/<subpkg>", ... ],
+  "held_roots":      [ "<root>", ... ],
+  "needs_newer_pkg": [ { "id": "<name>/<subpkg>", "schema": 2 }, ... ]
 }
 ```
 
 `orphaned` lists installed subpackages held because no repo in the chain
 pins their name, or because the repo that does left one of that name's
 manifests out of its index. `held_roots` lists selection roots the chain
-cannot expand. Both are held, never removed, and both are empty lists when
-there are none.
+cannot expand. `needs_newer_pkg` lists installed subpackages held because
+the repo answering for their name publishes some of it in a manifest schema
+newer than this pkg reads (`schema`); every installed subpackage of such a
+name is listed, readable or not, since the name is held whole. All three are
+held, never removed, and all are empty lists when there are none.
 
 The plan document also carries the installed names a local pin
 (`/etc/pkg/pins.d`) holds away from what the chain names:

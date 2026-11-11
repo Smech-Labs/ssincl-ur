@@ -20,7 +20,7 @@ const MAGIC: &[u8; 8] = b"PKGIDX\0\0";
 /// Bump on any change to *this* header. The manifest encoding carries its own
 /// version, and both are folded into the cache key, so a bump on either side
 /// orphans old entries rather than misreading them.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// Length of the trailing digest over the body.
 const DIGEST: usize = 32;
@@ -39,15 +39,29 @@ pub struct Entry {
     /// Keys the build could not read, in enumeration order. Kept so a hit can
     /// report them again: an entry that dropped them would quietly turn a
     /// broken manifest into a manifest nobody mentions.
-    pub skipped: Vec<String>,
+    pub skipped: Vec<Skipped>,
     pub manifests: Vec<Manifest>,
+}
+
+/// A `pkgs/...` key the build could not read, and the manifest schema it is
+/// in when that is why (a newer pkg reads it), else `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub key: String,
+    pub schema: Option<u32>,
+}
+
+impl Skipped {
+    pub fn unreadable(key: impl Into<String>) -> Self {
+        Self { key: key.into(), schema: None }
+    }
 }
 
 /// `tokens` must be one per manifest, in the same order.
 pub fn encode<M: std::borrow::Borrow<Manifest>>(
     exact: &str,
     tokens: &[String],
-    skipped: &[String],
+    skipped: &[Skipped],
     manifests: &[M],
 ) -> Vec<u8> {
     debug_assert_eq!(
@@ -65,7 +79,9 @@ pub fn encode<M: std::borrow::Borrow<Manifest>>(
     }
     out.extend_from_slice(&(skipped.len() as u32).to_le_bytes());
     for k in skipped {
-        put_str(&mut out, k);
+        put_str(&mut out, &k.key);
+        // A schema is >= 2, so 0 is free to mean "not a schema reason".
+        out.extend_from_slice(&k.schema.unwrap_or(0).to_le_bytes());
     }
     out.extend_from_slice(&pkg_format::index::encode_uncompressed(manifests));
     let digest = Sha256::digest(&out);
@@ -102,8 +118,10 @@ pub fn decode(bytes: &[u8]) -> Option<Entry> {
     let n = u32::from_le_bytes(n.try_into().ok()?) as usize;
     let mut skipped = Vec::new();
     for _ in 0..n {
-        let (k, next) = take_str(rest)?;
-        skipped.push(k);
+        let (key, next) = take_str(rest)?;
+        let (schema, next) = next.split_at_checked(4)?;
+        let schema = u32::from_le_bytes(schema.try_into().ok()?);
+        skipped.push(Skipped { key, schema: (schema != 0).then_some(schema) });
         rest = next;
     }
     let manifests = pkg_format::index::decode(rest)?;

@@ -114,6 +114,17 @@ differently. The difference matters.
     A repository that can't answer for the name *at all* is a reason to hold.
     Never a reason to remove.
 
+**A name published in a newer manifest schema is held whole.**
+:   A repository can publish a package in a manifest schema newer than this
+    `pkg` reads. Every installed subpackage of that name is left alone, even
+    the ones this `pkg` could read, so the package never ends up split across
+    two releases. Every command that reads the chain says so once, on stderr:
+
+        needs a newer pkg (schema 2, this pkg reads 1): foo, bar -- run: sudo pkg upgrade pkg
+
+    Upgrade `pkg` itself and run the upgrade again. See
+    *docs/design/manifest-schema.md*.
+
 **A name a local pin holds stays at its pin.**
 :   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
     name where it is and tells you, with both builds and the pins file:
@@ -256,8 +267,9 @@ entries came out of superseded history, and how many installed packages the
 file leaves alone. After a committed transaction, another line confirms every
 entry is at its digest.
 
-Under `--json`, the plan document gains `orphaned` (held names), `held_roots`
-and `held_by_pin`. With `--to` it also gains `target` (`file`, `format`,
+Under `--json`, the plan document gains `orphaned` (held names), `held_roots`,
+`held_by_pin` and `needs_newer_pkg` (`id` and `schema` for each subpackage held
+because its package is published in a newer manifest schema). With `--to` it also gains `target` (`file`, `format`,
 `entries`, `composition`, `build_id`), `from_history` and `untouched`, and the
 result document gains `target`, `converged` and `roots_added`. See
 *pkg-cli/JSON.md*.

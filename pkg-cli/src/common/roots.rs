@@ -97,6 +97,12 @@ pub fn wanted_missing(
     let mut want: BTreeSet<PackageId> = BTreeSet::new();
     for spec in &specs {
         let (name, subpkg) = pkg_set::split_package_member(spec);
+        // Some of its subpkgs are in a schema this pkg cannot read; installing
+        // the rest would split the package across releases.
+        if chain.needs_schema(name).is_some() {
+            held.push(spec.clone());
+            continue;
+        }
         let pinned = chain.subpkgs_of(name);
         let present: BTreeSet<&str> = pinned.iter().map(|id| id.subpkg.as_str()).collect();
         if present.is_empty() {
@@ -416,6 +422,20 @@ mod tests {
             stream: None,
             incomplete: Default::default(),
         }])
+    }
+
+    // Installing the subpkgs this pkg can read would put the package at two
+    // releases at once; the root is held whole instead.
+    #[test]
+    fn a_root_the_chain_publishes_in_a_newer_schema_is_held_whole() {
+        let mut chain = chain_of(&[manifest("vim", "lib", "2.0")], &[("vim", "2.0")], &[]);
+        chain.repos[0].incomplete.insert("vim".into(), Some(2));
+        let mut roots = Roots::default();
+        roots.add_package("vim");
+        roots.add_package("vim/lib");
+        let (goals, held) = wanted(&roots, &chain, &[], &[]);
+        assert!(goals.is_empty(), "{goals:?}");
+        assert_eq!(held, vec!["vim".to_string(), "vim/lib".to_string()]);
     }
 
     #[test]

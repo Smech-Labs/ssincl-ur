@@ -80,7 +80,7 @@ pub struct Lookup {
 pub enum Hit {
     /// The exact key matched: this is the index, whole, less the target
     /// keys the build that wrote it could not read.
-    Whole(Vec<Manifest>, Vec<String>),
+    Whole(Vec<Manifest>, Vec<super::index_codec::Skipped>),
     /// The input moved. These manifests are still good, by reuse token;
     /// whatever the caller wants that is not in here has to be parsed.
     Reusable(std::collections::HashMap<String, Manifest>),
@@ -109,7 +109,9 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
         // says the input has not moved since, so it still cannot. Saying so
         // again is the whole reason they are in the entry: a cache that
         // dropped them would turn a broken manifest into one nobody mentions.
-        for key in &entry.skipped {
+        // A newer-schema key is not a broken one; the chain reports those
+        // once, with what to do about them.
+        for key in entry.skipped.iter().filter(|k| k.schema.is_none()).map(|k| &k.key) {
             crate::common::progress::eprint_line(format_args!(
                 "warning: skipping unreadable manifest {key} (recorded when this index was built)"
             ));
@@ -134,7 +136,7 @@ fn path_for(lineage: &Key) -> PathBuf {
 pub fn store<M: std::borrow::Borrow<Manifest>>(
     lookup: &Lookup,
     tokens: &[String],
-    skipped: &[String],
+    skipped: &[super::index_codec::Skipped],
     manifests: &[M],
     label: &str,
 ) {

@@ -19,6 +19,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     let UpgradeGoals {
         goals,
         orphaned,
+        needs_newer,
         held_roots,
         skipped,
     } = upgrade_goals(
@@ -57,6 +58,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         orphaned.iter().map(|id| id.to_string()).collect::<Vec<_>>().into(),
     );
     plan_fields.insert("held_roots".into(), held_roots.clone().into());
+    plan_fields.insert("needs_newer_pkg".into(), needs_newer_json(&needs_newer));
     plan_fields.insert("skipped".into(), skipped.into());
     apply_goals_with(
         ctx,
@@ -65,7 +67,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         &*store,
         goals,
         &ApplyRun {
-            held: orphaned.len() + held_roots.len(),
+            held: orphaned.len() + held_roots.len() + needs_newer.len(),
             dry_run: args.dry_run,
             force: args.force,
             keep_staged: args.keep_staged,
@@ -429,6 +431,10 @@ fn reclaim_installed(state_root: &std::path::Path) -> (usize, u64) {
 pub(crate) struct UpgradeGoals {
     pub goals: Vec<Goal>,
     pub orphaned: Vec<PackageId>,
+    /// Installed subpkgs of names the chain publishes in a manifest schema
+    /// this pkg cannot read, with that schema. Held whole, never converged in
+    /// part.
+    pub needs_newer: Vec<(PackageId, u32)>,
     pub held_roots: Vec<String>,
     /// One note per member of a named `+set` that is not converged.
     pub skipped: Vec<String>,
@@ -464,8 +470,15 @@ pub(crate) fn upgrade_goals(
     // Classify: a package with a pin converges; one whose name the chain no
     // longer pins is either a shed subpkg (removed) or fully orphaned (held).
     let mut orphaned: Vec<PackageId> = Vec::new();
+    let mut needs_newer: Vec<(PackageId, u32)> = Vec::new();
     let mut goals: Vec<Goal> = Vec::new();
     for id in &target_ids {
+        // Before the pin: converging the subpkgs this pkg can read would skew
+        // them against the ones it cannot.
+        if let Some(schema) = chain.needs_schema(&id.name) {
+            needs_newer.push((id.clone(), schema));
+            continue;
+        }
         match chain.pinned(id) {
             // Converge EVERY installed target, even one already at its pin
             // digest. Upgrade makes the system match the pins AND their
@@ -504,6 +517,7 @@ pub(crate) fn upgrade_goals(
     Ok(UpgradeGoals {
         goals,
         orphaned,
+        needs_newer,
         held_roots,
         skipped,
     })
@@ -523,6 +537,16 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
         "held (no repo in the chain pins these): {}",
         names.join(", ")
     );
+}
+
+/// `needs_newer` for the plan document: one `{id, schema}` per held subpkg.
+/// The text line comes from the chain, once per command.
+pub(crate) fn needs_newer_json(needs_newer: &[(PackageId, u32)]) -> serde_json::Value {
+    needs_newer
+        .iter()
+        .map(|(id, schema)| serde_json::json!({ "id": id.to_string(), "schema": schema }))
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Selection roots a bare upgrade could not expand. Held like an orphan, and
@@ -583,6 +607,82 @@ mod tests {
     // "whatever this transaction fetched" -- so a blob left over from an
     // earlier run that staged more than it applied is reclaimed too, while a
     // blob for something not installed is left alone.
+    fn manifest(name: &str, subpkg: &str, version: &str, sha: &str) -> pkg_format::Manifest {
+        pkg_format::Manifest {
+            meta: Default::default(),
+            package: pkg_format::PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: pkg_format::PayloadRef { algorithm: "tar.zst".into(), sha256: sha.into(), size: 0 },
+            deps: Default::default(),
+            multi_installable: pkg_format::MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: pkg_format::License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: pkg_format::Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    // foo 2 ships bin in a schema this pkg cannot read and lib in one it can.
+    // Converging lib alone would leave foo split across two releases, so every
+    // installed foo subpkg is held, and reported with the schema; bar, which
+    // this pkg reads, converges as usual.
+    #[test]
+    fn a_name_published_in_a_newer_schema_is_held_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installed = [
+            manifest("foo", "bin", "1", &"a1".repeat(32)),
+            manifest("foo", "lib", "1", &"a2".repeat(32)),
+            manifest("bar", "bin", "1", &"b1".repeat(32)),
+        ];
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        for m in &installed {
+            tx.add(m.clone()).unwrap();
+        }
+        tx.commit().unwrap();
+
+        let index = pkg_resolve::RepoIndex::from_manifests(vec![
+            manifest("foo", "lib", "2", &"c2".repeat(32)),
+            manifest("bar", "bin", "2", &"d1".repeat(32)),
+        ]);
+        let pins = [("foo", "2"), ("bar", "2")].iter().map(|(n, v)| (n.to_string(), (v.to_string(), 1))).collect();
+        let mut incomplete = crate::common::chain::Incomplete::new();
+        incomplete.insert("foo".to_string(), Some(2));
+        let chain = crate::common::chain::RepoChain::new(vec![crate::common::chain::ChainRepo {
+            name: "Common".into(),
+            index,
+            pins,
+            sets: Default::default(),
+            stream: None,
+            incomplete,
+        }]);
+
+        let got = upgrade_goals(&chain, &state, &[], &[], "").unwrap();
+        assert_eq!(
+            got.needs_newer,
+            vec![(PackageId::new("foo", "bin"), 2), (PackageId::new("foo", "lib"), 2)]
+        );
+        assert!(got.orphaned.is_empty(), "{:?}", got.orphaned);
+        assert!(
+            matches!(got.goals.as_slice(), [Goal::Converge(s)] if s.id == PackageId::new("bar", "bin")),
+            "only bar is converged: {:?}",
+            got.goals
+        );
+        assert_eq!(
+            needs_newer_json(&got.needs_newer),
+            serde_json::json!([{ "id": "foo/bin", "schema": 2 }, { "id": "foo/lib", "schema": 2 }])
+        );
+    }
+
     #[test]
     fn reclaims_installed_digests_and_leaves_the_rest() {
         let tmp = tempfile::tempdir().unwrap();

@@ -275,8 +275,8 @@ fn no_single_byte_flip_decodes_to_a_different_index() {
 fn skipped_keys_round_trip() {
     let ms = vec![minimal()];
     let skipped = vec![
-        "pkgs/ca-trust/bin/1.1.0/4/x86_64/pkg-meta".to_string(),
-        "pkgs/ca-trust/debug/1.1.0/5/x86_64/pkg-meta".to_string(),
+        index_codec::Skipped::unreadable("pkgs/ca-trust/bin/1.1.0/4/x86_64/pkg-meta"),
+        index_codec::Skipped::unreadable("pkgs/ca-trust/debug/1.1.0/5/x86_64/pkg-meta"),
     ];
     let got =
         index_codec::decode(&index_codec::encode("k", &tokens(1), &skipped, &ms)).expect("decodes");
@@ -295,8 +295,22 @@ fn no_skips_is_not_the_same_bytes_as_a_skip() {
         index_codec::encode(
             "k",
             &tokens(1),
-            &["pkgs/x/bin/1/1/x86_64/pkg-meta".to_string()],
+            &[index_codec::Skipped::unreadable("pkgs/x/bin/1/1/x86_64/pkg-meta")],
             &ms
         )
     );
 }
+
+// Why a key was skipped is part of the answer: a newer schema is reported as
+// "upgrade pkg", a broken manifest as a warning, and a hit must not blur them.
+#[test]
+fn skipped_keys_keep_their_schema() {
+    let skipped = vec![
+        index_codec::Skipped::unreadable("pkgs/a/bin/1/1/x86_64/pkg-meta"),
+        index_codec::Skipped { key: "pkgs/b/bin/1/1/x86_64/pkg-meta".into(), schema: Some(2) },
+        index_codec::Skipped { key: "pkgs/c/bin/1/1/x86_64/pkg-meta".into(), schema: Some(u32::MAX) },
+    ];
+    let got = index_codec::decode(&index_codec::encode("k", &[], &skipped, &[] as &[Manifest])).expect("decodes");
+    assert_eq!(got.skipped, skipped);
+}
+

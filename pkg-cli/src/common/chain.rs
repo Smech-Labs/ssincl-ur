@@ -20,6 +20,9 @@ use pkg_resolve::{PackageId, RepoIndex};
 /// `name -> (version, release)`, the named pointer for one repo.
 pub type Pins = BTreeMap<String, (String, u32)>;
 
+/// See [`ChainRepo::incomplete`].
+pub type Incomplete = BTreeMap<String, Option<u32>>;
+
 pub struct ChainRepo {
     pub name: String,
     pub index: RepoIndex,
@@ -34,8 +37,9 @@ pub struct ChainRepo {
     pub stream: Option<String>,
     /// Names whose index here may be missing a subpkg: a manifest that would
     /// not parse, or an id left out as ambiguous. Absence from the index says
-    /// nothing about such a name.
-    pub incomplete: BTreeSet<String>,
+    /// nothing about such a name. The value is the manifest schema the missing
+    /// manifests are in when that is why (a newer pkg reads them), else `None`.
+    pub incomplete: Incomplete,
 }
 
 /// Names a chain spans more than one product line, if it does.
@@ -145,7 +149,29 @@ impl RepoChain {
     /// Whether the repo answering for `name` may have left one of its subpkgs
     /// out of the index, so a subpkg missing from it proves nothing.
     pub fn incomplete(&self, name: &str) -> bool {
-        self.winner(name).is_some_and(|r| r.incomplete.contains(name))
+        self.winner(name).is_some_and(|r| r.incomplete.contains_key(name))
+    }
+
+    /// The manifest schema the repo answering for `name` publishes some of its
+    /// subpkgs in, when this pkg cannot read it. Such a name is held whole:
+    /// converging the subpkgs this pkg can read would skew them against the
+    /// ones it cannot.
+    pub fn needs_schema(&self, name: &str) -> Option<u32> {
+        self.winner(name)?.incomplete.get(name).copied().flatten()
+    }
+
+    /// Every name [`Self::needs_schema`] answers for, with its schema.
+    pub fn needs_newer_pkg(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for r in &self.repos {
+            for (name, schema) in &r.incomplete {
+                let Some(schema) = schema else { continue };
+                if self.winner(name).is_some_and(|w| std::ptr::eq(w, r)) {
+                    out.insert(name.clone(), *schema);
+                }
+            }
+        }
+        out
     }
 
     /// Every subpkg id the winning repo carries for `name`.
@@ -291,7 +317,7 @@ mod tests {
             pins: Pins::new(),
             sets: pkg_set::SetsJson::default(),
             stream: stream.map(str::to_string),
-            incomplete: BTreeSet::new(),
+            incomplete: BTreeMap::new(),
         }
     }
 
@@ -403,7 +429,7 @@ mod tests {
     fn repo(name: &str, ms: Vec<Manifest>, pins: &[(&str, &str, u32)]) -> ChainRepo {
         ChainRepo {
             stream: None,
-            incomplete: BTreeSet::new(),
+            incomplete: BTreeMap::new(),
             name: name.into(),
             index: RepoIndex::from_manifests(ms),
             pins: pins
@@ -537,8 +563,8 @@ mod tests {
             pkg_set::SetEntry { description: Some("base desc".into()), members: vec!["gcc".into()] },
         );
         let chain = RepoChain::new(vec![
-            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None, incomplete: BTreeSet::new() },
-            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None, incomplete: BTreeSet::new() },
+            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None, incomplete: BTreeMap::new() },
+            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None, incomplete: BTreeMap::new() },
         ]);
         let merged = chain.merged_sets();
         // Union of members, highest-precedence-first order; description from the
@@ -557,5 +583,28 @@ mod tests {
         let pins = pins_from_index(&idx);
         assert_eq!(pins.get("a"), Some(&("1.0".to_string(), 1)));
         assert!(!pins.contains_key("b"), "two N-V-Rs -> no pin, never a max");
+    }
+
+    // Only the repo that answers for a name speaks for its schema: a stub in a
+    // repo the name is shadowed out of says nothing.
+    #[test]
+    fn needs_schema_follows_the_winning_repo() {
+        let mut common = repo("Common", vec![m("tar", "bin", "2", 1, COMMON_BUILD)], &[("foo", "2", 1), ("tar", "2", 1)]);
+        common.incomplete.insert("foo".into(), Some(3));
+        common.incomplete.insert("tar".into(), None);
+        let mut base = repo("Base", vec![m("tar", "bin", "1", 1, BASE_BUILD)], &[("tar", "1", 1), ("zip", "1", 1)]);
+        base.incomplete.insert("tar".into(), Some(4));
+        base.incomplete.insert("zip".into(), Some(2));
+        let chain = RepoChain::new(vec![common, base]);
+
+        assert_eq!(chain.needs_schema("foo"), Some(3));
+        assert_eq!(chain.needs_schema("tar"), None, "Common answers for tar, and its gap is not a schema");
+        assert!(chain.incomplete("tar"));
+        assert_eq!(chain.needs_schema("zip"), Some(2));
+        assert_eq!(chain.needs_schema("absent"), None);
+        assert_eq!(
+            chain.needs_newer_pkg().into_iter().collect::<Vec<_>>(),
+            vec![("foo".to_string(), 3), ("zip".to_string(), 2)]
+        );
     }
 }

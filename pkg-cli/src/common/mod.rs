@@ -262,6 +262,10 @@ pub fn repo_index_for(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::Repo
 pub struct CurrentRepo {
     pub index: pkg_resolve::RepoIndex,
     pub ambiguous: std::collections::BTreeMap<pkg_resolve::PackageId, Vec<String>>,
+    /// Names the chain publishes in a manifest schema this pkg cannot read
+    /// ([`chain::RepoChain::needs_newer_pkg`]); the index holds only part of
+    /// each, so none may be installed from it.
+    pub needs_newer: std::collections::BTreeMap<String, u32>,
 }
 
 /// Like [`repo_index_for`], but also surfaces the packages a pointerless
@@ -281,15 +285,18 @@ pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error>
         return Ok(CurrentRepo {
             index: l.index,
             ambiguous: l.ambiguous,
+            needs_newer: Default::default(),
         });
     }
     // Chain-backed: per-repo pins and name-level shadowing. Every command
     // resolves against the same view -- install and search reading a
     // different repo set from upgrade is how `pkg install` ended up looking
     // at an empty /var/lib/pkg/repo while repos.d was configured.
+    let chain = build_chain(ctx, false, facet)?;
     Ok(CurrentRepo {
-        index: build_chain(ctx, false, facet)?.shadowed_index(),
+        index: chain.shadowed_index(),
         ambiguous: std::collections::BTreeMap::new(),
+        needs_newer: chain.needs_newer_pkg(),
     })
 }
 
@@ -370,7 +377,24 @@ pub fn build_chain(
         |f| build_chain_inner(ctx, provisional, f),
         |c| c.repos.iter().map(|r| &r.index).collect(),
     )?;
+    if !ctx.json {
+        if let Some(line) = needs_newer_pkg_line(&chain.needs_newer_pkg()) {
+            crate::common::progress::eprint_line(format_args!("{line}"));
+        }
+    }
     local_pins::on_top(ctx, chain, facet)
+}
+
+/// The one line naming every package the chain publishes in a manifest schema
+/// this pkg cannot read, or nothing when there is none.
+pub fn needs_newer_pkg_line(names: &std::collections::BTreeMap<String, u32>) -> Option<String> {
+    let schema = names.values().max()?;
+    let list: Vec<&str> = names.keys().map(String::as_str).collect();
+    Some(format!(
+        "needs a newer pkg (schema {schema}, this pkg reads {}): {} -- run: sudo pkg upgrade pkg",
+        pkg_format::SCHEMA,
+        list.join(", ")
+    ))
 }
 
 /// Build at `facet`, and build again at [`repo::Facet::Full`] if the result
@@ -560,7 +584,7 @@ fn local_chain_repo(
     let p = verbose::phase(format!("repo {name} (local {})", dir.display()));
     let current = repo::load_current_tiered(dir, provisional, facet)?;
     let index = current.index;
-    let incomplete = current.ambiguous.into_keys().map(|id| id.name).collect();
+    let incomplete = current.ambiguous.into_keys().map(|id| (id.name, None)).collect();
     p.done_with(index_detail(&index));
     let meta = dir.join("metadata");
     let pins = match &current.pin_source {
@@ -1413,7 +1437,7 @@ fn history_index(
             }
         }
         p.done_with(index_detail(&index));
-        return Ok(CurrentRepo { index, ambiguous: current.ambiguous });
+        return Ok(CurrentRepo { index, ambiguous: current.ambiguous, needs_newer: Default::default() });
     }
     let mut idx = repo_index_uncheck(ctx, facet)?;
     for m in builds_of(ctx, facet, names)? {
@@ -1421,7 +1445,7 @@ fn history_index(
             idx.insert(m);
         }
     }
-    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new() })
+    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: Default::default() })
 }
 
 /// Every build of `names` any repo in the chain has published, current or
@@ -1517,7 +1541,7 @@ fn archived_of(
     for (k, r) in keys.iter().zip(parse_targets(&sources, facet)) {
         match r {
             Ok((m, _)) => out.push(m),
-            Err(e) => {
+            Err((e, _)) => {
                 crate::common::progress::eprint_line(format_args!("warning: skipping unreadable manifest {k}: {e}"));
             }
         }
@@ -1548,7 +1572,7 @@ fn remote_index_one(
     url: &str,
     root_path: &std::path::Path,
     facet: repo::Facet,
-) -> Result<(pkg_resolve::RepoIndex, std::collections::BTreeSet<String>), Error> {
+) -> Result<(pkg_resolve::RepoIndex, chain::Incomplete), Error> {
     // Through the shared registry, not a fresh client: that is where the one
     // snapshot per command lives, and where the metadata cache is attached.
     // Building one here meant this path walked the whole chain every command
@@ -1655,7 +1679,7 @@ fn index_cached(
     label: &str,
     url: &str,
     facet: repo::Facet,
-) -> Result<(pkg_resolve::RepoIndex, std::collections::BTreeSet<String>), Error> {
+) -> Result<(pkg_resolve::RepoIndex, chain::Incomplete), Error> {
     let keys: Vec<&String> = enumeration.pkg_meta_keys();
 
     // A pkg-meta's reuse token is the sha256 the signed enumeration pins it
@@ -1705,8 +1729,8 @@ fn index_cached(
     // cannot answer a Full request -- see pkg_format::index::retains_file.
     let mut index_unusable = None;
     if let (Enumeration::Current(view, _), repo::Facet::Resolve) = (&enumeration, facet) {
-        match published_resolve_index(client, view, label, &lookup, &tokens)? {
-            Ok(idx) => return Ok((idx, std::collections::BTreeSet::new())),
+        match published_resolve_index(client, view, label, &lookup, &keys, &tokens)? {
+            Ok((idx, stubs)) => return Ok((idx, names_of_keys(&stubs))),
             Err(why) => index_unusable = Some(why),
         }
     }
@@ -1784,6 +1808,7 @@ fn index_cached(
 
     let mut fresh: std::collections::HashMap<&String, pkg_format::Manifest> =
         std::collections::HashMap::with_capacity(wanted.len());
+    let mut newer: std::collections::HashMap<&String, u32> = std::collections::HashMap::new();
     for (k, r) in wanted.iter().zip(parsed) {
         match r {
             Ok((manifest, len)) => {
@@ -1791,9 +1816,14 @@ fn index_cached(
                 tally.count += 1;
                 fresh.insert(*k, manifest);
             }
+            // Not broken, just newer: the chain reports these once, with what
+            // to do about them.
+            Err((_, Some(schema))) => {
+                newer.insert(*k, schema);
+            }
             // Same tolerance the local walk has: one malformed manifest must
             // not brick every command that reads this repo.
-            Err(e) => {
+            Err((e, None)) => {
                 crate::common::progress::eprint_line(format_args!("warning: skipping unreadable manifest {k}: {e}"));
             }
         }
@@ -1806,11 +1836,11 @@ fn index_cached(
     // decode replays it.
     let mut reusable = reusable.unwrap_or_default();
     let mut ordered: Vec<(String, pkg_format::Manifest)> = Vec::with_capacity(keys.len());
-    let mut skipped: Vec<String> = Vec::new();
+    let mut skipped: Vec<index_codec::Skipped> = Vec::new();
     for (k, t) in keys.iter().zip(&tokens) {
         match fresh.remove(*k).or_else(|| reusable.remove(t)) {
             Some(m) => ordered.push((t.clone(), m)),
-            None => skipped.push((*k).clone()),
+            None => skipped.push(index_codec::Skipped { key: (*k).clone(), schema: newer.get(*k).copied() }),
         }
     }
     // An incomplete set is cached, but only with the keys it could not read
@@ -1833,49 +1863,91 @@ fn index_cached(
     Ok((idx, names_of_keys(&skipped)))
 }
 
-/// Package names of `pkgs/...` target keys. A key that does not parse as one
-/// names no package this could hold back.
-fn names_of_keys(keys: &[String]) -> std::collections::BTreeSet<String> {
-    keys.iter()
-        .filter_map(|k| repo_layout::parse_pkgs_target_key(k))
-        .map(|t| t.name.to_string())
-        .collect()
+/// Package names of skipped `pkgs/...` target keys, each with the newest
+/// schema any of its keys needs. A key that does not parse as one names no
+/// package this could hold back.
+fn names_of_keys(keys: &[index_codec::Skipped]) -> chain::Incomplete {
+    let mut out = chain::Incomplete::new();
+    for k in keys {
+        let Some(t) = repo_layout::parse_pkgs_target_key(&k.key) else { continue };
+        let slot = out.entry(t.name.to_string()).or_insert(None);
+        *slot = (*slot).max(k.schema);
+    }
+    out
 }
 
-/// Build the whole index from the repo's published `metadata/resolve-index`, a
-/// hash-pinned target: one GET instead of one per manifest. The entry count
-/// must match the pointer; the inner `Err` says why it cannot answer.
+/// Build the whole index from the repo's published resolution index, a
+/// hash-pinned target: one GET instead of one per manifest. The v2 container
+/// is preferred, since it carries what this pkg cannot read as stubs rather
+/// than not at all; v1 answers for a repo that predates v2. The entries must
+/// be exactly the pointer's keys; the inner `Err` says why it cannot answer.
+/// On success, also the stubs as skipped keys.
 fn published_resolve_index(
     client: &pkg_fetch_blob::TufClient,
     view: &pkg_fetch_blob::TufView,
     label: &str,
     lookup: &index_cache::Lookup,
+    keys: &[&String],
     tokens: &[String],
-) -> Result<Result<pkg_resolve::RepoIndex, String>, Error> {
-    let Some(target) = view.target(repo_server_resolve_index_key()) else {
+) -> Result<Result<(pkg_resolve::RepoIndex, Vec<index_codec::Skipped>), String>, Error> {
+    let Some((key, target)) = [RESOLVE_INDEX_V2_KEY, RESOLVE_INDEX_KEY]
+        .into_iter()
+        .find_map(|k| view.target(k).map(|t| (k, t)))
+    else {
         return Ok(Err("publishes no resolve-index".into()));
     };
     let t = std::time::Instant::now();
-    let bytes = match target_bytes_cached(client, repo_server_resolve_index_key(), target) {
+    let bytes = match target_bytes_cached(client, key, target) {
         Ok(b) => b,
         // A repo that advertises an index but cannot serve it is a repo
         // problem, not a reason to fail a command the manifests can answer.
         Err(e) => return Ok(Err(format!("advertises a resolve-index it cannot serve ({e})"))),
     };
-    let Some(manifests) = pkg_format::index::decode(&bytes) else {
+    let decoded = match key {
+        RESOLVE_INDEX_V2_KEY => pkg_format::index::decode_v2(&bytes).map(|d| (d.manifests, d.stubs)),
+        _ => pkg_format::index::decode(&bytes).map(|m| (m, Vec::new())),
+    };
+    let Some((manifests, stubs)) = decoded else {
         return Ok(Err(
             "publishes a resolve-index this build cannot read (a newer format?)".into(),
         ));
     };
-    // The pointer says how many current manifests there are. An index that
-    // does not cover them describes a different set than targets.json does,
+    // The pointer says which manifests are current. An index that does not
+    // cover exactly those describes a different set than targets.json does,
     // and the manifests are the source of truth.
-    if manifests.len() != tokens.len() {
+    let by_key: std::collections::HashMap<&str, &String> =
+        keys.iter().map(|k| k.as_str()).zip(tokens).collect();
+    let covered = manifests.len() + stubs.len();
+    let manifest_tokens: Option<Vec<String>> = manifests
+        .iter()
+        .map(|m| by_key.get(target_key_of(&m.package).as_str()).map(|t| (*t).clone()))
+        .collect();
+    let stub_keys: Option<Vec<String>> = stubs
+        .iter()
+        .map(|s| Some(target_key_of(&s.package)).filter(|k| by_key.contains_key(k.as_str())))
+        .collect();
+    let (Some(manifest_tokens), Some(stub_keys)) = (manifest_tokens, stub_keys) else {
+        return Ok(Err("publishes a resolve-index naming manifests the current set does not".into()));
+    };
+    if covered != tokens.len() {
         return Ok(Err(format!(
-            "publishes a resolve-index covering {} of {} current manifest(s)",
-            manifests.len(),
+            "publishes a resolve-index covering {covered} of {} current manifest(s)",
             tokens.len()
         )));
+    }
+    let skipped: Vec<index_codec::Skipped> = stubs
+        .iter()
+        .zip(stub_keys)
+        .map(|(s, key)| index_codec::Skipped {
+            schema: (s.reason == pkg_format::index::StubReason::TooNew).then_some(s.schema),
+            key,
+        })
+        .collect();
+    for k in skipped.iter().filter(|k| k.schema.is_none()) {
+        crate::common::progress::eprint_line(format_args!(
+            "warning: skipping manifest {} (a manifest schema this pkg has retired)",
+            k.key
+        ));
     }
     verbose::log(
         1,
@@ -1887,18 +1959,24 @@ fn published_resolve_index(
         ),
     );
     if tokens.len() >= index_cache::MIN_MANIFESTS {
-        index_cache::store(lookup, tokens, &[], &manifests, label);
+        index_cache::store(lookup, &manifest_tokens, &skipped, &manifests, label);
     }
     let mut idx = pkg_resolve::RepoIndex::new();
     for m in manifests {
         idx.insert(m);
     }
-    Ok(Ok(idx))
+    Ok(Ok((idx, skipped)))
 }
 
-fn repo_server_resolve_index_key() -> &'static str {
-    "metadata/resolve-index"
+/// The `pkgs/...` key a header is published under, or an impossible key for
+/// one that forms none (so it matches nothing in the current set).
+fn target_key_of(p: &pkg_format::PackageHeader) -> String {
+    repo_layout::pkgs_target_key(&p.name, &p.subpkg, &p.version, p.release.into(), &p.arch)
+        .unwrap_or_default()
 }
+
+const RESOLVE_INDEX_KEY: &str = "metadata/resolve-index";
+const RESOLVE_INDEX_V2_KEY: &str = "metadata/resolve-index.v2";
 
 /// Verified bytes for one target, cache-first, the same way the per-manifest
 /// walk gets them: the signed view names the sha256, the cache is addressed
@@ -2025,10 +2103,14 @@ fn cached_target(
 /// That is what keeps the cache outside the trust boundary: a corrupted or
 /// tampered entry fails here exactly as a tampered download would, and is
 /// dropped rather than believed.
+/// Why a target did not parse, and the manifest schema it is in when that is
+/// why.
+type ParseFailure = (String, Option<u32>);
+
 fn parse_targets(
     sources: &[TargetBytes],
     facet: repo::Facet,
-) -> Vec<Result<(pkg_format::Manifest, u64), String>> {
+) -> Vec<Result<(pkg_format::Manifest, u64), ParseFailure>> {
     let n = sources.len();
     let workers = std::thread::available_parallelism()
         .map_or(1, |w| w.get())
@@ -2037,7 +2119,7 @@ fn parse_targets(
         return sources.iter().map(|s| parse_one_target(s, facet)).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    type Parsed = Result<(pkg_format::Manifest, u64), String>;
+    type Parsed = Result<(pkg_format::Manifest, u64), ParseFailure>;
     let per_worker: Vec<Vec<(usize, Parsed)>> =
         std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers)
@@ -2059,7 +2141,7 @@ fn parse_targets(
                 .map(|h| h.join().expect("target parse worker panicked"))
                 .collect()
         });
-    let mut out: Vec<Option<Result<(pkg_format::Manifest, u64), String>>> =
+    let mut out: Vec<Option<Parsed>> =
         (0..n).map(|_| None).collect();
     for (i, r) in per_worker.into_iter().flatten() {
         out[i] = Some(r);
@@ -2072,29 +2154,33 @@ fn parse_targets(
 fn parse_one_target(
     src: &TargetBytes,
     facet: repo::Facet,
-) -> Result<(pkg_format::Manifest, u64), String> {
+) -> Result<(pkg_format::Manifest, u64), ParseFailure> {
     let bytes = match src {
         TargetBytes::Held(b) => std::borrow::Cow::Borrowed(b.as_slice()),
-        TargetBytes::Missing(url) => return Err(format!("not found at {url}")),
+        TargetBytes::Missing(url) => return Err((format!("not found at {url}"), None)),
         TargetBytes::Cached(path, sha) => {
-            let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let b = std::fs::read(path).map_err(|e| (format!("{}: {e}", path.display()), None))?;
             let got = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&b));
             if &got != sha {
                 // Not an error to propagate: the entry is simply not what it
                 // claims, so it is discarded and re-fetched next run.
                 let _ = std::fs::remove_file(path);
-                return Err(format!(
-                    "cached target {} hashes to {got}, not the {sha} targets.json pins",
-                    path.display()
+                return Err((
+                    format!("cached target {} hashes to {got}, not the {sha} targets.json pins", path.display()),
+                    None,
                 ));
             }
             std::borrow::Cow::Owned(b)
         }
     };
     let len = bytes.len() as u64;
-    repo::parse_facet(&bytes, facet)
-        .map(|m| (m, len))
-        .map_err(|e| e.to_string())
+    repo::parse_facet(&bytes, facet).map(|m| (m, len)).map_err(|e| {
+        let schema = match e {
+            pkg_format::Error::SchemaTooNew { found, .. } => Some(found),
+            _ => None,
+        };
+        (e.to_string(), schema)
+    })
 }
 
 #[cfg(test)]
@@ -2134,6 +2220,35 @@ mod version_pin_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skipped_keys_fold_to_names_with_their_newest_schema() {
+        let skip = |key: &str, schema| index_codec::Skipped { key: key.into(), schema };
+        let got = super::names_of_keys(&[
+            skip("pkgs/foo/bin/1/1/x86_64/pkg-meta", None),
+            skip("pkgs/foo/lib/1/1/x86_64/pkg-meta", Some(3)),
+            skip("pkgs/foo/doc/1/1/x86_64/pkg-meta", Some(2)),
+            skip("pkgs/bar/bin/1/1/x86_64/pkg-meta", None),
+            skip("not a pkgs key", Some(9)),
+        ]);
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            vec![("bar".to_string(), None), ("foo".to_string(), Some(3))]
+        );
+    }
+
+    #[test]
+    fn the_needs_newer_line_names_every_package_and_the_fix() {
+        assert_eq!(super::needs_newer_pkg_line(&Default::default()), None);
+        let names = [("foo".to_string(), 2), ("bar".to_string(), 3)].into_iter().collect();
+        assert_eq!(
+            super::needs_newer_pkg_line(&names).unwrap(),
+            format!(
+                "needs a newer pkg (schema 3, this pkg reads {}): bar, foo -- run: sudo pkg upgrade pkg",
+                pkg_format::SCHEMA
+            )
+        );
+    }
+
     use super::*;
     use pkg_resolve::PackageId;
 
@@ -2266,6 +2381,7 @@ mod tests {
         let cr = CurrentRepo {
             index: pkg_resolve::RepoIndex::new(),
             ambiguous,
+            needs_newer: Default::default(),
         };
         match refuse_ambiguous(&cr, &id) {
             Err(Error::AmbiguousCurrent {

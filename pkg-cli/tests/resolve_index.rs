@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use pkg_cli::cmd::Ctx;
 use pkg_cli::common::repo::Facet;
 use pkg_cli::common::repo_index_for;
-use repo_server::{Nvr, PinSet, PublishItem, RESOLVE_INDEX_FILE};
+use repo_server::{Nvr, PinSet, PublishItem, RESOLVE_INDEX_FILE, RESOLVE_INDEX_V2_FILE};
 use sha2::{Digest, Sha256};
 
 use support::{build_payload, current_of, manifest_with_one_file, publish_item, publish_pinned};
@@ -120,11 +120,20 @@ impl Fixture {
         publish_pinned(&self.repo_root, std::slice::from_ref(&new), pins, &self.signer);
     }
 
-    /// Drop the index pin entirely, so the client takes the path every repo
-    /// took before the index existed: fetch and parse every manifest.
+    /// Drop the index pins entirely, both containers, so the client takes the
+    /// path every repo took before the index existed: fetch and parse every
+    /// manifest.
     fn unpin_index(&self) {
         self.reseal(|targets| {
             targets.targets.remove(RESOLVE_INDEX_FILE).expect("pinned");
+            targets.targets.remove(RESOLVE_INDEX_V2_FILE).expect("pinned");
+        });
+    }
+
+    /// Drop only the v2 pin: a repo that predates the v2 container.
+    fn unpin_v2(&self) {
+        self.reseal(|targets| {
+            targets.targets.remove(RESOLVE_INDEX_V2_FILE).expect("pinned");
         });
     }
 
@@ -175,12 +184,14 @@ impl Fixture {
         }
     }
 
-    /// Take the published index away, under every name it is served at.
+    /// Take the published index away, both containers, under every name each
+    /// is served at.
     fn remove_index(&self) {
         let meta = self.repo_root.join("metadata");
         for e in std::fs::read_dir(&meta).unwrap() {
             let name = e.unwrap().file_name().into_string().unwrap();
-            if name == "resolve-index" || name.ends_with(".resolve-index") {
+            let is_index = |base: &str| name == base || name.ends_with(&format!(".{base}"));
+            if is_index("resolve-index") || is_index("resolve-index.v2") {
                 std::fs::remove_file(meta.join(name)).unwrap();
             }
         }
@@ -299,8 +310,12 @@ fn a_cold_client_fetches_the_index_and_no_manifests() {
         "a published index means no manifest GETs: {hits:?}"
     );
     assert!(
-        hits.iter().any(|h| h.ends_with("resolve-index")),
-        "the index itself was not fetched: {hits:?}"
+        hits.iter().any(|h| h.ends_with("resolve-index.v2")),
+        "the v2 index itself was not fetched: {hits:?}"
+    );
+    assert!(
+        !hits.iter().any(|h| h.ends_with("resolve-index")),
+        "v1 is fetched only when v2 is not published: {hits:?}"
     );
 }
 
@@ -352,7 +367,7 @@ fn an_undecodable_index_falls_back_to_manifests() {
     let _g = env_lock();
     let f = fixture();
     f.cold_cache("undecodable");
-    f.republish_target(RESOLVE_INDEX_FILE, b"this is not a resolution index");
+    f.republish_target(RESOLVE_INDEX_V2_FILE, b"this is not a resolution index");
     f.server.take_hits();
 
     let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("falls back");
@@ -373,7 +388,7 @@ fn an_index_that_does_not_cover_the_pointer_falls_back() {
     let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
     let mut short: Vec<pkg_format::Manifest> = full.manifests().take(2).cloned().collect();
     pkg_format::index::canonical_order(&mut short);
-    f.republish_target(RESOLVE_INDEX_FILE, &pkg_format::index::encode(&short));
+    f.republish_target(RESOLVE_INDEX_V2_FILE, &pkg_format::index::encode_v2(&short));
 
     f.cold_cache("short-b");
     f.next_command();
@@ -432,20 +447,20 @@ fn a_tampered_cached_index_is_refused_and_dropped() {
     // Well-formed and decodable, but not the bytes the pin names. A parse
     // failure would be caught by the decode path anyway; this is the case
     // that needs the hash.
-    let forged = pkg_format::index::encode(std::slice::from_ref(&manifest_with_one_file(
+    let forged = pkg_format::index::encode_v2(std::slice::from_ref(&manifest_with_one_file(
         "pwned",
         "9.9.9",
         "/usr/bin/pwned",
         b"pwned",
     )));
     assert!(
-        pkg_format::index::decode(&forged).is_some(),
+        pkg_format::index::decode_v2(&forged).is_some(),
         "the forgery must be readable"
     );
     // By content, not position: the entries are named by hash, and the
     // first by path order happens to be current.json.
     let is_index = |p: &&PathBuf| {
-        std::fs::read(p).ok().and_then(|b| pkg_format::index::decode(&b)).is_some()
+        std::fs::read(p).ok().and_then(|b| pkg_format::index::decode_v2(&b)).is_some()
     };
     let indexes: Vec<&PathBuf> = entries.iter().filter(is_index).collect();
     assert_eq!(indexes.len(), 1, "{entries:?}");
@@ -945,6 +960,10 @@ fn the_index_is_the_same_whether_current_json_is_pinned_or_not() {
 /// Through repos.d rather than `--repo-url`: `bundle create` resolves against
 /// the configured chain or a local dir, never the flag pair.
 fn run_pkg(f: &Fixture, args: &[&str]) {
+    try_run_pkg(f, args).expect("command succeeds");
+}
+
+fn try_run_pkg(f: &Fixture, args: &[&str]) -> Result<(), pkg_cli::cmd::Error> {
     use clap::Parser;
     let state = f.tmp.path().join("state");
     let repos_d = f.tmp.path().join("repos.d");
@@ -972,7 +991,7 @@ fn run_pkg(f: &Fixture, args: &[&str]) {
     .collect();
     argv.extend(args.iter().map(|s| s.to_string()));
     let cli = pkg_cli::cli::Cli::try_parse_from(argv).expect("argv parses");
-    pkg_cli::cmd::dispatch(cli).expect("command succeeds");
+    pkg_cli::cmd::dispatch(cli).map(drop)
 }
 
 /// A bundle carries whole manifests, but only its own: resolution reads the
@@ -1036,7 +1055,7 @@ fn a_broken_index_on_a_big_repo_is_refused_rather_than_walked() {
     type Breaker = fn(&Fixture);
     let breaks: [(&str, Breaker); 2] = [
         ("unpinned", |f| f.unpin_index()),
-        ("undecodable", |f| f.republish_target(RESOLVE_INDEX_FILE, b"not an index")),
+        ("undecodable", |f| f.republish_target(RESOLVE_INDEX_V2_FILE, b"not an index")),
     ];
     for (tag, break_it) in breaks {
         let f = big_fixture();
@@ -1066,7 +1085,7 @@ fn a_warm_target_cache_rides_out_a_broken_index() {
     f.cold_cache("warm-broken");
     repo_index_for(&f.ctx(), Facet::Full).expect("warm the target cache");
 
-    f.republish_target(RESOLVE_INDEX_FILE, b"not an index");
+    f.republish_target(RESOLVE_INDEX_V2_FILE, b"not an index");
     f.next_command();
     f.server.take_hits();
 
@@ -1094,3 +1113,109 @@ fn an_install_fetches_the_pin_file_at_most_once() {
         assert_eq!(pins, want, "{round}: {hits:?}");
     }
 }
+
+/// A repo that predates the v2 container is read through v1, still one GET.
+#[test]
+fn a_repo_without_v2_is_read_through_v1() {
+    let _g = env_lock();
+    let f = fixture();
+    f.unpin_v2();
+    f.cold_cache("v1-only");
+    f.next_command();
+    f.server.take_hits();
+
+    let idx = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    assert_eq!(names_of(&idx), f.names);
+    let hits = f.server.take_hits();
+    assert!(pkg_meta_gets(&hits).is_empty(), "{hits:?}");
+    assert!(hits.iter().any(|h| h.ends_with("resolve-index")), "v1 was not fetched: {hits:?}");
+}
+
+/// `name`'s current manifests, re-published in the v2 index as entries in
+/// schema 9, which this pkg reads as stubs.
+fn publish_v2_with_schema_9(f: &Fixture, name: &'static str) {
+    f.cold_cache("seed-v2");
+    f.next_command();
+    let full = repo_index_for(&f.ctx(), Facet::Resolve).expect("index");
+    let mut ms: Vec<pkg_format::Manifest> = full.manifests().cloned().collect();
+    pkg_format::index::canonical_order(&mut ms);
+    // A fn pointer cannot capture `name`; the fixture names are fixed.
+    let derive: fn(&pkg_format::Manifest) -> u32 = match name {
+        "pkg0001" => |m| if m.package.name == "pkg0001" { 9 } else { 1 },
+        _ => unreachable!("add a case for {name}"),
+    };
+    f.republish_target(RESOLVE_INDEX_V2_FILE, &pkg_format::index::encode_v2_derived(&ms, derive));
+}
+
+/// A v2 entry newer than this pkg is a package the chain pins but this pkg
+/// cannot read: held as incomplete, with the schema, fresh and from the cache,
+/// and never fetched manifest by manifest.
+#[test]
+fn a_v2_stub_marks_its_name_as_needing_a_newer_pkg() {
+    let _g = env_lock();
+    let f = big_fixture();
+    publish_v2_with_schema_9(&f, "pkg0001");
+
+    let cache_home = f.cold_cache("stub");
+    for run in ["fresh", "cached"] {
+        f.next_command();
+        f.server.take_hits();
+        let chain = pkg_cli::common::build_chain(&f.ctx(), false, Facet::Resolve).expect("chain");
+        assert!(chain.incomplete("pkg0001"), "{run}");
+        assert_eq!(chain.needs_schema("pkg0001"), Some(9), "{run}");
+        assert_eq!(chain.needs_schema("pkg0002"), None, "{run}");
+        assert_eq!(
+            chain.needs_newer_pkg().into_iter().collect::<Vec<_>>(),
+            vec![("pkg0001".to_string(), 9)],
+            "{run}"
+        );
+        let idx = chain.shadowed_index();
+        assert!(!idx.manifests().any(|m| m.package.name == "pkg0001"), "{run}: a stub is not a manifest");
+        assert_eq!(idx.manifests().count(), f.names.len() - 1, "{run}");
+        assert!(pkg_meta_gets(&f.server.take_hits()).is_empty(), "{run}: stubs are not walked");
+    }
+    assert_eq!(cached_indexes(&cache_home).len(), 1, "an index with stubs is cached");
+}
+
+/// The per-manifest path reaches the same answer when there is no index: a
+/// pkg-meta in a newer schema is a schema, not a broken manifest.
+#[test]
+fn a_too_new_manifest_marks_its_name_as_needing_a_newer_pkg() {
+    let _g = env_lock();
+    let f = big_fixture();
+    f.unpin_index();
+    f.cold_cache("too-new-seed");
+    repo_index_for(&f.ctx(), Facet::Full).expect("index");
+    let key = f
+        .server
+        .take_hits()
+        .into_iter()
+        .find(|h| h.ends_with("/pkg-meta") && h.contains("pkg0000"))
+        .expect("a manifest was fetched");
+    let body = std::fs::read(f.repo_root.join(&key)).unwrap();
+    f.republish_target(&key, &[b"schema = 9\n\n".as_slice(), &body].concat());
+
+    f.cold_cache("too-new");
+    for run in ["fresh", "cached"] {
+        f.next_command();
+        let chain = pkg_cli::common::build_chain(&f.ctx(), false, Facet::Full).expect("chain");
+        assert_eq!(chain.needs_schema("pkg0000"), Some(9), "{run}");
+        assert_eq!(chain.needs_schema("pkg0001"), None, "{run}");
+    }
+}
+
+#[test]
+fn installing_a_name_that_needs_a_newer_pkg_is_refused_with_the_fix() {
+    let _g = env_lock();
+    let f = big_fixture();
+    publish_v2_with_schema_9(&f, "pkg0001");
+    f.cold_cache("install-stub");
+    f.next_command();
+
+    let err = try_run_pkg(&f, &["install", "--dry-run", "pkg0001"]).expect_err("refused").to_string();
+    assert!(err.contains("manifest schema 9"), "{err}");
+    assert!(err.contains("sudo pkg upgrade pkg"), "{err}");
+    f.next_command();
+    try_run_pkg(&f, &["install", "--dry-run", "pkg0002"]).expect("a readable name still installs");
+}
+
