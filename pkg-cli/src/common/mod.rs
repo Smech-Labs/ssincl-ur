@@ -382,8 +382,10 @@ pub fn build_chain(
         |f| build_chain_inner(ctx, provisional, f),
         |c| c.repos.iter().map(|r| &r.index).collect(),
     )?;
+    // After the local pins, so a pin on pkg is named as what stands in the way.
+    let chain = local_pins::on_top(ctx, chain, facet)?;
     NeedsNewer::of_chain(ctx, &chain).report(ctx.json);
-    local_pins::on_top(ctx, chain, facet)
+    Ok(chain)
 }
 
 /// What the chain publishes that this pkg cannot read, and whether a pkg
