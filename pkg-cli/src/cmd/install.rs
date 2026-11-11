@@ -441,6 +441,9 @@ pub(crate) fn render_result_with(
     json: bool,
     extra: &serde_json::Map<String, serde_json::Value>,
 ) -> String {
+    // This pkg is about to exit; restarting it is not something to do.
+    let me = std::process::id() as i32;
+    let restart: Vec<_> = r.needs_restart.iter().filter(|n| n.pid != me).collect();
     if json {
         let mut v = serde_json::json!({
             "ok": true,
@@ -448,7 +451,7 @@ pub(crate) fn render_result_with(
             "seq": r.seq,
             "installed_count": r.installed.len(),
             "removed_count":   r.removed.len(),
-            "needs_restart": r.needs_restart.iter().map(|n| serde_json::json!({
+            "needs_restart": restart.iter().map(|n| serde_json::json!({
                 "pid":     n.pid,
                 "command": n.command,
                 "stale":   n.stale_mappings,
@@ -483,9 +486,9 @@ pub(crate) fn render_result_with(
             "\nwarning: could not tell which processes still run the replaced files ({why})"
         ));
     }
-    if !r.needs_restart.is_empty() {
+    if !restart.is_empty() {
         out.push_str("\nneeds restart (still running the replaced files):");
-        for n in &r.needs_restart {
+        for n in &restart {
             out.push_str(&format!("\n  pid {} {}", n.pid, n.command));
         }
     }
@@ -558,6 +561,26 @@ mod tests {
             removed: mk(removed, "rm"),
             ..Default::default()
         }
+    }
+
+    // The pkg doing the transaction is about to exit, so it is never told to
+    // restart itself; every other process still is.
+    #[test]
+    fn the_running_pkg_is_never_listed_as_needing_a_restart() {
+        let mut r = result(1, 1);
+        let me = std::process::id() as i32;
+        r.needs_restart = [(me, "pkg"), (me + 1, "sshd")]
+            .into_iter()
+            .map(|(pid, command)| pkg_install::NeedsRestart { pid, command: command.into(), stale_mappings: vec![] })
+            .collect();
+        let s = render_result(&r, false);
+        assert!(s.contains(&format!("pid {} sshd", me + 1)), "{s}");
+        assert!(!s.contains(&format!("pid {me} ")), "{s}");
+        let j: serde_json::Value = serde_json::from_str(&render_result(&r, true)).unwrap();
+        assert_eq!(j["needs_restart"].as_array().unwrap().len(), 1);
+        assert_eq!(j["needs_restart"][0]["command"], "sshd");
+        r.needs_restart.retain(|n| n.pid == me);
+        assert!(!render_result(&r, false).contains("needs restart"), "no header for an empty list");
     }
 
     #[test]
