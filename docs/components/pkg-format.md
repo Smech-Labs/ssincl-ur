@@ -40,6 +40,17 @@ pub fn canonical_bytes(m: &Manifest) -> Vec<u8>;
 /// list in exactly one place (`interp:` capabilities), so a caller that
 /// only resolves can skip most of a manifest's bytes.
 pub fn parse_head(bytes: &[u8], keep: &dyn Fn(&str) -> bool) -> Result<Manifest, Error>;
+
+/// Schema versioning; contract in design/manifest-schema.md. `parse`
+/// and `parse_head` check the line-1 declaration before parsing and fail
+/// with SchemaTooNew / SchemaRetired / SchemaMismatch / InvalidSchemaLine
+/// rather than a TOML error. `write` emits line 1 from `schema_of`.
+pub const SCHEMA: u32;        // newest schema read and written
+pub const SCHEMA_MIN: u32;    // oldest accepted from a repo
+pub fn schema_of(m: &Manifest) -> u32;                   // derived from content
+pub fn declared_schema(bytes: &[u8]) -> Result<u32, Error>;  // line 1 only
+/// `parse` for an installed record: reads every schema down to 1.
+pub fn parse_installed(bytes: &[u8]) -> Result<Manifest, Error>;
 ```
 
 Four further modules ship beside the manifest codec. Each is the single

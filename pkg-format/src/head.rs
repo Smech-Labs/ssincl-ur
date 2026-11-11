@@ -33,6 +33,8 @@ use crate::{Error, Manifest};
 /// canonical framing (a hand-written fixture, a reordered section), so the
 /// answer is always right and only sometimes fast.
 pub fn parse_head(bytes: &[u8], keep: &dyn Fn(&str) -> bool) -> Result<Manifest, Error> {
+    // A newer schema's framing is not this one's; refuse before looking for it.
+    crate::schema::REPO.check_range(crate::schema::declared(bytes)?)?;
     let Some(f) = framing(bytes) else {
         return crate::parse(bytes);
     };

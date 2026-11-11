@@ -7,7 +7,11 @@ use crate::{
 };
 
 pub(crate) fn canonical_bytes(m: &Manifest) -> Vec<u8> {
-    let mut out = String::new();
+    canonical_bytes_with(m, crate::schema::derive)
+}
+
+pub(crate) fn canonical_bytes_with(m: &Manifest, derive: fn(&Manifest) -> u32) -> Vec<u8> {
+    let mut out = crate::schema::line(derive(m)).unwrap_or_default();
     write_package(&mut out, &m.package);
     out.push('\n');
     write_payload(&mut out, &m.payload);

@@ -62,6 +62,18 @@ pub enum Error {
 
     #[error("invalid meta field {field}: {message}")]
     InvalidMetaField { field: &'static str, message: String },
+
+    #[error("manifest schema {found} is newer than this build reads (up to {supported}); a newer pkg is needed")]
+    SchemaTooNew { found: u32, supported: u32 },
+
+    #[error("manifest schema {found} is retired (this build reads {min} and later)")]
+    SchemaRetired { found: u32, min: u32 },
+
+    #[error("manifest declares schema {declared} but its content is schema {derived}")]
+    SchemaMismatch { declared: u32, derived: u32 },
+
+    #[error("invalid schema declaration: {0}")]
+    InvalidSchemaLine(String),
 }
 
 impl From<toml::de::Error> for Error {

@@ -5,18 +5,30 @@ use serde::Deserialize;
 use crate::{
     Capability, Deps, DirectoryEntry, Drops, Error, FileEntry, License, LicenseFileEntry, Manifest,
     Meta, MultiInstallable, Namespace, PackageHeader, PayloadRef, ProvideAttrs, RegularFile,
-    Signature, SymlinkEntry, spdx, validate,
+    Signature, SymlinkEntry, schema, spdx, validate,
 };
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
+pub(crate) fn parse(bytes: &[u8], rules: schema::Rules) -> Result<Manifest, Error> {
+    // Before anything else: a newer schema may not parse as this one at all.
+    let declared = schema::declared(bytes)?;
+    rules.check_range(declared)?;
     let text = std::str::from_utf8(bytes).map_err(|_| Error::NotUtf8)?;
     let raw: RawManifest = toml::from_str(text)?;
-    raw.into_manifest()
+    if declared == 1 && raw.schema.is_some() {
+        return Err(Error::InvalidSchemaLine("`schema` must be the first line of the manifest".into()));
+    }
+    let m = raw.into_manifest()?;
+    rules.check_declared(declared, &m)?;
+    Ok(m)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    // Read off line 1 by `schema::declared`; any value here is accepted so a
+    // misplaced declaration is reported as one, not as a type error.
+    #[serde(default)]
+    schema: Option<toml::Value>,
     package: RawPackage,
     payload: RawPayload,
     #[serde(default)]

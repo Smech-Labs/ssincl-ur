@@ -15,10 +15,12 @@ mod error;
 mod head;
 pub mod index;
 mod parse;
+mod schema;
 pub mod spdx;
 mod validate;
 
 pub use error::Error;
+pub use schema::{SCHEMA, SCHEMA_MIN, declared as declared_schema, derive as schema_of};
 pub use validate::{check_name, check_subpkg};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,8 +342,16 @@ pub(crate) fn basename(p: &str) -> &str {
 }
 
 /// Strict TOML parse with full schema validation; rejects unknown keys and bad shapes with line+column.
+/// The declared schema is checked first, against the range a repo manifest may have: a newer one is
+/// [`Error::SchemaTooNew`], never an unknown-key error.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Error> {
-    parse::parse(bytes)
+    parse::parse(bytes, schema::REPO)
+}
+
+/// [`parse`] for an installed record, which is read at every schema this build knows: raising
+/// [`SCHEMA_MIN`] must never make a system unreadable to the pkg that upgrades it.
+pub fn parse_installed(bytes: &[u8]) -> Result<Manifest, Error> {
+    parse::parse(bytes, schema::INSTALLED)
 }
 
 pub use head::parse_head;
@@ -368,3 +378,32 @@ pub const SUPPORTED_ARCHES: &[&str] = &[
     "s390x",
     "noarch",
 ];
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    pub(crate) fn minimal() -> Manifest {
+        Manifest {
+            package: PackageHeader {
+                name: "bare".into(),
+                subpkg: "bin".into(),
+                version: "0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: "00".repeat(32), size: 0 },
+            deps: Deps::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License { spdx: "MIT".into(), files: Vec::new() },
+            meta: Meta::default(),
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+}

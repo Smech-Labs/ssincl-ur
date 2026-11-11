@@ -107,6 +107,12 @@ than a parse error:
   install.
 - `SchemaMismatch { declared, derived }` -- line 1 disagrees with the content.
   The manifest is malformed.
+- `InvalidSchemaLine(why)` -- a line 1 that starts `schema = ` but breaks the
+  grammar, or a `schema` key anywhere but line 1. The manifest is malformed.
+
+`parse` applies the repo range (`SCHEMA_MIN..=SCHEMA`); `parse_installed`
+applies the installed-state range (`1..=SCHEMA`) and is what pkg-state reads
+its records with.
 
 Callers decide on the variant, never on message text.
 
@@ -239,9 +245,10 @@ the upgrade.
 - **Recognition:** a manifest declaring `schema = SCHEMA + 1` with a key this
   build does not know yields `SchemaTooNew`, never `unknown field`, through both
   `parse` and `parse_head`.
-- **Line 1:** `schema = 1`, a leading space, a leading zero, a comment before
-  it, `schema = 0` and a declaration that disagrees with the content each fail
-  with the variant named above.
+- **Line 1:** `schema = 1`, `schema = 0`, a leading zero, a non-integer and a
+  missing newline fail with `InvalidSchemaLine`; a declaration behind a leading
+  space, a comment or a blank line is misplaced and fails the same way; a
+  declaration that disagrees with the content fails with `SchemaMismatch`.
 - **Floors:** the range check is a function of `(found, min, max)` and is tested
   at arbitrary bounds, so `SCHEMA_MIN > 1` is covered before anything sets it.
 - **Index:** a v2 index holding an entry above the decoder's `SCHEMA` decodes
