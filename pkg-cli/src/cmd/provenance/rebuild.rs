@@ -218,6 +218,9 @@ fn rebuild_in(ctx: &Ctx, args: ProvRebuildArgs) -> Result<(), Error> {
     // Restore the flag contract before anything reads a build plan: every probe
     // renders through ProbePolicy::active(), so activating late would leave the
     // earlier reads on the default.
+    // Before the build, not after: a sibling output this pkg cannot read
+    // would otherwise come out as an unverified, DIVERGED rebuild.
+    refuse_unreadable_outputs(root, &record)?;
     restore_probe_policy(root, &record.buildroot)?;
 
     // The recipe tree supplies the source-archive pins and build spec. Prefer
@@ -532,7 +535,7 @@ pub(super) fn human_report(
         let _ = writeln!(s, "    EXTRA      {c}: rebuilt but not in the attested [[output]]");
     }
     for c in &report.unverified {
-        let _ = writeln!(s, "    UNVERIFIED {c}: payload matched but published pkg-meta absent");
+        let _ = writeln!(s, "    UNVERIFIED {c}: payload matched but published pkg-meta absent or unreadable");
     }
     for (c, delta) in &report.diverged {
         // repro_delta labels its two sides "first"/"second" (and -/+),
@@ -595,6 +598,25 @@ pub(super) fn emit_rebuild_report(
             record.output.len()
         )))
     }
+}
+
+/// Refuse when a published output's pkg-meta is at a schema this pkg does
+/// not read. An absent or otherwise broken one is left to [`assess`].
+pub(super) fn refuse_unreadable_outputs(root: &Path, record: &pkg_format::provenance::Record) -> Result<(), Error> {
+    for out in &record.output {
+        let Ok(mp) = repo_layout::pkgs_path(root, &out.name, &out.subpkg, &out.version, out.release as u64, &out.arch)
+        else {
+            continue;
+        };
+        let Ok(bytes) = read(&mp) else { continue };
+        if let Err(e) = pkg_format::parse(&bytes) {
+            let what = coord_of(&out.name, &out.subpkg, &out.version, out.release, &out.arch);
+            if let Some(refusal) = schema_refusal(&format!("the published pkg-meta of {what}"), &e) {
+                return Err(refusal);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Load one published output pkg-meta from the repo. `None` if absent -- the
@@ -764,8 +786,10 @@ pub(super) fn extract_input(
             abbrev(&sha256_hex(&mbytes))
         )));
     }
-    let imani = pkg_format::parse(&mbytes)
-        .map_err(|e| prov(format!("{}:{}/{} parse pkg-meta: {e}", input.repo, input.name, input.subpkg)))?;
+    let imani = pkg_format::parse(&mbytes).map_err(|e| {
+        let what = format!("{}:{}/{}", input.repo, input.name, input.subpkg);
+        schema_refusal(&what, &e).unwrap_or_else(|| prov(format!("{what} parse pkg-meta: {e}")))
+    })?;
     if imani.payload.sha256 != input.payload_sha256 {
         return Err(prov(format!(
             "{}:{}/{} pkg-meta names payload {} but record pins {}",

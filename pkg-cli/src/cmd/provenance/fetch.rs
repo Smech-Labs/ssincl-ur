@@ -377,8 +377,10 @@ pub(super) fn read_to_string(path: &Path) -> Result<String, Error> {
 /// absent.
 pub(super) fn read_manifest(path: &Path) -> Result<pkg_format::Manifest, Error> {
     let bytes = read(path)?;
-    pkg_format::parse(&bytes).map_err(|e| Error::Manifest {
-        path: path.to_path_buf(),
-        source: Box::new(e),
+    pkg_format::parse(&bytes).map_err(|e| {
+        schema_refusal(&path.display().to_string(), &e).unwrap_or_else(|| Error::Manifest {
+            path: path.to_path_buf(),
+            source: Box::new(e),
+        })
     })
 }

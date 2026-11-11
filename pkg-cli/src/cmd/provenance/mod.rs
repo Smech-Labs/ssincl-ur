@@ -971,6 +971,21 @@ fn prov(msg: String) -> Error {
     Error::Provenance(msg)
 }
 
+/// A pkg-meta whose schema this pkg cannot read: a refusal that says what to
+/// do, never a verdict on the build.
+fn schema_refusal(what: &str, e: &pkg_format::Error) -> Option<Error> {
+    match e {
+        pkg_format::Error::SchemaTooNew { found, supported } => Some(prov(format!(
+            "{what} is manifest schema {found}, and this pkg reads up to schema {supported}: \
+             run `sudo pkg upgrade pkg`, then retry"
+        ))),
+        pkg_format::Error::SchemaRetired { found, min } => Some(prov(format!(
+            "{what} is manifest schema {found}, which this pkg no longer reads (it reads {min} and later)"
+        ))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -2693,6 +2708,31 @@ mod tests {
         let o = assess(root, &record, &rebuilt);
         assert_eq!(o.unverified, vec!["acl/lib 2.3.2-7.x86_64"]);
         assert!(o.matched.is_empty() && o.diverged.is_empty());
+    }
+
+    #[test]
+    fn a_sibling_pkg_meta_at_a_newer_schema_refuses_before_the_rebuild() {
+        let (a, b) = (hx('a'), hx('b'));
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write_pkgmeta(root, "acl", "lib", "2.3.2", 7, "x86_64", &a);
+        let (bin, _) = write_pkgmeta(root, "acl", "bin", "2.3.2", 7, "x86_64", &b);
+        let record = record_with_outputs(vec![out("lib", &a), out("bin", &b)]);
+        super::rebuild::refuse_unreadable_outputs(root, &record).unwrap();
+
+        let newer = pkg_format::SCHEMA + 1;
+        let mut bytes = format!("schema = {newer}\n").into_bytes();
+        bytes.extend(std::fs::read(&bin).unwrap());
+        std::fs::write(&bin, bytes).unwrap();
+        let err = super::rebuild::refuse_unreadable_outputs(root, &record).unwrap_err().to_string();
+        assert!(err.contains("acl/bin 2.3.2-7.x86_64"), "{err}");
+        assert!(err.contains(&format!("schema {newer}")), "{err}");
+        assert!(err.contains("sudo pkg upgrade pkg"), "{err}");
+        assert!(!err.contains("DIVERGED"), "{err}");
+
+        // The target itself, read through read_manifest, says the same.
+        let err = super::fetch::read_manifest(&bin).unwrap_err().to_string();
+        assert!(err.contains("sudo pkg upgrade pkg"), "{err}");
     }
 
     #[test]
