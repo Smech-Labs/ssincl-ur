@@ -2141,6 +2141,14 @@ mod tests {
         assert!(err.contains("MISSING"), "{err}");
     }
 
+    #[test]
+    fn a_local_failure_reading_a_source_is_not_named_missing() {
+        let (_t, blob, sha, dst) = source_fixture(b"tarball", b"tarball");
+        let under_a_file = blob.join("x");
+        let err = copy_source(&under_a_file, &sha, &dst).unwrap_err().to_string();
+        assert!(err.contains("unreadable") && !err.contains("MISSING"), "{err}");
+    }
+
     /// Sign `record` with `sk` (or leave it unsigned), publish its blob and
     /// point `out_meta`'s stub at it. Returns the record sha.
     fn seal(root: &Path, out_meta: &Path, record: &mut Record, sk: Option<&pkg_sign::PrivateKey>) -> String {

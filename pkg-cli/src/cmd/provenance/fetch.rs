@@ -278,12 +278,18 @@ pub(super) fn ensure_fetched_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error
 /// hashed on the way: a source tarball is often the largest file a command
 /// here reads, and is never held in memory. `dst` appears only once it matched.
 pub(super) fn copy_source(blob: &Path, sha: &str, dst: &Path) -> Result<(), Error> {
-    let missing =
-        |e: String| prov(format!("source {} MISSING from sources/ ({}): {e}", abbrev(sha), blob.display()));
+    // MISSING is the archive's fault and ur-test files it as a finding; a
+    // local failure (a full disk under the cache) must not read as one.
+    let unreadable = |e: Error| {
+        let absent = matches!(&e, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound);
+        let what = if absent { "MISSING from" } else { "unreadable from" };
+        prov(format!("source {} {what} sources/ ({}): {e}", abbrev(sha), blob.display()))
+    };
     let mut src = match open_fetched(blob) {
         Ok(Some(f)) => f,
-        Ok(None) => std::fs::File::open(blob).map_err(|e| missing(e.to_string()))?,
-        Err(e) => return Err(missing(e.to_string())),
+        Ok(None) => std::fs::File::open(blob)
+            .map_err(|source| unreadable(Error::Io { path: blob.to_path_buf(), source }))?,
+        Err(e) => return Err(unreadable(e)),
     };
     let io = |path: &Path| {
         let path = path.to_path_buf();
