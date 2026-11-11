@@ -199,6 +199,13 @@ fn encode_v2_with<M: std::borrow::Borrow<Manifest>>(
     seal(VERSION_V2, frame, &body)
 }
 
+/// [`encode_v2`] with `derive` standing in for [`crate::schema_of`], for tests
+/// that need entries in a schema nothing derives yet.
+#[cfg(feature = "test-support")]
+pub fn encode_v2_derived<M: std::borrow::Borrow<Manifest>>(manifests: &[M], derive: fn(&Manifest) -> u32) -> Vec<u8> {
+    encode_v2_with(manifests, Frame::Zstd, derive)
+}
+
 /// One v2 entry: schema and coordinate, then the body behind its length, so a
 /// reader that cannot decode the body can still step over it.
 fn put_entry(out: &mut Vec<u8>, schema: u32, p: &PackageHeader, body: &[u8]) {

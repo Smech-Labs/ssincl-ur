@@ -9,6 +9,11 @@ description = "TOML manifest schema, parser, writer, and canonical-bytes seriali
 
 [lib]
 
+[features]
+# Encoders with an injected schema derivation, so downstream tests can build
+# artifacts in schemas nothing derives yet. Never enabled outside dev-dependencies.
+test-support = []
+
 [dependencies]
 repo-layout = { path = "../repo-layout" }
 sha2 = { workspace = true }
