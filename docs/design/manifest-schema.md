@@ -154,7 +154,10 @@ manifest is published until v1 is retired**, which happens once every client
 runs a `pkg` that reads v2. A client older than this document never sees a
 schema it cannot read. The v1 encoder enforces the rule: it panics on a
 manifest above schema 1 rather than leave it out, since an index missing one
-pinned subpackage tells a client that subpackage was shed.
+pinned subpackage tells a client that subpackage was shed. repo-server checks
+first and, on a roll whose current set holds such a manifest, unpins and
+removes v1 instead: an old client then finds no index, which is loud, rather
+than a wrong one.
 
 **Without an index**, a client fetching `pkg-meta` per key applies the same
 line-1 check per manifest, and a too-new manifest becomes the same stub.

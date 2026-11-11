@@ -17,7 +17,8 @@ repo.example.com/
     <sha256>.provisional_pins.json             # same schema; dispatcher/stage-key; pre-curation
     <sha256>.archive.json                      # full N-V-R enumeration (history); TUF target; cold
     <sha256>.sets.json                         # set name -> member list; TUF target; ungated (see package-sets.md)
-    <sha256>.resolve-index                     # advisory resolution index; TUF target
+    <sha256>.resolve-index                     # advisory resolution index, v1 container; TUF target
+    <sha256>.resolve-index.v2                  # the same entries, v2 container (per-entry schema); TUF target
   pkgs/<name>/<subpkg>/<ver>/<rel>/<arch>/
     pkg-meta                                   # immutable; long-cache
   data/<sha[:2]>/<sha[2:4]>/<sha>             # content-addressed; immutable

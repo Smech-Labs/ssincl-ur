@@ -76,6 +76,12 @@ pub const SETS_FILE: &str = "metadata/sets.json";
 /// contract: [`pkg_format::index`].
 pub const RESOLVE_INDEX_FILE: &str = "metadata/resolve-index";
 
+/// [`RESOLVE_INDEX_FILE`] in the v2 container ([`pkg_format::index::encode_v2`]),
+/// whose entries carry their manifest schema so a client keeps one it cannot
+/// read as a stub. Published beside v1 from the same entries until every
+/// client reads v2; see docs/design/manifest-schema.md, "The resolution index".
+pub const RESOLVE_INDEX_V2_FILE: &str = "metadata/resolve-index.v2";
+
 use pkg_format::Manifest;
 use pkg_tuf::{MetaFile, RoleName, Root, Signed, Snapshot, TargetFile, Targets, Timestamp};
 use sha2::{Digest, Sha256};
@@ -198,6 +204,8 @@ pub struct ValidateReport {
     /// `None` for a repo that publishes no index (it predates one, or has
     /// never rolled). See [`ResolveIndexCheck`].
     pub resolve_index: Option<ResolveIndexCheck>,
+    /// The same check for [`RESOLVE_INDEX_V2_FILE`].
+    pub resolve_index_v2: Option<ResolveIndexCheck>,
 }
 
 /// Whether the published resolution index still says what the current
@@ -225,6 +233,9 @@ pub struct ResolveIndexCheck {
     pub mismatched: Vec<String>,
     /// Entries naming a package that is not in the current set at all.
     pub unexpected: Vec<String>,
+    /// v2 entries this build cannot decode (a schema outside its range), so
+    /// cannot re-derive. Always empty for v1, which has no such entry.
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -702,7 +713,8 @@ impl Repo {
             missing_sources,
             aux_stores,
             orphan_labels,
-            resolve_index: self.check_resolve_index(),
+            resolve_index: self.check_resolve_index(RESOLVE_INDEX_FILE, decode_v1),
+            resolve_index_v2: self.check_resolve_index(RESOLVE_INDEX_V2_FILE, decode_v2),
         })
     }
 
@@ -712,9 +724,9 @@ impl Repo {
     /// `None` when the repo publishes no index, or when `targets.json` cannot
     /// be read to say what the current set is -- there is nothing to compare
     /// against, which is not the same as a disagreement.
-    fn check_resolve_index(&self) -> Option<ResolveIndexCheck> {
+    fn check_resolve_index(&self, file: &str, decode: DecodeIndex) -> Option<ResolveIndexCheck> {
         let root = self.root.as_path();
-        let bytes = std::fs::read(root.join(RESOLVE_INDEX_FILE)).ok()?;
+        let bytes = std::fs::read(root.join(file)).ok()?;
         let signed: Targets = read_signed(&root.join("metadata/targets.json")).ok()?;
         // Through the same rule a client reads by: current.json holds the set,
         // and comparing the index against targets.json instead would find it
@@ -728,15 +740,31 @@ impl Repo {
         let mut out = ResolveIndexCheck { current: current.len(), ..Default::default() };
         // Undecodable is total disagreement, not a crash: every current target
         // is missing from it.
-        let Some(entries) = pkg_format::index::decode(&bytes) else {
+        let Some((entries, stubs)) = decode(&bytes) else {
             out.missing = current;
             return Some(out);
         };
-        out.entries = entries.len();
+        out.entries = entries.len() + stubs.len();
 
         let mut by_key = index_by_key(entries);
+        for stub in &stubs {
+            if let Ok(key) = repo_layout::pkgs_target_key(
+                &stub.package.name,
+                &stub.package.subpkg,
+                &stub.package.version,
+                stub.package.release.into(),
+                &stub.package.arch,
+            ) {
+                by_key.remove(&key);
+                out.unreadable.push(key);
+            }
+        }
+        let unreadable: BTreeSet<&String> = out.unreadable.iter().collect();
 
         for key in current {
+            if unreadable.contains(&key) {
+                continue;
+            }
             match by_key.remove(&key) {
                 None => out.missing.push(key),
                 Some(entry) => {
@@ -1880,14 +1908,59 @@ fn sync_current_index(
 /// Rebuild [`RESOLVE_INDEX_FILE`] for `current`, write it, and hash-pin it.
 /// `previous_current` is the set going in (key -> sha256), so unchanged entries
 /// are carried over instead of re-parsed.
+///
+/// Both containers come from the same entries. v1 is published only while
+/// every entry is schema 1: it cannot express a newer one, and leaving that
+/// entry out would tell an old client a pinned subpackage was shed. Past that
+/// point v1 is withdrawn, so an old client finds no index instead of a wrong
+/// one.
 fn sync_resolve_index(
     root: &Path,
     targets: &mut Targets,
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
+    derive: fn(&Manifest) -> u32,
 ) -> Result<(), Error> {
-    let bytes = build_resolve_index(root, current, previous_current)?;
-    write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes)
+    let entries = build_resolve_index(root, current, previous_current);
+    let (v1, v2) = encode_resolve_index(&entries, derive);
+    write_pinned(root, targets, RESOLVE_INDEX_V2_FILE, &v2)?;
+    match v1 {
+        Some(bytes) => write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes),
+        None => {
+            targets.targets.remove(RESOLVE_INDEX_FILE);
+            remove_if_present(&root.join(RESOLVE_INDEX_FILE))
+        }
+    }
+}
+
+/// `(v1, v2)` bytes for `entries`; v1 is `None` once any entry derives above
+/// schema 1. `derive` is [`pkg_format::schema_of`] outside tests.
+fn encode_resolve_index(entries: &[Manifest], derive: fn(&Manifest) -> u32) -> (Option<Vec<u8>>, Vec<u8>) {
+    let v1 = entries
+        .iter()
+        .all(|m| derive(m) == 1)
+        .then(|| pkg_format::index::encode(entries));
+    (v1, pkg_format::index::encode_v2(entries))
+}
+
+fn remove_if_present(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(Error::Io { path: path.to_path_buf(), source }),
+    }
+}
+
+/// A container's decoder for `validate`: the entries it reads and the stubs
+/// it does not.
+type DecodeIndex = fn(&[u8]) -> Option<(Vec<Manifest>, Vec<pkg_format::index::Stub>)>;
+
+fn decode_v1(bytes: &[u8]) -> Option<(Vec<Manifest>, Vec<pkg_format::index::Stub>)> {
+    pkg_format::index::decode(bytes).map(|m| (m, Vec::new()))
+}
+
+fn decode_v2(bytes: &[u8]) -> Option<(Vec<Manifest>, Vec<pkg_format::index::Stub>)> {
+    pkg_format::index::decode_v2(bytes).map(|d| (d.manifests, d.stubs))
 }
 
 /// Hash-pin `bytes` as the `metadata/` target `key`.
@@ -1932,7 +2005,7 @@ fn commit_targets(
     targets.version += 1;
     targets.expires = expiry.metadata.clone();
     sync_current_index(root, &mut targets, current)?;
-    sync_resolve_index(root, &mut targets, current, previous_current)?;
+    sync_resolve_index(root, &mut targets, current, previous_current, pkg_format::schema_of)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -2007,9 +2080,9 @@ fn current_targets_from_pins(
     current
 }
 
-/// Build [`RESOLVE_INDEX_FILE`]'s bytes for `current`.
+/// The resolution-index entries for `current`, in canonical order.
 ///
-/// Incremental against the index already on disk: an entry is carried over
+/// Incremental against the index already on disk (v2 first, else v1): an entry is carried over
 /// when its target's sha256 is unchanged, so a roll that published one
 /// package parses one `pkg-meta` rather than all 19,329. A cold build (no
 /// previous index, or one this build cannot decode) simply parses everything.
@@ -2023,10 +2096,12 @@ fn build_resolve_index(
     root: &Path,
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
-) -> Result<Vec<u8>, Error> {
-    let mut reusable = std::fs::read(root.join(RESOLVE_INDEX_FILE))
-        .ok()
-        .and_then(|b| pkg_format::index::decode(&b))
+) -> Vec<Manifest> {
+    let read = |file: &str, decode: DecodeIndex| {
+        std::fs::read(root.join(file)).ok().and_then(|b| decode(&b)).map(|(m, _)| m)
+    };
+    let mut reusable = read(RESOLVE_INDEX_V2_FILE, decode_v2)
+        .or_else(|| read(RESOLVE_INDEX_FILE, decode_v1))
         .map(index_by_key)
         .unwrap_or_default();
 
@@ -2054,7 +2129,7 @@ fn build_resolve_index(
     // Canonical order, so identical input gives byte-identical bytes and a
     // roll that changed nothing does not churn the artifact's hash.
     pkg_format::index::canonical_order(&mut entries);
-    Ok(pkg_format::index::encode(&entries))
+    entries
 }
 
 /// Resolve-index entries by the `pkgs/` target key they summarize. Both the
@@ -2710,6 +2785,111 @@ mod tests {
         let good = repo_layout::data_path(tmp.path(), &sha256_hex(b"rewritten after pass 1")).unwrap();
         copy_verified(&src, &good, &sha256_hex(b"rewritten after pass 1")).unwrap();
         assert_eq!(std::fs::read(&good).unwrap(), b"rewritten after pass 1");
+    }
+
+    fn published() -> (tempfile::TempDir, Repo) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut items = Vec::new();
+        let mut pins = PinSet::default();
+        for name in ["a", "b"] {
+            let payload = tmp.path().join(format!("{name}.payload"));
+            std::fs::write(&payload, name).unwrap();
+            let m = pkg_format::parse(
+                format!(
+                    "[package]\narch = \"x86_64\"\nname = \"{name}\"\nrelease = 1\nsubpkg = \"bin\"\nversion = \"1\"\n\n\
+                     [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{}\"\nsize = 1\n\n\
+                     [license]\nspdx = \"MIT\"\n\n\
+                     [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{}\"\nvalue = \"{}\"\n",
+                    sha256_hex(name.as_bytes()),
+                    "00".repeat(32),
+                    "00".repeat(64)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            items.push(PublishItem {
+                name: name.into(),
+                subpkg: "bin".into(),
+                version: "1".into(),
+                release: 1,
+                arch: "x86_64".into(),
+                claimed_sha256: sha256_hex(name.as_bytes()),
+                manifest_bytes: pkg_format::canonical_bytes(&m),
+                payload_path: payload,
+            });
+            pins.current.insert(name.into(), Nvr { version: "1".into(), release: 1 });
+        }
+        let (_, key) = pkg_sign::generate();
+        let signer = pkg_tuf::Signer::new(key).unwrap();
+        let repo = Repo::open(tmp.path()).unwrap();
+        repo.publish_layer(&items, Some(&pins), Some(&signer)).unwrap();
+        (tmp, repo)
+    }
+
+    fn a_key() -> String {
+        repo_layout::pkgs_target_key("a", "bin", "1", 1, "x86_64").unwrap()
+    }
+
+    #[test]
+    fn v1_is_published_only_while_every_entry_is_schema_1() {
+        let (_tmp, repo) = published();
+        let entries = pkg_format::index::decode(&std::fs::read(repo.root().join(RESOLVE_INDEX_FILE)).unwrap()).unwrap();
+        let (v1, v2) = encode_resolve_index(&entries, pkg_format::schema_of);
+        assert_eq!(v1.as_deref().map(pkg_format::index::decode), Some(Some(entries.clone())));
+        assert_eq!(pkg_format::index::decode_v2(&v2).unwrap().manifests, entries);
+        let (v1, _) = encode_resolve_index(&entries, |m| if m.package.name == "b" { 2 } else { 1 });
+        assert!(v1.is_none(), "one schema-2 entry withdraws v1 rather than encoding it partially");
+    }
+
+    #[test]
+    fn a_roll_with_an_entry_above_schema_1_withdraws_v1() {
+        let (_tmp, repo) = published();
+        let root = repo.root();
+        let mut targets: Targets = read_signed(&root.join("metadata/targets.json")).unwrap();
+        assert!(targets.targets.contains_key(RESOLVE_INDEX_FILE));
+        let current = load_current(root, &targets).unwrap();
+        let previous = current_hashes(&current);
+
+        sync_resolve_index(root, &mut targets, &current, &previous, |_| 2).unwrap();
+        assert!(!targets.targets.contains_key(RESOLVE_INDEX_FILE), "v1 unpinned");
+        assert!(!root.join(RESOLVE_INDEX_FILE).exists(), "and its file gone");
+        let v2 = std::fs::read(root.join(RESOLVE_INDEX_V2_FILE)).unwrap();
+        assert_eq!(targets.targets[RESOLVE_INDEX_V2_FILE].hashes["sha256"], sha256_hex(&v2));
+
+        // Withdrawing twice is not an error.
+        sync_resolve_index(root, &mut targets, &current, &previous, |_| 2).unwrap();
+    }
+
+    #[test]
+    fn remove_if_present_is_quiet_only_about_absence() {
+        let tmp = tempfile::tempdir().unwrap();
+        remove_if_present(&tmp.path().join("absent")).unwrap();
+        let dir = tmp.path().join("a-dir");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(matches!(remove_if_present(&dir), Err(Error::Io { .. })));
+    }
+
+    fn decode_with_a_as_stub(bytes: &[u8]) -> Option<(Vec<Manifest>, Vec<pkg_format::index::Stub>)> {
+        let (manifests, _) = decode_v2(bytes)?;
+        let (a, rest): (Vec<_>, Vec<_>) = manifests.into_iter().partition(|m| m.package.name == "a");
+        let stubs = a
+            .into_iter()
+            .map(|m| pkg_format::index::Stub {
+                package: m.package,
+                schema: 9,
+                reason: pkg_format::index::StubReason::TooNew,
+            })
+            .collect();
+        Some((rest, stubs))
+    }
+
+    #[test]
+    fn validate_reports_a_v2_stub_as_unreadable_not_missing() {
+        let (_tmp, repo) = published();
+        let check = repo.check_resolve_index(RESOLVE_INDEX_V2_FILE, decode_with_a_as_stub).unwrap();
+        assert_eq!((check.entries, check.current), (2, 2));
+        assert_eq!(check.unreadable, vec![a_key()]);
+        assert!(check.missing.is_empty() && check.mismatched.is_empty() && check.unexpected.is_empty(), "{check:?}");
     }
 
     #[test]

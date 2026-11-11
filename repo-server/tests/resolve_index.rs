@@ -8,7 +8,7 @@ use pkg_format::{
 };
 use common::{fresh_signer, sha256_hex};
 use pkg_tuf::Signer;
-use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE};
+use repo_server::{Nvr, PinSet, PublishItem, Repo, RESOLVE_INDEX_FILE, RESOLVE_INDEX_V2_FILE};
 use std::collections::BTreeMap;
 
 mod common;
@@ -283,6 +283,7 @@ fn an_unreadable_manifest_costs_its_entry_not_the_index() {
     ).unwrap());
     std::fs::write(&alpha_meta, b"not toml at all").unwrap();
     std::fs::remove_file(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    std::fs::remove_file(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap();
 
     Repo::open(f.root())
         .unwrap()
@@ -409,4 +410,72 @@ fn validate_treats_an_undecodable_index_as_covering_nothing() {
     let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index.unwrap();
     assert_eq!(check.entries, 0);
     assert_eq!(check.missing.len(), 1);
+}
+
+fn read_index_v2(root: &std::path::Path) -> pkg_format::index::Decoded {
+    let bytes = std::fs::read(root.join(RESOLVE_INDEX_V2_FILE)).expect("v2 index on disk");
+    pkg_format::index::decode_v2(&bytes).expect("v2 index decodes")
+}
+
+#[test]
+fn a_publish_writes_the_v2_index_beside_v1_with_the_same_entries() {
+    let f = Fixture::new();
+    f.publish(
+        &[item(f.root(), "alpha", "1.0.0", b"alpha"), item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+    let v2 = read_index_v2(f.root());
+    assert!(v2.stubs.is_empty());
+    assert_eq!(v2.manifests, read_index(f.root()));
+
+    let bytes = std::fs::read(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap();
+    let pinned = targets_doc(f.root())["signed"]["targets"][RESOLVE_INDEX_V2_FILE]["hashes"]["sha256"]
+        .as_str()
+        .map(str::to_string);
+    assert_eq!(pinned, Some(sha256_hex(&bytes)));
+    let hashed = f.root().join("metadata").join(format!("{}.resolve-index.v2", sha256_hex(&bytes)));
+    assert_eq!(std::fs::read(hashed).unwrap(), bytes, "served under its consistent-snapshot name");
+}
+
+#[test]
+fn an_unchanged_current_set_reproduces_the_same_v2_bytes() {
+    let f = Fixture::new();
+    let p = pins(&[("alpha", "1.0.0")]);
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &p);
+    let first = std::fs::read(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap();
+    f.publish(&[], &p);
+    assert_eq!(std::fs::read(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap(), first);
+}
+
+// Either container seeds the next roll, so losing one costs no re-parse and
+// the rebuilt one is byte-identical.
+#[test]
+fn a_lost_v1_is_rebuilt_from_v2_entries() {
+    let f = Fixture::new();
+    let p = pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]);
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha"), item(f.root(), "beta", "1.0.0", b"beta")], &p);
+    let v1 = std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    std::fs::remove_file(f.root().join(RESOLVE_INDEX_FILE)).unwrap();
+    f.publish(&[], &p);
+    assert_eq!(std::fs::read(f.root().join(RESOLVE_INDEX_FILE)).unwrap(), v1);
+}
+
+#[test]
+fn validate_checks_the_v2_index_too() {
+    let f = Fixture::new();
+    f.publish(
+        &[item(f.root(), "alpha", "1.0.0", b"alpha"), item(f.root(), "beta", "1.0.0", b"beta")],
+        &pins(&[("alpha", "1.0.0"), ("beta", "1.0.0")]),
+    );
+    let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index_v2.expect("v2 published");
+    assert_eq!((check.entries, check.current), (2, 2));
+    assert!(check.missing.is_empty() && check.mismatched.is_empty() && check.unexpected.is_empty());
+    assert!(check.unreadable.is_empty());
+
+    std::fs::write(f.root().join(RESOLVE_INDEX_V2_FILE), b"garbage").unwrap();
+    let check = Repo::open(f.root()).unwrap().validate().unwrap().resolve_index_v2.unwrap();
+    assert_eq!(check.missing.len(), 2, "undecodable covers nothing");
+
+    std::fs::remove_file(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap();
+    assert!(Repo::open(f.root()).unwrap().validate().unwrap().resolve_index_v2.is_none());
 }

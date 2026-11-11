@@ -203,6 +203,7 @@ pub const ARCHIVE_FILE: &str        = "metadata/archive.json";
 pub const CURRENT_FILE: &str        = "metadata/current.json";
 pub const SETS_FILE: &str           = "metadata/sets.json";
 pub const RESOLVE_INDEX_FILE: &str  = "metadata/resolve-index";
+pub const RESOLVE_INDEX_V2_FILE: &str = "metadata/resolve-index.v2";
 pub const METADATA_RETENTION: Duration;       // 1 h
 pub const DEFAULT_SOURCES_COPYLEFT: Duration; // ~2 y
 pub const DEFAULT_SOURCES_OTHER: Duration;    // ~6 months
@@ -282,9 +283,14 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   unchanged when the repo has no pins file; a pins file that does not
   parse fails the roll.
 - **The resolution index is derived from the current set.**
-  `metadata/resolve-index` is rebuilt on every roll, reusing entries
-  whose target hash did not move; an unreadable manifest costs its
-  entry, not the index. `validate` re-derives and compares it.
+  `metadata/resolve-index` (v1) and `metadata/resolve-index.v2` are
+  rebuilt on every roll from the same entries, reusing those whose
+  target hash did not move (from v2, else v1); an unreadable manifest
+  costs its entry, not the index. v1 is published only while every
+  entry is schema 1 and is otherwise unpinned and removed, never
+  written partially (see `design/manifest-schema.md`). `validate`
+  re-derives and compares both (`resolve_index`, `resolve_index_v2`);
+  a v2 stub is reported as `unreadable`, not missing.
 - **Consistent snapshots.** `timestamp.json` is the only file
   rewritten in place. Snapshot and targets are written as
   `<V>.snapshot.json` / `<V>.targets.json`, every `metadata/` target
