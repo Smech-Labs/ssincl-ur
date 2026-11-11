@@ -290,7 +290,10 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   entry is schema 1 and is otherwise unpinned and removed, never
   written partially (see `design/manifest-schema.md`). `validate`
   re-derives and compares both (`resolve_index`, `resolve_index_v2`);
-  a v2 stub is reported as `unreadable`, not missing.
+  a v2 stub is reported as `unreadable`, not missing. The same roll
+  records `"schema": N` on each pin in `provisional_pins.json` whose
+  current manifests derive above schema 1, and removes it from every
+  other pin; the file is rewritten only when that changes it.
 - **Consistent snapshots.** `timestamp.json` is the only file
   rewritten in place. Snapshot and targets are written as
   `<V>.snapshot.json` / `<V>.targets.json`, every `metadata/` target

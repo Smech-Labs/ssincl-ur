@@ -1925,12 +1925,65 @@ fn sync_resolve_index(
     let (v1, v2) = encode_resolve_index(&entries, derive);
     write_pinned(root, targets, RESOLVE_INDEX_V2_FILE, &v2)?;
     match v1 {
-        Some(bytes) => write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes),
+        Some(bytes) => write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes)?,
         None => {
             targets.targets.remove(RESOLVE_INDEX_FILE);
-            remove_if_present(&root.join(RESOLVE_INDEX_FILE))
+            remove_if_present(&root.join(RESOLVE_INDEX_FILE))?;
         }
     }
+    annotate_pin_schemas(root, targets, &pin_schemas(&entries, derive))
+}
+
+/// Each name whose current manifests derive above schema 1, with the highest
+/// schema among them.
+fn pin_schemas(entries: &[Manifest], derive: fn(&Manifest) -> u32) -> BTreeMap<String, u32> {
+    let mut out: BTreeMap<String, u32> = BTreeMap::new();
+    for m in entries {
+        let schema = derive(m);
+        if schema > 1 {
+            let slot = out.entry(m.package.name.clone()).or_insert(schema);
+            *slot = (*slot).max(schema);
+        }
+    }
+    out
+}
+
+/// Record `schemas` as a `"schema"` key on each named pin in
+/// [`PROVISIONAL_PINS_FILE`], and drop it from every other pin. A client's
+/// cheap tier reads only the pin file, so this is how it learns a name needs a
+/// newer pkg without fetching the index. A repo where everything is schema 1
+/// carries no such key, so its pin file is byte-identical to before; the file
+/// is rewritten and re-pinned only when a key actually changes.
+fn annotate_pin_schemas(root: &Path, targets: &mut Targets, schemas: &BTreeMap<String, u32>) -> Result<(), Error> {
+    let path = root.join(PROVISIONAL_PINS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    let malformed = |message: String| Error::TufFormat { path: path.clone(), message };
+    let mut doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| malformed(e.to_string()))?;
+    let pins = doc
+        .get_mut("pins")
+        .and_then(|p| p.as_object_mut())
+        .ok_or_else(|| malformed("no \"pins\" object".into()))?;
+    let mut changed = false;
+    for (name, entry) in pins.iter_mut() {
+        let Some(entry) = entry.as_object_mut() else { continue };
+        let want = schemas.get(name).map(|s| serde_json::Value::from(*s));
+        if entry.get("schema") != want.as_ref() {
+            changed = true;
+            match want {
+                Some(v) => entry.insert("schema".to_string(), v),
+                None => entry.remove("schema"),
+            };
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let out = serde_json::to_vec(&doc).expect("serde_json::to_vec of an owned Value is infallible");
+    write_pinned(root, targets, PROVISIONAL_PINS_FILE, &out)
 }
 
 /// `(v1, v2)` bytes for `entries`; v1 is `None` once any entry derives above
@@ -2858,6 +2911,47 @@ mod tests {
 
         // Withdrawing twice is not an error.
         sync_resolve_index(root, &mut targets, &current, &previous, |_| 2).unwrap();
+    }
+
+    // The cheap tier reads only the pin file, so the schema a name needs rides
+    // there -- and only while it is above 1, so a schema-1 repo's pin file is
+    // the bytes it always was.
+    #[test]
+    fn a_name_above_schema_1_carries_its_schema_in_the_pin_file() {
+        let (_tmp, repo) = published();
+        let root = repo.root();
+        let original = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
+        let mut targets: Targets = read_signed(&root.join("metadata/targets.json")).unwrap();
+        let current = load_current(root, &targets).unwrap();
+        let previous = current_hashes(&current);
+
+        sync_resolve_index(root, &mut targets, &current, &previous, |m| if m.package.name == "b" { 3 } else { 1 })
+            .unwrap();
+        let bytes = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["pins"]["b"]["schema"], 3);
+        assert!(doc["pins"]["a"].get("schema").is_none());
+        assert_eq!(doc["pins"]["b"]["version"], "1", "the pin itself is untouched");
+        assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&bytes));
+
+        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of).unwrap();
+        assert_eq!(std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap(), original);
+        assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&original));
+    }
+
+    #[test]
+    fn a_names_pin_schema_is_the_highest_of_its_subpkgs() {
+        let (_tmp, repo) = published();
+        let mut entries = pkg_format::index::decode(&std::fs::read(repo.root().join(RESOLVE_INDEX_FILE)).unwrap()).unwrap();
+        let mut b_lib = entries.iter().find(|m| m.package.name == "b").unwrap().clone();
+        b_lib.package.subpkg = "lib".into();
+        entries.push(b_lib);
+        let got = pin_schemas(&entries, |m| match (m.package.name.as_str(), m.package.subpkg.as_str()) {
+            ("b", "lib") => 4,
+            ("b", _) => 2,
+            _ => 1,
+        });
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![("b".to_string(), 4)]);
     }
 
     #[test]
