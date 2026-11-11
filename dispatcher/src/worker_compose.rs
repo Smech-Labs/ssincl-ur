@@ -335,12 +335,12 @@ fn compose_help(cfg: &ComposeConfig) -> String {
 }
 
 /// What the dispatcher stamps on each SBOM a compose writes: the image key
-/// signs it, and `version` grows with every build of one composition.
+/// signs it. No version: the SBOMs of two builds of one closure must be
+/// byte-identical, and anything per-build would break that.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SbomStamp<'a> {
     /// A 32-byte raw seed file, the format `pkg --sbom-sign-key` reads.
     pub key: Option<&'a Path>,
-    pub version: Option<u64>,
 }
 
 /// One composed artifact, plus whatever reports were written beside it.
@@ -464,7 +464,7 @@ pub fn compose_descriptor(
     Ok(Composed { reports: report_files(&output), artifact: output, installed, planned })
 }
 
-/// The signature, version and provenance flags, each only if this `pkg`
+/// The signature and provenance flags, each only if this `pkg`
 /// knows it: an unsigned SBOM is still worth publishing.
 fn sbom_stamp_args(
     cfg: &ComposeConfig,
@@ -483,7 +483,6 @@ fn sbom_stamp_args(
         }
     };
     flag("--sbom-sign-key", stamp.key.map(|k| format!("--sbom-sign-key={}", k.display())));
-    flag("--sbom-version", stamp.version.map(|v| format!("--sbom-version={v}")));
     flag("--sbom-provenance", cfg.sbom_provenance.then(|| "--sbom-provenance".to_string()));
     if !missing.is_empty() {
         eprintln!(
@@ -814,12 +813,7 @@ pub fn run_compose_job(
             None => c,
         };
         let key = sbom_key_file(config, &key_dir)?;
-        let stamp = SbomStamp {
-            key: key.as_deref(),
-            // Seconds since the epoch: rising across every build of one
-            // composition, with no counter for a reaped build to rewind.
-            version: u64::try_from(crate::clock::now_epoch()).ok().filter(|&v| v > 0),
-        };
+        let stamp = SbomStamp { key: key.as_deref() };
         let composed = compose_descriptor(&config.compose, c, &staging, stamp)?;
         let closure = match composed.installed {
             Some(installed) => installed,
@@ -1626,9 +1620,9 @@ echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"li
 exit 0"#;
 
     /// The image key signs the SBOMs through a raw copy that is gone once
-    /// the job ends, and every build carries a version and the provenance.
+    /// the job ends, every build carries the provenance, and none a version.
     #[test]
-    fn a_job_signs_versions_and_attests_its_sboms_with_the_image_key() {
+    fn a_job_signs_and_attests_its_sboms_with_the_image_key() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         write_composition(tmp.path(), "container-base", OCI);
@@ -1640,7 +1634,6 @@ exit 0"#;
         let mut cfg = job_config(tmp.path(), stub_pkg(tmp.path(), STAMP_PKG));
         cfg.trust_key_dir = Some(keys);
         let (job, run) = compose_job("container-base");
-        let before = crate::clock::now_epoch();
         let published = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap();
         let files: Vec<&str> = published.manifest.files.iter().map(|f| f.path.as_str()).collect();
         for sig in ["container-base.spdx.json.sig", "container-base.cdx.json.sig"] {
@@ -1650,16 +1643,62 @@ exit 0"#;
         let argv = std::fs::read_to_string(tmp.path().join("argv")).unwrap();
         assert!(argv.contains("--sbom-sign-key="), "{argv}");
         assert!(argv.contains("--sbom-provenance"), "{argv}");
-        let version: i64 = argv
-            .split_whitespace()
-            .find_map(|a| a.strip_prefix("--sbom-version="))
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!(version >= before, "{argv}");
+        assert!(!argv.contains("--sbom-version"), "a per-build version breaks reproducibility: {argv}");
         assert_eq!(std::fs::read(tmp.path().join("key-seen")).unwrap(), [7u8; 32]);
         let key_dir = std::fs::read_to_string(tmp.path().join("key-dir")).unwrap();
         assert!(!Path::new(key_dir.trim()).exists(), "the raw key outlived the job");
+    }
+
+    /// A composer whose every output is what the dispatcher handed it: its
+    /// arguments with this test's root taken out, the signing key's bytes
+    /// and its environment. Anything per-build the dispatcher passes ends up
+    /// in the published bytes.
+    const ECHO_PKG: &str = r#"case "$*" in
+  --version) echo 'pkg 9.9.9'; exit 0 ;;
+  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance'; exit 0 ;;
+esac
+here="$(dirname "$0")"
+for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
+seen() {
+  printf '%s\n' "$*" | sed "s|$here|ROOT|g"
+  for a in "$@"; do case "$a" in --sbom-sign-key=*) sha256sum < "${a#--sbom-sign-key=}" ;; esac; done
+  env | grep -v '^_=' | sed "s|$here|ROOT|g" | sort
+}
+mkdir -p "$out"
+seen "$@" > "$out/blob"
+for f in spdx.json spdx.json.sig cdx.json cdx.json.sig; do seen "$@" > "$out.$f"; done
+echo '{"ok":true,"kind":"compose-result","install":[{"name":"glibc","subpkg":"lib","version":"2.41","release":3,"digest":"aa"}]}'
+exit 0"#;
+
+    /// Two builds of one closure, seconds apart, publish identical artifacts
+    /// and SBOMs: whatever the dispatcher feeds the composer depends on the
+    /// inputs alone, never on when the build ran.
+    #[test]
+    fn two_builds_of_one_closure_seconds_apart_publish_the_same_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let build = || {
+            let tmp = tempfile::tempdir().unwrap();
+            write_composition(tmp.path(), "container-base", OCI);
+            let keys = tmp.path().join("keys");
+            std::fs::create_dir(&keys).unwrap();
+            let seed = keys.join("images.seed");
+            std::fs::write(&seed, format!("{}\n", "07".repeat(32))).unwrap();
+            std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut cfg = job_config(tmp.path(), stub_pkg(tmp.path(), ECHO_PKG));
+            cfg.trust_key_dir = Some(keys);
+            let (job, run) = compose_job("container-base");
+            let published = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap();
+            let files: Vec<(String, String)> =
+                published.manifest.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect();
+            let blob = std::fs::read_to_string(published.build_dir.join("container-base/blob")).unwrap();
+            (files, blob)
+        };
+        let (first, blob) = build();
+        assert!(blob.contains("--sbom-sign-key="), "{blob}");
+        assert!(first.iter().any(|(p, _)| p == "container-base.cdx.json.sig"), "{first:?}");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let (second, _) = build();
+        assert_eq!(first, second, "what the composer was handed:\n{blob}");
     }
 
     /// A `pkg` that predates the stamp flags still composes, with plain SBOMs.
@@ -1677,7 +1716,7 @@ exit 0"#,
         );
         let staging = tmp.path().join("staging");
         let key = tmp.path().join("k");
-        let stamp = SbomStamp { key: Some(&key), version: Some(9) };
+        let stamp = SbomStamp { key: Some(&key) };
         compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, stamp).unwrap();
         let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
         assert!(argv.contains("--sbom=spdx,cyclonedx"), "{argv}");

@@ -128,8 +128,9 @@ sweep_interval_secs = 3600
 # Written beside every published image and hashed into image.json, so the
 # build's signature covers them. Each SBOM is also signed on its own with
 # the image key (images.seed), so it still verifies once it is copied away
-# from image.json, and its version is the build's Unix time. An empty list
-# and licenses = false publish the image alone. A packaged pkg too old to
+# from image.json. Like the image, an SBOM reproduces byte for byte across
+# builds of one closure. An empty list and licenses = false publish the
+# image alone. A packaged pkg too old to
 # understand `compose --sbom` publishes the image anyway and logs which
 # binary to advance.
 # sbom = ["spdx", "cyclonedx"]
