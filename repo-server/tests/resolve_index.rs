@@ -479,3 +479,22 @@ fn validate_checks_the_v2_index_too() {
     std::fs::remove_file(f.root().join(RESOLVE_INDEX_V2_FILE)).unwrap();
     assert!(Repo::open(f.root()).unwrap().validate().unwrap().resolve_index_v2.is_none());
 }
+
+// Retiring v1 is a deliberate repo setting; the next roll publishes v2 alone
+// and drops the v1 earlier rolls left, under every name.
+#[test]
+fn a_repo_with_v1_retired_publishes_v2_alone() {
+    let f = Fixture::new();
+    let p = pins(&[("alpha", "1.0.0")]);
+    f.publish(&[item(f.root(), "alpha", "1.0.0", b"alpha")], &p);
+    assert!(f.root().join(RESOLVE_INDEX_FILE).exists());
+
+    Repo::open(f.root())
+        .unwrap()
+        .without_index_v1()
+        .publish_layer(&[], Some(&p), Some(&f.signer))
+        .unwrap();
+    assert!(!f.root().join(RESOLVE_INDEX_FILE).exists());
+    assert!(targets_doc(f.root())["signed"]["targets"].get(RESOLVE_INDEX_FILE).is_none());
+    assert_eq!(read_index_v2(f.root()).manifests.len(), 1);
+}

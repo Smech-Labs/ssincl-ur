@@ -152,10 +152,19 @@ manifest is published until v1 is retired**, which happens once every client
 runs a `pkg` that reads v2. A client older than this document never sees a
 schema it cannot read. The v1 encoder enforces the rule: it panics on a
 manifest above schema 1 rather than leave it out, since an index missing one
-pinned subpackage tells a client that subpackage was shed. repo-server checks
-first and, on a roll whose current set holds such a manifest, unpins and
-removes v1 instead: an old client then finds no index, which is loud, rather
-than a wrong one.
+pinned subpackage tells a client that subpackage was shed.
+
+**The rule is enforced by the producer, not left to discipline.** Withdrawing
+v1 around a newer manifest is not safe: a pre-1.0 client with warm caches
+falls back to fetching the few manifests it lacks, skips the newer one as
+unreadable and upgrades everything else around it -- the partial upgrade this
+document exists to prevent -- and a cold one is refused on a large repo, unable
+even to upgrade pkg. So a repo publishes v1 until it is retired by an explicit
+setting (`Repo::without_index_v1`), and while it does, `publish_layer` rejects
+any item above schema 1 before writing anything; the roll's index build
+refuses one too, as a backstop. Only a repo with v1 retired publishes v2 alone,
+and its next roll unpins and removes the v1 earlier rolls left. Retiring v1 is
+a release decision taken once every client reads v2.
 
 **Without an index**, a client fetching `pkg-meta` per key applies the same
 line-1 check per manifest, and a too-new manifest becomes the same stub.

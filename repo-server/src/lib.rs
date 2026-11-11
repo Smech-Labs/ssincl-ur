@@ -94,6 +94,9 @@ use sha2::{Digest, Sha256};
 pub struct Repo {
     root: PathBuf,
     freshness: Freshness,
+    /// Whether this repo still publishes [`RESOLVE_INDEX_FILE`] (the v1
+    /// container). True unless [`Repo::without_index_v1`] retired it.
+    index_v1: bool,
 }
 
 /// The TTLs a public repo's metadata is signed with; docs/design/trust.md,
@@ -460,11 +463,22 @@ impl Repo {
         Ok(Self {
             root,
             freshness: Freshness::default(),
+            index_v1: true,
         })
     }
 
     pub fn with_freshness(mut self, freshness: Freshness) -> Self {
         self.freshness = freshness;
+        self
+    }
+
+    /// Stop publishing the v1 resolution index. Only then may a manifest above
+    /// schema 1 be published: v1 cannot express one, and clients that read
+    /// only v1 would otherwise upgrade around it. A deliberate step, taken
+    /// once every client reads v2 (docs/design/manifest-schema.md); the next
+    /// roll unpins and removes v1.
+    pub fn without_index_v1(mut self) -> Self {
+        self.index_v1 = false;
         self
     }
 
@@ -865,6 +879,11 @@ impl Repo {
             if let Some(reason) = manifest_disagrees(item, &pkgs_p)? {
                 return Ok(PublishOutcome::Rejected { reason });
             }
+            if self.index_v1 {
+                if let Some(reason) = needs_index_v1_retired(item, &pkgs_p, pkg_format::schema_of)? {
+                    return Ok(PublishOutcome::Rejected { reason });
+                }
+            }
             let immutability = || PublishOutcome::Rejected {
                 reason: format!(
                     "path-immutability violation at {} (recipe must bump release)",
@@ -926,7 +945,7 @@ impl Repo {
         }
 
         if let Some(signer) = signer {
-            roll_tuf_metadata(root, signer, items, pins, self.freshness)?;
+            roll_tuf_metadata(root, signer, items, pins, self.freshness, self.index_v1)?;
         }
 
         Ok(PublishOutcome::Committed {
@@ -1001,7 +1020,7 @@ impl Repo {
         }
 
         write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
-        commit_targets(root, signer, targets, &current, &previous_current, self.freshness)?;
+        commit_targets(root, signer, targets, &current, &previous_current, self.freshness, self.index_v1)?;
 
         // After the commit: a failed roll must leave the live chain's pkg-meta
         // in place, or it pins files that 404.
@@ -1223,7 +1242,7 @@ impl Repo {
             path: sets_path.clone(),
             source,
         })?;
-        roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
+        roll_tuf_metadata(root, signer, &[], None, self.freshness, self.index_v1)?;
         Ok(true)
     }
 
@@ -1251,7 +1270,7 @@ impl Repo {
         }
         check_enrolled(&new, signer)?;
         write_once(&meta_dir.join(format!("{want}.root.json")), bytes)?;
-        roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
+        roll_tuf_metadata(root, signer, &[], None, self.freshness, self.index_v1)?;
         Ok(want)
     }
 
@@ -1284,7 +1303,7 @@ impl Repo {
             })?;
             RefreshKind::Timestamp
         } else {
-            roll_tuf_metadata(root, signer, &[], None, self.freshness)?;
+            roll_tuf_metadata(root, signer, &[], None, self.freshness, self.index_v1)?;
             RefreshKind::Full
         };
         let timestamp: Timestamp = read_signed(&timestamp_path)?;
@@ -1909,28 +1928,39 @@ fn sync_current_index(
 /// `previous_current` is the set going in (key -> sha256), so unchanged entries
 /// are carried over instead of re-parsed.
 ///
-/// Both containers come from the same entries. v1 is published only while
-/// every entry is schema 1: it cannot express a newer one, and leaving that
-/// entry out would tell an old client a pinned subpackage was shed. Past that
-/// point v1 is withdrawn, so an old client finds no index instead of a wrong
-/// one.
+/// Both containers come from the same entries while v1 is published
+/// (`index_v1`). v1 cannot express an entry above schema 1, and an old client
+/// reading a v1 that leaves one out, or finding none, can upgrade around it --
+/// so with v1 still published such an entry is refused, never withdrawn
+/// around: `publish_layer` rejects the item, and this is the backstop. With v1
+/// retired only v2 is published, and a v1 left from earlier rolls is unpinned
+/// and removed.
 fn sync_resolve_index(
     root: &Path,
     targets: &mut Targets,
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
     derive: fn(&Manifest) -> u32,
+    index_v1: bool,
 ) -> Result<(), Error> {
     let entries = build_resolve_index(root, current, previous_current);
     let (v1, v2) = encode_resolve_index(&entries, derive);
-    write_pinned(root, targets, RESOLVE_INDEX_V2_FILE, &v2)?;
-    match v1 {
-        Some(bytes) => write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes)?,
-        None => {
+    match (index_v1, v1) {
+        (true, Some(bytes)) => write_pinned(root, targets, RESOLVE_INDEX_FILE, &bytes)?,
+        (true, None) => {
+            return Err(Error::TufFormat {
+                path: root.join(RESOLVE_INDEX_FILE),
+                message: "a current manifest is above schema 1 while this repo still publishes the v1 \
+                          resolution index; retire v1 first (Repo::without_index_v1)"
+                    .into(),
+            });
+        }
+        (false, _) => {
             targets.targets.remove(RESOLVE_INDEX_FILE);
             remove_if_present(&root.join(RESOLVE_INDEX_FILE))?;
         }
     }
+    write_pinned(root, targets, RESOLVE_INDEX_V2_FILE, &v2)?;
     annotate_pin_schemas(root, targets, &pin_schemas(&entries, derive))
 }
 
@@ -2051,6 +2081,7 @@ fn commit_targets(
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
     freshness: Freshness,
+    index_v1: bool,
 ) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     let targets_path = meta_dir.join("targets.json");
@@ -2058,7 +2089,7 @@ fn commit_targets(
     targets.version += 1;
     targets.expires = expiry.metadata.clone();
     sync_current_index(root, &mut targets, current)?;
-    sync_resolve_index(root, &mut targets, current, previous_current, pkg_format::schema_of)?;
+    sync_resolve_index(root, &mut targets, current, previous_current, pkg_format::schema_of, index_v1)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -2319,6 +2350,22 @@ fn copy_verified(src: &Path, dst: &Path, sha256: &str) -> Result<(), Error> {
     })
 }
 
+/// Why `item` cannot be published while v1 is: its manifest is above schema 1.
+fn needs_index_v1_retired(item: &PublishItem, pkgs_p: &Path, derive: fn(&Manifest) -> u32) -> Result<Option<String>, Error> {
+    let m = pkg_format::parse(&item.manifest_bytes).map_err(|e| Error::Manifest {
+        path: pkgs_p.to_path_buf(),
+        source: Box::new(e),
+    })?;
+    let schema = derive(&m);
+    Ok((schema > 1).then(|| {
+        format!(
+            "{}: manifest schema {schema}, but this repo still publishes the v1 resolution index, which \
+             cannot express it; retire v1 first (Repo::without_index_v1)",
+            artifact_label(item)
+        )
+    }))
+}
+
 /// Why `item` and its manifest name different packages, if they do. The
 /// path and current set go by the item, and the resolve index by the
 /// manifest. Our own builders make both from one manifest, so this is a
@@ -2420,6 +2467,7 @@ fn roll_tuf_metadata(
     items: &[PublishItem],
     pins: Option<&PinSet>,
     freshness: Freshness,
+    index_v1: bool,
 ) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     std::fs::create_dir_all(&meta_dir).map_err(|source| Error::Io {
@@ -2514,7 +2562,7 @@ fn roll_tuf_metadata(
         pin_target(&mut targets, SETS_FILE, &bytes);
     }
 
-    commit_targets(root, signer, targets, &current, &previous_current, freshness)
+    commit_targets(root, signer, targets, &current, &previous_current, freshness, index_v1)
 }
 
 /// Ensure `metadata/1.root.json` exists. If missing, write a
@@ -2895,7 +2943,25 @@ mod tests {
     }
 
     #[test]
-    fn a_roll_with_an_entry_above_schema_1_withdraws_v1() {
+    // While v1 is published, an entry it cannot express is refused rather
+    // than withdrawn around: a v1 reader would upgrade around it.
+    #[test]
+    fn with_v1_published_an_entry_above_schema_1_is_refused_and_v1_kept() {
+        let (_tmp, repo) = published();
+        let root = repo.root();
+        let mut targets: Targets = read_signed(&root.join("metadata/targets.json")).unwrap();
+        let before = targets.targets[RESOLVE_INDEX_FILE].clone();
+        let current = load_current(root, &targets).unwrap();
+        let previous = current_hashes(&current);
+
+        let err = sync_resolve_index(root, &mut targets, &current, &previous, |_| 2, true).unwrap_err();
+        assert!(err.to_string().contains("retire v1 first"), "{err}");
+        assert_eq!(targets.targets[RESOLVE_INDEX_FILE], before, "v1 still pinned at its bytes");
+        assert!(root.join(RESOLVE_INDEX_FILE).exists());
+    }
+
+    #[test]
+    fn with_v1_retired_only_v2_is_published_and_v1_removed() {
         let (_tmp, repo) = published();
         let root = repo.root();
         let mut targets: Targets = read_signed(&root.join("metadata/targets.json")).unwrap();
@@ -2903,14 +2969,35 @@ mod tests {
         let current = load_current(root, &targets).unwrap();
         let previous = current_hashes(&current);
 
-        sync_resolve_index(root, &mut targets, &current, &previous, |_| 2).unwrap();
-        assert!(!targets.targets.contains_key(RESOLVE_INDEX_FILE), "v1 unpinned");
-        assert!(!root.join(RESOLVE_INDEX_FILE).exists(), "and its file gone");
-        let v2 = std::fs::read(root.join(RESOLVE_INDEX_V2_FILE)).unwrap();
-        assert_eq!(targets.targets[RESOLVE_INDEX_V2_FILE].hashes["sha256"], sha256_hex(&v2));
+        for derive in [pkg_format::schema_of as fn(&Manifest) -> u32, |_| 2] {
+            sync_resolve_index(root, &mut targets, &current, &previous, derive, false).unwrap();
+            assert!(!targets.targets.contains_key(RESOLVE_INDEX_FILE), "v1 unpinned");
+            assert!(!root.join(RESOLVE_INDEX_FILE).exists(), "and its file gone");
+            let v2 = std::fs::read(root.join(RESOLVE_INDEX_V2_FILE)).unwrap();
+            assert_eq!(targets.targets[RESOLVE_INDEX_V2_FILE].hashes["sha256"], sha256_hex(&v2));
+        }
+    }
 
-        // Withdrawing twice is not an error.
-        sync_resolve_index(root, &mut targets, &current, &previous, |_| 2).unwrap();
+    #[test]
+    fn publishing_above_schema_1_needs_v1_retired() {
+        let (_tmp, repo) = published();
+        let key = repo_layout::pkgs_target_key("a", "bin", "1", 1, "x86_64").unwrap();
+        let bytes = std::fs::read(repo.root().join(&key)).unwrap();
+        let m = pkg_format::parse(&bytes).unwrap();
+        let item = PublishItem {
+            name: "a".into(),
+            subpkg: "bin".into(),
+            version: "1".into(),
+            release: 1,
+            arch: "x86_64".into(),
+            claimed_sha256: m.payload.sha256.clone(),
+            manifest_bytes: bytes,
+            payload_path: PathBuf::new(),
+        };
+        let path = repo.root().join(&key);
+        assert_eq!(needs_index_v1_retired(&item, &path, pkg_format::schema_of).unwrap(), None);
+        let why = needs_index_v1_retired(&item, &path, |_| 2).unwrap().expect("refused");
+        assert!(why.contains("manifest schema 2") && why.contains("retire v1 first"), "{why}");
     }
 
     // The cheap tier reads only the pin file, so the schema a name needs rides
@@ -2925,7 +3012,7 @@ mod tests {
         let current = load_current(root, &targets).unwrap();
         let previous = current_hashes(&current);
 
-        sync_resolve_index(root, &mut targets, &current, &previous, |m| if m.package.name == "b" { 3 } else { 1 })
+        sync_resolve_index(root, &mut targets, &current, &previous, |m| if m.package.name == "b" { 3 } else { 1 }, false)
             .unwrap();
         let bytes = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
         let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -2934,7 +3021,7 @@ mod tests {
         assert_eq!(doc["pins"]["b"]["version"], "1", "the pin itself is untouched");
         assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&bytes));
 
-        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of).unwrap();
+        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of, false).unwrap();
         assert_eq!(std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap(), original);
         assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&original));
     }

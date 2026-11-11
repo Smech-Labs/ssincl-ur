@@ -286,9 +286,12 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   `metadata/resolve-index` (v1) and `metadata/resolve-index.v2` are
   rebuilt on every roll from the same entries, reusing those whose
   target hash did not move (from v2, else v1); an unreadable manifest
-  costs its entry, not the index. v1 is published only while every
-  entry is schema 1 and is otherwise unpinned and removed, never
-  written partially (see `design/manifest-schema.md`). `validate`
+  costs its entry, not the index. v1 is published until retired by
+  `Repo::without_index_v1`; until then `publish_layer` rejects an item
+  above schema 1 and the index build refuses one, so v1 is never
+  written partially or withdrawn around a newer manifest; once retired,
+  v2 alone is published and an old v1 is unpinned and removed (see
+  `design/manifest-schema.md`). `validate`
   re-derives and compares both (`resolve_index`, `resolve_index_v2`);
   a v2 stub is reported as `unreadable`, not missing. The same roll
   records `"schema": N` on each pin in `provisional_pins.json` whose

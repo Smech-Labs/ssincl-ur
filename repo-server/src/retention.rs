@@ -150,7 +150,7 @@ impl Repo {
 
         let mut targets = targets;
         write_pinned(root, &mut targets, ARCHIVE_FILE, &archive_bytes(&archive)?)?;
-        commit_targets(root, signer, targets, &current, &previous_current, self.freshness)?;
+        commit_targets(root, signer, targets, &current, &previous_current, self.freshness, self.index_v1)?;
 
         let now = SystemTime::now();
         for key in &out.evicted_keys {
