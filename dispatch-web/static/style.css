@@ -709,6 +709,11 @@ table.set-members .muted { color: var(--fg-mute); font-style: italic; }
 .cstate-held  { color: var(--fg-mute); font-style: italic; }
 .cstate-bad   { color: var(--fail); }
 
+/* A closure image the closure has since moved past: still listed, but
+   receded behind the builds that show the closure as it is. */
+table.image-builds tr.stale td,
+table.image-builds tr.stale td a { color: var(--fg-mute); }
+
 /* The compose button and whatever it has to say afterwards.
    NOT `.actions`: that class is on twenty elements across the app, almost
    all of them `<td>` action cells, and a bare `.actions { display: flex }`

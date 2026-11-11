@@ -7207,7 +7207,7 @@
         ...builds.map((b) =>
           h(
             "tr",
-            null,
+            b.stale ? { class: "stale" } : null,
             h("td", null, h("a", { class: "id-image", href: buildHref(b) }, b.build_id)),
             h("td", { class: "muted" }, b.artifact || "--"),
             h("td", { class: "num" }, fmtBytes(b.total_bytes)),
@@ -7216,6 +7216,15 @@
               "td",
               null,
               b.latest ? h("span", { class: "cstate-ok" }, "latest") : null,
+              // Only closure images carry `stale`: the closure store has a
+              // newer build of a package this image holds.
+              b.stale
+                ? h(
+                    "span",
+                    { class: "cstate-drift", title: "the closure has rebuilt a package in this image since" },
+                    b.latest ? ", stale" : "stale",
+                  )
+                : null,
               b.patched
                 ? h("span", { class: "cstate-drift", title: "composed with a package patch" }, " patched")
                 : null,
