@@ -533,6 +533,36 @@ the cross-upstream closure, and reports symbol-level mismatches across
 delegation boundaries is the natural next step -- spec'd separately
 when there is a real multi-upstream derivative asking for it.
 
+## Manifest schema across upstreams
+
+Every repo in a client's chain is read by one `pkg`, so the manifest
+schema a chain can carry is bounded by the `pkg` that reads it, wherever
+that `pkg` comes from (see [manifest-schema.md](manifest-schema.md)).
+Three rules follow:
+
+- **An upstream publishes no higher than the `pkg` its consumers run.**
+  A repo carrying a manifest above the chain's `pkg` stops every
+  `upgrade` and `install` on that client until a newer `pkg` is
+  installed or the repo is parked (`pkg repo disable`). A third-party
+  repo layered on the Ur Project's therefore stays at or below the
+  schema the Ur Project's published `pkg` reads, and raises it only
+  after that `pkg` has shipped.
+- **A derivative that ships its own `pkg` owns the floor.** When a
+  catalog overrides `pkg`, its build is what `sudo pkg upgrade pkg`
+  installs, so it must read every schema its upstreams publish before
+  they publish it. A derivative that lags strands its own users, not the
+  upstream's.
+- **A federated build base stops rather than skips.** `dispatch
+  base-sync` parses every mirrored manifest with the dispatcher's own
+  `pkg-format`. One it cannot read fails that upstream's sync, and the
+  base stays at the last version that synced and validated whole. The
+  derivative's build stack is upgraded before its upstream raises the
+  schema, exactly as an end-user `pkg` is.
+
+Each repo retires its v1 resolve-index on its own schedule; until it
+does, it cannot publish above schema 1, so no upstream can raise the
+schema by accident.
+
 ## Brand and identity
 
 A derivative is asked, not required, to choose its own name. What
