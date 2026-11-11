@@ -367,6 +367,9 @@ pub(crate) fn apply_goals_with(
         Some(s) => s,
         None => store,
     };
+    let replaces_pkg = run.kind != "rollback"
+        && run.rootfs == std::path::Path::new("/")
+        && planned_builds(&plan).any(|s| s.id.name == "pkg" && s.id.subpkg == "bin");
     let mut engine = open_engine(ctx, repo_idx, manifests, store, run)?;
     let mut options = pkg_install::ApplyOptions {
         before_commit: run.before_commit.take(),
@@ -391,11 +394,97 @@ pub(crate) fn apply_goals_with(
     println!("{}", super::install::render_result_with(&result, ctx.json, &after));
     crate::common::triggers::report(&result.triggers_run);
     crate::common::history::after_commit(ctx, &result);
+    // This process is the old pkg, still running from the inode it started
+    // from; once the new binary fails to start, nothing else can undo this.
+    if replaces_pkg {
+        if let Err(why) = pkg_runs(&run.rootfs) {
+            return Err(undo_unrunnable_pkg(ctx, result.seq, run, &why));
+        }
+    }
     // Only reached on a committed transaction: a dry run returned above, and a
     // failed apply short-circuited on `?`, leaving the staged bytes for the
     // retry that is about to want them.
     reclaim_staged(ctx, run.keep_staged);
     refused.map_or(Ok(()), Err)
+}
+
+/// Run `<rootfs>/usr/bin/pkg --version`; `Err` says how it failed.
+fn pkg_runs(rootfs: &std::path::Path) -> Result<(), String> {
+    pkg_runs_within(rootfs, PKG_RUNS_TIMEOUT)
+}
+
+fn pkg_runs_within(rootfs: &std::path::Path, timeout: std::time::Duration) -> Result<(), String> {
+    use std::io::Read;
+    let bin = rootfs.join("usr/bin/pkg");
+    let mut child = std::process::Command::new(&bin)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("no answer to --version in {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut stderr = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut stderr);
+    }
+    let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string();
+    Err(match status.code() {
+        Some(code) => format!("exit {code}: {first}"),
+        None => format!("killed by a signal: {first}"),
+    })
+}
+
+const PKG_RUNS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Undo transaction `seq` from this still-running process, as `pkg rollback`
+/// would, and say what happened. The rollback pins what it restores, so the
+/// next upgrade does not repeat the attempt.
+fn undo_unrunnable_pkg(ctx: &Ctx, seq: Option<u64>, run: &ApplyRun<'_>, why: &str) -> Error {
+    let Some(seq) = seq else {
+        return Error::Install(format!("the new pkg does not run ({why}), and the transaction recorded no number to undo; reinstall pkg by hand"));
+    };
+    crate::common::progress::eprint_line(format_args!(
+        "the new pkg does not run ({why}); undoing transaction #{seq}"
+    ));
+    // The operator already said yes to the transaction this undoes.
+    let undo_ctx = Ctx { assume_yes: true, ..ctx.clone() };
+    let args = crate::cli::RollbackArgs {
+        to: Some(seq - 1),
+        transient: false,
+        dry_run: false,
+        force: false,
+        trust: Default::default(),
+    };
+    match super::rollback::run_at(&undo_ctx, args, &run.rootfs, &run.proc_dir) {
+        Err(e) => Error::Install(format!(
+            "the new pkg does not run ({why}), and undoing transaction #{seq} failed: {e}; reinstall pkg by hand"
+        )),
+        Ok(()) => match pkg_runs(&run.rootfs) {
+            Ok(()) => Error::Install(format!(
+                "the new pkg does not run ({why}); transaction #{seq} was undone and the restored \
+                 packages are pinned at their previous builds (`pkg pin` lists them; `pkg unpin` once a fixed build is published)"
+            )),
+            Err(again) => Error::Install(format!(
+                "the new pkg does not run ({why}); transaction #{seq} was undone, but the restored pkg \
+                 does not run either ({again}); reinstall pkg by hand"
+            )),
+        },
+    }
 }
 
 /// What the line under a running transaction says it is applying.
@@ -473,8 +562,17 @@ pub(crate) fn upgrade_goals(
         // Defaulting to <name>/bin refused linux-kernel-stable, whose
         // installed subpkgs are boot, data and mod.
         let refuse = |e: String| Error::Resolve(format!("{e}; {refusal}"));
-        let (ids, notes) = crate::common::sets::select_installed(&installed, names, Some(chain), refuse)?;
+        let (mut ids, notes) = crate::common::sets::select_installed(&installed, names, Some(chain), refuse)?;
         skipped.extend(notes);
+        if crate::common::is_self_upgrade(names) {
+            for name in runtime_closure_names(chain, &ids)? {
+                for id in installed.iter().filter(|id| id.name == name) {
+                    if !ids.contains(id) {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+        }
         ids
     };
 
@@ -548,6 +646,26 @@ fn report_orphaned(orphaned: &[PackageId], json: bool) {
         "held (no repo in the chain pins these): {}",
         names.join(", ")
     );
+}
+
+/// Every package name the pinned builds of `ids` need at runtime, resolved
+/// against the chain as a fresh install. A self-upgrade converges all of them:
+/// `pkg`'s libraries are bare-soname providers whose requires carry no floor,
+/// so a plan for `pkg` alone keeps whatever glibc is installed, however old.
+fn runtime_closure_names(
+    chain: &crate::common::chain::RepoChain,
+    ids: &[PackageId],
+) -> Result<std::collections::BTreeSet<String>, Error> {
+    let goals: Vec<Goal> = ids
+        .iter()
+        .filter_map(|id| chain.pinned(id))
+        .map(|m| Goal::Converge(Selected::from_manifest(m)))
+        .collect();
+    let index = chain.shadowed_index();
+    let closure = pkg_resolve::Resolver::from_repo(&index)
+        .resolve(&goals)
+        .map_err(|e| Error::Resolve(format!("the runtime closure of the pinned pkg: {e}")))?;
+    Ok(closure.install.iter().map(|s| s.id.name.clone()).collect())
 }
 
 /// Refuse a plan that installs, upgrades or removes any of `untouchable`.
@@ -728,6 +846,92 @@ mod tests {
             assert!(err.contains("foo") && err.contains("nothing was changed"), "{err}");
         }
         assert!(refuse_untouched(&plan(Default::default()), &Default::default()).is_ok());
+    }
+
+    fn fake_pkg(script: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("usr/bin/pkg");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        root
+    }
+
+    #[test]
+    fn pkg_runs_says_how_the_new_binary_failed() {
+        let ok = fake_pkg("echo pkg 2.0.0");
+        assert_eq!(pkg_runs(ok.path()), Ok(()));
+        let broken = fake_pkg("echo >&2; echo \"/usr/bin/pkg: version FLOOR_2 not found\" >&2; exit 127");
+        assert_eq!(pkg_runs(broken.path()), Err("exit 127: /usr/bin/pkg: version FLOOR_2 not found".into()));
+        let silent = fake_pkg("exit 3");
+        assert_eq!(pkg_runs(silent.path()), Err("exit 3: no output".into()));
+        let killed = fake_pkg("kill -9 $$");
+        assert!(pkg_runs(killed.path()).unwrap_err().starts_with("killed by a signal"));
+        let hung = fake_pkg("exec sleep 30");
+        assert_eq!(
+            pkg_runs_within(hung.path(), std::time::Duration::from_millis(200)),
+            Err("no answer to --version in 0s".into())
+        );
+        let missing = tempfile::tempdir().unwrap();
+        assert!(pkg_runs(missing.path()).unwrap_err().contains("usr/bin/pkg"));
+    }
+
+    // pkg 2 needs a soname only libx carries; libx/lib needs its data sibling
+    // at its own version. The self-upgrade's closure names both packages, so
+    // every installed subpkg of each converges -- and nothing else does.
+    #[test]
+    fn a_self_upgrade_converges_the_whole_runtime_closure_of_the_pinned_pkg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pkg1 = manifest("pkg", "bin", "1", &"a1".repeat(32));
+        let libx_lib1 = manifest("libx", "lib", "1", &"b1".repeat(32));
+        let libx_data1 = manifest("libx", "data", "1", &"b2".repeat(32));
+        let other1 = manifest("other", "bin", "1", &"c1".repeat(32));
+        pkg1.deps.requires.insert(pkg_format::Capability::soname("libx.so.1"), String::new());
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        for m in [&pkg1, &libx_lib1, &libx_data1, &other1] {
+            tx.add(m.clone()).unwrap();
+        }
+        tx.commit().unwrap();
+
+        let mut pkg2 = manifest("pkg", "bin", "2", &"d1".repeat(32));
+        pkg2.deps.requires.insert(pkg_format::Capability::soname("libx.so.1"), String::new());
+        let mut libx_lib2 = manifest("libx", "lib", "2", &"e1".repeat(32));
+        libx_lib2.deps.provides.insert(pkg_format::Capability::soname("libx.so.1"), Default::default());
+        libx_lib2.deps.requires.insert(pkg_format::Capability::package("libx/data"), "=2".into());
+        let libx_data2 = manifest("libx", "data", "2", &"e2".repeat(32));
+        let other2 = manifest("other", "bin", "2", &"f1".repeat(32));
+        let index = pkg_resolve::RepoIndex::from_manifests(vec![pkg2, libx_lib2, libx_data2, other2]);
+        let pins = [("pkg", "2"), ("libx", "2"), ("other", "2")]
+            .iter()
+            .map(|(n, v)| (n.to_string(), (v.to_string(), 1)))
+            .collect();
+        let chain = crate::common::chain::RepoChain::new(vec![crate::common::chain::ChainRepo {
+            name: "Common".into(),
+            index,
+            pins,
+            sets: Default::default(),
+            stream: None,
+            incomplete: Default::default(),
+        }]);
+
+        let converged = |names: &[&str]| -> Vec<String> {
+            let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+            let mut got: Vec<String> = upgrade_goals(&chain, &state, &names, &[], "")
+                .unwrap()
+                .goals
+                .iter()
+                .filter_map(|g| match g {
+                    Goal::Converge(s) => Some(s.id.to_string()),
+                    _ => None,
+                })
+                .collect();
+            got.sort();
+            got
+        };
+        assert_eq!(converged(&["pkg"]), vec!["libx/data", "libx/lib", "pkg/bin"]);
+        assert_eq!(converged(&["other"]), vec!["other/bin"], "only a self-upgrade widens");
     }
 
     #[test]

@@ -141,6 +141,32 @@ needs a newer pkg (schema 2, this pkg reads 1): foo, bar \-\- run: sudo pkg upgr
 \f[CR]pkg upgrade pkg\f[R] is the one upgrade still allowed\. It is refused if it
 would change any of those packages, or if \f[CR]pkg\f[R] itself is one of them\.
 Then run the upgrade again\. See \f[I]docs/design/manifest\-schema\.md\f[R]\.
+
+.SH "UPGRADING PKG ITSELF"
+.PP
+\f[CR]pkg upgrade pkg\f[R] converges more than \f[CR]pkg\f[R]\. It also moves every installed
+package in the pinned \f[CR]pkg\f[R]'s runtime dependency closure onto its pin, whole
+packages, subpackages and all\. A \f[CR]pkg\f[R] built against a newer C library than
+this system has needs that library moved with it, and nothing in its
+requirements would say so\.
+.PP
+Any upgrade that replaces \f[CR]/usr/bin/pkg\f[R] then runs the new binary once, with
+\f[CR]\-\-version\f[R], before calling itself done\. If it does not run, the transaction is
+undone on the spot, the restored packages are pinned, and the command fails
+with what the new binary printed:
+.RS
+.PP
+.nf
+the new pkg does not run (exit 1: /usr/bin/pkg: version \(gaGLIBC_2\.45\(aq not found \.\.\.); undoing transaction #42
+\.\.\.
+error: install: the new pkg does not run (\.\.\.); transaction #42 was undone and the
+restored packages are pinned at their previous builds (\(gapkg pin\(ga lists them; \(gapkg
+unpin\(ga once a fixed build is published)
+.fi
+.RE
+.PP
+The check only runs on a live system (\f[CR]/\f[R]), never inside a root \f[CR]pkg\f[R] is
+composing\.
 .TP
 \f[B]\f[B]A name a local pin holds stays at its pin\.\f[B]\f[R]
 Pins in pkg\-pins\.d(5) sit above every repository\. The upgrade leaves the

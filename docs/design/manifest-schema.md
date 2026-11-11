@@ -192,6 +192,30 @@ one of the unreadable names, and its plan is refused, `--force` or not, if it
 would install, upgrade or remove any of them. The producer keeps that from
 happening (see "Relation to `min_pkg`").
 
+**A self-upgrade converges `pkg`'s whole runtime closure, not `pkg` alone.**
+The libraries `pkg` links are bare-soname providers (`libc.so.6`,
+`libgcc_s.so.1`): their requires carry no floor, so any installed build
+satisfies them, and a resolver asked only for `pkg` leaves them where they are.
+A `pkg` built against a newer glibc than the client has would then install,
+commit, and fail to start -- with nothing left to run `pkg rollback`. So the
+scoped command first resolves the pinned `pkg` closure against the chain as a
+fresh install, and converges every installed subpkg of every name in it onto
+its pin, as a bare upgrade would converge them. Whole names, so a library
+moves with its `data` and `bin` siblings rather than tripping their `=`
+requires.
+
+**Any transaction that changes `pkg/bin` proves the new binary runs before it
+counts as done.** After the commit, the process that applied it -- the old
+`pkg`, still running from the inode it was started from -- executes the new
+`/usr/bin/pkg --version`. If that fails, it undoes the transaction in-process,
+as `pkg rollback` would, pins what it restored so the next upgrade does not
+repeat the attempt, and fails naming the error the new binary printed. This
+covers what convergence cannot foresee, such as a producer that published a
+`pkg` against a library build it never published. The staged copies of the
+transaction's payloads are kept until the check passes. Only a live system is
+checked: a transaction into another root (`pkg compose`, a test root) cannot
+run that root's binaries without entering it.
+
 The automatic self-upgrade, with a re-exec once it has committed, is a later
 change. It waits until every client runs a `pkg` that recognises schemas, so
 that no client older than this document ever meets a schema-2 manifest.
