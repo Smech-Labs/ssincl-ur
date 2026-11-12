@@ -10903,6 +10903,7 @@
     //    aggregate needs_review; detail opens the scan-evidence modal;
     //    freeform is the SPDX aggregate (not the package name).
     const scans = d.license_scans || [];
+    if (scans.length) rememberLicenseHistory(scans);
     const ls = scans.length
       ? scans.find((x) => x.matches_sources === true) || scans[0]
       : null;
@@ -14530,8 +14531,23 @@
   // Waivers are content-addressed, so the button carries the blob hash
   // rather than the path -- a waiver that followed a path would be
   // inherited by whatever an attacker put there next.
+  // Waivers already decided for this source, newest first: the reason
+  // given for the same rule last release is usually the reason now.
+  const malWaiversBySource = new Map();
+  function malSourceWaivers(source) {
+    if (!malWaiversBySource.has(source)) {
+      malWaiversBySource.set(source, apiGet("/malware/v1/waivers")
+        .then((rows) => (rows || []).filter((w) => w.source_name === source))
+        .catch(() => []));
+    }
+    return malWaiversBySource.get(source);
+  }
+
   function malWaiveBtn(f, scan) {
     return decideBtn("waive", null, async () => {
+      const earlier = (await malSourceWaivers(scan.source_name))
+        .map((w) => ({ when: w.decided_at, verdict: w.rule_id, by: w.decided_by, text: w.reason, same: w.rule_id === f.rule_id }));
+      const ranked = [...earlier.filter((w) => w.same), ...earlier.filter((w) => !w.same)];
       const v = await modalForm({
         title: `waive ${f.rule_id}`,
         submitLabel: "waive",
@@ -14544,15 +14560,21 @@
               { class: "field-hint" },
               `Waives this exact content -- sha256 ${String(f.blob_sha256).slice(0, 12)}... -- ` +
                 "and not the path, so whatever lands there next is scanned afresh.",
+              priorDecisionsHint(ranked, `earlier waivers in ${scan.source_name}:`),
             ),
             kind: "textarea",
             rows: 2,
             required: true,
-            canned: [...(MAL_WAIVE_NOTES_BY_RULE[f.rule_id] || []), ...MAL_WAIVE_NOTES],
+            canned: [
+              ...priorRationaleChips(ranked, 4),
+              ...(MAL_WAIVE_NOTES_BY_RULE[f.rule_id] || []),
+              ...MAL_WAIVE_NOTES,
+            ],
           },
         ],
       });
       if (!v) return false;
+      malWaiversBySource.delete(scan.source_name);
       return apiPost("/malware/v1/waivers", {
         rule_id: f.rule_id,
         blob_sha256: f.blob_sha256,
@@ -14567,7 +14589,36 @@
   // retire, rather than an inline box the operator can leave empty and
   // find out about afterwards. What the verdict costs is stated in the
   // dialog that takes it: rejection is the one that cannot be walked back.
+  // Verdicts on this scan and on earlier scans of the same source,
+  // newest first. Only decided scans carry a verdict, so at most a
+  // handful of detail reads.
+  function malPriorVerdicts(scan) {
+    const own = (scan.verdicts || []).map((v) => ({ ...v, version: scan.version }));
+    return apiGet(`/malware/v1/scans?name=${encodeURIComponent(scan.source_name)}&limit=20`)
+      .then((rows) => Promise.all((rows || [])
+        .filter((r) => r.id !== scan.id && r.status !== "NeedsReview" && r.status !== "Clean")
+        .slice(0, 5)
+        .map((r) => apiGet(`/malware/v1/scans/${encodeURIComponent(r.id)}`).catch(() => null))))
+      .catch(() => [])
+      .then((details) => {
+        const all = [...own];
+        for (const d of details) {
+          if (d) for (const v of d.verdicts || []) all.push({ ...v, version: d.version });
+        }
+        return all
+          .sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at)))
+          .map((v) => ({
+            when: v.decided_at,
+            status: v.status,
+            verdict: `${v.status} ${v.version || ""}`.trim(),
+            by: v.decided_by,
+            text: v.rationale,
+          }));
+      });
+  }
+
   function malVerdictForm(scan) {
+    const priorLoad = malPriorVerdicts(scan);
     const wrap = h("div", { class: "license-corpus" });
     wrap.appendChild(h("h3", null, "decide"));
     const row = h("div");
@@ -14583,6 +14634,8 @@
     ]) {
       row.appendChild(
         decideBtn(label, cls, async () => {
+          const prior = await priorLoad;
+          const ranked = [...prior.filter((p) => p.status === status), ...prior.filter((p) => p.status !== status)];
           const v = await modalForm({
             title: `${label} -- ${scan.source_name}`,
             submitLabel: label,
@@ -14591,8 +14644,12 @@
               {
                 key: "rationale",
                 label: "rationale",
-                hint: h("div", { class: "field-hint" }, hint),
+                hint: h("div", { class: "field-hint" }, [
+                  hint,
+                  priorDecisionsHint(prior, `earlier verdicts on ${scan.source_name}:`),
+                ]),
                 required: true,
+                canned: priorRationaleChips(ranked),
               },
             ],
           });
@@ -17805,6 +17862,8 @@
       const scans = await apiGet("/designer/v1/license-scans");
       clear(scanReviewSlot);
       clear(scanAuditSlot);
+      licenseHistoryByRecipe = new Map();
+      rememberLicenseHistory((scans && scans.license_scans) || []);
       const parts = renderLicenseScans((scans && scans.license_scans) || []);
       scanReviewSlot.appendChild(parts.review);
       scanAuditSlot.appendChild(parts.audit);
@@ -18680,11 +18739,84 @@
       });
   }
 
+  // Earlier human decisions on the same package, newest first: a
+  // re-review after an upgrade starts from the last rationale, not a
+  // blank box. rows: [{when, verdict, by, text}].
+  function priorDecisionsHint(rows, title) {
+    if (!rows.length) return null;
+    return h("div", { class: "prior-decisions" }, [
+      h("div", { class: "muted" }, title),
+      h("table", null, h("tbody", null, rows.slice(0, 8).map((r) =>
+        h("tr", null, [
+          h("td", { class: "mono muted" }, String(r.when || "").slice(0, 10)),
+          h("td", { class: "mono", title: r.verdict }, ellipsize(r.verdict, 40)),
+          h("td", { class: "mono muted" }, r.by || "?"),
+          h("td", { title: r.text || "" },
+            r.text ? ellipsize(r.text, 160) : h("span", { class: "muted" }, "(no note)")),
+        ]),
+      ))),
+    ]);
+  }
+
+  function priorRationaleChips(rows, max) {
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      const text = (r.text || "").trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push({
+        text,
+        node: h("span", null, "earlier: ", ellipsize(text, 60)),
+        title: `${text} -- ${r.by || "?"} ${String(r.when || "").slice(0, 10)}`,
+      });
+      if (out.length >= (max || 6)) break;
+    }
+    return out;
+  }
+
+  // Every license_scans row per recipe, from the last full list or
+  // target page that loaded them. Old sha-sets stay in the journal, so
+  // this is where the previous version's verdict is found.
+  let licenseHistoryByRecipe = null;
+  function rememberLicenseHistory(rows) {
+    if (!licenseHistoryByRecipe) licenseHistoryByRecipe = new Map();
+    const byRecipe = new Map();
+    for (const r of rows) {
+      if (!byRecipe.has(r.recipe)) byRecipe.set(r.recipe, []);
+      byRecipe.get(r.recipe).push(r);
+    }
+    for (const [k, v] of byRecipe) licenseHistoryByRecipe.set(k, v);
+  }
+  async function licenseHistoryFor(recipe) {
+    if (!licenseHistoryByRecipe || !licenseHistoryByRecipe.has(recipe)) {
+      try {
+        const all = await apiGet("/designer/v1/license-scans");
+        licenseHistoryByRecipe = new Map();
+        rememberLicenseHistory((all && all.license_scans) || []);
+      } catch (_) {
+        return [];
+      }
+    }
+    return licenseHistoryByRecipe.get(recipe) || [];
+  }
+
   // Curator decision on an ambiguous scan: the final SPDX aggregate.
   // Offered as canned chips: the computed value (never NOASSERTION),
-  // the recipe's own license_hint, and the scan's unbooked
-  // suggestions. A NOASSERTION scan prefills from the license_hint.
+  // the recipe's own license_hint, earlier resolved verdicts, and the
+  // scan's unbooked suggestions. A NOASSERTION scan prefills from the
+  // license_hint.
   async function licenseScanResolve(s, bookedUnknowns) {
+    const prior = (await licenseHistoryFor(s.recipe))
+      .filter((r) => r.id !== s.id && r.status === "resolved")
+      .sort((a, b) =>
+        String(b.resolved_at || b.attached_at).localeCompare(String(a.resolved_at || a.attached_at)))
+      .map((r) => ({
+        when: r.resolved_at || r.attached_at,
+        verdict: r.aggregate,
+        by: r.resolved_by,
+        text: r.note,
+      }));
     // Pre-fill = computed aggregate + everything the curator BOOKED
     // from this scan's evidence (each booked unknown points at its
     // pattern's SPDX) -- the review session's conclusions, assembled.
@@ -18761,6 +18893,7 @@
       declared
         ? h("div", null, "recipe declares: ", h("span", { class: "mono" }, declared))
         : h("div", { class: "muted" }, "recipe declares no license_hint on record (re-scan to record it)"),
+      priorDecisionsHint(prior, "earlier verdicts for this recipe:"),
     );
     const canned = [];
     const offered = new Set();
@@ -18776,6 +18909,13 @@
     if (s.aggregate && s.aggregate !== "NOASSERTION") offer(s.aggregate);
     if (declared) {
       offer({ text: declared, node: h("span", null, "recipe: ", h("span", { class: "mono" }, declared)) });
+    }
+    for (const r of prior.slice(0, 3)) {
+      offer({
+        text: r.verdict,
+        node: h("span", null, "earlier: ", h("span", { class: "mono" }, ellipsize(r.verdict, 60))),
+        title: `${r.verdict} -- ${r.by || "?"} ${String(r.when || "").slice(0, 10)}`,
+      });
     }
     for (const oid of opinions) {
       offer({ text: oid, node: h("span", null, "opinion: ", h("span", { class: "mono" }, oid)) });
@@ -18800,7 +18940,14 @@
           rows: 6,
           canned,
         },
-        { key: "note", label: "note", required: false },
+        {
+          key: "note",
+          label: "note",
+          required: false,
+          kind: "textarea",
+          rows: 2,
+          canned: priorRationaleChips(prior),
+        },
       ],
     });
     if (!v) return false;
