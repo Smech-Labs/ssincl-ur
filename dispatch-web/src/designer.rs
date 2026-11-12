@@ -412,6 +412,10 @@ pub struct TargetDetailView {
     /// The recorded curator verdict on this target's test regression, if
     /// any (newest). `None` when undisposed or the journal predates 0017.
     pub test_verdict: Option<TestVerdictView>,
+    /// Test verdicts on this recipe's other targets, newest first, at
+    /// most 20: why a regression was waived last release, shown when
+    /// deciding this one.
+    pub earlier_test_verdicts: Vec<TestVerdictView>,
     /// Who wrote an externally contributed candidate and the pull request
     /// it came from (`target_credits`, migration 0029). `None` for our own
     /// work or a journal that predates the table.
@@ -741,6 +745,8 @@ pub fn load_target_detail(
         canonical_recipe_nvr(&topology, &target.name, test_registry.as_deref());
     let test_verdict = load_test_verdict_for_target(&conn, &target.id)
         .map_err(|e| format!("test verdict: {e}"))?;
+    let earlier_test_verdicts = load_earlier_test_verdicts(&conn, &target.name, &target.id)
+        .map_err(|e| format!("earlier test verdicts: {e}"))?;
     let credit = load_credit_for_target(&conn, &target.id).map_err(|e| format!("credit: {e}"))?;
 
     Ok(TargetDetailView {
@@ -758,6 +764,7 @@ pub fn load_target_detail(
         canonical_test_nvr,
         test_registry,
         test_verdict,
+        earlier_test_verdicts,
         credit,
     })
 }
@@ -847,6 +854,38 @@ fn load_test_verdict_for_target(
         },
     )
     .optional()
+}
+
+const EARLIER_TEST_VERDICTS: usize = 20;
+
+fn load_earlier_test_verdicts(
+    conn: &Connection,
+    recipe_name: &str,
+    target_id: &str,
+) -> rusqlite::Result<Vec<TestVerdictView>> {
+    if !table_exists(conn, "test_verdicts")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, status, version, release, rationale, decided_by, decided_at \
+         FROM test_verdicts WHERE recipe_name = ?1 AND target_id <> ?2 \
+         ORDER BY rowid DESC LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![recipe_name, target_id, EARLIER_TEST_VERDICTS as i64],
+        |row| {
+            Ok(TestVerdictView {
+                id: row.get(0)?,
+                status: row.get(1)?,
+                version: row.get(2)?,
+                release: row.get(3)?,
+                rationale: row.get(4)?,
+                decided_by: row.get(5)?,
+                decided_at: row.get(6)?,
+            })
+        },
+    )?;
+    rows.collect()
 }
 
 pub(crate) fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -2628,6 +2667,30 @@ release = 1
         assert_eq!(verdict.status, "Rejected");
         assert_eq!(verdict.rationale, "final");
         assert_eq!(verdict.decided_by, "auke");
+    }
+
+    #[test]
+    fn load_target_detail_collects_earlier_test_verdicts_of_the_recipe() {
+        let (_tmp, p) = empty_target_detail_journal();
+        add_test_verdicts_table(&p);
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.execute_batch(
+                "INSERT INTO closures VALUES ('c1', 'stage1', 'active', 't0', 't0', NULL);
+                 INSERT INTO targets (id, closure_id, name, state, upstream)
+                     VALUES ('t3', 'c1', 'bash', 'building', 'https://example');
+                 INSERT INTO test_verdicts VALUES
+                     ('v0','t1','bash','5.1',1,'dev','Waived','flaky suite','auke','t0'),
+                     ('v1','t2','bash','5.2',1,'dev','Rejected','real break','auke','t1'),
+                     ('v2','t9','zsh','5.9',1,'dev','Waived','other recipe','auke','t2'),
+                     ('v3','t3','bash','5.3',1,'dev','Waived','this target','auke','t3');",
+            )
+            .unwrap();
+        }
+        let v = load_target_detail(&p, Some(&topology_beside(&p)), "t3").unwrap();
+        let ids: Vec<&str> = v.earlier_test_verdicts.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["v1", "v0"], "same recipe, other targets, newest first");
+        assert_eq!(v.test_verdict.expect("own verdict").id, "v3");
     }
 
     /// license_scans table per migrations 0012 + 0013, pared to the

@@ -10970,12 +10970,21 @@
     }
   }
 
-  function testVerdictButtons(targetId) {
+  // `earlier` is the recipe's verdicts on other targets, newest first.
+  function testVerdictButtons(targetId, earlier) {
     const decide = (status, label, cls, danger, title, canned) =>
       decideBtn(
         label,
         cls,
         async () => {
+          const rows = (earlier || []).map((t) => ({
+            when: t.decided_at,
+            verdict: `${t.status} ${t.version}-${t.release}`,
+            by: t.decided_by,
+            text: t.rationale,
+            same: t.status === (status === "waive" ? "Waived" : "Rejected"),
+          }));
+          const ranked = [...rows.filter((r) => r.same), ...rows.filter((r) => !r.same)];
           const v = await modalForm({
             title: `${label} test regression`,
             submitLabel: label,
@@ -10984,9 +10993,10 @@
               {
                 key: "rationale",
                 label: "rationale (required)",
+                hint: priorDecisionsHint(rows, "earlier test verdicts for this recipe:") || undefined,
                 kind: "textarea",
                 required: true,
-                canned,
+                canned: [...priorRationaleChips(ranked, 4), ...canned],
               },
             ],
           });
@@ -11253,7 +11263,7 @@
       testFree = freeSummaryCell();
     } else if (isRegression) {
       testState = h("span", { class: "test-regression" }, "regression");
-      testDispo = testVerdictButtons(t.id);
+      testDispo = testVerdictButtons(t.id, d.earlier_test_verdicts);
       testDetail = fullResultsLink();
       testFree = freeSummaryCell();
     } else {
