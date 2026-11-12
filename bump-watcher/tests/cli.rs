@@ -212,7 +212,7 @@ fn watch_once_dry_run_reports_would_seed_without_designer_and_exits_0() {
     let out = run(&["watch", "--once", "--dry-run", "--root", root.path().to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("2 winners, 1 stale, 0 report-only, 1 seeded, 0 skipped, 0 stuck (dry-run)"),
+        stderr(&out).contains("2 winners, 1 stale, 0 report-only, 1 seeded, 0 skipped, 0 converging, 0 stuck (dry-run)"),
         "{}",
         stderr(&out)
     );

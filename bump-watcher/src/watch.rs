@@ -158,6 +158,17 @@ pub struct Reconciler {
     pub floor: Option<PathBuf>,
 }
 
+/// The registry recipe's `[recipe]` version-release, or `None` when it cannot
+/// be read (the published pin then stands alone, as before).
+fn registry_nvr(registry_root: &Path, name: &str) -> Option<(String, u32)> {
+    let text = std::fs::read_to_string(registry_root.join("recipes").join(name).join("recipe.toml")).ok()?;
+    let doc = toml::from_str::<toml::Value>(&text).ok()?;
+    let recipe = doc.get("recipe")?;
+    let version = recipe.get("version")?.as_str()?.to_string();
+    let release = u32::try_from(recipe.get("release")?.as_integer()?).ok()?;
+    Some((version, release))
+}
+
 /// `rustlib:` only reports: its hashes ripple transitively, so the repair is a lock
 /// re-plan, not per-edge seeds (docs/design/abi-rebuild.md, "Rust: detect, do not auto-seed").
 fn seeds_rebuild(cap: &crate::AbiCap) -> bool {
@@ -203,6 +214,10 @@ pub struct Summary {
     pub report_only: usize,
     pub seeded: usize,
     pub skipped: usize,
+    /// Stale consumers left alone because their registry recipe is already
+    /// ahead of the published pin: convergence will rebuild them against the
+    /// published provider, so a seed would only duplicate that build.
+    pub pending: usize,
     /// Skipped consumers whose seeded rebuild is blocked or abandoned; each
     /// has a `STUCK:` note.
     pub stuck: usize,
@@ -226,6 +241,7 @@ impl Reconciler {
         // registered recipe its repo has never published has no winner.
         let mut pins = Pins::new();
         let mut owner: BTreeMap<String, usize> = BTreeMap::new();
+        let mut converging: HashSet<String> = HashSet::new();
         for (i, layer) in self.layers.iter().enumerate() {
             let mut published = published_pins(&layer.repo)?;
             for name in read_registry_names(&layer.registry_root.join("registry.toml")) {
@@ -234,6 +250,9 @@ impl Reconciler {
                 }
                 owner.insert(name.clone(), i);
                 if let Some(nvr) = published.remove(&name) {
+                    if registry_nvr(&layer.registry_root, &name).is_some_and(|r| r != nvr) {
+                        converging.insert(name.clone());
+                    }
                     pins.insert(name, nvr);
                 }
             }
@@ -275,6 +294,7 @@ impl Reconciler {
         let mut ensured: HashSet<usize> = HashSet::new();
         let mut redone: HashSet<&str> = HashSet::new();
         let mut checked: HashSet<&str> = HashSet::new();
+        let mut deferred: HashSet<&str> = HashSet::new();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -293,6 +313,14 @@ impl Reconciler {
                 continue;
             };
             let layer = &self.layers[li];
+            // Not recorded: once the converging release publishes, the next
+            // pass judges it afresh and seeds only if it is still stale.
+            if converging.contains(d.recipe.as_str()) {
+                if deferred.insert(d.recipe.as_str()) {
+                    summary.pending += 1;
+                }
+                continue;
+            }
             if db.already_seeded(&d.recipe, provider, provider_nvr, &layer.closure)? {
                 summary.skipped += 1;
                 if checked.insert(d.recipe.as_str()) {
@@ -411,12 +439,13 @@ pub fn watch(
                 Ok(s) => {
                     failed |= s.failed > 0;
                     eprintln!(
-                    "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped, {} stuck{}{}",
+                    "bump-watcher: {} winners, {} stale, {} report-only, {} seeded, {} skipped, {} converging, {} stuck{}{}",
                     s.winners,
                     s.stale,
                     s.report_only,
                     s.seeded,
                     s.skipped,
+                    s.pending,
                     s.stuck,
                     if dry_run { " (dry-run)" } else { "" },
                     s.notes
@@ -1039,6 +1068,29 @@ mod tests {
         assert_eq!(s2.seeded, 0, "already seeded");
         assert_eq!(s2.skipped, 1, "deduped, not re-seeded");
         assert_eq!(seeder.redos.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_consumer_already_converging_is_not_seeded_until_its_release_publishes() {
+        let (reg, repo, recon) = fixture();
+        std::fs::write(
+            reg.path().join("recipes/gnutls/recipe.toml"),
+            "[recipe]\nname = \"gnutls\"\nversion = \"3.8.13\"\nrelease = 10\n",
+        )
+        .unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let seeder = StubSeeder::new();
+
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!((s.stale, s.pending, s.seeded, s.skipped), (1, 1, 0, 0));
+        assert!(seeder.redos.borrow().is_empty(), "convergence already rebuilds gnutls");
+
+        // The converging release published yet still requires the dropped
+        // soname: now it is drift the reconciler owns.
+        publish_pin(repo.path(), "gnutls", "3.8.13", 10);
+        let s = recon.reconcile_once(&seeder, &db, false).unwrap();
+        assert_eq!((s.pending, s.seeded), (0, 1));
+        assert_eq!(*seeder.redos.borrow(), vec!["gnutls"]);
     }
 
     #[test]
