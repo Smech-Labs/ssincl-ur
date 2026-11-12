@@ -588,7 +588,6 @@ pub fn recommend(
     match current.as_deref().map(CveStatus::parse) {
         None => return Err(Error::GroupNotFound { id }),
         Some(Some(CveStatus::Clean)) => return Err(Error::NothingToDecide { id }),
-        Some(Some(CveStatus::Rejected)) => return Err(Error::RejectedPermanent { id }),
         Some(_) => {}
     }
     let rec_id = Ulid::new().to_string();

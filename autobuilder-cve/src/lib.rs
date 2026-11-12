@@ -47,6 +47,7 @@ pub use identity::{
 };
 pub use journal::{
     CveMatch, SCHEMA_VERSION, add_alias, prior_rulings, aliases_for, clear_line_spec, decide, get_group, group_for,
+    revoke_verdict,
     group_cve_details, line_spec_for, list_aliases, list_exposures, list_groups, list_line_specs,
     matches, open_in_memory, open_or_init, promotion_gate, remove_alias, scan, set_line_spec,
 };
@@ -99,9 +100,9 @@ pub struct CveGroup {
     /// The headline "3 of 25" the review UI shows: `cve_ids.len()` total,
     /// `applicable_count` needing a human. Zero for a `FixedOnBranch` group.
     pub applicable_count: u32,
-    /// Identity matcher only (empty / zero / `None` on a schema-6 row):
-    /// the canonical ids of the matches holding the group in review, the
-    /// count per tier, and the package's coverage at scan time.
+    /// The canonical ids a verdict is decided on (the blocking matches');
+    /// identity matcher only (zero / `None` on a schema-6 row): the count
+    /// per tier and the package's coverage at scan time.
     pub vuln_ids: Vec<String>,
     pub confirmed_count: u32,
     pub conflicting_count: u32,
@@ -115,8 +116,12 @@ pub struct CveGroup {
     pub status: CveStatus,
     /// RFC3339 UTC millisecond timestamp of the most recent scan.
     pub scanned_at: String,
-    /// Full verdict history, oldest first.
+    /// Group-wide verdicts from before per-vulnerability review, oldest
+    /// first; history only.
     pub verdicts: Vec<CveVerdict>,
+    /// Per-vulnerability verdict history, oldest first.
+    #[serde(default)]
+    pub vuln_verdicts: Vec<VulnVerdict>,
     /// Advisory recommendations, oldest first; never a verdict.
     pub recommendations: Vec<Recommendation>,
 }
@@ -145,15 +150,88 @@ pub struct PkgAlias {
     pub set_at: String,
 }
 
-/// A verdict on another version of the same package that shares
-/// vulnerabilities with a group (see [`prior_rulings`]).
+impl CveGroup {
+    /// The canonical ids a verdict is decided on.
+    pub fn blocking_ids(&self) -> std::collections::BTreeSet<String> {
+        self.vuln_ids.iter().cloned().collect()
+    }
+
+    /// Each vulnerability's current verdict (its newest row, unless that
+    /// row is `Revoked`).
+    pub fn current_verdicts(&self) -> std::collections::BTreeMap<&str, &VulnVerdict> {
+        let mut out = std::collections::BTreeMap::new();
+        for v in &self.vuln_verdicts {
+            if v.status == VerdictStatus::Revoked {
+                out.remove(v.vuln_id.as_str());
+            } else {
+                out.insert(v.vuln_id.as_str(), v);
+            }
+        }
+        out
+    }
+}
+
+/// The current verdict on a vulnerability in another version of the same
+/// package (see [`prior_rulings`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PriorRuling {
     pub group_id: GroupId,
     pub version: String,
-    /// The ids both groups carry.
-    pub shared: Vec<String>,
-    pub verdict: CveVerdict,
+    pub vuln_id: String,
+    pub verdict: VulnVerdict,
+}
+
+/// What a per-vulnerability verdict row says; `Revoked` undoes the one
+/// before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerdictStatus {
+    AcceptedRisk,
+    Waived,
+    Rejected,
+    Revoked,
+}
+
+impl VerdictStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerdictStatus::AcceptedRisk => "AcceptedRisk",
+            VerdictStatus::Waived => "Waived",
+            VerdictStatus::Rejected => "Rejected",
+            VerdictStatus::Revoked => "Revoked",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<VerdictStatus> {
+        Some(match s {
+            "AcceptedRisk" => VerdictStatus::AcceptedRisk,
+            "Waived" => VerdictStatus::Waived,
+            "Rejected" => VerdictStatus::Rejected,
+            "Revoked" => VerdictStatus::Revoked,
+            _ => return None,
+        })
+    }
+
+    /// The verdict a reviewer decision records; `None` for a status that is
+    /// not a decision.
+    pub fn of_decision(s: CveStatus) -> Option<VerdictStatus> {
+        match s {
+            CveStatus::AcceptedRisk => Some(VerdictStatus::AcceptedRisk),
+            CveStatus::Waived => Some(VerdictStatus::Waived),
+            CveStatus::Rejected => Some(VerdictStatus::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// One row of a vulnerability's verdict history in a group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VulnVerdict {
+    pub vuln_id: String,
+    pub status: VerdictStatus,
+    pub rationale: String,
+    pub decided_by: String,
+    /// RFC3339 UTC millisecond timestamp.
+    pub decided_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,7 +368,8 @@ pub enum PromotionBlocked {
         cve_count: usize,
         max_severity: Severity,
     },
-    /// A human rejected this version; the block is permanent.
+    /// A human rejected a vulnerability of this version; `rationale` names
+    /// each rejected one.
     Rejected { group_id: GroupId, rationale: String },
     /// The package has never been scanned. Treated as `NeedsReview` for
     /// gate purposes: it blocks until a scan runs.

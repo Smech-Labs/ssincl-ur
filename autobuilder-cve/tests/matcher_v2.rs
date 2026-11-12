@@ -2,7 +2,7 @@
 //! identity states, and verdict stickiness across the cutover.
 
 use autobuilder_cve::{
-    Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, decide, decide_identity,
+    Coverage, CveStatus, Error, IdKind, IdentityDecision, IdentityState, Tier, VerdictStatus, decide, decide_identity,
     PromotionBlocked, get_group, group_cve_details, group_for, identities_for, matches_v2, open_in_memory, promotion_gate,
     propose_identity, record_local_patches, revoke_ruling, rule_not_affected, rulings_for, scan,
     set_matcher_v2, set_untracked,
@@ -282,7 +282,7 @@ fn v1_waived_group(conn: &Connection) -> autobuilder_cve::GroupId {
     )
     .unwrap();
     let id = scan(conn, "zlib", "1.3.2", "p").unwrap().group.unwrap().id;
-    decide(conn, &id, CveStatus::Waived, "reviewed upstream", "sofar").unwrap();
+    decide(conn, &id, "CVE-2026-10", CveStatus::Waived, "reviewed upstream", "sofar").unwrap();
     vuln(conn, "CVE-2026-10", "PUBLISHED", 7.5);
     ev(conn, "CVE-2026-10", "nvd", "cpe", "zlib:zlib", "affected", None, Some("1.3.3"));
     set_matcher_v2(conn, true, "test").unwrap();
@@ -312,16 +312,17 @@ fn a_new_blocking_cve_after_the_cutover_reopens_the_group() {
 }
 
 #[test]
-fn rejected_is_permanent_under_v2() {
+fn a_rejection_lasts_while_its_cve_matches_under_v2() {
     let conn = journal();
     confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
     vuln(&conn, "CVE-2026-12", "PUBLISHED", 9.0);
     ev(&conn, "CVE-2026-12", "nvd", "cpe", "zlib:zlib", "affected", None, None);
     let id = scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().id;
-    decide(&conn, &id, CveStatus::Rejected, "no", "sofar").unwrap();
+    decide(&conn, &id, "CVE-2026-12", CveStatus::Rejected, "no", "sofar").unwrap();
+    assert_eq!(scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().status, CveStatus::Rejected);
     conn.execute("DELETE FROM vuln_evidence", []).unwrap();
-    let r = scan(&conn, "zlib", "1.0", "p").unwrap();
-    assert_eq!(r.group.unwrap().status, CveStatus::Rejected);
+    assert!(scan(&conn, "zlib", "1.0", "p").unwrap().group.is_none(), "nothing blocks: Clean");
+    assert!(promotion_gate(&conn, "zlib", "1.0").is_ok());
 }
 
 #[test]
@@ -423,17 +424,17 @@ fn prior_rulings_show_verdicts_on_shared_cves_newest_first() {
     let g10 = scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().id;
     let g11 = scan(&conn, "zlib", "1.1", "p").unwrap().group.unwrap().id;
     let g12 = scan(&conn, "zlib", "1.2", "p").unwrap().group.unwrap().id;
-    decide(&conn, &g10, CveStatus::Waived, "unreachable on 1.0", "sofar").unwrap();
-    decide(&conn, &g11, CveStatus::AcceptedRisk, "mitigated", "sofar").unwrap();
+    decide(&conn, &g10, "CVE-2026-50", CveStatus::Waived, "unreachable on 1.0", "sofar").unwrap();
+    decide(&conn, &g11, "CVE-2026-50", CveStatus::AcceptedRisk, "mitigated", "sofar").unwrap();
     let prior = autobuilder_cve::prior_rulings(&conn, &g12).unwrap();
-    let got: Vec<_> = prior.iter().map(|p| (p.version.as_str(), p.verdict.status, p.shared.clone())).collect();
+    let got: Vec<_> = prior.iter().map(|p| (p.version.as_str(), p.verdict.status, p.vuln_id.as_str())).collect();
     assert_eq!(
         got,
-        [
-            ("1.1", CveStatus::AcceptedRisk, vec!["CVE-2026-50".to_string()]),
-            ("1.0", CveStatus::Waived, vec!["CVE-2026-50".to_string()]),
-        ]
+        [("1.1", VerdictStatus::AcceptedRisk, "CVE-2026-50"), ("1.0", VerdictStatus::Waived, "CVE-2026-50")]
     );
+    autobuilder_cve::revoke_verdict(&conn, &g11, "CVE-2026-50", "sofar").unwrap();
+    let prior = autobuilder_cve::prior_rulings(&conn, &g12).unwrap();
+    assert_eq!(prior.iter().map(|p| p.version.as_str()).collect::<Vec<_>>(), ["1.0"], "an undone verdict is not shown");
 }
 
 #[test]
@@ -654,15 +655,15 @@ fn a_ruling_decides_alone_even_for_a_kev_record() {
 }
 
 #[test]
-fn a_ruling_does_not_lift_a_rejected_group() {
+fn a_ruling_lifts_a_rejected_cve() {
     let conn = journal();
     confirm(&conn, "zlib", IdKind::Cpe, "zlib:zlib");
     vuln(&conn, "CVE-2026-12", "PUBLISHED", 9.0);
     ev(&conn, "CVE-2026-12", "nvd", "cpe", "zlib:zlib", "affected", None, None);
     let id = scan(&conn, "zlib", "1.0", "p").unwrap().group.unwrap().id;
-    decide(&conn, &id, CveStatus::Rejected, "no", "sofar").unwrap();
+    decide(&conn, &id, "CVE-2026-12", CveStatus::Rejected, "no", "sofar").unwrap();
     rule_not_affected(&conn, "zlib", "CVE-2026-12", None, "never built", "sofar").unwrap();
-    assert_eq!(get_group(&conn, &id).unwrap().unwrap().status, CveStatus::Rejected);
+    assert_eq!(get_group(&conn, &id).unwrap().unwrap().status, CveStatus::Clean, "the rejected CVE no longer matches");
 }
 
 #[test]

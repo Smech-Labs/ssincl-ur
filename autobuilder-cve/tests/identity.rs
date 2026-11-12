@@ -168,11 +168,9 @@ fn recommend_refuses_what_decide_refuses() {
         recommend(&conn, &"01NOPE".into(), CveStatus::Waived, "x", "a"),
         Err(Error::GroupNotFound { .. })
     ));
-    decide(&conn, &id, CveStatus::Rejected, "no", "sofar").unwrap();
-    assert!(matches!(
-        recommend(&conn, &id, CveStatus::Waived, "x", "a"),
-        Err(Error::RejectedPermanent { .. })
-    ));
+    let v = get_group(&conn, &id).unwrap().unwrap().blocking_ids().pop_first().unwrap();
+    decide(&conn, &id, &v, CveStatus::Rejected, "no", "sofar").unwrap();
+    assert!(recommend(&conn, &id, CveStatus::Waived, "x", "a").is_ok(), "a rejection can be undone, so it can be advised on");
 
     let clean = scan(&conn, "zlib", "1.3.2", "p").unwrap().scan_id;
     assert!(matches!(

@@ -61,13 +61,14 @@ pub fn refuse_on_cve_group(
             ),
             PromotionBlocked::NeedsReview { group_id, cve_count, max_severity } => format!(
                 "promote: '{name}' {candidate_version} ({was}) has {cve_count} unreviewed \
-                 CVE(s), max severity {}. Decide group {group_id} in the CVE review \
+                 CVE(s), max severity {}. Decide each of them in CVE group {group_id} \
                  before this candidate can be approved.",
                 max_severity.as_str()
             ),
             PromotionBlocked::Rejected { group_id, rationale } => format!(
                 "promote: '{name}' {candidate_version} was REJECTED for CVEs (group \
-                 {group_id}): {rationale}. Only a different version can lift it."
+                 {group_id}): {rationale}. Undo the rejection in the CVE review, or \
+                 build a version without it."
             ),
             PromotionBlocked::JournalUnreadable { message } => format!(
                 "promote: the CVE journal could not be read ({message}); refusing to \

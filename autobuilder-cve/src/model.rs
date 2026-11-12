@@ -135,8 +135,8 @@ pub enum CveStatus {
     /// A human judged the hit inapplicable -- false positive, feature not
     /// compiled, code path unreachable (rationale required). Gate passes.
     Waived,
-    /// A human rejected the version. The gate blocks, permanently for this
-    /// (name, version).
+    /// A human rejected one of the group's vulnerabilities. The gate blocks
+    /// until that verdict is undone or the vulnerability leaves the group.
     Rejected,
 }
 

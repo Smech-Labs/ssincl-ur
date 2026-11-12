@@ -1,7 +1,8 @@
 //! End-to-end tests over a synthetic OSV index: scan, gate, decide.
 
 use autobuilder_cve::{
-    CveStatus, GroupId, PromotionBlocked, Severity, clear_line_spec, decide, get_group,
+    CveStatus, Error, GroupId, PromotionBlocked, Severity, VerdictStatus, clear_line_spec, decide, get_group,
+    revoke_verdict,
     group_cve_details, line_spec_for, list_exposures, list_groups, list_line_specs, open_in_memory,
     ExposureFilter, GroupFilter, Page,
     open_or_init, promotion_gate, scan, set_line_spec,
@@ -118,62 +119,72 @@ fn accepted_risk_and_waived_pass_the_gate() {
     let res = scan(&conn, "curl", "8.2", &purl("curl", "8.2")).unwrap();
     let id = res.scan_id;
 
-    let g = decide(&conn, &id, CveStatus::AcceptedRisk, "patched downstream", "alice").unwrap();
+    let g = decide(&conn, &id, "CVE-2026-0001", CveStatus::AcceptedRisk, "patched downstream", "alice").unwrap();
     assert_eq!(g.status, CveStatus::AcceptedRisk);
-    assert_eq!(g.verdicts.len(), 1);
-    assert_eq!(g.verdicts[0].decided_by, "alice");
+    assert_eq!(g.vuln_verdicts.len(), 1);
+    assert_eq!((g.vuln_verdicts[0].vuln_id.as_str(), g.vuln_verdicts[0].decided_by.as_str()), ("CVE-2026-0001", "alice"));
     assert!(promotion_gate(&conn, "curl", "8.2").is_ok());
 
     // Correcting to Waived is allowed; history is retained.
-    let g = decide(&conn, &id, CveStatus::Waived, "feature not compiled", "bob").unwrap();
+    let g = decide(&conn, &id, "CVE-2026-0001", CveStatus::Waived, "feature not compiled", "bob").unwrap();
     assert_eq!(g.status, CveStatus::Waived);
-    assert_eq!(g.verdicts.len(), 2);
+    assert_eq!(g.vuln_verdicts.len(), 2);
     assert!(promotion_gate(&conn, "curl", "8.2").is_ok());
 }
 
 #[test]
-fn rejected_blocks_forever_and_cannot_be_relifted() {
+fn a_rejection_blocks_until_it_is_undone() {
     let conn = open_in_memory().unwrap();
     osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "shellshock-ish");
     let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
     let id = res.scan_id;
 
-    decide(&conn, &id, CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
+    decide(&conn, &id, "CVE-2026-0001", CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
     match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
         PromotionBlocked::Rejected { rationale, .. } => {
-            assert_eq!(rationale, "no acceptable mitigation");
+            assert_eq!(rationale, "CVE-2026-0001: no acceptable mitigation");
         }
         other => panic!("expected Rejected, got {other:?}"),
     }
 
-    // No un-reject: any further decision is refused.
-    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "changed my mind", "alice").is_err());
-    assert!(decide(&conn, &id, CveStatus::Waived, "nope", "alice").is_err());
+    let g = revoke_verdict(&conn, &id, "CVE-2026-0001", "alice").unwrap();
+    assert_eq!(g.status, CveStatus::NeedsReview, "undone: it needs review again");
+    assert_eq!(g.vuln_verdicts.last().unwrap().status, VerdictStatus::Revoked);
+    assert!(g.current_verdicts().is_empty());
+    assert!(matches!(
+        revoke_verdict(&conn, &id, "CVE-2026-0001", "alice"),
+        Err(Error::NoVerdict { .. })
+    ));
+
+    decide(&conn, &id, "CVE-2026-0001", CveStatus::Rejected, "still no mitigation", "alice").unwrap();
+    let g = decide(&conn, &id, "CVE-2026-0001", CveStatus::AcceptedRisk, "changed my mind", "alice").unwrap();
+    assert_eq!(g.status, CveStatus::AcceptedRisk, "a reject can be re-decided");
+    assert!(promotion_gate(&conn, "bash", "5.1").is_ok());
+    assert_eq!(g.vuln_verdicts.len(), 4, "every row is kept");
 }
 
 #[test]
-fn rejected_survives_rescan_with_new_osv_id_or_empty_index() {
+fn a_rejected_cve_blocks_until_it_leaves_the_group() {
     let conn = open_in_memory().unwrap();
     osv(&conn, "OSV-1", "CVE-2026-0001", "bash", Some("5.0"), Some("5.3"), 9.1, "a");
     let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
-    decide(&conn, &id, CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
+    decide(&conn, &id, "CVE-2026-0001", CveStatus::Rejected, "no acceptable mitigation", "alice").unwrap();
 
     osv(&conn, "OSV-2", "CVE-2026-0002", "bash", Some("5.0"), Some("5.3"), 4.0, "b");
     let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
-    assert_eq!(res.group.unwrap().status, CveStatus::Rejected);
-    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "lift it", "alice").is_err());
-    assert!(matches!(
-        promotion_gate(&conn, "bash", "5.1"),
-        Err(PromotionBlocked::Rejected { .. })
-    ));
+    assert_eq!(res.group.unwrap().status, CveStatus::Rejected, "a rejected CVE outranks an undecided one");
+    let g = decide(&conn, &id, "CVE-2026-0002", CveStatus::Waived, "not built", "alice").unwrap();
+    assert_eq!(g.status, CveStatus::Rejected);
+    assert!(matches!(promotion_gate(&conn, "bash", "5.1"), Err(PromotionBlocked::Rejected { .. })));
+
+    conn.execute("DELETE FROM osv_vuln WHERE osv_id = 'OSV-1'", []).unwrap();
+    let g = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().group.unwrap();
+    assert_eq!(g.status, CveStatus::Waived, "the rejected CVE left; the waived one remains");
+    assert!(promotion_gate(&conn, "bash", "5.1").is_ok());
 
     conn.execute("DELETE FROM osv_vuln WHERE pkg_name = 'bash'", []).unwrap();
-    let res = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap();
-    assert_eq!(res.group.unwrap().status, CveStatus::Rejected);
-    assert!(matches!(
-        promotion_gate(&conn, "bash", "5.1"),
-        Err(PromotionBlocked::Rejected { .. })
-    ));
+    assert!(scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().group.is_none());
+    assert!(promotion_gate(&conn, "bash", "5.1").is_ok());
 }
 
 #[test]
@@ -183,11 +194,17 @@ fn decide_requires_rationale_and_valid_status() {
     let res = scan(&conn, "vim", "9.0.5", &purl("vim", "9.0.5")).unwrap();
     let id = res.scan_id;
 
-    assert!(decide(&conn, &id, CveStatus::AcceptedRisk, "   ", "alice").is_err());
-    assert!(decide(&conn, &id, CveStatus::Waived, "", "alice").is_err());
+    let v = "CVE-2026-0001";
+    assert!(decide(&conn, &id, v, CveStatus::AcceptedRisk, "   ", "alice").is_err());
+    assert!(decide(&conn, &id, v, CveStatus::Waived, "", "alice").is_err());
     // Clean / NeedsReview are scanner states, not reviewer decisions.
-    assert!(decide(&conn, &id, CveStatus::NeedsReview, "x", "alice").is_err());
-    assert!(decide(&conn, &id, CveStatus::Clean, "x", "alice").is_err());
+    assert!(decide(&conn, &id, v, CveStatus::NeedsReview, "x", "alice").is_err());
+    assert!(decide(&conn, &id, v, CveStatus::Clean, "x", "alice").is_err());
+    assert!(matches!(
+        decide(&conn, &id, "CVE-2026-9999", CveStatus::Waived, "x", "alice"),
+        Err(Error::NotInGroup { .. })
+    ));
+    assert!(matches!(revoke_verdict(&conn, &id, "CVE-2026-9999", "alice"), Err(Error::NoVerdict { .. })));
     // Still NeedsReview after the rejected attempts.
     let g = get_group(&conn, &id).unwrap().unwrap();
     assert_eq!(g.status, CveStatus::NeedsReview);
@@ -199,7 +216,7 @@ fn rescan_with_new_cve_resets_settled_verdict() {
     osv(&conn, "OSV-1", "CVE-2026-0001", "nginx", Some("1.20"), Some("1.30"), 6.0, "a");
     let res = scan(&conn, "nginx", "1.25", &purl("nginx", "1.25")).unwrap();
     let id = res.scan_id;
-    decide(&conn, &id, CveStatus::AcceptedRisk, "accepted", "alice").unwrap();
+    decide(&conn, &id, "CVE-2026-0001", CveStatus::AcceptedRisk, "accepted", "alice").unwrap();
     assert!(promotion_gate(&conn, "nginx", "1.25").is_ok());
 
     // A new advisory appears covering the same version.
@@ -207,9 +224,12 @@ fn rescan_with_new_cve_resets_settled_verdict() {
     let res2 = scan(&conn, "nginx", "1.25", &purl("nginx", "1.25")).unwrap();
     let g = res2.group.unwrap();
     assert_eq!(g.id, id, "same (name, version) -> same group row");
-    assert_eq!(g.status, CveStatus::NeedsReview, "new CVE resets the verdict");
-    assert_eq!(g.verdicts.len(), 1, "old verdict retained for audit");
+    assert_eq!(g.status, CveStatus::NeedsReview, "the new CVE has no verdict");
+    assert_eq!(g.current_verdicts().len(), 1, "the old CVE keeps its verdict");
     assert!(promotion_gate(&conn, "nginx", "1.25").is_err());
+    let g = decide(&conn, &id, "CVE-2026-0002", CveStatus::Waived, "not built", "bob").unwrap();
+    assert_eq!(g.status, CveStatus::AcceptedRisk, "one accepted, one waived");
+    assert!(promotion_gate(&conn, "nginx", "1.25").is_ok());
 }
 
 #[test]
@@ -218,7 +238,7 @@ fn rescan_without_new_cve_preserves_verdict() {
     osv(&conn, "OSV-1", "CVE-2026-0001", "tar", Some("1.30"), Some("1.40"), 6.0, "a");
     let res = scan(&conn, "tar", "1.34", &purl("tar", "1.34")).unwrap();
     let id = res.scan_id;
-    decide(&conn, &id, CveStatus::AcceptedRisk, "ok", "alice").unwrap();
+    decide(&conn, &id, "CVE-2026-0001", CveStatus::AcceptedRisk, "ok", "alice").unwrap();
 
     // Re-scan, same advisory set.
     let g = scan(&conn, "tar", "1.34", &purl("tar", "1.34")).unwrap().group.unwrap();
@@ -263,7 +283,7 @@ fn list_groups_filters_by_status() {
     let r = scan(&conn, "b", "1.5", &purl("b", "1.5")).unwrap();
     scan(&conn, "c", "1.0", &purl("c", "1.0")).unwrap(); // clean
 
-    decide(&conn, &r.scan_id, CveStatus::Waived, "fp", "alice").unwrap();
+    decide(&conn, &r.scan_id, "CVE-2026-0002", CveStatus::Waived, "fp", "alice").unwrap();
 
     let by = |status| GroupFilter { status, ..Default::default() };
     let n = |f: GroupFilter| list_groups(&conn, &f, Page::first(50)).unwrap().len();
@@ -305,7 +325,8 @@ fn list_groups_pages_by_keyset() {
 fn decide_on_unknown_group_errors() {
     let conn = open_in_memory().unwrap();
     let bogus = "01ARZ3NDEKTSV4RRFFQ69G5FAV".into();
-    assert!(decide(&conn, &bogus, CveStatus::Waived, "x", "alice").is_err());
+    assert!(decide(&conn, &bogus, "CVE-2026-0001", CveStatus::Waived, "x", "alice").is_err());
+    assert!(matches!(revoke_verdict(&conn, &bogus, "CVE-2026-0001", "alice"), Err(Error::GroupNotFound { .. })));
     assert!(get_group(&conn, &bogus).unwrap().is_none());
 }
 
@@ -344,7 +365,7 @@ fn decide_on_clean_group_is_rejected() {
     let res = scan(&conn, "expat", "2.5", &purl("expat", "2.5")).unwrap();
     assert!(res.group.is_none());
     // The clean sentinel has no finding to rule on.
-    assert!(decide(&conn, &res.scan_id, CveStatus::Waived, "x", "alice").is_err());
+    assert!(decide(&conn, &res.scan_id, "CVE-2026-0001", CveStatus::Waived, "x", "alice").is_err());
 }
 
 #[test]
@@ -419,7 +440,7 @@ fn gate_rejected_with_unreadable_verdicts_is_journal_unreadable() {
         PromotionBlocked::Rejected { rationale, .. } => assert_eq!(rationale, ""),
         other => panic!("expected Rejected, got {other:?}"),
     }
-    conn.execute_batch("DROP TABLE cve_verdicts;").unwrap();
+    conn.execute_batch("DROP TABLE cve_vuln_verdicts;").unwrap();
     assert!(matches!(
         promotion_gate(&conn, "bash", "5.1").unwrap_err(),
         PromotionBlocked::JournalUnreadable { .. }
@@ -920,18 +941,18 @@ fn verdict_history_follows_insertion_not_ulid_order() {
     let id = scan(&conn, "bash", "5.1", &purl("bash", "5.1")).unwrap().scan_id;
     for (vid, why) in [("01ZZZZZZZZZZZZZZZZZZZZZZZZ", "first"), ("01AAAAAAAAAAAAAAAAAAAAAAAA", "second")] {
         conn.execute(
-            "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
-             VALUES (?1, ?2, 'Rejected', ?3, 'alice', '2026-06-15T00:00:00.000Z')",
+            "INSERT INTO cve_vuln_verdicts (id, group_id, vuln_id, status, rationale, decided_by, decided_at)
+             VALUES (?1, ?2, 'CVE-2026-0001', 'Rejected', ?3, 'alice', '2026-06-15T00:00:00.000Z')",
             params![vid, id, why],
         )
         .unwrap();
     }
     conn.execute("UPDATE cve_groups SET status = 'Rejected'", []).unwrap();
     let g = get_group(&conn, &id).unwrap().unwrap();
-    let order: Vec<&str> = g.verdicts.iter().map(|v| v.rationale.as_str()).collect();
+    let order: Vec<&str> = g.vuln_verdicts.iter().map(|v| v.rationale.as_str()).collect();
     assert_eq!(order, ["first", "second"]);
     match promotion_gate(&conn, "bash", "5.1").unwrap_err() {
-        PromotionBlocked::Rejected { rationale, .. } => assert_eq!(rationale, "second"),
+        PromotionBlocked::Rejected { rationale, .. } => assert_eq!(rationale, "CVE-2026-0001: second"),
         other => panic!("expected Rejected, got {other:?}"),
     }
 }
@@ -946,14 +967,14 @@ fn decide_failing_mid_write_leaves_no_orphan_verdict() {
          WHEN NEW.status = 'Waived' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
     )
     .unwrap();
-    assert!(decide(&conn, &id, CveStatus::Waived, "not built", "alice").is_err());
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM cve_verdicts", [], |r| r.get(0)).unwrap();
+    assert!(decide(&conn, &id, "CVE-2026-0001", CveStatus::Waived, "not built", "alice").is_err());
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM cve_vuln_verdicts", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 0);
     assert_eq!(get_group(&conn, &id).unwrap().unwrap().status, CveStatus::NeedsReview);
 }
 
 #[test]
-fn rejected_survives_concurrent_scans_and_decides() {
+fn a_verdict_survives_concurrent_scans() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("journal.sqlite");
     let conn = open_or_init(&path).unwrap();
@@ -973,24 +994,15 @@ fn rejected_survives_concurrent_scans_and_decides() {
                 scan(&scanner, "bash", "5.1", &purl("bash", "5.1")).unwrap();
             }
         });
-        let waiver = open();
-        let wid = id.clone();
-        s.spawn(move || {
-            for _ in 0..100 {
-                let _ = decide(&waiver, &wid, CveStatus::Waived, "not built", "bob");
-            }
-        });
         let rejecter = open();
         std::thread::sleep(std::time::Duration::from_millis(5));
-        decide(&rejecter, &id, CveStatus::Rejected, "no mitigation", "alice").unwrap();
+        decide(&rejecter, &id, "CVE-2026-0001", CveStatus::Rejected, "no mitigation", "alice").unwrap();
     });
 
     let conn = open();
     let g = get_group(&conn, &id).unwrap().unwrap();
-    assert_eq!(g.status, CveStatus::Rejected);
-    assert_eq!(g.verdicts.last().unwrap().status, CveStatus::Rejected);
-    let after_reject = g.verdicts.iter().skip_while(|v| v.status != CveStatus::Rejected).count();
-    assert_eq!(after_reject, 1, "no verdict may follow Rejected");
+    assert_eq!(g.status, CveStatus::Rejected, "no scan overwrote the decision");
+    assert_eq!(g.vuln_verdicts.len(), 1);
 }
 
 fn v1_only_journal(path: &std::path::Path) {
@@ -1065,6 +1077,52 @@ fn upgrading_a_v1_journal_keeps_groups_and_backfills_counts() {
     assert_eq!(g.cve_ids, ["CVE-1", "CVE-2"]);
     assert_eq!(g.applicable_count, 2);
     assert!(promotion_gate(&conn, "bash", "5.1").is_ok());
+}
+
+#[test]
+fn migration_12_carries_each_decided_groups_latest_verdict_to_its_cves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    v1_only_journal(&path);
+    let c = Connection::open(&path).unwrap();
+    for (id, name, status) in [
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA1", "bash", "Waived"),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA2", "curl", "NeedsReview"),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FA3", "tar", "Rejected"),
+    ] {
+        c.execute(
+            "INSERT INTO cve_groups (id, source_name, version, purl, cve_ids, osv_ids,
+             max_severity, max_cvss, summary, status, scanned_at)
+             VALUES (?1, ?2, '1.0', 'p', '[\"CVE-1\",\"CVE-2\"]', '[]', 'High', 7.5, 's', ?3,
+             '2026-06-15T00:00:00.000Z')",
+            params![id, name, status],
+        )
+        .unwrap();
+    }
+    for (vid, gid, status, why) in [
+        ("01V1", "01ARZ3NDEKTSV4RRFFQ69G5FA1", "AcceptedRisk", "first"),
+        ("01V2", "01ARZ3NDEKTSV4RRFFQ69G5FA1", "Waived", "second"),
+        ("01V3", "01ARZ3NDEKTSV4RRFFQ69G5FA2", "Waived", "before a new CVE"),
+        ("01V4", "01ARZ3NDEKTSV4RRFFQ69G5FA3", "Rejected", "no fix"),
+    ] {
+        c.execute(
+            "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
+             VALUES (?1, ?2, ?3, ?4, 'alice', '2026-06-15T00:00:00.000Z')",
+            params![vid, gid, status, why],
+        )
+        .unwrap();
+    }
+    drop(c);
+    let conn = open_or_init(&path).unwrap();
+    let carried = |gid: &str| {
+        let g = get_group(&conn, &GroupId::from(gid)).unwrap().unwrap();
+        g.vuln_verdicts.iter().map(|v| (v.vuln_id.clone(), v.status, v.rationale.clone())).collect::<Vec<_>>()
+    };
+    let w = |s| [("CVE-1".to_string(), s, "second".to_string()), ("CVE-2".to_string(), s, "second".to_string())];
+    assert_eq!(carried("01ARZ3NDEKTSV4RRFFQ69G5FA1"), w(VerdictStatus::Waived), "the latest verdict, to each CVE");
+    assert!(carried("01ARZ3NDEKTSV4RRFFQ69G5FA2").is_empty(), "a group in review gets none");
+    assert_eq!(carried("01ARZ3NDEKTSV4RRFFQ69G5FA3").len(), 2);
+    assert_eq!(get_group(&conn, &GroupId::from("01ARZ3NDEKTSV4RRFFQ69G5FA1")).unwrap().unwrap().verdicts.len(), 2, "old rows stay");
 }
 
 #[test]

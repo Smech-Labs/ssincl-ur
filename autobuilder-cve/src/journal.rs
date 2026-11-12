@@ -25,12 +25,13 @@ use crate::model::{Applicability, Coverage, CveStatus, Severity, Tier, ecosystem
 use crate::version::{applicability, range_matches};
 use crate::{
     CveDetail, CveGroup, CveRef, CveScanResult, CveVerdict, Exposure, ExposureFilter, GroupFilter, LineSpec,
+    VerdictStatus, VulnVerdict,
     Page, PkgAlias, PriorRuling, PromotionBlocked,
 };
 
 /// Highest schema version this binary applies. Bump in lockstep with
 /// each new migration file.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
@@ -44,6 +45,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("../migrations/0009_vuln_rulings.sql")),
     (10, include_str!("../migrations/0010_ruling_from_version.sql")),
     (11, include_str!("../migrations/0011_local_patches.sql")),
+    (12, include_str!("../migrations/0012_vuln_verdicts.sql")),
 ];
 
 pub(crate) const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -346,10 +348,6 @@ fn scan_locked(
         )
         .optional()?;
 
-    let was_rejected = existing
-        .as_ref()
-        .is_some_and(|e| CveStatus::parse(&e.2) == Some(CveStatus::Rejected));
-
     if matcher_v2(conn)? {
         return scan_locked_v2(conn, source_name, version, purl);
     }
@@ -357,10 +355,9 @@ fn scan_locked(
     let matches = self::matches(conn, source_name, version)?;
 
     if matches.is_empty() {
-        let status = if was_rejected { CveStatus::Rejected } else { CveStatus::Clean };
         let existing_id = existing.as_ref().map(|e| &e.0);
-        let id = upsert_clean(conn, existing_id, source_name, version, purl, status)?;
-        let group = if was_rejected { get_group(conn, &id)? } else { None };
+        let id = upsert_clean(conn, existing_id, source_name, version, purl, CveStatus::Clean)?;
+        let group = None;
         return Ok(CveScanResult {
             source_name: source_name.to_string(),
             version: version.to_string(),
@@ -424,28 +421,22 @@ fn scan_locked(
         CveStatus::NeedsReview
     };
 
-    // Rejected is permanent for this (name, version). AcceptedRisk/Waived
-    // stick until a new OSV id appears; everything else recomputes to the
-    // scanner status, so a group that was NeedsReview collapses to
-    // FixedOnBranch once its live set empties, and reopens if a live CVE
-    // returns.
-    let status = match &existing {
-        _ if was_rejected => CveStatus::Rejected,
-        Some((_, old_osv_json, old_status)) => {
-            let old: BTreeSet<String> = parse_json_array(old_osv_json)?.into_iter().collect();
-            let new_appeared = osv_ids.iter().any(|id| !old.contains(id));
-            let prev = CveStatus::parse(old_status).unwrap_or(CveStatus::NeedsReview);
-            if prev.is_decision() && !new_appeared {
-                prev
-            } else {
-                scanner_status
-            }
-        }
-        None => scanner_status,
+    // What a verdict is decided on: each live record's CVE ids, or its own
+    // id when it has none; every record when one is KEV-listed.
+    let reviewed: BTreeSet<String> = matches
+        .iter()
+        .filter(|m| kev_count > 0 || m.applicability.is_live())
+        .flat_map(|m| if m.cve_aliases.is_empty() { vec![m.osv_id.clone()] } else { m.cve_aliases.clone() })
+        .collect();
+    let current = match &existing {
+        Some((id, ..)) => current_verdicts(conn, id)?,
+        None => BTreeMap::new(),
     };
+    let status = derive_status(scanner_status, &reviewed, &current);
 
     let cve_ids_json = json_array(&cve_ids)?;
     let osv_ids_json = json_array(&osv_ids)?;
+    let reviewed_json = json_array(&reviewed)?;
 
     let id = match &existing {
         Some((id, _, _)) => {
@@ -453,7 +444,7 @@ fn scan_locked(
                 &format!(
                     "UPDATE cve_groups SET purl=?2, cve_ids=?3, osv_ids=?4, fixed_version=?5,
                      max_severity=?6, max_cvss=?7, max_epss=?8, kev_count=?9, summary=?10,
-                     status=?11, applicable_count=?12, vuln_ids=NULL, confirmed_count=0,
+                     status=?11, applicable_count=?12, vuln_ids=?13, confirmed_count=0,
                      conflicting_count=0, unversioned_count=0, coverage=NULL,
                      scanned_at={NOW} WHERE id=?1"
                 ),
@@ -470,6 +461,7 @@ fn scan_locked(
                     summary,
                     status.as_str(),
                     applicable_count,
+                    reviewed_json,
                 ],
             )?;
             id.clone()
@@ -481,8 +473,8 @@ fn scan_locked(
                     "INSERT INTO cve_groups
                      (id, source_name, version, purl, cve_ids, osv_ids, fixed_version,
                       max_severity, max_cvss, max_epss, kev_count, summary, status,
-                      applicable_count, scanned_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,{NOW})"
+                      applicable_count, vuln_ids, scanned_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,{NOW})"
                 ),
                 params![
                     id,
@@ -499,6 +491,7 @@ fn scan_locked(
                     summary,
                     status.as_str(),
                     applicable_count,
+                    reviewed_json,
                 ],
             )?;
             id
@@ -516,43 +509,22 @@ fn scan_locked(
     })
 }
 
-/// The ids a schema-6 row was reviewed under, in canonical form: its CVE
-/// ids, plus any OSV id that carried no CVE alias. A v2 row stores them.
-fn canonical_reviewed_ids(
-    vuln_ids: Option<&str>,
-    cve_ids: &str,
-    osv_ids: &str,
-) -> Result<BTreeSet<String>, Error> {
-    if let Some(v) = vuln_ids {
-        return Ok(parse_json_array(v)?.into_iter().collect());
-    }
-    let mut ids: BTreeSet<String> = parse_json_array(cve_ids)?.into_iter().collect();
-    ids.extend(parse_json_array(osv_ids)?.into_iter().filter(|id| !id.contains("CVE-")));
-    Ok(ids)
-}
-
-// Identity-matcher scan. Same lifecycle rules as the schema-6 path:
-// Rejected is permanent; a decision sticks unless a blocking vulnerability
-// appears that the group was not reviewed under (compared on canonical
-// ids, so a cutover from DEBIAN-CVE-X to CVE-X keeps the verdict).
+// Identity-matcher scan. The status derives from the per-vulnerability
+// verdicts, keyed by canonical id, so a cutover from DEBIAN-CVE-X to
+// CVE-X keeps the verdict.
 fn scan_locked_v2(
     conn: &Connection,
     source_name: &str,
     version: &str,
     purl: &str,
 ) -> Result<CveScanResult, Error> {
-    let existing: Option<(GroupId, String, Option<String>, String, String)> = conn
+    let existing: Option<(GroupId,)> = conn
         .query_row(
-            "SELECT id, status, vuln_ids, cve_ids, osv_ids FROM cve_groups
-             WHERE source_name = ?1 AND version = ?2",
+            "SELECT id FROM cve_groups WHERE source_name = ?1 AND version = ?2",
             params![source_name, version],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?,)),
         )
         .optional()?;
-    let prev = existing
-        .as_ref()
-        .map(|e| CveStatus::parse(&e.1).unwrap_or(CveStatus::NeedsReview));
-
     let set = matches_v2(conn, source_name, version)?;
     let blocking: Vec<_> = set.matches.iter().filter(|m| m.blocks()).collect();
     let count = |t: Tier| set.matches.iter().filter(|m| m.tier == t).count() as u32;
@@ -573,14 +545,11 @@ fn scan_locked_v2(
 
     let scanner_status =
         if blocking.is_empty() { CveStatus::Clean } else { CveStatus::NeedsReview };
-    let status = match (&existing, prev) {
-        (_, Some(CveStatus::Rejected)) => CveStatus::Rejected,
-        (Some((_, _, old_v, old_c, old_o)), Some(p)) if p.is_decision() && !blocking.is_empty() => {
-            let reviewed = canonical_reviewed_ids(old_v.as_deref(), old_c, old_o)?;
-            if vuln_ids.iter().all(|id| reviewed.contains(id)) { p } else { scanner_status }
-        }
-        _ => scanner_status,
+    let current = match &existing {
+        Some((id, ..)) => current_verdicts(conn, id)?,
+        None => BTreeMap::new(),
     };
+    let status = derive_status(scanner_status, &vuln_ids, &current);
 
     let vuln_ids_json = json_array(&vuln_ids)?;
     let cve_ids_json = json_array(&cve_ids)?;
@@ -744,7 +713,7 @@ pub fn promotion_gate(
 
     match status {
         CveStatus::Rejected => {
-            let rationale = latest_rationale(conn, &id).map_err(unreadable)?.unwrap_or_default();
+            let rationale = latest_rationale(conn, &id).map_err(unreadable_any)?.unwrap_or_default();
             Err(PromotionBlocked::Rejected { group_id: id, rationale })
         }
         _ => {
@@ -764,86 +733,119 @@ fn unreadable(e: rusqlite::Error) -> PromotionBlocked {
     }
 }
 
-fn latest_rationale(conn: &Connection, id: &GroupId) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT rationale FROM cve_verdicts WHERE group_id = ?1 AND status = 'Rejected'
-         ORDER BY rowid DESC LIMIT 1",
-        params![id],
-        |r| r.get(0),
-    )
-    .optional()
+/// Each rejected vulnerability with its rationale, `<id>: <rationale>`.
+fn latest_rationale(conn: &Connection, id: &GroupId) -> Result<Option<String>, Error> {
+    let Some(group) = get_group(conn, id)? else { return Ok(None) };
+    let blocking = group.blocking_ids();
+    let lines: Vec<String> = group
+        .current_verdicts()
+        .into_iter()
+        .filter(|(v, r)| r.status == VerdictStatus::Rejected && blocking.contains(*v))
+        .map(|(v, r)| format!("{v}: {}", r.rationale))
+        .collect();
+    Ok((!lines.is_empty()).then(|| lines.join("; ")))
 }
 
-/// Record a reviewer's verdict on a group and update its gate status.
-/// `status` must be a decision (`AcceptedRisk`, `Waived`, `Rejected`);
-/// `rationale` must be non-empty. A `Rejected` group cannot be re-decided.
+/// A group's status from its blocking vulnerabilities and their current
+/// verdicts: any Rejected is Rejected, any undecided NeedsReview, else
+/// AcceptedRisk when one is accepted, else Waived. A scanner status other
+/// than NeedsReview (nothing blocks) stands as it is.
+fn derive_status(
+    scanner: CveStatus,
+    blocking: &BTreeSet<String>,
+    current: &BTreeMap<String, VerdictStatus>,
+) -> CveStatus {
+    if scanner != CveStatus::NeedsReview || blocking.is_empty() {
+        return scanner;
+    }
+    let of = |id: &String| current.get(id).copied();
+    if blocking.iter().any(|id| of(id) == Some(VerdictStatus::Rejected)) {
+        CveStatus::Rejected
+    } else if blocking.iter().any(|id| of(id).is_none()) {
+        CveStatus::NeedsReview
+    } else if blocking.iter().any(|id| of(id) == Some(VerdictStatus::AcceptedRisk)) {
+        CveStatus::AcceptedRisk
+    } else {
+        CveStatus::Waived
+    }
+}
+
+/// Each vulnerability's current verdict in a group; a `Revoked` row
+/// clears the one before it.
+fn current_verdicts(conn: &Connection, id: &GroupId) -> Result<BTreeMap<String, VerdictStatus>, Error> {
+    let mut out = BTreeMap::new();
+    for v in load_vuln_verdicts(conn, id)? {
+        if v.status == VerdictStatus::Revoked {
+            out.remove(&v.vuln_id);
+        } else {
+            out.insert(v.vuln_id, v.status);
+        }
+    }
+    Ok(out)
+}
+
+/// Record a reviewer's verdict on one vulnerability of a group and derive
+/// the group's gate status again. `status` must be a decision
+/// (`AcceptedRisk`, `Waived`, `Rejected`), `rationale` non-empty, and
+/// `vuln_id` one of the group's blocking ids.
 pub fn decide(
     conn: &Connection,
     group_id: &GroupId,
+    vuln_id: &str,
     status: CveStatus,
     rationale: &str,
     decided_by: &str,
 ) -> Result<CveGroup, Error> {
-    write_txn(conn, || decide_locked(conn, group_id, status, rationale, decided_by))
+    let verdict = VerdictStatus::of_decision(status).ok_or_else(|| Error::InvalidDecision {
+        id: group_id.to_string(),
+        status: status.as_str().to_string(),
+    })?;
+    if rationale.trim().is_empty() {
+        return Err(Error::RationaleRequired { id: group_id.to_string() });
+    }
+    write_txn(conn, || write_verdict(conn, group_id, vuln_id, verdict, rationale, decided_by))
 }
 
-fn decide_locked(
+/// Undo the verdict on one vulnerability of a group: it needs review
+/// again. Any verdict can be undone, `Rejected` included.
+pub fn revoke_verdict(conn: &Connection, group_id: &GroupId, vuln_id: &str, revoked_by: &str) -> Result<CveGroup, Error> {
+    write_txn(conn, || {
+        if !current_verdicts(conn, group_id)?.contains_key(vuln_id) {
+            if get_group(conn, group_id)?.is_none() {
+                return Err(Error::GroupNotFound { id: group_id.to_string() });
+            }
+            return Err(Error::NoVerdict { id: group_id.to_string(), vuln_id: vuln_id.to_string() });
+        }
+        write_verdict(conn, group_id, vuln_id, VerdictStatus::Revoked, "", revoked_by)
+    })
+}
+
+fn write_verdict(
     conn: &Connection,
     group_id: &GroupId,
-    status: CveStatus,
+    vuln_id: &str,
+    verdict: VerdictStatus,
     rationale: &str,
-    decided_by: &str,
+    by: &str,
 ) -> Result<CveGroup, Error> {
-    let current: Option<String> = conn
-        .query_row(
-            "SELECT status FROM cve_groups WHERE id = ?1",
-            params![group_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let current = current.ok_or_else(|| Error::GroupNotFound {
-        id: group_id.to_string(),
-    })?;
-    let current = CveStatus::parse(&current).unwrap_or(CveStatus::NeedsReview);
-
-    if current == CveStatus::Clean {
-        return Err(Error::NothingToDecide {
-            id: group_id.to_string(),
-        });
+    let group = get_group(conn, group_id)?.ok_or_else(|| Error::GroupNotFound { id: group_id.to_string() })?;
+    if matches!(group.status, CveStatus::Clean | CveStatus::FixedOnBranch) {
+        return Err(Error::NothingToDecide { id: group_id.to_string() });
     }
-    if current == CveStatus::Rejected {
-        return Err(Error::RejectedPermanent {
-            id: group_id.to_string(),
-        });
+    let blocking = group.blocking_ids();
+    if !blocking.contains(vuln_id) {
+        return Err(Error::NotInGroup { id: group_id.to_string(), vuln_id: vuln_id.to_string() });
     }
-    if !status.is_decision() {
-        return Err(Error::InvalidDecision {
-            id: group_id.to_string(),
-            status: status.as_str().to_string(),
-        });
-    }
-    if rationale.trim().is_empty() {
-        return Err(Error::RationaleRequired {
-            id: group_id.to_string(),
-        });
-    }
-
-    let verdict_id = Ulid::new().to_string();
     conn.execute(
         &format!(
-            "INSERT INTO cve_verdicts (id, group_id, status, rationale, decided_by, decided_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, {NOW})"
+            "INSERT INTO cve_vuln_verdicts (id, group_id, vuln_id, status, rationale, decided_by, decided_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW})"
         ),
-        params![verdict_id, group_id, status.as_str(), rationale, decided_by],
+        params![Ulid::new().to_string(), group_id, vuln_id, verdict.as_str(), rationale, by],
     )?;
-    conn.execute(
-        "UPDATE cve_groups SET status = ?2 WHERE id = ?1",
-        params![group_id, status.as_str()],
-    )?;
-
-    get_group(conn, group_id)?.ok_or_else(|| Error::GroupNotFound {
-        id: group_id.to_string(),
-    })
+    let status = derive_status(CveStatus::NeedsReview, &blocking, &current_verdicts(conn, group_id)?);
+    conn.execute("UPDATE cve_groups SET status = ?2 WHERE id = ?1", params![group_id, status.as_str()])?;
+    get_group(conn, group_id)?.ok_or_else(|| Error::GroupNotFound { id: group_id.to_string() })
 }
 
 /// The line-projection Lua snippet for `source_name`, or `None` for the
@@ -1006,6 +1008,7 @@ pub fn get_group(conn: &Connection, id: &GroupId) -> Result<Option<CveGroup>, Er
         None => return Ok(None),
     };
     group.verdicts = load_verdicts(conn, id)?;
+    group.vuln_verdicts = load_vuln_verdicts(conn, id)?;
     group.recommendations = recommendations_for(conn, id)?;
     Ok(Some(group))
 }
@@ -1118,6 +1121,7 @@ pub fn list_groups(conn: &Connection, filter: &GroupFilter<'_>, page: Page<'_>) 
     let mut groups = stmt.query_map(params_from_iter(w.args.iter()), map_group_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     for g in &mut groups {
         g.verdicts = load_verdicts(conn, &g.id)?;
+        g.vuln_verdicts = load_vuln_verdicts(conn, &g.id)?;
         g.recommendations = recommendations_for(conn, &g.id)?;
     }
     Ok(groups)
@@ -1153,6 +1157,7 @@ fn map_group_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CveGroup> {
         unversioned_count: r.get::<_, i64>(18)? as u32,
         coverage: r.get::<_, Option<String>>(19)?.as_deref().and_then(Coverage::parse),
         verdicts: Vec::new(),
+        vuln_verdicts: Vec::new(),
         recommendations: Vec::new(),
     })
 }
@@ -1380,17 +1385,17 @@ pub fn list_exposures(conn: &Connection, filter: &ExposureFilter<'_>, page: Page
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// The latest verdict on each other version of the group's package that
-/// shares a vulnerability with it, newest version first: what was decided
-/// about the same CVEs before.
+/// The current verdict on each vulnerability the group shares with another
+/// version of its package, newest version first: what was decided about
+/// the same CVEs before.
 pub fn prior_rulings(conn: &Connection, id: &GroupId) -> Result<Vec<PriorRuling>, Error> {
     let Some(group) = get_group(conn, id)? else {
         return Err(Error::GroupNotFound { id: id.to_string() });
     };
-    let ids: BTreeSet<&String> = group.cve_ids.iter().chain(&group.vuln_ids).chain(&group.osv_ids).collect();
+    let ids = group.blocking_ids();
     let mut stmt = conn.prepare(
         "SELECT id FROM cve_groups WHERE source_name = ?1 AND id <> ?2
-           AND EXISTS (SELECT 1 FROM cve_verdicts v WHERE v.group_id = cve_groups.id)",
+           AND EXISTS (SELECT 1 FROM cve_vuln_verdicts v WHERE v.group_id = cve_groups.id)",
     )?;
     let others: Vec<GroupId> = stmt
         .query_map(params![group.source_name, id], |r| r.get(0))?
@@ -1398,26 +1403,38 @@ pub fn prior_rulings(conn: &Connection, id: &GroupId) -> Result<Vec<PriorRuling>
     let mut out = Vec::new();
     for oid in others {
         let Some(other) = get_group(conn, &oid)? else { continue };
-        let shared: BTreeSet<String> = other
-            .cve_ids
-            .iter()
-            .chain(&other.vuln_ids)
-            .chain(&other.osv_ids)
-            .filter(|i| ids.contains(i))
-            .cloned()
-            .collect();
-        let Some(verdict) = other.verdicts.last().cloned() else { continue };
-        if !shared.is_empty() {
-            out.push(PriorRuling {
-                group_id: oid,
-                version: other.version,
-                shared: shared.into_iter().collect(),
-                verdict,
-            });
+        for (vuln_id, verdict) in other.current_verdicts() {
+            if ids.contains(vuln_id) {
+                out.push(PriorRuling {
+                    group_id: oid.clone(),
+                    version: other.version.clone(),
+                    vuln_id: vuln_id.to_string(),
+                    verdict: verdict.clone(),
+                });
+            }
         }
     }
-    out.sort_by(|a, b| compare(&b.version, &a.version));
+    out.sort_by(|a, b| compare(&b.version, &a.version).then_with(|| a.vuln_id.cmp(&b.vuln_id)));
     Ok(out)
+}
+
+fn load_vuln_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<VulnVerdict>, Error> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT vuln_id, status, rationale, decided_by, decided_at FROM cve_vuln_verdicts
+         WHERE group_id = ?1 ORDER BY rowid ASC",
+    )?;
+    let rows = stmt.query_map(params![id], |r| {
+        let status: String = r.get(1)?;
+        Ok(VulnVerdict {
+            vuln_id: r.get(0)?,
+            // An unknown stored status reads as undone: the vulnerability blocks.
+            status: VerdictStatus::parse(&status).unwrap_or(VerdictStatus::Revoked),
+            rationale: r.get(2)?,
+            decided_by: r.get(3)?,
+            decided_at: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Error> {
@@ -1440,6 +1457,26 @@ fn load_verdicts(conn: &Connection, id: &GroupId) -> Result<Vec<CveVerdict>, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_status_follows_its_worst_vulnerability() {
+        use VerdictStatus::*;
+        let ids: BTreeSet<String> = ["a", "b"].map(String::from).into();
+        let st = |v: &[(&str, VerdictStatus)]| {
+            let cur = v.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+            derive_status(CveStatus::NeedsReview, &ids, &cur)
+        };
+        assert_eq!(st(&[]), CveStatus::NeedsReview);
+        assert_eq!(st(&[("a", Waived)]), CveStatus::NeedsReview, "b is undecided");
+        assert_eq!(st(&[("a", Rejected)]), CveStatus::Rejected, "a reject outranks an undecided one");
+        assert_eq!(st(&[("a", Waived), ("b", Waived)]), CveStatus::Waived);
+        assert_eq!(st(&[("a", Waived), ("b", AcceptedRisk)]), CveStatus::AcceptedRisk);
+        assert_eq!(st(&[("a", Rejected), ("b", AcceptedRisk)]), CveStatus::Rejected);
+        assert_eq!(st(&[("a", Waived), ("b", Waived), ("z", Rejected)]), CveStatus::Waived, "a verdict outside the set does not count");
+        let none = BTreeMap::new();
+        assert_eq!(derive_status(CveStatus::FixedOnBranch, &ids, &none), CveStatus::FixedOnBranch);
+        assert_eq!(derive_status(CveStatus::Clean, &BTreeSet::new(), &none), CveStatus::Clean);
+    }
 
     #[test]
     fn matches_is_sorted_by_osv_id() {
