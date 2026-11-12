@@ -117,6 +117,48 @@ pub fn current_review_scans(all: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `scans` (newest first) with every recipe that has a pending
+/// proposal moved to the front, order otherwise kept: a review that
+/// gates a promotion is read before one nothing is waiting on.
+pub fn gated_first(scans: Vec<(String, String)>, gated: &HashSet<String>) -> Vec<(String, String)> {
+    let (mut first, rest): (Vec<_>, Vec<_>) = scans.into_iter().partition(|(r, _)| gated.contains(r));
+    first.extend(rest);
+    first
+}
+
+/// The target names of designer's pending proposals (`GET
+/// /designer/v1/proposals?state=pending`).
+pub fn pending_targets(proposals: &Value) -> HashSet<String> {
+    proposals["proposals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some(p["target_name"].as_str()?.to_string()))
+        .collect()
+}
+
+/// At most `max` items taken from each scan's list in turn, so one
+/// scan with thousands of unknowns cannot hold every run.
+pub fn round_robin(per_scan: Vec<Vec<Item>>, max: usize) -> Vec<Item> {
+    let mut queues: Vec<std::vec::IntoIter<Item>> = per_scan.into_iter().map(Vec::into_iter).collect();
+    let mut out = Vec::new();
+    while out.len() < max {
+        let before = out.len();
+        for q in &mut queues {
+            if out.len() >= max {
+                break;
+            }
+            if let Some(it) = q.next() {
+                out.push(it);
+            }
+        }
+        if out.len() == before {
+            break;
+        }
+    }
+    out
+}
+
 /// The reader's standing instructions.
 pub const SYSTEM_PROMPT: &str = "\
 You review license evidence for a Linux distribution's compliance \
@@ -293,6 +335,58 @@ mod tests {
             current_review_scans(&all),
             [("gvfs".to_string(), "S3".to_string()), ("figlet".to_string(), "S6".to_string())]
         );
+    }
+
+    fn item(id: &str) -> Item {
+        Item {
+            unknown_id: id.into(),
+            labels: vec![id.into()],
+            files: 1,
+            snippet: id.into(),
+            suggested: None,
+            candidates: Vec::new(),
+        }
+    }
+
+    fn ids(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| i.unknown_id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_huge_scan_does_not_starve_the_others() {
+        let rustc: Vec<Item> = (0..100).map(|n| item(&format!("R{n}"))).collect();
+        let picked = round_robin(vec![rustc, vec![item("D1"), item("D2")], vec![item("P1")]], 6);
+        assert_eq!(ids(&picked), ["R0", "D1", "P1", "R1", "D2", "R2"]);
+    }
+
+    #[test]
+    fn round_robin_stops_when_every_scan_is_drained() {
+        let picked = round_robin(vec![vec![item("A")], vec![], vec![item("B"), item("C")]], 60);
+        assert_eq!(ids(&picked), ["A", "B", "C"]);
+        assert!(round_robin(vec![vec![item("A")]], 0).is_empty());
+        assert!(round_robin(Vec::new(), 5).is_empty());
+    }
+
+    #[test]
+    fn scans_gating_a_proposal_are_read_first() {
+        let s = |r: &str| (r.to_string(), format!("S-{r}"));
+        let scans = vec![s("rustc"), s("remmina"), s("postgresql"), s("dbus")];
+        let gated: HashSet<String> = ["dbus", "remmina"].map(String::from).into();
+        let order: Vec<String> = gated_first(scans, &gated).into_iter().map(|(r, _)| r).collect();
+        assert_eq!(order, ["remmina", "dbus", "rustc", "postgresql"]);
+    }
+
+    #[test]
+    fn pending_targets_reads_target_names() {
+        let p = json!({ "proposals": [
+            { "id": "P1", "target_name": "dbus" },
+            { "id": "P2", "target_name": null },
+            { "id": "P3", "target_name": "openexr" }
+        ]});
+        let mut names: Vec<String> = pending_targets(&p).into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["dbus", "openexr"]);
+        assert!(pending_targets(&json!({})).is_empty());
     }
 
     #[test]

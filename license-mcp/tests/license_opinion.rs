@@ -241,6 +241,52 @@ fn license_opinion_files_answers_and_spends_nothing_on_a_dry_run() {
     assert_eq!(filed.len(), 1, "{filed:?}");
     assert_eq!((filed[0].0.as_str(), filed[0].1["spdx"].as_str()), ("/license/v1/unknowns/U2/opinion", Some("MIT")));
 
+    // A newer scan with many unknowns neither holds the whole run nor
+    // goes ahead of an older scan a pending proposal is waiting on.
+    let fair = tempfile::Builder::new().prefix("lopf").tempdir_in("/tmp").unwrap();
+    let d = fair.path();
+    std::fs::write(d.join("tok"), "v4.public.stub\n").unwrap();
+    std::fs::set_permissions(d.join("tok"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let designer = stub(d.join("designer.sock"), vec![
+        ("/designer/v1/proposals", json!({ "proposals": [{ "id": "P1", "target_name": "frob" }] })),
+        ("/designer/v1/license-scans", json!({ "license_scans": [
+            { "recipe": "frob", "scan_id": "S1", "status": "needs_review", "attached_at": "2026-09-01" },
+            { "recipe": "huge", "scan_id": "S2", "status": "needs_review", "attached_at": "2026-09-02" },
+            { "recipe": "idle", "scan_id": "S3", "status": "needs_review", "attached_at": "2026-09-03" }
+        ]})),
+    ]);
+    let huge: Vec<Value> = (0..5)
+        .map(|n| json!({ "id": format!("H{n}"), "label": format!("h/f{n}.c"), "occurrences": 1,
+            "resolved_at": null, "opinion": null,
+            "snippet": format!("/* huge {n}: licensed under the Frobnitz License */") }))
+        .collect();
+    stub(d.join("license.sock"), vec![
+        ("/license/v1/scans/S1", json!({ "unknowns": [
+            { "id": "U1", "label": "p/a.c", "occurrences": 1, "resolved_at": null, "opinion": null,
+              "snippet": "/* licensed under the Frobnitz License */" }
+        ]})),
+        ("/license/v1/scans/S2", json!({ "unknowns": huge })),
+        ("/license/v1/scans/S3", json!({ "unknowns": [
+            { "id": "I1", "label": "i/a.c", "occurrences": 1, "resolved_at": null, "opinion": null,
+              "snippet": "/* idle: licensed under the Frobnitz License */" }
+        ]})),
+    ]);
+    let tok = d.join("tok");
+    let out = Command::new(env!("CARGO_BIN_EXE_license-opinion"))
+        .arg("run")
+        .args(["--socket", d.join("license.sock").to_str().unwrap()])
+        .args(["--token-file", tok.to_str().unwrap()])
+        .args(["--designer-socket", d.join("designer.sock").to_str().unwrap()])
+        .args(["--designer-token-file", tok.to_str().unwrap()])
+        .args(["--dry-run", "--max", "4", "--batch", "10"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let prompt = String::from_utf8_lossy(&out.stdout);
+    let order: Vec<&str> = prompt.lines().filter_map(|l| l.strip_prefix("files: 1 (")?.strip_suffix(')')).collect();
+    assert_eq!(order, ["p/a.c", "i/a.c", "h/f0.c", "h/f1.c"], "{prompt}");
+    assert!(designer.lock().unwrap().iter().any(|(_, p, _)| p.starts_with("/designer/v1/proposals?state=pending")));
+
     for (args, want) in [(&["--version"][..], 0), (&["help"][..], 0), (&[][..], 0), (&["frob"][..], 2)] {
         let out = Command::new(env!("CARGO_BIN_EXE_license-opinion")).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(want), "{args:?}");

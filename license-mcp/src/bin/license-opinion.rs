@@ -122,9 +122,22 @@ fn run(o: &Opts) -> Result<(), String> {
         path: "/designer/v1/license-scans".into(),
         body: None,
     })?;
+    // Best effort: without the proposal list the scans are still read,
+    // only not gated-first.
+    let gated = match designer.call(&Call {
+        method: "GET",
+        path: "/designer/v1/proposals?state=pending&limit=1000&brief=true".into(),
+        body: None,
+    }) {
+        Ok(p) => opinion::pending_targets(&p),
+        Err(e) => {
+            eprintln!("license-opinion: pending proposals: {e}");
+            HashSet::new()
+        }
+    };
     let mut seen = HashSet::new();
-    let mut items: Vec<Item> = Vec::new();
-    for (recipe, scan_id) in opinion::current_review_scans(&all) {
+    let mut per_scan: Vec<Vec<Item>> = Vec::new();
+    for (recipe, scan_id) in opinion::gated_first(opinion::current_review_scans(&all), &gated) {
         let detail = match license.call(&Call {
             method: "GET",
             path: format!("/license/v1/scans/{scan_id}"),
@@ -136,12 +149,17 @@ fn run(o: &Opts) -> Result<(), String> {
                 continue;
             }
         };
-        items.extend(opinion::collect_items(&detail, &mut seen));
-        if items.len() >= o.max {
+        let found = opinion::collect_items(&detail, &mut seen);
+        if !found.is_empty() {
+            per_scan.push(found);
+        }
+        // Round-robin takes at most one item per scan per pass, so scans
+        // beyond `max` that have items could never be reached this run.
+        if per_scan.len() >= o.max {
             break;
         }
     }
-    items.truncate(o.max);
+    let mut items = opinion::round_robin(per_scan, o.max);
     eprintln!("license-opinion: {} review item(s) without an opinion", items.len());
 
     for it in &mut items {
