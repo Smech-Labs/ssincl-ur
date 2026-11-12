@@ -1,0 +1,23 @@
+{
+ "path": "/api/v1/jobs?state=failed&limit=200",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "id": "01M5XV3GSFEZC10TE16P34RJSQ",
+   "recipe": "SDL3",
+   "kind": "build",
+   "state": "failed",
+   "failure_kind": "interrupted",
+   "finished_at": "2026-10-27T04:50:25Z"
+  },
+  {
+   "id": "01M5ZQNEQBMGVCHEZDW0GWPJVS",
+   "recipe": "acpica",
+   "kind": "build",
+   "state": "failed",
+   "failure_kind": "compile",
+   "finished_at": "2026-10-27T22:28:41Z"
+  }
+ ]
+}

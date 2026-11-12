@@ -1,0 +1,55 @@
+{
+ "path": "/api/v1/image-tests/builds?limit=500",
+ "hand": true,
+ "status": 200,
+ "json": [
+  {
+   "composition": "generic-iso",
+   "build_id": "01M78XK2KM2565WKR7SEJTDJ60",
+   "closure": null,
+   "reporting": 4,
+   "passing": 4,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-12T22:41:05Z",
+   "reaped": false
+  },
+  {
+   "composition": "generic-iso",
+   "build_id": "01M70000000000000000000000",
+   "closure": null,
+   "reporting": 4,
+   "passing": 2,
+   "failing": 2,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-12T22:41:05Z",
+   "reaped": false
+  },
+  {
+   "composition": "live-usb",
+   "build_id": "01M78XK2KM2565WKR7SEJTDJ61",
+   "closure": null,
+   "reporting": 4,
+   "passing": 3,
+   "failing": 1,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-12T22:41:05Z",
+   "reaped": false
+  },
+  {
+   "composition": "live-usb",
+   "build_id": "01M79000000000000000000000",
+   "closure": null,
+   "reporting": 0,
+   "passing": 0,
+   "failing": 0,
+   "incomplete": 0,
+   "unverified": 0,
+   "latest_report_at": "2026-11-12T22:41:05Z",
+   "reaped": false
+  }
+ ]
+}

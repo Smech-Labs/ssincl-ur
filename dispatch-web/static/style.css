@@ -152,6 +152,78 @@ header .fpbox .fp-fail { border-color: var(--fail); }
 header .fpbox .fp-fail .fp-dot, header .fpbox .fp-fail .fp-text { color: var(--fail); }
 header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 
+/* Action list: a tab on the left edge, a floating panel when opened.
+   Over the nav menu (20) and table heads, under a modal (100). */
+.actionlist { position: fixed; left: 0; top: 40vh; z-index: 40; font-size: 0.9em; }
+.actionlist .act-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2em;
+  min-width: 1.9em;
+  padding: 0.5em 0.25em;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 4px 4px 0;
+  box-shadow: 1px 1px 3px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  font: inherit;
+  font-family: var(--mono);
+  color: var(--fg-mute);
+}
+.actionlist .act-tab:hover { border-color: var(--fg-mute); }
+.actionlist .act-dot { line-height: 1; font-size: 1.1em; }
+.actionlist .act-tab.act-green .act-dot { color: var(--ok); }
+.actionlist .act-tab.act-yellow .act-dot { color: var(--warn); }
+.actionlist .act-tab.act-red .act-dot { color: var(--fail); }
+.actionlist .act-tab.act-unknown .act-dot { color: #bbb; }
+.actionlist .act-tab.act-red { border-color: var(--fail); }
+.actionlist .act-tab.act-yellow { border-color: var(--warn); }
+.actionlist .act-total { font-size: 0.85em; color: var(--fg); }
+.actionlist .act-panel {
+  position: fixed;
+  left: 2.4em;
+  top: 6em;
+  width: 26em;
+  max-width: calc(100vw - 3.2em);
+  max-height: calc(100vh - 8em);
+  overflow: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  padding: 0.6em 0.8em;
+}
+.actionlist .act-panel[hidden] { display: none; }
+.actionlist .act-head { display: flex; align-items: center; gap: 0.6em; margin-bottom: 0.4em; }
+.actionlist .act-title { font-weight: 600; flex: 1; }
+.actionlist .act-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.9em;
+  color: var(--link);
+  cursor: pointer;
+}
+.actionlist .act-btn:hover { text-decoration: underline; }
+.actionlist .act-list { list-style: none; margin: 0; padding: 0; }
+.actionlist .act-item {
+  border-left: 3px solid var(--border);
+  padding: 0.25em 0 0.25em 0.6em;
+  margin: 0.2em 0;
+}
+.actionlist .act-item.act-red { border-left-color: var(--fail); }
+.actionlist .act-item.act-yellow { border-left-color: var(--warn); }
+.actionlist .act-item a { color: var(--fg); text-decoration: none; display: block; }
+.actionlist .act-item a:hover { color: var(--link); }
+.actionlist .act-item.act-red b { color: var(--fail); }
+.actionlist .act-item.act-yellow b { color: var(--warn); }
+.actionlist .act-clear { color: var(--ok); margin: 0.3em 0; }
+.actionlist .act-unread { color: var(--fg-mute); margin: 0.3em 0; font-size: 0.9em; }
+.actionlist .act-stamp { color: var(--fg-mute); margin: 0.5em 0 0; font-size: 0.8em; }
+
 header .convbox { display: inline-flex; gap: 0.5em; }
 header .convbox .conv-reg {
   display: inline-flex;

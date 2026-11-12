@@ -1,0 +1,14 @@
+{
+ "path": "/designer/v1/license-scans?status=needs_review",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "license_scans": [
+   {
+    "recipe_name": "cmake",
+    "status": "needs_review",
+    "aggregate": "NOASSERTION"
+   }
+  ]
+ }
+}

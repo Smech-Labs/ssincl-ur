@@ -8829,6 +8829,8 @@
     if (!el) return;
     el.textContent = "";
     for (const node of tokenBoxChildren()) el.appendChild(node);
+    // The token decides which action-list sources can be read at all.
+    if (act.el) actRefresh();
   }
 
   function renderDesigner(d) {
@@ -23892,6 +23894,407 @@
     }
   }
 
+  // -- Action list ---------------------------------------------------
+
+  // A pull-out panel on the left edge: one line per kind of thing that
+  // needs the operator, each linking to the table that holds it. The tab's
+  // dot is green when every readable source is clear, yellow when only
+  // decisions wait, red when something is failing or blocking. A source
+  // that cannot be read adds nothing to the dot: the token-gated ones
+  // (cve, malware, license, proposal gates) list as "needs a token".
+  const ACT_POLL_MS = 120000;
+  const ACT_FRESH_MS = 20000;
+  const ACT_STUCK_MS = 24 * 3600 * 1000;
+  const ACT_INFRA_MS = 48 * 3600 * 1000;
+  const ACT_INFRA_KINDS = new Set(["interrupted", "sandbox", "post_publish"]);
+  const ACT_PIN_TTL_MS = 30 * 60 * 1000;
+  const ACT_LEVELS = { red: 0, yellow: 1 };
+  const act = { el: null, at: 0, busy: null, items: [], unread: [], pins: null, pinsAt: 0 };
+
+  function actItem(level, n, one, many, href, detail) {
+    return { level, n, text: n === 1 ? one : many, href, detail: detail || "" };
+  }
+
+  // The one place a list of (key -> n) becomes "a 3, b 1" for a tooltip.
+  function actTally(names) {
+    const m = new Map();
+    for (const x of names) m.set(x, (m.get(x) || 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ");
+  }
+
+  // A link to the single row's page when there is one, else the list.
+  function actHref(keys, one, many) {
+    const set = [...new Set(keys)];
+    return set.length === 1 ? one(set[0]) : many;
+  }
+
+  function actAge(iso) {
+    const t = Date.parse(iso || "");
+    return isNaN(t) ? Infinity : Date.now() - t;
+  }
+
+  async function actDesigner() {
+    const d = await localData("/local/designer");
+    const blocks = (d.open_blocks || []).filter((b) => b.kind !== "waiting_on_target");
+    const stuck = [];
+    for (const c of d.closures || []) {
+      if (c.state !== "active") continue;
+      for (const t of c.targets || []) {
+        if (t.state === "building" && actAge(t.updated_at) > ACT_STUCK_MS) stuck.push(t);
+      }
+    }
+    return [
+      actItem("red", blocks.length, "designer target blocked on a human", "designer targets blocked on a human",
+        actHref(blocks.map((b) => b.target_id).filter(Boolean), (id) => `#/designer/targets/${encodeURIComponent(id)}`, "#/designer?part=open-blocks"),
+        actTally(blocks.map((b) => b.kind))),
+      actItem("red", stuck.length, "designer target building for over a day", "designer targets building for over a day",
+        actHref(stuck.map((t) => t.id), (id) => `#/designer/targets/${encodeURIComponent(id)}`, "#/closures"),
+        stuck.map((t) => t.name).join(", ")),
+      actItem("yellow", (d.pending_proposals || []).length, "open designer proposal", "open designer proposals",
+        "#/designer?part=pending-proposals"),
+    ];
+  }
+
+  // Gate refusals of pending proposals, split the way the identity queue
+  // splits them: an undecided identity, an unreviewed CVE group, the rest.
+  async function actGates() {
+    const r = await apiGet("/designer/v1/proposal-gates");
+    const out = { identity: new Set(), review: new Set(), other: new Map() };
+    for (const g of (r && r.gates) || []) {
+      const reason = String(g.reason || "");
+      if (g.field === "cve_groups") {
+        out[/no decided CVE identity/.test(reason) ? "identity" : "review"].add(g.target_name || g.proposal_id);
+      } else {
+        out.other.set(g.proposal_id, g.field);
+      }
+    }
+    return out;
+  }
+
+  async function actGateItems(gatesP) {
+    const g = await gatesP;
+    return [
+      actItem("red", g.other.size, "pending proposal refused by a promotion gate", "pending proposals refused by a promotion gate",
+        "#/designer?part=pending-proposals", actTally([...g.other.values()])),
+    ];
+  }
+
+  async function actConvergence() {
+    const data = await api("/api/v1/converge/status");
+    const exhausted = [];
+    const waiting = [];
+    const broken = [];
+    for (const reg of Array.isArray(data) ? data : []) {
+      if (reg.unrealized || reg.unsigned_repo) continue;
+      if (reg.error) broken.push(reg.registry);
+      for (const s of reg.suppressed || []) (s.kind === "exhausted" ? exhausted : waiting).push({ reg: reg.registry, s });
+    }
+    const href = (rows) => actHref(rows.map((x) => x.reg), (r) => `#/convergence/${encodeURIComponent(r)}`, "#/convergence");
+    return [
+      actItem("red", exhausted.length, "recipe failing convergence, retries exhausted", "recipes failing convergence, retries exhausted",
+        href(exhausted), exhausted.map((x) => x.s.name).join(", ")),
+      actItem("yellow", waiting.length, "recipe failing convergence, awaiting retry", "recipes failing convergence, awaiting retry",
+        href(waiting), waiting.map((x) => x.s.name).join(", ")),
+      actItem("red", broken.length, "registry failed to load", "registries failed to load", "#/convergence", broken.join(", ")),
+    ];
+  }
+
+  async function actRepro() {
+    const rows = (await api("/api/v1/repro-tests/findings?state=open&limit=1000")) || [];
+    const div = rows.filter((f) => f.verdict === "diverged");
+    return [
+      actItem("red", div.length, "build DIVERGED on reproduction", "builds DIVERGED on reproduction",
+        "#/reproducibility?part=not-reproduced", div.map((f) => `${f.name}-${f.version}-${f.release}`).join(", ")),
+    ];
+  }
+
+  // Main-store images only: no closure= asks for the main store. Each
+  // composition is judged by its newest build that any host has tested.
+  async function actImages() {
+    const builds = (await api("/api/v1/image-tests/builds?limit=500")) || [];
+    const newest = new Map();
+    for (const b of builds) {
+      if (b.closure || b.reaped || !b.reporting) continue;
+      const cur = newest.get(b.composition);
+      if (!cur || String(b.build_id) > String(cur.build_id)) newest.set(b.composition, b);
+    }
+    const bad = [...newest.values()].filter((b) => b.failing > 0);
+    return [
+      actItem("red", bad.length, "composition whose newest image fails its tests", "compositions whose newest image fails its tests",
+        actHref(bad.map((b) => b.composition), (c) => `#/images/${encodeURIComponent(c)}`, "#/images"),
+        bad.map((b) => `${b.composition} ${b.failing}/${b.reporting}`).join(", ")),
+    ];
+  }
+
+  // No job carries an infrastructure class yet; the failure kinds that are
+  // never the recipe's own fault stand in for one.
+  async function actInfraJobs() {
+    const jobs = (await api("/api/v1/jobs?state=failed&limit=200")) || [];
+    const hit = jobs.filter((j) => ACT_INFRA_KINDS.has(j.failure_kind) && actAge(j.finished_at) < ACT_INFRA_MS);
+    return [
+      actItem("red", hit.length, "job failed on infrastructure in the last 2 days", "jobs failed on infrastructure in the last 2 days",
+        actHref(hit.map((j) => j.id), (id) => `#/jobs/${encodeURIComponent(id)}`, "#/builds"),
+        actTally(hit.map((j) => j.failure_kind))),
+    ];
+  }
+
+  async function actDisk() {
+    const d = await api("/local/diskfree");
+    const low = (d.volumes && d.volumes.length ? d.volumes : [d]).filter(
+      (v) => v.total_bytes > 0 && v.free_bytes < v.total_bytes * 0.05,
+    );
+    return [
+      actItem("red", low.length, "volume under 5% free", "volumes under 5% free", "#/closures", low.map((v) => v.path).join(", ")),
+    ];
+  }
+
+  async function actCompositions() {
+    const comps = (await api("/api/v1/compositions")) || [];
+    const failing = comps.filter((c) => c.error || c.drift === "suppressed" || c.drift === "unresolvable");
+    const backoff = comps.filter((c) => !c.error && c.drift === "backoff");
+    const href = (rows) => actHref(rows.map((c) => c.name), (n) => `#/compositions/${encodeURIComponent(n)}`, "#/compositions");
+    return [
+      actItem("red", failing.length, "composition failing to compose", "compositions failing to compose", href(failing),
+        failing.map((c) => c.name).join(", ")),
+      actItem("yellow", backoff.length, "composition compose in failure backoff", "compositions in compose failure backoff", href(backoff),
+        backoff.map((c) => c.name).join(", ")),
+    ];
+  }
+
+  async function actFixedPoint() {
+    const d = await localOrNull("/local/stages");
+    const fp = d && d.fixed_point;
+    const n = fp && fp.status === "fail" ? fp.recipes_fail || 1 : 0;
+    return [actItem("red", n, "fixed-point target diverged", "fixed-point targets diverged", "#/topology?tab=stages")];
+  }
+
+  async function actUpstreams() {
+    const d = await localData("/local/upstreams");
+    const rows = d.upstreams || [];
+    const flagged = rows.filter((u) => u.flagged);
+    const unwatchable = rows.filter((u) => u.state === "unwatchable");
+    const unpicked = rows.filter((u) => u.available && !u.target);
+    return [
+      actItem("yellow", flagged.length, "flagged upstream", "flagged upstreams", "#/upstreams?part=flagged",
+        flagged.map((u) => u.name).join(", ")),
+      actItem("yellow", unwatchable.length, "upstream with no usable backend", "upstreams with no usable backend",
+        "#/upstreams?part=all&status=unwatchable", unwatchable.map((u) => u.name).join(", ")),
+      actItem("yellow", unpicked.length, "upstream release not picked up", "upstream releases not picked up",
+        "#/upstreams?part=all&flag=behind", unpicked.map((u) => `${u.name} ${u.available}`).join(", ")),
+    ];
+  }
+
+  // The pin map is a walk of every published package; it changes when a
+  // repo publishes, not every two minutes.
+  async function actPinMap() {
+    if (act.pins && Date.now() - act.pinsAt < ACT_PIN_TTL_MS) return act.pins;
+    act.pins = await cveBuildPkgMap();
+    act.pinsAt = Date.now();
+    return act.pins;
+  }
+
+  async function actCve(gatesP) {
+    const groups = (await apiGet(`/cve/v1/groups?status=NeedsReview&limit=${CVE_CORPUS_LIMIT}`)) || [];
+    const pkgMap = groups.length ? await actPinMap() : null;
+    const open = groups.filter((g) => g.status === "NeedsReview" && cvePinState(g.source_name, g.version, pkgMap) !== "old");
+    const urgent = open.filter((g) => g.kev_count > 0 || g.max_epss > 0.5);
+    const gates = await gatesP.catch(() => null);
+    const held = gates ? gates.review.size : 0;
+    return [
+      actItem("red", held, "proposal held for a CVE review", "proposals held for a CVE review", "#/cve?part=needs-review",
+        gates ? [...gates.review].join(", ") : ""),
+      actItem(urgent.length ? "red" : "yellow", open.length, "open CVE group to review", "open CVE groups to review",
+        "#/cve?part=needs-review", urgent.length ? `${urgent.length} known-exploited or EPSS > 0.5` : ""),
+    ];
+  }
+
+  async function actIdentities(gatesP) {
+    const queue = (await apiGet("/cve/v1/identities/gate")) || [];
+    const gates = await gatesP.catch(() => null);
+    const now = gates ? gates.identity : new Set();
+    return [
+      actItem("red", now.size, "proposal held for an undecided CVE identity", "proposals held for an undecided CVE identity",
+        "#/cve/identities", [...now].join(", ")),
+      actItem("yellow", Math.max(0, queue.length - now.size),
+        "package the identity gate will refuse at its next version", "packages the identity gate will refuse at their next version",
+        "#/cve/identities"),
+    ];
+  }
+
+  async function actMalware() {
+    const scans = (await apiGet("/malware/v1/scans?status=NeedsReview&limit=500")) || [];
+    const blocking = malCurrentOnly(scans).filter(
+      (s) => s.status === "NeedsReview" && (s.open_finding_count ?? s.finding_count) > 0,
+    );
+    return [
+      actItem("red", blocking.length, "malware scan blocking promotion", "malware scans blocking promotion", "#/malware",
+        blocking.map((s) => `${s.source_name}-${s.version}`).join(", ")),
+    ];
+  }
+
+  async function actLicense() {
+    const r = await apiGet("/designer/v1/license-scans?status=needs_review");
+    const rows = ((r && r.license_scans) || []).filter((s) => s.status === "needs_review");
+    return [
+      actItem("yellow", rows.length, "license scan to review", "license scans to review", "#/license?part=scans-needing-review",
+        rows.map((s) => s.recipe_name || s.source_name || s.target_name || "").filter(Boolean).join(", ")),
+    ];
+  }
+
+  // Every source at once; one that fails reports its name and why
+  // instead of its lines.
+  async function actCollect() {
+    const gatesP = actGates();
+    gatesP.catch(() => {});
+    const sources = [
+      ["designer", actDesigner()],
+      ["proposal gates", actGateItems(gatesP)],
+      ["convergence", actConvergence()],
+      ["reproducibility", actRepro()],
+      ["image tests", actImages()],
+      ["infrastructure jobs", actInfraJobs()],
+      ["disk", actDisk()],
+      ["compositions", actCompositions()],
+      ["fixed point", actFixedPoint()],
+      ["upstreams", actUpstreams()],
+      ["cve", actCve(gatesP)],
+      ["cve identities", actIdentities(gatesP)],
+      ["malware", actMalware()],
+      ["license", actLicense()],
+    ];
+    const items = [];
+    const unread = [];
+    const settled = await Promise.allSettled(sources.map(([, p]) => p));
+    settled.forEach((r, i) => {
+      if (r.status === "fulfilled") items.push(...r.value);
+      else {
+        const msg = String((r.reason && r.reason.message) || r.reason);
+        unread.push({ name: sources[i][0], token: /^40[13]\b/.test(msg), reason: msg });
+      }
+    });
+    return { items, unread };
+  }
+
+  function actLevel(items) {
+    let best = "green";
+    for (const it of items) {
+      if (!it.n) continue;
+      if (it.level === "red") return "red";
+      best = "yellow";
+    }
+    return best;
+  }
+
+  function actPaint() {
+    const el = act.el;
+    if (!el) return;
+    const live = act.items.filter((it) => it.n > 0).sort((a, b) => ACT_LEVELS[a.level] - ACT_LEVELS[b.level]);
+    const level = act.at ? actLevel(act.items) : "unknown";
+    const total = live.reduce((s, it) => s + it.n, 0);
+    const tab = el.querySelector(".act-tab");
+    tab.className = `act-tab act-${level}`;
+    clear(tab);
+    tab.appendChild(h("span", { class: "act-dot" }, "\u25CF"));
+    if (total) tab.appendChild(h("span", { class: "act-total" }, String(total)));
+    tab.title = !act.at
+      ? "action list: loading"
+      : live.length
+        ? `action list: ${live.length} kind(s) of item need attention`
+        : "action list: nothing needs attention";
+    tab.setAttribute("aria-label", tab.title);
+
+    const body = el.querySelector(".act-body");
+    clear(body);
+    if (!act.at) {
+      body.appendChild(renderLoading());
+      return;
+    }
+    if (live.length) {
+      body.appendChild(
+        h(
+          "ul",
+          { class: "act-list" },
+          live.map((it) =>
+            h(
+              "li",
+              { class: `act-item act-${it.level}`, title: it.detail || null },
+              h("a", { href: it.href, onclick: () => actOpen(false) }, h("b", null, String(it.n)), " ", it.text),
+            ),
+          ),
+        ),
+      );
+    } else {
+      body.appendChild(h("p", { class: "act-clear" }, "nothing needs attention"));
+    }
+    const token = act.unread.filter((u) => u.token);
+    const broken = act.unread.filter((u) => !u.token);
+    if (token.length) {
+      body.appendChild(
+        h("p", { class: "act-unread" }, `needs a token: ${token.map((u) => u.name).join(", ")}`),
+      );
+    }
+    for (const u of broken) {
+      body.appendChild(h("p", { class: "act-unread", title: u.reason }, `${u.name}: unreadable`));
+    }
+    const stamp = new Date(act.at);
+    body.appendChild(
+      h("p", { class: "act-stamp" }, `checked ${stamp.toLocaleTimeString()}, every ${ACT_POLL_MS / 60000} min`),
+    );
+  }
+
+  async function actRefresh() {
+    if (act.busy) return act.busy;
+    act.busy = (async () => {
+      try {
+        const { items, unread } = await actCollect();
+        act.items = items;
+        act.unread = unread;
+        act.at = Date.now();
+        actPaint();
+      } finally {
+        act.busy = null;
+      }
+    })();
+    return act.busy;
+  }
+
+  function actOpen(open) {
+    if (!act.el) return;
+    act.el.classList.toggle("open", open);
+    act.el.querySelector(".act-panel").hidden = !open;
+    if (open && Date.now() - act.at > ACT_FRESH_MS) actRefresh();
+  }
+
+  function buildActionPanel() {
+    const panel = h(
+      "div",
+      { class: "act-panel", hidden: "" },
+      h(
+        "div",
+        { class: "act-head" },
+        h("span", { class: "act-title" }, "action list"),
+        h("button", { type: "button", class: "act-btn", title: "check now", onclick: () => actRefresh() }, "refresh"),
+        h("button", { type: "button", class: "act-btn", title: "close", onclick: () => actOpen(false) }, "close"),
+      ),
+      h("div", { class: "act-body" }),
+    );
+    const tab = h("button", { type: "button", class: "act-tab act-unknown", onclick: () => actOpen(panel.hidden) });
+    act.el = h("aside", { id: "actionlist", class: "actionlist" }, tab, panel);
+    document.addEventListener("click", (e) => {
+      if (!panel.hidden && act.el && !act.el.contains(e.target)) actOpen(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !panel.hidden) actOpen(false);
+    });
+    actPaint();
+    return act.el;
+  }
+
+  function actPoll() {
+    if (document.hidden) return;
+    actRefresh();
+  }
+
   // -- Table column fitting ------------------------------------------
 
   // Every list table is sized here, not per table in style.css. Auto
@@ -24210,6 +24613,9 @@
     setInterval(updateConvergeBadge, 120000);
     updateFixedPointBadge();
     setInterval(updateFixedPointBadge, 120000);
+    document.body.appendChild(buildActionPanel());
+    actRefresh();
+    setInterval(actPoll, ACT_POLL_MS);
     window.addEventListener("hashchange", route);
     // Same reason as the repaint above: a fixed-position card is wrong
     // the moment the page moves under it.

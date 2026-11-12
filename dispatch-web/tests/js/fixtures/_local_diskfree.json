@@ -1,0 +1,22 @@
+{
+ "path": "/local/diskfree",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "path": "/var/lib/dispatcher",
+  "free_bytes": 10,
+  "total_bytes": 1000,
+  "volumes": [
+   {
+    "path": "/var/lib/dispatcher",
+    "free_bytes": 10,
+    "total_bytes": 1000
+   },
+   {
+    "path": "/var/cache/dispatcher",
+    "free_bytes": 900,
+    "total_bytes": 1000
+   }
+  ]
+ }
+}

@@ -167,7 +167,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, h };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, buildActionPanel, actRefresh, h };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -628,6 +628,38 @@ async function main() {
   const ref = d.recipeRefFromSourceKey("git/dev/recipes/a+b/recipe.toml");
   check(ref && ref.registry === "dev" && ref.name === "a+b" && ref.href === "#/registries/dev/recipes/a%2Bb", "recipeRefFromSourceKey");
   check(d.recipeRefFromSourceKey("dev/recipes/zlib/other.toml") === null, "recipeRefFromSourceKey took a non-recipe path");
+
+  // The action list: one line per source with something in it, linked to
+  // its table; a token-gated read that 401s is named, not counted.
+  const panel = d.buildActionPanel();
+  win.document.body.appendChild(panel);
+  await d.actRefresh();
+  const actLines = () => panel.querySelectorAll(".act-item").map((li) => ({
+    cls: li.className, text: li.textContent, href: li.querySelector("a").getAttribute("href"),
+  }));
+  const actLine = (want) => actLines().find((l) => l.text.includes(want));
+  let line = actLine("DIVERGED");
+  check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced", `action list repro: ${JSON.stringify(line)}`);
+  line = actLine("newest image fails");
+  check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
+  line = actLine("under 5% free");
+  check(line && line.text.startsWith("1 "), `action list disk: ${JSON.stringify(line)}`);
+  line = actLine("license scan");
+  check(line && line.cls.includes("act-yellow") && line.href === "#/license?part=scans-needing-review", `action list license: ${JSON.stringify(line)}`);
+  line = actLine("identity gate will refuse");
+  check(line && line.text.startsWith("3 ") && line.href === "#/cve/identities", `action list identity queue: ${JSON.stringify(line)}`);
+  check(!actLine("on infrastructure"), "action list counted a weeks-old infrastructure failure");
+  check(!actLine("malware"), "action list counted an empty malware queue");
+  check(panel.textContent.includes("needs a token: proposal gates"), "action list names the token-gated source it could not read");
+  check(panel.querySelector(".act-tab").className.includes("act-red"), "action list tab is red with failures listed");
+  const realFetch = win.fetch;
+  win.fetch = async (path, init) => path.startsWith("/api/v1/jobs?state=failed")
+    ? response(200, { json: [{ id: "J-1", failure_kind: "post_publish", finished_at: new Date().toISOString() }, { id: "J-2", failure_kind: "compile", finished_at: new Date().toISOString() }] })
+    : realFetch(path, init);
+  await d.actRefresh();
+  line = actLine("on infrastructure");
+  check(line && line.text.startsWith("1 ") && line.href === "#/jobs/J-1", `action list infra job: ${JSON.stringify(line)}`);
+  win.fetch = realFetch;
 
   const stubbed = (status, json) => async () => response(status, { json });
   win.fetch = stubbed(404, {});

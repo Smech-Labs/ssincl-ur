@@ -76,6 +76,7 @@ const REVIEWED_HREFS: &[&str] = &[
     "packageTestsHref(",
     "upstreamsHref(",
     "idInfo.href",
+    "it.href",
     "linkable",
     "name ? `#/images/",
     "p.target_id ? targetHref(",
