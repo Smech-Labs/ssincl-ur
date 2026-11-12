@@ -10633,6 +10633,16 @@
     return [...rows.filter((r) => r.same), ...rows.filter((r) => !r.same)];
   }
 
+  // The reader's opinion on one key as a note, when it argues for the
+  // decision being taken: same project for confirm, different for reject.
+  async function cveIdentityOpinionNote(source, kind, key, decision) {
+    const pkg = await cvePackageFor(source);
+    const k = String(kind).toLowerCase();
+    const o = ((pkg && pkg.opinions) || []).find((x) => x.kind && String(x.kind).toLowerCase() === k && x.key === key);
+    if (!o || o.verdict !== (decision === "confirm" ? "SameProject" : "Different")) return null;
+    return cveOpinionNote(o);
+  }
+
   // Every earlier verdict the group can see -- this CVE on other
   // versions, then the package's other CVEs here and elsewhere -- the
   // same status first within each.
@@ -15814,11 +15824,12 @@
   // in place of re-rendering the page.
   function cveIdentityDecideBtn(source, kind, key, decision, label, hint, opts) {
     const confirm = decision === "confirm";
-    const lead = opts && opts.note ? [{ text: opts.note, node: "opinion" }] : [];
     return decideBtn(
       label || decision,
       confirm ? "ok" : "no",
       async () => {
+        const opinion = (opts && opts.note) || (await cveIdentityOpinionNote(source, kind, key, decision));
+        const lead = opinion ? [{ text: opinion, node: "opinion" }] : [];
         const earlier = await cvePriorIdentityNotes(source, decision);
         const v = await modalForm({
           title: `${decision} ${String(kind).toLowerCase()} ${key} for ${source}`,
@@ -17516,9 +17527,10 @@
 
   async function cveReviewDecide(it, decision) {
     const k = String(it.kind).toLowerCase();
-    let note = cveReviewNotes("confirm", k)[0];
+    let note = (await cveIdentityOpinionNote(it.source_name, it.kind, it.key, "confirm")) || cveReviewNotes("confirm", k)[0];
     if (decision === "reject") {
       const earlier = await cvePriorIdentityNotes(it.source_name, "reject");
+      const opinion = await cveIdentityOpinionNote(it.source_name, it.kind, it.key, "reject");
       const v = await modalForm({
         title: `reject: ${cveReviewName(it.kind, it.key)} is not ${it.source_name}`,
         submitLabel: "reject",
@@ -17530,7 +17542,12 @@
           rows: 2,
           required: true,
           hint: priorDecisionsHint(earlier, `earlier identity decisions for ${it.source_name}:`) || undefined,
-          canned: [...priorRationaleChips(earlier, 4), ...cveReviewNotes("reject", k)],
+          canned: [
+            ...(opinion ? [{ text: opinion, node: "opinion" }] : []),
+            ...priorRationaleChips(earlier, 4),
+            ...cveReviewNotes("reject", k),
+          ],
+          autofill: !!opinion,
         }],
       });
       if (!v) return false;
