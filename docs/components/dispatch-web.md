@@ -785,6 +785,30 @@ now core, not future work:
   `/api/v1/{image,repro,package}-tests/runs`; the web server lets each
   kind's artifact route be framed by its own origin only while the
   dispatcher serves it with its bare `sandbox` CSP.
+- **Action list.** A tab on the left edge of every page carries one dot:
+  green when every readable source is clear, yellow when only decisions
+  wait, red when something is failing or blocking, grey before the first
+  read. Clicking it opens a floating panel with one line per non-empty
+  kind, "N <what>", linking to the table or the single row that holds
+  them. Red: designer blocks needing a human (not `waiting_on_target`),
+  targets `building` for over a day in an active closure, pending
+  proposals a promotion gate refuses (split out by CVE identity and CVE
+  review), recipes convergence suppressed with retries exhausted, a
+  registry that failed to load, open repro findings that DIVERGED,
+  compositions whose newest tested main-store image fails, failed jobs of
+  `failure_kind` interrupted / sandbox / post_publish in the last two
+  days, a volume under 5% free, compositions failing to compose
+  (`suppressed`, `unresolvable`, `error`), a failing fixed point, malware
+  scans whose current ruleset still has unwaived findings. Yellow: pending
+  proposals, convergence failures awaiting retry, composes in backoff,
+  flagged / unwatchable / not-picked-up upstreams, NeedsReview CVE groups
+  on a pinned version (red when one is known-exploited or EPSS > 0.5),
+  the identity gate queue, license scans needing review. It reads the
+  same endpoints the pages do, every two minutes while the page is
+  visible and again on opening; a source that cannot be read adds nothing
+  to the dot and is named instead ("needs a token" for a 401/403). No job
+  carries an infrastructure class yet, so the failure kinds that are never
+  the recipe's fault stand in for one.
 
 ## Out of scope
 
