@@ -643,9 +643,12 @@ opaque byte streams.
   RUSTSEC, osv.dev otherwise). Opened from a package (`?source=`) it adds
   that package's ruling on the record, with rule not affected (every
   version, or from a floor version typed in) or revoke; opened from a group (`&group=`) it adds the group's tier,
-  statements, identities and fix for the record, the group's verdict
-  buttons while it needs review, and "<version> and newer not
-  affected", which rules from the group's version.
+  statements, identities and fix for the record, the verdict on this
+  record in that group (accept / waive / reject while it has none, else
+  the verdict and undo), and "<version> and newer not affected", which
+  rules from the group's version. No surface decides every vulnerability
+  of a group at once: a target's review overview links the group page
+  instead of offering verdict buttons.
 
 ## Test requirements
 

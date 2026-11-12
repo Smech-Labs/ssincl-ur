@@ -145,8 +145,14 @@ pub fn matches(conn: &Connection, source_name: &str, version: &str)
 /// Pure evaluation (module `evidence`).
 pub fn evaluate(version: &str, rows: &[&EvidenceRow], line_src: &str) -> Evaluated;
 pub fn combine<'a>(statements: impl IntoIterator<Item = (&'a str, Statement)>) -> Tier;
-pub fn decide(conn: &Connection, group_id: &GroupId, status: CveStatus,
+/// A verdict on one vulnerability of a group: `vuln_id` must be one of
+/// the group's blocking ids. Re-deciding replaces it; the group status is
+/// derived again from every vulnerability's verdict.
+pub fn decide(conn: &Connection, group_id: &GroupId, vuln_id: &str, status: CveStatus,
               rationale: &str, decided_by: &str) -> Result<CveGroup, Error>;
+/// Undo the verdict on one vulnerability: it needs review again.
+pub fn revoke_verdict(conn: &Connection, group_id: &GroupId, vuln_id: &str,
+                      revoked_by: &str) -> Result<CveGroup, Error>;
 /// The keys worth a curator's judgement for a package without a
 /// confirmed identity: index keys whose product spells the package or a
 /// repository name in `urls`, CPE products whose dictionary references name
@@ -261,9 +267,12 @@ pub struct CveGroup {
     max_severity: Severity, max_cvss: f32, max_epss: f32, kev_count: u32,
     summary: String, status: CveStatus,
     scanned_at: String,                           // RFC3339 UTC ms
-    verdicts: Vec<CveVerdict>,                    // oldest first
+    verdicts: Vec<CveVerdict>,                    // group-wide, before per-vulnerability review
+    vuln_verdicts: Vec<VulnVerdict>,              // per vulnerability, oldest first
     recommendations: Vec<Recommendation>,         // oldest first
 }
+pub struct VulnVerdict { vuln_id, status: VerdictStatus, rationale, decided_by, decided_at }
+pub enum VerdictStatus { AcceptedRisk, Waived, Rejected, Revoked }   // Revoked: undone
 pub struct MatchSet { coverage: Coverage, matches: Vec<VulnMatch>,
     ruled: Vec<RuledMatch> /* matched, but ruled not affected */,
     patched: Vec<PatchedMatch> /* matched, but fixed by a local patch */ }
@@ -310,7 +319,7 @@ pub struct Page<'a> { after: Option<&'a str>, limit: usize }
 pub struct PkgIdentity { source_name, kind: IdKind, key, state: IdentityState,
     basis, set_by, set_at }
 pub struct Recommendation { id, group_id, status, rationale, recommended_by, recommended_at }
-pub struct PriorRuling { group_id, version, shared: Vec<String>, verdict: CveVerdict }
+pub struct PriorRuling { group_id, version, vuln_id, verdict: VulnVerdict }  // one per shared vulnerability
 pub struct LineSpec { source_name, line_src, set_by, set_at }
 pub struct GroupId;                                  // ULID newtype
 
@@ -335,7 +344,8 @@ pub enum PromotionBlocked {
     JournalUnreadable { message: String },   // DB error; blocks, names the cause
 }
 pub enum Error { Sqlite, Json, GroupNotFound, ExposureNotFound, RationaleRequired, InvalidDecision,
-    RejectedPermanent, NothingToDecide, InvalidLineSpec, InvalidIdentity,
+    NotInGroup { id, vuln_id }, NoVerdict { id, vuln_id }, NothingToDecide,
+    InvalidLineSpec, InvalidIdentity,
     BasisRequired { what }, SchemaTooNew }
 ```
 
@@ -365,23 +375,36 @@ scan() matches through the package's identities
                      v
                  cve-mcp presents group (agents may attach recommendations)
                      |
-                     +-- AcceptedRisk (rationale) --> gate passes
-                     +-- Waived (rationale)       --> gate passes
-                     +-- Rejected (rationale)     --> gate blocks
+                 a verdict per blocking vulnerability, each with a
+                 rationale, each undoable; the group status follows:
+                     +-- any vulnerability Rejected        --> Rejected; gate blocks
+                     +-- any vulnerability without verdict --> NeedsReview; gate blocks
+                     +-- any AcceptedRisk, the rest Waived --> AcceptedRisk; gate passes
+                     +-- every vulnerability Waived        --> Waived; gate passes
                      |
                      v
                  re-scan on next build of a new upstream version
                  produces a fresh group; old group is retained
 ```
 
-A re-scan of the same (name, version) updates the existing row. `Rejected`
-is permanent: a re-scan keeps it whatever it finds, even no hits at all.
-`AcceptedRisk`/`Waived` stick unless a vulnerability id not in the
-previous scan appears in a blocking tier; everything else is recomputed,
-so a `Clean` group reopens to `NeedsReview` when a blocking match shows up
-and a `NeedsReview` group collapses to `Clean` when it empties. Ids are
-compared canonically (CVE id, else the record's own id), so a change of
-source for the same CVE does not reset a verdict.
+A verdict belongs to one vulnerability of one group: `(group, vuln_id)`,
+the id canonical (CVE id, else the record's own id), so a change of
+source for the same CVE keeps it. The group status is never decided
+directly; every scan and every verdict derives it from the group's
+blocking vulnerabilities and their current verdicts, by the diagram
+above. A vulnerability that appears in a re-scan has no verdict, so the
+group needs review again; one that leaves the blocking set (fixed, ruled
+not affected, patched) no longer counts, its verdict kept in the history.
+A group with no blocking vulnerability is `Clean`, whatever was decided
+before. Every verdict can be undone (`revoke_verdict`), `Rejected`
+included: the vulnerability needs review again and the history keeps
+both rows.
+
+A group verdict recorded before per-vulnerability review
+(`cve_verdicts`) is history only. Migration `0012` carries the latest one
+of each decided group to each of the group's blocking vulnerabilities; a
+group in review keeps its old verdicts as history and gets none, since
+which vulnerabilities they covered was not recorded.
 
 `FixedOnBranch` is retired: with upstream-version sources, a fix on our
 branch makes that source's statement `Unaffected` and the match does not
@@ -510,6 +533,18 @@ CREATE TABLE cve_verdicts (
     decided_at  TEXT NOT NULL
 );
 
+-- Append-only; the newest row per (group_id, vuln_id) is its verdict,
+-- none when that row is Revoked.
+CREATE TABLE cve_vuln_verdicts (
+    id          TEXT PRIMARY KEY,       -- ULID
+    group_id    TEXT NOT NULL REFERENCES cve_groups(id),
+    vuln_id     TEXT NOT NULL,          -- canonical id, one of the group's vuln_ids
+    status      TEXT NOT NULL,          -- AcceptedRisk | Waived | Rejected | Revoked
+    rationale   TEXT NOT NULL,          -- empty only on Revoked
+    decided_by  TEXT NOT NULL,
+    decided_at  TEXT NOT NULL
+);
+
 CREATE TABLE cve_recommendations (
     id             TEXT PRIMARY KEY,    -- ULID
     group_id       TEXT NOT NULL REFERENCES cve_groups(id),
@@ -579,7 +614,7 @@ rows in the same millisecond must not collide.
 `cve_exposures` is written by `cve-watcher` (promoted packages gaining new
 matches post-promotion) and read here via `list_exposures`. `cve_groups`,
 `cve_verdicts` and `cve_recommendations` are written by `autobuilder-cve`
-(`scan`, `decide`, `recommend`), called from `autobuilder-core`,
+(`scan`, `decide`, `revoke_verdict`, `recommend`), called from `autobuilder-core`,
 `cve-api` and `cve-watcher`.
 
 Migration `0007` is additive: `osv_vuln`, `cve_pkg_aliases`, `osv_ids`
@@ -626,11 +661,11 @@ reads as clean.
   designer for a version change only; a same-version rebuild promotes
   whatever its group says.
 - **One group per (name, version).** Enforced by `UNIQUE (source_name,
-  version)`; a re-scan updates the same row. An `AcceptedRisk`/`Waived`
-  verdict survives a re-scan unless a new canonical vulnerability id
-  appeared in a blocking tier, in which case the status resets to
-  `NeedsReview`;
-  `Rejected` survives every re-scan. The verdict history is retained.
+  version)`; a re-scan updates the same row and derives the status again
+  from the per-vulnerability verdicts. The verdict history is retained.
+- **One verdict per vulnerability, never per group.** `decide()` takes a
+  `vuln_id` from the group's blocking set and refuses any other
+  (`NotInGroup`); nothing writes a group status but the derivation.
 - **KEV always reaches review.** A KEV-listed match blocks in every tier
   but `NotAffected`, including `Unversioned`.
 - **Coverage gates promotion.** Under the identity matcher,
@@ -650,11 +685,10 @@ reads as clean.
 - **Rationale required for every decision.** `decide()` rejects an empty
   or whitespace-only rationale; only `AcceptedRisk`, `Waived` and `Rejected`
   are valid decisions; `Clean` groups cannot be decided on.
-- **Rejected cannot be re-decided.** `decide()` on a `Rejected` group
-  returns `RejectedPermanent`, and `scan()` never moves a group off
-  `Rejected` (the read and the write share one immediate transaction, so a
-  concurrent `decide` cannot be overwritten). Only a new upstream version,
-  which gets a new group, escapes it.
+- **Every verdict can be undone.** `revoke_verdict()` on a vulnerability
+  with a current verdict appends a `Revoked` row (`NoVerdict` otherwise),
+  `Rejected` included; a scan and a decision share one immediate
+  transaction, so neither overwrites the other.
 - **An unparseable stored status blocks.** A corrupt status string is read
   as `NeedsReview`, never as a passing state.
 - **Read-only access to the index.** `scan()` never writes `vuln`,
@@ -685,8 +719,9 @@ reads as clean.
 - [x] `promotion_gate()` returns the right result for each `CveStatus`.
 - [x] Rationale enforcement: `AcceptedRisk` / `Waived` without rationale
       returns an error.
-- [x] `Rejected` is permanent for the same (name, version): `decide()`
-      refuses to lift it and a re-scan keeps it.
+- [ ] Per-vulnerability verdicts (migration `0012`): the status derived
+      from them on every scan and decision, each verdict undoable,
+      `Rejected` included.
 - [x] Coverage >=90% (measured 2026-09-24: lines 96.4%, regions 91.1%,
       functions 95.5%; 22 unit + 36 integration tests).
 - [x] `promotion_gate()` called before promotion -- by designer, for a
