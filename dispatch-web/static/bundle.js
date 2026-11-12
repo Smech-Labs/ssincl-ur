@@ -10592,6 +10592,66 @@
     return g.status !== "Clean" && g.status !== "FixedOnBranch" && (g.vuln_ids || []).includes(vulnId);
   }
 
+  // GET /cve/v1/packages/{source}, read once per source until a write on
+  // it: the earlier rulings and identity notes the CVE dialogs offer.
+  const cvePackageMemo = new Map();
+  function cvePackageFor(source) {
+    if (!cvePackageMemo.has(source)) {
+      cvePackageMemo.set(source, apiGet(`/cve/v1/packages/${encodeURIComponent(source)}`).catch(() => null));
+    }
+    return cvePackageMemo.get(source);
+  }
+
+  // Earlier rulings of a package, as priorDecisionsHint rows.
+  async function cvePriorRulings(source) {
+    const pkg = await cvePackageFor(source);
+    return ((pkg && pkg.rulings) || [])
+      .map((r) => ({
+        when: r.set_at,
+        verdict: `not affected ${r.vuln_id}${r.from_version ? ` >= ${r.from_version}` : ""}`,
+        by: r.set_by,
+        text: r.rationale,
+      }))
+      .sort((a, b) => String(b.when).localeCompare(String(a.when)));
+  }
+
+  // Identities a person decided for a package (derivation's own rows
+  // carry its facts, not a reason), the same decision first.
+  async function cvePriorIdentityNotes(source, decision) {
+    const pkg = await cvePackageFor(source);
+    const want = decision === "confirm" ? "Confirmed" : "Rejected";
+    const rows = ((pkg && pkg.identities) || [])
+      .filter((i) => (i.state === "Confirmed" || i.state === "Rejected") && i.set_by !== "cve-watcher")
+      .sort((a, b) => String(b.set_at).localeCompare(String(a.set_at)))
+      .map((i) => ({
+        when: i.set_at,
+        verdict: `${String(i.state).toLowerCase()} ${String(i.kind).toLowerCase()} ${i.key}`,
+        by: i.set_by,
+        text: i.basis,
+        same: i.state === want,
+      }));
+    return [...rows.filter((r) => r.same), ...rows.filter((r) => !r.same)];
+  }
+
+  // Every earlier verdict the group can see -- this CVE on other
+  // versions, then the package's other CVEs here and elsewhere -- the
+  // same status first within each.
+  function cvePriorVerdicts(g, vulnId, status) {
+    const rows = [
+      ...(g.prior_rulings || []).map((p) => ({ ...p.verdict, vuln_id: p.vuln_id, version: p.version })),
+      ...(g.vuln_verdicts || [])
+        .filter((v) => v.vuln_id !== vulnId && v.status !== "Revoked")
+        .map((v) => ({ ...v, version: g.version })),
+    ].map((v) => ({
+      when: v.decided_at,
+      verdict: `${v.status} ${v.vuln_id} @${v.version}`,
+      by: v.decided_by,
+      text: v.rationale,
+      rank: (v.vuln_id === vulnId ? 0 : 2) + (v.status === status ? 0 : 1),
+    }));
+    return rows.sort((a, b) => a.rank - b.rank || String(b.when).localeCompare(String(a.when)));
+  }
+
   // A decide button for ONE vulnerability of a group (accept-risk / waive /
   // reject): prompts for a mandatory rationale, then POSTs to cve-api.
   // There is no group-wide decision anywhere: each CVE gets its own.
@@ -10606,6 +10666,7 @@
       label,
       cls,
       async () => {
+        const earlier = cvePriorVerdicts(g, vulnId, status);
         const v = await modalForm({
           title: `${label} ${vulnId}: ${g.source_name} ${g.version}`,
           submitLabel: label,
@@ -10614,14 +10675,16 @@
             {
               key: "rationale",
               label: from ? `rationale for ${vulnId} (required; from ${from})` : `rationale for ${vulnId} (required)`,
+              hint: priorDecisionsHint(earlier, `earlier verdicts on ${g.source_name}:`) || undefined,
               kind: "textarea",
               required: true,
               value: prefill || undefined,
-              canned: canned || undefined,
+              canned: [...priorRationaleChips(earlier, 4), ...(canned || [])],
             },
           ],
         });
         if (!v) return false;
+        cvePackageMemo.delete(g.source_name);
         return apiPost(`/cve/v1/groups/${encodeURIComponent(g.id)}/decide`, {
           vuln_id: vulnId,
           status,
@@ -15598,6 +15661,7 @@
       label,
       "no",
       async () => {
+        const earlier = await cvePriorRulings(source);
         const fields = [];
         if (o.ask)
           fields.push({
@@ -15616,8 +15680,14 @@
           kind: "textarea",
           rows: 3,
           required: true,
-          canned: versioned ? (vals) => cveFloorNotes(vals.from || o.from) : CVE_RULING_NOTES,
-          hint: (vals) => h("div", { class: "field-hint" }, `Holds for ${scope((vals && vals.from) || o.from)}, now and later; revoke it from the package page.`),
+          canned: (vals) => [
+            ...priorRationaleChips(earlier, 4),
+            ...(versioned ? cveFloorNotes(vals.from || o.from) : CVE_RULING_NOTES),
+          ],
+          hint: (vals) => h("div", { class: "field-hint" }, [
+            `Holds for ${scope((vals && vals.from) || o.from)}, now and later; revoke it from the package page.`,
+            priorDecisionsHint(earlier, `earlier rulings for ${source}:`),
+          ]),
         });
         const v = await modalForm({
           title: `rule ${vulnId} not affected for ${source}`,
@@ -15626,6 +15696,7 @@
         });
         if (!v) return false;
         const from = o.ask ? v.from.trim() : o.from || null;
+        cvePackageMemo.delete(source);
         return apiPost(`/cve/v1/packages/${encodeURIComponent(source)}/rulings`, {
           vuln_id: vulnId,
           from_version: from,
@@ -15738,6 +15809,7 @@
       label || decision,
       confirm ? "ok" : "no",
       async () => {
+        const earlier = await cvePriorIdentityNotes(source, decision);
         const v = await modalForm({
           title: `${decision} ${String(kind).toLowerCase()} ${key} for ${source}`,
           submitLabel: decision,
@@ -15749,8 +15821,14 @@
               kind: "textarea",
               rows: 3,
               required: true,
-              hint: hint ? h("div", { class: "field-hint" }, hint) : undefined,
+              hint: hint || earlier.length
+                ? h("div", { class: "field-hint" }, [
+                    hint || null,
+                    priorDecisionsHint(earlier, `earlier identity decisions for ${source}:`),
+                  ])
+                : undefined,
               canned: lead.concat(
+                priorRationaleChips(earlier, 4),
                 confirm
                   ? [{ text: "upstream project confirmed from its homepage and source repository", node: "upstream" }]
                   : [
@@ -15764,6 +15842,7 @@
           ],
         });
         if (!v) return false;
+        cvePackageMemo.delete(source);
         return apiPost("/cve/v1/identities/decide", {
           source_name: source,
           kind: String(kind).toLowerCase(),
@@ -17429,15 +17508,25 @@
     const k = String(it.kind).toLowerCase();
     let note = cveReviewNotes("confirm", k)[0];
     if (decision === "reject") {
+      const earlier = await cvePriorIdentityNotes(it.source_name, "reject");
       const v = await modalForm({
         title: `reject: ${cveReviewName(it.kind, it.key)} is not ${it.source_name}`,
         submitLabel: "reject",
         danger: true,
-        fields: [{ key: "note", label: "why", kind: "textarea", rows: 2, required: true, canned: cveReviewNotes("reject", k) }],
+        fields: [{
+          key: "note",
+          label: "why",
+          kind: "textarea",
+          rows: 2,
+          required: true,
+          hint: priorDecisionsHint(earlier, `earlier identity decisions for ${it.source_name}:`) || undefined,
+          canned: [...priorRationaleChips(earlier, 4), ...cveReviewNotes("reject", k)],
+        }],
       });
       if (!v) return false;
       note = v.note.trim();
     }
+    cvePackageMemo.delete(it.source_name);
     return apiPost("/cve/v1/identities/decide", { source_name: it.source_name, kind: k, key: it.key, decision, note });
   }
 
