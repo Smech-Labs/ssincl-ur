@@ -349,7 +349,7 @@ async function main() {
   has(t, "conflicting", "v2 detail tier");
   has(t, "1 unversioned, not KEV-listed (not blocking)", "v2 detail: non-blocking unversioned held back");
   has(t, "recommended: ", "v2 detail recommendation");
-  has(t, "earlier rulings on the same vulnerabilities (1)", "v2 detail prior rulings");
+  has(t, "verdicts on the same vulnerabilities in other versions (1)", "v2 detail prior verdicts");
   has(t, "zlib:minizip", "v2 detail identities");
   check(
     v2.querySelectorAll("a.cve-key").some((a) => String(a.getAttribute("href")).startsWith("#/cve/keys/cpe/")),
@@ -363,6 +363,20 @@ async function main() {
   check(v2.querySelectorAll("a").some((a) => a.getAttribute("href") === "#/cve/packages/zlib"), "v2 detail: links the package's CVE page");
   has(t, "record changed", "v2 detail: a ruling whose record changed after it");
   check(v2.querySelectorAll("button").some((b) => b.textContent === "not affected"), "v2 detail: no not-affected disposition");
+  // A verdict is per vulnerability: the decided row shows its verdict and
+  // undo, the undecided one its own three buttons, and nothing decides the
+  // whole group.
+  has(t, "1 of 2 vulnerabilities decided", "v2 detail: per-vulnerability decision summary");
+  const rowOf = (id) => v2.querySelectorAll("tr").find((tr) => tr.textContent.includes(id) && tr.children[0].classList.contains("actions"));
+  const btnsOf = (tr) => (tr ? tr.children[0].querySelectorAll("button").map((b) => b.textContent) : []);
+  check(btnsOf(rowOf("CVE-2026-7000")).includes("undo"), "v2 detail: a decided CVE has no undo");
+  check(!btnsOf(rowOf("CVE-2026-7000")).includes("accept"), "v2 detail: a decided CVE still offers accept");
+  check(["accept", "waive", "reject"].every((b) => btnsOf(rowOf("CVE-2026-7001")).includes(b)), "v2 detail: an undecided CVE lacks its verdict buttons");
+  check(
+    v2.querySelectorAll("button").filter((b) => b.textContent === "accept").length === 1,
+    "v2 detail: an accept button outside the undecided CVE's row",
+  );
+  has(t, "1.3.0: waived", "v2 detail: an earlier version's verdict suggested on the row");
   check(!t.includes("osv aliases"), "v2 detail still shows the alias editor");
   const chips = v2.querySelectorAll("span.cve-stmt-unaffected");
   check(chips.length === 1, `v2 detail: ${chips.length} unaffected source chips, want 1`);
@@ -513,9 +527,16 @@ async function main() {
     const tx = t.textContent;
     for (const want of ["the whole text shown unclamped", "in zlib 1.3.1", "statements (2)", "what the sources say", "references (2)"]) check(tx.includes(want), `vuln page lacks ${want}: ${tx.slice(400, 1400)}`);
     const btns = t.querySelectorAll("button").map((b) => b.textContent);
-    for (const want of ["1.3.1 and newer not affected", "not affected from ...", "not affected, every version", "accept"]) check(btns.includes(want), `vuln page lacks button ${want}: ${btns.join(" | ")}`);
+    for (const want of ["1.3.1 and newer not affected", "not affected from ...", "not affected, every version", "undo"]) check(btns.includes(want), `vuln page lacks button ${want}: ${btns.join(" | ")}`);
+    check(tx.includes("verdict on CVE-2026-7000 here: waived"), `vuln page: the group's verdict on this record: ${tx.slice(0, 600)}`);
+    check(!btns.includes("accept"), "vuln page: a decided record offers accept");
     check(tx.includes("packages it names (1)"), "vuln page: the packages it names");
     check(t.querySelectorAll("a").some((a) => a.getAttribute("href") === "https://nvd.nist.gov/vuln/detail/CVE-2026-7000"), "vuln page: NVD link");
+  }
+  {
+    const u = await render(win, "#/cve/vulns/CVE-2026-7001?source=zlib&group=01M51CVEV2GROUP0000000000A");
+    const ub = u.querySelectorAll("button").map((b) => b.textContent);
+    check(["accept", "waive", "reject"].every((b) => ub.includes(b)), `vuln page: an undecided record lacks its verdict buttons: ${ub.join(" | ")}`);
   }
   {
     // Sorting: ages, counts behind a glyph, empties last, colspans, a

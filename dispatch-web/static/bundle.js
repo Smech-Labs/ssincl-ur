@@ -10578,28 +10578,42 @@
     ];
   }
 
-  // A decide button for one CVE verdict (accept-risk / waive / reject):
-  // prompts for a mandatory rationale, then POSTs to cve-api. Shared by the
-  // target review overview and the CVE group-detail verdict form.
-  function cveDecideBtn(g, status, label, cls, title, canned) {
-    // A recommendation for this verdict pre-fills its rationale; the
-    // curator still reads it and submits.
+  // Each vulnerability's current verdict in a group: its newest row,
+  // unless that row undid it.
+  function cveCurrentVerdicts(g) {
+    const cur = new Map();
+    for (const v of g.vuln_verdicts || []) {
+      if (v.status === "Revoked") cur.delete(v.vuln_id);
+      else cur.set(v.vuln_id, v);
+    }
+    return cur;
+  }
+  function cveDecidable(g, vulnId) {
+    return g.status !== "Clean" && g.status !== "FixedOnBranch" && (g.vuln_ids || []).includes(vulnId);
+  }
+
+  // A decide button for ONE vulnerability of a group (accept-risk / waive /
+  // reject): prompts for a mandatory rationale, then POSTs to cve-api.
+  // There is no group-wide decision anywhere: each CVE gets its own.
+  function cveVulnDecideBtn(g, vulnId, status, label, cls, title, canned) {
+    // A recommendation, or this CVE's verdict on an earlier version, of the
+    // same status pre-fills the rationale; the curator still reads it.
     const rec = cveLatestRecommendation(g);
-    const prefill = rec && rec.status === status ? rec.rationale : "";
+    const prior = (g.prior_rulings || []).find((p) => p.vuln_id === vulnId && p.verdict.status === status);
+    const from = rec && rec.status === status ? `${rec.recommended_by}'s recommendation` : prior ? `the verdict on ${prior.version}` : null;
+    const prefill = rec && rec.status === status ? rec.rationale : prior ? prior.verdict.rationale : "";
     return decideBtn(
       label,
       cls,
       async () => {
         const v = await modalForm({
-          title: `${label}: ${g.source_name} ${g.version}`,
+          title: `${label} ${vulnId}: ${g.source_name} ${g.version}`,
           submitLabel: label,
           danger: status === "Rejected",
           fields: [
             {
               key: "rationale",
-              label: prefill
-                ? `rationale (required; from ${rec.recommended_by}'s recommendation)`
-                : "rationale (required)",
+              label: from ? `rationale for ${vulnId} (required; from ${from})` : `rationale for ${vulnId} (required)`,
               kind: "textarea",
               required: true,
               value: prefill || undefined,
@@ -10609,6 +10623,7 @@
         });
         if (!v) return false;
         return apiPost(`/cve/v1/groups/${encodeURIComponent(g.id)}/decide`, {
+          vuln_id: vulnId,
           status,
           rationale: v.rationale.trim(),
         });
@@ -10618,26 +10633,27 @@
     );
   }
 
-  // The three CVE verdict buttons (accept / waive / reject), consistent
-  // across the target review overview and the #/cve group-detail page.
-  // accept is amber (caution: shipping a known-vulnerable build, not a
-  // "good" outcome); waive is the neutral "set aside"; reject is red. Each
-  // carries an effect/consequence tooltip and canned rationale chips.
-  function cveDecideButtons(g) {
+  // The three verdict buttons for one vulnerability. accept is amber
+  // (caution: shipping a known-vulnerable build, not a "good" outcome);
+  // waive is the neutral "set aside"; reject is red. Each carries an
+  // effect tooltip and canned rationale chips.
+  function cveVulnDecideButtons(g, vulnId) {
     return [
-      cveDecideBtn(
+      cveVulnDecideBtn(
         g,
+        vulnId,
         "AcceptedRisk",
         "accept",
         "warn",
-        "Accept the risk for this version: the CVEs are acknowledged and promotion may proceed even though the package stays vulnerable. Requires a rationale; published in the Ur Project advisory feed.",
+        `Accept the risk of ${vulnId} for this version: it is acknowledged and stays published as affected, with your rationale, in the Ur Project advisory feed. Requires a rationale; undoable.`,
       ),
-      cveDecideBtn(
+      cveVulnDecideBtn(
         g,
+        vulnId,
         "Waived",
         "waive",
         "mid",
-        "Mark these CVEs inapplicable or already handled (patched in this recipe, false positive, feature not built, or code path unreachable): promotion may proceed. Requires a rationale; not published as an advisory.",
+        `Mark ${vulnId} inapplicable to this build (patched in this recipe, false positive, feature not built, code path unreachable): published as not affected. Requires a rationale; undoable.`,
         [
           { text: "patched: a patch in this recipe removes or mitigates the vulnerability", node: "patched" },
           { text: "false positive: a downstream-backported fix ships at the same upstream version", node: "false positive" },
@@ -10645,18 +10661,66 @@
           { text: "the vulnerable code path is not reachable in our build", node: "unreachable" },
         ],
       ),
-      cveDecideBtn(
+      cveVulnDecideBtn(
         g,
+        vulnId,
         "Rejected",
         "reject",
         "no",
-        "Reject this version: promotion is blocked, permanently for this name+version. Only building a new upstream version starts a fresh review.",
+        `Reject this version over ${vulnId}: promotion is blocked until the rejection is undone or ${vulnId} leaves the group. Requires a rationale; undoable.`,
         [
           { text: "no upstream fix is available and the risk is unacceptable", node: "no fix" },
           { text: "must wait for a patched upstream release", node: "await upstream" },
         ],
       ),
     ];
+  }
+
+  // Undo one vulnerability's verdict: it needs review again.
+  function cveVulnUndoBtn(g, vulnId, v) {
+    return decideBtn(
+      "undo",
+      "",
+      async () => {
+        const ok = await modalConfirm({
+          title: `undo ${cveStatusLabel(v.status)}: ${vulnId}`,
+          message: `Undo the ${cveStatusLabel(v.status)} verdict on ${vulnId} in ${g.source_name} ${g.version}? It needs review again; the history keeps both rows.`,
+          confirmLabel: "undo",
+        });
+        if (!ok) return false;
+        return apiDelete(`/cve/v1/groups/${encodeURIComponent(g.id)}/verdicts/${encodeURIComponent(vulnId)}`);
+      },
+      undefined,
+      `Undo this verdict (${v.decided_by}, ${v.decided_at}): ${vulnId} needs review again.`,
+    );
+  }
+
+  // One vulnerability's verdict controls: its verdict with undo, or the
+  // three buttons with an earlier version's verdict on it as a suggestion.
+  // `title` carries the verdict's rationale for the caller's element.
+  function cveVerdictControls(g, vulnId) {
+    const v = cveCurrentVerdicts(g).get(vulnId);
+    if (v) {
+      return {
+        title: `${cveStatusLabel(v.status)} by ${v.decided_by} ${v.decided_at}: ${v.rationale}`,
+        nodes: [cveStatusBadge(v.status), " ", cveVulnUndoBtn(g, vulnId, v)],
+      };
+    }
+    const prior = (g.prior_rulings || []).find((p) => p.vuln_id === vulnId);
+    return {
+      title: null,
+      nodes: [
+        ...cveVulnDecideButtons(g, vulnId),
+        prior ? h("span", { class: "muted", title: prior.verdict.rationale }, ` ${prior.version}: ${cveStatusLabel(prior.verdict.status)}`) : null,
+      ],
+    };
+  }
+  // The row's first cell: the verdict controls, then `extra` (a ruling
+  // button), so every disposition stays in the first column.
+  function cveVerdictCell(g, vulnId, extra) {
+    if (!cveDecidable(g, vulnId)) return extra ? h("td", { class: "actions" }, extra) : h("td", { class: "muted" }, "--");
+    const c = cveVerdictControls(g, vulnId);
+    return h("td", { class: "actions", title: c.title }, c.nodes, extra ? [" ", extra] : null);
   }
 
   // Another page's content in a dialog over this one, so closing it is the
@@ -10970,7 +11034,12 @@
         ]);
       }
       if (g.status === "NeedsReview") {
-        cveDispo = cveDecideButtons(g);
+        const left = (g.vuln_ids || []).filter((v) => !cveCurrentVerdicts(g).has(v)).length;
+        cveDispo = h(
+          "a",
+          { href: `#/cve/groups/${encodeURIComponent(g.id)}`, title: "each CVE is decided on its own, on the group page" },
+          `decide each CVE (${left} open)`,
+        );
       }
     }
 
@@ -15166,6 +15235,7 @@
         h(
           "tr",
           null,
+          cveVerdictCell(g, m.key),
           h(
             "td",
             { class: "mono" },
@@ -15180,7 +15250,7 @@
           fixedCell(m),
           cveSummaryTd(m.summary, m.refs),
         );
-      const headers = ["cve", "tier", "source", "identity matcher", "cvss", "epss", "fixed", "summary"];
+      const headers = ["verdict", "cve", "tier", "source", "identity matcher", "cvss", "epss", "fixed", "summary"];
       wrap.appendChild(shadowNote);
       const live = merged.filter((m) => m.applicability !== "AlreadyFixedOnBranch");
       const fixed = merged.filter((m) => m.applicability === "AlreadyFixedOnBranch");
@@ -15203,25 +15273,8 @@
     }
     const idSlot = h("div");
     wrap.appendChild(idSlot);
-    const verdicts = g.verdicts || [];
-    if (verdicts.length) {
-      const rows = verdicts
-        .slice()
-        .reverse()
-        .map((v) =>
-          h(
-            "tr",
-            null,
-            h("td", null, cveStatusBadge(v.status)),
-            h("td", { class: "muted" }, v.decided_by),
-            whenCell(v.decided_at),
-            clampTd(null, v.rationale),
-          ),
-        );
-      wrap.appendChild(
-        licenseSection("verdict history", verdicts.length, ["verdict", "by", "when", "rationale"], rows),
-      );
-    }
+    const history = renderCveVerdictHistory(g);
+    if (history) wrap.appendChild(history);
     cveFillV1Shadow(g, shadow, shadowNote, idSlot);
     if (g.source_note) wrap.appendChild(h("p", { class: "note" }, g.source_note));
     return wrap;
@@ -15427,7 +15480,7 @@
       return h(
         "tr",
         { class: c.kev || (c.epss_score || 0) > 0.5 ? "cve-flagged" : null },
-        h("td", { class: "actions" }, cveRuleBtn(g.source_name, c.osv_id)),
+        cveVerdictCell(g, c.osv_id, cveRuleBtn(g.source_name, c.osv_id)),
         h(
           "td",
           { class: "mono", title: aliases.length ? `also ${aliases.join(", ")}` : null },
@@ -15457,14 +15510,14 @@
         cveSummaryTd(c.summary, c.refs),
       );
     };
-    const headers = ["", "vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "summary"];
+    const headers = ["verdict", "vulnerability", "tier", "sources", "through", "cvss", "epss", "fixed", "summary"];
     const live = cves.filter(blocking);
     const quiet = cves.filter((c) => !blocking(c));
     wrap.appendChild(
       h(
         "p",
         { class: "note" },
-        "sources: red affected, green unaffected, grey no version data; ",
+        "each blocking vulnerability gets its own verdict (accept, waive or reject, and undo); the group status follows from them. Sources: red affected, green unaffected, grey no version data; ",
         h("span", { class: "cve-unconfirmed" }, "?"),
         " marks a statement reached through an identity no curator has confirmed. Hover a source for its range; reject a wrong identity in the identities table below.",
       ),
@@ -15487,8 +15540,8 @@
           "tr",
           null,
           h("td", { class: "actions" }, h("a", { href: `#/cve/groups/${encodeURIComponent(p.group_id)}` }, p.version)),
+          h("td", { class: "mono" }, cveIdLink(p.vuln_id, { source: g.source_name })),
           h("td", null, cveStatusBadge(p.verdict.status)),
-          clampTd({ class: "mono" }, (p.shared || []).join(", ")),
           h("td", { class: "muted" }, p.verdict.decided_by),
           whenCell(p.verdict.decided_at),
           clampTd(null, p.verdict.rationale),
@@ -15496,9 +15549,9 @@
       );
       wrap.appendChild(
         licenseSection(
-          "earlier rulings on the same vulnerabilities",
+          "verdicts on the same vulnerabilities in other versions",
           prior.length,
-          ["version", "verdict", "shared", "by", "when", "rationale"],
+          ["version", "vulnerability", "verdict", "by", "when", "rationale"],
           rows,
         ),
       );
@@ -15522,25 +15575,8 @@
         licenseSection("recommendations (advisory)", recs.length, ["recommends", "by", "when", "rationale"], rows),
       );
     }
-    const verdicts = g.verdicts || [];
-    if (verdicts.length) {
-      const rows = verdicts
-        .slice()
-        .reverse()
-        .map((v) =>
-          h(
-            "tr",
-            null,
-            h("td", null, cveStatusBadge(v.status)),
-            h("td", { class: "muted" }, v.decided_by),
-            whenCell(v.decided_at),
-            clampTd(null, v.rationale),
-          ),
-        );
-      wrap.appendChild(
-        licenseSection("verdict history", verdicts.length, ["verdict", "by", "when", "rationale"], rows),
-      );
-    }
+    const history = renderCveVerdictHistory(g);
+    if (history) wrap.appendChild(history);
     return wrap;
   }
 
@@ -17368,7 +17404,11 @@
             ),
           );
       }
-      if (g.status === "NeedsReview") box.appendChild(h("div", { class: "actions" }, cveDecideButtons(g)));
+      const vid = (g.vuln_ids || []).find((x) => ids.has(x));
+      if (vid && cveDecidable(g, vid)) {
+        const c = cveVerdictControls(g, vid);
+        box.appendChild(h("div", { class: "actions", title: c.title }, h("span", { class: "muted" }, `verdict on ${vid} here: `), c.nodes));
+      }
     }
     const ruling = (p.rulings || []).find((r) => ids.has(r.vuln_id));
     if (ruling) box.appendChild(renderCveRulings(source, [ruling]));
@@ -17824,18 +17864,48 @@
     );
   }
 
+  // The group's decision, as its vulnerabilities' verdicts add up; each
+  // is decided on its own row.
   function renderCveVerdictForm(g) {
-    let body;
-    if (g.status === "Rejected") {
-      body = h(
-        "p",
-        { class: "note" },
-        "rejected -- permanent for this version; only building a new upstream version starts a fresh group",
-      );
-    } else {
-      body = h("div", { class: "actions" }, cveDecideButtons(g));
-    }
+    const ids = g.vuln_ids || [];
+    const cur = cveCurrentVerdicts(g);
+    const done = ids.filter((v) => cur.has(v)).length;
+    const rejected = ids.filter((v) => (cur.get(v) || {}).status === "Rejected");
+    const body = h(
+      "p",
+      { class: "note" },
+      ids.length
+        ? `${done} of ${ids.length} vulnerabilities decided; decide or undo each on its row. ` +
+            (rejected.length ? `Rejected over ${rejected.join(", ")}: promotion is blocked until that is undone.` : done === ids.length ? "The group passes the gate." : "The group needs review until every one is decided.")
+        : "nothing blocks this group",
+    );
     return h("div", { class: "license-section" }, h("h3", null, "decision"), body);
+  }
+
+  // Every verdict row, per vulnerability and from before per-vulnerability
+  // review, newest first.
+  function renderCveVerdictHistory(g) {
+    const rows = [
+      ...(g.vuln_verdicts || []).map((v) => ({ ...v, what: v.vuln_id })),
+      ...(g.verdicts || []).map((v) => ({ ...v, what: "whole group (before per-CVE review)" })),
+    ].sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at)));
+    if (!rows.length) return null;
+    return licenseSection(
+      "verdict history",
+      rows.length,
+      ["verdict", "on", "by", "when", "rationale"],
+      rows.map((v) =>
+        h(
+          "tr",
+          null,
+          h("td", null, v.status === "Revoked" ? h("span", { class: "muted" }, "undone") : cveStatusBadge(v.status)),
+          h("td", { class: "mono" }, v.what),
+          h("td", { class: "muted" }, v.decided_by),
+          whenCell(v.decided_at),
+          clampTd(null, v.rationale || "--"),
+        ),
+      ),
+    );
   }
 
   async function viewLicenseCorpus() {
