@@ -4,8 +4,8 @@ use std::io::Read;
 
 use common::{Fixture, build};
 use elf_read::{
-    DebugLink, DynInfo, Error, build_id, dlopen_notes, dynamic_deps, gnu_debuglink, is_elf,
-    is_elf_file,
+    DebugLink, DynInfo, Error, build_id, dlopen_notes, dynamic_deps, dynamic_deps_file,
+    gnu_debuglink, is_elf, is_elf_file,
 };
 
 #[test]
@@ -555,4 +555,94 @@ fn dynamic_fixtures_round_trip_at_both_widths() {
         let bare = dynamic_deps(&build(None, &["libz.so.1"])).unwrap();
         assert_eq!((bare.soname, bare.needed), (None, vec!["libz.so.1".to_string()]));
     }
+}
+
+/// `bytes` as a file, and what `dynamic_deps_file` makes of it.
+fn deps_of_file(bytes: &[u8]) -> Result<DynInfo, Error> {
+    let mut f = tempfile::tempfile().unwrap();
+    std::io::Write::write_all(&mut f, bytes).unwrap();
+    dynamic_deps_file(&f)
+}
+
+/// The two readers agree: same answer, or the same kind of error.
+fn assert_same_verdict(bytes: &[u8], what: &str) {
+    match (dynamic_deps(bytes), deps_of_file(bytes)) {
+        (Ok(a), Ok(b)) => assert_eq!(a, b, "{what}"),
+        (Err(Error::NotElf), Err(Error::NotElf)) => {}
+        (Err(Error::Malformed(_)), Err(Error::Malformed(_))) => {}
+        (a, b) => panic!("{what}: in memory {a:?}, from the file {b:?}"),
+    }
+}
+
+#[test]
+fn dynamic_deps_file_answers_as_the_image_in_memory_does() {
+    let fixtures = [
+        Fixture {
+            soname: Some("libfoo.so.2"),
+            needed: &["libc.so.6", "libm.so.6"],
+            ..Fixture::default()
+        },
+        Fixture {
+            elf64: false,
+            soname: Some("libfoo.so.2"),
+            needed: &["libc.so.6"],
+            ..Fixture::default()
+        },
+        Fixture {
+            big_endian: true,
+            soname: Some("libbe.so.1"),
+            needed: &["libc.so.6"],
+            ..Fixture::default()
+        },
+        Fixture { elf64: false, big_endian: true, needed: &["libc.so.6"], ..Fixture::default() },
+        Fixture { dynamic: false, ..Fixture::default() },
+        Fixture::default(),
+        Fixture { needed: &["libc.so.6"], extra_dyn: &[(0x4, 0)], ..Fixture::default() },
+    ];
+    for (i, fx) in fixtures.iter().enumerate() {
+        let bytes = build(fx);
+        let deps = deps_of_file(&bytes).unwrap();
+        assert_eq!(deps, dynamic_deps(&bytes).unwrap(), "fixture {i}");
+    }
+    let first = deps_of_file(&build(&fixtures[0])).unwrap();
+    assert_eq!(first.needed, vec!["libc.so.6", "libm.so.6"]);
+}
+
+#[test]
+fn dynamic_deps_file_agrees_on_every_truncation_and_on_junk() {
+    let bytes = build(&Fixture {
+        soname: Some("libtrunc.so.1"),
+        needed: &["libc.so.6", "libm.so.6"],
+        ..Fixture::default()
+    });
+    for len in 0..=bytes.len() {
+        assert_same_verdict(&bytes[..len], &format!("first {len} byte(s)"));
+    }
+    assert_same_verdict(b"", "an empty file");
+    assert_same_verdict(b"#!/bin/sh\n", "a script");
+    assert_same_verdict(b"\x7fELF\x09junk", "an unknown class");
+    let out_of_range = build(&Fixture {
+        needed: &["libc.so.6"],
+        extra_dyn: &[(1, 0xffff)],
+        ..Fixture::default()
+    });
+    assert_same_verdict(&out_of_range, "a DT_NEEDED outside .dynstr");
+}
+
+#[test]
+fn dynamic_deps_file_does_not_need_the_bytes_past_what_it_reads() {
+    // A file as large as a browser's libxul: the image at its start, then a
+    // 256 MiB hole. The answer comes from the headers, `.dynamic` and
+    // `.dynstr` alone, so the length past them changes nothing.
+    let image = build(&Fixture {
+        soname: Some("libbig.so.1"),
+        needed: &["libc.so.6"],
+        ..Fixture::default()
+    });
+    let f = tempfile::tempfile().unwrap();
+    f.set_len(256 << 20).unwrap();
+    std::io::Write::write_all(&mut &f, &image).unwrap();
+    let deps = dynamic_deps_file(&f).unwrap();
+    assert_eq!(deps.soname.as_deref(), Some("libbig.so.1"));
+    assert_eq!(deps.needed, vec!["libc.so.6"]);
 }

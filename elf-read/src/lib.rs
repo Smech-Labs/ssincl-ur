@@ -45,6 +45,30 @@ pub fn dynamic_deps(data: &[u8]) -> Result<DynInfo, Error> {
     dispatch(data, DynamicDeps)
 }
 
+/// [`dynamic_deps`] of an open file, reading only the byte ranges the answer
+/// lives in -- the ELF and section headers, `.dynamic` and the names it
+/// points into `.dynstr` -- rather than the whole file. A shared library
+/// can run to hundreds of MiB (a browser's libxul, libLLVM); its dynamic
+/// section is a few KiB. Every verdict is the one [`dynamic_deps`] gives the
+/// same bytes in memory; a read error is `Error::Malformed`.
+pub fn dynamic_deps_file(file: &File) -> Result<DynInfo, Error> {
+    use object::ReadRef;
+    let unreadable = |what: &str| Error::Malformed(format!("cannot read the file's {what}"));
+    let cache = object::read::ReadCache::new(file);
+    let len = (&cache).len().map_err(|()| unreadable("length"))?;
+    let ident = (&cache).read_bytes_at(0, len.min(5)).map_err(|()| unreadable("ident"))?;
+    // The same verdicts as `dispatch` gives the same bytes in memory.
+    if !is_elf(ident) {
+        return Err(Error::NotElf);
+    }
+    match ident.get(4) {
+        Some(&elf::ELFCLASS32) => dynamic_deps_in::<elf::FileHeader32<Endianness>, _>(&cache),
+        Some(&elf::ELFCLASS64) => dynamic_deps_in::<elf::FileHeader64<Endianness>, _>(&cache),
+        Some(other) => Err(Error::Malformed(format!("unknown ELF class {other}"))),
+        None => Err(Error::Malformed("truncated ident".into())),
+    }
+}
+
 /// The GNU build-id note of an ELF image, raw bytes. `Ok(None)` for an ELF
 /// that carries no build-id note; non-ELF data is `Error::NotElf`.
 pub fn build_id(data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -100,32 +124,46 @@ impl Question for DynamicDeps {
     type Output = DynInfo;
 
     fn ask<H: FileHeader<Endian = Endianness>>(self, data: &[u8]) -> Result<DynInfo, Error> {
-        let header = H::parse(data).map_err(obj_err)?;
-        let endian = header.endian().map_err(obj_err)?;
-        let sections = header.sections(endian, data).map_err(obj_err)?;
-        let Some((entries, str_index)) = sections.dynamic(endian, data).map_err(obj_err)? else {
-            return Ok(DynInfo::default());
-        };
-        let strtab = sections.strings(endian, data, str_index).map_err(obj_err)?;
-        let mut out = DynInfo::default();
-        for entry in entries {
-            let tag: i64 = entry.d_tag(endian).into();
-            match tag {
-                elf::DT_NEEDED => {
-                    out.needed.push(dyn_str(strtab, "DT_NEEDED", entry.d_val(endian).into())?);
-                }
-                elf::DT_SONAME => {
-                    out.soname = Some(dyn_str(strtab, "DT_SONAME", entry.d_val(endian).into())?);
-                }
-                elf::DT_NULL => break,
-                _ => {}
-            }
-        }
-        Ok(out)
+        dynamic_deps_in::<H, _>(data)
     }
 }
 
-fn dyn_str(strtab: object::read::StringTable<'_>, tag: &str, val: u64) -> Result<String, Error> {
+/// DT_NEEDED and DT_SONAME through any [`object::ReadRef`]: a whole image in
+/// memory, or a [`object::read::ReadCache`] over a file that reads on demand.
+fn dynamic_deps_in<'d, H, R>(data: R) -> Result<DynInfo, Error>
+where
+    H: FileHeader<Endian = Endianness>,
+    R: object::ReadRef<'d>,
+{
+    let header = H::parse(data).map_err(obj_err)?;
+    let endian = header.endian().map_err(obj_err)?;
+    let sections = header.sections(endian, data).map_err(obj_err)?;
+    let Some((entries, str_index)) = sections.dynamic(endian, data).map_err(obj_err)? else {
+        return Ok(DynInfo::default());
+    };
+    let strtab = sections.strings(endian, data, str_index).map_err(obj_err)?;
+    let mut out = DynInfo::default();
+    for entry in entries {
+        let tag: i64 = entry.d_tag(endian).into();
+        match tag {
+            elf::DT_NEEDED => {
+                out.needed.push(dyn_str(strtab, "DT_NEEDED", entry.d_val(endian).into())?);
+            }
+            elf::DT_SONAME => {
+                out.soname = Some(dyn_str(strtab, "DT_SONAME", entry.d_val(endian).into())?);
+            }
+            elf::DT_NULL => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn dyn_str<'d, R: object::ReadRef<'d>>(
+    strtab: object::read::StringTable<'d, R>,
+    tag: &str,
+    val: u64,
+) -> Result<String, Error> {
     u32::try_from(val)
         .ok()
         .and_then(|off| strtab.get(off).ok())
