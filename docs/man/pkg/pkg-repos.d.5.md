@@ -96,6 +96,23 @@ Unknown keys are an error, not a warning.
     unknown keys are an error. An image ships the client and its config
     together, so in practice that order takes care of itself.
 
+`canonical_url` *=* `"URL"`
+:   Optional, `url` repositories only. The public URL the repository is
+    published at, when `url` is a mirror of it, such as a build host's LAN
+    copy. pkg-sbom(1) credits the repository's packages to it and points
+    provenance records under it; `url` stays where packages are fetched
+    from. Without it, a document names `url`, so a document made from a
+    mirror names the mirror.
+
+`supplier` *=* `"STRING"`
+:   Optional. The organisation that publishes the repository, such as
+    `"The Ur Project"`. pkg-sbom(1) names it as the supplier of every package
+    whose signing key the repository's root chain enrolled. Without it, the
+    supplier is named by URL alone.
+
+    A `pkg` older than `canonical_url` and `supplier` rejects a drop-in that
+    carries either, because unknown keys are an error.
+
 `provenance_only` *=* `true`|`false`
 :   Optional, default `false`. When `true`, pkg never loads the repository
     as part of the chain, whether it's enabled or not and even if it sits in

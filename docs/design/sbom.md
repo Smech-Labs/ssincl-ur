@@ -56,7 +56,7 @@ attestation DAG already pins:
 
 | Required element | Source in the Ur Project |
 |---|---|
-| supplier (producer) | the signing key in every component, and as SPDX `supplier` the URL of the repo whose root chain enrolled it, read offline: the pinned anchor, the roots saved before it, and the roots past it that this machine's last refresh walked and kept under `<state>/trust/`, each re-verified from the anchor and, at the rollback floor's version, against its recorded digest (`NOASSERTION` when none does, or when no refresh has seen the rotation yet); the upstream as `originator`, identified by `[meta] homepage` -- a held, certificate-backed domain is a stronger identity than a name string anyone can claim |
+| supplier (producer) | the signing key in every component, and the repo whose root chain enrolled it, read offline: the pinned anchor, the roots saved before it, and the roots past it that this machine's last refresh walked and kept under `<state>/trust/`, each re-verified from the anchor and, at the rollback floor's version, against its recorded digest (`NOASSERTION` when none does, or when no refresh has seen the rotation yet). That repo is named by its config's `supplier` (the organisation, e.g. `The Ur Project`) and `canonical_url` (the public URL it is published at), never by the URL it was fetched from: a compose fetches from a mirror, and a mirror is not a producer. SPDX `supplier` is `Organization: <supplier>`, CycloneDX `supplier` carries `name` and `url`; a repo with no `supplier` is credited by URL alone, and one with no `canonical_url` by its fetch `url`, which `pkg compose` warns about; the upstream as `originator`, identified by `[meta] homepage` -- a held, certificate-backed domain is a stronger identity than a name string anyone can claim |
 | component name, version | `pkg-meta` N-V-R plus subpkg |
 | other unique identifiers | the `pkg:` PURL (namespace TBD) and the payload sha256 |
 | dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |
@@ -246,7 +246,8 @@ Only the record is checked -- blob hash, round-trip, signature by the
 package's own key, and output binding to the exact payload -- not the
 reproduction-completeness walk, which would make a whole-system document
 cost minutes per package. SPDX carries it as an `OTHER` / `ur-provenance`
-external reference (the record URL, or `sha256:<hex>` for a local repo);
+external reference (the record URL under the repo's `canonical_url`, else
+its fetch `url`, or `sha256:<hex>` for a local repo);
 CycloneDX as an `attestation` external reference with the record hash, and
 the hash again as `ur:provenance-sha256`. A record that does not fetch or
 verify leaves its component without pointer or builder, counted in a

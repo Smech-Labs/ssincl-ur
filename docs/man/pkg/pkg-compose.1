@@ -198,6 +198,11 @@ absent \f[CR][[repos]]\f[R] leaves the command line's configuration alone\.
 Relative \f[CR]path\f[R] and \f[CR]trust_key_file\f[R] values resolve against the descriptor's
 own directory\. A composition, its repositories and its keys move as one unit\.
 .PP
+An entry takes the \f[CR]canonical_url\f[R] and \f[CR]supplier\f[R] keys of pkg\-repos\.d(5)\. A
+descriptor that fetches from a mirror sets \f[CR]canonical_url\f[R] to the public URL,
+so the SBOMs written beside the artifact credit the publisher rather than the
+mirror\. With \f[CR]\-\-sbom\f[R], a \f[CR]url\f[R] entry without one is warned about\.
+.PP
 You can also name a repository instead of describing it\. \f[CR]repos = ["Dev"]\f[R]
 takes the repository called \f[I]Dev\f[R] from \f[CR]\-\-repos\-dir\f[R], plus every repository it
 consumes, transitively\. A name that isn't configured is refused\. Strings and

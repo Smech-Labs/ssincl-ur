@@ -71,8 +71,13 @@ it requires a soname, or a package, that the other provides\. SPDX
 Two of them, because there are two\. Whoever built and signed the package
 is its supplier, and that's identified by the key that signed it, not by
 a name\. The key is in every component: an SPDX \f[CR]comment\f[R] of \f[CR]signed by ed25519 key \f[R]\f[I]hex\f[R], a CycloneDX \f[CR]ur:signer\f[R] property\. The supplier is
-the repository whose root chain enrolled that key, named by its URL:
-SPDX \f[CR]supplier\f[R] (\f[CR]Organization: \f[R]\f[I]url\f[R]), CycloneDX \f[CR]supplier\.url\f[R]\. A key
+the repository whose root chain enrolled that key, named by the
+\f[CR]supplier\f[R] and \f[CR]canonical_url\f[R] of its pkg\-repos\.d(5) config: SPDX
+\f[CR]supplier\f[R] (\f[CR]Organization: \f[R]\f[I]supplier\f[R], with the URL in the \f[CR]comment\f[R]),
+CycloneDX \f[CR]supplier\.name\f[R] and \f[CR]supplier\.url\f[R]\. A repository with no
+\f[CR]supplier\f[R] is named by URL alone (\f[CR]Organization: \f[R]\f[I]url\f[R]), and one with
+no \f[CR]canonical_url\f[R] by the URL it's fetched from, which is a mirror's
+when it's fetched from a mirror\. A key
 no configured repository vouches for, say one from a \f[CR]pkg build\f[R] of your
 own, gets \f[CR]NOASSERTION\f[R]\. That's read from the root anchors in
 pkg\-repos\.d(5), the roots saved beside them, and the newer roots the
@@ -103,9 +108,9 @@ related to each component it built by \f[CR]BUILD_TOOL_OF\f[R]; CycloneDX gets
 \f[B]\f[CB]Provenance\f[B]\f[R]
 With \f[CR]\-\-provenance\f[R], a pointer from each component to the signed record
 of the build that made it, the record a rebuild starts from (see
-pkg\-provenance(1))\. SPDX carries it as an \f[CR]ur\-provenance\f[R] external
-reference, CycloneDX as an \f[CR]attestation\f[R] external reference with the
-record's SHA\-256\. That's the part no SBOM format can express on its own:
+pkg\-provenance(1)), at the repository's \f[CR]canonical_url\f[R] when it has
+one\. SPDX carries it as an \f[CR]ur\-provenance\f[R] external reference, CycloneDX
+as an \f[CR]attestation\f[R] external reference with the record's SHA\-256\. That's the part no SBOM format can express on its own:
 follow it, and you can reproduce the component offline\.
 .TP
 \f[B]\f[CB]Version\f[B]\f[R]

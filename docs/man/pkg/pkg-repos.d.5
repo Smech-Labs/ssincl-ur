@@ -95,6 +95,23 @@ A \f[CR]pkg\f[R] older than this key rejects any drop\-in that carries it, becau
 unknown keys are an error\. An image ships the client and its config
 together, so in practice that order takes care of itself\.
 .TP
+\f[B]\f[CB]canonical_url\f[B] \f[BI]=\f[B] \f[CB]"URL"\f[B]\f[R]
+Optional, \f[CR]url\f[R] repositories only\. The public URL the repository is
+published at, when \f[CR]url\f[R] is a mirror of it, such as a build host's LAN
+copy\. pkg\-sbom(1) credits the repository's packages to it and points
+provenance records under it; \f[CR]url\f[R] stays where packages are fetched
+from\. Without it, a document names \f[CR]url\f[R], so a document made from a
+mirror names the mirror\.
+.TP
+\f[B]\f[CB]supplier\f[B] \f[BI]=\f[B] \f[CB]"STRING"\f[B]\f[R]
+Optional\. The organisation that publishes the repository, such as
+\f[CR]"The Ur Project"\f[R]\. pkg\-sbom(1) names it as the supplier of every package
+whose signing key the repository's root chain enrolled\. Without it, the
+supplier is named by URL alone\.
+.IP
+A \f[CR]pkg\f[R] older than \f[CR]canonical_url\f[R] and \f[CR]supplier\f[R] rejects a drop\-in that
+carries either, because unknown keys are an error\.
+.TP
 \f[B]\f[CB]provenance_only\f[B] \f[BI]=\f[B] \f[CB]true\f[B]|\f[CB]false\f[B]\f[R]
 Optional, default \f[CR]false\f[R]\. When \f[CR]true\f[R], pkg never loads the repository
 as part of the chain, whether it's enabled or not and even if it sits in

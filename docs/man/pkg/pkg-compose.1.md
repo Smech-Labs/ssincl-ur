@@ -182,6 +182,11 @@ absent `[[repos]]` leaves the command line's configuration alone.
 Relative `path` and `trust_key_file` values resolve against the descriptor's
 own directory. A composition, its repositories and its keys move as one unit.
 
+An entry takes the `canonical_url` and `supplier` keys of pkg-repos.d(5). A
+descriptor that fetches from a mirror sets `canonical_url` to the public URL,
+so the SBOMs written beside the artifact credit the publisher rather than the
+mirror. With `--sbom`, a `url` entry without one is warned about.
+
 You can also name a repository instead of describing it. `repos = ["Dev"]`
 takes the repository called *Dev* from `--repos-dir`, plus every repository it
 consumes, transitively. A name that isn't configured is refused. Strings and

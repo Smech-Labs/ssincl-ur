@@ -73,8 +73,13 @@ the image and its signature.
     is its supplier, and that's identified by the key that signed it, not by
     a name. The key is in every component: an SPDX `comment` of `signed by
     ed25519 key `*hex*, a CycloneDX `ur:signer` property. The supplier is
-    the repository whose root chain enrolled that key, named by its URL:
-    SPDX `supplier` (`Organization: `*url*), CycloneDX `supplier.url`. A key
+    the repository whose root chain enrolled that key, named by the
+    `supplier` and `canonical_url` of its pkg-repos.d(5) config: SPDX
+    `supplier` (`Organization: `*supplier*, with the URL in the `comment`),
+    CycloneDX `supplier.name` and `supplier.url`. A repository with no
+    `supplier` is named by URL alone (`Organization: `*url*), and one with
+    no `canonical_url` by the URL it's fetched from, which is a mirror's
+    when it's fetched from a mirror. A key
     no configured repository vouches for, say one from a `pkg build` of your
     own, gets `NOASSERTION`. That's read from the root anchors in
     pkg-repos.d(5), the roots saved beside them, and the newer roots the
@@ -105,9 +110,9 @@ the image and its signature.
 `Provenance`
 :   With `--provenance`, a pointer from each component to the signed record
     of the build that made it, the record a rebuild starts from (see
-    pkg-provenance(1)). SPDX carries it as an `ur-provenance` external
-    reference, CycloneDX as an `attestation` external reference with the
-    record's SHA-256. That's the part no SBOM format can express on its own:
+    pkg-provenance(1)), at the repository's `canonical_url` when it has
+    one. SPDX carries it as an `ur-provenance` external reference, CycloneDX
+    as an `attestation` external reference with the record's SHA-256. That's the part no SBOM format can express on its own:
     follow it, and you can reproduce the component offline.
 
 `Version`
