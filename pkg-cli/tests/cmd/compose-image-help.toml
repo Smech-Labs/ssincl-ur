@@ -87,6 +87,9 @@ Options:
       --sbom-provenance
           Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
 
+      --sbom-date <EPOCH>
+          Date the SBOMs at this time, in seconds since the epoch, in place of SOURCE_DATE_EPOCH. Only the documents take it, not the artifact: pass a time that depends only on the inputs, such as when the release was cut.
+
       --tuf-root <TUF_ROOT>
           Path to a TUF 1.root.json file holding the operator's trust anchor for the correspondingly-positioned --repo-url. Required once per --repo-url used for manifest discovery. The root must be obtained out-of-band (with the installer, on a USB stick, baked into a release image -- not over the same URL the metadata lives at).
 

@@ -104,7 +104,7 @@ pub fn render(doc: &Document) -> String {
             "component": {
                 "type": doc.subject.cdx_type(),
                 "bom-ref": subject_ref,
-                "name": doc.name,
+                "name": doc.subject_name(),
             },
             "properties": [
                 { "name": "ur:generation", "value": doc.generation.describe() },
@@ -115,11 +115,23 @@ pub fn render(doc: &Document) -> String {
         "components": components,
         "dependencies": dependencies,
     });
-    if let Some(a) = doc.author_id() {
-        root["metadata"]
-            .as_object_mut()
-            .expect("object")
-            .insert("authors".into(), json!([{ "name": a }]));
+    let meta = root["metadata"].as_object_mut().expect("object");
+    if let Some(a) = doc.author_name() {
+        meta.insert("authors".into(), json!([{ "name": a }]));
+    }
+    if let Some(s) = &doc.supplier {
+        meta.insert("supplier".into(), json!({ "name": s }));
+        meta["component"]["supplier"] = json!({ "name": s });
+    }
+    if let Some(r) = &doc.release {
+        meta["component"]["version"] = json!(r);
+    }
+    let props = meta["properties"].as_array_mut().expect("array");
+    if doc.title.is_some() {
+        props.push(json!({ "name": "ur:artifact", "value": doc.name }));
+    }
+    if let Some(k) = doc.signing_key() {
+        props.push(json!({ "name": "ur:signing-key", "value": k }));
     }
     serde_json::to_string_pretty(&root).expect("json")
 }

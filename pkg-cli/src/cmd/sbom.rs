@@ -152,10 +152,13 @@ pub fn emit_sidecars(
             // it, so there is no wall-clock fallback: an unset
             // SOURCE_DATE_EPOCH means the epoch, as it does for every other
             // timestamp a compose pins.
-            sbom_core::source_date_epoch().unwrap_or(0),
+            reports.sbom_date.or_else(sbom_core::source_date_epoch).unwrap_or(0),
             reports.sbom_version,
         );
         doc.author = key.as_ref().map(|k| pkg_sign::encode_pubkey(&k.public_key()));
+        doc.title = reports.sbom_subject.title.clone();
+        doc.release = reports.sbom_subject.release.clone();
+        doc.supplier = reports.sbom_subject.supplier.clone();
         verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
         for f in &formats {
             let path = beside(artifact, f.extension());
@@ -251,6 +254,9 @@ fn document(
         generation: Generation::FromManifests,
         version,
         author: None,
+        title: None,
+        release: None,
+        supplier: None,
         components,
     };
     doc.canonicalize();

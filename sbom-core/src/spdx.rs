@@ -10,15 +10,21 @@ pub fn render(doc: &Document) -> String {
     let mut packages: Vec<Value> = Vec::with_capacity(doc.components.len() + 1);
     let mut relationships: Vec<Value> = Vec::new();
 
-    packages.push(json!({
+    let mut subject = json!({
         "SPDXID": SUBJECT_ID,
-        "name": doc.name,
-        // SPDX 2.3 has no document version; the subject's revision is the SBOM's.
-        "versionInfo": doc.version.map_or_else(|| "NOASSERTION".to_string(), |v| v.to_string()),
+        "name": doc.subject_name(),
+        // SPDX 2.3 has no document version; a subject with no release carries the SBOM's.
+        "versionInfo": doc
+            .release
+            .clone()
+            .or_else(|| doc.version.map(|v| v.to_string()))
+            .unwrap_or_else(|| "NOASSERTION".to_string()),
         "downloadLocation": "NOASSERTION",
         "filesAnalyzed": false,
-        // Nothing here establishes who assembled this system or image.
-        "supplier": "NOASSERTION",
+        "supplier": doc
+            .supplier
+            .as_ref()
+            .map_or_else(|| "NOASSERTION".to_string(), |s| format!("Organization: {s}")),
         "licenseConcluded": "NOASSERTION",
         "licenseDeclared": "NOASSERTION",
         "copyrightText": "NOASSERTION",
@@ -27,7 +33,11 @@ pub fn render(doc: &Document) -> String {
              which are enumerated rather than reduced to one expression",
             doc.subject.kind()
         ),
-    }));
+    });
+    if doc.title.is_some() {
+        subject.as_object_mut().expect("object").insert("packageFileName".into(), json!(doc.name));
+    }
+    packages.push(subject);
     relationships.push(json!({
         "spdxElementId": "SPDXRef-DOCUMENT",
         "relationshipType": "DESCRIBES",
@@ -157,7 +167,7 @@ pub fn render(doc: &Document) -> String {
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
-        "name": doc.name,
+        "name": doc.subject_name(),
         "documentNamespace": format!(
             "https://ur.foo-projects.org/spdx/{}/{}",
             doc.subject.kind(),
@@ -166,7 +176,7 @@ pub fn render(doc: &Document) -> String {
         "creationInfo": {
             "created": crate::rfc3339(doc.created),
             "creators": std::iter::once(format!("Tool: {}-{}", doc.tool.name, doc.tool.version))
-                .chain(doc.author_id().map(|a| format!("Organization: {a}")))
+                .chain(doc.author_name().map(|a| format!("Organization: {a}")))
                 .collect::<Vec<_>>(),
             "comment": creation_comment(doc),
         },
@@ -182,11 +192,14 @@ pub fn render(doc: &Document) -> String {
 }
 
 fn creation_comment(doc: &Document) -> String {
-    let g = format!("generation context: {}", doc.generation.describe());
-    match doc.version {
-        Some(v) => format!("{g}; sbom version: {v}"),
-        None => g,
+    let mut c = format!("generation context: {}", doc.generation.describe());
+    if let Some(v) = doc.version {
+        c.push_str(&format!("; sbom version: {v}"));
     }
+    if let Some(k) = doc.signing_key() {
+        c.push_str(&format!("; signed by {k}"));
+    }
+    c
 }
 
 #[cfg(test)]

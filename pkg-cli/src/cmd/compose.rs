@@ -849,7 +849,7 @@ fn print_closure(c: &pkg_resolve::Closure, ctx: &Ctx, output: &Path) -> Result<(
 /// dispatches rather than requiring a subcommand. The point is repeatability:
 /// the same file produces the same artifact, reviewable in git, instead of a
 /// command line someone has to retype correctly.
-pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), Error> {
+pub fn from_composition(ctx: &Ctx, mut args: crate::cli::ComposeArgs) -> Result<(), Error> {
     use crate::common::composition_toml::{default_output, CompositionToml, Kind};
 
     let Some(path) = args.composition.as_deref() else {
@@ -960,6 +960,7 @@ pub fn from_composition(ctx: &Ctx, args: crate::cli::ComposeArgs) -> Result<(), 
         );
     }
 
+    args.reports.sbom_subject = doc.meta.sbom_subject();
     let inputs = ComposeInputs {
         closure,
         trust_key,

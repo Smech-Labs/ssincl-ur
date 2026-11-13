@@ -247,6 +247,13 @@ pub struct Document {
     /// The hex Ed25519 key the document is signed with, which is who wrote
     /// it; `None` for an unsigned document, which then names only its tool.
     pub author: Option<String>,
+    /// What the subject is placed on the market as (`Sandcastle live-usb`);
+    /// `name` is then its file name. `None` names the subject by `name`.
+    pub title: Option<String>,
+    /// The subject's release label (`2026.11.3`), an emitted fact unlike `version`.
+    pub release: Option<String>,
+    /// The organisation that supplies the subject and authors the document.
+    pub supplier: Option<String>,
     pub components: Vec<Component>,
 }
 
@@ -254,6 +261,21 @@ impl Document {
     /// The author as both formats state it: an identity a key proves.
     pub(crate) fn author_id(&self) -> Option<String> {
         self.author.as_ref().map(|k| format!("ed25519:{k}"))
+    }
+
+    /// Who the document names as its author: the supplier by name when there
+    /// is one, with the key beside it as [`Self::author_id`], else the key.
+    pub(crate) fn author_name(&self) -> Option<String> {
+        self.supplier.clone().or_else(|| self.author_id())
+    }
+
+    /// The key proving a named author, which [`Self::author_name`] then does not carry.
+    pub(crate) fn signing_key(&self) -> Option<String> {
+        self.supplier.as_ref().and(self.author_id())
+    }
+
+    pub(crate) fn subject_name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
     }
 }
 
@@ -347,6 +369,9 @@ impl Document {
             &self.tool.name,
             self.generation.describe(),
             self.author.as_deref().unwrap_or(""),
+            self.title.as_deref().unwrap_or(""),
+            self.release.as_deref().unwrap_or(""),
+            self.supplier.as_deref().unwrap_or(""),
         ] {
             frame(&mut buf, f.as_bytes());
         }
@@ -461,6 +486,9 @@ mod tests {
             generation: Generation::FromManifests,
             version: None,
             author: None,
+            title: None,
+            release: None,
+            supplier: None,
             components,
         }
     }
@@ -611,6 +639,11 @@ mod tests {
             |d| d.name = "other".into(),
             |d| d.tool.name = "compose".into(),
             |d| d.subject = Subject::Composition { kind: "oci".into() },
+            |d| d.title = Some("Example live".into()),
+            |d| d.release = Some("2026.11.3".into()),
+            |d| d.supplier = Some("The Example Project".into()),
+            |d| d.components[0].supplier = Some("https://example.org/r".into()),
+            |d| d.components[0].supplier_name = Some("The Example Project".into()),
         ];
         for (i, edit) in edits.iter().enumerate() {
             let mut d = pair();

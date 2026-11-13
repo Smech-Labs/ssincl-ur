@@ -42,6 +42,9 @@ fn doc() -> Document {
         generation: Generation::FromManifests,
         version: None,
         author: None,
+        title: None,
+        release: None,
+        supplier: None,
         components: vec![
             openssl,
             component("tzdata", "data", "LicenseRef-public-domain"),
@@ -294,6 +297,10 @@ fn five_canonical() -> Document {
     let mut d = five();
     d.components[1].description = "time zone data".into();
     d.components[1].homepage = "https://example.invalid/tz".into();
+    d.title = Some("Example test-image".into());
+    d.release = Some("2026.11.3".into());
+    d.supplier = Some("The Example Project".into());
+    d.author = Some("5e".repeat(32));
     d.canonicalize();
     d
 }

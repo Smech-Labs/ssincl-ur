@@ -72,6 +72,22 @@ pub struct CompositionMeta {
     pub arch: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// The product line the artifact is released as, such as `Sandcastle`.
+    #[serde(default)]
+    pub product: Option<String>,
+    /// The organisation that supplies the artifact and authors its SBOMs.
+    #[serde(default)]
+    pub supplier: Option<String>,
+}
+
+impl CompositionMeta {
+    pub fn sbom_subject(&self) -> crate::cli::SbomSubject {
+        crate::cli::SbomSubject {
+            title: self.product.as_ref().map(|p| format!("{p} {}", self.name)),
+            release: self.version.clone(),
+            supplier: self.supplier.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -462,6 +478,11 @@ impl CompositionToml {
 
     fn validate(&self, path: &Path) -> Result<(), Error> {
         let where_ = path.display();
+        for (key, v) in [("product", &self.meta.product), ("supplier", &self.meta.supplier)] {
+            if v.as_ref().is_some_and(|v| v.trim().is_empty()) {
+                return Err(Error::InvalidArg(format!("{where_}: [composition].{key} is empty")));
+            }
+        }
 
         // The backend table has to match the kind, or everything the author
         // wrote in the wrong table is silently ignored.

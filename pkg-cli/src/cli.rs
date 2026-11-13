@@ -1416,6 +1416,29 @@ pub struct ArtifactReports {
                 Fetched from the repos the closure came from."
     )]
     pub sbom_provenance: bool,
+    #[arg(
+        long = "sbom-date",
+        value_name = "EPOCH",
+        requires = "sbom",
+        value_parser = clap::value_parser!(i64).range(0..),
+        help = "Date the SBOMs at this time, in seconds since the epoch, in \
+                place of SOURCE_DATE_EPOCH. Only the documents take it, not \
+                the artifact: pass a time that depends only on the inputs, \
+                such as when the release was cut."
+    )]
+    pub sbom_date: Option<i64>,
+    /// What a descriptor says the subject is; no flag sets it.
+    #[arg(skip)]
+    pub sbom_subject: SbomSubject,
+}
+
+/// A composition's identity as its SBOMs state it.
+#[derive(Debug, Clone, Default)]
+pub struct SbomSubject {
+    /// `<product> <composition name>`, when the descriptor names a product.
+    pub title: Option<String>,
+    pub release: Option<String>,
+    pub supplier: Option<String>,
 }
 
 /// What a per-backend compose is built from.

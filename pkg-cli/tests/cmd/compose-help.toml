@@ -103,6 +103,9 @@ Options:
       --sbom-provenance
           Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
 
+      --sbom-date <EPOCH>
+          Date the SBOMs at this time, in seconds since the epoch, in place of SOURCE_DATE_EPOCH. Only the documents take it, not the artifact: pass a time that depends only on the inputs, such as when the release was cut.
+
   -h, --help
           Print help (see a summary with '-h')
 

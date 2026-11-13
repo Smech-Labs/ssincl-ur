@@ -58,9 +58,10 @@ fn document() -> impl Strategy<Value = Document> {
                 text(),
                 any::<bool>(),
                 any::<Option<u64>>(),
+                (prop::option::of(text()), prop::option::of(text()), prop::option::of(text())),
             )
         })
-        .prop_map(|(components, name, created, kind, installed, version)| Document {
+        .prop_map(|(components, name, created, kind, installed, version, (title, release, supplier))| Document {
             subject: if installed { Subject::InstalledSystem } else { Subject::Composition { kind } },
             name,
             created,
@@ -68,6 +69,9 @@ fn document() -> impl Strategy<Value = Document> {
             generation: Generation::FromManifests,
             version,
             author: None,
+            title,
+            release,
+            supplier,
             components,
         })
 }

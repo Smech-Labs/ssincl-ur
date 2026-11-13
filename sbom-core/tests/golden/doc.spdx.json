@@ -1,14 +1,15 @@
 {
   "SPDXID": "SPDXRef-DOCUMENT",
   "creationInfo": {
-    "comment": "generation context: projected from the signed pkg-meta manifests of exactly this set; no component was inferred by scanning the produced artifact",
+    "comment": "generation context: projected from the signed pkg-meta manifests of exactly this set; no component was inferred by scanning the produced artifact; signed by ed25519:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
     "created": "2023-11-14T22:13:20Z",
     "creators": [
-      "Tool: pkg-0.0.38"
+      "Tool: pkg-0.0.38",
+      "Organization: The Example Project"
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/6105b950357a1a950a081495c72e09d7e5f1b6ed908eab0b433fd9290986cad5",
+  "documentNamespace": "https://ur.foo-projects.org/spdx/slice/a32103c4f8b31cdb00d68f98ed30a8bcac5ec74350ce145a9d953ef330e102c2",
   "hasExtractedLicensingInfos": [
     {
       "comment": "declared by the recipe as a custom licence; the build matched no licence file, so no text is available to extract",
@@ -16,7 +17,7 @@
       "licenseId": "LicenseRef-public-domain"
     }
   ],
-  "name": "test-image",
+  "name": "Example test-image",
   "packages": [
     {
       "SPDXID": "SPDXRef-Subject",
@@ -26,9 +27,10 @@
       "filesAnalyzed": false,
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "NOASSERTION",
-      "name": "test-image",
-      "supplier": "NOASSERTION",
-      "versionInfo": "NOASSERTION"
+      "name": "Example test-image",
+      "packageFileName": "test-image",
+      "supplier": "Organization: The Example Project",
+      "versionInfo": "2026.11.3"
     },
     {
       "SPDXID": "SPDXRef-Package-acl-lib-3.5.7-4-x86-64-4550280a6684",

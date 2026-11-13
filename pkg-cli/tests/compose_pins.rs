@@ -148,3 +148,47 @@ fn an_output_in_a_directory_that_does_not_exist_yet_is_written() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(out_path.is_file());
 }
+
+/// A descriptor's product, supplier and version name the SBOM's subject and
+/// author; `--sbom-date` dates the documents, and only them.
+#[test]
+fn the_descriptor_names_what_its_sboms_describe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, _, key) = fixture(tmp.path(), false);
+    std::fs::write(
+        &desc,
+        DESCRIPTOR.replace(
+            "type = \"pins\"\n",
+            "type = \"pins\"\nversion = \"2026.11.3\"\nproduct = \"Example\"\nsupplier = \"The Example Project\"\n",
+        ),
+    )
+    .unwrap();
+    let out = compose(tmp.path(), &desc, &key, &["--sbom=spdx,cyclonedx", "--sbom-date=1762992000"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let read = |ext: &str| -> serde_json::Value {
+        let p = tmp.path().join(format!("baremetal.pins.toml.{ext}"));
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let spdx = read("spdx.json");
+    assert_eq!(spdx["creationInfo"]["created"], "2025-11-13T00:00:00Z");
+    assert!(spdx["creationInfo"]["creators"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("Organization: The Example Project")));
+    let subject = &spdx["packages"][0];
+    assert_eq!(subject["name"], "Example baremetal");
+    assert_eq!(subject["packageFileName"], "baremetal.pins.toml");
+    assert_eq!(subject["versionInfo"], "2026.11.3");
+    assert_eq!(subject["supplier"], "Organization: The Example Project");
+    let cdx = read("cdx.json");
+    assert_eq!(cdx["metadata"]["timestamp"], "2025-11-13T00:00:00Z");
+    assert_eq!(cdx["metadata"]["component"]["name"], "Example baremetal");
+    assert_eq!(cdx["metadata"]["component"]["version"], "2026.11.3");
+    assert_eq!(cdx["metadata"]["supplier"]["name"], "The Example Project");
+    assert_eq!(cdx["metadata"]["authors"][0]["name"], "The Example Project");
+
+    std::fs::write(&desc, DESCRIPTOR.replace("type = \"pins\"\n", "type = \"pins\"\nproduct = \" \"\n")).unwrap();
+    let out = compose(tmp.path(), &desc, &key, &["--sbom=spdx"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("[composition].product is empty"));
+}
