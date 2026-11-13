@@ -108,7 +108,7 @@ function makeWindow() {
   const document = new Document();
   const main = document.createElement("main");
   main.id = "main";
-  for (const id of ["fpbox", "convbox", "slotbox", "tokenbox", "diskfree"]) {
+  for (const id of ["convbox", "slotbox", "tokenbox", "diskfree"]) {
     const s = document.createElement("span");
     s.id = id;
     document.body.appendChild(s);

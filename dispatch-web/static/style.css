@@ -131,26 +131,6 @@ header .slotbox .slot-run { color: var(--ok); }
 header .slotbox .slot-queue { color: var(--warn); }
 header .slotbox .slot-free { color: #bbb; }
 header .slotbox .slot-count { color: var(--fg); }
-header .fpbox { display: inline-flex; }
-header .fpbox .fp-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4em;
-  font-family: var(--mono);
-  font-size: 0.85em;
-  color: var(--fg-mute);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 0.2em 0.5em;
-  text-decoration: none;
-}
-header .fpbox .fp-chip:hover { border-color: var(--fg-mute); text-decoration: none; }
-header .fpbox .fp-dot { line-height: 1; }
-header .fpbox .fp-pass { border-color: var(--ok); }
-header .fpbox .fp-pass .fp-dot, header .fpbox .fp-pass .fp-text { color: var(--ok); }
-header .fpbox .fp-fail { border-color: var(--fail); }
-header .fpbox .fp-fail .fp-dot, header .fpbox .fp-fail .fp-text { color: var(--fail); }
-header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 
 /* Action list: the panel and its tab are one unit pinned to the left
    edge. Closed, the unit is slid left by the panel's width so only the

@@ -24005,79 +24005,6 @@
     }
   }
 
-  // Header self-hosting badge: the glanceable peer of the convergence
-  // badge. Convergence proves a stage is *built*; the fixed point proves
-  // the distro is *self-hosting* (stage1 == stage2). Reads the same
-  // /local/stages projection the stages tab renders, so the badge and
-  // the banner never disagree. Hidden when stages aren't configured
-  // (404); shown grey ("--") when configured but no round has attested
-  // yet. Click jumps to the stages tab.
-  async function updateFixedPointBadge() {
-    const el = document.getElementById("fpbox");
-    if (!el) return;
-    try {
-      const data = await localOrNull("/local/stages");
-      if (!data) {
-        el.hidden = true;
-        return;
-      }
-      const fp = data.fixed_point;
-      clear(el);
-      let cls, dot, text, title;
-      if (!fp) {
-        cls = "fp-unknown";
-        dot = "\u25CB";
-        text = "fixed-point --";
-        title = "no bootstrap round has produced a fixed-point attestation yet";
-      } else if (fp.status === "pass") {
-        cls = "fp-pass";
-        dot = "\u25CF";
-        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
-        title =
-          `self-hosting: buildroot triple-double fixed point over ${fp.recipes_total} targets` +
-          (fp.stage1_repo && fp.stage2_repo
-            ? ` -- ${fp.stage1_repo} == ${fp.stage2_repo}, blessed ${fp.witness_repo}`
-            : "") +
-          (fp.round_id ? ` -- round ${fp.round_id}` : "") +
-          (fp.finished_at ? ` (${fp.finished_at})` : "");
-      } else if (fp.status === "unverified") {
-        cls = "fp-unknown";
-        dot = "\u25CB";
-        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}?`;
-        title =
-          "every target matched, but the record names no two distinct repos it proved equal " +
-          "(a pre-verifier record) -- not a proof of self-hosting" +
-          (fp.round_id ? ` -- round ${fp.round_id}` : "");
-      } else if (fp.status === "fail") {
-        cls = "fp-fail";
-        dot = "\u25CF";
-        text = `fixed-point ${fp.recipes_pass}/${fp.recipes_total}`;
-        title =
-          `NOT self-hosting: ${fp.recipes_fail} target(s) diverged` +
-          (fp.stage1_repo && fp.stage2_repo
-            ? ` -- ${fp.stage1_repo} vs ${fp.stage2_repo}`
-            : "") +
-          (fp.finished_at ? ` (${fp.finished_at})` : "");
-      } else {
-        cls = "fp-unknown";
-        dot = "\u25CB";
-        text = "fixed-point ?";
-        title = "fixed-point status unknown";
-      }
-      const chip = h(
-        "a",
-        { class: `fp-chip ${cls}`, href: "#/topology?tab=stages", title },
-        h("span", { class: "fp-dot" }, dot),
-        h("span", { class: "fp-text" }, text),
-      );
-      chip.setAttribute("aria-label", title);
-      el.appendChild(chip);
-      el.hidden = false;
-    } catch (_e) {
-      el.hidden = true;
-    }
-  }
-
   // -- Action list ---------------------------------------------------
 
   // A pull-out panel on the left edge: one line per kind of thing that
@@ -24280,13 +24207,6 @@
     ];
   }
 
-  async function actFixedPoint() {
-    const d = await localOrNull("/local/stages");
-    const fp = d && d.fixed_point;
-    const n = fp && fp.status === "fail" ? fp.recipes_fail || 1 : 0;
-    return [actItem("red", n, "fixed-point divergence", "fixed-point divergences", "#/topology?tab=stages")];
-  }
-
   async function actUpstreams() {
     const d = await localData("/local/upstreams");
     const rows = d.upstreams || [];
@@ -24376,7 +24296,6 @@
       ["infrastructure jobs", actInfraJobs()],
       ["disk", actDisk()],
       ["compositions", actCompositions()],
-      ["fixed point", actFixedPoint()],
       ["upstreams", actUpstreams()],
       ["cve", actCve(gatesP)],
       ["cve identities", actIdentities(gatesP)],
@@ -24861,8 +24780,6 @@
     setInterval(updateSlots, 15000);
     updateConvergeBadge();
     setInterval(updateConvergeBadge, 120000);
-    updateFixedPointBadge();
-    setInterval(updateFixedPointBadge, 120000);
     document.body.appendChild(buildActionPanel());
     actPlace();
     window.addEventListener("resize", actPlace);
