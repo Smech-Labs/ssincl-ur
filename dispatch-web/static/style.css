@@ -3096,3 +3096,5 @@ a.host-chip:hover { text-decoration: none; filter: brightness(1.2); }
   background: color-mix(in srgb, currentColor 16%, transparent);
 }
 .cve-tier-unversioned, .cve-stmt-unknown { font-style: italic; }
+.plan-approvals { margin: 0.4em 0 1em; }
+.plan-approvals p { margin: 0.3em 0; }

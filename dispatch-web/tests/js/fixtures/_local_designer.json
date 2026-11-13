@@ -542,6 +542,32 @@
    "targets": 4880,
    "pending_proposals": 3,
    "open_blocks": 2
-  }
+  },
+  "plans": [
+   {
+    "plan_id": "rustplan:00aa11bb22cc33dd",
+    "closure_name": "base-bumps",
+    "roots": [
+     "openssl"
+    ],
+    "members": [
+     {
+      "target_id": "01M4KGDR5A4PWHYM3HTTTN4CBM",
+      "name": "openssl",
+      "state": "proposed"
+     },
+     {
+      "target_id": "01M4PLANMEMBER00000000000B",
+      "name": "rust-ring",
+      "state": "building"
+     },
+     {
+      "target_id": "01M4PLANMEMBER00000000000A",
+      "name": "rust-cc",
+      "state": "accepted"
+     }
+    ]
+   }
+  ]
  }
 }

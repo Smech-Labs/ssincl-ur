@@ -324,6 +324,9 @@ async function main() {
   }
   const des = await render(win, "#/designer");
   check(des.querySelectorAll(".subnav a").length === 3, `#/designer splits into three parts: ${des.querySelectorAll(".subnav a").length}`);
+  const planRow = des.querySelector(".designer-plans tbody tr");
+  check(planRow && planRow.textContent.includes("approve 1") && planRow.textContent.includes("1/3") && planRow.textContent.includes("rust-ring"),
+    `#/designer offers one approve per rust_plan group: ${planRow && planRow.textContent}`);
   const blocks = await render(win, "#/designer?part=open-blocks");
   const on = blocks.querySelector(".subnav a.subnav-active");
   check(on && on.textContent.startsWith("open blocks"), "#/designer?part=open-blocks shows the blocks part");

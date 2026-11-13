@@ -58,7 +58,27 @@ pub struct DesignerView {
     pub recent_proposal_decisions: Vec<ProposalView>,
     pub open_blocks: Vec<BlockView>,
     pub recent_attempts: Vec<AttemptView>,
+    /// Planner-filed sets (`rustplan:<digest>`) in live closures. Their
+    /// members land all-or-none, so the SPA offers one approve for all.
+    pub plans: Vec<PlanGroupView>,
     pub totals: Totals,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PlanGroupView {
+    pub plan_id: String,
+    pub closure_name: String,
+    /// What the plan was filed for: the names its members' "of <root>"
+    /// causes point at, else the members that carry no such cause.
+    pub roots: Vec<String>,
+    pub members: Vec<PlanMemberView>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PlanMemberView {
+    pub target_id: String,
+    pub name: String,
+    pub state: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -577,6 +597,7 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
     let open_blocks = load_open_blocks(&conn).map_err(|e| format!("blocks: {e}"))?;
     let recent_attempts =
         load_recent_attempts(&conn).map_err(|e| format!("attempts: {e}"))?;
+    let plans = load_plans(&conn).map_err(|e| format!("plans: {e}"))?;
 
     let totals = Totals {
         closures: closures.len() as i64,
@@ -593,8 +614,60 @@ pub fn load_view(journal_path: &Path) -> Result<DesignerView, String> {
         recent_proposal_decisions,
         open_blocks,
         recent_attempts,
+        plans,
         totals,
     })
+}
+
+fn load_plans(conn: &Connection) -> rusqlite::Result<Vec<PlanGroupView>> {
+    if !column_exists(conn, "targets", "plan_id")? {
+        return Ok(Vec::new());
+    }
+    let cause = if column_exists(conn, "targets", "cause")? { "t.cause" } else { "NULL" };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT t.plan_id, c.name, t.id, t.name, t.state, {cause}
+         FROM targets t JOIN closures c ON c.id = t.closure_id
+         WHERE t.plan_id IS NOT NULL AND c.reaped_at IS NULL
+           AND c.state IN ('active', 'paused')
+         ORDER BY c.name ASC, t.plan_id ASC, t.name ASC"
+    ))?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            PlanMemberView { target_id: row.get(2)?, name: row.get(3)?, state: row.get(4)? },
+            row.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    let mut plans: Vec<(PlanGroupView, std::collections::BTreeSet<String>, Vec<String>)> = Vec::new();
+    for row in rows {
+        let (plan_id, closure_name, member, cause) = row?;
+        let fresh = plans
+            .last()
+            .is_none_or(|(p, _, _)| p.plan_id != plan_id || p.closure_name != closure_name);
+        if fresh {
+            plans.push((
+                PlanGroupView { plan_id, closure_name, roots: Vec::new(), members: Vec::new() },
+                Default::default(),
+                Vec::new(),
+            ));
+        }
+        let (plan, of, bare) = plans.last_mut().expect("pushed above");
+        match cause.as_deref().and_then(|c| c.strip_prefix("of ")) {
+            Some(root) => {
+                of.insert(root.trim().to_string());
+            }
+            None => bare.push(member.name.clone()),
+        }
+        plan.members.push(member);
+    }
+    Ok(plans
+        .into_iter()
+        .map(|(mut plan, of, bare)| {
+            plan.roots = if of.is_empty() { bare } else { of.into_iter().collect() };
+            plan
+        })
+        .collect())
 }
 
 /// Build the complete run-id -> closure/target index. One row per
@@ -1645,6 +1718,41 @@ mod tests {
         assert!(v.recent_attempts.is_empty());
         assert_eq!(v.totals.closures, 0);
         assert_eq!(v.totals.targets, 0);
+    }
+
+    #[test]
+    fn load_plans_groups_members_and_names_the_root() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE closures (id TEXT, name TEXT, state TEXT, reaped_at TEXT);
+             CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT, cause TEXT, plan_id TEXT);
+             INSERT INTO closures VALUES ('c1', 'wave', 'active', NULL);
+             INSERT INTO closures VALUES ('c2', 'old', 'abandoned', NULL);
+             INSERT INTO targets VALUES ('t1', 'c1', 'difftastic', 'proposed', NULL, 'rustplan:a');
+             INSERT INTO targets VALUES ('t2', 'c1', 'rust-serde', 'accepted', 'of difftastic', 'rustplan:a');
+             INSERT INTO targets VALUES ('t3', 'c1', 'ripgrep', 'proposed', 'bump', 'rustplan:b');
+             INSERT INTO targets VALUES ('t4', 'c1', 'loose', 'proposed', NULL, NULL);
+             INSERT INTO targets VALUES ('t5', 'c2', 'gone', 'proposed', NULL, 'rustplan:c');",
+        )
+        .unwrap();
+        let plans = load_plans(&conn).unwrap();
+        let got: Vec<(&str, Vec<&str>, usize)> = plans
+            .iter()
+            .map(|p| (p.plan_id.as_str(), p.roots.iter().map(String::as_str).collect(), p.members.len()))
+            .collect();
+        assert_eq!(got, vec![("rustplan:a", vec!["difftastic"], 2), ("rustplan:b", vec!["ripgrep"], 1)]);
+        assert_eq!(plans[0].members[1].state, "accepted");
+    }
+
+    #[test]
+    fn load_plans_is_empty_on_a_journal_without_plan_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE closures (id TEXT, name TEXT, state TEXT, reaped_at TEXT);
+             CREATE TABLE targets (id TEXT, closure_id TEXT, name TEXT, state TEXT);",
+        )
+        .unwrap();
+        assert!(load_plans(&conn).unwrap().is_empty());
     }
 
     #[test]

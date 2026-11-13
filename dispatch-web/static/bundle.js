@@ -8471,6 +8471,7 @@
       countsEl.append(...closureCounts(fresh.target_counts));
       clear(barSlot);
       barSlot.appendChild(stageModeBar(fresh));
+      paintPlans(r.data, fresh);
       const t = renderClosureTargetsTable(fresh, opts);
       tableEl.replaceWith(t);
       tableEl = t;
@@ -8500,6 +8501,15 @@
       },
       afterResolve: () => refresh(),
     };
+    const planSlot = h("div");
+    const paintPlans = (data, cl) => {
+      clear(planSlot);
+      const pend = new Map((cl.targets || []).filter((t) => t.pending_proposal_id).map((t) => [t.id, t.pending_proposal_id]));
+      const sec = renderPlanApprovals(planGroups(data.plans, pend, name), { closure: name, after: () => refresh() });
+      if (sec) planSlot.appendChild(sec);
+    };
+    paintPlans(dz.data, c);
+    slot.appendChild(planSlot);
     tableEl = renderClosureTargetsTable(c, opts);
     slot.append(...filterPanel(h("div", { class: "filter-rows" }, tableEl), "package, state, kind"));
     return root;
@@ -8844,6 +8854,10 @@
     if (!d.pending_proposals.length) {
       wrap.appendChild(h("p", { class: "empty" }, "(none)"));
     } else {
+      const plans = renderPlanApprovals(
+        planGroups(d.plans, new Map(d.pending_proposals.map((p) => [p.target_id, p.id]))),
+      );
+      if (plans) wrap.appendChild(plans);
       wrap.appendChild(filtered(renderProposalsTable(d.pending_proposals), "target, closure, rationale"));
     }
 
@@ -9491,6 +9505,153 @@
 
   // opts.afterDecide, when set, runs after a successful decision in
   // place of the default in-place re-render.
+  // -- rust_plan groups -----------------------------------------------
+  // A plan's members land all-or-none, so reviewing one is a single
+  // decision spread over dozens of rows. One approve per plan (its root)
+  // and per closure; a refusal that only waits on a sibling's approval
+  // (an ABI cascade) clears in a later pass, so the loop repeats until a
+  // pass approves nothing.
+  const PLAN_DECIDED = new Set(["accepted", "promoted"]);
+
+  function planGroups(plans, pendingByTarget, closureName) {
+    return (plans || [])
+      .filter((p) => !closureName || p.closure_name === closureName)
+      .map((p) => {
+        const live = p.members.filter((m) => m.state !== "abandoned");
+        const pending = live
+          .filter((m) => pendingByTarget.has(m.target_id))
+          .map((m) => ({ id: pendingByTarget.get(m.target_id), name: m.name }));
+        const held = live.filter((m) => !PLAN_DECIDED.has(m.state) && !pendingByTarget.has(m.target_id));
+        return { plan: p, live, pending, held, decided: live.filter((m) => PLAN_DECIDED.has(m.state)).length };
+      })
+      .filter((g) => g.pending.length);
+  }
+
+  async function approveMany(btn, items, what, after) {
+    const names = items.map((x) => x.name).sort();
+    const ok = await modalConfirm({
+      title: `approve ${items.length} proposal${items.length === 1 ? "" : "s"}`,
+      message: h(
+        "div",
+        null,
+        h("p", { class: "modal-msg" }, `Approve every pending proposal of ${what}. Gate refusals are skipped and listed afterwards; nothing is approved with an override.`),
+        h("p", { class: "mono" }, ellipsize(names.join(", "), 1200)),
+      ),
+      confirmLabel: `approve ${items.length}`,
+    });
+    if (!ok) return;
+    const label = btn.textContent;
+    btn.disabled = true;
+    let left = items.slice();
+    let done = 0;
+    let errors = new Map();
+    for (;;) {
+      const before = left.length;
+      const next = [];
+      errors = new Map();
+      for (const it of left) {
+        btn.textContent = `approving ${done + 1}/${items.length}...`;
+        try {
+          await apiPost(`/designer/v1/proposals/${encodeURIComponent(it.id)}/decide`, { decision: "approve" });
+          done++;
+        } catch (e) {
+          next.push(it);
+          errors.set(it.name, String((e && e.message) || e));
+        }
+      }
+      left = next;
+      if (!left.length || left.length === before) break;
+    }
+    btn.textContent = label;
+    if (left.length) {
+      await modalInfo(
+        `${done} approved, ${left.length} refused`,
+        h(
+          "div",
+          null,
+          h("p", { class: "modal-msg" }, "These were not approved; open each one to see its gate:"),
+          h("ul", null, left.map((it) => h("li", { class: "mono" }, `${it.name}: ${errors.get(it.name) || "refused"}`))),
+        ),
+      );
+    }
+    if (after) await after();
+    else await route({ keepScroll: true });
+  }
+
+  function renderPlanApprovals(groups, opts) {
+    if (!groups.length) return null;
+    const o = opts || {};
+    const sec = h("div", { class: "plan-approvals" });
+    const byClosure = new Map();
+    for (const g of groups) {
+      if (!byClosure.has(g.plan.closure_name)) byClosure.set(g.plan.closure_name, []);
+      byClosure.get(g.plan.closure_name).push(g);
+    }
+    for (const [closure, gs] of byClosure) {
+      if (gs.length < 2) continue;
+      const all = gs.flatMap((g) => g.pending);
+      const btn = h("button", {
+        class: "act ok",
+        type: "button",
+        title: `Approve the pending proposals of all ${gs.length} plans in ${closure}.`,
+        onclick: () => approveMany(btn, all, `the ${gs.length} rust_plan groups in ${closure}`, o.after),
+      }, `approve all ${all.length}`);
+      sec.appendChild(h("p", null, btn, ` every plan in ${closure} (${gs.length} roots)`));
+    }
+    const rootLabel = (p) => {
+      const r = p.roots.slice(0, 3).join(", ");
+      return p.roots.length > 3 ? `${r} +${p.roots.length - 3}` : r || "--";
+    };
+    sec.appendChild(
+      h(
+        "table",
+        { class: "designer-plans" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            h("th", null, "actions"),
+            h("th", null, "root"),
+            o.closure ? null : h("th", null, "closure"),
+            h("th", null, "pending"),
+            h("th", null, "decided"),
+            h("th", null, "still building or blocked"),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          groups.map((g) => {
+            const btn = h("button", {
+              class: "act ok",
+              type: "button",
+              title: `Approve the ${g.pending.length} pending proposal(s) of plan ${g.plan.plan_id}.`,
+              onclick: () => approveMany(btn, g.pending, `the rust_plan group of ${rootLabel(g.plan)}`, o.after),
+            }, `approve ${g.pending.length}`);
+            return h(
+              "tr",
+              null,
+              h("td", { class: "actions" }, btn),
+              h("td", { title: `${g.plan.plan_id}: ${g.plan.roots.join(", ")}` }, rootLabel(g.plan)),
+              o.closure
+                ? null
+                : h("td", { class: "closure" }, h("a", { class: "id-closure", href: closureHref(g.plan.closure_name) }, g.plan.closure_name)),
+              h("td", { class: "num" }, String(g.pending.length)),
+              h("td", { class: "num" }, `${g.decided}/${g.live.length}`),
+              g.held.length
+                ? h("td", { class: "warn", title: g.held.map((m) => `${m.name} (${m.state})`).join(" | ") },
+                  `${g.held.length}: ${g.held.slice(0, 6).map((m) => m.name).join(", ")}${g.held.length > 6 ? ", ..." : ""}`)
+                : h("td", { class: "muted" }, "-"),
+            );
+          }),
+        ),
+      ),
+    );
+    return sec;
+  }
+
   function renderProposalsTable(proposals, opts) {
     const afterDecide = opts && opts.afterDecide;
     return h(
