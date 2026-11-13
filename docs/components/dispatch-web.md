@@ -816,6 +816,18 @@ now core, not future work:
   to the dot and is named instead ("needs a token" for a 401/403). No job
   carries an infrastructure class yet, so the failure kinds that are never
   the recipe's fault stand in for one.
+- **rust_plan group approval.** `/local/designer` carries `plans`: each
+  `rustplan:<digest>` set in a live closure with its members' target
+  ids and states, and its roots (the names the members' "of <root>"
+  causes point at, else the members without one). The pending-proposals
+  part and the closure page list every plan with a pending member: root,
+  pending, decided of live members, and the members still building or
+  blocked. One button approves a plan's pending proposals; a closure
+  holding two or more such plans gets one more for all of them. Each
+  asks for confirmation, sends plain approvals (never an override), and
+  repeats passes over the refused ones until a pass approves nothing, so
+  an ABI cascade that waits only on a sibling clears. What stays refused
+  is listed with the server's reason.
 
 ## Out of scope
 
