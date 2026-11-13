@@ -101,6 +101,12 @@ impl RepoIndex {
     pub fn manifests(&self) -> impl Iterator<Item = &Manifest> {
         self.by_id.values().flatten()
     }
+
+    /// Every manifest, by value, in the order [`Self::manifests`] gives:
+    /// for building another index out of this one without a copy of each.
+    pub fn into_manifests(self) -> impl Iterator<Item = Manifest> {
+        self.by_id.into_values().flatten()
+    }
 }
 
 /// One installed-or-selected instance. `digest` is the identity; the N-V-R

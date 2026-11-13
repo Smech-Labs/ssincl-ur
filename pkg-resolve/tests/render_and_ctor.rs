@@ -103,3 +103,22 @@ fn explicit_conflict_still_names_the_blocking_package() {
     assert!(msg.contains("a/bin requires"), "{msg}");
     assert!(msg.contains("but b/bin blocks it"), "{msg}");
 }
+
+// RepoIndex::into_manifests hands back every manifest, by value, in the
+// order manifests() walks them: an index rebuilt from it ranks providers
+// the same way.
+#[test]
+fn repo_index_into_manifests_keeps_every_entry_in_order() {
+    let build = || {
+        RepoIndex::from_manifests([
+            simple("zlib", "bin", "1.0"),
+            simple("openssl", "bin", "3.0"),
+            simple("openssl", "bin", "3.1"),
+        ])
+    };
+    let label = |m: &pkg_format::Manifest| format!("{}/{}", m.package.name, m.package.version);
+    let walked: Vec<String> = build().manifests().map(label).collect();
+    let moved: Vec<String> = build().into_manifests().map(|m| label(&m)).collect();
+    assert_eq!(moved, walked);
+    assert_eq!(moved.len(), 3);
+}
