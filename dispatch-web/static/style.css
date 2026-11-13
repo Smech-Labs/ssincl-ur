@@ -191,10 +191,11 @@ header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 }
 .actionlist .act-tab:hover { border-color: var(--fg-mute); }
 .actionlist .act-dot { line-height: 1; font-size: 1.1em; }
-.actionlist .act-tab.act-green .act-dot { color: var(--ok); }
-.actionlist .act-tab.act-yellow .act-dot { color: var(--warn); }
-.actionlist .act-tab.act-red .act-dot { color: var(--fail); }
-.actionlist .act-tab.act-unknown .act-dot { color: #bbb; }
+.actionlist .act-dot-green { color: var(--ok); }
+.actionlist .act-dot-yellow { color: var(--warn); }
+.actionlist .act-dot-red { color: var(--fail); }
+.actionlist .act-dot-unknown { color: #bbb; }
+.actionlist .act-dot-yellow:not(:first-child) { margin-top: 0.3em; }
 .actionlist .act-tab.act-red { border-color: var(--fail); }
 .actionlist .act-tab.act-yellow { border-color: var(--warn); }
 .actionlist .act-total { font-size: 0.85em; color: var(--fg); }

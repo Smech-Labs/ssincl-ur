@@ -657,6 +657,10 @@ async function main() {
   check(!actLine("malware"), "action list counted an empty malware queue");
   check(panel.textContent.includes("needs a token: proposal gates"), "action list names the token-gated source it could not read");
   check(panel.querySelector(".act-tab").className.includes("act-red"), "action list tab is red with failures listed");
+  const tabCounts = (lv) => [...panel.querySelectorAll(".act-tab .act-total-" + lv)].map((x) => x.textContent);
+  const sumLines = (lv) => [...panel.querySelectorAll(".act-list li")].filter((li) => li.parentNode.className === "act-list" && li.className.includes("act-" + lv)).reduce((s, li) => s + parseInt(li.children[0].textContent, 10), 0);
+  check(panel.querySelectorAll(".act-tab .act-dot-red").length === 1 && tabCounts("red").join() === String(sumLines("red")), `action list tab red count: ${tabCounts("red")}`);
+  check(panel.querySelectorAll(".act-tab .act-dot-yellow").length === 1 && tabCounts("yellow").join() === String(sumLines("yellow")), `action list tab yellow count: ${tabCounts("yellow")}`);
   const realFetch = win.fetch;
   win.fetch = async (path, init) => path.startsWith("/api/v1/jobs?state=failed")
     ? response(200, { json: [{ id: "J-1", failure_kind: "post_publish", finished_at: new Date().toISOString() }, { id: "J-2", failure_kind: "compile", finished_at: new Date().toISOString() }] })

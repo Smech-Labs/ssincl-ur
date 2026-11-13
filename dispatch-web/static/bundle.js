@@ -24248,12 +24248,17 @@
     if (!el) return;
     const live = act.items.filter((it) => it.n > 0).sort((a, b) => ACT_LEVELS[a.level] - ACT_LEVELS[b.level]);
     const level = act.at ? actLevel(act.items) : "unknown";
-    const total = live.reduce((s, it) => s + it.n, 0);
     const tab = el.querySelector(".act-tab");
     tab.className = `act-tab act-${level}`;
     clear(tab);
-    tab.appendChild(h("span", { class: "act-dot" }, "\u25CF"));
-    if (total) tab.appendChild(h("span", { class: "act-total" }, String(total)));
+    const dot = (lv) => h("span", { class: `act-dot act-dot-${lv}` }, "\u25CF");
+    const counts = ["red", "yellow"].map((lv) => [lv, live.filter((it) => it.level === lv).reduce((s, it) => s + it.n, 0)]);
+    const shown = counts.filter(([, n]) => n);
+    if (!shown.length) tab.appendChild(dot(act.at ? "green" : "unknown"));
+    for (const [lv, n] of shown) {
+      tab.appendChild(dot(lv));
+      tab.appendChild(h("span", { class: `act-total act-total-${lv}` }, String(n)));
+    }
     tab.title = !act.at
       ? "action list: loading"
       : live.length
