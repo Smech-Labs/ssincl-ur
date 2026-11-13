@@ -285,8 +285,18 @@ case: provides come from each shipped shared object's `DT_SONAME`,
 requires from each shipped ELF object's `DT_NEEDED`. `autobuilder-core`
 never resolves a soname to a package at emit time -- it emits the
 capability and stops; the soname-to-package match happens at closure
-time by indexing every soname provide in the target repo. Wire shape
-(see [`format.md`](format.md) for the authoritative schema):
+time by indexing every soname provide in the target repo.
+
+A soname is emitted only when the build ships a path of exactly that
+name which resolves to the object carrying it -- the object itself or a
+symlink to it, anywhere in the build's subpackages. A `DT_SONAME` with
+no such path is a name nothing can load, so it is neither provided nor,
+through a `dev` symlink to the object, required: rr's `librrpage.so`
+(`linux-vdso.so.1`), the kernel's vDSO images, krb5 plugins shipped as
+`otp.so` with `DT_SONAME` `otp.so.0`, and samba's Python modules whose
+`DT_SONAME` contains a slash all emit nothing. A package must never
+provide a capability that does not exist. Wire shape (see
+[`format.md`](format.md) for the authoritative schema):
 
     # ncurses, libs subpackage -- provider
     [deps.provides.soname]
@@ -301,9 +311,9 @@ time by indexing every soname provide in the target repo. Wire shape
     "libncursesw.so.6" = ""
 
 The `interp` namespace is requires-only, and the asymmetry is principled.
-A soname is internal ELF metadata that need not match any shipped path
-(`DT_SONAME` can diverge from the filename), so the soname case has to
-emit an explicit `provides` table. An interpreter capability, by
+A soname is internal ELF metadata that need not match the object's own
+filename (`libfoo.so.1.2.3` carries `libfoo.so.1`, reached through a
+symlink), so the soname case has to emit an explicit `provides` table. An interpreter capability, by
 contrast, *is* a shipped file path -- and every package's pkg-meta
 already lists every path it installs (see below). The file manifest is
 therefore the provide index: emitting a parallel `deps.provides.interp`
