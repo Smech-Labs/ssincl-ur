@@ -555,10 +555,22 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   Reproducibility still applies -- a snippet that bakes host paths or
 #   timestamps into delivered files fails the repro gate like any other
 #   build step. Blank entries are rejected at parse time.
+# strip_exclude (array of globs over install paths, default empty): ELF
+#   files the strip pass leaves byte-for-byte as installed -- no debugedit
+#   comp-dir rewrite, no debug split, no `.gnu_debuglink`, no `.debug` in
+#   the `debug` subpackage, no recorded build-id (the same treatment as the
+#   built-in rustlib/firmware exemptions, see debuginfo.md). For an object
+#   that a rewrite breaks: rr's librrpage.so has its section header table
+#   placed at a fixed offset after link, which eu-strip undoes. Same glob
+#   alphabet as `[package] exclude` (`*` within a segment, `**` across
+#   segments). A pattern that matches no ELF file fails the build, so a
+#   typo or an upstream rename cannot silently strip the file again.
+#   Blank entries are rejected at parse time.
 serial = true
 timeout_secs = 172800
 hardening = false
 seccomp = "softgap"
+strip_exclude = ["/usr/lib/rr/librrpage.so"]
 
 [check]
 # Per-package control of the post-gate test suite (`make check` and the

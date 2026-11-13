@@ -196,6 +196,12 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
 - **ELF executables and shared objects** -- stripped, debug
   separated.
 - **Non-ELF files** -- skipped untouched.
+- **Recipe `[build] strip_exclude` matches** -- skipped untouched,
+  exactly like the built-in rustlib and firmware prefixes: no debugedit
+  pass, no debug split, no build-id recorded. For objects a rewrite
+  breaks (rr's librrpage.so, whose section layout is fixed up after
+  link). A pattern matching no ELF file fails the build; see
+  [`recipes.md`](recipes.md).
 - **Static archives (`.a`)** -- left intact. They live in `staticdev`
   and carry their debug data for link-time use; archive stripping
   is uncommon and not worth the special case now.

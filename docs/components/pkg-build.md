@@ -74,6 +74,11 @@ pub fn run_with_strip(
 /// `plan.source_tree`. It exists because a `[build] subdir` recipe's
 /// build system can legitimately write into a sibling directory
 /// outside its own subdir.
+///
+/// `strip_exempt` is asked about each ELF install path the strip pass
+/// finds; `true` leaves that file untouched, like the built-in
+/// rustlib/firmware exemptions. The caller owns the matching (recipe
+/// `[build] strip_exclude` globs) and any "matched nothing" check.
 pub fn run_with_strip_cb(
     plan: BuildPlan,
     staging: &Path,
@@ -84,6 +89,7 @@ pub fn run_with_strip_cb(
     debugsrc: Option<DebugsrcRequest>,
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
     fs_root: Option<&Path>,
+    strip_exempt: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<BuildOutput, Error>;
 
 /// `Start` fires just before a configure/build/install phase launches,
