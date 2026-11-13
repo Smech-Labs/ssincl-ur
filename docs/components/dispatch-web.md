@@ -785,10 +785,11 @@ now core, not future work:
   `/api/v1/{image,repro,package}-tests/runs`; the web server lets each
   kind's artifact route be framed by its own origin only while the
   dispatcher serves it with its bare `sandbox` CSP.
-- **Action list.** A tab on the left edge of every page carries one dot:
-  green when every readable source is clear, yellow when only decisions
-  wait, red when something is failing or blocking, grey before the first
-  read. The tab is the right edge of a panel held off-screen; clicking
+- **Action list.** A tab on the left edge of every page carries a red
+  dot with the summed count of failing or blocking items and a yellow
+  dot with the summed count of waiting decisions, each shown only when
+  non-zero; a lone green dot when every readable source is clear, grey
+  before the first read. The tab is the right edge of a panel held off-screen; clicking
   it slides the two out together, and again slides them back. The panel
   has one line per non-empty kind, "N <what>", whose link shows those
   items and nothing else: one item opens its own page; a list page that
