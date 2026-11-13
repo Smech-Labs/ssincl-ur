@@ -345,10 +345,13 @@ result for its record:
 | `recheck` | Every pair's newest result is `reproduced`. | Always. |
 
 A request is filled with due `retest` builds first, at most
-`retest_share` of `count` rounded up, oldest result first. A build this
-host has not rebuilt yet sorts ahead of one it has within `retest`, since
-a second machine is what tells a nondeterministic build from a broken
-host.
+`retest_share` of `count` rounded up, oldest result first. A build whose
+failing pair is this host's own sorts ahead of every other `retest`: only
+this host's next result can end that pair, and handing the build to the
+others instead leaves it failing while their results push the delay back.
+After those, a build this host has not rebuilt yet sorts ahead of one it
+has, since a second machine is what tells a nondeterministic build from a
+broken host.
 
 The rest is a **round robin** through every eligible build: `untested`
 builds first, in random order so hosts asking at once mostly spread out,
