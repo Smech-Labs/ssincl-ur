@@ -121,8 +121,9 @@ the image and its signature.
     the one pkg-history(1) shows, because nothing changes what's installed
     without one. For a composed artifact it's whatever `--sbom-version` said,
     and nothing at all if it said nothing. CycloneDX carries it as `version`.
-    SPDX 2.3 has no field for it, so it's the subject package's
-    `versionInfo`, and it's repeated in the creation comment.
+    SPDX 2.3 has no field for it, so it's in the creation comment, and it's
+    the subject package's `versionInfo` unless the subject has a release
+    label. A composition's `version` is that label: see pkg-compose(1).
 
     The version isn't part of the document's identifier. Roll back to a set
     you had before and you get the old identifier with a newer version: the
@@ -140,7 +141,8 @@ the image and its signature.
 ## Same system, same bytes
 
 The document's identifier comes from a hash of the component set, not from a
-random UUID. The timestamp comes from `SOURCE_DATE_EPOCH` when it's set. So
+random UUID. The timestamp comes from `SOURCE_DATE_EPOCH` when it's set, or
+from `pkg compose --sbom-date`, which overrides it. So
 the same set renders the same bytes, and that's what makes a document worth
 signing, diffing or republishing. A signature over something that doesn't
 reproduce proves who wrote it, not what it says.
@@ -156,7 +158,10 @@ A document says who wrote it, but anyone can write that. A signature is how
 you prove it. So the author is the key: a signed document names
 `ed25519:`*public key* as its author (SPDX `creators`, CycloneDX
 `metadata.authors`), and an unsigned one names only the tool, because
-nothing else about who ran it is known. `--sign-key` signs each document with an Ed25519 key, the same
+nothing else about who ran it is known. A composition that names its
+`supplier` (pkg-compose(1)) is authored by that organisation instead, with
+the key beside it, in the SPDX creation comment and the CycloneDX
+`ur:signing-key` property: the name says who, the key proves it. `--sign-key` signs each document with an Ed25519 key, the same
 32-byte format pkg-keygen(1) makes, and writes *document*`.sig` beside it.
 That's one line, the same shape as an image's *image.json.sig*:
 

@@ -111,7 +111,10 @@ daemon holds:
   copied from `[composition]`.
 - **Provenance.** Build id, run id, started and finished timestamps, the
   sha256 of the descriptor directory it was built from, and the version
-  string of the `pkg` binary that composed it.
+  string of the `pkg` binary that composed it. With a `version`, also
+  `released_at`: when that release label was first composed, copied from any
+  retained build at the same label, else this build's `started_at`. It is the
+  SBOMs' date (see [`sbom.md`](sbom.md) "Subject identity and date").
 
   The whole directory, not just `composition.toml`. A disk composition
   carries a `seed/` beside its descriptor, and `seed/user-data` decides which
@@ -152,9 +155,10 @@ longer vouches for it. So the image key also signs each SBOM itself
 beside it and listed in `files`. That signature names the image key as the
 document's author. An OCI image also carries each SBOM, and its DSSE
 envelope, as OCI 1.1 referrers inside the layout. The dispatcher passes no
-SBOM version: the SBOMs of two builds of one closure must be byte-identical,
-like the image, and the document id already changes with the closure (see
-[`sbom.md`](sbom.md)). `[compose] sbom_provenance` (on by default) names each
+SBOM version: the SBOMs of two builds of one closure at one release must be
+byte-identical, like the image, and the document id already changes with the
+closure and the release label (see [`sbom.md`](sbom.md)). It passes
+`released_at` as `--sbom-date`. `[compose] sbom_provenance` (on by default) names each
 component's builder and links its provenance record.
 
 The component list in them is the closure that was composed, not a scan of

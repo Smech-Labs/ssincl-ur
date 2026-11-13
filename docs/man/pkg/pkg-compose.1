@@ -139,6 +139,9 @@ name        = "generic\-cloud"
 description = "Headless cloud disk image"
 type        = "disk"
 arch        = "x86_64"
+version     = "2026\.11\.3"
+product     = "Sandcastle"
+supplier    = "The Ur Project"
 
 [[repos]]
 name      = "Base"
@@ -187,6 +190,13 @@ The backend table in the file has to match the type\. A \f[CR]type = "disk"\f[R]
 that only carries \f[CR][oci]\f[R] is refused\. The alternative is composing it with
 every disk default while the author's \f[CR][oci]\f[R] gets silently ignored, and
 nobody wants that\.
+.PP
+\f[CR]product\f[R], \f[CR]supplier\f[R] and \f[CR]version\f[R] name what the SBOMs written with \f[CR]\-\-sbom\f[R]
+describe\. The subject is \f[I]product\f[R] \f[I]name\f[R] (\f[CR]Sandcastle generic\-cloud\f[R]) at
+release \f[I]version\f[R], supplied and authored by \f[I]supplier\f[R]; the artifact's file
+name is its SPDX \f[CR]packageFileName\f[R]\. Without \f[CR]product\f[R] the subject is the file
+name, and without \f[CR]supplier\f[R] it has none\. A \f[CR]pkg\f[R] older than \f[CR]product\f[R] and
+\f[CR]supplier\f[R] refuses a descriptor that sets them\.
 
 .SS "Where do the packages come from?"
 .PP
@@ -388,6 +398,13 @@ of the signed document, so it must depend only on the inputs: a build
 number or the clock makes two composes of one closure differ\. Left
 out, the document claims no revision; its id already changes whenever
 its content does\.
+.TP
+\f[B]\f[CB]\-\-sbom\-date\f[B] \f[BI]EPOCH\f[B]\f[R]
+The SBOMs' date, in seconds since the epoch, in place of
+\f[CR]SOURCE_DATE_EPOCH\f[R]\. Only the documents take it; nothing inside the
+artifact does\. The dispatcher passes the time the composition's release
+label was first composed, so rebuilds within one release reproduce and
+the date is still a real one\.
 .TP
 \f[B]\f[CB]\-\-licenses\f[B]\f[R]
 Also write \f[I]<artifact>\f[R]\f[CR]\.licenses\.json\f[R] beside the artifact: each

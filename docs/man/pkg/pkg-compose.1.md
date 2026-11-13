@@ -134,6 +134,9 @@ plus the chain it resolves against. The full schema is in
     description = "Headless cloud disk image"
     type        = "disk"
     arch        = "x86_64"
+    version     = "2026.11.3"
+    product     = "Sandcastle"
+    supplier    = "The Ur Project"
 
     [[repos]]
     name      = "Base"
@@ -171,6 +174,13 @@ The backend table in the file has to match the type. A `type = "disk"` file
 that only carries `[oci]` is refused. The alternative is composing it with
 every disk default while the author's `[oci]` gets silently ignored, and
 nobody wants that.
+
+`product`, `supplier` and `version` name what the SBOMs written with `--sbom`
+describe. The subject is *product* *name* (`Sandcastle generic-cloud`) at
+release *version*, supplied and authored by *supplier*; the artifact's file
+name is its SPDX `packageFileName`. Without `product` the subject is the file
+name, and without `supplier` it has none. A `pkg` older than `product` and
+`supplier` refuses a descriptor that sets them.
 
 ## Where do the packages come from?
 
@@ -370,6 +380,13 @@ you want explicitly.
     number or the clock makes two composes of one closure differ. Left
     out, the document claims no revision; its id already changes whenever
     its content does.
+
+`--sbom-date` *EPOCH*
+:   The SBOMs' date, in seconds since the epoch, in place of
+    `SOURCE_DATE_EPOCH`. Only the documents take it; nothing inside the
+    artifact does. The dispatcher passes the time the composition's release
+    label was first composed, so rebuilds within one release reproduce and
+    the date is still a real one.
 
 `--licenses`
 :   Also write *\<artifact>*`.licenses.json` beside the artifact: each

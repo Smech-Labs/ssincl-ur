@@ -62,7 +62,7 @@ attestation DAG already pins:
 | dependency relationship | `compose-core::extract_closure` (Tier 2); `[[input]]` (build graph) |
 | component hash and algorithm | `[[output]].payload_sha256`, sha256 |
 | licenses | `[license]` in `pkg-meta`, per-file license data, `[[license_ref]]` |
-| SBOM author, timestamp | the signing key (`ed25519:<hex>`) when signed, else the tool alone; `SOURCE_DATE_EPOCH` |
+| SBOM author, timestamp | the composition's `[composition] supplier` when it names one, with the signing key (`ed25519:<hex>`) beside it when signed; else the signing key alone, else the tool alone. The date is `pkg compose --sbom-date`, which the dispatcher sets to the release's cut time, else `SOURCE_DATE_EPOCH`; see below |
 | format, format version | serializer constants |
 | SBOM version | the subject's revision: the last pkg-state transaction for an installed system; for a composition, the format default, since its id already names its content; see below |
 | generation context | build-time from the recipe; see below |
@@ -89,8 +89,34 @@ the inputs.
 Keeping it out of the hash gives the CycloneDX reading exactly: re-rendering
 a set the subject held before keeps the serialNumber and carries the newer
 version. CycloneDX takes it as `version` (1 when absent, the format's
-default for a new serial). SPDX 2.3 has no document version, so it is the
-subject package's `versionInfo` and is repeated in the creation comment.
+default for a new serial). SPDX 2.3 has no document version, so it is in the
+creation comment, and is the subject package's `versionInfo` when the subject
+has no release label.
+
+### Subject identity and date
+
+The product is not the file. A composition's `[composition] product`,
+`supplier` and `version` name what is placed on the market: product
+`Sandcastle`, supplier `The Ur Project`, release `2026.11.3`. The subject is
+called `<product> <composition name>` (`Sandcastle live-usb`), with the
+artifact's file name as SPDX `packageFileName`; its supplier is
+`Organization: <supplier>`, and its version the release label. CycloneDX
+carries the same as `metadata.component` and `metadata.supplier`. The
+supplier is also the document's author, with the signing key beside it
+(SPDX creation comment, CycloneDX `ur:signing-key`): the name says who, the
+key proves it.
+
+The release label is an emitted fact and is in the content hash. So a
+re-release of an unchanged closure is a new document, which is true -- it is
+a new release of the product -- while every rebuild within one release stays
+byte-identical.
+
+The date follows the release for the same reason. Packages carry no build
+time and a build's wall clock differs per build, so the dispatcher records
+when a release label was first composed (`released_at` in `image.json`,
+carried forward from any retained build at the same label) and passes it as
+`--sbom-date`. A composition with no `version` has no release, gets no date
+from the dispatcher, and keeps `SOURCE_DATE_EPOCH`.
 
 ### Generation context
 
@@ -215,15 +241,17 @@ pattern.
 The SBOM itself must reproduce byte-for-byte, or it undercuts the provenance
 story. The standard formats bake in nondeterminism that must be pinned:
 
-- SPDX `created` -> `SOURCE_DATE_EPOCH`, not wall clock.
+- SPDX `created` -> `--sbom-date` (the release's cut time), else
+  `SOURCE_DATE_EPOCH`, never wall clock.
 - SPDX `documentNamespace` / CycloneDX `serialNumber` -> one hash shared by
   both formats, over a length-framed encoding of the whole document model
-  (subject, name, tool name, generation context, and every component's every
+  (subject, name, product, release, supplier, tool name, generation context,
+  author, and every component's every
   emitted field, with dependency edges as purls), not a random UUID. Only the
   id itself, the timestamps, the tool version and the SBOM version stay out,
   so recomposing the same closure keeps its id and any change to what is said
   changes it.
-- CycloneDX `metadata.timestamp` -> `SOURCE_DATE_EPOCH`.
+- CycloneDX `metadata.timestamp` -> the same date as SPDX `created`.
 - Components canonically sorted (by purl / N-V-R) so the union is stable.
 
 This fits the existing no-wall-clock build discipline, and it is what makes
