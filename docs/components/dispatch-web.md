@@ -790,8 +790,13 @@ now core, not future work:
   wait, red when something is failing or blocking, grey before the first
   read. The tab is the right edge of a panel held off-screen; clicking
   it slides the two out together, and again slides them back. The panel
-  has one line per non-empty kind, "N <what>", linking to the table or the single row that holds
-  them. Red: designer blocks needing a human (not `waiting_on_target`),
+  has one line per non-empty kind, "N <what>", whose link shows those
+  items and nothing else: one item opens its own page; a list page that
+  also holds other rows opens with `?find=<a>|<b>`, which the page puts
+  in the shown part's first filter box (`|` keeps a row matching either
+  term) and swaps for that box's own `?filter=` key; items with no one
+  list between them get a sub-link each under the line; a low-disk
+  volume, having no page, links nowhere. Red: designer blocks needing a human (not `waiting_on_target`),
   targets `building` for over a day in an active closure, pending
   proposals a promotion gate refuses (split out by CVE identity and CVE
   review), recipes convergence suppressed with retries exhausted, a
