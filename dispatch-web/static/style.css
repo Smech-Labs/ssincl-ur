@@ -152,21 +152,38 @@ header .fpbox .fp-fail { border-color: var(--fail); }
 header .fpbox .fp-fail .fp-dot, header .fpbox .fp-fail .fp-text { color: var(--fail); }
 header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 
-/* Action list: a tab on the left edge, a floating panel when opened.
-   Over the nav menu (20) and table heads, under a modal (100). */
-.actionlist { position: fixed; left: 0; top: 40vh; z-index: 40; font-size: 0.9em; }
+/* Action list: the panel and its tab are one unit pinned to the left
+   edge. Closed, the unit is slid left by the panel's width so only the
+   tab shows; opening slides it back. Over the nav menu (20) and table
+   heads, under a modal (100). */
+.actionlist {
+  --act-w: min(26em, calc(100vw - 3em));
+  position: fixed;
+  left: 0;
+  top: 6em;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  font-size: 0.9em;
+  transform: translateX(calc(-1 * var(--act-w)));
+  transition: transform 0.25s ease;
+}
+.actionlist.open { transform: translateX(0); }
+@media (prefers-reduced-motion: reduce) { .actionlist { transition: none; } }
 .actionlist .act-tab {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.2em;
   min-width: 1.9em;
+  margin-top: 0.8em;
+  margin-left: -1px;
   padding: 0.5em 0.25em;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-left: none;
   border-radius: 0 4px 4px 0;
-  box-shadow: 1px 1px 3px rgba(0, 0, 0, 0.08);
+  box-shadow: 2px 1px 3px rgba(0, 0, 0, 0.08);
   cursor: pointer;
   font: inherit;
   font-family: var(--mono);
@@ -181,21 +198,23 @@ header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 .actionlist .act-tab.act-red { border-color: var(--fail); }
 .actionlist .act-tab.act-yellow { border-color: var(--warn); }
 .actionlist .act-total { font-size: 0.85em; color: var(--fg); }
+/* Closed, the slid-away panel also leaves the tab order, once the slide
+   has finished. */
 .actionlist .act-panel {
-  position: fixed;
-  left: 2.4em;
-  top: 6em;
-  width: 26em;
-  max-width: calc(100vw - 3.2em);
+  box-sizing: border-box;
+  width: var(--act-w);
   max-height: calc(100vh - 8em);
   overflow: auto;
   background: var(--bg-panel);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-left: none;
+  border-radius: 0 4px 4px 0;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
   padding: 0.6em 0.8em;
+  visibility: hidden;
+  transition: visibility 0s linear 0.25s;
 }
-.actionlist .act-panel[hidden] { display: none; }
+.actionlist.open .act-panel { visibility: visible; transition: none; }
 .actionlist .act-head { display: flex; align-items: center; gap: 0.6em; margin-bottom: 0.4em; }
 .actionlist .act-title { font-weight: 600; flex: 1; }
 .actionlist .act-btn {

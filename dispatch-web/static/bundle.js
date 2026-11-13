@@ -24261,30 +24261,33 @@
   function actOpen(open) {
     if (!act.el) return;
     act.el.classList.toggle("open", open);
-    act.el.querySelector(".act-panel").hidden = !open;
+    act.el.querySelector(".act-panel").setAttribute("aria-hidden", open ? "false" : "true");
+    act.el.querySelector(".act-tab").setAttribute("aria-expanded", open ? "true" : "false");
     if (open && Date.now() - act.at > ACT_FRESH_MS) actRefresh();
   }
 
   function buildActionPanel() {
     const panel = h(
       "div",
-      { class: "act-panel", hidden: "" },
+      { class: "act-panel", "aria-hidden": "true" },
       h(
         "div",
         { class: "act-head" },
         h("span", { class: "act-title" }, "action list"),
         h("button", { type: "button", class: "act-btn", title: "check now", onclick: () => actRefresh() }, "refresh"),
-        h("button", { type: "button", class: "act-btn", title: "close", onclick: () => actOpen(false) }, "close"),
       ),
       h("div", { class: "act-body" }),
     );
-    const tab = h("button", { type: "button", class: "act-tab act-unknown", onclick: () => actOpen(panel.hidden) });
-    act.el = h("aside", { id: "actionlist", class: "actionlist" }, tab, panel);
+    // One unit: the panel slides out from behind the left edge with the
+    // tab riding on its right side, so the tab is also the close handle.
+    const isOpen = () => act.el.classList.contains("open");
+    const tab = h("button", { type: "button", class: "act-tab act-unknown", "aria-expanded": "false", onclick: () => actOpen(!isOpen()) });
+    act.el = h("aside", { id: "actionlist", class: "actionlist" }, panel, tab);
     document.addEventListener("click", (e) => {
-      if (!panel.hidden && act.el && !act.el.contains(e.target)) actOpen(false);
+      if (isOpen() && !act.el.contains(e.target)) actOpen(false);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !panel.hidden) actOpen(false);
+      if (e.key === "Escape" && isOpen()) actOpen(false);
     });
     actPaint();
     return act.el;
