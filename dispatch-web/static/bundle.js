@@ -2146,7 +2146,7 @@
   }
 
   const ACTIVITY_POLL_MS = 15000;
-  const ACTIVITY_LIMIT = 100;
+  const ACTIVITY_LIMIT = 1000;
 
   // Facet definitions: which values exist, in display order. Kinds
   // include the dotted sub-tags (block.*) prefixed on their top-level
@@ -7482,7 +7482,7 @@
       api("/api/v1/repro-tests/summary"),
       orEmpty("findings", api("/api/v1/repro-tests/findings?limit=100000")),
       orEmpty("errored builds", api("/api/v1/repro-tests/builds?current=true&verdict=error&limit=1000")),
-      orEmpty("recent runs", api("/api/v1/repro-tests/runs?limit=20")),
+      orEmpty("recent runs", api("/api/v1/repro-tests/runs?limit=1000")),
     ]);
     if (failedReads.length) {
       root.appendChild(
@@ -7659,9 +7659,11 @@
       );
     }
 
-    const details = await Promise.all(
-      runs.map((r) => api(`/api/v1/repro-tests/runs/${encodeURIComponent(r.run_id)}`).catch(() => null)),
-    );
+    // A thousand run reads; a narrow pool keeps the other requests moving.
+    const details = new Array(runs.length).fill(null);
+    await cveReviewPool(runs, 4, async (r, i) => {
+      details[i] = await api(`/api/v1/repro-tests/runs/${encodeURIComponent(r.run_id)}`).catch(() => null);
+    });
     root.appendChild(h("h2", null, "recent runs"));
     root.appendChild(
       h(
@@ -21543,8 +21545,8 @@
     const lists = await Promise.all(
       [
         ["package", "/api/v1/package-tests/runs?limit=1000"],
-        ["image", "/api/v1/image-tests/runs?limit=500"],
-        ["repro", "/api/v1/repro-tests/runs?limit=500"],
+        ["image", "/api/v1/image-tests/runs?limit=1000"],
+        ["repro", "/api/v1/repro-tests/runs?limit=1000"],
       ].map(([kind, path]) =>
         api(path)
           .then((rows) => ({ kind, rows: Array.isArray(rows) ? rows : [], err: null }))

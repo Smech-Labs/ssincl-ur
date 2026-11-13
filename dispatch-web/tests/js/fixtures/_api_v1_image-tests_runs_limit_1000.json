@@ -1,5 +1,5 @@
 {
- "path": "/api/v1/image-tests/runs?limit=500",
+ "path": "/api/v1/image-tests/runs?limit=1000",
  "status": 200,
  "json": [
   {
