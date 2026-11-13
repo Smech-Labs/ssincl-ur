@@ -64,6 +64,14 @@
           "description": "Omit -jN (serial build) when true.",
           "type": "boolean"
         },
+        "strip_exclude": {
+          "default": [],
+          "description": "Install-path globs of ELF files the strip pass leaves untouched; one matching no ELF fails the build.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "subdir": {
           "default": null,
           "description": "Build a subdirectory of the unpacked source (e.g. a workspace member) rather than its root.",
@@ -544,7 +552,7 @@
           "$ref": "#/definitions/RawBuild"
         }
       ],
-      "description": "`[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir, seccomp, license_scan_exclude, post_install)."
+      "description": "`[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir, seccomp, license_scan_exclude, post_install, strip_exclude)."
     },
     "build_deps": {
       "allOf": [
