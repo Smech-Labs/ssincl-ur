@@ -930,9 +930,14 @@ fn is_shared_object_basename(name: &str) -> bool {
 /// its own object drops out. Non-ELF files and dangling links contribute
 /// nothing. Linker scripts (e.g. glibc's text `libc.so`) are not ELF and so
 /// are not resolved here; an explicit `extra_requires` covers those.
+///
+/// A `DT_SONAME` counts, as a provide or as a dev symlink's need, only when
+/// `build_paths` holds a path of exactly that name resolving to the object
+/// (see [`soname_is_shipped`]).
 fn scan_sonames(
     files: &[FileEntry],
     merged_root: &Path,
+    build_paths: &BuildPathIndex,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut provided = BTreeSet::new();
     let mut needed = BTreeSet::new();
@@ -955,7 +960,9 @@ fn scan_sonames(
                 };
                 match deps.soname {
                     Some(soname) => {
-                        provided.insert(soname);
+                        if soname_is_shipped(&soname, &on_disk, merged_root, build_paths) {
+                            provided.insert(soname);
+                        }
                     }
                     None => {
                         // A shared object with no DT_SONAME is linked (DT_NEEDED)
@@ -977,7 +984,9 @@ fn scan_sonames(
                 let Some(on_disk) = resolve_symlink(&s.path, merged_root) else {
                     continue;
                 };
-                if let Some(soname) = crate::elf::read_elf_deps(&on_disk).and_then(|d| d.soname) {
+                if let Some(soname) = crate::elf::read_elf_deps(&on_disk).and_then(|d| d.soname)
+                    && soname_is_shipped(&soname, &on_disk, merged_root, build_paths)
+                {
                     needed.insert(soname);
                 }
             }
@@ -985,6 +994,70 @@ fn scan_sonames(
         }
     }
     (provided, needed)
+}
+
+/// Every regular file and symlink path of a build, keyed by basename.
+type BuildPathIndex = BTreeMap<String, Vec<String>>;
+
+fn build_path_index<'a>(subpackages: impl IntoIterator<Item = &'a Vec<FileEntry>>) -> BuildPathIndex {
+    let mut index = BuildPathIndex::new();
+    for entry in subpackages.into_iter().flatten() {
+        let path = match entry {
+            FileEntry::Regular(r) => &r.path,
+            FileEntry::Symlink(s) => &s.path,
+            FileEntry::Directory(_) => continue,
+        };
+        let base = path.rsplit('/').next().unwrap_or(path);
+        index.entry(base.to_string()).or_default().push(path.clone());
+    }
+    index
+}
+
+/// Tests stage a whole build on disk; index every file and symlink under it.
+#[cfg(test)]
+fn build_path_index_on_disk(root: &Path) -> BuildPathIndex {
+    fn walk(root: &Path, dir: &Path, index: &mut BuildPathIndex) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+            if meta.is_dir() {
+                walk(root, &p, index);
+                continue;
+            }
+            let logical = format!("/{}", p.strip_prefix(root).unwrap().display());
+            let base = e.file_name().to_string_lossy().into_owned();
+            index.entry(base).or_default().push(logical);
+        }
+    }
+    let mut index = BuildPathIndex::new();
+    walk(root, root, &mut index);
+    index
+}
+
+/// Whether the build ships a path named `soname` that resolves to the same
+/// file as `object` -- the only way ld.so can ever load it by that name.
+/// rr's librrpage.so carries `linux-vdso.so.1`, krb5's `otp.so` carries
+/// `otp.so.0`, samba's Python modules carry a soname with a slash: none
+/// is a loadable name, and a package must never provide one.
+fn soname_is_shipped(
+    soname: &str,
+    object: &Path,
+    merged_root: &Path,
+    build_paths: &BuildPathIndex,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if soname.contains('/') {
+        return false;
+    }
+    let Ok(obj) = fs::metadata(object) else {
+        return false;
+    };
+    build_paths.get(soname).into_iter().flatten().any(|p| {
+        resolve_in_root(merged_root, p)
+            .and_then(|d| fs::metadata(d).ok())
+            .is_some_and(|m| m.dev() == obj.dev() && m.ino() == obj.ino())
+    })
 }
 
 /// The candidate sonames of every `required`/`recommended` FDO dlopen-note
@@ -2186,9 +2259,10 @@ fn emit_manifests(
 
     // Scanned up front so a dlopen entry can resolve against a sibling
     // subpackage's provide, which the build closure does not yet carry.
+    let build_paths = build_path_index(subpackages.values());
     let mut soname_scans: BTreeMap<&str, (BTreeSet<String>, BTreeSet<String>)> = subpackages
         .iter()
-        .map(|(subpkg, files)| (subpkg.as_str(), scan_sonames(files, merged_root)))
+        .map(|(subpkg, files)| (subpkg.as_str(), scan_sonames(files, merged_root, &build_paths)))
         .collect();
     let package_sonames: BTreeSet<String> = soname_scans
         .values()
@@ -4266,12 +4340,106 @@ mod soname_autodep_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &["libc.so.6"]));
+        place_symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3");
         let dev = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1.2.3")];
 
-        let (provided, needed) = scan_sonames(&dev, root);
+        let (provided, needed) = scan_sonames(&dev, root, &build_path_index_on_disk(root));
         assert!(provided.is_empty(), "a symlink provides nothing");
         // The target's own DT_NEEDED (libc) is lib's concern, not dev's.
         assert_eq!(needed.into_iter().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
+    }
+
+    #[test]
+    fn soname_with_no_shipped_path_is_not_provided() {
+        // rr's librrpage.so carries DT_SONAME linux-vdso.so.1; krb5 ships
+        // otp.so carrying otp.so.0. Nothing can load either by that name.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib/rr/librrpage.so", &lib("linux-vdso.so.1", &[]));
+        place(root, "usr/lib/krb5/plugins/preauth/otp.so", &lib("otp.so.0", &["libc.so.6"]));
+        let files = vec![reg("/usr/lib/rr/librrpage.so"), reg("/usr/lib/krb5/plugins/preauth/otp.so")];
+
+        let (provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
+        assert!(provided.is_empty(), "{provided:?}");
+        assert!(needed.contains("libc.so.6"), "DT_NEEDED is unaffected: {needed:?}");
+    }
+
+    #[test]
+    fn soname_with_a_slash_is_not_provided() {
+        // samba's Python modules carry DT_SONAME "samba/_glue.cpython-...so".
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rel = "usr/lib/python3.15/site-packages/samba/_glue.so";
+        place(root, rel, &lib("samba/_glue.so", &[]));
+
+        let (provided, _) = scan_sonames(&[reg(&format!("/{rel}"))], root, &build_path_index_on_disk(root));
+        assert!(provided.is_empty(), "{provided:?}");
+    }
+
+    #[test]
+    fn dev_symlink_to_an_unshipped_soname_requires_nothing() {
+        // lvm2: dev's libdevmapper-event-lvm2mirror.so points at a plugin whose
+        // DT_SONAME (.so.2.03) is never shipped. Dropping only lib's provide
+        // would leave dev requiring a soname nothing satisfies.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(
+            root,
+            "usr/lib/device-mapper/libdevmapper-event-lvm2mirror.so",
+            &lib("libdevmapper-event-lvm2mirror.so.2.03", &[]),
+        );
+        let dev = vec![symlink(
+            root,
+            "usr/lib/libdevmapper-event-lvm2mirror.so",
+            "device-mapper/libdevmapper-event-lvm2mirror.so",
+        )];
+
+        let (provided, needed) = scan_sonames(&dev, root, &build_path_index_on_disk(root));
+        assert!(provided.is_empty());
+        assert!(needed.is_empty(), "{needed:?}");
+    }
+
+    #[test]
+    fn soname_path_must_resolve_to_the_object_itself() {
+        // A file merely named like the soname, but a different object, does
+        // not make the soname loadable as this object.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
+        place(root, "usr/lib/libfoo.so.1", &lib("libother.so.7", &[]));
+
+        let (provided, _) =
+            scan_sonames(&[reg("/usr/lib/libfoo.so.1.2.3")], root, &build_path_index_on_disk(root));
+        assert!(!provided.contains("libfoo.so.1"), "{provided:?}");
+    }
+
+    #[test]
+    fn soname_link_in_a_sibling_subpackage_still_counts() {
+        // The soname link may ship in another subpackage (mutter's
+        // /usr/lib/mutter-51 links land in data); the build is what counts.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        place(root, "usr/lib/mutter-51/libmutter-mtk-51.so.0.0.0", &lib("libmutter-mtk-51.so.0", &[]));
+        place_symlink(root, "usr/lib/mutter-51/libmutter-mtk-51.so.0", "libmutter-mtk-51.so.0.0.0");
+        let lib_files = vec![reg("/usr/lib/mutter-51/libmutter-mtk-51.so.0.0.0")];
+
+        let (provided, _) = scan_sonames(&lib_files, root, &build_path_index_on_disk(root));
+        assert!(provided.contains("libmutter-mtk-51.so.0"), "{provided:?}");
+    }
+
+    #[test]
+    fn build_path_index_keys_files_and_links_by_basename() {
+        let files = vec![
+            FileEntry::Regular(RegularFile { path: "/usr/lib/libfoo.so.1.2.3".into(), ..Default::default() }),
+            FileEntry::Symlink(SymlinkEntry {
+                path: "/usr/lib/libfoo.so.1".into(),
+                target: "libfoo.so.1.2.3".into(),
+                ..Default::default()
+            }),
+        ];
+        let index = build_path_index([&files]);
+        assert_eq!(index.get("libfoo.so.1"), Some(&vec!["/usr/lib/libfoo.so.1".to_string()]));
+        assert_eq!(index.len(), 2);
     }
 
     #[test]
@@ -4285,7 +4453,7 @@ mod soname_autodep_tests {
         let rel = "usr/lib/expect5.45.4/libexpect5.45.4.so";
         place(root, rel, &elf_read::fixtures::build_elf64(None, &["libc.so.6"]));
 
-        let (provided, needed) = scan_sonames(&[reg(&format!("/{rel}"))], root);
+        let (provided, needed) = scan_sonames(&[reg(&format!("/{rel}"))], root, &build_path_index_on_disk(root));
         assert!(
             provided.contains("libexpect5.45.4.so"),
             "sonameless .so must self-provide its basename: {provided:?}"
@@ -4301,7 +4469,7 @@ mod soname_autodep_tests {
         let root = dir.path();
         place(root, "usr/bin/expect", &elf_read::fixtures::build_elf64(None, &["libtcl8.6.so"]));
 
-        let (provided, needed) = scan_sonames(&[reg("/usr/bin/expect")], root);
+        let (provided, needed) = scan_sonames(&[reg("/usr/bin/expect")], root, &build_path_index_on_disk(root));
         assert!(provided.is_empty(), "a sonameless non-.so binary must not self-provide: {provided:?}");
         assert!(needed.contains("libtcl8.6.so"), "{needed:?}");
     }
@@ -4328,7 +4496,7 @@ mod soname_autodep_tests {
         let root = dir.path();
         let rel = "usr/lib/debug/usr/lib/libtcl8.6.so.debug";
         place(root, rel, &elf_read::fixtures::build_elf64(None, &[]));
-        let (provided, _needed) = scan_sonames(&[reg(&format!("/{rel}"))], root);
+        let (provided, _needed) = scan_sonames(&[reg(&format!("/{rel}"))], root, &build_path_index_on_disk(root));
         assert!(provided.is_empty(), "debug companion must not self-provide: {provided:?}");
     }
 
@@ -4340,7 +4508,7 @@ mod soname_autodep_tests {
         place_symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3");
         let dev = vec![symlink(root, "usr/lib64/libfoo.so", "libfoo.so.1")];
 
-        let (_provided, needed) = scan_sonames(&dev, root);
+        let (_provided, needed) = scan_sonames(&dev, root, &build_path_index_on_disk(root));
         assert!(needed.contains("libfoo.so.1"));
     }
 
@@ -4349,9 +4517,10 @@ mod soname_autodep_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         place(root, "usr/lib64/libfoo.so.1.2.3", &lib("libfoo.so.1", &[]));
+        place_symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3");
         let dev = vec![symlink(root, "usr/lib64/libfoo.so", "/usr/lib64/libfoo.so.1.2.3")];
 
-        let (_provided, needed) = scan_sonames(&dev, root);
+        let (_provided, needed) = scan_sonames(&dev, root, &build_path_index_on_disk(root));
         assert!(needed.contains("libfoo.so.1"));
     }
 
@@ -4368,7 +4537,7 @@ mod soname_autodep_tests {
             symlink(root, "usr/lib64/libfoo.so.1", "libfoo.so.1.2.3"),
         ];
 
-        let (provided, needed) = scan_sonames(&lib, root);
+        let (provided, needed) = scan_sonames(&lib, root, &build_path_index_on_disk(root));
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
         assert!(provided.contains("libfoo.so.1"));
         assert_eq!(requires, vec![&"libc.so.6".to_string()]);
@@ -4379,7 +4548,7 @@ mod soname_autodep_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let dev = vec![symlink(root, "usr/lib64/libbar.so", "libbar.so.9")];
-        let (provided, needed) = scan_sonames(&dev, root);
+        let (provided, needed) = scan_sonames(&dev, root, &build_path_index_on_disk(root));
         assert!(provided.is_empty());
         assert!(needed.is_empty());
     }
@@ -4390,7 +4559,7 @@ mod soname_autodep_tests {
         let root = dir.path();
         place(root, "usr/bin/tool", &elf_read::fixtures::build_elf64(None, &["libc.so.6"]));
         let files = vec![symlink(root, "usr/bin/tool-link", "tool")];
-        let (_provided, needed) = scan_sonames(&files, root);
+        let (_provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert!(needed.is_empty());
     }
 
@@ -4399,7 +4568,7 @@ mod soname_autodep_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let files = vec![symlink(root, "usr/lib64/x.so", "../../../../etc/hostname")];
-        let (_provided, needed) = scan_sonames(&files, root);
+        let (_provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert!(needed.is_empty());
     }
 
@@ -4409,7 +4578,7 @@ mod soname_autodep_tests {
         let root = dir.path();
         place_symlink(root, "usr/lib64/a.so", "b.so");
         let files = vec![symlink(root, "usr/lib64/b.so", "a.so")];
-        let (_provided, needed) = scan_sonames(&files, root);
+        let (_provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert!(needed.is_empty());
     }
 
@@ -4422,7 +4591,7 @@ mod soname_autodep_tests {
         let got = resolve_in_root(root, "/usr/lib/foo/libz.so.1").unwrap();
         assert_eq!(got, root.join("opt/real/libz.so.1"));
         let files = vec![reg("/usr/lib/foo/libz.so.1")];
-        let (provided, _needed) = scan_sonames(&files, root);
+        let (provided, _needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert!(provided.contains("libz.so.1"));
     }
 
@@ -4496,7 +4665,7 @@ mod soname_autodep_tests {
         assert_eq!(resolve_in_root(root, "/usr/lib/foo"), None);
         assert!(!root.join("etc/passwd").exists());
         assert_eq!(resolve_in_root(root, "/usr/lib/hostdir/libhost.so.7"), None);
-        let (provided, needed) = scan_sonames(&files, root);
+        let (provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert!(provided.is_empty(), "{provided:?}");
         assert!(needed.is_empty(), "{needed:?}");
     }
@@ -4524,7 +4693,7 @@ mod soname_autodep_tests {
         place(root, "usr/share/doc/README", b"hello\n");
         let files = vec![reg("/usr/lib64/libfoo.so.1"), reg("/usr/share/doc/README")];
 
-        let (provided, needed) = scan_sonames(&files, root);
+        let (provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
         assert_eq!(provided.iter().cloned().collect::<Vec<_>>(), vec!["libfoo.so.1"]);
         assert_eq!(needed.iter().cloned().collect::<Vec<_>>(), vec!["libc.so.6"]);
     }
@@ -4541,7 +4710,7 @@ mod soname_autodep_tests {
             &elf_read::fixtures::build_elf64(Some("libfoo.so.1"), &["libc.so.6", "libfoo.so.1"]),
         );
         let files = vec![reg("/usr/lib64/libfoo.so.1")];
-        let (provided, needed) = scan_sonames(&files, root);
+        let (provided, needed) = scan_sonames(&files, root, &build_path_index_on_disk(root));
 
         // Mirror the emit rule: requires = needed - provided.
         let requires: Vec<&String> = needed.iter().filter(|s| !provided.contains(*s)).collect();
@@ -5550,8 +5719,16 @@ mod skeleton_prune_tests {
             &elf_read::fixtures::build_elf64(None, &["libgpg-error.so.0", "libc.so.6"]),
         );
 
+        std::os::unix::fs::symlink("libgpg-error.so.0.42.1", root.join("usr/lib64/libgpg-error.so.0"))
+            .unwrap();
+        let soname_link = FileEntry::Symlink(pkg_format::SymlinkEntry {
+            path: "/usr/lib64/libgpg-error.so.0".into(),
+            target: "libgpg-error.so.0.42.1".into(),
+            ..Default::default()
+        });
+
         let mut subpackages: BTreeMap<String, Vec<FileEntry>> = BTreeMap::new();
-        subpackages.insert("lib".into(), vec![lib_entry]);
+        subpackages.insert("lib".into(), vec![lib_entry, soname_link]);
         subpackages.insert("bin".into(), vec![bin_entry]);
 
         // Assembled sysroot the floor falls back to: soname -> realname.
@@ -6705,7 +6882,7 @@ mod perl_module_autodep_tests {
         let (p, r) = scan_perl_modules(&files, root, &BTreeSet::new());
         assert_eq!(v(p), vec!["Gone"]);
         assert!(r.is_empty());
-        assert_eq!(scan_sonames(&files, root), (BTreeSet::new(), BTreeSet::new()));
+        assert_eq!(scan_sonames(&files, root, &build_path_index_on_disk(root)), (BTreeSet::new(), BTreeSet::new()));
         assert_eq!(realname_for_soname("libx.so.1", &files, root), None);
     }
 
