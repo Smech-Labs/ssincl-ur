@@ -640,15 +640,15 @@ async function main() {
   const actLine = (want) => actLines().find((l) => l.text.includes(want));
   let line = actLine("DIVERGED");
   check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced", `action list repro: ${JSON.stringify(line)}`);
-  line = actLine("newest image fails");
+  line = actLine("image test failure");
   check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
-  line = actLine("under 5% free");
+  line = actLine("low-disk");
   check(line && line.text.startsWith("1 "), `action list disk: ${JSON.stringify(line)}`);
-  line = actLine("license scan");
+  line = actLine("license review");
   check(line && line.cls.includes("act-yellow") && line.href === "#/license?part=scans-needing-review", `action list license: ${JSON.stringify(line)}`);
-  line = actLine("identity gate will refuse");
+  line = actLine("identity queue");
   check(line && line.text.startsWith("3 ") && line.href === "#/cve/identities", `action list identity queue: ${JSON.stringify(line)}`);
-  check(!actLine("on infrastructure"), "action list counted a weeks-old infrastructure failure");
+  check(!actLine("infra failure"), "action list counted a weeks-old infrastructure failure");
   check(!actLine("malware"), "action list counted an empty malware queue");
   check(panel.textContent.includes("needs a token: proposal gates"), "action list names the token-gated source it could not read");
   check(panel.querySelector(".act-tab").className.includes("act-red"), "action list tab is red with failures listed");
@@ -657,7 +657,7 @@ async function main() {
     ? response(200, { json: [{ id: "J-1", failure_kind: "post_publish", finished_at: new Date().toISOString() }, { id: "J-2", failure_kind: "compile", finished_at: new Date().toISOString() }] })
     : realFetch(path, init);
   await d.actRefresh();
-  line = actLine("on infrastructure");
+  line = actLine("infra failure");
   check(line && line.text.startsWith("1 ") && line.href === "#/jobs/J-1", `action list infra job: ${JSON.stringify(line)}`);
   win.fetch = realFetch;
 

@@ -157,10 +157,10 @@ header .fpbox .fp-unknown .fp-dot { color: #bbb; }
    tab shows; opening slides it back. Over the nav menu (20) and table
    heads, under a modal (100). */
 .actionlist {
-  --act-w: min(26em, calc(100vw - 3em));
+  --act-w: min(20.8em, calc(100vw - 3em));
   position: fixed;
   left: 0;
-  top: 6em;
+  top: 8em;
   z-index: 40;
   display: flex;
   align-items: flex-start;
@@ -203,7 +203,7 @@ header .fpbox .fp-unknown .fp-dot { color: #bbb; }
 .actionlist .act-panel {
   box-sizing: border-box;
   width: var(--act-w);
-  max-height: calc(100vh - 8em);
+  max-height: calc(100vh - 10em);
   overflow: auto;
   background: var(--bg-panel);
   border: 1px solid var(--border);
