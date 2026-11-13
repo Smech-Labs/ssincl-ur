@@ -788,8 +788,9 @@ now core, not future work:
 - **Action list.** A tab on the left edge of every page carries one dot:
   green when every readable source is clear, yellow when only decisions
   wait, red when something is failing or blocking, grey before the first
-  read. Clicking it opens a floating panel with one line per non-empty
-  kind, "N <what>", linking to the table or the single row that holds
+  read. The tab is the right edge of a panel held off-screen; clicking
+  it slides the two out together, and again slides them back. The panel
+  has one line per non-empty kind, "N <what>", linking to the table or the single row that holds
   them. Red: designer blocks needing a human (not `waiting_on_target`),
   targets `building` for over a day in an active closure, pending
   proposals a promotion gate refuses (split out by CVE identity and CVE
