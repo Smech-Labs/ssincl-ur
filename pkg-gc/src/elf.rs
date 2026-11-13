@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -38,13 +38,10 @@ pub fn read_deps(path: &Path) -> Result<Option<elf_read::DynInfo>, ElfError> {
     if !is_elf {
         return Ok(None);
     }
-    // is_elf_file left the cursor at offset 4, so the seeded magic continues the file
-    let mut buf = b"\x7fELF".to_vec();
-    f.read_to_end(&mut buf).map_err(|e| ElfError::Io {
-        path: path.to_path_buf(),
-        source: e,
-    })?;
-    let message = match elf_read::dynamic_deps(&buf) {
+    // Only the headers, `.dynamic` and `.dynstr` are read, not the file: the
+    // scan visits every ELF an installed package ships, and the largest of
+    // them (a browser's libxul, libLLVM) run to hundreds of MiB.
+    let message = match elf_read::dynamic_deps_file(&f) {
         Ok(deps) => return Ok(Some(deps)),
         Err(elf_read::Error::Malformed(message)) => message,
         Err(e) => e.to_string(),
