@@ -12,6 +12,7 @@
 //!   package from two repos at once: Common ships `expect/debugsrc` where Base
 //!   does not, and their `expect/bin` payloads differ at an identical N-V-R.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pkg_format::Manifest;
@@ -123,35 +124,42 @@ impl RepoChain {
     }
 
     /// Union of the chain with name-level shadowing applied.
+    ///
+    /// A copy of every visible manifest, beside the chain's own: where the
+    /// chain is not wanted afterwards, [`Self::into_shadowed_index`] gives
+    /// the same index without the copy.
     pub fn shadowed_index(&self) -> RepoIndex {
-        let mut owner: BTreeMap<&str, &str> = BTreeMap::new();
+        let owner = self.owners();
+        let repos = self.repos.iter();
+        shadow(repos.map(|r| (r.name.as_str(), r.index.manifests().map(Cow::Borrowed))), &owner)
+    }
+
+    /// [`Self::shadowed_index`] built by moving each repo's manifests out of
+    /// the chain rather than cloning them. Otherwise every manifest is held
+    /// twice while the merged index is built, and for as long as the chain
+    /// lives: about 160 MiB against the Sandcastle repos.
+    pub fn into_shadowed_index(self) -> RepoIndex {
+        let owner = self.owners();
+        let repos = self.repos.into_iter();
+        shadow(repos.map(|r| (r.name, r.index.into_manifests().map(Cow::Owned))), &owner)
+    }
+
+    /// The repo that owns each name: [`Self::winner`], else the first repo
+    /// in the chain that carries it.
+    fn owners(&self) -> BTreeMap<String, String> {
+        let mut owner: BTreeMap<String, String> = BTreeMap::new();
         for repo in &self.repos {
             let names: BTreeSet<&str> =
                 repo.index.manifests().map(|m| m.package.name.as_str()).collect();
             for name in names {
-                let winner = self.winner(name).map(|r| r.name.as_str()).unwrap_or(&repo.name);
-                owner.entry(name).or_insert(winner);
-            }
-        }
-        let mut out = RepoIndex::new();
-        let mut shadowed = 0usize;
-        for repo in &self.repos {
-            for m in repo.index.manifests() {
-                if owner.get(m.package.name.as_str()) == Some(&repo.name.as_str()) {
-                    out.insert(m.clone());
-                } else {
-                    shadowed += 1;
+                if owner.contains_key(name) {
+                    continue;
                 }
+                let winner = self.winner(name).map(|r| r.name.as_str()).unwrap_or(&repo.name);
+                owner.insert(name.to_string(), winner.to_string());
             }
         }
-        crate::common::verbose::log(
-            1,
-            format!(
-                "index: {} ids visible, {shadowed} manifest(s) shadowed by a higher repo",
-                out.ids().count()
-            ),
-        );
-        out
+        owner
     }
 
     /// The chain-wide merged view of every set: same-named sets unioned
@@ -355,6 +363,38 @@ pub fn pins_from_index(index: &RepoIndex) -> Pins {
             }
         })
         .collect()
+}
+
+/// The merged index: each repo's manifests, in chain order, kept where that
+/// repo owns the name and counted as shadowed where it does not. A borrowed
+/// manifest is cloned only when it is kept.
+fn shadow<'m, N, I>(
+    repos: impl Iterator<Item = (N, I)>,
+    owner: &BTreeMap<String, String>,
+) -> RepoIndex
+where
+    N: AsRef<str>,
+    I: Iterator<Item = Cow<'m, Manifest>>,
+{
+    let mut out = RepoIndex::new();
+    let mut shadowed = 0usize;
+    for (repo, manifests) in repos {
+        for m in manifests {
+            if owner.get(m.package.name.as_str()).map(String::as_str) == Some(repo.as_ref()) {
+                out.insert(m.into_owned());
+            } else {
+                shadowed += 1;
+            }
+        }
+    }
+    crate::common::verbose::log(
+        1,
+        format!(
+            "index: {} ids visible, {shadowed} manifest(s) shadowed by a higher repo",
+            out.ids().count()
+        ),
+    );
+    out
 }
 
 #[cfg(test)]
@@ -590,6 +630,42 @@ mod tests {
         assert_eq!(chain.winner("openssl").unwrap().name, "Base");
         let idx = chain.shadowed_index();
         assert_eq!(idx.candidates(&PackageId::new("openssl", "lib")).len(), 1);
+    }
+
+    // Moving the manifests out of the chain builds the very index cloning
+    // them does: same visible manifests, in the same order, so the same
+    // provider ranking.
+    #[test]
+    fn into_shadowed_index_is_shadowed_index_without_the_copy() {
+        let chain = || {
+            RepoChain::new(vec![
+                repo(
+                    "Common",
+                    vec![
+                        m("expect", "bin", "5.45.4", 8, COMMON_BUILD),
+                        m("openssh", "bin", "10.4p1", 4, "ee".repeat(32).as_str()),
+                    ],
+                    &[("expect", "5.45.4", 8), ("openssh", "10.4p1", 4)],
+                ),
+                repo(
+                    "Base",
+                    vec![
+                        m("expect", "bin", "5.45.4", 8, BASE_BUILD),
+                        m("expect", "dev", "5.45.4", 8, "dd".repeat(32).as_str()),
+                        m("openssl", "lib", "3.5.7", 3, "ff".repeat(32).as_str()),
+                    ],
+                    &[("expect", "5.45.4", 8), ("openssl", "3.5.7", 3)],
+                ),
+            ])
+        };
+        let digests = |idx: &RepoIndex| -> Vec<(String, String)> {
+            idx.manifests().map(|m| (m.package.name.clone(), m.payload.sha256.clone())).collect()
+        };
+        let cloned = chain().shadowed_index();
+        let moved = chain().into_shadowed_index();
+        assert_eq!(digests(&moved), digests(&cloned));
+        assert_eq!(moved.ids().collect::<Vec<_>>(), cloned.ids().collect::<Vec<_>>());
+        assert_eq!(digests(&moved).len(), 3, "Base's expect is shadowed, openssl is not");
     }
 
     #[test]

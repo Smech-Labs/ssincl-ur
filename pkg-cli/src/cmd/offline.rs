@@ -115,7 +115,7 @@ pub fn bundle_create(ctx: &Ctx, args: OfflineBundleCreateArgs) -> Result<(), Err
     p.done_with(format!("{} goal(s), {} held", goals.len(), held.len()));
     report_held(&held, ctx.json);
 
-    let repo_idx = chain.shadowed_index();
+    let repo_idx = chain.into_shadowed_index();
     let p = verbose::phase("resolve closure");
     // No installed state to resolve against, so the closure is complete: a
     // dependency the air-gapped system has never seen arrives as an ordinary
@@ -479,7 +479,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
 
     warn_downgrades(&goals, &running);
 
-    let repo_idx = chain.shadowed_index();
+    let repo_idx = chain.into_shadowed_index();
     let store = BundleStore { blobs: data_blobs };
     // `held` is zero by construction: a name the bundle does not carry is
     // unchanged, not orphaned, and saying otherwise restates the exact failure

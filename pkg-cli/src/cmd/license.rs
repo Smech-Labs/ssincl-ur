@@ -328,7 +328,7 @@ fn installed_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error>
 }
 
 fn chain_entries(ctx: &Ctx, spec: Option<&str>) -> Result<Vec<Entry>, Error> {
-    let idx = build_chain(ctx, false, repo::Facet::Resolve)?.shadowed_index();
+    let idx = build_chain(ctx, false, repo::Facet::Resolve)?.into_shadowed_index();
     let wanted = match spec {
         None => None,
         Some(s) => Some(

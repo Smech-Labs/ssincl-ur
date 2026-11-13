@@ -51,7 +51,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         eprint!("{held_report}");
     }
 
-    let repo_idx = chain.shadowed_index();
+    let repo_idx = chain.into_shadowed_index();
     let store: Box<dyn PayloadStore + Sync> = payload_store_for(ctx)?;
     let manifests = crate::common::full_manifests::FullManifests::new(ctx, &repo_idx)?.trusting(&args.trust)?;
     let mut plan_fields = JsonFields::new();

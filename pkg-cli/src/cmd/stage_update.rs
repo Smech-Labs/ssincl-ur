@@ -84,7 +84,7 @@ fn plan_for(ctx: &Ctx, args: &StageUpdateArgs) -> Result<pkg_install::Plan, Erro
     for s in &skipped {
         crate::common::progress::eprint_line(format_args!("note: {s}"));
     }
-    let repo_idx = chain.shadowed_index();
+    let repo_idx = chain.into_shadowed_index();
     // Staging must not read the staged cache, or a blob already present would
     // look like it needs no fetch for the wrong reason.
     let store = payload_store_uncached(ctx)?;

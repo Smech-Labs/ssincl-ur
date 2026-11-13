@@ -230,7 +230,7 @@ pub fn current_index(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoI
         // the partial upgrade, made somewhere else.
         let chain = build_chain(ctx, false, facet)?;
         NeedsNewer::of_chain(ctx, &chain).refuse()?;
-        return Ok(chain.shadowed_index());
+        return Ok(chain.into_shadowed_index());
     }
     let loaded = interp_answerable(
         facet,
@@ -298,10 +298,11 @@ pub fn current_repo(ctx: &Ctx, facet: repo::Facet) -> Result<CurrentRepo, Error>
     // different repo set from upgrade is how `pkg install` ended up looking
     // at an empty /var/lib/pkg/repo while repos.d was configured.
     let chain = build_chain(ctx, false, facet)?;
+    let needs_newer = NeedsNewer::of_chain(ctx, &chain);
     Ok(CurrentRepo {
-        index: chain.shadowed_index(),
+        index: chain.into_shadowed_index(),
         ambiguous: std::collections::BTreeMap::new(),
-        needs_newer: NeedsNewer::of_chain(ctx, &chain),
+        needs_newer,
     })
 }
 
@@ -355,7 +356,7 @@ fn index_detail(idx: &pkg_resolve::RepoIndex) -> String {
 
 fn repo_index_uncheck(ctx: &Ctx, facet: repo::Facet) -> Result<pkg_resolve::RepoIndex, Error> {
     if !is_bare_local(ctx) {
-        return Ok(build_chain(ctx, false, facet)?.shadowed_index());
+        return Ok(build_chain(ctx, false, facet)?.into_shadowed_index());
     }
     // The single seam every bare-local command passes through, so "which
     // index did we build, and what did it cost" is instrumented once here.
@@ -1578,13 +1579,14 @@ fn history_index(
         return Ok(CurrentRepo { index, ambiguous: current.ambiguous, needs_newer: Default::default() });
     }
     let chain = build_chain(ctx, false, facet)?;
-    let mut idx = chain.shadowed_index();
+    let needs_newer = NeedsNewer::of_chain(ctx, &chain);
+    let mut idx = chain.into_shadowed_index();
     for m in builds_of(ctx, facet, names)? {
         if idx.exact(&pkg_resolve::Selected::from_manifest(&m)).is_none() {
             idx.insert(m);
         }
     }
-    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer: NeedsNewer::of_chain(ctx, &chain) })
+    Ok(CurrentRepo { index: idx, ambiguous: std::collections::BTreeMap::new(), needs_newer })
 }
 
 /// Every build of `names` any repo in the chain has published, current or
