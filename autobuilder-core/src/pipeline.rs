@@ -3105,6 +3105,7 @@ fn execute_build_plans(
             on_phase,
             Some(Path::new(BUILD_NS_ROOT)),
             scratch_base,
+            None,
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {

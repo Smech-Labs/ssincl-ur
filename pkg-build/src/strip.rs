@@ -101,14 +101,17 @@ pub(crate) fn strip_staging(
     hostname: Option<&str>,
     require_tool: bool,
     debugsrc: Option<&DebugsrcRequest>,
+    strip_exempt: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<StripStep, Error> {
     // Some trees ship ELF that eu-strip silently ruins -- rustlib crate
     // metadata, foreign-CPU firmware images. pkg_strip::is_strip_exempt owns
-    // the list and the reasoning for each entry.
+    // the list and the reasoning for each entry. A recipe names its own
+    // (rr's librrpage.so) through `strip_exempt`.
     let entries: Vec<_> = pkg_strip::scan(staging_host)
         .map_err(Error::Strip)?
         .into_iter()
         .filter(|e| !pkg_strip::is_strip_exempt(&e.install_path))
+        .filter(|e| !strip_exempt.is_some_and(|f| f(&e.install_path)))
         .collect();
     let mut step = StripStep { build_ids: BTreeMap::new(), warnings: Vec::new() };
     if entries.is_empty() {
@@ -573,6 +576,7 @@ mod tests {
             None,
             false,
             None,
+            None,
         )
         .unwrap();
         assert!(step.build_ids.is_empty());
@@ -597,6 +601,7 @@ mod tests {
             None,
             true,
             Some(&req),
+            None,
         )
         .unwrap();
         assert!(step.build_ids.is_empty());

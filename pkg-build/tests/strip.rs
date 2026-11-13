@@ -87,6 +87,7 @@ fn run_strip(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -253,4 +254,43 @@ fn debugsrc_under_a_build_subdir_reads_the_host_subdir() {
         "debugsrc did not ship hello.c from the subdir: {}",
         String::from_utf8_lossy(&out.log)
     );
+}
+
+#[test]
+fn strip_exempt_path_ships_byte_identical_with_no_debug() {
+    if !prerequisites(&["/usr/bin/gcc", "/usr/bin/eu-strip", "/usr/bin/debugedit"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let staging = dir.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    compile_hello(&src);
+    std::fs::copy(src.join("usr/bin/hello"), src.join("usr/bin/keep")).unwrap();
+    let original = std::fs::read(src.join("usr/bin/keep")).unwrap();
+
+    let plan = install_plan(src.clone(), src.join("usr").to_str().unwrap(), staging.to_str().unwrap());
+    let exempt = |p: &str| p == "/usr/bin/keep";
+    let out = run_with_strip_cb(
+        plan,
+        &staging,
+        None,
+        None,
+        StripPolicy::SeparateRequired,
+        SeccompDenyAction::Fatal,
+        debugsrc(true),
+        None,
+        None,
+        None,
+        Some(&exempt),
+    )
+    .expect("strip pass should succeed");
+
+    let keep = regular(&out, "/usr/bin/keep").expect("staged exempt binary");
+    assert_eq!(std::fs::read(staging.join("usr/bin/keep")).unwrap(), original);
+    assert_eq!(keep.build_id, None, "exempt files get no build-id, like rustlib/firmware");
+    assert!(regular(&out, "/usr/lib/debug/usr/bin/keep.debug").is_none());
+    // The sibling still goes through the full pass.
+    assert!(regular(&out, "/usr/bin/hello").unwrap().build_id.is_some());
+    assert!(regular(&out, "/usr/lib/debug/usr/bin/hello.debug").is_some());
 }

@@ -85,6 +85,7 @@ pub fn run_with_strip(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -113,6 +114,9 @@ pub enum PhaseBoundary {
 /// description of `[build] subdir` ("the sandbox mount... stay anchored
 /// at the source root") already promises this; only the landlock grant
 /// had drifted narrower than the mount. See docs/design/recipes.md.
+///
+/// `strip_exempt`: asked about each ELF install path the strip pass finds;
+/// `true` leaves the file untouched (recipe `[build] strip_exclude`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_strip_cb(
     plan: BuildPlan,
@@ -125,6 +129,7 @@ pub fn run_with_strip_cb(
     on_phase: Option<&dyn Fn(&str, PhaseBoundary)>,
     fs_root: Option<&Path>,
     scratch_base: Option<&Path>,
+    strip_exempt: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<BuildOutput, Error> {
     let phase_timeout = phase_timeout.unwrap_or(PHASE_TIMEOUT);
     plan.validate()?;
@@ -230,6 +235,7 @@ pub fn run_with_strip_cb(
             hostname.as_deref(),
             strip.requires_tool(),
             debugsrc.as_ref(),
+            strip_exempt,
         )?;
         for w in &step.warnings {
             tee_to_stderr(&mut log, format!("WARNING: {w}\n").as_bytes());
