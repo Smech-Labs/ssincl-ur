@@ -2418,11 +2418,13 @@
     const text = new WeakMap();
     const apply = bindFilter(box, count, (q) => {
       let shown = 0;
+      // "a|b" keeps a row matching either: how a link names several rows.
+      const terms = q.split("|").map((x) => x.trim()).filter(Boolean);
       const rows = filterRows(node);
       for (const r of rows) {
         let t = text.get(r);
         if (t === undefined) text.set(r, (t = rowMatchText(r)));
-        const ok = !q || t.includes(q);
+        const ok = !q || terms.some((x) => t.includes(x));
         r.style.display = ok ? "" : "none";
         if (ok) shown++;
       }
@@ -13899,7 +13901,7 @@
     );
     if (suppressed.length) {
       wrap.appendChild(h("h3", null, `suppressed -- not converging (${suppressed.length})`));
-      wrap.appendChild(
+      wrap.appendChild(filtered(
         h(
           "table",
           { class: "converge-suppressed" },
@@ -13929,7 +13931,8 @@
             }),
           ),
         ),
-      );
+        "recipe, why",
+      ));
     }
     if (building.length) {
       wrap.appendChild(h("h3", null, `building now (${building.length})`));
@@ -20191,7 +20194,25 @@
     if (keepScroll || soft) window.scrollTo(0, y);
     const af = main.querySelector("[autofocus]");
     if (af) af.focus();
+    applyFind(main);
     scheduleAutoRefresh(parts);
+  }
+
+  // ?find=<terms> (the action list's links) goes into the first filter
+  // box on the shown part of the page, then becomes that box's own
+  // ?filter= key, so a reload or a later edit of the box keeps one truth.
+  function applyFind(main) {
+    const q = hashParam("find");
+    if (!q) return;
+    const shown = (el) => {
+      for (let x = el; x && x !== main; x = x.parentNode) if (x.style && x.style.display === "none") return false;
+      return true;
+    };
+    const box = [...main.querySelectorAll("input.facet-q")].find(shown);
+    setHashParam("find", "");
+    if (!box) return;
+    box.value = q;
+    box.dispatchEvent(new Event("input"));
   }
 
   // -- Search (repo-search FTS5 index over packages + recipes) -------
@@ -23911,8 +23932,10 @@
   const ACT_LEVELS = { red: 0, yellow: 1 };
   const act = { el: null, at: 0, busy: null, items: [], unread: [], pins: null, pinsAt: 0 };
 
-  function actItem(level, n, one, many, href, detail) {
-    return { level, n, text: n === 1 ? one : many, href, detail: detail || "" };
+  // `links`, when given, is one {label, href} per item: drawn under the
+  // line when the items have no one list that shows only them.
+  function actItem(level, n, one, many, href, detail, links) {
+    return { level, n, text: n === 1 ? one : many, href, detail: detail || "", links: links || null };
   }
 
   // The one place a list of (key -> n) becomes "a 3, b 1" for a tooltip.
@@ -23922,16 +23945,39 @@
     return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ");
   }
 
-  // A link to the single row's page when there is one, else the list.
-  function actHref(keys, one, many) {
-    const set = [...new Set(keys)];
-    return set.length === 1 ? one(set[0]) : many;
+  // A list route narrowed to exactly `terms`: the page puts them in its
+  // first filter box, `|` between alternatives.
+  function actFind(route, terms) {
+    const set = [...new Set(terms.filter(Boolean))];
+    if (!set.length) return route;
+    return `${route}${route.includes("?") ? "&" : "?"}find=${encodeURIComponent(set.join("|"))}`;
+  }
+
+  // One row's own page when there is one row; otherwise the line links
+  // nowhere useful by itself and each row gets a sub-link.
+  function actRows(rows, label, href) {
+    return rows.length === 1 ? { href: href(rows[0]), links: null } : { href: null, links: rows.map((r) => ({ label: label(r), href: href(r) })) };
+  }
+
+  // Rows grouped by a page key (a registry, a closure): one group links to
+  // its page narrowed to the rows, several get a sub-link each.
+  function actGroups(rows, key, route, term) {
+    const by = new Map();
+    for (const r of rows) {
+      const k = key(r);
+      if (!by.has(k)) by.set(k, []);
+      by.get(k).push(r);
+    }
+    const links = [...by.entries()].map(([k, rs]) => ({ label: `${k} (${rs.length})`, href: actFind(route(k), rs.map(term)) }));
+    return links.length === 1 ? { href: links[0].href, links: null } : { href: null, links };
   }
 
   function actAge(iso) {
     const t = Date.parse(iso || "");
     return isNaN(t) ? Infinity : Date.now() - t;
   }
+
+  const actTarget = (id) => `#/designer/targets/${encodeURIComponent(id)}`;
 
   async function actDesigner() {
     const d = await localData("/local/designer");
@@ -23940,20 +23986,25 @@
     for (const c of d.closures || []) {
       if (c.state !== "active") continue;
       for (const t of c.targets || []) {
-        if (t.state === "building" && actAge(t.updated_at) > ACT_STUCK_MS) stuck.push(t);
+        if (t.state === "building" && actAge(t.updated_at) > ACT_STUCK_MS) stuck.push({ t, closure: c.name });
       }
     }
+    // A block row carries "id=<target id>" in its target cell's title.
+    const blockHref = blocks.length === 1 && blocks[0].target_id
+      ? actTarget(blocks[0].target_id)
+      : actFind("#/designer?part=open-blocks", blocks.map((b) => (b.target_id ? `id=${b.target_id}` : b.id)));
+    const st = stuck.length === 1
+      ? { href: actTarget(stuck[0].t.id), links: null }
+      : actGroups(stuck, (x) => x.closure, (c) => `#/closures/${encodeURIComponent(c)}`, (x) => x.t.name);
     return [
-      actItem("red", blocks.length, "blocked target", "blocked targets",
-        actHref(blocks.map((b) => b.target_id).filter(Boolean), (id) => `#/designer/targets/${encodeURIComponent(id)}`, "#/designer?part=open-blocks"),
-        actTally(blocks.map((b) => b.kind))),
-      actItem("red", stuck.length, "stuck target", "stuck targets",
-        actHref(stuck.map((t) => t.id), (id) => `#/designer/targets/${encodeURIComponent(id)}`, "#/closures"),
-        stuck.map((t) => t.name).join(", ")),
+      actItem("red", blocks.length, "blocked target", "blocked targets", blockHref, actTally(blocks.map((b) => b.kind))),
+      actItem("red", stuck.length, "stuck target", "stuck targets", st.href, stuck.map((x) => x.t.name).join(", "), st.links),
       actItem("yellow", (d.pending_proposals || []).length, "open proposal", "open proposals",
         "#/designer?part=pending-proposals"),
     ];
   }
+
+  const ACT_PROPOSALS = "#/designer?part=pending-proposals";
 
   // Gate refusals of pending proposals, split the way the identity queue
   // splits them: an undecided identity, an unreviewed CVE group, the rest.
@@ -23965,7 +24016,7 @@
       if (g.field === "cve_groups") {
         out[/no decided CVE identity/.test(reason) ? "identity" : "review"].add(g.target_name || g.proposal_id);
       } else {
-        out.other.set(g.proposal_id, g.field);
+        out.other.set(g.proposal_id, { field: g.field, name: g.target_name || g.proposal_id });
       }
     }
     return out;
@@ -23973,9 +24024,10 @@
 
   async function actGateItems(gatesP) {
     const g = await gatesP;
+    const rows = [...g.other.values()];
     return [
-      actItem("red", g.other.size, "gated proposal", "gated proposals",
-        "#/designer?part=pending-proposals", actTally([...g.other.values()])),
+      actItem("red", g.other.size, "gated proposal", "gated proposals", actFind(ACT_PROPOSALS, rows.map((x) => x.name)),
+        actTally(rows.map((x) => x.field))),
     ];
   }
 
@@ -23989,22 +24041,27 @@
       if (reg.error) broken.push(reg.registry);
       for (const s of reg.suppressed || []) (s.kind === "exhausted" ? exhausted : waiting).push({ reg: reg.registry, s });
     }
-    const href = (rows) => actHref(rows.map((x) => x.reg), (r) => `#/convergence/${encodeURIComponent(r)}`, "#/convergence");
+    const page = (r) => `#/convergence/${encodeURIComponent(r)}`;
+    const ex = actGroups(exhausted, (x) => x.reg, page, (x) => x.s.name);
+    const wt = actGroups(waiting, (x) => x.reg, page, (x) => x.s.name);
+    const br = actRows(broken, (r) => r, page);
     return [
-      actItem("red", exhausted.length, "convergence failure", "convergence failures",
-        href(exhausted), exhausted.map((x) => x.s.name).join(", ")),
-      actItem("yellow", waiting.length, "convergence retry", "convergence retries",
-        href(waiting), waiting.map((x) => x.s.name).join(", ")),
-      actItem("red", broken.length, "broken registry", "broken registries", "#/convergence", broken.join(", ")),
+      actItem("red", exhausted.length, "convergence failure", "convergence failures", ex.href,
+        exhausted.map((x) => x.s.name).join(", "), ex.links),
+      actItem("yellow", waiting.length, "convergence retry", "convergence retries", wt.href,
+        waiting.map((x) => x.s.name).join(", "), wt.links),
+      actItem("red", broken.length, "broken registry", "broken registries", br.href, broken.join(", "), br.links),
     ];
   }
 
+  // A finding row carries its record hash in the build cell's title.
   async function actRepro() {
     const rows = (await api("/api/v1/repro-tests/findings?state=open&limit=1000")) || [];
     const div = rows.filter((f) => f.verdict === "diverged");
     return [
       actItem("red", div.length, "DIVERGED build", "DIVERGED builds",
-        "#/reproducibility?part=not-reproduced", div.map((f) => `${f.name}-${f.version}-${f.release}`).join(", ")),
+        actFind("#/reproducibility?part=not-reproduced", div.map((f) => f.record)),
+        div.map((f) => `${f.name}-${f.version}-${f.release}`).join(", ")),
     ];
   }
 
@@ -24019,10 +24076,11 @@
       if (!cur || String(b.build_id) > String(cur.build_id)) newest.set(b.composition, b);
     }
     const bad = [...newest.values()].filter((b) => b.failing > 0);
+    const r = actRows(bad, (b) => `${b.composition} ${b.failing}/${b.reporting}`,
+      (b) => `#/images/${encodeURIComponent(b.composition)}/${encodeURIComponent(b.build_id)}`);
     return [
-      actItem("red", bad.length, "image test failure", "image test failures",
-        actHref(bad.map((b) => b.composition), (c) => `#/images/${encodeURIComponent(c)}`, "#/images"),
-        bad.map((b) => `${b.composition} ${b.failing}/${b.reporting}`).join(", ")),
+      actItem("red", bad.length, "image test failure", "image test failures", r.href,
+        bad.map((b) => `${b.composition} ${b.failing}/${b.reporting}`).join(", "), r.links),
     ];
   }
 
@@ -24031,33 +24089,31 @@
   async function actInfraJobs() {
     const jobs = (await api("/api/v1/jobs?state=failed&limit=200")) || [];
     const hit = jobs.filter((j) => ACT_INFRA_KINDS.has(j.failure_kind) && actAge(j.finished_at) < ACT_INFRA_MS);
+    const r = actRows(hit, (j) => `${j.recipe || j.id} (${j.failure_kind})`, (j) => `#/jobs/${encodeURIComponent(j.id)}`);
     return [
-      actItem("red", hit.length, "infra failure", "infra failures",
-        actHref(hit.map((j) => j.id), (id) => `#/jobs/${encodeURIComponent(id)}`, "#/builds"),
-        actTally(hit.map((j) => j.failure_kind))),
+      actItem("red", hit.length, "infra failure", "infra failures", r.href, actTally(hit.map((j) => j.failure_kind)), r.links),
     ];
   }
 
+  // No page lists volumes; the line names them and links nowhere.
   async function actDisk() {
     const d = await api("/local/diskfree");
     const low = (d.volumes && d.volumes.length ? d.volumes : [d]).filter(
       (v) => v.total_bytes > 0 && v.free_bytes < v.total_bytes * 0.05,
     );
-    return [
-      actItem("red", low.length, "low-disk volume", "low-disk volumes", "#/closures", low.map((v) => v.path).join(", ")),
-    ];
+    return [actItem("red", low.length, "low-disk volume", "low-disk volumes", null, low.map((v) => v.path).join(", "))];
   }
 
   async function actCompositions() {
     const comps = (await api("/api/v1/compositions")) || [];
     const failing = comps.filter((c) => c.error || c.drift === "suppressed" || c.drift === "unresolvable");
     const backoff = comps.filter((c) => !c.error && c.drift === "backoff");
-    const href = (rows) => actHref(rows.map((c) => c.name), (n) => `#/compositions/${encodeURIComponent(n)}`, "#/compositions");
+    const page = (c) => `#/compositions/${encodeURIComponent(c.name)}`;
+    const f = actRows(failing, (c) => c.name, page);
+    const b = actRows(backoff, (c) => c.name, page);
     return [
-      actItem("red", failing.length, "compose failure", "compose failures", href(failing),
-        failing.map((c) => c.name).join(", ")),
-      actItem("yellow", backoff.length, "compose backoff", "compose backoffs", href(backoff),
-        backoff.map((c) => c.name).join(", ")),
+      actItem("red", failing.length, "compose failure", "compose failures", f.href, failing.map((c) => c.name).join(", "), f.links),
+      actItem("yellow", backoff.length, "compose backoff", "compose backoffs", b.href, backoff.map((c) => c.name).join(", "), b.links),
     ];
   }
 
@@ -24080,7 +24136,8 @@
       actItem("yellow", unwatchable.length, "unwatchable upstream", "unwatchable upstreams",
         "#/upstreams?part=all&status=unwatchable", unwatchable.map((u) => u.name).join(", ")),
       actItem("yellow", unpicked.length, "missed upstream release", "missed upstream releases",
-        "#/upstreams?part=all&flag=behind", unpicked.map((u) => `${u.name} ${u.available}`).join(", ")),
+        actFind("#/upstreams?part=all&flag=behind", unpicked.map((u) => u.name)),
+        unpicked.map((u) => `${u.name} ${u.available}`).join(", ")),
     ];
   }
 
@@ -24099,25 +24156,23 @@
     const open = groups.filter((g) => g.status === "NeedsReview" && cvePinState(g.source_name, g.version, pkgMap) !== "old");
     const urgent = open.filter((g) => g.kev_count > 0 || g.max_epss > 0.5);
     const gates = await gatesP.catch(() => null);
-    const held = gates ? gates.review.size : 0;
+    const held = gates ? [...gates.review] : [];
     return [
-      actItem("red", held, "CVE-held proposal", "CVE-held proposals", "#/cve?part=needs-review",
-        gates ? [...gates.review].join(", ") : ""),
+      actItem("red", held.length, "CVE-held proposal", "CVE-held proposals", actFind(ACT_PROPOSALS, held), held.join(", ")),
       actItem(urgent.length ? "red" : "yellow", open.length, "CVE review", "CVE reviews",
         "#/cve?part=needs-review", urgent.length ? `${urgent.length} known-exploited or EPSS > 0.5` : ""),
     ];
   }
 
+  // The queue line is the whole gate queue, as the page lists it; the
+  // proposals it already holds are their own line as well.
   async function actIdentities(gatesP) {
     const queue = (await apiGet("/cve/v1/identities/gate")) || [];
     const gates = await gatesP.catch(() => null);
-    const now = gates ? gates.identity : new Set();
+    const now = gates ? [...gates.identity] : [];
     return [
-      actItem("red", now.size, "identity-held proposal", "identity-held proposals",
-        "#/cve/identities", [...now].join(", ")),
-      actItem("yellow", Math.max(0, queue.length - now.size),
-        "identity queue item", "identity queue items",
-        "#/cve/identities"),
+      actItem("red", now.length, "identity-held proposal", "identity-held proposals", actFind(ACT_PROPOSALS, now), now.join(", ")),
+      actItem("yellow", queue.length, "identity queue item", "identity queue items", "#/cve/identities"),
     ];
   }
 
@@ -24126,9 +24181,12 @@
     const blocking = malCurrentOnly(scans).filter(
       (s) => s.status === "NeedsReview" && (s.open_finding_count ?? s.finding_count) > 0,
     );
+    const names = blocking.map((s) => `${s.source_name}-${s.version}`);
+    const all = blocking.length === malCurrentOnly(scans).length;
     return [
-      actItem("red", blocking.length, "malware block", "malware blocks", "#/malware",
-        blocking.map((s) => `${s.source_name}-${s.version}`).join(", ")),
+      actItem("red", blocking.length, "malware block", "malware blocks",
+        all ? "#/malware" : actFind("#/malware", blocking.map((s) => s.source_name)),
+        names.join(", ")),
     ];
   }
 
@@ -24137,7 +24195,7 @@
     const rows = ((r && r.license_scans) || []).filter((s) => s.status === "needs_review");
     return [
       actItem("yellow", rows.length, "license review", "license reviews", "#/license?part=scans-needing-review",
-        rows.map((s) => s.recipe_name || s.source_name || s.target_name || "").filter(Boolean).join(", ")),
+        rows.map((s) => s.recipe_name || "").filter(Boolean).join(", ")),
     ];
   }
 
@@ -24214,13 +24272,15 @@
         h(
           "ul",
           { class: "act-list" },
-          live.map((it) =>
-            h(
+          live.map((it) => {
+            const label = [h("b", null, String(it.n)), " ", it.text];
+            return h(
               "li",
               { class: `act-item act-${it.level}`, title: it.detail || null },
-              h("a", { href: it.href, onclick: () => actOpen(false) }, h("b", null, String(it.n)), " ", it.text),
-            ),
-          ),
+              it.href ? h("a", { href: it.href, onclick: () => actOpen(false) }, label) : h("span", null, label),
+              it.links ? actSubLinks(it.links) : null,
+            );
+          }),
         ),
       );
     } else {
@@ -24239,6 +24299,17 @@
     const stamp = new Date(act.at);
     body.appendChild(
       h("p", { class: "act-stamp" }, `checked ${stamp.toLocaleTimeString()}, every ${ACT_POLL_MS / 60000} min`),
+    );
+  }
+
+  const ACT_SUB_MAX = 8;
+  function actSubLinks(links) {
+    const shown = links.slice(0, ACT_SUB_MAX);
+    return h(
+      "ul",
+      { class: "act-sub" },
+      shown.map((l) => h("li", null, h("a", { href: l.href, onclick: () => actOpen(false) }, l.label))),
+      links.length > shown.length ? h("li", { class: "muted" }, `${links.length - shown.length} more`) : null,
     );
   }
 

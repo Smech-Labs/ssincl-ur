@@ -635,15 +635,20 @@ async function main() {
   win.document.body.appendChild(panel);
   await d.actRefresh();
   const actLines = () => panel.querySelectorAll(".act-item").map((li) => ({
-    cls: li.className, text: li.textContent, href: li.querySelector("a").getAttribute("href"),
+    cls: li.className,
+    text: li.children[0].textContent,
+    href: li.children[0].tagName === "A" ? li.children[0].getAttribute("href") : null,
+    subs: li.querySelectorAll(".act-sub a").map((a) => a.getAttribute("href")),
   }));
   const actLine = (want) => actLines().find((l) => l.text.includes(want));
   let line = actLine("DIVERGED");
-  check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced", `action list repro: ${JSON.stringify(line)}`);
+  check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced&find=aa", `action list repro: ${JSON.stringify(line)}`);
   line = actLine("image test failure");
-  check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
+  check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb/01M78XK2KM2565WKR7SEJTDJ61", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
   line = actLine("low-disk");
-  check(line && line.text.startsWith("1 "), `action list disk: ${JSON.stringify(line)}`);
+  check(line && line.text.startsWith("1 ") && line.href === null, `action list disk links nowhere: ${JSON.stringify(line)}`);
+  line = actLine("blocked target");
+  check(line && line.href === "#/designer?part=open-blocks&find=id%3D01M4CR76MGCSC6SGHDEM512D6B%7Cid%3D01KZ9JPQCW292XARGF01RJ1PFF", `action list blocks narrow to their targets: ${JSON.stringify(line)}`);
   line = actLine("license review");
   check(line && line.cls.includes("act-yellow") && line.href === "#/license?part=scans-needing-review", `action list license: ${JSON.stringify(line)}`);
   line = actLine("identity queue");
@@ -659,7 +664,22 @@ async function main() {
   await d.actRefresh();
   line = actLine("infra failure");
   check(line && line.text.startsWith("1 ") && line.href === "#/jobs/J-1", `action list infra job: ${JSON.stringify(line)}`);
+  win.fetch = async (path, init) => path.startsWith("/api/v1/jobs?state=failed")
+    ? response(200, { json: ["J-1", "J-2"].map((id) => ({ id, recipe: id.toLowerCase(), failure_kind: "interrupted", finished_at: new Date().toISOString() })) })
+    : realFetch(path, init);
+  await d.actRefresh();
+  line = actLine("infra failure");
+  check(line && line.href === null && line.subs.join(" ") === "#/jobs/J-1 #/jobs/J-2", `action list infra jobs get a sub-link each: ${JSON.stringify(line)}`);
   win.fetch = realFetch;
+
+  // find= lands in the shown part's filter box; "|" keeps either term.
+  const found = await render(win, "#/designer?part=open-blocks&find=id%3D01M4CR76MGCSC6SGHDEM512D6B");
+  await new Promise((r) => setTimeout(r, 200));
+  const brows = found.querySelectorAll("table.designer-blocks tbody tr");
+  check(brows.filter((r) => r.style.display !== "none").length === 1, `find= narrows the blocks table: ${brows.map((r) => r.style.display).join(",")}`);
+  const either = await render(win, "#/designer?part=open-blocks&find=blktrace%7Cpython");
+  await new Promise((r) => setTimeout(r, 200));
+  check(either.querySelectorAll("table.designer-blocks tbody tr").filter((r) => r.style.display !== "none").length === 2, "find= a|b keeps both");
 
   const stubbed = (status, json) => async () => response(status, { json });
   win.fetch = stubbed(404, {});
