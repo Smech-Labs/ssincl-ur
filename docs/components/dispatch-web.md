@@ -805,7 +805,7 @@ now core, not future work:
   compositions whose newest tested main-store image fails, failed jobs of
   `failure_kind` interrupted / sandbox / post_publish in the last two
   days, a volume under 5% free, compositions failing to compose
-  (`suppressed`, `unresolvable`, `error`), a failing fixed point, malware
+  (`suppressed`, `unresolvable`, `error`), malware
   scans whose current ruleset still has unwaived findings. Yellow: pending
   proposals, convergence failures awaiting retry, composes in backoff,
   flagged / unwatchable / not-picked-up upstreams, NeedsReview CVE groups
