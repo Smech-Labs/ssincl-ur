@@ -384,6 +384,11 @@ pub struct RepoEntry {
     pub priority: Option<i64>,
     #[serde(default)]
     pub consumes: Vec<String>,
+    /// The repo's public URL when `url` is a mirror, as pkg-repos.d(5).
+    #[serde(default)]
+    pub canonical_url: Option<String>,
+    #[serde(default)]
+    pub supplier: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -545,6 +550,12 @@ impl CompositionToml {
                 }
                 _ => {}
             }
+            crate::common::repos::check_identity(
+                r.url.as_deref(),
+                r.canonical_url.as_deref(),
+                r.supplier.as_deref(),
+            )
+            .map_err(|m| Error::InvalidArg(format!("{where_}: [[repos]] #{i} ({}): {m}", r.name)))?;
         }
 
         if self.packages.needed.is_empty() {
@@ -784,6 +795,8 @@ impl CompositionToml {
                     consumes: r.consumes.clone(),
                     stream: None,
                     provenance_only: false,
+                    canonical_url: r.canonical_url.clone(),
+                    supplier: r.supplier.clone(),
                 },
                 walk_chain: r.trust_key.is_none() && r.trust_key_file.is_none(),
             });
@@ -913,6 +926,8 @@ mod tests {
             consumes: consumes.iter().map(|s| s.to_string()).collect(),
             stream: None,
             provenance_only: false,
+            canonical_url: None,
+            supplier: None,
         }
     }
 
@@ -1670,6 +1685,19 @@ needed = ["bash"]
         )
         .expect_err("refuse");
         assert!(format!("{err}").contains("tuf_root"), "{err}");
+    }
+
+    #[test]
+    fn a_repo_entry_carries_its_sbom_identity() {
+        let text = "[composition]\nname=\"x\"\ntype=\"oci\"\n[[repos]]\nname=\"r\"\n\
+                    url=\"http://mirror.lan/r\"\ntuf_root=\"/t\"\ncanonical_url=\"https://pub.example/r\"\n\
+                    supplier=\"The Example Project\"\n[packages]\nneeded=[\"bash\"]\n";
+        let doc = parse(text).expect("parse");
+        let r = doc.resolve_repos(Path::new("/d/x.toml"), &[], Path::new("/none")).unwrap();
+        assert_eq!(r[0].config.public_url(), Some("https://pub.example/r"));
+        assert_eq!(r[0].config.supplier.as_deref(), Some("The Example Project"));
+        let err = parse(&text.replace("https://pub.example/r", "pub.example/r")).expect_err("refuse");
+        assert!(format!("{err}").contains("not an http(s) URL"), "{err}");
     }
 
     #[test]

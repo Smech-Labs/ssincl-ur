@@ -14,7 +14,7 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
         (text(), text(), text(), any::<u32>(), text()),
         ("[0-9a-f]{64}", any::<u64>(), text(), text(), text()),
         prop::collection::vec(0..n + 2, 0..4),
-        ("[0-9a-f]{0,64}", prop::option::of(text())),
+        ("[0-9a-f]{0,64}", prop::option::of(text()), prop::option::of(text())),
         prop::option::of((text(), text(), "[0-9a-f]{64}", prop::option::of(text()))),
     )
         .prop_map(
@@ -22,7 +22,7 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
                 (name, subpkg, version, release, arch),
                 (sha, size, license, description, homepage),
                 deps,
-                (signer, supplier),
+                (signer, supplier, supplier_name),
                 attestation,
             )| {
                 Component {
@@ -38,6 +38,7 @@ fn component(n: usize) -> impl Strategy<Value = Component> {
                     homepage,
                     signer,
                     supplier,
+                    supplier_name,
                     attestation: attestation.map(|(builder, builder_version, record_sha256, record_url)| {
                         sbom_core::Attestation { builder, builder_version, record_sha256, record_url }
                     }),

@@ -418,6 +418,11 @@ fn signed(name: &str, seed: u8) -> Manifest {
 /// A repos.d entry for a url repo whose pinned root enrolls `seed` as its
 /// targets key. Nothing is fetched: the supplier is read from the anchor.
 fn repos_dir_vouching_for(dir: &Path, seed: u8) -> std::path::PathBuf {
+    repos_dir_vouching_with(dir, seed, "")
+}
+
+/// As [`repos_dir_vouching_for`], with `extra` appended to the drop-in.
+fn repos_dir_vouching_with(dir: &Path, seed: u8, extra: &str) -> std::path::PathBuf {
     use pkg_tuf::{RoleName, Root, Signer};
     let key = Signer::new(pkg_sign::PrivateKey::from_bytes([seed; 32])).unwrap();
     let mut r = Root::new(1, "2099-01-01T00:00:00Z".into());
@@ -431,7 +436,7 @@ fn repos_dir_vouching_for(dir: &Path, seed: u8) -> std::path::PathBuf {
     std::fs::write(
         repos.join("10-vouch.toml"),
         format!(
-            "name = \"Vouch\"\nurl = \"https://repo.example.invalid/Vouch/\"\ntuf_root = \"{}\"\n",
+            "name = \"Vouch\"\nurl = \"https://repo.example.invalid/Vouch/\"\ntuf_root = \"{}\"\n{extra}",
             anchor.display()
         ),
     )
@@ -582,4 +587,44 @@ fn an_oci_image_and_its_sboms_reproduce_seconds_apart() {
     for (path, bytes) in &first {
         assert!(bytes == &second[path], "{path} differs between two composes of one closure");
     }
+}
+
+/// A mirror is fetched from, never credited: the drop-in's canonical_url and
+/// supplier name the publisher, in both formats.
+#[test]
+fn a_mirror_credits_its_canonical_url_and_supplier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    support::seed_installed(&state, &[signed("ours", 5)]);
+    let repos = repos_dir_vouching_with(
+        tmp.path(),
+        5,
+        "canonical_url = \"https://public.example.invalid/Vouch/\"\nsupplier = \"The Example Project\"\n",
+    );
+    let run = |format: &str| {
+        let out = Command::new(pkg_bin())
+            .arg("--repos-dir")
+            .arg(&repos)
+            .arg("--config")
+            .arg(support::empty_config())
+            .arg("--state-root")
+            .arg(&state)
+            .env("SOURCE_DATE_EPOCH", "1")
+            .args(["sbom", "--format", format])
+            .output()
+            .expect("spawn pkg");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let body = String::from_utf8(out.stdout).unwrap();
+        assert!(!body.contains("repo.example.invalid"), "the mirror leaked: {body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let spdx = run("spdx");
+    let p = spdx["packages"].as_array().unwrap().iter().find(|p| p["name"] == "ours/bin").unwrap();
+    assert_eq!(p["supplier"], "Organization: The Example Project");
+    assert!(p["comment"].as_str().unwrap().ends_with("enrolled by https://public.example.invalid/Vouch"));
+    let cdx = run("cyclonedx");
+    let c = cdx["components"].as_array().unwrap().iter().find(|c| c["name"] == "ours/bin").unwrap();
+    assert_eq!(c["supplier"]["name"], "The Example Project");
+    assert_eq!(c["supplier"]["url"][0], "https://public.example.invalid/Vouch");
 }

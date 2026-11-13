@@ -651,7 +651,7 @@ struct Target {
     meta_path: PathBuf,
     /// The build a NAME resolved to; `None` for a target given as a path.
     build: Option<Build>,
-    /// The configured repo URL the pkg-meta was fetched from; `None` when local.
+    /// The public URL of the repo the pkg-meta was fetched from; `None` when local.
     served_by: Option<String>,
     _guard: Option<FetcherGuard>,
 }
@@ -839,7 +839,7 @@ fn locate(
                 root,
                 meta_path,
                 build: Some(build),
-                served_by: Some(url.trim_end_matches('/').to_string()),
+                served_by: cfg.public_url().map(str::to_string),
                 _guard: Some(set_fetcher(fetcher)),
             });
         }

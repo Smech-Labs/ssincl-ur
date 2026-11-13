@@ -49,6 +49,14 @@ pub struct RepoConfig {
     /// absent, so a stream-less drop-in is byte-identical to an older one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
+    /// The public URL a `url` repo is published at, when `url` is a mirror
+    /// of it. What an SBOM credits and points provenance under; `url` stays
+    /// where packages are fetched from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_url: Option<String>,
+    /// The organisation that publishes this repo, as an SBOM names its supplier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<String>,
     /// Usable only through `pkg provenance --with-extra-repo`: [`load_dir`]
     /// never returns it, enabled or not, so no install, upgrade or
     /// `--repos-dir` chain resolves from it. For a build floor whose packages
@@ -79,6 +87,31 @@ impl RepoConfig {
     pub fn in_chain(&self) -> bool {
         self.enabled && !self.provenance_only
     }
+
+    /// The URL documents name this repo by: `canonical_url`, else `url`.
+    pub fn public_url(&self) -> Option<&str> {
+        self.canonical_url.as_deref().or(self.url.as_deref()).map(|u| u.trim_end_matches('/'))
+    }
+}
+
+/// The SBOM identity keys, checked the same for a drop-in and a descriptor entry.
+pub fn check_identity(
+    url: Option<&str>,
+    canonical_url: Option<&str>,
+    supplier: Option<&str>,
+) -> Result<(), String> {
+    if let Some(c) = canonical_url {
+        if url.is_none() {
+            return Err("canonical_url applies only to url repos".into());
+        }
+        if !(c.starts_with("https://") || c.starts_with("http://")) {
+            return Err(format!("canonical_url {c:?} is not an http(s) URL"));
+        }
+    }
+    if supplier.is_some_and(|s| s.trim().is_empty()) {
+        return Err("supplier must not be empty".into());
+    }
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -180,7 +213,8 @@ fn validate(raw: &RepoConfig, path: &Path) -> Result<(), Error> {
         }
         _ => {}
     }
-    Ok(())
+    check_identity(raw.url.as_deref(), raw.canonical_url.as_deref(), raw.supplier.as_deref())
+        .map_err(|m| bad(&m))
 }
 
 /// Order the configured repos into the precedence chain, highest first.
@@ -269,6 +303,8 @@ mod tests {
             consumes: consumes.iter().map(|s| (*s).to_string()).collect(),
             stream: None,
             provenance_only: false,
+            canonical_url: None,
+            supplier: None,
         }
     }
 
@@ -342,6 +378,38 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write(tmp.path(), "a.toml", "name = \"Base\"\nurl = \"http://h/Base\"\n");
         assert!(matches!(load_dir(tmp.path()), Err(Error::Invalid { .. })));
+    }
+
+    #[test]
+    fn a_mirror_is_named_by_its_canonical_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(
+            tmp.path(),
+            "a.toml",
+            "name = \"Base\"\nurl = \"http://mirror.lan/Base\"\ntuf_root = \"/t\"\n\
+             canonical_url = \"https://pub.example/Base/\"\nsupplier = \"The Example Project\"\n",
+        );
+        let cfg = &load_dir(tmp.path()).unwrap()[0];
+        assert_eq!(cfg.public_url(), Some("https://pub.example/Base"));
+        assert_eq!(cfg.supplier.as_deref(), Some("The Example Project"));
+        assert_eq!(read_file(&tmp.path().join("a.toml")).unwrap(), toml::from_str(&render(cfg).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn identity_keys_are_checked() {
+        for (extra, want) in [
+            ("canonical_url = \"pub.example/Base\"\n", "not an http(s) URL"),
+            ("supplier = \" \"\n", "supplier must not be empty"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            write(tmp.path(), "a.toml", &format!("name = \"B\"\nurl = \"http://h/B\"\ntuf_root = \"/t\"\n{extra}"));
+            let e = load_dir(tmp.path()).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        write(tmp.path(), "a.toml", "name = \"B\"\npath = \"/r\"\ncanonical_url = \"https://p/B\"\n");
+        let e = load_dir(tmp.path()).unwrap_err().to_string();
+        assert!(e.contains("only to url repos"), "{e}");
     }
 
     #[test]

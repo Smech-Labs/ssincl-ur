@@ -265,7 +265,7 @@
       },
       {
         "name": "ur:content-hash",
-        "value": "052436518528ee11dd367f362941b2795a99f27d61dc7c60a7df676b8f526a4a"
+        "value": "6105b950357a1a950a081495c72e09d7e5f1b6ed908eab0b433fd9290986cad5"
       }
     ],
     "timestamp": "2023-11-14T22:13:20Z",
@@ -279,7 +279,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:05243651-8528-8e11-9d36-7f362941b279",
+  "serialNumber": "urn:uuid:6105b950-357a-8a95-8a08-1495c72e09d7",
   "specVersion": "1.6",
   "version": 1
 }

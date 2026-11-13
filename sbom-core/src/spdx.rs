@@ -44,11 +44,12 @@ pub fn render(doc: &Document) -> String {
             "downloadLocation": "NOASSERTION",
             // No file list, which is what makes the absent packageVerificationCode legal.
             "filesAnalyzed": false,
-            // The repo that vouches for the signing key, by URL, not by a claimable name.
-            "supplier": c.supplier.as_ref().map_or_else(
-                || "NOASSERTION".to_string(),
-                |url| format!("Organization: {url}"),
-            ),
+            // The repo that vouches for the signing key: its publisher's name, else its URL.
+            "supplier": match (&c.supplier_name, &c.supplier) {
+                (Some(name), Some(_)) => format!("Organization: {name}"),
+                (None, Some(url)) => format!("Organization: {url}"),
+                (_, None) => "NOASSERTION".to_string(),
+            },
             // The upstream is named by its homepage; no manifest carries its name.
             "originator": if c.homepage.is_empty() {
                 "NOASSERTION".to_string()
@@ -73,8 +74,16 @@ pub fn render(doc: &Document) -> String {
         if !c.homepage.is_empty() {
             obj.insert("homepage".into(), json!(c.homepage));
         }
-        if !c.signer.is_empty() {
-            obj.insert("comment".into(), json!(format!("signed by ed25519 key {}", c.signer)));
+        // SPDX 2.3 has no supplier URL, and a name alone is a claim; the held domain goes here.
+        let comment = match (c.signer.is_empty(), &c.supplier_name, &c.supplier) {
+            (true, _, _) => None,
+            (false, Some(_), Some(url)) => {
+                Some(format!("signed by ed25519 key {}, enrolled by {url}", c.signer))
+            }
+            (false, _, _) => Some(format!("signed by ed25519 key {}", c.signer)),
+        };
+        if let Some(comment) = comment {
+            obj.insert("comment".into(), json!(comment));
         }
         if let Some(a) = &c.attestation {
             // The escalation pointer: the signed record a rebuild starts from.
@@ -349,5 +358,27 @@ mod tests {
         assert!(bare["packages"][1].get("description").is_none());
         assert!(bare["packages"][1].get("homepage").is_none());
         assert_eq!(bare["packages"][1]["originator"], "NOASSERTION");
+    }
+
+    #[test]
+    fn a_named_supplier_is_the_organization_and_its_url_stays_in_the_comment() {
+        let mut c = component("a", "bin");
+        c.signer = "5e".repeat(32);
+        c.supplier = Some("https://repo.example.invalid/Common".into());
+        c.supplier_name = Some("The Example Project".into());
+        let v = parse(&document(vec![c]));
+        let p = &v["packages"][1];
+        assert_eq!(p["supplier"], "Organization: The Example Project");
+        assert_eq!(
+            p["comment"],
+            format!("signed by ed25519 key {}, enrolled by https://repo.example.invalid/Common", "5e".repeat(32))
+        );
+    }
+
+    #[test]
+    fn a_name_without_a_vouching_repo_is_no_supplier() {
+        let mut c = component("a", "bin");
+        c.supplier_name = Some("The Example Project".into());
+        assert_eq!(parse(&document(vec![c]))["packages"][1]["supplier"], "NOASSERTION");
     }
 }

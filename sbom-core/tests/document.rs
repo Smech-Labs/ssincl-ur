@@ -16,6 +16,7 @@ fn component(name: &str, subpkg: &str, license: &str) -> Component {
         homepage: String::new(),
         signer: String::new(),
         supplier: None,
+        supplier_name: None,
         attestation: None,
         depends_on: Vec::new(),
     }

@@ -31,7 +31,11 @@ pub fn render(doc: &Document) -> String {
                 obj.insert("description".into(), json!(c.description));
             }
             if let Some(url) = &c.supplier {
-                obj.insert("supplier".into(), json!({ "url": [url] }));
+                let mut sup = json!({ "url": [url] });
+                if let Some(name) = &c.supplier_name {
+                    sup["name"] = json!(name);
+                }
+                obj.insert("supplier".into(), sup);
             }
             if !c.signer.is_empty() {
                 obj["properties"]
@@ -234,6 +238,18 @@ mod tests {
         assert!(comp.get("publisher").is_none(), "no name anyone could claim");
         let bare = parse(&document(vec![component("a", "bin")]));
         assert!(bare["components"][0].get("supplier").is_none());
+        assert!(comp["supplier"].get("name").is_none());
+    }
+
+    #[test]
+    fn a_named_supplier_carries_its_name_beside_its_url() {
+        let mut c = component("a", "bin");
+        c.supplier = Some("https://repo.example.invalid/Common".into());
+        c.supplier_name = Some("The Example Project".into());
+        let v = parse(&document(vec![c]));
+        let sup = &v["components"][0]["supplier"];
+        assert_eq!(sup["name"], "The Example Project");
+        assert_eq!(sup["url"][0], "https://repo.example.invalid/Common");
     }
 
     #[test]

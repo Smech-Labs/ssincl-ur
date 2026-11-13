@@ -338,6 +338,8 @@ fn with_repo_dir_on_top(ctx: &Ctx, dir: &Path) -> Result<Ctx, Error> {
             consumes: Vec::new(),
             stream: None,
             provenance_only: false,
+            canonical_url: None,
+            supplier: None,
         },
     );
     Ok(ctx)

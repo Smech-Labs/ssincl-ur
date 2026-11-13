@@ -181,6 +181,8 @@ pub fn add(ctx: &Ctx, args: RepoAddArgs) -> Result<(), Error> {
         consumes: consumes.clone(),
         stream: live.attested_stream.clone(),
         provenance_only: false,
+        canonical_url: None,
+        supplier: None,
     };
     let body = repos::render(&cfg).map_err(|e| Error::Repo(e.to_string()))?;
 
@@ -1177,6 +1179,8 @@ mod tests {
             consumes: Vec::new(),
             stream: None,
             provenance_only: false,
+            canonical_url: None,
+            supplier: None,
         }
     }
 

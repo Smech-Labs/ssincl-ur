@@ -168,6 +168,8 @@ pub struct Component {
     /// The URL of the repo whose root chain enrolled `signer`; `None` when
     /// no configured repo vouches for it.
     pub supplier: Option<String>,
+    /// The organisation that repo says publishes it; meaningful only beside `supplier`.
+    pub supplier_name: Option<String>,
     /// From the component's verified provenance record; `None` when the
     /// caller did not look or the record would not verify.
     pub attestation: Option<Attestation>,
@@ -311,6 +313,7 @@ impl Document {
                     &c.homepage,
                     &c.signer,
                     c.supplier.as_deref().unwrap_or(""),
+                    c.supplier_name.as_deref().unwrap_or(""),
                 ] {
                     frame(&mut r, f.as_bytes());
                 }
@@ -443,6 +446,7 @@ mod tests {
             homepage: String::new(),
             signer: String::new(),
             supplier: None,
+            supplier_name: None,
             attestation: None,
             depends_on: Vec::new(),
         }

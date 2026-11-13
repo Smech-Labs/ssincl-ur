@@ -28,7 +28,7 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
     }
     let formats = parse_formats(&args.format)?;
     let key = args.sign_key.as_deref().map(super::keygen::read_key).transpose()?;
-    let mut doc = installed_document(ctx, &args.name, &suppliers(ctx), args.provenance)?;
+    let mut doc = installed_document(ctx, &args.name, &suppliers(ctx, false), args.provenance)?;
     doc.author = key.as_ref().map(|k| pkg_sign::encode_pubkey(&k.public_key()));
     verbose::log(1, format!("sbom: {} component(s)", doc.components.len()));
 
@@ -67,7 +67,7 @@ pub fn run(ctx: &Ctx, args: SbomArgs) -> Result<(), Error> {
 fn installed_document(
     ctx: &Ctx,
     name: &Option<String>,
-    suppliers: &BTreeMap<String, String>,
+    suppliers: &BTreeMap<String, Supplier>,
     provenance: bool,
 ) -> Result<Document, Error> {
     let state =
@@ -146,7 +146,7 @@ pub fn emit_sidecars(
             Subject::Composition { kind: kind.to_string() },
             name.clone(),
             manifests,
-            &suppliers(ctx),
+            &suppliers(ctx, true),
             &attestations(ctx, manifests, reports.sbom_provenance),
             // A document shipping alongside an artifact has to reproduce with
             // it, so there is no wall-clock fallback: an unset
@@ -202,7 +202,7 @@ fn document(
     subject: Subject,
     name: String,
     manifests: &[(PackageId, Manifest)],
-    suppliers: &BTreeMap<String, String>,
+    suppliers: &BTreeMap<String, Supplier>,
     attestations: &BTreeMap<usize, sbom_core::Attestation>,
     created: i64,
     version: Option<u64>,
@@ -223,6 +223,7 @@ fn document(
                 .collect::<BTreeSet<usize>>()
                 .into_iter()
                 .collect();
+            let supplier = suppliers.get(&m.signature.public_key.to_ascii_lowercase());
             Component {
                 name: m.package.name.clone(),
                 subpkg: m.package.subpkg.clone(),
@@ -235,7 +236,8 @@ fn document(
                 description: m.meta.description.clone(),
                 homepage: m.meta.homepage.clone(),
                 signer: m.signature.public_key.to_ascii_lowercase(),
-                supplier: suppliers.get(&m.signature.public_key.to_ascii_lowercase()).cloned(),
+                supplier: supplier.map(|s| s.url.clone()),
+                supplier_name: supplier.and_then(|s| s.name.clone()),
                 attestation: attestations.get(&i).cloned(),
                 depends_on,
             }
@@ -255,23 +257,41 @@ fn document(
     doc
 }
 
+/// A repo as a document credits it: its public URL, and its publisher's name when it gives one.
+#[derive(Debug, Clone)]
+struct Supplier {
+    url: String,
+    name: Option<String>,
+}
+
 /// Each signing key a configured url repo's pinned root chain enrolled, to
-/// that repo's URL: a domain the repo holds, where a name is only a claim.
-/// Offline on purpose, so a report never touches the network. A local path
-/// repo has no such identity, and a chain that cannot be read is a warning:
-/// its packages say NOASSERTION rather than the document failing.
-fn suppliers(ctx: &Ctx) -> BTreeMap<String, String> {
+/// that repo's public URL (a domain the repo holds, where a name is only a
+/// claim) and its `supplier` name. Offline on purpose, so a report never
+/// touches the network. A local path repo has no such identity, and a chain
+/// that cannot be read is a warning: its packages say NOASSERTION rather than
+/// the document failing. `published` warns about a repo credited by its fetch
+/// URL, which for a compose is often a mirror no outside reader can resolve.
+fn suppliers(ctx: &Ctx, published: bool) -> BTreeMap<String, Supplier> {
     let mut repos: Vec<&crate::common::repos::RepoConfig> =
         ctx.configured.iter().filter(|r| r.enabled).collect();
     // The highest priority repo is the one a key is credited to.
     repos.sort_by_key(|r| std::cmp::Reverse(r.priority));
     let mut out = BTreeMap::new();
     for cfg in repos {
-        let (Some(url), Some(anchor)) = (&cfg.url, &cfg.tuf_root) else { continue };
+        let (Some(url), Some(anchor), Some(public)) = (&cfg.url, &cfg.tuf_root, cfg.public_url()) else {
+            continue;
+        };
         match crate::common::chain_keys::pinned_targets_keys(&cfg.name, url, anchor) {
             Ok(keys) => {
+                if published && cfg.canonical_url.is_none() {
+                    crate::common::progress::eprint_line(format_args!(
+                        "warning: sbom: {} sets no canonical_url; its packages are credited to {url}",
+                        cfg.name
+                    ));
+                }
+                let credit = Supplier { url: public.to_string(), name: cfg.supplier.clone() };
                 for k in keys {
-                    out.entry(k).or_insert_with(|| url.trim_end_matches('/').to_string());
+                    out.entry(k).or_insert_with(|| credit.clone());
                 }
             }
             Err(e) => crate::common::progress::eprint_line(format_args!(

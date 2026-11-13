@@ -220,6 +220,8 @@ mod tests {
             consumes: vec![],
             stream: None,
             provenance_only: false,
+            canonical_url: None,
+            supplier: None,
         };
         (tmp, cfg)
     }

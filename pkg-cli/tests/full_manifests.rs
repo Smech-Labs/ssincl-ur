@@ -37,6 +37,8 @@ fn soak_ctx(roots: &[std::path::PathBuf]) -> Ctx {
                 },
                 stream: None,
                 provenance_only: false,
+                canonical_url: None,
+                supplier: None,
             })
             .collect(),
         ..support::ctx("/nonexistent".into(), roots[0].clone(), Vec::new(), Vec::new())
