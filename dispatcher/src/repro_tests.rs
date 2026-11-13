@@ -796,6 +796,8 @@ struct History {
     failing_streak: u32,
     /// Some pair's newest result is not `reproduced`.
     any_pair_failing: bool,
+    /// This host's own pair is one of the failing ones.
+    failing_here: bool,
     tried_here: bool,
 }
 
@@ -808,6 +810,7 @@ fn histories<'a>(lines: &'a [ReproTestLine], host: &str) -> BTreeMap<&'a str, Hi
                     .unwrap_or(0),
                 failing_streak: rs.failing_streak(),
                 any_pair_failing: rs.pairs().values().any(|l| !passed(l)),
+                failing_here: rs.pairs().iter().any(|((h, _), l)| *h == host && !passed(l)),
                 tried_here: rs.lines.iter().any(|l| l.host == host),
             };
             (record, h)
@@ -880,7 +883,7 @@ pub fn pick_next(
     let ceiling = max_build_secs.min(policy.max_build_secs);
     let history = histories(results, host);
 
-    let mut retest: Vec<(bool, i64, &Published, u64)> = Vec::new();
+    let mut retest: Vec<((bool, bool), i64, &Published, u64)> = Vec::new();
     let mut untested: Vec<(&Published, u64)> = Vec::new();
     let mut recheck: Vec<(i64, &Published, u64)> = Vec::new();
     for b in universe {
@@ -896,7 +899,7 @@ pub fn pick_next(
             None => untested.push((b, est)),
             Some(h) if h.any_pair_failing => {
                 if age(h) >= retest_delay(policy, h.failing_streak.max(1)) {
-                    retest.push((h.tried_here, h.newest_at, b, est));
+                    retest.push(((!h.failing_here, h.tried_here), h.newest_at, b, est));
                 }
             }
             Some(h) => recheck.push((h.newest_at, b, est)),
@@ -1701,7 +1704,21 @@ mod tests {
         use autobuilder_api::ReproTestNextReason as R;
         let reasons: Vec<R> = next.iter().map(|b| b.reason).collect();
         assert_eq!(reasons, [R::Retest, R::Retest, R::Untested, R::Untested]);
-        assert_eq!(names(&next[..2]), ["pkgc", "pkgb"], "builds h1 never tried, oldest first");
+        assert_eq!(names(&next[..2]), ["pkga", "pkgc"], "h1's own failing pair, then builds h1 never tried, oldest first");
+    }
+
+    #[test]
+    fn a_hosts_own_failing_pair_is_retested_there_first() {
+        let universe = [published('a', Some(30)), published('b', Some(30))];
+        let results = [
+            at('a', "h2", "2026-09-01T00:00:00Z", "R1", ReproTestVerdict::Diverged),
+            at('b', "h1", "2026-09-03T00:00:00Z", "R2", ReproTestVerdict::Incomplete),
+            at('b', "h2", "2026-09-04T00:00:00Z", "R3", ReproTestVerdict::Reproduced),
+        ];
+        let next = pick_next(&universe, &results, &ask("h1", day0(), 1), &policy());
+        assert_eq!(names(&next), ["pkgb"], "only h1 can end its own pair");
+        let next = pick_next(&universe, &results, &ask("h2", day0(), 1), &policy());
+        assert_eq!(names(&next), ["pkga"]);
     }
 
     // Rounded down, a host that asks for one build at a time would never be
