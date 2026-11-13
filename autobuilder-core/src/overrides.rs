@@ -43,6 +43,9 @@ pub struct BuildOverrides {
     /// phases after the winning probe. Each runs `sh -c <snippet>` at the
     /// source root with `DESTDIR` set. Empty for most recipes.
     pub post_install: Vec<String>,
+    /// `[build] strip_exclude` -- install-path globs of ELF files the strip
+    /// pass leaves untouched. Empty for most recipes.
+    pub strip_exclude: Vec<String>,
 }
 
 impl Default for BuildOverrides {
@@ -55,6 +58,7 @@ impl Default for BuildOverrides {
             subdir: None,
             seccomp: None,
             post_install: Vec::new(),
+            strip_exclude: Vec::new(),
         }
     }
 }
@@ -172,6 +176,7 @@ impl OverridesToml {
                 subdir: recipe.build.subdir.clone(),
                 seccomp: recipe.build.seccomp,
                 post_install: recipe.build.post_install.clone(),
+                strip_exclude: recipe.build.strip_exclude.clone(),
             },
             check: CheckOverrides {
                 enabled: recipe.check.enabled,

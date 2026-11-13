@@ -276,6 +276,11 @@ pub struct BuildSection {
     /// headers and a `.pc` alongside a rustcrate-built cdylib) without
     /// teaching a probe about it. See docs/design/recipes.md.
     pub post_install: Vec<String>,
+    /// Install-path globs (the `[package] exclude` alphabet) of ELF files the
+    /// strip pass leaves byte-for-byte as installed: objects a rewrite
+    /// breaks, like rr's librrpage.so. A glob matching no ELF file fails the
+    /// build. See docs/design/debuginfo.md.
+    pub strip_exclude: Vec<String>,
 }
 
 impl Default for BuildSection {
@@ -289,6 +294,7 @@ impl Default for BuildSection {
             seccomp: None,
             license_scan_exclude: Vec::new(),
             post_install: Vec::new(),
+            strip_exclude: Vec::new(),
         }
     }
 }
@@ -363,7 +369,7 @@ struct RawRecipeToml {
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
     /// `[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir,
-    /// seccomp, license_scan_exclude, post_install).
+    /// seccomp, license_scan_exclude, post_install, strip_exclude).
     #[serde(default)]
     build: RawBuild,
     /// `[check]`: post-build test-suite configuration.
@@ -611,6 +617,9 @@ struct RawBuild {
     /// Shell snippets appended as extra install phases after the winning probe.
     #[serde(default)]
     post_install: Vec<String>,
+    /// Install-path globs of ELF files the strip pass leaves untouched; one matching no ELF fails the build.
+    #[serde(default)]
+    strip_exclude: Vec<String>,
 }
 
 impl Default for RawBuild {
@@ -624,6 +633,7 @@ impl Default for RawBuild {
             seccomp: None,
             license_scan_exclude: Vec::new(),
             post_install: Vec::new(),
+            strip_exclude: Vec::new(),
         }
     }
 }
@@ -812,6 +822,9 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
     if raw.build.post_install.iter().any(|s| s.trim().is_empty()) {
         return Err(Error::BuildPostInstallEmpty);
     }
+    if raw.build.strip_exclude.iter().any(|s| s.trim().is_empty()) {
+        return Err(Error::BuildStripExcludeEmpty);
+    }
     if let Some(cd) = &raw.rust.cdylib {
         // Naming without the crate type would otherwise be silently dropped by
         // the probe, yielding a bare rlib and no diagnostic.
@@ -993,6 +1006,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             seccomp: raw.build.seccomp,
             license_scan_exclude: raw.build.license_scan_exclude,
             post_install: raw.build.post_install,
+            strip_exclude: raw.build.strip_exclude,
         },
         check: CheckSection {
             enabled: raw.check.enabled,
@@ -2543,6 +2557,38 @@ makefile = ""
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::BuildMakefileEmpty)));
+    }
+
+    #[test]
+    fn build_strip_exclude_parses_and_defaults_empty() {
+        let (_td, root) = minimal_recipe_dir();
+        let base = format!(
+            r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+"#
+        );
+        write(&root.join("recipe.toml"), &base);
+        assert!(parse_recipe(&root).unwrap().build.strip_exclude.is_empty());
+
+        write(
+            &root.join("recipe.toml"),
+            &format!("{base}\n[build]\nstrip_exclude = [\"/usr/lib/rr/librrpage.so\", \"/usr/lib/rr/*.so\"]\n"),
+        );
+        assert_eq!(
+            parse_recipe(&root).unwrap().build.strip_exclude,
+            vec!["/usr/lib/rr/librrpage.so".to_string(), "/usr/lib/rr/*.so".to_string()]
+        );
+
+        write(&root.join("recipe.toml"), &format!("{base}\n[build]\nstrip_exclude = [\" \"]\n"));
+        assert!(matches!(parse_recipe(&root), Err(Error::BuildStripExcludeEmpty)));
     }
 
     #[test]

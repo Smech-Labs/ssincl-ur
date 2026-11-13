@@ -413,6 +413,8 @@ pub fn run_with_progress(
     // debugsrc runs whenever strip does; there is no switch, so a replay never
     // has to guess. See docs/design/debuginfo.md.
     let debugsrc = debugsrc_request(&identity, config.strip);
+    let strip_exclude = StripExclude::new(&tree.overrides.build.strip_exclude);
+    let strip_exempt = |path: &str| strip_exclude.matches(path);
     let outputs = execute_build_plans(
         plans,
         &config.work_root,
@@ -423,7 +425,13 @@ pub fn run_with_progress(
         debugsrc,
         on_phase,
         config.scratch_base.as_deref(),
+        (!strip_exclude.is_empty()).then_some(&strip_exempt as &dyn Fn(&str) -> bool),
     )?;
+    if config.strip.is_on() {
+        if let Some(pattern) = strip_exclude.first_unmatched() {
+            return Err(Error::StripExcludeUnmatched { pattern });
+        }
+    }
     // Post-build runner resolution: a `[check].runner` force-pick wins, else
     // auto-detect (gtest binaries in the built tree), else the build probe's
     // default. `gtest` swaps the command to run the detected binaries; an
@@ -3039,6 +3047,46 @@ fn apply_permission_overrides(
     Ok(())
 }
 
+/// Recipe `[build] strip_exclude` globs, remembering which ones the strip
+/// pass matched so a glob that hit nothing fails the build instead of
+/// silently letting the file be stripped (a typo, an upstream rename).
+struct StripExclude {
+    patterns: Vec<autobuilder_classify::Pattern>,
+    hit: Vec<std::cell::Cell<bool>>,
+}
+
+impl StripExclude {
+    fn new(globs: &[String]) -> Self {
+        Self {
+            patterns: globs.iter().map(|g| autobuilder_classify::Pattern::compile(g)).collect(),
+            hit: globs.iter().map(|_| std::cell::Cell::new(false)).collect(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    fn matches(&self, install_path: &str) -> bool {
+        let mut any = false;
+        for (p, hit) in self.patterns.iter().zip(&self.hit) {
+            if p.matches(install_path).is_some() {
+                hit.set(true);
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn first_unmatched(&self) -> Option<String> {
+        self.patterns
+            .iter()
+            .zip(&self.hit)
+            .find(|(_, hit)| !hit.get())
+            .map(|(p, _)| format!("/{}", p.source()))
+    }
+}
+
 /// Build a `debugsrc` request from the resolved identity whenever strip is on
 /// (debugsrc mines the `.debug` files strip separates). Always best-effort
 /// (`required: false`): a missing debugedit warns and ships no debug sources
@@ -3071,6 +3119,7 @@ fn execute_build_plans(
     debugsrc: Option<pkg_build::DebugsrcRequest>,
     on_phase: Option<PhaseCb<'_>>,
     scratch_base: Option<&Path>,
+    strip_exempt: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Vec<(String, BuildOutput)>, Error> {
     let staging_root = work_root.join("staging");
     let mut outputs = Vec::with_capacity(plans.len());
@@ -3105,7 +3154,7 @@ fn execute_build_plans(
             on_phase,
             Some(Path::new(BUILD_NS_ROOT)),
             scratch_base,
-            None,
+            strip_exempt,
         )
         .map_err(|e| {
             if let pkg_build::Error::PhaseFailed { phase, status, .. } = &e {
@@ -7339,5 +7388,30 @@ mod patch_banner_tests {
             Some("autobuilder-core: applying 2 build patch(es)")
         );
         assert_eq!(patch_stage_banner(&series, PatchStage::PostBuild, "post-build"), None);
+    }
+}
+
+#[cfg(test)]
+mod strip_exclude_tests {
+    use super::StripExclude;
+
+    #[test]
+    fn records_which_globs_matched() {
+        let ex = StripExclude::new(&["/usr/lib/rr/librrpage.so".into(), "usr/lib/rr/*.so".into(), "/usr/lib/nope/**".into()]);
+        assert!(!ex.is_empty());
+        assert!(ex.matches("/usr/lib/rr/librrpage.so"));
+        assert!(ex.matches("/usr/lib/rr/librrpreload.so"));
+        assert!(!ex.matches("/usr/bin/rr"));
+        assert_eq!(ex.first_unmatched().as_deref(), Some("/usr/lib/nope/**"));
+        assert!(ex.matches("/usr/lib/nope/a/b.so"));
+        assert_eq!(ex.first_unmatched(), None);
+    }
+
+    #[test]
+    fn empty_list_matches_nothing_and_has_nothing_unmatched() {
+        let ex = StripExclude::new(&[]);
+        assert!(ex.is_empty());
+        assert!(!ex.matches("/usr/lib/rr/librrpage.so"));
+        assert_eq!(ex.first_unmatched(), None);
     }
 }

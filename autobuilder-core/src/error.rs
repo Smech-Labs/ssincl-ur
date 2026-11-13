@@ -131,6 +131,12 @@ pub enum Error {
     #[error("recipe.toml: [package].exclude entry must be a non-empty glob")]
     PackageExcludeEmpty,
 
+    #[error("recipe.toml: [build].strip_exclude entry must be a non-empty glob")]
+    BuildStripExcludeEmpty,
+
+    #[error("recipe.toml: [build].strip_exclude pattern {pattern:?} matched no ELF file the strip pass saw")]
+    StripExcludeUnmatched { pattern: String },
+
     #[error("recipe.toml: [probe_args] key (probe name) must be non-empty")]
     ProbeArgsProbeEmpty,
 
