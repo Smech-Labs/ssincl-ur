@@ -2150,6 +2150,56 @@ fn an_upgrade_keeping_the_soname_does_not_block() {
     engine.apply(plan).unwrap();
 }
 
+/// The same upgrade with an unreadable ELF among the retained packages. That
+/// leaves pkg-gc's DT_NEEDED index incomplete, which on a removal is a
+/// fail-closed refusal; here the soname survives the transaction, so the
+/// walk that builds the index is not made and there is no gap to refuse on.
+#[test]
+fn an_upgrade_keeping_the_soname_does_not_walk_the_other_elfs() {
+    let ((state_root, rootfs, proc_dir), v2, store) = soname_upgrade(
+        "/usr/lib/libfoo.so.1",
+        "libfoo.so.1",
+        "/usr/lib/libfoo.so.1",
+        "libfoo.so.1",
+    );
+    let broken = b"\x7fELF placeholder".to_vec();
+    pre_install(
+        state_root.path(),
+        rootfs.path(),
+        "/usr/bin/broken",
+        &broken,
+        manifest_with_one_file("broken", "1.0.0", "/usr/bin/broken", &broken),
+    );
+    let repo = RepoIndex::from_manifests([v2.clone()]);
+    let open = |repo| {
+        pkg_install::Engine::open_with(
+            state_root.path(),
+            repo,
+            &store,
+            rootfs.path().to_path_buf(),
+            proc_dir.path().to_path_buf(),
+        )
+        .unwrap()
+    };
+    let plan = open(&repo)
+        .plan(&[Goal::Converge(Selected::from_manifest(&v2))])
+        .unwrap();
+    assert!(plan.gc_checks.is_empty(), "{:?}", plan.gc_checks);
+
+    // Removing libfoo outright still makes the walk, and still fails closed
+    // on the gap it finds.
+    let plan = open(&repo)
+        .plan(&[Goal::Remove(PackageId::new("libfoo", "bin"))])
+        .unwrap();
+    assert!(
+        plan.gc_checks
+            .iter()
+            .any(|b| matches!(b.reason, BlockerReason::ScanUnavailable { .. })),
+        "{:?}",
+        plan.gc_checks
+    );
+}
+
 /// /proc maps names the versioned file, which a point release renames. The
 /// process keeps its inode: needs-restart, not a refusal.
 #[test]

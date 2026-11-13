@@ -633,15 +633,6 @@ impl<'r, 's> Engine<'r, 's> {
             return RemovalScan::default();
         }
 
-        let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
-        let raw = scanner.check_removable_set(&self.state, &all_candidates);
-        // Nothing to explain away, and the post-state below is expensive to
-        // build: under `open_with_manifests` every incoming manifest is a
-        // fresh read + parse. Only pay it when there is a verdict to filter.
-        if raw.is_empty() {
-            return RemovalScan::default();
-        }
-
         // The POST-STATE: what is present once this transaction lands --
         // everything installed that is not being removed, plus everything
         // coming in. pkg-gc scans state as it is NOW, so a package whose job
@@ -674,20 +665,37 @@ impl<'r, 's> Engine<'r, 's> {
             .iter()
             .flat_map(|m| m.files.iter().map(|f| f.path()))
             .collect();
+        // Whether `soname` is still supplied once `package` is gone. Two
+        // evidence bases, because pkg-gc reads DT_SONAME out of the
+        // candidate's files on disk: a declared `soname` provide is a
+        // manifest's word for the same fact and is not always there -- the
+        // autobuilder's soname autodep skips /usr/lib/rustlib/ by design,
+        // and nothing obliges a manifest to carry provides at all -- so a
+        // package that ships the library and says nothing about it would
+        // leave this permanently false. The path term is the file evidence
+        // the other arms below already use.
+        //
+        // pkg-gc is given it up front rather than only having its verdicts
+        // filtered by it: a soname that survives needs no DT_NEEDED walk over
+        // every retained ELF, and the old side of an upgrade nearly always
+        // ships only sonames its new side ships too.
+        let soname_survives = |package: &pkg_state::PackageId, soname: &str| {
+            post_provides.contains(&pkg_format::Capability::soname(soname.to_string()))
+                || soname_named_paths_survive(&self.state, package, soname, &post_paths)
+        };
+        let scanner = pkg_gc::Scanner::new(self.rootfs.clone(), self.proc_dir.clone());
+        let raw =
+            scanner.check_removable_set_keeping(&self.state, &all_candidates, &soname_survives);
+        if raw.is_empty() {
+            return RemovalScan::default();
+        }
+
         let still_supplied = |package: &pkg_state::PackageId,
                               reason: &pkg_gc::RemoveBlocker| match reason {
-            // Two evidence bases, because pkg-gc raised this blocker off a
-            // third: it read DT_SONAME out of the candidate's files on disk.
-            // A declared `soname` provide is a manifest's word for the same
-            // fact and is not always there -- the autobuilder's soname
-            // autodep skips /usr/lib/rustlib/ by design, and nothing obliges
-            // a manifest to carry provides at all -- so a package that ships
-            // the library and says nothing about it would leave this arm
-            // permanently false. The path term is the file evidence the
-            // other two arms already use.
+            // pkg-gc raises none for a soname that survives; kept so this
+            // filter stands on its own whatever the scanner was told.
             pkg_gc::RemoveBlocker::InstalledBinaryNeeds { soname, .. } => {
-                post_provides.contains(&pkg_format::Capability::soname(soname.clone()))
-                    || soname_named_paths_survive(&self.state, package, soname, &post_paths)
+                soname_survives(package, soname)
             }
             pkg_gc::RemoveBlocker::RunningProcessHolds { mapped_path, .. } => mapped_path
                 .to_str()
