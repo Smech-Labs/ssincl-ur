@@ -87,13 +87,43 @@ impl Scanner {
         state: &State,
         candidates: &BTreeSet<PackageId>,
     ) -> BTreeMap<PackageId, Vec<RemoveBlocker>> {
-        let binary_scan = self.collect_binary_needs(state, candidates);
+        self.check_removable_set_keeping(state, candidates, &|_, _| false)
+    }
+
+    /// [`Self::check_removable_set`] for a transaction that goes on
+    /// supplying some of what the candidates provide: an upgrade's new side
+    /// ships the same soname as its old one. `survives(candidate, soname)`
+    /// says the transaction still supplies `soname` once `candidate` is
+    /// gone, so no binary can be left needing it, and it raises neither an
+    /// `InstalledBinaryNeeds` nor, through a gap in the DT_NEEDED index, a
+    /// `ScanUnavailable`. When no candidate has a soname left to lose, the
+    /// DT_NEEDED walk over every retained package's ELFs -- the dearest
+    /// part of the scan -- is not made at all. The /proc and module scans
+    /// are unaffected.
+    pub fn check_removable_set_keeping(
+        &self,
+        state: &State,
+        candidates: &BTreeSet<PackageId>,
+        survives: &dyn Fn(&PackageId, &str) -> bool,
+    ) -> BTreeMap<PackageId, Vec<RemoveBlocker>> {
+        let lost: Vec<(&PackageId, &Manifest, Sonames)> = candidates
+            .iter()
+            .filter_map(|id| state.get(id).map(|m| (id, m)))
+            .map(|(id, m)| {
+                let sonames = sonames_provided(self, m)
+                    .map(|s| s.into_iter().filter(|soname| !survives(id, soname)).collect());
+                (id, m, sonames)
+            })
+            .collect();
+        let binary_scan = if lost.iter().any(|(_, _, s)| s.as_ref().is_ok_and(|s| !s.is_empty())) {
+            self.collect_binary_needs(state, candidates)
+        } else {
+            BinaryScan::default()
+        };
         let mut module_scan = None;
         let mut proc_scan = None;
         let mut out = BTreeMap::new();
-        for id in candidates {
-            let Some(manifest) = state.get(id) else { continue };
-            let sonames = sonames_provided(self, manifest);
+        for (id, manifest, sonames) in lost {
             let mut reasons = self.module_blockers(manifest, &mut module_scan);
             if let Ok(s) = &sonames {
                 reasons.extend(binary_blockers(s, &binary_scan));
@@ -220,6 +250,9 @@ impl Scanner {
             .collect()
     }
 }
+
+/// The sonames a candidate takes away with it, or why they could not be read.
+type Sonames = Result<BTreeSet<String>, RemoveBlocker>;
 
 /// A live-kernel-state read shared across one `check_removable_set`. Taken
 /// at most once, and only if some candidate ships a file it can answer for.
