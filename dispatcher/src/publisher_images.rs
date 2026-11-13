@@ -97,6 +97,10 @@ pub struct ImageManifest {
     /// keeps a skewed artifact identifiable after the fact.
     #[serde(default)]
     pub composed_by: String,
+    /// When `version` was first composed: the SBOMs' date. Carried forward
+    /// from any retained build at the same label; absent without a version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<String>,
 
     // -- inputs --
     #[serde(default)]
@@ -152,6 +156,8 @@ pub struct PublishRequest<'a> {
     pub started_at: String,
     pub finished_at: String,
     pub composed_by: String,
+    /// See [`ImageManifest::released_at`].
+    pub released_at: Option<String>,
     pub closure: Vec<ClosureEntry>,
     /// The composed output, still in its staging location. Moved, not
     /// copied, so a 4 GiB disk image is not written twice -- which means
@@ -312,6 +318,7 @@ impl ImagePublisher {
             finished_at: req.finished_at.clone(),
             composition_sha256: c.descriptor_sha256.clone(),
             composed_by: req.composed_by.clone(),
+            released_at: req.released_at.clone(),
             repos: c.repos.clone(),
             patch: req.patch.clone(),
             closure: req.closure.clone(),
@@ -394,6 +401,17 @@ impl ImagePublisher {
                 .then_with(|| b.build_id.cmp(&a.build_id))
         });
         out
+    }
+
+    /// When `version` of `composition` was first composed, from its retained
+    /// builds: a recorded `released_at`, else the earliest `started_at`.
+    /// `None` when no retained build carries the label.
+    pub fn release_cut(&self, composition: &str, version: &str) -> Option<String> {
+        self.scan_builds(composition)
+            .into_iter()
+            .filter(|m| m.version.as_deref() == Some(version))
+            .map(|m| m.released_at.unwrap_or(m.started_at))
+            .min()
     }
 
     /// The build id `latest` points at, if the link resolves.
@@ -789,6 +807,7 @@ mod tests {
             started_at: "2026-09-06T00:00:00Z".into(),
             finished_at: finished.to_string(),
             composed_by: "pkg 0.0.9".into(),
+            released_at: None,
             closure: closure(),
             staged_artifact: artifact,
             staged_reports: Vec::new(),
@@ -800,6 +819,31 @@ mod tests {
     /// signature: they are hashed into `image.json`, and `image.json.sig`
     /// signs that. No second key, no second step, and no unsigned file in a
     /// published build.
+    /// A release is cut by its first build: the earliest start among the
+    /// retained builds at the label, or the time one of them recorded.
+    #[test]
+    fn a_release_is_cut_by_its_first_retained_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pubr = ImagePublisher::new(tmp.path().join("images"));
+        let c = comp("generic-cloud", Kind::Disk);
+        assert_eq!(pubr.release_cut("generic-cloud", "2026.09"), None);
+        let publish = |build: &str, started: &str, released: Option<&str>, c: &CompositionRef| {
+            let mut r = req(c, build, staged(tmp.path(), "generic-cloud.qcow2", b"d"), "2026-09-07T00:00:00Z");
+            r.started_at = started.into();
+            r.released_at = released.map(str::to_string);
+            pubr.publish(r, &signer()).unwrap();
+        };
+        publish("j-2", "2026-09-06T05:00:00Z", None, &c);
+        publish("j-1", "2026-09-06T03:00:00Z", None, &c);
+        assert_eq!(pubr.release_cut("generic-cloud", "2026.09").as_deref(), Some("2026-09-06T03:00:00Z"));
+        publish("j-3", "2026-09-06T06:00:00Z", Some("2026-09-01T00:00:00Z"), &c);
+        assert_eq!(pubr.release_cut("generic-cloud", "2026.09").as_deref(), Some("2026-09-01T00:00:00Z"));
+        let next = CompositionRef { version: Some("2026.10".into()), ..comp("generic-cloud", Kind::Disk) };
+        publish("j-4", "2026-10-02T00:00:00Z", None, &next);
+        assert_eq!(pubr.release_cut("generic-cloud", "2026.10").as_deref(), Some("2026-10-02T00:00:00Z"));
+        assert_eq!(pubr.release_cut("generic-cloud", "2026.11"), None);
+    }
+
     #[test]
     fn reports_publish_beside_the_artifact_and_land_in_the_signed_manifest() {
         let tmp = tempfile::tempdir().unwrap();

@@ -335,12 +335,15 @@ fn compose_help(cfg: &ComposeConfig) -> String {
 }
 
 /// What the dispatcher stamps on each SBOM a compose writes: the image key
-/// signs it. No version: the SBOMs of two builds of one closure must be
-/// byte-identical, and anything per-build would break that.
+/// signs it, and the release's cut time dates it. No version: the SBOMs of
+/// two builds of one closure at one release must be byte-identical, and
+/// anything per-build would break that.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SbomStamp<'a> {
     /// A 32-byte raw seed file, the format `pkg --sbom-sign-key` reads.
     pub key: Option<&'a Path>,
+    /// `released_at` as seconds since the epoch, for `--sbom-date`.
+    pub date: Option<i64>,
 }
 
 /// One composed artifact, plus whatever reports were written beside it.
@@ -484,6 +487,7 @@ fn sbom_stamp_args(
     };
     flag("--sbom-sign-key", stamp.key.map(|k| format!("--sbom-sign-key={}", k.display())));
     flag("--sbom-provenance", cfg.sbom_provenance.then(|| "--sbom-provenance".to_string()));
+    flag("--sbom-date", stamp.date.map(|d| format!("--sbom-date={d}")));
     if !missing.is_empty() {
         eprintln!(
             "worker: {} does not understand {}; the SBOMs of {name} go without them",
@@ -813,13 +817,18 @@ pub fn run_compose_job(
             None => c,
         };
         let key = sbom_key_file(config, &key_dir)?;
-        let stamp = SbomStamp { key: key.as_deref() };
+        let publisher = ImagePublisher::new(images_root.clone());
+        let released_at = c.version.as_deref().map(|v| {
+            publisher.release_cut(&c.dir_name, v).unwrap_or_else(|| started_at.clone())
+        });
+        let date = released_at.as_deref().and_then(crate::compose_converge::parse_rfc3339_epoch);
+        let stamp = SbomStamp { key: key.as_deref(), date };
         let composed = compose_descriptor(&config.compose, c, &staging, stamp)?;
         let closure = match composed.installed {
             Some(installed) => installed,
             None => closure_unmoved(&config.compose, c, composed.planned)?,
         };
-        ImagePublisher::new(images_root.clone()).publish(
+        publisher.publish(
             PublishRequest {
                 composition: c,
                 build_id: job.id.as_str().to_string(),
@@ -827,6 +836,7 @@ pub fn run_compose_job(
                 started_at,
                 finished_at: crate::clock::now_rfc3339(),
                 composed_by: composer_version(&config.compose),
+                released_at,
                 closure,
                 staged_artifact: composed.artifact,
                 staged_reports: composed.reports,
@@ -1606,7 +1616,7 @@ exit 0"#;
     /// key file's bytes beside the stub, where the job's cleanup cannot reach.
     const STAMP_PKG: &str = r#"case "$*" in
   --version) echo 'pkg 9.9.9'; exit 0 ;;
-  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance'; exit 0 ;;
+  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance --sbom-date'; exit 0 ;;
 esac
 here="$(dirname "$0")"
 for a in "$@"; do case "$a" in
@@ -1621,6 +1631,34 @@ exit 0"#;
 
     /// The image key signs the SBOMs through a raw copy that is gone once
     /// the job ends, every build carries the provenance, and none a version.
+    /// A versioned build dates its SBOMs by when its release was cut: its
+    /// own start for the first build at the label, an earlier build's after.
+    #[test]
+    fn a_release_dates_its_sboms_by_its_first_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let versioned = OCI.replace("type = \"oci\"\n", "type = \"oci\"\nversion = \"2026.11.3\"\n");
+        write_composition(tmp.path(), "container-base", &versioned);
+        let cfg = job_config(tmp.path(), stub_pkg(tmp.path(), STAMP_PKG));
+        let (job, run) = compose_job("container-base");
+        let first = run_compose_job(&cfg, &job, &run, &hot_signer(), None).unwrap();
+        let cut = first.manifest.released_at.clone().expect("a versioned build records its release");
+        assert_eq!(cut, first.manifest.started_at);
+        let epoch = crate::compose_converge::parse_rfc3339_epoch(&cut).unwrap();
+        let argv = std::fs::read_to_string(tmp.path().join("argv")).unwrap();
+        assert!(argv.contains(&format!("--sbom-date={epoch}")), "{argv}");
+
+        // Backdate the first build's record: the next build at the label keeps that cut.
+        let image_json = first.build_dir.join("image.json");
+        let body = std::fs::read_to_string(&image_json).unwrap();
+        std::fs::write(&image_json, body.replace(&cut, "2026-11-01T00:00:00Z")).unwrap();
+        let mut job2 = job.clone();
+        job2.id = autobuilder_api::JobId::from("j-compose-2");
+        let second = run_compose_job(&cfg, &job2, &run, &hot_signer(), None).unwrap();
+        assert_eq!(second.manifest.released_at.as_deref(), Some("2026-11-01T00:00:00Z"));
+        let argv = std::fs::read_to_string(tmp.path().join("argv")).unwrap();
+        assert!(argv.contains("--sbom-date=1793491200"), "{argv}");
+    }
+
     #[test]
     fn a_job_signs_and_attests_its_sboms_with_the_image_key() {
         use std::os::unix::fs::PermissionsExt;
@@ -1644,6 +1682,8 @@ exit 0"#;
         assert!(argv.contains("--sbom-sign-key="), "{argv}");
         assert!(argv.contains("--sbom-provenance"), "{argv}");
         assert!(!argv.contains("--sbom-version"), "a per-build version breaks reproducibility: {argv}");
+        assert!(!argv.contains("--sbom-date"), "no version, no release to date: {argv}");
+        assert_eq!(published.manifest.released_at, None);
         assert_eq!(std::fs::read(tmp.path().join("key-seen")).unwrap(), [7u8; 32]);
         let key_dir = std::fs::read_to_string(tmp.path().join("key-dir")).unwrap();
         assert!(!Path::new(key_dir.trim()).exists(), "the raw key outlived the job");
@@ -1655,7 +1695,7 @@ exit 0"#;
     /// in the published bytes.
     const ECHO_PKG: &str = r#"case "$*" in
   --version) echo 'pkg 9.9.9'; exit 0 ;;
-  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance'; exit 0 ;;
+  *--help*) echo '--sbom --sbom-sign-key --sbom-version --sbom-provenance --sbom-date'; exit 0 ;;
 esac
 here="$(dirname "$0")"
 for a in "$@"; do case "$a" in --output=*) out="${a#--output=}" ;; esac; done
@@ -1716,7 +1756,7 @@ exit 0"#,
         );
         let staging = tmp.path().join("staging");
         let key = tmp.path().join("k");
-        let stamp = SbomStamp { key: Some(&key) };
+        let stamp = SbomStamp { key: Some(&key), date: None };
         compose_descriptor(&cfg_with(pkg), &oci_ref(tmp.path()), &staging, stamp).unwrap();
         let argv = std::fs::read_to_string(staging.join("argv")).unwrap();
         assert!(argv.contains("--sbom=spdx,cyclonedx"), "{argv}");
