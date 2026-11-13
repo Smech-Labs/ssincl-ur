@@ -27,6 +27,10 @@ pub fn is_elf(prefix: &[u8]) -> bool;
 /// The common questions, shared:
 /// DT_NEEDED + DT_SONAME of a parsed ELF (pkg-gc, autobuilder-core).
 pub fn dynamic_deps(data: &[u8]) -> Result<DynInfo, Error>;
+/// The same answer from an open file, reading only the headers,
+/// .dynamic and .dynstr through object's ReadCache (pkg-gc: the
+/// removal scan asks this of every installed ELF, libxul included).
+pub fn dynamic_deps_file(file: &File) -> Result<DynInfo, Error>;
 pub struct DynInfo { pub needed: Vec<String>, pub soname: Option<String> }
 /// GNU build-id note (pkg-strip, pkg-build).
 pub fn build_id(data: &[u8]) -> Result<Option<Vec<u8>>, Error>;

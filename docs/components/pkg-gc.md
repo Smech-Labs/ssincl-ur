@@ -44,6 +44,14 @@ impl Scanner {
     /// candidates are removable.
     pub fn check_removable_set(&self, state: &State, candidates: &BTreeSet<PackageId>)
         -> BTreeMap<PackageId, Vec<RemoveBlocker>>;
+    /// The same, for a transaction that goes on supplying some of what
+    /// the candidates provide (an upgrade's new side): a soname
+    /// `survives` vouches for raises no InstalledBinaryNeeds, and when
+    /// no candidate has a soname left to lose, the DT_NEEDED walk over
+    /// every retained ELF is not made. pkg-install passes its post-state.
+    pub fn check_removable_set_keeping(&self, state: &State,
+        candidates: &BTreeSet<PackageId>, survives: &dyn Fn(&PackageId, &str) -> bool)
+        -> BTreeMap<PackageId, Vec<RemoveBlocker>>;
     pub fn needs_restart(&self, transaction: &Transaction<'_>)
         -> Result<Vec<NeedsRestart>, RestartScanUnavailable>;
 }
