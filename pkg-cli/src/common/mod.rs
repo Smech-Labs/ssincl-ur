@@ -442,7 +442,7 @@ impl NeedsNewer {
 
     fn fix(&self, schema: u32) -> String {
         match (self.pkg_published, self.pkg_pinned) {
-            (true, true) => "pkg is held by a local pin: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg".into(),
+            (true, true) => "a local pin holds pkg: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg".into(),
             (true, false) => "run: sudo pkg upgrade pkg".into(),
             (false, _) => format!("no pkg that reads schema {schema} is published yet"),
         }
@@ -2434,8 +2434,10 @@ mod tests {
     #[test]
     fn a_locally_pinned_pkg_is_named_as_the_obstacle() {
         let n = super::NeedsNewer { pkg_pinned: true, ..needs(true) };
-        assert!(n.line().unwrap().ends_with("pkg is held by a local pin: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg"));
-        assert!(n.refuse().unwrap_err().to_string().contains("Pkg is held by a local pin: run: sudo pkg unpin pkg"));
+        assert!(n.line().unwrap().ends_with("a local pin holds pkg: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg"));
+        let err = n.refuse().unwrap_err().to_string();
+        assert!(err.contains("A local pin holds pkg: run: sudo pkg unpin pkg"), "{err}");
+        assert!(!err.contains("Pkg "), "the command name keeps its case: {err}");
     }
 
     // With the newest pkg already installed, "upgrade pkg" goes nowhere.
