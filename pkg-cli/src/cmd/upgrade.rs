@@ -13,7 +13,108 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         return super::upgrade_to::run(ctx, &args, file);
     }
     let chain = build_chain(ctx, args.provisional, crate::common::repo::Facet::Resolve)?;
-    let untouchable = if crate::common::is_self_upgrade(&args.names) {
+    if args.names.is_empty() && is_live(ctx) {
+        match std::env::var(UPGRADED_FROM) {
+            Ok(from) => crate::common::progress::eprint_line(format_args!(
+                "continuing with pkg {} (upgraded from {from})",
+                installed_pkg(ctx).unwrap_or_else(|| "?".into())
+            )),
+            Err(_) => {
+                if let Some(step) = pkg_first_due(ctx, &chain)? {
+                    return pkg_first(ctx, &args, chain, &step);
+                }
+            }
+        }
+    }
+    converge(ctx, &args, &args.names, chain, false)
+}
+
+/// Set in the environment of the pkg a bare upgrade execs once it has
+/// upgraded pkg first: the version-release it replaced. Its presence is what
+/// keeps the step to once per command.
+const UPGRADED_FROM: &str = "PKG_UPGRADED_FROM";
+
+/// The live system's own state. A test or a root being composed runs pkg
+/// against some other state root, and must never exec /usr/bin/pkg.
+fn is_live(ctx: &Ctx) -> bool {
+    ctx.state_root == std::path::Path::new("/var/lib/pkg")
+}
+
+/// `version-release` of the installed `pkg/bin`.
+fn installed_pkg(ctx: &Ctx) -> Option<String> {
+    let state = pkg_state::open_readonly(&ctx.state_root).ok()?;
+    state
+        .list()
+        .find(|(id, _)| id.name == "pkg" && id.subpkg == "bin")
+        .map(|(_, m)| format!("{}-{}", m.package.version, m.package.release))
+}
+
+/// The installed and pinned `version-release` of pkg, when the chain pins a
+/// build of it other than the installed one. A local pin answers with the
+/// installed build, so it holds the step; so does a pkg the chain publishes
+/// unreadably, which the stop rule then explains.
+fn pkg_first_due(
+    ctx: &Ctx,
+    chain: &crate::common::chain::RepoChain,
+) -> Result<Option<(String, String)>, Error> {
+    if chain.needs_schema("pkg").is_some() {
+        return Ok(None);
+    }
+    let state = pkg_state::open_readonly(&ctx.state_root)?;
+    let label = |m: &pkg_format::Manifest| format!("{}-{}", m.package.version, m.package.release);
+    let mut due = None;
+    for (id, installed) in state.list().filter(|(id, _)| id.name == "pkg") {
+        let Some(pinned) = chain.pinned(&PackageId::new(id.name.clone(), id.subpkg.clone())) else { continue };
+        if pinned.payload.sha256 != installed.payload.sha256 && (due.is_none() || id.subpkg == "bin") {
+            due = Some((label(installed), label(pinned)));
+        }
+    }
+    Ok(due)
+}
+
+/// Upgrade pkg as `pkg upgrade pkg` would, then hand the rest of the upgrade
+/// to the new binary, so it is planned and applied by its rules.
+fn pkg_first(
+    ctx: &Ctx,
+    args: &UpgradeArgs,
+    chain: crate::common::chain::RepoChain,
+    (from, to): &(String, String),
+) -> Result<(), Error> {
+    crate::common::progress::eprint_line(format_args!("upgrading pkg first: {from} -> {to}"));
+    converge(ctx, args, &["pkg".to_string()], chain, true)?;
+    if args.dry_run {
+        crate::common::progress::eprint_line(format_args!(
+            "the rest of the upgrade is planned by pkg {to} once it is installed"
+        ));
+        return Ok(());
+    }
+    Err(reexec(from, to))
+}
+
+/// Replace this process with the new `/usr/bin/pkg`, same arguments. Returns
+/// only when the exec failed.
+fn reexec(from: &str, to: &str) -> Error {
+    use std::os::unix::process::CommandExt;
+    crate::common::progress::clear();
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let e = std::process::Command::new("/usr/bin/pkg")
+        .args(std::env::args_os().skip(1))
+        .env(UPGRADED_FROM, from)
+        .exec();
+    Error::Install(format!(
+        "pkg was upgraded to {to}, but starting it to upgrade the rest failed ({e}); \
+         run `sudo pkg upgrade` again"
+    ))
+}
+
+fn converge(
+    ctx: &Ctx,
+    args: &UpgradeArgs,
+    names: &[String],
+    chain: crate::common::chain::RepoChain,
+    pkg_first: bool,
+) -> Result<(), Error> {
+    let untouchable = if crate::common::is_self_upgrade(names) {
         crate::common::self_upgrade_guard(&chain)?
     } else {
         crate::common::NeedsNewer::of_chain(ctx, &chain).refuse()?;
@@ -31,7 +132,7 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     } = upgrade_goals(
         &chain,
         &state,
-        &args.names,
+        names,
         &ctx.include_subpkgs,
         "upgrade only converges installed packages",
     )?;
@@ -46,7 +147,8 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
         crate::common::local_pins::below_full(&chain),
     );
     let held_report = crate::common::local_pins::report_held(&held_by_pin, ctx.json);
-    if !held_report.is_empty() {
+    // Before pkg goes first, the new pkg reports the pins once, for the rest.
+    if !held_report.is_empty() && !pkg_first {
         crate::common::progress::clear();
         eprint!("{held_report}");
     }
@@ -65,6 +167,9 @@ pub fn run(ctx: &Ctx, args: UpgradeArgs) -> Result<(), Error> {
     );
     plan_fields.insert("held_roots".into(), held_roots.clone().into());
     plan_fields.insert("skipped".into(), skipped.into());
+    if pkg_first {
+        plan_fields.insert("pkg_first".into(), true.into());
+    }
     apply_goals_with(
         ctx,
         &repo_idx,
@@ -1057,6 +1162,56 @@ mod tests {
         }]);
         let err = upgrade_goals(&chain, &state, &["pkg".to_string()], &[], "").err().expect("refused").to_string();
         assert!(err.contains("pkg runs on libx") && err.contains("nothing was changed"), "{err}");
+    }
+
+    fn chain_pinning(ms: Vec<pkg_format::Manifest>, incomplete: crate::common::chain::Incomplete) -> crate::common::chain::RepoChain {
+        let pins = ms.iter().map(|m| (m.package.name.clone(), (m.package.version.clone(), m.package.release))).collect();
+        crate::common::chain::RepoChain::new(vec![crate::common::chain::ChainRepo {
+            name: "Common".into(),
+            index: pkg_resolve::RepoIndex::from_manifests(ms),
+            pins,
+            sets: Default::default(),
+            stream: None,
+            incomplete,
+        }])
+    }
+
+    #[test]
+    fn pkg_goes_first_only_when_the_chain_pins_another_build_of_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(tmp.path());
+        let pkg1 = manifest("pkg", "bin", "1", &"a1".repeat(32));
+        let other1 = manifest("other", "bin", "1", &"c1".repeat(32));
+        let other2 = manifest("other", "bin", "2", &"c2".repeat(32));
+        let pkg2 = manifest("pkg", "bin", "2", &"d1".repeat(32));
+
+        let not_installed = chain_pinning(vec![pkg2.clone()], Default::default());
+        assert_eq!(pkg_first_due(&ctx, &not_installed).unwrap(), None, "no pkg installed, nothing to put first");
+
+        let mut state = pkg_state::open(tmp.path()).unwrap();
+        let mut tx = state.begin_transaction().unwrap();
+        tx.add(pkg1.clone()).unwrap();
+        tx.add(other1).unwrap();
+        tx.commit().unwrap();
+        drop(state);
+
+        let at_pin = chain_pinning(vec![pkg1, other2.clone()], Default::default());
+        assert_eq!(pkg_first_due(&ctx, &at_pin).unwrap(), None, "pkg at its pin: the rest needs no step first");
+
+        let moved = chain_pinning(vec![pkg2.clone(), other2.clone()], Default::default());
+        assert_eq!(pkg_first_due(&ctx, &moved).unwrap(), Some(("1-1".into(), "2-1".into())));
+
+        let mut unreadable = crate::common::chain::Incomplete::new();
+        unreadable.insert("pkg".to_string(), Some(pkg_format::SCHEMA + 1));
+        let stuck = chain_pinning(vec![pkg2, other2], unreadable);
+        assert_eq!(pkg_first_due(&ctx, &stuck).unwrap(), None, "an unreadable pkg is the stop rule's to explain");
+    }
+
+    #[test]
+    fn only_the_live_state_root_execs_the_new_pkg() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!is_live(&Ctx::for_test(tmp.path())));
+        assert!(is_live(&Ctx { state_root: "/var/lib/pkg".into(), ..Ctx::for_test(tmp.path()) }));
     }
 
     fn swap_in(root: &std::path::Path, backup: &str) -> PkgSwap {
