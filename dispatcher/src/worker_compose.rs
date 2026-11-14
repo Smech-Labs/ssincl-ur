@@ -855,8 +855,6 @@ pub fn run_compose_job(
     result
 }
 
-/// A dot-dir under the image store, so the publisher's rename stays on one
-/// filesystem and the composition listing skips it.
 /// The image seed as the raw key file `pkg` reads, in a 0700 directory the
 /// job removes on every exit path. `None` with no image key configured.
 fn sbom_key_file(config: &Config, dir: &Path) -> Result<Option<PathBuf>, Error> {
@@ -884,6 +882,8 @@ fn sbom_key_file(config: &Config, dir: &Path) -> Result<Option<PathBuf>, Error> 
     Ok(Some(path))
 }
 
+/// A dot-dir under the image store, so the publisher's rename stays on one
+/// filesystem and the composition listing skips it.
 pub fn staging_dir(images_root: &Path, job_id: &str) -> PathBuf {
     images_root.join(format!(".staging-{job_id}"))
 }
