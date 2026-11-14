@@ -98,7 +98,11 @@ fn try_pass(cfg: &Config, r: &RetentionRepoConfig, now: SystemTime, pass: &mut R
     let (budget_bytes, budget_builds) = repo_server::parse_budget(&r.budget).map_err(s)?.split();
     let policy = RetentionPolicy {
         signed_by: keys,
-        published_before: r.older_than_days.map(|d| now - Duration::from_secs(d.saturating_mul(86_400))),
+        // An age past what SystemTime can hold ages nothing out, rather than
+        // panicking the pass for every repo.
+        published_before: r.older_than_days.map(|d| {
+            now.checked_sub(Duration::from_secs(d.saturating_mul(86_400))).unwrap_or(SystemTime::UNIX_EPOCH)
+        }),
         without_provenance: r.no_provenance,
         buildroot_below: r.buildroot_below,
         keep: r.keep,

@@ -132,6 +132,14 @@ fn the_age_is_measured_from_each_pass() {
 }
 
 #[test]
+fn an_age_past_what_a_clock_holds_ages_nothing_out() {
+    let fx = fixture();
+    let never = RetentionRepoConfig { older_than_days: Some(u64::MAX / 86_400 + 1), superseded: false, ..policy("Base") };
+    let p = &dispatcher::run_retention_pass(&config(&fx, true, vec![never]), SystemTime::now())[0];
+    assert_eq!((p.error.as_deref(), p.builds), (None, 0), "{p:?}");
+}
+
+#[test]
 fn a_repo_it_must_not_touch_is_skipped_and_the_pass_goes_on() {
     let fx = fixture();
     std::fs::write(fx.dir.path().join("blessed-bases.list"), "Blessed\n").unwrap();
