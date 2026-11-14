@@ -477,3 +477,67 @@ fn a_dry_run_shows_pkg_going_first_and_changes_nothing() {
     assert_eq!(w.installed("pkg", "bin"), "1.0.0");
     assert_eq!(w.binary(), w.art.real_pkg);
 }
+
+/// Republish the repo's v2 index with `other` as a stub in a manifest schema
+/// no pkg reads yet, so the installed pkg's stop rule stands in the way of
+/// everything but pkg itself.
+fn other_needs_schema_9(w: &World) {
+    let v1 = std::fs::read(w.repo.join(repo_server::RESOLVE_INDEX_FILE))
+        .expect("v1 index");
+    let mut ms = pkg_format::index::decode(&v1).expect("decodes");
+    pkg_format::index::canonical_order(&mut ms);
+    let v2 = pkg_format::index::encode_v2_derived(&ms, |m| if m.package.name == "other" { 9 } else { 1 });
+    support::republish_metadata(&w.repo, &w.key, repo_server::RESOLVE_INDEX_V2_FILE.trim_start_matches("metadata/"), &v2);
+}
+
+/// A bare upgrade the stop rule would refuse is the case pkg-first exists
+/// for: pkg upgrades itself as `pkg upgrade pkg` would, past the stop, and the
+/// new binary -- here a stub -- is what faces the rest.
+#[test]
+#[ignore]
+fn a_bare_upgrade_stopped_by_a_newer_schema_upgrades_pkg_first() {
+    let w = world();
+    let mut v2 = libfloor("2", &w.art.lib2);
+    v2.push(item(
+        "pkg",
+        "bin",
+        "2.0.0",
+        "/usr/bin/pkg",
+        &w.art.stub,
+        &[(Capability::soname("libfloor.so.1"), String::new())],
+        &[],
+    ));
+    v2.push(other("2"));
+    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "2"), ("other", "2")]);
+    other_needs_schema_9(&w);
+
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(all.contains("needs a newer pkg (schema 9"), "the old pkg saw the stop: {all}");
+    assert!(all.contains("upgrading pkg first: 1.0.0-1 -> 2.0.0-1"), "{all}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().last(), Some("pkg 2.0.0"), "the new pkg ran: {all}");
+    assert_eq!(w.installed("pkg", "bin"), "2.0.0");
+    assert_eq!(w.installed("libfloor", "lib"), "2", "pkg's closure moved with it");
+    assert_eq!(w.installed("other", "data"), "1", "the unreadable package was never touched");
+}
+
+/// When the pkg the chain pins cannot read the schema either, pkg-first still
+/// installs it, and the new pkg's own stop rule says no pkg that reads it is
+/// published yet. Nothing else moves.
+#[test]
+#[ignore]
+fn after_pkg_goes_first_the_new_pkg_applies_the_stop_rule_itself() {
+    let w = world();
+    publish_real_pkg_101(&w);
+    other_needs_schema_9(&w);
+
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("upgrading pkg first: 1.0.0-1 -> 1.0.1-1"), "{all}");
+    assert!(all.contains("continuing with pkg 1.0.1-1 (upgraded from 1.0.0-1)"), "{all}");
+    assert!(all.contains("No pkg that reads schema 9 is published yet"), "{all}");
+    assert_eq!(w.installed("pkg", "bin"), "1.0.1");
+    assert_eq!(w.installed("other", "data"), "1");
+}

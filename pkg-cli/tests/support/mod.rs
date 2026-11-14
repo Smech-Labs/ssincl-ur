@@ -523,3 +523,101 @@ pub fn pkg_cmd() -> std::process::Command {
         .env("XDG_CACHE_HOME", scratch().join("xdg-cache"));
     cmd
 }
+
+/// Re-sign `targets.json` after `edit`, then the snapshot and timestamp that
+/// cover it, as a roll would. `metadata/current.json` is re-pinned at its
+/// on-disk bytes.
+pub fn reseal(repo_root: &Path, key: &RepoKey, edit: impl FnOnce(&mut pkg_tuf::Targets)) {
+    use sha2::{Digest, Sha256};
+    let meta = repo_root.join("metadata");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(meta.join("targets.json")).unwrap()).unwrap();
+    let mut targets: pkg_tuf::Targets = serde_json::from_value(doc["signed"].clone()).unwrap();
+    edit(&mut targets);
+    targets.version += 1;
+    // current.json is pinned by targets.json, so re-pin it at its on-disk bytes.
+    sync_current(repo_root, &mut targets);
+
+    let signed = key.tuf.sign_role(targets).unwrap();
+    let targets_bytes = signed.to_json_bytes().unwrap();
+    repo_layout::atomic_write(&meta.join("targets.json"), &targets_bytes).unwrap();
+    let v = signed.signed.version;
+    repo_layout::atomic_write(&meta.join(format!("{v}.targets.json")), &targets_bytes).unwrap();
+
+    // The snapshot has to cover the targets we just re-signed, or the
+    // client refuses the whole view and we would be testing the wrong
+    // rejection.
+    let snap_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(meta.join("snapshot.json")).unwrap()).unwrap();
+    let mut snapshot: pkg_tuf::Snapshot =
+        serde_json::from_value(snap_doc["signed"].clone()).unwrap();
+    snapshot.version += 1;
+    let m = snapshot
+        .meta
+        .get_mut("targets.json")
+        .expect("targets in snapshot");
+    m.version = signed.signed.version;
+    m.length = Some(targets_bytes.len() as u64);
+    if let Some(h) = m.hashes.as_mut() {
+        h.insert(
+            "sha256".to_string(),
+            hex::encode(Sha256::digest(&targets_bytes)),
+        );
+    }
+    let signed_snap = key.tuf.sign_role(snapshot).unwrap();
+    let snap_bytes = signed_snap.to_json_bytes().unwrap();
+    repo_layout::atomic_write(&meta.join("snapshot.json"), &snap_bytes).unwrap();
+    let v = signed_snap.signed.version;
+    repo_layout::atomic_write(&meta.join(format!("{v}.snapshot.json")), &snap_bytes).unwrap();
+
+    let ts_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(meta.join("timestamp.json")).unwrap()).unwrap();
+    let mut timestamp: pkg_tuf::Timestamp =
+        serde_json::from_value(ts_doc["signed"].clone()).unwrap();
+    timestamp.version += 1;
+    let m = timestamp
+        .meta
+        .get_mut("snapshot.json")
+        .expect("snapshot in timestamp");
+    m.version = signed_snap.signed.version;
+    m.length = Some(snap_bytes.len() as u64);
+    if let Some(h) = m.hashes.as_mut() {
+        h.insert(
+            "sha256".to_string(),
+            hex::encode(Sha256::digest(&snap_bytes)),
+        );
+    }
+    let signed_ts = key.tuf.sign_role(timestamp).unwrap();
+    repo_layout::atomic_write(
+        &meta.join("timestamp.json"),
+        &signed_ts.to_json_bytes().unwrap(),
+    )
+    .unwrap();
+}
+
+fn sync_current(repo_root: &Path, targets: &mut pkg_tuf::Targets) {
+    let key = pkg_fetch_blob::CURRENT_TARGET_KEY;
+    if !targets.targets.contains_key(key) {
+        return;
+    }
+    let bytes = std::fs::read(repo_root.join(key)).unwrap();
+    repin(targets.targets.get_mut(key).expect("pinned"), &bytes);
+}
+
+/// Pin a target entry at `bytes`.
+pub fn repin(e: &mut pkg_tuf::TargetFile, bytes: &[u8]) {
+    use sha2::Digest;
+    e.length = bytes.len() as u64;
+    e.hashes.insert("sha256".to_string(), hex::encode(sha2::Sha256::digest(bytes)));
+}
+
+/// Replace `metadata/<base>` (and its hash-prefixed copy) with `bytes` and
+/// re-sign the metadata that pins it.
+pub fn republish_metadata(repo_root: &Path, key: &RepoKey, base: &str, bytes: &[u8]) {
+    use sha2::Digest;
+    let meta = repo_root.join("metadata");
+    repo_layout::atomic_write(&meta.join(base), bytes).unwrap();
+    let sha = hex::encode(sha2::Sha256::digest(bytes));
+    repo_layout::atomic_write(&meta.join(format!("{sha}.{base}")), bytes).unwrap();
+    reseal(repo_root, key, |t| repin(t.targets.get_mut(&format!("metadata/{base}")).expect("pinned"), bytes));
+}
