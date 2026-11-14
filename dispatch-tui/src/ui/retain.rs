@@ -471,16 +471,13 @@ fn minute(at: &str) -> String {
 
 fn next(log: &repo_server::RetentionLog, now: SystemTime) -> String {
     let Some(last) = log.passes.last() else { return "the first pass is due now".to_string() };
-    match pkg_tuf::parse_expires(&last.at) {
-        Ok(at) => {
-            let due = at + Duration::from_secs(log.timer.interval_secs);
-            if due <= now {
-                "a pass is due now".to_string()
-            } else {
-                format!("next pass {} UTC", minute(&pkg_tuf::format_expires(due)))
-            }
-        }
-        Err(_) => "a pass is due now".to_string(),
+    // retention.json is the dispatcher's word for the interval; a huge one
+    // must not panic the console.
+    let due = pkg_tuf::parse_expires(&last.at).map(|at| at.checked_add(Duration::from_secs(log.timer.interval_secs)));
+    match due {
+        Ok(None) => "no next pass in range".to_string(),
+        Ok(Some(due)) if due > now => format!("next pass {} UTC", minute(&pkg_tuf::format_expires(due))),
+        _ => "a pass is due now".to_string(),
     }
 }
 
@@ -792,6 +789,19 @@ mod tests {
         let f = frame(&t);
         assert!(f.contains("no [[retention.repo]] for Sandcastle-Common"), "{f}");
         assert!(f.contains("evicted 99 build(s)"), "{f}");
+    }
+
+    #[test]
+    fn a_huge_interval_or_an_unreadable_stamp_does_not_panic_the_next_pass_line() {
+        let now = pkg_tuf::parse_expires("2026-11-08T12:00:00Z").unwrap();
+        let mut huge = log(true, false, vec![pass("Sandcastle-Base", "2026-11-08T03:00:00Z", 1)]);
+        huge.timer.interval_secs = u64::MAX;
+        assert_eq!(next(&huge, now), "no next pass in range");
+        let mut t = tab();
+        t.log = Ok(Some(huge));
+        assert!(frame(&t).contains("no next pass in range"), "{}", frame(&t));
+        let garbled = log(true, false, vec![pass("Sandcastle-Base", "yesterday", 1)]);
+        assert_eq!(next(&garbled, now), "a pass is due now");
     }
 
     #[test]
