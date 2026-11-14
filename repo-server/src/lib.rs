@@ -2942,7 +2942,6 @@ mod tests {
         assert!(v1.is_none(), "one schema-2 entry withdraws v1 rather than encoding it partially");
     }
 
-    #[test]
     // While v1 is published, an entry it cannot express is refused rather
     // than withdrawn around: a v1 reader would upgrade around it.
     #[test]
