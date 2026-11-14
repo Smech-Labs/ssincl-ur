@@ -1,0 +1,22 @@
+{
+ "path": "/api/v1/image-tests/builds/live-usb/01M78XK2KM2565WKR7SEJTDJ61",
+ "hand": true,
+ "status": 200,
+ "json": {
+  "composition": "live-usb",
+  "build_id": "01M78XK2KM2565WKR7SEJTDJ61",
+  "closure": null,
+  "runs": [
+   {
+    "run_id": "01M6KYR1P9CHZ5R50HMPMHM3B8",
+    "host": "ur-xeon",
+    "environment": "q35-virtio-gpu-1920x1080-virtio-4096m-4c",
+    "environment_kind": "vm",
+    "finished_at": "2026-11-04T19:10:43Z",
+    "signature_verified": true,
+    "passed": false,
+    "complete": true
+   }
+  ]
+ }
+}

@@ -7246,7 +7246,9 @@
 
   // `fromClosure` set reads the build out of that closure's own image store
   // (docs/design/image-store.md, "Closure images").
-  async function viewImageDetail(composition, buildId, fromClosure) {
+  // `?reports` opens the build's test-reports modal over the page.
+  async function viewImageDetail(composition, buildId, fromClosure, query) {
+    if (!fromClosure && query && query.has("reports")) openImageTestReports(composition, buildId);
     const root = h("section");
     root.appendChild(
       h("h1", null,
@@ -20301,6 +20303,8 @@
             ? await viewImageDetail(
                 parts[1],
                 parts[2],
+                undefined,
+                query,
               )
             : parts.length === 2
               ? await viewImageHistory(parts[1])
@@ -24167,7 +24171,7 @@
     }
     const bad = [...newest.values()].filter((b) => b.failing > 0);
     const r = actRows(bad, (b) => `${b.composition} ${b.failing}/${b.reporting}`,
-      (b) => `#/images/${encodeURIComponent(b.composition)}/${encodeURIComponent(b.build_id)}`);
+      (b) => `#/images/${encodeURIComponent(b.composition)}/${encodeURIComponent(b.build_id)}?reports`);
     return [
       actItem("red", bad.length, "image test failure", "image test failures", r.href,
         bad.map((b) => `${b.composition} ${b.failing}/${b.reporting}`).join(", "), r.links),

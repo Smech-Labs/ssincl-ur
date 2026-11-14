@@ -647,7 +647,16 @@ async function main() {
   let line = actLine("DIVERGED");
   check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced&find=aa", `action list repro: ${JSON.stringify(line)}`);
   line = actLine("image test failure");
-  check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb/01M78XK2KM2565WKR7SEJTDJ61", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
+  check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb/01M78XK2KM2565WKR7SEJTDJ61?reports", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
+  {
+    await render(win, "#/images/live-usb/01M78XK2KM2565WKR7SEJTDJ61?reports");
+    await settle();
+    const dlg = win.document.querySelectorAll(".modal-itest-report");
+    check(dlg.length === 1 && dlg[0].textContent.includes("live-usb 01M78XK2KM2565WKR7SEJTDJ61 -- test reports"), `?reports opens the build's test reports: ${dlg.length} dialogs`);
+    const runs = dlg.length ? dlg[0].querySelectorAll(".itest-runs button") : [];
+    check(runs.length === 1 && runs[0].textContent.includes("fail") && runs[0].textContent.includes("ur-xeon"), `?reports lists the build's runs: ${runs.length}`);
+    win.document.dispatchEvent(Object.assign(new win.Event("keydown"), { key: "Escape" }));
+  }
   line = actLine("low-disk");
   check(line && line.text.startsWith("1 ") && line.href === null, `action list disk links nowhere: ${JSON.stringify(line)}`);
   line = actLine("blocked target");
