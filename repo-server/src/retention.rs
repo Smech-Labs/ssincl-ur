@@ -484,20 +484,6 @@ pub(crate) fn is_evicted_path(root: &Path, evicted: &BTreeSet<String>, path: &Pa
     !evicted.is_empty() && rel_key(root, path).is_some_and(|k| evicted.contains(&k))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::buildroot_generation;
-
-    #[test]
-    fn buildroot_generation_reads_only_buildroot_rounds() {
-        assert_eq!(buildroot_generation("Buildroot-4.5"), Some(4));
-        assert_eq!(buildroot_generation("Buildroot-12.1"), Some(12));
-        assert_eq!(buildroot_generation("Sandcastle-Base"), None);
-        assert_eq!(buildroot_generation("Buildroot-4"), None);
-        assert_eq!(buildroot_generation("Buildroot-x.1"), None);
-    }
-}
-
 /// What one pass may take: bytes the next gc frees, or builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Budget {
@@ -683,5 +669,19 @@ impl RetentionLog {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, bytes).map_err(|source| Error::Io { path: tmp.clone(), source })?;
         std::fs::rename(&tmp, path).map_err(|source| Error::Io { path: path.to_path_buf(), source })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::buildroot_generation;
+
+    #[test]
+    fn buildroot_generation_reads_only_buildroot_rounds() {
+        assert_eq!(buildroot_generation("Buildroot-4.5"), Some(4));
+        assert_eq!(buildroot_generation("Buildroot-12.1"), Some(12));
+        assert_eq!(buildroot_generation("Sandcastle-Base"), None);
+        assert_eq!(buildroot_generation("Buildroot-4"), None);
+        assert_eq!(buildroot_generation("Buildroot-x.1"), None);
     }
 }

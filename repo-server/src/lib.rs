@@ -1430,8 +1430,6 @@ fn check_enrolled(root: &Root, signer: &pkg_tuf::Signer) -> Result<(), Error> {
     Ok(())
 }
 
-/// [`ensure_signer_enrolled`] once the repo has a root; a fresh repo has
-/// nothing to check against and the roll bootstraps one.
 /// gc ages an orphan by mtime, so a payload published long ago would reap at
 /// once while a client reading the previous chain still names it; best effort.
 fn restart_payload_clock(root: &Path, key: &str, now: SystemTime) {
@@ -1446,6 +1444,8 @@ fn restart_payload_clock(root: &Path, key: &str, now: SystemTime) {
     }
 }
 
+/// [`ensure_signer_enrolled`] once the repo has a root; a fresh repo has
+/// nothing to check against and the roll bootstraps one.
 fn ensure_signer_enrolled_if_rooted(root: &Path, signer: &pkg_tuf::Signer) -> Result<(), Error> {
     let meta_dir = root.join("metadata");
     if meta_dir.join("1.root.json").exists() {
