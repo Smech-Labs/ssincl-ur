@@ -270,9 +270,43 @@ a library build it never published. Only a live system is checked: a
 transaction into another root (`pkg compose`, a test root) cannot run that
 root's binaries without entering it.
 
-The automatic self-upgrade, with a re-exec once it has committed, is a later
-change. It waits until every client runs a `pkg` that recognises schemas, so
-that no client older than this document ever meets a schema-2 manifest.
+**A bare `pkg upgrade` upgrades `pkg` first.** When the chain pins a `pkg`
+build other than the installed one, a bare `pkg upgrade` on the live system
+first runs the scoped self-upgrade above as a transaction of its own, closure
+convergence and binary check included. Once that has committed and the new
+binary has run, the process replaces itself (`execve`) with the new
+`/usr/bin/pkg` under the same arguments, and the new `pkg` plans and applies
+the rest. Everything after `pkg` is read, resolved and applied by the rules
+of the `pkg` the chain pins, never by the one being replaced. A schema the old
+`pkg` cannot read stops nothing once a `pkg` that reads it is published. A
+client rule that changed with no format change (the 2026-10-13 glibc locale
+expansion) applies in the same command that installs the `pkg` carrying it,
+so the two can ship in one roll.
+
+- **Once per command.** The new process runs with `PKG_UPGRADED_FROM` set to
+  the version-release it replaced, says so, and never upgrades `pkg` first
+  again, even if the chain moved in between.
+- **What holds `pkg` holds the step.** A local pin on `pkg` leaves the chain
+  answering with the installed build, so there is nothing to do first. A
+  self-upgrade the stop rule refuses (`pkg` itself, or a name in its closure,
+  is unreadable) fails the bare upgrade with that refusal, as before.
+- **A failed step stops the command.** Nothing else is changed. A new binary
+  that does not run is undone and pinned as above, so the next `pkg upgrade`
+  holds `pkg` and moves the rest with the old one. If the re-exec itself
+  fails, the error says `pkg` was upgraded and to run the upgrade again.
+- **Each transaction confirms on its own**, at the level its own plan calls
+  for. Under `--json` the self-upgrade's plan and result documents come
+  first, the plan carrying `"pkg_first": true`; the new process emits its own.
+- **`--dry-run` shows the first step only.** It prints the self-upgrade's plan
+  and says the rest is planned by the new `pkg` once it is installed: the old
+  one cannot say what the new one will do.
+- **Only a bare `pkg upgrade`.** A scoped upgrade, `upgrade --to`, `install`,
+  `rollback` and `offline` act with the running `pkg`. `stage-update` stages
+  what the running `pkg` would apply; the upgrade that applies it upgrades
+  `pkg` first and fetches whatever the new plan adds.
+
+A client older than this rule (1.0.0 and before) still applies a bare upgrade
+with its own rules, and `pkg upgrade pkg` stays the way to move it.
 
 ### A retired manifest
 
@@ -326,8 +360,10 @@ With this contract a format change needs no `min_pkg` key: a client that meets a
 manifest above its `SCHEMA` knows by itself that it must upgrade `pkg` first. A
 repo-level `min_pkg` stays useful only for client *behaviour* that changes with
 no format change -- the 2026-10-13 glibc locale expansion, where pkg 0.0.84's
-new rule had to be installed before glibc 2.44-9 was published. That and the
-automatic self-upgrade are a later change, built on this one.
+new rule had to be installed before glibc 2.44-9 was published. A bare
+upgrade that installs `pkg` first (above) makes that ordering hold on its own
+for every client that has the rule; `min_pkg` would only add a floor for the
+clients older than it, and stays a later change.
 
 The self-upgrade path has one constraint this contract creates: **`pkg` and its
 dependency closure must stay readable by the previous `SCHEMA`** in the roll

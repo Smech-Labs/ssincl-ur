@@ -125,7 +125,9 @@ differently. The difference matters.
 
     `pkg upgrade pkg` is the one upgrade still allowed. It is refused if it
     would change any of those packages, or if `pkg` itself is one of them.
-    Then run the upgrade again. See *docs/design/manifest-schema.md*.
+    Then run the upgrade again. A bare `pkg upgrade` does that by itself
+    when a newer `pkg` is published (see UPGRADING PKG ITSELF), so the stop
+    only holds while none is. See *docs/design/manifest-schema.md*.
 
 **A name a local pin holds stays at its pin.**
 :   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
@@ -154,7 +156,7 @@ transaction is undone on the spot, `pkg` alone is pinned at its previous
 build, and the command fails with what the new binary printed:
 
     the new pkg does not run (exit 1: /usr/bin/pkg: version `GLIBC_2.45' not found ...); undoing transaction #42
-    ...
+     ...
     error: install: the new pkg does not run (...); transaction #42 was undone and pkg is pinned
     at its previous build (`pkg pin` shows it; `sudo pkg unpin pkg` once a fixed build is published)
 
@@ -165,6 +167,23 @@ longer serves the old build -- the saved binary is put back directly instead.
 
 The check only runs on a live system (`/`), never inside a root `pkg` is
 composing.
+
+A bare `pkg upgrade` does this step first whenever the repositories pin a
+`pkg` other than the installed one. Once the new `pkg` has been installed and
+has run, the command restarts as the new binary with the same arguments, and
+the new `pkg` upgrades everything else:
+
+    upgrading pkg first: 1.0.0-1 -> 1.0.1-1
+     ...
+    continuing with pkg 1.0.1-1 (upgraded from 1.0.0-1)
+
+So the rest of the upgrade follows the newest `pkg`'s rules. That includes
+reading a manifest schema the old one couldn't, so the stop rule above only
+holds back an upgrade when no `pkg` that reads the schema is published yet.
+If the first step fails, nothing else is changed. A pin on `pkg` skips the
+step. `--dry-run` shows only the first step's plan, since the old `pkg`
+can't say what the new one will plan. A scoped `pkg upgrade` *name*,
+`--to`, and pkg-stage-update(1) never do the step.
 
 # CONVERGING ONTO A BUILD
 
