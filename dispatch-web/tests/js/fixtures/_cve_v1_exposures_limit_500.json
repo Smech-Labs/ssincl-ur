@@ -1,5 +1,5 @@
 {
- "path": "/cve/v1/exposures",
+ "path": "/cve/v1/exposures?limit=500",
  "hand": true,
  "status": 200,
  "json": [

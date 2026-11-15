@@ -167,7 +167,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, buildActionPanel, actRefresh, h };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, cveExposedPins, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, buildActionPanel, actRefresh, h };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -501,6 +501,16 @@ async function main() {
   check(d.cvePinState("ourtool", "0.1", pinMap) === null, "an unpinned name has no pin state");
   pinMap.pins.nvrs = new Set(["openssl|3.0.7|4"]);
   check(d.cvePinState("openssl", "3.0.7", pinMap, "4") === "pinned" && d.cvePinState("openssl", "3.0.7", pinMap, "3") === "old", "only the pinned release of the pinned version is pinned");
+  {
+    const ex = d.cveExposedPins([
+      { source_name: "openssl", version: "3.0.7", release: 4 },
+      { source_name: "openssl", version: "3.0.7", release: 4 },
+      { source_name: "openssl", version: "3.0.7", release: 3 },
+      { source_name: "zlib", version: "1.3.1", release: 2 },
+      { source_name: "ourtool", version: "0.1", release: 1 },
+    ], pinMap);
+    check(JSON.stringify([...ex]) === '[["openssl-3.0.7-4",2]]', `exposures count only the pinned build: ${JSON.stringify([...ex])}`);
+  }
   const brPins = d.cvePinMap([
     { name: "libxml2", version: "2.15.4", pinnedIn: ["Sandcastle/Common"] },
     { name: "libxml2", version: "2.15.3", pinnedIn: ["Buildroot-2.5"] },
@@ -593,7 +603,7 @@ async function main() {
     const bad = d.h("dl", null, d.targetCreditRows({ contributor_name: null, contributor_email: null, pull_request: "javascript:alert(1)" }));
     check(bad.querySelectorAll("a").length === 0 && bad.textContent.includes("(not named)"), "a non-http pull request is not linked");
   }
-  const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_10000.json"), "utf8")).json;
+  const cveFix = JSON.parse(readFileSync(join(fixtures, "_cve_v1_groups_limit_500.json"), "utf8")).json;
   const parts = d.renderCveGroups(cveFix, pinMap);
   const rt = parts.review.textContent;
   check(rt.includes("needs review (1)") && rt.includes("old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
@@ -646,6 +656,7 @@ async function main() {
   const actLine = (want) => actLines().find((l) => l.text.includes(want));
   let line = actLine("DIVERGED");
   check(line && line.text.startsWith("1 ") && line.cls.includes("act-red") && line.href === "#/reproducibility?part=not-reproduced&find=aa", `action list repro: ${JSON.stringify(line)}`);
+  check(!actLine("exposed pinned build"), "action list counted an exposure on a build no repo pins");
   line = actLine("image test failure");
   check(line && line.text.startsWith("1 ") && line.href === "#/images/live-usb/01M78XK2KM2565WKR7SEJTDJ61?reports", `action list images judge the newest tested build: ${JSON.stringify(line)}`);
   {

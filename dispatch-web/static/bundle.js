@@ -15120,9 +15120,21 @@
     return wrap;
   }
 
-  // Matches cve-api's own fetch cap: the CVE views want the corpus, not
-  // a page.
-  const CVE_CORPUS_LIMIT = 10000;
+  // cve-api caps a list at 500 rows and pages by the last row's id; the
+  // CVE views want the corpus, not its newest page.
+  const CVE_PAGE = 500;
+  async function cveListAll(path) {
+    const sep = path.includes("?") ? "&" : "?";
+    const all = [];
+    let cursor = null;
+    for (;;) {
+      const page =
+        (await apiGet(`${path}${sep}limit=${CVE_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)) || [];
+      all.push(...page);
+      if (page.length < CVE_PAGE) return all;
+      cursor = page[page.length - 1].id;
+    }
+  }
 
   // A review queue that came back exactly at its limit has more behind it,
   // and a truncated queue reads as "you are done".
@@ -15146,13 +15158,11 @@
     const pkgMap = await cveBuildPkgMap();
     try {
       // The whole corpus: this view buckets by status client-side and
-      // reports a total, so the endpoint's default page (100, newest
-      // first) would hide every group older than the last batch scan --
-      // including the whole review queue.
-      const groups = (await apiGet(`/cve/v1/groups?limit=${CVE_CORPUS_LIMIT}`)) || [];
+      // reports a total, so one newest-first page would hide every group
+      // older than the last batch scan -- including the review queue.
+      const groups = await cveListAll("/cve/v1/groups");
       clear(reviewSlot);
       clear(auditSlot);
-      if (groups.length >= CVE_CORPUS_LIMIT) reviewSlot.appendChild(truncatedNote(CVE_CORPUS_LIMIT));
       const parts = renderCveGroups(groups, pkgMap);
       reviewSlot.appendChild(parts.review);
       auditSlot.appendChild(parts.audit);
@@ -15161,7 +15171,7 @@
       reviewSlot.appendChild(renderError(e));
     }
     try {
-      const exposures = (await apiGet("/cve/v1/exposures")) || [];
+      const exposures = await cveListAll("/cve/v1/exposures");
       clear(exposureSlot);
       exposureSlot.appendChild(renderCveExposures(exposures, pkgMap));
     } catch (e) {
@@ -17907,7 +17917,7 @@
       status.textContent = `loading names ... ${all.length}`;
     } while (cursor);
     const groups = [];
-    for (const st of CVE_REVIEW_OPEN) groups.push(...((await apiGet(`/cve/v1/groups?status=${st}&limit=1000`)) || []));
+    for (const st of CVE_REVIEW_OPEN) groups.push(...(await cveListAll(`/cve/v1/groups?status=${st}`)));
     const openCount = new Map();
     for (const g of groups) openCount.set(g.source_name, (openCount.get(g.source_name) || 0) + 1);
 
@@ -24237,14 +24247,33 @@
     return act.pins;
   }
 
+  // A shipped build that gained a CVE outranks any review: n-v-r -> how
+  // many exposures, counting only the builds a repo pins.
+  function cveExposedPins(exposures, pkgMap) {
+    const exposed = new Map();
+    for (const e of exposures) {
+      if (cvePinState(e.source_name, e.version, pkgMap, e.release) !== "pinned") continue;
+      const nvr = `${e.source_name}-${e.version}${e.release == null ? "" : `-${e.release}`}`;
+      exposed.set(nvr, (exposed.get(nvr) || 0) + 1);
+    }
+    return exposed;
+  }
+
   async function actCve(gatesP) {
-    const groups = (await apiGet(`/cve/v1/groups?status=NeedsReview&limit=${CVE_CORPUS_LIMIT}`)) || [];
-    const pkgMap = groups.length ? await actPinMap() : null;
+    const [groups, exposures] = await Promise.all([
+      cveListAll("/cve/v1/groups?status=NeedsReview"),
+      cveListAll("/cve/v1/exposures"),
+    ]);
+    const pkgMap = groups.length || exposures.length ? await actPinMap() : null;
     const open = groups.filter((g) => g.status === "NeedsReview" && cvePinState(g.source_name, g.version, pkgMap) !== "old");
     const urgent = open.filter((g) => g.kev_count > 0 || g.max_epss > 0.5);
+    const exposed = cveExposedPins(exposures, pkgMap);
     const gates = await gatesP.catch(() => null);
     const held = gates ? [...gates.review] : [];
     return [
+      actItem("red", exposed.size, "exposed pinned build", "exposed pinned builds",
+        actFind("#/cve?part=post-promotion-exposures", [...exposed.keys()]),
+        [...exposed.entries()].map(([k, n]) => `${k} (${n})`).join(", ")),
       actItem("red", held.length, "CVE-held proposal", "CVE-held proposals", actFind(ACT_PROPOSALS, held), held.join(", ")),
       actItem(urgent.length ? "red" : "yellow", open.length, "CVE review", "CVE reviews",
         "#/cve?part=needs-review", urgent.length ? `${urgent.length} known-exploited or EPSS > 0.5` : ""),
