@@ -675,6 +675,11 @@ fn read_repo_pins(root: &Path, inputs: &mut Vec<(PathBuf, Option<FileStamp>)>) -
     Pins { map: BTreeMap::new(), complete: false }
 }
 
+/// The current N-V-R `root`'s named pointer gives `recipe`, if it names one.
+pub fn current_pin(root: &Path, recipe: &str) -> Option<(String, i64)> {
+    repo_pins(root).get(recipe).cloned()
+}
+
 /// Whether `root`'s named pointer names exactly `version`-`release` as the
 /// current build of `recipe`. Presence on disk is not enough: reverted and
 /// superseded builds linger in the additive store.

@@ -391,6 +391,7 @@ pub fn handle_request(
                 Ok(dirs) => closure_images_answer(crate::closure_images::list(
                     &dirs,
                     &st.journal(),
+                    &st.registries().registry_set,
                     name,
                     st.closure_images_url.as_deref(),
                 )),

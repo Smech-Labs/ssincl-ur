@@ -275,10 +275,16 @@ fn served(url: Option<&str>, closure: &str, composition: &str) -> Option<String>
 
 /// Every image the closure holds, newest first per composition. With a
 /// `url`, each composition carries its `index_url` and each build its `url`.
-pub fn list(dirs: &DataDirs, journal: &Journal, name: &str, url: Option<&str>) -> Result<Value, Refusal> {
-    closure(journal, name)?;
+pub fn list(
+    dirs: &DataDirs,
+    journal: &Journal,
+    registries: &RegistrySet,
+    name: &str,
+    url: Option<&str>,
+) -> Result<Value, Refusal> {
+    let c = closure(journal, name)?;
     let root = dirs.closure_images(name);
-    let store = StoreIndex::read(&dirs.closure_store(name));
+    let store = StoreIndex::read(&dirs.closure_store(name), base_roots(registries, c.registry.as_deref()));
     let mut comps = Vec::new();
     let (mut builds_total, mut bytes_total) = (0u64, 0u64);
     for comp in subdirs(&root) {
@@ -461,14 +467,36 @@ fn subdirs(dir: &Path) -> Vec<String> {
     out
 }
 
-/// The closure store's packages by `(name, subpkg, arch)`, for telling
-/// whether an image predates what the store holds now.
+/// The stage repos a closure resolves its base from: its own registry's
+/// first, since a toolchain recipe lives in more than one registry.
+fn base_roots(registries: &RegistrySet, registry: Option<&str>) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = registries
+        .name_for(registry)
+        .and_then(|n| registries.stage_repo_root_for(n))
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .collect();
+    for r in registries.stage_repo_root_paths() {
+        if !roots.contains(&r) {
+            roots.push(r);
+        }
+    }
+    roots
+}
+
+/// The closure store's packages by `(name, subpkg, arch)` and the pins
+/// closure resolution reads, for telling whether an image predates the
+/// set a compose would resolve now.
 struct StoreIndex {
     pkgs: std::collections::HashMap<(String, String, String), Vec<(String, u64, std::path::PathBuf)>>,
+    /// The closure store first, then the stage repos.
+    pin_roots: Vec<std::path::PathBuf>,
+    /// One lookup per recipe per listing: each image names hundreds.
+    pins: std::cell::RefCell<std::collections::HashMap<String, Option<(String, i64)>>>,
 }
 
 impl StoreIndex {
-    fn read(store: &Path) -> Self {
+    fn read(store: &Path, base: Vec<std::path::PathBuf>) -> Self {
         let mut pkgs: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
         let root = store.join("pkgs");
         for n in subdirs(&root) {
@@ -487,17 +515,25 @@ impl StoreIndex {
                 }
             }
         }
-        StoreIndex { pkgs }
+        let mut pin_roots = vec![store.to_path_buf()];
+        pin_roots.extend(base);
+        StoreIndex { pkgs, pin_roots, pins: Default::default() }
     }
 
-    /// True when an entry of the image's package closure has a newer build
-    /// in the store, or a same-N-V-R rebuild with another payload. A store
-    /// package the image never took does not count: it did not change what
-    /// this image holds.
+    fn current(&self, recipe: &str) -> Option<(String, i64)> {
+        self.pins
+            .borrow_mut()
+            .entry(recipe.to_owned())
+            .or_insert_with(|| self.pin_roots.iter().find_map(|r| crate::abi_index::current_pin(r, recipe)))
+            .clone()
+    }
+
+    /// True when an entry of the image's package closure is no longer its
+    /// recipe's current build (newer or older), or the store holds a
+    /// same-N-V-R rebuild with another payload. A recipe no pin names falls
+    /// back to the newest build in the store. A package the image never
+    /// took does not count: it did not change what this image holds.
     fn outdates(&self, image_json: &Path) -> bool {
-        if self.pkgs.is_empty() {
-            return false;
-        }
         let Some(m) = std::fs::read(image_json).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
             return false;
         };
@@ -509,12 +545,19 @@ impl StoreIndex {
             };
             let rel = e["release"].as_u64().unwrap_or(0);
             let digest = e["digest"].as_str().unwrap_or("");
+            let pinned = self.current(name);
+            if let Some((v, r)) = &pinned {
+                if pkg_resolve::cmp_nvr(v, u64::try_from(*r).unwrap_or(0), ver, rel) != std::cmp::Ordering::Equal {
+                    return true;
+                }
+            }
             [arch, "noarch"].iter().any(|a| {
                 let Some(builds) = self.pkgs.get(&(name.to_owned(), sub.to_owned(), (*a).to_owned())) else {
                     return false;
                 };
                 builds.iter().any(|(v, r, meta)| match pkg_resolve::cmp_nvr(v, *r, ver, rel) {
-                    std::cmp::Ordering::Greater => true,
+                    // A pinned recipe's lingering higher build is not current.
+                    std::cmp::Ordering::Greater => pinned.is_none(),
                     std::cmp::Ordering::Equal => !digest.is_empty() && payload_sha256(meta).is_some_and(|d| d != digest),
                     std::cmp::Ordering::Less => false,
                 })
@@ -683,7 +726,7 @@ mod tests {
     #[test]
     fn list_reads_index_or_falls_back_to_the_manifests() {
         let (_t, dirs, j) = fixture();
-        assert_eq!(list(&dirs, &j, "gnome", None).unwrap()["totals"]["builds"], 0);
+        assert_eq!(list(&dirs, &j, &registries(), "gnome", None).unwrap()["totals"]["builds"], 0);
         write_build(&dirs, "live-usb", "j-1", 10);
         write_build(&dirs, "live-usb", "j-2", 20);
         let comp = dirs.closure_images("gnome").join("live-usb");
@@ -695,7 +738,7 @@ mod tests {
         )
         .unwrap();
 
-        let v = list(&dirs, &j, "gnome", Some("http://h/closure-images/")).unwrap();
+        let v = list(&dirs, &j, &registries(), "gnome", Some("http://h/closure-images/")).unwrap();
         assert_eq!(v["totals"], json!({ "compositions": 2, "builds": 3, "bytes": 35 }));
         assert_eq!(v["compositions"][0]["index_url"], "http://h/closure-images/gnome/generic-iso/index.json");
         let live = &v["compositions"][1];
@@ -703,7 +746,7 @@ mod tests {
         assert_eq!(live["latest"], "j-2");
         assert_eq!(live["builds"][0]["build_id"], "j-2");
         assert_eq!(live["builds"][0]["url"], "http://h/closure-images/gnome/live-usb/builds/j-2/");
-        assert_eq!(list(&dirs, &j, "ghost", None).unwrap_err().status, 404);
+        assert_eq!(list(&dirs, &j, &registries(), "ghost", None).unwrap_err().status, 404);
     }
 
     fn store_pkg(dirs: &DataDirs, name: &str, ver: &str, rel: u32, arch: &str, sha: &str) {
@@ -745,7 +788,7 @@ mod tests {
         image_with(&dirs, "j-3", "49.0", 2, &"c".repeat(64));
         image_with(&dirs, "j-4", "50.0", 1, &"d".repeat(64));
         let stale = |dirs: &DataDirs| -> Vec<(String, bool)> {
-            list(dirs, &j, "gnome", None).unwrap()["compositions"][0]["builds"]
+            list(dirs, &j, &registries(), "gnome", None).unwrap()["compositions"][0]["builds"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -762,6 +805,40 @@ mod tests {
         assert!(!got["j-2"], "the store's newest, same payload");
         assert!(got["j-3"], "same N-V-R, rebuilt payload");
         assert!(!got["j-4"], "the image is ahead of the store");
+    }
+
+    #[test]
+    fn list_judges_staleness_by_what_closure_resolution_pins() {
+        let (tmp, dirs, j) = fixture();
+        image_with(&dirs, "j-1", "49.0", 1, &"a".repeat(64));
+        image_with(&dirs, "j-2", "49.0", 2, &"b".repeat(64));
+        store_pkg(&dirs, "mutter", "49.0", 1, "x86_64", &"a".repeat(64));
+        store_pkg(&dirs, "mutter", "49.0", 2, "x86_64", &"b".repeat(64));
+        let stage = tmp.path().join("Common");
+        let regs = RegistrySet::single("dev", "/r/dev").with_stage_repo("dev", "Common", stage.to_str().unwrap());
+        let stale = |dirs: &DataDirs| -> std::collections::HashMap<String, bool> {
+            list(dirs, &j, &regs, "gnome", None).unwrap()["compositions"][0]["builds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| (b["build_id"].as_str().unwrap().to_owned(), b["stale"].as_bool().unwrap()))
+                .collect()
+        };
+
+        // The closure reverted mutter to -1: the lingering -2 is not current.
+        std::fs::write(dirs.closure_store("gnome").join("pins.toml"), "[pins]\nmutter = \"49.0-1\"\n").unwrap();
+        let got = stale(&dirs);
+        assert!(!got["j-1"], "the pinned build, though the store holds a higher one");
+        assert!(got["j-2"], "a build the closure no longer pins");
+
+        // Base moved on under the closure: every image holds the old glibc.
+        std::fs::create_dir_all(stage.join("metadata")).unwrap();
+        std::fs::write(
+            stage.join("metadata/targets.json"),
+            json!({ "signed": { "targets": { "pkgs/glibc/lib/2.42/1/x86_64/pkg-meta": {} } } }).to_string(),
+        )
+        .unwrap();
+        assert!(stale(&dirs).values().all(|s| *s), "a stage pin past the image's glibc");
     }
 
     #[test]

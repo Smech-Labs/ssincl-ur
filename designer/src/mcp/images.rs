@@ -55,6 +55,7 @@ pub(crate) fn tool_closure_images(ctx: &Context<'_>, a: &Value) -> Result<Value,
     answer(closure_images::list(
         &dirs(ctx)?,
         ctx.journal,
+        &ctx.registry_set,
         arg(a, "name")?,
         ctx.closure_images_url.as_deref(),
     ))
