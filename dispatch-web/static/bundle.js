@@ -8567,6 +8567,20 @@
         await modalInfo("nothing to compose", "the dispatcher lists no usable composition");
         return false;
       }
+      const published = localOrNull(`/local/designer/closures/${encodeURIComponent(name)}/packages`);
+      const named = new Map(
+        await Promise.all(
+          usable.map(async (x) => {
+            try {
+              const d = await api(`/api/v1/compositions/${encodeURIComponent(x.name)}`);
+              return [x.name, descriptorPackages(d && d.composition_toml)];
+            } catch (_e) {
+              return [x.name, null];
+            }
+          }),
+        ),
+      );
+      const closureNames = ((await published) || {}).names || [];
       const v = await modalForm({
         title: `compose an image from ${name}`,
         submitLabel: "compose",
@@ -8593,12 +8607,23 @@
             kind: "textarea",
             mono: true,
             rows: 8,
-            canned: [
-              {
-                node: "skeleton",
-                text: '[packages.remove]\nneeded = []\n\n[packages.append]\nneeded = []\nexcluded = []\n',
-              },
-            ],
+            canned: (values) => {
+              const chips = [{ node: "skeleton: empty", text: patchSkeleton([]) }];
+              const pkgs = named.get(values.composition);
+              if (!pkgs) return chips;
+              // The literal-name check would refuse a name already listed,
+              // and a subpkg-narrowed one already composes from the closure.
+              const listed = new Set([...pkgs.needed, ...pkgs.excluded].map((n) => n.split("/")[0]));
+              const add = closureNames.filter((n) => !listed.has(n));
+              if (add.length) {
+                chips.push({
+                  node: `skeleton: everything (${add.length})`,
+                  title: `append every package published in ${name} that ${values.composition} does not already name`,
+                  text: patchSkeleton(add),
+                });
+              }
+              return chips;
+            },
           },
         ],
       });
@@ -8609,6 +8634,47 @@
       window.location.hash = `#/builds/${encodeURIComponent(body.run_id)}`;
       return false;
     });
+  }
+
+  function patchSkeleton(needed) {
+    const list = needed.length ? `[\n${needed.map((n) => `    ${JSON.stringify(n)},\n`).join("")}]` : "[]";
+    return `[packages.remove]\nneeded = []\n\n[packages.append]\nneeded = ${list}\nexcluded = []\n`;
+  }
+
+  // The names a descriptor's [packages] lists, read straight off its TOML:
+  // enough of the grammar for string arrays, comments and table headers.
+  function descriptorPackages(text) {
+    const out = { needed: [], excluded: [] };
+    let table = "";
+    let key = null;
+    let depth = 0;
+    for (const raw of String(text || "").split("\n")) {
+      let line = "";
+      let quoted = false;
+      for (const ch of raw) {
+        if (ch === '"') quoted = !quoted;
+        if (ch === "#" && !quoted) break;
+        line += ch;
+      }
+      if (depth === 0) {
+        const hdr = line.match(/^\s*\[\[?([^[\]]+)\]\]?\s*$/);
+        if (hdr) {
+          table = hdr[1].trim();
+          key = null;
+          continue;
+        }
+        const kv = line.match(/^\s*([A-Za-z0-9_-]+)\s*=(.*)$/);
+        if (!kv) continue;
+        key = table === "packages" && Object.hasOwn(out, kv[1]) ? kv[1] : null;
+        line = kv[2];
+      }
+      for (const m of line.matchAll(/"([^"]*)"|(\[)|(\])/g)) {
+        if (m[2]) depth++;
+        else if (m[3]) depth--;
+        else if (key && depth > 0) out[key].push(m[1]);
+      }
+    }
+    return out;
   }
 
   // designer's list carries `stale` and needs a token; without one, or with

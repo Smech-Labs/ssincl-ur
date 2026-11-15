@@ -167,7 +167,7 @@ function load() {
   const at = src.lastIndexOf(anchor);
   if (at < 0) throw new Error("bundle.js boot block moved; update the smoke hook");
   const hook =
-    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, cveExposedPins, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, buildActionPanel, actRefresh, h };\n";
+    "  globalThis.__dw = { route, safeUrl, auditTarget, recipeRefFromSourceKey, localGet, parseActionError, explainSpec, parseGateRefusal, cveUrlFacts, cveSourceRepoKey, cveKeySuggestions, cveBasisSuggestions, pageModalLink, flattenBuilds, cvePinMap, cvePinState, cveExposedPins, descriptorPackages, renderCveGroups, cveIdLink, cveAdvisoryLinks, sortTableBy, targetCreditRows, buildActionPanel, actRefresh, h };\n";
   vm.createContext(win);
   vm.runInContext(src.slice(0, at) + hook + src.slice(at), win, { filename: "bundle.js" });
   return win;
@@ -364,6 +364,44 @@ async function main() {
     win.localStorage.removeItem("ur.designer.token");
   }
   {
+    // compose image: an empty skeleton, and one appending every package the
+    // closure published that the picked composition does not already name.
+    win.localStorage.setItem("ur.designer.token", "smoke-token");
+    const realFetch = win.fetch;
+    win.fetch = async (path, init) => {
+      if (path === "/local/designer/closures/common-bumps/packages") {
+        return response(200, { json: { closure: "common-bumps", names: ["bash", "gnome-weather", "mutter", "openssh", "zsh"] } });
+      }
+      if (/^\/api\/v1\/compositions\/[^/]+$/.test(path)) {
+        return response(200, {
+          json: { composition_toml: '[packages]\nneeded = [\n  "bash", # shell\n  "+gnome",\n  "openssh/server",\n]\nexcluded = ["zsh"]\n' },
+        });
+      }
+      return realFetch(path, init);
+    };
+    const page = await render(win, "#/closures/common-bumps");
+    await settle();
+    const btn = page.querySelectorAll("button").find((b) => b.textContent === "compose image");
+    check(btn, "closure page: compose image button");
+    if (btn) {
+      btn.click();
+      await settle();
+      const dlg = win.document.querySelectorAll(".modal-dialog").find((m) => m.textContent.includes("compose an image from common-bumps"));
+      const chips = dlg ? dlg.querySelectorAll("button.chip").map((b) => b.textContent) : [];
+      check(chips.join("|") === "skeleton: empty|skeleton: everything (2)", `compose chips: ${chips.join("|")}`);
+      const every = dlg && dlg.querySelectorAll("button.chip").find((b) => b.textContent.startsWith("skeleton: everything"));
+      if (every) every.click();
+      const ta = dlg && dlg.querySelector("textarea");
+      check(
+        ta && ta.value.includes('needed = [\n    "gnome-weather",\n    "mutter",\n]'),
+        `everything skeleton appends the unnamed packages: ${ta && ta.value}`,
+      );
+    }
+    win.fetch = realFetch;
+    for (const m of win.document.querySelectorAll(".modal-backdrop")) m.remove();
+    win.localStorage.removeItem("ur.designer.token");
+  }
+  {
     // Abandoned from its own page, a closure is done with: back to the list.
     const page = await render(win, "#/closures/common-bumps");
     await settle();
@@ -552,6 +590,10 @@ async function main() {
   pinMap.pins.nvrs = new Set(["openssl|3.0.7|4"]);
   check(d.cvePinState("openssl", "3.0.7", pinMap, "4") === "pinned" && d.cvePinState("openssl", "3.0.7", pinMap, "3") === "old", "only the pinned release of the pinned version is pinned");
   {
+    const dp = d.descriptorPackages(
+      '[[repos]]\nname = "a"\n[packages]\nneeded = ["x", "y/z"] # "q"\n[disk]\nneeded = ["no"]\n',
+    );
+    check(JSON.stringify(dp) === '{"needed":["x","y/z"],"excluded":[]}', `descriptorPackages: ${JSON.stringify(dp)}`);
     const ex = d.cveExposedPins([
       { source_name: "openssl", version: "3.0.7", release: 4 },
       { source_name: "openssl", version: "3.0.7", release: 4 },

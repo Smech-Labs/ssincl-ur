@@ -217,6 +217,24 @@ pub fn closure_footprint(closures_root: &Path, closure: &str) -> (i64, u64) {
     (pkgs.len() as i64, bytes)
 }
 
+/// Every package name published in a closure `store`, sorted and
+/// deduplicated across versions and subpkgs. Read off the pkg-meta paths
+/// alone: a name is all a compose patch takes.
+pub fn closure_package_names(store: &Path) -> Vec<String> {
+    if !store.is_dir() {
+        return Vec::new();
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for p in repo_layout::pkg_meta_paths(store).filter_map(Result::ok) {
+        let Ok(rel) = p.strip_prefix(store) else { continue };
+        let key = rel.iter().filter_map(|s| s.to_str()).collect::<Vec<_>>().join("/");
+        if let Some(t) = repo_layout::parse_pkgs_target_key(&key) {
+            names.insert(t.name);
+        }
+    }
+    names.into_iter().collect()
+}
+
 /// The footprint walk cost 6.7s per `GET /local/designer` (2026-09-07)
 /// and no journal column moves when a member publishes, so entries
 /// expire on time; a live closure can trail a publish by up to this.
@@ -665,6 +683,19 @@ value      = "000000000000000000000000000000000000000000000000000000000000000000
         let (pkgs, bytes) = closure_footprint(&closures, "abi-rebuilds");
         assert_eq!(pkgs, 2);
         assert_eq!(bytes, 2907 * 2);
+    }
+
+    #[test]
+    fn closure_package_names_dedupe_subpkgs_and_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let closures = tmp.path().join("designer").join("closures");
+        let store = closures.join("c").join("store");
+        write(&store.join("pkgs/bash/bin/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        write(&store.join("pkgs/bash/doc/5.3/6/x86_64/pkg-meta"), VALID_PKG_META);
+        write(&store.join("pkgs/bash/bin/5.3/7/x86_64/pkg-meta"), VALID_PKG_META);
+        write(&store.join("pkgs/libxcrypt/lib/4.5.2/10/x86_64/pkg-meta"), VALID_PKG_META);
+        assert_eq!(closure_package_names(&store), ["bash", "libxcrypt"]);
+        assert!(closure_package_names(&closures.join("never-built/store")).is_empty());
     }
 
     #[test]

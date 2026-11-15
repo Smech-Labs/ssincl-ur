@@ -495,6 +495,10 @@ fn router(
             get(serve_local_closure_images),
         )
         .route(
+            "/local/designer/closures/{name}/packages",
+            get(serve_local_closure_packages),
+        )
+        .route(
             "/local/designer/closures/{name}/images/{composition}/{build}",
             get(serve_local_closure_image_build),
         )
@@ -1190,10 +1194,10 @@ async fn serve_local_designer_target(
     .await
 }
 
-/// A closure's image store (docs/design/image-store.md, "Closure images"),
-/// or the 400/404 that stands in for it. `name` comes off the URL and
+/// A closure's directory (its image store, docs/design/image-store.md,
+/// "Closure images", sits under it), or the 400/404 that stands in for it. `name` comes off the URL and
 /// becomes a path segment, so it is validated before the join.
-fn closure_images_root(ld: &LocalDesigner, name: &str) -> Result<PathBuf, Box<Response>> {
+fn closure_dir(ld: &LocalDesigner, name: &str) -> Result<PathBuf, Box<Response>> {
     let Some(root) = ld.closures_root.as_deref() else {
         return Err(Box::new(json_error(
             StatusCode::NOT_FOUND,
@@ -1208,7 +1212,11 @@ fn closure_images_root(ld: &LocalDesigner, name: &str) -> Result<PathBuf, Box<Re
             "closure must be a single safe path component",
         )));
     }
-    Ok(root.join(name).join("images"))
+    Ok(root.join(name))
+}
+
+fn closure_images_root(ld: &LocalDesigner, name: &str) -> Result<PathBuf, Box<Response>> {
+    Ok(closure_dir(ld, name)?.join("images"))
 }
 
 /// GET /local/designer/closures/{name}/images -- the closure's composed
@@ -1230,6 +1238,23 @@ async fn serve_local_closure_images(
             Ok(v) => json_ok(&v),
             Err(reason) => json_error(StatusCode::UNPROCESSABLE_ENTITY, "closure-images", &reason),
         }
+    })
+    .await
+}
+
+/// GET /local/designer/closures/{name}/packages -- every package name the
+/// closure's store has published. No store yet is an empty list.
+async fn serve_local_closure_packages(
+    State(ld): State<LocalDesigner>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    blocking("closure-packages", move || {
+        let dir = match closure_dir(&ld, &name) {
+            Ok(d) => d,
+            Err(resp) => return *resp,
+        };
+        let names = crate::scratch::closure_package_names(&dir.join("store"));
+        json_ok(&serde_json::json!({ "closure": name, "names": names }))
     })
     .await
 }
@@ -2873,7 +2898,11 @@ mod tests {
             assert_eq!(r.status(), StatusCode::BAD_REQUEST, "closure {name:?}");
             let r = serve_local_closure_image_build(State(ld.clone()), path3(name, "c", "b")).await;
             assert_eq!(r.status(), StatusCode::BAD_REQUEST, "closure {name:?}");
+            let r = serve_local_closure_packages(State(ld.clone()), axum::extract::Path(name.into())).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "closure {name:?}");
         }
+        let r = serve_local_closure_packages(State(ld.clone()), axum::extract::Path("x".into())).await;
+        assert_eq!(body_json(r).await["names"], serde_json::json!([]), "no store is no names");
         for (c, b) in [("..", "b"), ("c", ".."), ("c", "a/b")] {
             let r = serve_local_closure_image_build(State(ld.clone()), path3("x", c, b)).await;
             assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{c:?}/{b:?}");
