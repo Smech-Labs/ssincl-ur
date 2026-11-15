@@ -331,12 +331,19 @@ store overlaid on the repos the descriptor names.
   `patch`, under the same signature, beside the unpatched descriptor's
   `composition_sha256`; the build's `index.json` row says `patched =
   true`. A patched image is never mistaken for the composition as written.
-- **Stale.** designer's closure image list marks a build `stale` when the
-  closure store now holds a newer N-V-R of a package the image's
-  `closure` names, or the same N-V-R at another payload digest. A store
-  package the image never took does not count, nor does one evicted back
-  to base since: the flag says the closure rebuilt what this image holds,
-  not that a compose today would resolve the same set.
+- **Stale.** designer's closure image list marks a build `stale` when a
+  package the image's `closure` names is no longer the current build of
+  its recipe, or the closure store holds the same N-V-R at another payload
+  digest. The current build is the one closure resolution names: the
+  closure store's `pins.toml` entry, else the pin of the closure
+  registry's stage repo, else of any other registry's stage repo. A pin
+  newer or older than the image's build both count -- a promoted member
+  that moved on, a base that advanced, a reverted member -- so the flag
+  says a compose today would resolve a different set. A recipe no pin
+  names falls back to the newest N-V-R in the closure store. The stage
+  pins can run ahead of the stream a composition names until the next
+  roll; an image is stale against what the closure builds on, not against
+  what is downloadable. A package the image never took does not count.
 - **Same image key.** A closure image is signed exactly as a store build is.
   It is no less "what this composition produced"; what keeps it off a
   download site is that it is never in `images/`, the only tree a promotion
