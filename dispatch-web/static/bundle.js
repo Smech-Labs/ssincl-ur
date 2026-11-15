@@ -14928,34 +14928,48 @@
     return wrap;
   }
 
+  // A waiver is per (rule, content), so a file vendored into many paths is
+  // one decision: one row per blob, its other paths behind the first.
   function malFindingTable(findings, scan) {
     const byRule = new Map();
     for (const f of findings) {
-      if (!byRule.has(f.rule_id)) byRule.set(f.rule_id, []);
-      byRule.get(f.rule_id).push(f);
+      if (!byRule.has(f.rule_id)) byRule.set(f.rule_id, new Map());
+      const blobs = byRule.get(f.rule_id);
+      if (!blobs.has(f.blob_sha256)) blobs.set(f.blob_sha256, { f, paths: [] });
+      blobs.get(f.blob_sha256).paths.push(f.path);
     }
     const out = h("div", { class: "filter-rows" });
-    for (const [ruleId, rows] of byRule) {
-      out.appendChild(h("h4", null, [ruleId, " ", malSevBadge(rows[0].severity), ` (${rows.length})`]));
+    for (const [ruleId, blobs] of byRule) {
+      const groups = [...blobs.values()];
+      const copies = groups.reduce((n, g) => n + g.paths.length, 0);
+      const rowOf = new Map();
+      const tbody = h("tbody", null, groups.map((g) => {
+        const { f, paths } = g;
+        const more = paths.length > 1 ? h("span", { class: "muted" }, ` (+${paths.length - 1} identical)`) : null;
+        const tr = h("tr", null, [
+          // Both columns truncate with an ellipsis, so both carry the
+          // untruncated text as a title; evidence is head-capped at record
+          // time, so the title is everything the journal holds.
+          h("td", null, f.waived ? malWaivedBadge(f.waived) : malWaiveBtn([f], scan)),
+          h("td", { class: "mono", title: paths.join("\n") }, paths[0], more),
+          h("td", { class: "mono", title: f.evidence }, f.evidence),
+        ]);
+        rowOf.set(tr, f);
+        return tr;
+      }));
+      const open = groups.filter((g) => !g.f.waived).length;
+      const shownOpen = () =>
+        [...tbody.rows].filter((r) => r.style.display !== "none" && !rowOf.get(r).waived).map((r) => rowOf.get(r));
+      out.appendChild(h("h4", null, [
+        ruleId, " ", malSevBadge(groups[0].f.severity),
+        copies > groups.length ? ` (${groups.length} files, ${copies} paths)` : ` (${groups.length})`,
+        open > 1 ? [" ", malWaiveBtn(shownOpen, scan, "waive all shown")] : null,
+      ]));
       out.appendChild(h("table", { class: "malware-findings" }, [
         h("thead", null, h("tr", null, [
           h("th", null, ""), h("th", null, "path"), h("th", null, "evidence"),
         ])),
-        h("tbody", null, rows.map((f) =>
-          h("tr", null, [
-            // Both columns truncate with an ellipsis, so both carry the
-            // untruncated text as a title. The base stylesheet already
-            // promises "hover the cell for the full value via the title
-            // attribute set by the SPA" -- this table never set one, so
-            // the evidence was readable only up to the column width.
-            // What the title shows is everything the journal holds: the
-            // engine head-caps evidence at MAX_EVIDENCE_BYTES when it
-            // records the finding, so there is nothing further to reveal.
-            h("td", null, f.waived ? malWaivedBadge(f.waived) : malWaiveBtn(f, scan)),
-            h("td", { class: "mono", title: f.path }, f.path),
-            h("td", { class: "mono", title: f.evidence }, f.evidence),
-          ]),
-        )),
+        tbody,
       ]));
     }
     return out;
@@ -15035,13 +15049,22 @@
     return malWaiversBySource.get(source);
   }
 
-  function malWaiveBtn(f, scan) {
-    return decideBtn("waive", null, async () => {
+  // `pick` is the findings to waive, or a function returning them at click
+  // time (the rows a filter leaves shown). One reason covers them all.
+  function malWaiveBtn(pick, scan, label) {
+    return decideBtn(label || "waive", null, async () => {
+      const fs = typeof pick === "function" ? pick() : pick;
+      if (!fs.length) return false;
+      const f = fs[0];
       const earlier = (await malSourceWaivers(scan.source_name))
         .map((w) => ({ when: w.decided_at, verdict: w.rule_id, by: w.decided_by, text: w.reason, same: w.rule_id === f.rule_id }));
       const ranked = [...earlier.filter((w) => w.same), ...earlier.filter((w) => !w.same)];
+      const what =
+        fs.length === 1
+          ? `Waives this exact content -- sha256 ${String(f.blob_sha256).slice(0, 12)}... -- `
+          : `Waives the exact content of these ${fs.length} files, `;
       const v = await modalForm({
-        title: `waive ${f.rule_id}`,
+        title: fs.length === 1 ? `waive ${f.rule_id}` : `waive ${f.rule_id} on ${fs.length} files`,
         submitLabel: "waive",
         fields: [
           {
@@ -15050,8 +15073,7 @@
             hint: h(
               "div",
               { class: "field-hint" },
-              `Waives this exact content -- sha256 ${String(f.blob_sha256).slice(0, 12)}... -- ` +
-                "and not the path, so whatever lands there next is scanned afresh.",
+              what + "every path it sits at, and not the paths, so whatever lands there next is scanned afresh.",
               priorDecisionsHint(ranked, `earlier waivers in ${scan.source_name}:`),
             ),
             kind: "textarea",
@@ -15067,12 +15089,15 @@
       });
       if (!v) return false;
       malWaiversBySource.delete(scan.source_name);
-      return apiPost("/malware/v1/waivers", {
-        rule_id: f.rule_id,
-        blob_sha256: f.blob_sha256,
-        source_name: scan.source_name,
-        reason: v.reason.trim(),
-      });
+      for (const x of fs) {
+        await apiPost("/malware/v1/waivers", {
+          rule_id: x.rule_id,
+          blob_sha256: x.blob_sha256,
+          source_name: scan.source_name,
+          reason: v.reason.trim(),
+        });
+      }
+      return true;
     });
   }
 

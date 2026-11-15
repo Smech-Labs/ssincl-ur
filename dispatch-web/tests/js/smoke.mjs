@@ -364,6 +364,51 @@ async function main() {
     win.localStorage.removeItem("ur.designer.token");
   }
   {
+    // A file vendored into many paths is one row and one waiver, and
+    // "waive all shown" waives what the filter leaves, one post per blob.
+    const page = await render(win, "#/malware/scans/01M51MALWARESCAN00000000A");
+    await settle();
+    const rows = page.querySelectorAll("table.malware-findings tbody tr");
+    check(rows.length === 3, `malware scan: one row per blob: ${rows.length}`);
+    has(page.textContent, "(+2 identical)", "malware scan: identical copies folded");
+    has(page.textContent, "(3 files, 5 paths)", "malware scan: rule header counts files and paths");
+    const box = page.querySelector("input");
+    if (box) {
+      box.value = "brotli";
+      box.dispatchEvent(new win.Event("input"));
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const posted = [];
+    const realFetch = win.fetch;
+    win.fetch = async (path, init) => {
+      if (init && init.method === "POST") {
+        posted.push(JSON.parse(init.body).blob_sha256[0]);
+        return response(200, { json: { id: "w" } });
+      }
+      if (path === "/malware/v1/waivers") return response(200, { json: [] });
+      return realFetch(path, init);
+    };
+    const all = page.querySelectorAll("button").find((b) => b.textContent === "waive all shown");
+    check(all, "malware scan: waive all shown");
+    if (all) {
+      all.click();
+      await settle();
+      const dlg = win.document.querySelectorAll(".modal-dialog").find((m) => m.textContent.includes("on 2 files"));
+      check(dlg, "malware scan: waive-all dialog names the shown files");
+      const ta = dlg && dlg.querySelector("textarea");
+      if (ta) {
+        ta.value = "brotli test data";
+        ta.dispatchEvent(new win.Event("input"));
+      }
+      const go = dlg && dlg.querySelectorAll("button").find((b) => b.textContent === "waive");
+      if (go) go.click();
+      await settle();
+    }
+    win.fetch = realFetch;
+    check(posted.join("") === "ab", `malware waive all posts the shown blobs once each: ${posted.join(",")}`);
+    for (const m of win.document.querySelectorAll(".modal-backdrop")) m.remove();
+  }
+  {
     // compose image: an empty skeleton, and one appending every package the
     // closure published that the picked composition does not already name.
     win.localStorage.setItem("ur.designer.token", "smoke-token");
