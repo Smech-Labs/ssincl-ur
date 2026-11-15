@@ -7224,7 +7224,7 @@
               b.stale
                 ? h(
                     "span",
-                    { class: "image-stale", title: "the closure has rebuilt a package in this image since" },
+                    { class: "image-stale", title: "a package in this image is no longer the closure's current build: a compose now would resolve a different set" },
                     "stale",
                   )
                 : null,
@@ -7326,7 +7326,7 @@
             !r.flagged
               ? h("span", { class: "muted" }, "unknown -- set a designer token")
               : b && b.stale
-                ? h("span", { class: "image-stale", title: "the closure has rebuilt a package in this image since" }, "yes -- the closure has moved past this image")
+                ? h("span", { class: "image-stale", title: "a package in this image is no longer the closure's current build: a compose now would resolve a different set" }, "yes -- the closure has moved past this image")
                 : h("span", null, "no"),
           );
         },
