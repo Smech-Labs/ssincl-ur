@@ -789,6 +789,12 @@ table.set-members .muted { color: var(--fg-mute); font-style: italic; }
    receded behind the builds that show the closure as it is. */
 table.image-builds tr.stale td,
 table.image-builds tr.stale td a { color: var(--fg-mute); }
+.image-stale {
+  color: var(--warn); font-weight: 700; font-family: var(--mono);
+  border: 1px solid var(--warn); border-radius: 3px; padding: 0 0.3em; margin-left: 0.3em;
+}
+h2 .image-stale { font-size: 0.7em; vertical-align: middle; }
+h2 .image-show-all { font-size: 0.7em; font-weight: normal; margin-left: 0.6em; }
 
 /* The compose button and whatever it has to say afterwards.
    NOT `.actions`: that class is on twenty elements across the app, almost

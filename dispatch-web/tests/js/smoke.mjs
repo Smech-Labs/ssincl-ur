@@ -343,6 +343,26 @@ async function main() {
     "state: active -- 579 targets: 38 proposed, 378 promoted, 163 abandoned",
     "#/closures/<name> target tally",
   );
+  {
+    // Without a token the local list stands in and says what it cannot show.
+    let cl = await render(win, "#/closures/common-bumps");
+    await settle();
+    has(cl.textContent, "set a designer token to see which of these the closure has moved past", "closure images: tokenless note");
+    check(!cl.querySelectorAll(".image-stale").length, "closure images: tokenless list flags nothing");
+    check(cl.querySelectorAll(".closure-images button").some((b) => b.textContent === "drop"), "closure images: a drop button per build");
+    win.localStorage.setItem("ur.designer.token", "smoke-token");
+    cl = await render(win, "#/closures/common-bumps");
+    await settle();
+    const rows = cl.querySelectorAll(".closure-images table.image-builds tbody tr");
+    check(rows.length === 2 && rows[1].className === "stale" && rows[0].className !== "stale", `closure images: designer's stale flag marks the row: ${rows.map((r) => r.className)}`);
+    check(cl.querySelectorAll(".closure-images h2 .image-stale").some((x) => x.textContent.includes("1 stale")), "closure images: the heading counts stale builds");
+    check(!cl.textContent.includes("set a designer token to see which"), "closure images: no tokenless note with a token");
+    const det = await render(win, "#/closures/common-bumps/images/live-usb/01M51CLOSUREIMG000000000");
+    await settle();
+    check(det.querySelectorAll("button").some((b) => b.textContent === "drop"), "closure image page: drop button");
+    has(det.textContent, "yes -- the closure has moved past this image", "closure image page: stale row");
+    win.localStorage.removeItem("ur.designer.token");
+  }
   const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
   await settle();
   t = v2.textContent;

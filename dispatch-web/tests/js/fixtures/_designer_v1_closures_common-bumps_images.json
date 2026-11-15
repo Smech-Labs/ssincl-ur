@@ -1,0 +1,35 @@
+{
+ "path": "/designer/v1/closures/common-bumps/images",
+ "status": 200,
+ "hand": true,
+ "json": {
+  "closure": "common-bumps",
+  "compositions": [
+   {
+    "name": "live-usb",
+    "latest": "01M51CLOSUREIMG000000001",
+    "builds": [
+     {
+      "build_id": "01M51CLOSUREIMG000000001",
+      "finished_at": "2026-10-17T04:10:00Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 6442450944,
+      "latest": true,
+      "signed": true,
+      "stale": false
+     },
+     {
+      "build_id": "01M51CLOSUREIMG000000000",
+      "finished_at": "2026-10-16T04:10:00Z",
+      "artifact": "live-usb.img",
+      "total_bytes": 6442450944,
+      "latest": false,
+      "signed": true,
+      "stale": true
+     }
+    ]
+   }
+  ],
+  "totals": { "compositions": 1, "builds": 2, "bytes": 12884901888 }
+ }
+}

@@ -7186,8 +7186,9 @@
 
   // One composition's builds as the /images table. `buildHref(build)` names
   // the detail page, which differs for a closure's own store; every caller
-  // builds a hash route.
-  function imageBuildsTable(builds, testCells, buildHref) {
+  // builds a hash route. `extra(build)`, when given, adds to the flags cell
+  // (a closure image's drop button): the six-column ladder stays.
+  function imageBuildsTable(builds, testCells, buildHref, extra) {
     return h(
       "table",
       { class: "catalog-list image-builds" },
@@ -7223,8 +7224,8 @@
               b.stale
                 ? h(
                     "span",
-                    { class: "cstate-drift", title: "the closure has rebuilt a package in this image since" },
-                    b.latest ? ", stale" : "stale",
+                    { class: "image-stale", title: "the closure has rebuilt a package in this image since" },
+                    "stale",
                   )
                 : null,
               b.patched
@@ -7236,6 +7237,7 @@
               b.signed
                 ? null
                 : h("span", { class: "cstate-bad", title: "no image.json.sig" }, " unsigned"),
+              extra ? extra(b) : null,
             ),
             whenCell(b.finished_at),
           ),
@@ -7278,6 +7280,7 @@
       return root;
     }
     const d = res.data;
+    const closureBuildStale = h("span", { class: "muted" }, "...");
 
     const m = d.manifest || {};
     slot.appendChild(
@@ -7302,9 +7305,37 @@
             "signature",
             d.signed ? (d.signature || "signed") : "UNSIGNED -- publish did not complete",
           ),
+          fromClosure ? metaRow("stale", closureBuildStale) : null,
         ),
       ),
     );
+    if (fromClosure) {
+      slot.appendChild(
+        h("div", { class: "recipe-actions" },
+          dropImageBtn(fromClosure, composition, buildId, () => {
+            window.location.hash = `#/closures/${encodeURIComponent(fromClosure)}`;
+          }),
+        ),
+      );
+      closureImageList(fromClosure).then(
+        (r) => {
+          const comp = (r.data.compositions || []).find((c) => c.name === composition);
+          const b = comp && (comp.builds || []).find((x) => x.build_id === buildId);
+          clear(closureBuildStale);
+          closureBuildStale.appendChild(
+            !r.flagged
+              ? h("span", { class: "muted" }, "unknown -- set a designer token")
+              : b && b.stale
+                ? h("span", { class: "image-stale", title: "the closure has rebuilt a package in this image since" }, "yes -- the closure has moved past this image")
+                : h("span", null, "no"),
+          );
+        },
+        () => {
+          clear(closureBuildStale);
+          closureBuildStale.appendChild(h("span", { class: "muted" }, "unknown"));
+        },
+      );
+    }
 
     if (m.patch) {
       slot.appendChild(h("h2", null, "package patch"));
@@ -8444,7 +8475,7 @@
         c.reaped_at ? null : composeImageBtn(name),
       ),
     );
-    slot.appendChild(closureImages(name));
+    slot.appendChild(closureImages(name, !c.reaped_at));
     if (!c.targets || !c.targets.length) {
       slot.appendChild(h("p", { class: "empty" }, "no targets in this closure"));
       return root;
@@ -8580,41 +8611,107 @@
     });
   }
 
+  // designer's list carries `stale` and needs a token; without one, or with
+  // designer-api down, the local read of the same store stands in, unflagged.
+  async function closureImageList(name) {
+    const enc = encodeURIComponent(name);
+    if (getDesignerToken()) {
+      try {
+        return { data: await apiGet(`/designer/v1/closures/${enc}/images`), flagged: true };
+      } catch (_e) {
+        /* fall through to the local read */
+      }
+    }
+    const res = await localGet(`/local/designer/closures/${enc}/images`);
+    if (!res.ok) throw new Error(res.reason);
+    return { data: res.data, flagged: false };
+  }
+
+  // Deletes one closure image (and its test results) through designer,
+  // which has the dispatcher keep `latest` and index.json straight.
+  function dropImageBtn(closure, composition, buildId, after) {
+    return decideBtn(
+      "drop",
+      "no",
+      async () => {
+        if (!getDesignerToken()) {
+          await modalInfo("token required", "set a designer token in the header first");
+          return false;
+        }
+        const go = await modalConfirm({
+          title: `drop ${composition} ${buildId}`,
+          message:
+            `Deletes this build from ${closure}'s image store, with its test results. ` +
+            "It cannot be restored; compose again for a fresh one.",
+          confirmLabel: "drop",
+          danger: true,
+        });
+        if (!go) return false;
+        await apiPost(`/designer/v1/closures/${encodeURIComponent(closure)}/images/gc`, {
+          composition,
+          build_id: buildId,
+        });
+        return true;
+      },
+      after,
+      "delete this image from the closure's store",
+    );
+  }
+
   // The newest few images composed from this closure, in the /images table
-  // shape. A closure that has composed nothing shows nothing.
-  function closureImages(name) {
+  // shape; "show all" lists the rest. A closure that has composed nothing
+  // shows nothing. `live` is false once the closure is reaped: no drop.
+  function closureImages(name, live) {
     const slot = h("div", { class: "closure-images" });
     const enc = encodeURIComponent(name);
-    localGet(`/local/designer/closures/${enc}/images`).then((res) => {
-      if (!res.ok) {
-        slot.appendChild(h("p", { class: "muted" }, `closure images: ${res.reason}`));
-        return;
-      }
+    const draw = (data, flagged, all) => {
+      clear(slot);
       const builds = [];
-      for (const c of res.data.compositions || []) {
+      for (const c of data.compositions || []) {
         for (const b of c.builds || []) builds.push([c.name, b]);
       }
       if (!builds.length) return;
       // Build ids are job ULIDs, so they sort by when they were made.
       builds.sort((a, b) => (a[1].build_id < b[1].build_id ? 1 : -1));
-      const newest = builds.slice(0, CLOSURE_IMAGES_SHOWN);
+      const shownBuilds = all ? builds : builds.slice(0, CLOSURE_IMAGES_SHOWN);
+      const stale = builds.filter(([, b]) => b.stale).length;
       slot.appendChild(
-        h("h2", null, `images (${newest.length} newest of ${builds.length})`),
+        h(
+          "h2",
+          null,
+          all || shownBuilds.length === builds.length
+            ? `images (${builds.length})`
+            : `images (${shownBuilds.length} newest of ${builds.length})`,
+          stale ? h("span", { class: "image-stale" }, ` ${stale} stale`) : null,
+          shownBuilds.length < builds.length
+            ? h("a", { href: "#", class: "image-show-all", onclick: (ev) => { ev.preventDefault(); draw(data, flagged, true); } }, " show all")
+            : null,
+        ),
       );
-      const shown = [...new Set(newest.map(([c]) => c))];
-      for (const comp of shown) {
+      if (!flagged) {
+        slot.appendChild(
+          h("p", { class: "muted" }, "set a designer token to see which of these the closure has moved past (stale)"),
+        );
+      }
+      const comps = [...new Set(shownBuilds.map(([c]) => c))];
+      for (const comp of comps) {
         const testCells = new Map();
         slot.appendChild(h("h3", null, h("span", { class: "id-composition" }, comp)));
         slot.appendChild(
           imageBuildsTable(
-            newest.filter(([c]) => c === comp).map(([, b]) => b),
+            shownBuilds.filter(([c]) => c === comp).map(([, b]) => b),
             testCells,
             (b) => `#/closures/${enc}/images/${encodeURIComponent(comp)}/${encodeURIComponent(b.build_id)}`,
+            live ? (b) => [" ", dropImageBtn(name, comp, b.build_id)] : null,
           ),
         );
         fillImageTestCells(comp, testCells, name);
       }
-    });
+    };
+    closureImageList(name).then(
+      (r) => draw(r.data, r.flagged, false),
+      (e) => slot.appendChild(h("p", { class: "muted" }, `closure images: ${e.message}`)),
+    );
     return slot;
   }
 
