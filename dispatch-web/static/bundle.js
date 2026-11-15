@@ -8466,7 +8466,7 @@
       h(
         "div",
         { class: "recipe-actions" },
-        ...closureActions(c),
+        ...closureActions(c, true),
         h(
           "a",
           { class: "btn", href: `#/recipes/new?closure=${encodeURIComponent(name)}` },
@@ -9034,7 +9034,7 @@
   // One-click cleanup for a settled closure: abandon (which makes it
   // terminal) then reap (which reclaims the store + logs), behind a
   // single confirm that quotes the footprint. Journal history survives.
-  function cleanupBtn(c, idleDays) {
+  function cleanupBtn(c, idleDays, after) {
     const t = c.target_counts;
     return decideBtn(
       "clean up",
@@ -9062,7 +9062,7 @@
         );
         return r;
       },
-      null,
+      after || null,
       `abandon + reap: all ${t.total} targets settled, idle ${idleDays}d`,
     );
   }
@@ -9264,8 +9264,15 @@
     return bar;
   }
 
-  function closureActions(c) {
+  // `onPage` is the closure's own page: a closure abandoned there is done
+  // with, so the view goes back to the list instead of staying on it.
+  function closureActions(c, onPage) {
     const enc = encodeURIComponent(c.name);
+    const leave = onPage
+      ? () => {
+          window.location.hash = "#/closures";
+        }
+      : null;
     const post = (action) => apiPost(`/designer/v1/closures/${enc}/${action}`, {});
     const abandon = decideBtn("abandon", "no", async () => {
       const v = await modalForm({
@@ -9283,12 +9290,12 @@
       });
       if (!v) return false;
       return apiPost(`/designer/v1/closures/${enc}/abandon`, { reason: v.reason.trim() });
-    });
+    }, leave);
     if (c.state === "active") {
       const idle = closureSettledIdle(c);
       // Settled rows swap the normal pause/abandon pair for the two that
       // actually apply -- reactivate (keep it) or clean up (drop it).
-      if (idle != null) return [reactivateBtn(c), cleanupBtn(c, idle)];
+      if (idle != null) return [reactivateBtn(c), cleanupBtn(c, idle, leave)];
       return [decideBtn("pause", null, () => post("pause")), abandon];
     }
     if (c.state === "paused") {

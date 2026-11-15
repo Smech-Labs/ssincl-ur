@@ -363,6 +363,36 @@ async function main() {
     has(det.textContent, "yes -- the closure has moved past this image", "closure image page: stale row");
     win.localStorage.removeItem("ur.designer.token");
   }
+  {
+    // Abandoned from its own page, a closure is done with: back to the list.
+    const page = await render(win, "#/closures/common-bumps");
+    await settle();
+    const abandon = page.querySelectorAll(".recipe-actions button").find((b) => b.textContent === "abandon");
+    check(abandon, "closure page: an abandon button");
+    const posted = [];
+    const realFetch = win.fetch;
+    win.fetch = async (path, init) => {
+      if (init && init.method === "POST") {
+        posted.push(path);
+        return response(200, { json: { state: "abandoned" } });
+      }
+      return realFetch(path, init);
+    };
+    if (abandon) {
+      abandon.click();
+      await settle();
+      const dlg = win.document.querySelectorAll(".modal-dialog").find((m) => m.textContent.includes("abandon common-bumps"));
+      const chip = dlg && dlg.querySelectorAll("button").find((b) => b.textContent === "superseded");
+      if (chip) chip.click();
+      const go = dlg && dlg.querySelectorAll("button").find((b) => b.textContent === "abandon");
+      if (go) go.click();
+      await settle();
+    }
+    win.fetch = realFetch;
+    check(posted.join() === "/designer/v1/closures/common-bumps/abandon", `closure page abandon posts once: ${posted.join(", ")}`);
+    check(win.location.hash === "#/closures", `closure page abandon returns to the list: ${win.location.hash}`);
+    for (const m of win.document.querySelectorAll(".modal-backdrop")) m.remove();
+  }
   const v2 = await render(win, "#/cve/groups/01M51CVEV2GROUP0000000000A");
   await settle();
   t = v2.textContent;
