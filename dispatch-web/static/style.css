@@ -3026,6 +3026,12 @@ button.chip mark.booked-term { font-size: inherit; }
 .cve-page table { table-layout: auto; }
 .cve-page th { white-space: nowrap; }
 .cve-page td.actions { white-space: nowrap; width: 1%; }
+/* The group review tables hold short tokens only: no cell wraps, and the
+   package column, the one fitTable lets give, ends in an ellipsis. */
+.cve-page table.cve-review-groups td {
+  white-space: nowrap; overflow-wrap: normal; overflow: hidden; text-overflow: ellipsis;
+}
+.cve-page table.cve-review-groups td.cve-matches { min-width: 150px; }
 a.cve-key, span.cve-key { color: var(--c-cve-key); font-family: var(--mono); }
 a.cve-key:hover { text-decoration: underline; }
 .cve-refs { font-size: 0.85em; margin-top: 0.2em; }

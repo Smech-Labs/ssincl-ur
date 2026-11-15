@@ -608,6 +608,12 @@ async function main() {
   const rt = parts.review.textContent;
   check(rt.includes("needs review (1)") && rt.includes("old versions (1)") && rt.includes("(+1 old)"), `old versions split out: ${rt.slice(0, 300)}`);
   {
+    // Each table builds its own header: one node shared by two tables
+    // leaves the first with an empty cell.
+    const heads = parts.review.querySelectorAll("table.cve-review-groups").map((t) => t.querySelectorAll("th").map((x) => x.textContent).join("|"));
+    check(heads.length === 2 && heads.every((x) => x === "|package|coverage|matches|sev|epss|kev|fixed|advice|scanned"), `cve review headers: ${JSON.stringify(heads)}`);
+  }
+  {
     // An empty part keeps its heading, so the split bar never loses a tab.
     const none = d.renderCveGroups([], pinMap);
     const heads = [...none.review.querySelectorAll("h3"), ...none.audit.querySelectorAll("h3")].map((x) => x.textContent).join("|");

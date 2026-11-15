@@ -15246,14 +15246,19 @@
       ),
     );
     if (!open.length) wrap.appendChild(emptySection("needs review", "no open CVE groups -- queue clear"));
-    const reviewRow = (g) =>
-      h(
+    const reviewRow = (g) => {
+      const matches = cveIsV2(g) ? cveTierCountsCell(g) : cveLiveCountCell(g);
+      matches.classList.add("cve-matches", "fit-min");
+      const pkg = cveNvrCell(g.source_name, g.version, null, pkgMap);
+      // Package is the one column that gives when the page is narrow;
+      // every other one holds its content whole.
+      const row = h(
         "tr",
         { class: g.kev_count > 0 || g.max_epss > 0.5 ? "cve-flagged" : null },
         h("td", { class: "actions" }, cveGroupLink(g, "review")),
-        h("td", null, cveNvrCell(g.source_name, g.version, null, pkgMap)),
+        h("td", { title: pkg.textContent }, pkg),
         h("td", null, cveCoverageBadge(g.coverage)),
-        cveIsV2(g) ? cveTierCountsCell(g) : cveLiveCountCell(g),
+        matches,
         h("td", null, cveSevBadge(g.max_severity)),
         h("td", { class: "mono", title: `CVSS ${cveCvss(g.max_cvss)}` }, cvePct(g.max_epss)),
         h("td", null, cveKevCell(g.kev_count || 0)),
@@ -15267,16 +15272,27 @@
         ),
         whenCell(g.scanned_at),
       );
-    const reviewHead = [
-      "", "package", "coverage", "matches", "highest sev", "highest epss", "kev", "fixed",
+      for (const c of row.cells) if (c.cellIndex !== 1) c.classList.add("fit-max");
+      return row;
+    };
+    // A function: a header node can sit in one table only, and both the
+    // review and the old-versions tables take one.
+    const reviewHead = () => [
+      "", "package", "coverage", "matches",
+      h("span", { title: "highest severity" }, "sev"),
+      h("span", { title: "highest EPSS" }, "epss"),
+      "kev", "fixed",
       h("span", { title: "an agent (cve-mcp group_recommend) left a recommendation on the group; advisory, it never moves the gate" }, "advice"),
       "scanned",
     ];
-    if (open.length) wrap.appendChild(licenseSection("needs review", open.length, reviewHead, open.map(reviewRow)));
+    const reviewSection = (title, rows) => {
+      const sec = licenseSection(title, rows.length, reviewHead(), rows.map(reviewRow));
+      sec.querySelector("table").classList.add("cve-review-groups");
+      return sec;
+    };
+    if (open.length) wrap.appendChild(reviewSection("needs review", open));
     wrap.appendChild(
-      openOld.length
-        ? licenseSection("old versions", openOld.length, reviewHead, openOld.map(reviewRow))
-        : emptySection("old versions", "no open groups on superseded versions"),
+      openOld.length ? reviewSection("old versions", openOld) : emptySection("old versions", "no open groups on superseded versions"),
     );
     if (!fixedOnBranch.length) audit.appendChild(emptySection("fixed on branch", "no group is fixed only on our branch"));
     else {
@@ -24552,7 +24568,9 @@
           pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 1;
         }
         range.selectNodeContents(c);
-        const w = Math.ceil(range.getBoundingClientRect().width + pad);
+        let w = Math.ceil(range.getBoundingClientRect().width + pad);
+        // A cell's CSS min-width floors its column.
+        if (c.classList.contains("fit-min")) w = Math.max(w, parseFloat(getComputedStyle(c).minWidth) || 0);
         if (isHead) cols[i].head = Math.max(cols[i].head, w);
         else cols[i].cells.push(w);
         if (!isHead && (c.classList.contains("actions") || c.classList.contains("fit-max"))) {
