@@ -10,6 +10,7 @@ pub mod autoremove;
 mod build;
 mod bundle;
 mod check_update;
+pub mod complete;
 mod completion;
 mod compose;
 pub mod history;
@@ -191,6 +192,38 @@ pub struct Ctx {
     /// list`, `main` for every other listing.
     pub collapse: Option<crate::cli::Collapse>,
     pub json: bool,
+}
+
+impl Ctx {
+    /// Only what a completion reads: where state and repos live. A config that
+    /// does not load is no repos rather than an error on a tab press.
+    pub(crate) fn for_completion(cli: Cli) -> Self {
+        let configured = if cli.repo_url.is_empty() {
+            crate::common::repos::load_dir(&cli.repos_dir)
+                .ok()
+                .and_then(|r| crate::common::repos::order(r).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ctx {
+            state_root: cli.state_root,
+            payload_dir: cli.repo.clone(),
+            repo_dir: cli.repo,
+            repo_url: cli.repo_url,
+            tuf_root: cli.tuf_root,
+            repos_dir: cli.repos_dir,
+            pins_dir: cli.pins_dir,
+            configured,
+            include_subpkgs: Vec::new(),
+            confirm: Default::default(),
+            license: Default::default(),
+            history: Default::default(),
+            assume_yes: false,
+            collapse: None,
+            json: false,
+        }
+    }
 }
 
 #[cfg(test)]

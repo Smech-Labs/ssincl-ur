@@ -132,6 +132,22 @@ pub fn load(lookup: &Lookup, label: &str) -> Option<Hit> {
     ))
 }
 
+/// Whatever the slot holds, from this user's cache or root's, whichever was
+/// written last, regardless of the input it was built from. Lags a roll by
+/// design: this answers shell completion, never planning.
+pub fn peek(lineage: &Key) -> Option<Vec<Manifest>> {
+    let name = format!("{}.idx", lineage.clone().hex());
+    let mtime = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    let mut paths = vec![dir().join(&name), cache::system_base().join("index").join(&name)];
+    paths.dedup();
+    paths.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
+    paths
+        .iter()
+        .filter(|p| mtime(p).is_some())
+        .find_map(|p| index_codec::decode(&std::fs::read(p).ok()?))
+        .map(|e| e.manifests)
+}
+
 fn path_for(lineage: &Key) -> PathBuf {
     dir().join(format!("{}.idx", lineage.clone().hex()))
 }

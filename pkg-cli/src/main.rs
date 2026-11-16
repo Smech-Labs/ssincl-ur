@@ -6,6 +6,12 @@ use pkg_cli::{cli, cmd, output};
 
 fn main() -> ExitCode {
     reset_sigpipe();
+    // Outside clap so the completion script clap generates never lists it.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "__complete") {
+        let line = args.skip_while(|a| a != "--").nth(1).unwrap_or_default();
+        return cmd::complete::run(&line.to_string_lossy());
+    }
     let cli = match <cli::Cli as clap::Parser>::try_parse() {
         Ok(cli) => cli,
         Err(e) => return argument_error(e),

@@ -1102,6 +1102,67 @@ fn list_pkg_names(pkgs: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+fn tuf_lineage(url: &str, facet: repo::Facet) -> index_cache::Key {
+    let mut lineage = index_cache::Key::new("tuf-targets", facet);
+    lineage.push(url.as_bytes());
+    lineage
+}
+
+/// What the configured repos publish, as far as this machine's caches already
+/// know. `ids` holds `name/subpkg`; a repo whose index was never cached
+/// contributes its pinned names only.
+#[derive(Debug, Default)]
+pub struct CachedCatalog {
+    pub names: std::collections::BTreeSet<String>,
+    pub ids: std::collections::BTreeSet<String>,
+    pub sets: std::collections::BTreeSet<String>,
+}
+
+/// [`CachedCatalog`] for the chain. Never fetches and never builds an index,
+/// so it is cheap enough for a tab press and can lag the repos by a roll.
+pub fn cached_catalog(ctx: &Ctx) -> CachedCatalog {
+    let mut out = CachedCatalog::default();
+    let Ok(srcs) = ordered_repo_srcs_with(ctx, &|_| (Vec::new(), None)) else {
+        return out;
+    };
+    for (_, src) in srcs {
+        let sets = match &src {
+            RepoSrc::Local(dir) => {
+                match local_pins(dir, false) {
+                    Ok(Some(pins)) => out.names.extend(pins.into_keys()),
+                    _ => out.names.extend(list_pkg_names(&dir.join("pkgs"))),
+                }
+                read_sets(&dir.join("metadata").join("sets.json"))
+            }
+            RepoSrc::Remote { url, .. } => {
+                let index = [repo::Facet::Resolve, repo::Facet::Full]
+                    .into_iter()
+                    .find_map(|f| index_cache::peek(&tuf_lineage(url, f)));
+                match index {
+                    Some(manifests) => {
+                        for m in manifests {
+                            out.ids.insert(format!("{}/{}", m.package.name, m.package.subpkg));
+                            out.names.insert(m.package.name);
+                        }
+                    }
+                    None => out.names.extend(
+                        newest_cached(url, repo_server_pins_key())
+                            .as_deref()
+                            .and_then(chain::parse_pins)
+                            .map(|p| p.into_keys().collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                    ),
+                }
+                newest_cached(url, repo_server_sets_key())
+                    .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
+                    .unwrap_or_default()
+            }
+        };
+        out.sets.extend(sets.sets.into_keys());
+    }
+    out
+}
+
 fn remote_chain_repo(
     name: String,
     url: &str,
@@ -1836,8 +1897,7 @@ fn index_cached(
     // One lineage whichever file answered: the set is the same set, and the
     // exact key already covers every (key, sha256) pair in it, so a repo that
     // starts publishing current.json reuses its index rather than rebuilding it.
-    let mut lineage = index_cache::Key::new("tuf-targets", facet);
-    lineage.push(url.as_bytes());
+    let lineage = tuf_lineage(url, facet);
     let mut exact = index_cache::Key::new("tuf-targets-exact", facet);
     exact.push(url.as_bytes());
     let tokens: Vec<String> = keys.iter().map(|k| token(k)).collect();

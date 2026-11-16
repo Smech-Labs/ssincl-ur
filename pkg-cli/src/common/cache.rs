@@ -60,10 +60,15 @@ pub fn metadata_dir() -> PathBuf {
     base().join("metadata")
 }
 
+/// Root's [`base`], which every user can read.
+pub fn system_base() -> PathBuf {
+    PathBuf::from(SYSTEM)
+}
+
 /// Root's [`metadata_dir`], which every user can read: what the package
 /// manager itself last verified.
 pub fn system_metadata_dir() -> PathBuf {
-    PathBuf::from(SYSTEM).join("metadata")
+    system_base().join("metadata")
 }
 
 /// Verified TUF metadata targets (manifests), content-addressed by their own
