@@ -311,6 +311,10 @@ pub struct CrateNames {
     /// The registry root this index was loaded from, so a re-cut can clone a
     /// canonical recipe dir verbatim.
     root: Option<PathBuf>,
+    /// The stage repo the registry publishes into. Retention evicts a payload
+    /// but keeps its pkg-meta, and the converger treats any N-V-R with a
+    /// pkg-meta as built, so a plan must never re-file one.
+    stage_root: Option<PathBuf>,
 }
 
 impl CrateNames {
@@ -450,12 +454,33 @@ impl CrateNames {
         }
     }
 
+    pub fn with_stage_root(mut self, stage_root: impl Into<PathBuf>) -> Self {
+        self.stage_root = Some(stage_root.into());
+        self
+    }
+
     /// Re-filing a version the registry carries must advance the release: one N-V-R, one build.
+    /// That includes one the stage repo published and canonical has since moved off
+    /// (autocfg 1.5.1-1, evicted, then re-planned at 1.5.1-1 and never rebuilt).
     pub fn release_for(&self, recipe_name: &str, version: &str, floor: u32) -> u32 {
-        match self.current.get(recipe_name) {
-            Some((v, r)) if v == version => floor.max(r + 1),
-            _ => floor.max(1),
-        }
+        let canonical = match self.current.get(recipe_name) {
+            Some((v, r)) if v == version => r + 1,
+            _ => 1,
+        };
+        let published = self.published_release(recipe_name, version).map_or(0, |r| r + 1);
+        floor.max(canonical).max(published)
+    }
+
+    /// The highest release under `pkgs/<recipe>/<subpkg>/<version>/` in the stage repo.
+    fn published_release(&self, recipe_name: &str, version: &str) -> Option<u32> {
+        let pkg = self.stage_root.as_ref()?.join("pkgs").join(recipe_name);
+        std::fs::read_dir(pkg)
+            .ok()?
+            .flatten()
+            .filter_map(|sub| std::fs::read_dir(sub.path().join(version)).ok())
+            .flat_map(|rels| rels.flatten())
+            .filter_map(|rel| rel.file_name().to_str()?.parse::<u32>().ok())
+            .max()
     }
 
     /// The canonical `[build]` table to carry forward onto `recipe_name`.
@@ -2825,6 +2850,24 @@ mod tests {
         // A binary records the exact hash as a rustlib require too.
         assert_eq!(e("hashtool").change, PlanChange::AbiUp);
         assert_eq!(e("hashtool").crate_name, "hashtool");
+    }
+
+    #[test]
+    fn a_version_the_stage_repo_already_published_files_above_its_release() {
+        let td = feature_gap_registry();
+        let stage = tempfile::tempdir().unwrap();
+        let meta = stage.path().join("pkgs/rust-sha2/rustlib/0.10.10/1/x86_64");
+        std::fs::create_dir_all(&meta).unwrap();
+        std::fs::write(meta.join("pkg-meta"), "").unwrap();
+        std::fs::create_dir_all(stage.path().join("pkgs/rust-sha2/rustlib/0.10.10/not-a-release")).unwrap();
+        let names = CrateNames::load(td.path()).unwrap().with_stage_root(stage.path());
+
+        // Canonical is 0.10.9-3; 0.10.10-1 was published, evicted, and is still on disk.
+        assert_eq!(names.release_for("rust-sha2", "0.10.10", 1), 2);
+        assert_eq!(names.release_for("rust-sha2", "0.10.10", 5), 5);
+        assert_eq!(names.release_for("rust-sha2", "0.10.9", 1), 4);
+        assert_eq!(names.release_for("rust-sha2", "0.10.11", 1), 1);
+        assert_eq!(names.release_for("rust-unknown", "1.0.0", 1), 1);
     }
 
     #[test]

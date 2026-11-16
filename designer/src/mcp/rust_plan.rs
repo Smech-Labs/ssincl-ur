@@ -59,6 +59,10 @@ pub(crate) fn tool_rust_plan(ctx: &Context<'_>, args: &Value) -> Result<Value, S
         Some(root) => crate::rust_lock::CrateNames::load(root).map_err(|e| format!("rust_plan: {e}"))?,
         None => crate::rust_lock::CrateNames::empty(),
     };
+    let names = match ctx.registry_set.stage_repo_root_for(&registry) {
+        Some(stage) => names.with_stage_root(stage),
+        None => names,
+    };
     crate::rust_lock::apply_registry_names(&mut plan, &names);
     // Workspace members declare no homepage, since nothing publishes them.
     if let Some(hp) = args.get("app_homepage").and_then(Value::as_str) {
