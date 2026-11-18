@@ -15,7 +15,7 @@ relax the hardening floor.
 |--|--|
 | Minimum ISA | **x86-64-v2** (SSE4.2, Nehalem 2009+) |
 | Default optimization | **`-O2`** + `-fno-semantic-interposition`, hardening floor |
-| Aggressive opt (`-O3`/LTO/PGO) | **per-recipe opt-in only** |
+| Aggressive opt (`-O3`/LTO/PGO) | **per-recipe opt-in only** (LTO: `[build] lto = true`) |
 | Multilib (32-bit) | **none** -- pure 64-bit LP64 |
 | Optimized library variants | **glibc-hwcaps v3/v4: architect now, build later** |
 
@@ -271,8 +271,17 @@ compile line. A static read of the Makefile misses the semantic losses.
 Surgical, declared per recipe, never global:
 
 - `-O3` and the Clear Linux speed set: `-falign-functions=32`.
-- `-flto` / `-ffat-lto-objects` link-time optimization (with the
-  `gcc-ar`/`gcc-ranlib`/`gcc-nm` wrapper swap LTO requires).
+- Link-time optimization: `[build] lto = true` appends the policy's
+  `[env.lto.<arch>]` tier, `-flto=auto -ffat-lto-objects` on
+  CFLAGS/CXXFLAGS and `-flto=auto` on LDFLAGS. Fat objects, not a
+  `gcc-ar`/`gcc-ranlib`/`gcc-nm` swap: they carry real code beside the
+  GIMPLE, so plain `ar` indexes them without the LTO plugin (no
+  `/usr/lib/bfd-plugins` entry ships, and cmake ignores `$AR`), and a
+  shipped `.a` still links for a non-LTO consumer. The price is a second
+  codegen at compile time. The tier is data in `probes.toml`, so moving
+  to LTO-by-default with a per-recipe `lto = false` opt-out later is a
+  default flip, not a new mechanism. Rust is not covered: it keeps
+  per-recipe `-C lto`.
 - PGO (`-fprofile-generate` then `-fprofile-use`) and AutoFDO
   (`-fauto-profile`).
 

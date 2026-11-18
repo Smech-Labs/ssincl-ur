@@ -523,6 +523,9 @@ autotools = ["--disable-multilib", "--enable-languages=c,c++"]
 #   things are NOT affected: the ISA/opt baseline (-march=x86-64-v2
 #   etc.) and the link contract (-fcf-protection=full), whose ELF
 #   property AND-merges across the link and so is never package-scoped.
+# lto (default false): append the probes.toml [env.lto] tier
+#   (-flto=auto -ffat-lto-objects) for the C/C++ probes. Independent of
+#   hardening. See toolchain-flags.md.
 # subdir: build a subdirectory of the unpacked source instead of its
 #   root (e.g. `subdir = "pkg-cli"`). Probe selection, the crate/build
 #   root, and license discovery all target `<source>/<subdir>`; the

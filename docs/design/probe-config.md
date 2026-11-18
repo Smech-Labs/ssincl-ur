@@ -107,8 +107,8 @@ migration), and otherwise stays out of the way.
 
 Four kinds of section: shared substitution `[vars]`, `[tuning]`, the
 shared env-injection sets (`[env.always]`, `[env.repro]`,
-`[env.baseline]`, `[env.contract]`, `[env.hardening]`), and one
-`[probe.<name>]` block
+`[env.baseline]`, `[env.contract]`, `[env.hardening]`, `[env.lto]`), and
+one `[probe.<name>]` block
 per probe.
 
 ```toml
@@ -190,6 +190,13 @@ cflags = ["-fcf-protection=full"]
 cflags  = ["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3",
            "-fstack-protector-strong", "-fstack-clash-protection"]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
+
+# lto = link-time optimization. On for inject_floor probes ONLY when the
+# recipe sets [build] lto = true (opt-in). Fat objects keep plain ar and
+# cmake working without the LTO plugin. See toolchain-flags.md.
+[env.lto.x86_64]
+cflags  = ["-flto=auto", "-ffat-lto-objects"]
+ldflags = ["-flto=auto"]
 ```
 
 ### Per-probe blocks
@@ -626,7 +633,8 @@ CFLAGS-family special case):
    after `-O2`), then the floor appended **last** (if `inject_floor`):
    `[env.baseline].cflags` (the ISA/opt posture, always) and
    `[env.hardening].cflags` (the security set, unless the recipe opted
-   out). Appending last means the floor wins -- a recipe may add to it
+   out), then `[env.lto].cflags` (only when the recipe set
+   `[build] lto = true`). Appending last means the floor wins -- a recipe may add to it
    but not relax it. LDFLAGS follows the same shape (`ldflags_prepend`,
    recipe value, hardening `ldflags`; the baseline has no LDFLAGS), and
    an `inject_link` probe takes that LDFLAGS shape while contributing
@@ -792,12 +800,16 @@ applied to every C/C++ probe (autotools, cmake, meson, make) via
 - `[env.hardening.<arch>]` -- the security floor (`-D_FORTIFY_SOURCE=3`,
   `-fstack-protector-strong`, `-fstack-clash-protection`,
   `-Wl,-z,relro -Wl,-z,now`), opt-outable.
+- `[env.lto.<arch>]` -- link-time optimization (`-flto=auto
+  -ffat-lto-objects`, `-flto=auto` at link), opt-in per recipe with
+  `[build] lto = true` and threaded as `BuildEnv.lto`. Appended after
+  hardening and independent of its opt-out.
 
 The values live in one place (the policy data); changing them is a data
 edit reviewed against the authoritative doc -- not a 12-crate code
 change.
 
-All three blocks are **arch-keyed**: `-march=x86-64-v2` and
+All four blocks are **arch-keyed**: `-march=x86-64-v2` and
 `-fcf-protection` (Intel CET) are x86_64-specific, so the engine selects
 the block matching the build's target arch and an arch with no block
 gets no floor (rather than another arch's invalid flags). Only `x86_64`
