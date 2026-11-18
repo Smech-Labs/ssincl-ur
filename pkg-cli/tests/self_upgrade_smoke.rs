@@ -508,3 +508,95 @@ fn after_pkg_goes_first_the_new_pkg_applies_the_stop_rule_itself() {
     assert_eq!(w.installed("pkg", "bin"), "1.0.1");
     assert_eq!(w.installed("other", "data"), "1");
 }
+
+/// Publish `min_pkg` (raw JSON) in the repo's pins file.
+fn set_min_pkg(w: &World, raw: &str) {
+    let key = "provisional_pins.json";
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(w.repo.join("metadata").join(key)).unwrap()).unwrap();
+    doc["min_pkg"] = serde_json::from_str(raw).unwrap();
+    support::republish_metadata(&w.repo, &w.key, key, &serde_json::to_vec(&doc).unwrap());
+}
+
+/// A floor above the running pkg is the stop rule's other reason: with a pkg
+/// meeting it pinned, a bare upgrade installs that pkg first and hands over.
+#[test]
+#[ignore]
+fn a_floor_above_this_pkg_upgrades_pkg_first() {
+    let w = world();
+    let mut v2 = libfloor("2", &w.art.lib2);
+    v2.push(item(
+        "pkg",
+        "bin",
+        "99.0.0",
+        "/usr/bin/pkg",
+        &w.art.stub,
+        &[(Capability::soname("libfloor.so.1"), String::new())],
+        &[],
+    ));
+    v2.push(other("2"));
+    w.publish(&v2, &[("pkg", "99.0.0"), ("libfloor", "2"), ("other", "2")]);
+    set_min_pkg(&w, r#""99.0.0""#);
+
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(all.contains("needs pkg 99.0.0 or later"), "{all}");
+    assert!(all.contains("upgrading pkg first: 1.0.0-1 -> 99.0.0-1"), "{all}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().last(), Some("pkg 2.0.0"), "the new pkg ran: {all}");
+    assert_eq!(w.installed("pkg", "bin"), "99.0.0");
+    assert_eq!(w.installed("other", "data"), "1", "nothing else moved under the old rules");
+}
+
+/// No published pkg meets the floor: everything stops, pkg included, and
+/// check-update says the same.
+#[test]
+#[ignore]
+fn a_floor_no_published_pkg_meets_stops_everything() {
+    let w = world();
+    publish_real_pkg_101(&w);
+    set_min_pkg(&w, r#""99.0.0""#);
+
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("No pkg 99.0.0 or later is published yet"), "{all}");
+    assert!(!all.contains("upgrading pkg first"), "{all}");
+    assert_eq!(w.installed("pkg", "bin"), "1.0.0");
+    assert_eq!(w.installed("other", "data"), "1");
+
+    let check = w.pkg(&["check-update"]);
+    assert_eq!(check.status.code(), Some(1), "{}", text(&check));
+    assert!(text(&check).contains("No pkg 99.0.0 or later is published yet"), "{}", text(&check));
+    let install = w.pkg(&["--yes", "install", "libfloor"]);
+    assert!(!install.status.success() && text(&install).contains("need pkg 99.0.0 or later"), "{}", text(&install));
+}
+
+/// A floor this pkg meets is no floor: a plain release, one transaction.
+#[test]
+#[ignore]
+fn a_floor_this_pkg_meets_changes_nothing() {
+    let w = world();
+    publish_real_pkg_101(&w);
+    set_min_pkg(&w, r#""0.0.1""#);
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(out.status.success(), "{all}");
+    assert!(!all.contains("needs pkg") && !all.contains("upgrading pkg first"), "{all}");
+    assert_eq!(w.installed("pkg", "bin"), "1.0.1");
+    assert_eq!(w.installed("other", "data"), "2");
+}
+
+/// A floor that is there but unreadable is refused, never taken as none.
+#[test]
+#[ignore]
+fn a_malformed_floor_is_refused() {
+    let w = world();
+    publish_real_pkg_101(&w);
+    set_min_pkg(&w, r#""1.1""#);
+    let out = w.pkg(&["--yes", "upgrade"]);
+    let all = text(&out);
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("is not a version x.y.z"), "{all}");
+    assert_eq!(w.installed("other", "data"), "1");
+}

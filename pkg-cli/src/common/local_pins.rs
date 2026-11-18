@@ -415,6 +415,7 @@ pub fn on_top(ctx: &Ctx, chain: RepoChain, facet: crate::common::repo::Facet) ->
         sets: Default::default(),
         stream: None,
         incomplete: Default::default(),
+        min_pkg: None,
     };
     let mut repos = vec![top];
     repos.extend(chain.repos);

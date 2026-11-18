@@ -50,6 +50,8 @@ pub struct PinnedRepo {
     /// Names this repo's pin file says are published above schema 1, with the
     /// schema ([`crate::common::chain::parse_pin_schemas`]).
     pub schemas: BTreeMap<String, u32>,
+    /// The repo's `min_pkg`, `None` when it states no floor.
+    pub min_pkg: Option<crate::common::min_pkg::PkgVersion>,
 }
 
 /// Repos in precedence order, highest first.
@@ -101,6 +103,11 @@ impl PinChain {
             .filter(|r| !r.pin_backed)
             .map(|r| r.name.as_str())
             .collect()
+    }
+
+    /// The highest `min_pkg` any repo states, with the repos stating it.
+    pub fn min_pkg(&self) -> Option<(crate::common::min_pkg::PkgVersion, BTreeSet<String>)> {
+        crate::common::chain::floor_of(self.repos.iter().map(|r| (r.name.as_str(), r.min_pkg)))
     }
 
     pub fn from_repos(repos: Vec<PinnedRepo>) -> Self {
@@ -166,6 +173,7 @@ mod tests {
             pin_backed: true,
             source: PinSource::Local,
             schemas: BTreeMap::new(),
+            min_pkg: None,
         }
     }
 

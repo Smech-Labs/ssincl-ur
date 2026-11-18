@@ -41,6 +41,9 @@ pub struct ChainRepo {
     /// nothing about such a name. The value is the manifest schema the missing
     /// manifests are in when that is why (a newer pkg reads them), else `None`.
     pub incomplete: Incomplete,
+    /// The oldest pkg this repo's pins file lets plan from it (`min_pkg`),
+    /// `None` when it states no floor.
+    pub min_pkg: Option<crate::common::min_pkg::PkgVersion>,
 }
 
 /// Names a chain spans more than one product line, if it does.
@@ -71,6 +74,11 @@ pub struct RepoChain {
 impl RepoChain {
     pub fn new(repos: Vec<ChainRepo>) -> Self {
         Self { repos }
+    }
+
+    /// The highest `min_pkg` any repo states, with the repos stating it.
+    pub fn min_pkg(&self) -> Option<(crate::common::min_pkg::PkgVersion, BTreeSet<String>)> {
+        floor_of(self.repos.iter().map(|r| (r.name.as_str(), r.min_pkg)))
     }
 
     /// The repo that answers for `name`: the first that pins it, else the
@@ -287,9 +295,19 @@ pub fn parse_pin_schemas(bytes: &[u8]) -> BTreeMap<String, u32> {
         .collect()
 }
 
+/// The highest of `floors`, with every repo stating exactly it.
+pub fn floor_of<'a>(
+    floors: impl Iterator<Item = (&'a str, Option<crate::common::min_pkg::PkgVersion>)>,
+) -> Option<(crate::common::min_pkg::PkgVersion, BTreeSet<String>)> {
+    let floors: Vec<(&str, crate::common::min_pkg::PkgVersion)> =
+        floors.filter_map(|(name, f)| f.map(|f| (name, f))).collect();
+    let top = floors.iter().map(|(_, f)| *f).max()?;
+    Some((top, floors.iter().filter(|(_, f)| *f == top).map(|(n, _)| n.to_string()).collect()))
+}
+
 /// A pin file read once: the pin map plus the repo-level facts published
 /// beside it. Every field is empty for bytes that are not JSON.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PinFile {
     /// `None` when the file carries no pin map, or one [`parse_pins`] refuses.
     pub pins: Option<Pins>,
@@ -301,6 +319,14 @@ pub struct PinFile {
     pub name: Option<String>,
     /// The product line the repo belongs to.
     pub stream: Option<String>,
+    /// `min_pkg`, or why it was refused ([`crate::common::min_pkg::of_pin_file`]).
+    pub min_pkg: Result<Option<crate::common::min_pkg::PkgVersion>, String>,
+}
+
+impl Default for PinFile {
+    fn default() -> Self {
+        Self { pins: None, consumes: Vec::new(), name: None, stream: None, min_pkg: Ok(None) }
+    }
 }
 
 impl PinFile {
@@ -315,6 +341,7 @@ impl PinFile {
             consumes: consumes_of(&doc),
             name: str_field(&doc, "name"),
             stream: str_field(&doc, "stream"),
+            min_pkg: crate::common::min_pkg::of_pin_file(&doc),
         }
     }
 }
@@ -408,6 +435,7 @@ mod tests {
             sets: pkg_set::SetsJson::default(),
             stream: stream.map(str::to_string),
             incomplete: BTreeMap::new(),
+            min_pkg: None,
         }
     }
 
@@ -527,6 +555,7 @@ mod tests {
                 .map(|(n, v, r)| ((*n).to_string(), ((*v).to_string(), *r)))
                 .collect(),
             sets: pkg_set::SetsJson::default(),
+            min_pkg: None,
         }
     }
 
@@ -689,8 +718,8 @@ mod tests {
             pkg_set::SetEntry { description: Some("base desc".into()), members: vec!["gcc".into()] },
         );
         let chain = RepoChain::new(vec![
-            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None, incomplete: BTreeMap::new() },
-            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None, incomplete: BTreeMap::new() },
+            ChainRepo { name: "Common".into(), index: RepoIndex::new(), pins: Pins::new(), sets: common, stream: None, incomplete: BTreeMap::new(), min_pkg: None },
+            ChainRepo { name: "Base".into(), index: RepoIndex::new(), pins: Pins::new(), sets: base, stream: None, incomplete: BTreeMap::new(), min_pkg: None },
         ]);
         let merged = chain.merged_sets();
         // Union of members, highest-precedence-first order; description from the
@@ -765,5 +794,31 @@ mod tests {
             chain.needs_newer_pkg().into_iter().collect::<Vec<_>>(),
             vec![("foo".to_string(), 3), ("zip".to_string(), 2)]
         );
+    }
+
+    #[test]
+    fn the_chain_floor_is_the_highest_any_repo_states() {
+        use crate::common::min_pkg::PkgVersion;
+        let with = |name: &str, f: Option<PkgVersion>| ChainRepo { min_pkg: f, ..streamed_repo(name, None) };
+        let chain = RepoChain::new(vec![
+            with("Third-Party", None),
+            with("Common", Some(PkgVersion(1, 1, 0))),
+            with("Base", Some(PkgVersion(1, 0, 0))),
+            with("Extra", Some(PkgVersion(1, 1, 0))),
+        ]);
+        let (min, repos) = chain.min_pkg().unwrap();
+        assert_eq!(min, PkgVersion(1, 1, 0));
+        assert_eq!(repos.into_iter().collect::<Vec<_>>(), vec!["Common".to_string(), "Extra".to_string()]);
+        assert_eq!(RepoChain::new(vec![with("Base", None)]).min_pkg(), None, "no repo states one, no floor");
+    }
+
+    #[test]
+    fn a_pin_file_carries_its_floor_or_why_it_was_refused() {
+        assert_eq!(PinFile::parse(br#"{"pins":{}}"#).min_pkg, Ok(None));
+        assert_eq!(
+            PinFile::parse(br#"{"pins":{},"min_pkg":"1.1.0"}"#).min_pkg,
+            Ok(Some(crate::common::min_pkg::PkgVersion(1, 1, 0)))
+        );
+        assert!(PinFile::parse(br#"{"pins":{},"min_pkg":"1.1.0-1"}"#).min_pkg.is_err());
     }
 }

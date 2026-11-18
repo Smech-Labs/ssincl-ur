@@ -458,6 +458,7 @@ pub fn upgrade(ctx: &Ctx, args: OfflineUpgradeArgs) -> Result<(), Error> {
         // An offline bundle carries no repo metadata, so no stream.
         stream: None,
         incomplete: Default::default(),
+        min_pkg: None,
     }]);
 
     let (goals, untouched) = converge_installed(&chain, installed.iter());

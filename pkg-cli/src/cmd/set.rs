@@ -443,6 +443,7 @@ mod tests {
                     sets: pkg_set::SetsJson::default(),
                     stream: None,
                     incomplete: Default::default(),
+                    min_pkg: None,
                 })
                 .collect(),
         )

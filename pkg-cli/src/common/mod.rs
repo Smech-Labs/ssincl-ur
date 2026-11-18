@@ -12,6 +12,7 @@ pub mod history;
 pub mod index_cache;
 pub mod index_codec;
 pub mod local_pins;
+pub mod min_pkg;
 pub mod offline_pins;
 pub mod pins;
 pub mod progress;
@@ -401,6 +402,38 @@ pub struct NeedsNewer {
     pub pkg_published: bool,
     /// pkg is held by a local pin, which has to go before it can move.
     pub pkg_pinned: bool,
+    /// Set when a repo's `min_pkg` is above this pkg: the stop rule's second
+    /// reason.
+    pub floor: Option<Floor>,
+}
+
+/// A `min_pkg` this pkg is below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Floor {
+    pub min: min_pkg::PkgVersion,
+    pub running: min_pkg::PkgVersion,
+    /// The repos stating it.
+    pub repos: std::collections::BTreeSet<String>,
+    /// The chain pins a pkg at or above it.
+    pub published: bool,
+}
+
+impl Floor {
+    /// `Some` when the chain's floor is above this pkg. `pinned_pkg` is the
+    /// version the repos pin pkg at.
+    pub fn below(
+        floor: Option<(min_pkg::PkgVersion, std::collections::BTreeSet<String>)>,
+        pinned_pkg: Option<&str>,
+    ) -> Option<Self> {
+        let (min, repos) = floor?;
+        let running = min_pkg::running();
+        (running < min).then(|| Self {
+            min,
+            running,
+            repos,
+            published: pinned_pkg.and_then(min_pkg::PkgVersion::parse_leading).is_some_and(|v| v >= min),
+        })
+    }
 }
 
 impl NeedsNewer {
@@ -410,10 +443,11 @@ impl NeedsNewer {
     /// that, and the pin is reported as what stands in the way.
     pub fn of_chain(ctx: &Ctx, chain: &chain::RepoChain) -> Self {
         let names = chain.needs_newer_pkg();
-        if names.is_empty() {
+        let id = pkg_resolve::PackageId::new("pkg", "bin");
+        let floor = Floor::below(chain.min_pkg(), chain.pinned_in_repos(&id).map(|m| m.package.version.as_str()));
+        if names.is_empty() && floor.is_none() {
             return Self::default();
         }
-        let id = pkg_resolve::PackageId::new("pkg", "bin");
         let published = chain.pinned_in_repos(&id).map(|m| m.payload.sha256.clone());
         let installed = pkg_state::open_readonly(&ctx.state_root).ok().and_then(|s| {
             s.list()
@@ -425,7 +459,40 @@ impl NeedsNewer {
             repos: chain.needs_newer_repos(),
             pkg_published: published.is_some() && published != installed,
             pkg_pinned: chain.winner("pkg").is_some_and(|r| r.name == local_pins::CHAIN_NAME),
+            floor,
         }
+    }
+
+    /// Whether the stop rule stands: a name this pkg cannot read, or a floor
+    /// above it.
+    pub fn blocks(&self) -> bool {
+        !self.names.is_empty() || self.floor.is_some()
+    }
+
+    /// Whether upgrading pkg would get past the stop: a floor is only met by a
+    /// pkg published at or above it.
+    pub fn pkg_can_unblock(&self) -> bool {
+        self.pkg_published && self.floor.as_ref().is_none_or(|f| f.published)
+    }
+
+    fn floor_fix(&self, f: &Floor) -> String {
+        match (f.published, self.pkg_pinned) {
+            (true, true) => "a local pin holds pkg: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg".into(),
+            (true, false) => "run: sudo pkg upgrade pkg".into(),
+            (false, _) => format!("no pkg {} or later is published yet", f.min),
+        }
+    }
+
+    /// The floor's line, or nothing when this pkg meets it.
+    pub fn floor_line(&self) -> Option<String> {
+        let f = self.floor.as_ref()?;
+        Some(format!(
+            "needs pkg {} or later (this is {}) [{}] -- {}",
+            f.min,
+            f.running,
+            f.repos.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
+            self.floor_fix(f)
+        ))
     }
 
     fn schema(&self) -> Option<u32> {
@@ -467,8 +534,9 @@ impl NeedsNewer {
         if json {
             return;
         }
-        if let Some(line) = self.line() {
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let lines: Vec<String> = self.line().into_iter().chain(self.floor_line()).collect();
+        if !lines.is_empty() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            for line in lines {
                 crate::common::progress::eprint_line(format_args!("{line}"));
             }
         }
@@ -480,7 +548,7 @@ impl NeedsNewer {
     /// Upgrading pkg is the way forward, never a subset.
     pub fn refuse(&self) -> Result<(), Error> {
         let Some(schema) = self.schema() else {
-            return Ok(());
+            return self.refuse_floor();
         };
         let fix = if self.pkg_published {
             let fix = self.fix(schema);
@@ -497,6 +565,28 @@ impl NeedsNewer {
             pkg_format::SCHEMA,
             self.list(),
             self.repo_list()
+        )))
+    }
+}
+
+impl NeedsNewer {
+    fn refuse_floor(&self) -> Result<(), Error> {
+        let Some(f) = &self.floor else {
+            return Ok(());
+        };
+        let fix = if f.published {
+            let fix = self.floor_fix(f);
+            let mut c = fix.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(fix)
+        } else {
+            format!("No pkg {} or later is published yet, so nothing can be upgraded until one is", f.min)
+        };
+        Err(Error::Resolve(format!(
+            "the configured repos need pkg {} or later to plan from them, and this is pkg {} ({}); \
+             nothing was changed. {fix}.",
+            f.min,
+            f.running,
+            f.repos.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
         )))
     }
 }
@@ -721,6 +811,13 @@ fn local_chain_repo(
         Some(path) => read_pins(path)?,
         None => chain::pins_from_index(&index),
     };
+    // The floor binds with the pins it was published beside.
+    let min_pkg = current
+        .pin_source
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .map_or(Ok(None), |b| min_pkg::of_pin_bytes(&b));
+    let min_pkg = refuse_bad_floor(&name, min_pkg)?;
     let chain::PinFile { consumes, stream, .. } = std::fs::read(meta.join("provisional_pins.json"))
         .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
@@ -733,6 +830,7 @@ fn local_chain_repo(
             sets,
             stream,
             incomplete,
+            min_pkg,
         },
         consumes,
     ))
@@ -1191,6 +1289,7 @@ fn remote_chain_repo(
         .map(|b| chain::PinFile::parse(&b))
         .unwrap_or_default();
     let pins = file.pins.unwrap_or_else(|| chain::pins_from_index(&index));
+    let min_pkg = refuse_bad_floor(&name, file.min_pkg)?;
     let (consumes, stream) = (file.consumes, file.stream);
     let sets = sets_bytes?
         .and_then(|b| pkg_set::SetsJson::from_json(&String::from_utf8_lossy(&b)).ok())
@@ -1203,9 +1302,23 @@ fn remote_chain_repo(
             sets,
             stream,
             incomplete,
+            min_pkg,
         },
         consumes,
     ))
+}
+
+/// A `min_pkg` that is present but malformed fails the chain: ignoring it
+/// would plan with the rules it exists to keep out.
+fn refuse_bad_floor(
+    repo: &str,
+    floor: Result<Option<min_pkg::PkgVersion>, String>,
+) -> Result<Option<min_pkg::PkgVersion>, Error> {
+    floor.map_err(|e| {
+        Error::Resolve(format!(
+            "repo {repo}: {e}; refusing to plan from a repo whose floor on pkg cannot be read"
+        ))
+    })
 }
 
 /// Fetch a repo's `metadata/sets.json` as a hash-pinned TUF target, verified
@@ -1533,14 +1646,16 @@ pub fn pin_chain(
     let mut repos = Vec::new();
     for (name, src) in ordered_repo_srcs_cached(ctx, cache)? {
         let p = verbose::phase(format!("pins {name}"));
-        let (map, schemas, backed, source) = src_pins(&src, cache, provisional)?;
+        let (map, schemas, backed, source, floor) = src_pins(&src, cache, provisional)?;
         p.done_with(format!("{} pin(s) [{source:?}]", map.len()));
+        let min_pkg = refuse_bad_floor(&name, floor)?;
         repos.push(pins::PinnedRepo {
             name,
             pins: map,
             pin_backed: backed,
             source,
             schemas,
+            min_pkg,
         });
     }
     verbose::log(
@@ -1562,28 +1677,37 @@ pub fn pin_chain(
 pub fn label_pin_chain(ctx: &Ctx) -> Result<pins::PinChain, Error> {
     let mut repos = Vec::new();
     for (name, src) in label_srcs(ctx)? {
-        let (pins, schemas, pin_backed, source) = match &src {
+        let (pins, schemas, pin_backed, source, floor) = match &src {
             RepoSrc::Local(_) => src_pins(&src, None, false)?,
             RepoSrc::Remote { url, root } => {
                 parsed_pins(label_target(url, root, repo_server_pins_key())?)
             }
         };
-        repos.push(pins::PinnedRepo { name, pins, pin_backed, source, schemas });
+        // Labels decide nothing, so a floor that does not parse is no floor here.
+        let min_pkg = floor.unwrap_or_default();
+        repos.push(pins::PinnedRepo { name, pins, pin_backed, source, schemas, min_pkg });
     }
     Ok(pins::PinChain::from_repos(repos))
 }
 
 /// A repo's pins as the cheap tier reads them: the map, the schemas its
-/// pins record, whether it published a pin file, and where it came from.
-type SrcPins = (chain::Pins, std::collections::BTreeMap<String, u32>, bool, pins::PinSource);
+/// pins record, whether it published a pin file, where it came from, and its
+/// `min_pkg`.
+type SrcPins = (
+    chain::Pins,
+    std::collections::BTreeMap<String, u32>,
+    bool,
+    pins::PinSource,
+    Result<Option<min_pkg::PkgVersion>, String>,
+);
 
 fn parsed_pins(got: Option<(Vec<u8>, pins::PinSource)>) -> SrcPins {
     match got {
         Some((bytes, source)) => match chain::parse_pins(&bytes) {
-            Some(p) => (p, chain::parse_pin_schemas(&bytes), true, source),
-            None => (chain::Pins::new(), Default::default(), false, source),
+            Some(p) => (p, chain::parse_pin_schemas(&bytes), true, source, min_pkg::of_pin_bytes(&bytes)),
+            None => (chain::Pins::new(), Default::default(), false, source, Ok(None)),
         },
-        None => (chain::Pins::new(), Default::default(), false, pins::PinSource::Network),
+        None => (chain::Pins::new(), Default::default(), false, pins::PinSource::Network, Ok(None)),
     }
 }
 
@@ -1597,13 +1721,12 @@ fn src_pins(
         RepoSrc::Local(dir) => {
             // A remote repo serves only the staged file, so it needs no such
             // choice.
-            let schemas = repo::pin_tier(dir, provisional)?
-                .and_then(|p| std::fs::read(p).ok())
-                .map(|b| chain::parse_pin_schemas(&b))
-                .unwrap_or_default();
+            let bytes = repo::pin_tier(dir, provisional)?.and_then(|p| std::fs::read(p).ok());
+            let schemas = bytes.as_deref().map(chain::parse_pin_schemas).unwrap_or_default();
+            let floor = bytes.as_deref().map_or(Ok(None), min_pkg::of_pin_bytes);
             match local_pins(dir, provisional)? {
-                Some(p) => Ok((p, schemas, true, pins::PinSource::Local)),
-                None => Ok((chain::Pins::new(), schemas, false, pins::PinSource::Local)),
+                Some(p) => Ok((p, schemas, true, pins::PinSource::Local, floor)),
+                None => Ok((chain::Pins::new(), schemas, false, pins::PinSource::Local, Ok(None))),
             }
         }
         RepoSrc::Remote { url, root } => Ok(parsed_pins(remote_pins_cached(url, root, cache)?)),
@@ -2470,7 +2593,62 @@ mod tests {
             repos: ["Third-Party".to_string()].into_iter().collect(),
             pkg_published,
             pkg_pinned: false,
+            floor: None,
         }
+    }
+
+    fn floored(published: bool) -> super::NeedsNewer {
+        super::NeedsNewer {
+            pkg_published: true,
+            floor: Some(super::Floor {
+                min: super::min_pkg::PkgVersion(1, 1, 0),
+                running: super::min_pkg::PkgVersion(1, 0, 6),
+                repos: ["Common".to_string()].into_iter().collect(),
+                published,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_floor_above_this_pkg_stops_like_an_unreadable_name() {
+        let n = floored(true);
+        assert!(n.blocks() && n.pkg_can_unblock());
+        assert_eq!(n.line(), None, "no schema to speak of");
+        assert_eq!(
+            n.floor_line().unwrap(),
+            "needs pkg 1.1.0 or later (this is 1.0.6) [Common] -- run: sudo pkg upgrade pkg"
+        );
+        let err = n.refuse().unwrap_err().to_string();
+        for want in ["need pkg 1.1.0 or later", "this is pkg 1.0.6 (Common)", "nothing was changed", "Run: sudo pkg upgrade pkg"] {
+            assert!(err.contains(want), "{want:?} missing: {err}");
+        }
+    }
+
+    // A pkg published below the floor is an upgrade, but not a way past it.
+    #[test]
+    fn a_floor_no_published_pkg_meets_says_so() {
+        let n = floored(false);
+        assert!(n.blocks() && !n.pkg_can_unblock());
+        assert!(n.floor_line().unwrap().ends_with("-- no pkg 1.1.0 or later is published yet"));
+        let err = n.refuse().unwrap_err().to_string();
+        assert!(err.contains("No pkg 1.1.0 or later is published yet, so nothing can be upgraded until one is"), "{err}");
+        let pinned = super::NeedsNewer { pkg_pinned: true, ..floored(true) };
+        assert!(pinned.floor_line().unwrap().ends_with("a local pin holds pkg: run: sudo pkg unpin pkg, then: sudo pkg upgrade pkg"));
+    }
+
+    #[test]
+    fn a_floor_binds_only_a_pkg_below_it() {
+        use super::min_pkg::{running, PkgVersion};
+        let repos = || Some((PkgVersion(0, 0, 1), ["Common".to_string()].into_iter().collect()));
+        assert_eq!(super::Floor::below(repos(), Some("9.9.9")), None, "this pkg is above 0.0.1");
+        assert_eq!(super::Floor::below(None, Some("9.9.9")), None, "no floor stated, none applies");
+        let r = running();
+        let above = PkgVersion(r.0 + 1, 0, 0);
+        let f = super::Floor::below(Some((above, Default::default())), Some(&above.to_string())).expect("below");
+        assert!(f.published, "a pinned pkg at the floor meets it");
+        let f = super::Floor::below(Some((above, Default::default())), Some(&r.to_string())).expect("below");
+        assert!(!f.published, "a pinned pkg below the floor does not");
     }
 
     #[test]

@@ -50,16 +50,18 @@ fn installed_pkg(ctx: &Ctx) -> Option<String> {
 }
 
 /// The installed and pinned `version-release` of pkg, when this pkg cannot
-/// do the upgrade itself: the chain publishes something it cannot read, and
-/// pins a build of pkg other than the installed one. Otherwise a new pkg
-/// moves with everything else, in one transaction. A local pin answers with
-/// the installed build, so it holds the step; so does a pkg the chain
-/// publishes unreadably, which the stop rule then explains.
+/// do the upgrade itself -- the chain publishes something it cannot read, or
+/// a `min_pkg` above it -- and the chain pins a build of pkg other than the
+/// installed one that can. Otherwise a new pkg moves with everything else,
+/// in one transaction. A local pin answers with the installed build, so it
+/// holds the step; so does a pkg the chain publishes unreadably, or below the
+/// floor, which the stop rule then explains.
 fn pkg_first_due(
     ctx: &Ctx,
     chain: &crate::common::chain::RepoChain,
 ) -> Result<Option<(String, String)>, Error> {
-    if chain.needs_newer_pkg().is_empty() || chain.needs_schema("pkg").is_some() {
+    let needs = crate::common::NeedsNewer::of_chain(ctx, chain);
+    if !needs.blocks() || needs.floor.as_ref().is_some_and(|f| !f.published) || chain.needs_schema("pkg").is_some() {
         return Ok(None);
     }
     let state = pkg_state::open_readonly(&ctx.state_root)?;
@@ -1006,6 +1008,7 @@ mod tests {
             sets: Default::default(),
             stream: None,
             incomplete,
+            min_pkg: None,
         }]);
 
         let got = upgrade_goals(&chain, &state, &[], &[], "").unwrap();
@@ -1115,6 +1118,7 @@ mod tests {
             sets: Default::default(),
             stream: None,
             incomplete: Default::default(),
+            min_pkg: None,
         }]);
 
         let converged = |names: &[&str]| -> Vec<String> {
@@ -1161,6 +1165,7 @@ mod tests {
             sets: Default::default(),
             stream: None,
             incomplete,
+            min_pkg: None,
         }]);
         let err = upgrade_goals(&chain, &state, &["pkg".to_string()], &[], "").err().expect("refused").to_string();
         assert!(err.contains("pkg runs on libx") && err.contains("nothing was changed"), "{err}");
@@ -1175,6 +1180,7 @@ mod tests {
             sets: Default::default(),
             stream: None,
             incomplete,
+            min_pkg: None,
         }])
     }
 
@@ -1211,8 +1217,20 @@ mod tests {
         let stopped = chain_pinning(vec![pkg2.clone(), other2.clone()], unreadable("other"));
         assert_eq!(pkg_first_due(&ctx, &stopped).unwrap(), Some(("1-1".into(), "2-1".into())));
 
-        let stuck = chain_pinning(vec![pkg2, other2], unreadable("pkg"));
+        let stuck = chain_pinning(vec![pkg2, other2.clone()], unreadable("pkg"));
         assert_eq!(pkg_first_due(&ctx, &stuck).unwrap(), None, "an unreadable pkg is the stop rule's to explain");
+
+        // A floor above this pkg: only a pinned pkg that meets it goes first.
+        let floor = crate::common::min_pkg::PkgVersion(crate::common::min_pkg::running().0 + 1, 0, 0);
+        let floored = |pkg: pkg_format::Manifest| {
+            let mut c = chain_pinning(vec![pkg, other2.clone()], Default::default());
+            c.repos[0].min_pkg = Some(floor);
+            c
+        };
+        let meets = manifest("pkg", "bin", &floor.to_string(), &"e1".repeat(32));
+        assert_eq!(pkg_first_due(&ctx, &floored(meets)).unwrap(), Some(("1-1".into(), format!("{floor}-1"))));
+        let short = manifest("pkg", "bin", "2", &"e2".repeat(32));
+        assert_eq!(pkg_first_due(&ctx, &floored(short)).unwrap(), None, "a pkg below the floor cannot get past it");
     }
 
     #[test]

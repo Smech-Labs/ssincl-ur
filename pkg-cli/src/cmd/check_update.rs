@@ -42,6 +42,7 @@ pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
             repos: chain.needs_newer_repos(),
             pkg_published: a.iter().any(|r| r.name == "pkg"),
             pkg_pinned: pins.get("pkg").is_some(),
+            floor: crate::common::Floor::below(chain.min_pkg(), chain.pinned("pkg").map(|(_, (v, _))| v.as_str())),
         };
         (a, h, by_pin, "pins", needs)
     };
@@ -50,10 +51,11 @@ pub fn run(ctx: &Ctx, args: CheckUpdateArgs) -> Result<ExitCode, Error> {
     // While the chain carries what this pkg cannot read, upgrading pkg is the
     // only update that can be applied; reporting the rest as available would
     // promise what `pkg upgrade` refuses.
-    if !needs.names.is_empty() {
+    if needs.blocks() {
         needs.report(ctx.json);
         available.retain(|r| r.name == "pkg");
-        if available.is_empty() {
+        // A pkg below the floor is an update, but not one that unblocks.
+        if available.is_empty() || needs.floor.as_ref().is_some_and(|f| !f.published) {
             needs.refuse()?;
         }
     }

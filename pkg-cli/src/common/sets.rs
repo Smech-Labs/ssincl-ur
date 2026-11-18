@@ -199,6 +199,7 @@ mod tests {
             sets: sj,
             stream: None,
             incomplete: Default::default(),
+            min_pkg: None,
         }
     }
 
