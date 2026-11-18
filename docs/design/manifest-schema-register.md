@@ -120,23 +120,89 @@ capability (`ping` for `cap_net_raw`, `newuidmap` and `newgidmap` for
 
 These change what pkg does without changing a manifest byte. A client that
 predates the change reads every manifest and applies the old rule, so the
-manifest schema cannot gate them. Each entry here records the rule, where it
-lives, and how a change to it is shipped.
+manifest schema cannot gate them. Their gate is the repo's floor on pkg,
+`min_pkg` in its pins file ([`manifest-schema.md`](manifest-schema.md), "A
+floor on pkg: `min_pkg`"), and like a manifest's schema **the floor is
+derived, never stated**. Nothing in a registry or a recipe sets it. The
+producer computes it from the repo's content, against the table below, so
+the floor rises exactly when a repo publishes something an older pkg would
+get wrong, and a client rule and the repo change relying on it ship in one
+roll.
 
-The gate is a signed `min_pkg` in the pins file
-([`manifest-schema.md`](manifest-schema.md), "A floor on pkg:
-`min_pkg`"). Clients read it; until the producer can state one, the procedure
-for a change of this kind is the one 2026-10-13 taught (glibc 2.44-9,
-about 330 new `glibc/locale/*` subpkgs, published 38 minutes after the
-pkg 0.0.84 that excluded them, so clients still on 0.0.83 installed them
-all): **the pkg release carrying the rule ships and is installed on every
-client before the repo change that relies on it is published.** Installed,
-not published. Once the producer states a floor, the repo change and its
-floor ship in one roll, and a client that reads floors stops or upgrades
-itself first. The release carrying such a rule is a minor release (`x.y.0`),
-so the floor can name it.
+The cautionary case is 2026-10-13: glibc 2.44-9, about 330 new
+`glibc/locale/*` subpkgs, was published 38 minutes after the pkg 0.0.84
+that excluded them from a bare name, so clients still on 0.0.83 installed
+them all. Derived, that roll's floor would have been 0.0.84, and every
+0.0.83 client would have upgraded pkg first.
 
-### Subpkg expansion
+### The change table
+
+Each change to a client rule is a row. A rule is the thing pkg applies (the
+`NON_RUNTIME` classes, the trigger ruleset); a change is one edit to it. A row
+carries:
+
+- **rule** -- which rule changed, and where it lives in code.
+- **change** -- what changed: a class added, a glob added, a constraint shape
+  reinterpreted.
+- **since** -- the pkg release that ships the change, as `x.y.0`. A change to
+  a client rule is a minor release, which is why a floor's `z` is `0` by
+  convention.
+- **relied on when** -- the predicate over a repo's published content that is
+  true when an older pkg would get that content wrong: a pinned subpkg of
+  the added class, a pinned file the added glob matches. It is narrow on
+  purpose. A repo that never publishes such content never takes the floor.
+  Where no narrower predicate is honest -- a change to how every require is
+  matched -- it is `always`, and every repo's floor rises from the first roll
+  after the change.
+- **fingerprint** -- the rule's state after the change: the literal value for
+  a small rule (the `NON_RUNTIME` list), a sha256 of a canonical rendering for
+  a large one (the trigger ruleset).
+
+The table is code as well as text: `pkg_format::floor` holds the rows, each
+with its predicate, beside `pkg_format::schema::derive`. A row here and a row
+there land in the same commit. Server-side producers are built from the same
+workspace, so they always know every change up to their own release.
+
+**The fingerprint is what makes forgetting a row fail the build.** A unit test
+compares each rule's live value with the fingerprint of its newest row, so a
+commit that edits `NON_RUNTIME` or the trigger ruleset without adding a row
+fails its own test run. The fix is the row, written next to the code being
+edited, with `since` set to the next minor release.
+
+**`since` must be a release that exists.** The tag target refuses a
+version below the highest `since` in the table, so a release carrying a
+change is never tagged below the floor its content will derive. A row is
+written with the next minor version before that version is tagged, which
+is exactly what makes the bump a minor one.
+
+### Deriving the floor
+
+repo-server derives a repo's floor when it rolls the repo's pins, from the
+current manifests the pins name, at the same point it records each pin's
+`"schema"`: the highest `since` among the rows whose predicate holds for that
+content, written as the top-level `min_pkg` of `provisional_pins.json`. When
+no row holds, the key is absent, and the file is byte-identical to one written
+before floors existed. A blessed `pins.json`, where one is published, carries
+the floor of the provisional pins it blesses.
+
+The floor is per repo and covers that repo's content only. A client takes the
+highest floor in its chain, so content relying on a rule raises the floor
+wherever it is published, and a repo that carries none of it states none.
+Each roll derives the floor afresh; it falls again once nothing pinned relies
+on the row, though with rows only ever added and content rarely withdrawn, in
+practice it only rises.
+
+**A floor needs a pkg that meets it.** A repo whose floor is above every `pkg`
+its consumers can install stops them all ("no pkg 1.1.0 or later is published
+yet"). So the floor is gated where the topology is known: promotion refuses a
+roll whose derived floor is above the `pkg` the same roll leaves pinned in
+the stream. The pkg carrying the change ships in the roll that first relies on
+it, or before -- never after. This is the counterpart of the gate keeping
+`pkg`'s own closure readable at the previous schema.
+
+### The rules
+
+#### Subpkg expansion
 
 - **What** -- which subpkgs a bare name means: everything the winning
   repository carries except the `NON_RUNTIME` classes (`debug`, `debugsrc`,
@@ -145,34 +211,59 @@ so the floor can name it.
   include_subpkgs`. See [`naming.md`](naming.md).
 - **Where** -- `compose_disk::NON_RUNTIME` (`compose-disk/src/selection.rs`),
   used by `pkg_cli::common::subpkg::select_runtime` and every composer.
-- **Changes ship as** -- B. Adding a class to `NON_RUNTIME` is safe for an older
-  client only while no repo publishes a subpkg of that class; publishing one
-  first is the glibc locale case. Removing a class makes older clients skip
-  content newer ones install.
-- **Log** --
-  - pkg 0.0.84 (commit 91bdaa7f, 2026-10-13): `locale` added.
+- **Fingerprint** -- the `NON_RUNTIME` list, literally.
+- **Changes** --
+  - `locale` added. Since 0.0.84 (commit 91bdaa7f, 2026-10-13; it predates
+    the `x.y.0` convention). Relied on when a current manifest's subpkg class
+    is `locale`.
+  - A class removed makes older clients skip content newer ones install; its
+    row is relied on when a subpkg of that class is pinned.
 
-### Trigger ruleset
+#### Trigger ruleset
 
 - **What** -- the fixed, system-owned `(watch-glob, command)` rules that run
   after a transaction. Packages do not author triggers; they drop files where
   a rule watches. See [`triggers.md`](triggers.md).
 - **Where** -- `triggers-core/src/default.rs`.
-- **Changes ship as** -- B. A new rule, or a new glob on an existing one, has to
-  be on every client before a package that relies on it (drops a file only that
-  rule handles) is published; an older client installs the file and never runs
-  the command. Changing or removing a rule is the same in reverse.
-- **Log** -- the ruleset as listed in [`triggers.md`](triggers.md) is the
-  baseline.
+- **Fingerprint** -- sha256 of the ruleset's canonical rendering.
+- **Changes** --
+  - The ruleset as listed in [`triggers.md`](triggers.md) is the baseline: no
+    row, no floor.
+  - A rule or glob added: relied on when a current manifest has a file the new
+    glob matches. A rule changed or removed: relied on when a file its old
+    glob matched is pinned, or `always` where the change is to the command.
 
-### Dependency matching
+#### Dependency matching
 
 - **What** -- how a `requires` constraint is matched against a provider:
   version comparison, `abi` attribute floors, namespace semantics.
 - **Where** -- `pkg-resolve`.
-- **Changes ship as** -- B for a change in meaning of an existing constraint
-  shape. A new constraint shape or a new capability namespace an older parser
-  refuses is A: it gets a schema row.
+- **Fingerprint** -- none yet: matching is code, not data. Until a row needs
+  one, a change here is caught in review, not by a test.
+- **Changes** -- a change in meaning of an existing constraint shape is
+  relied on when a pinned manifest uses that shape, else `always`. A new
+  constraint shape or capability namespace an older parser refuses is a
+  schema feature instead (A), not a row here.
+
+#### Tombstones
+
+- **What** -- a pins-file `tombstones` entry removes the named package on
+  upgrade ([`tombstones.md`](tombstones.md)).
+- **Where** -- pkg-cli `upgrade`, once implemented.
+- **Changes** -- the first row is the release that implements removal.
+  Relied on when the repo's pins file carries a `tombstones` entry: a client
+  older than that would hold the package forever.
+
+### Changing a client rule
+
+1. Write the row here: rule, change, `since` the next minor release, the
+   predicate, the fingerprint.
+2. One commit: the rule change, its row in `pkg_format::floor`, the predicate,
+   and a test that content relying on the change derives the floor and
+   content that does not derives none.
+3. Tag that minor release; ship it. The roll that first publishes content
+   relying on the change derives the floor, and promotion refuses it unless
+   the stream pins a pkg at or above it.
 
 ## Producer changes (neither)
 

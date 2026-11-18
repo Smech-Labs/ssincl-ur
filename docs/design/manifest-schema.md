@@ -403,11 +403,17 @@ reading the chain says it once:
 
 The key is additive, so a client older than the one that reads it ignores it
 and plans as before: a floor only binds clients that carry this rule, which
-is why it shipped in a client release before any repo publishes one. The
-producer side (the registry states the floor, the pin reconcile publishes
-it) is a later change. With it, a planning-rule change and the repo change
-that relies on it can ship in one roll; until then the rule still ships a
-roll ahead (see [manifest-schema-register.md](manifest-schema-register.md)).
+is why it shipped in a client release before any repo publishes one.
+
+Like a manifest's schema, **the floor is derived, never stated.** repo-server
+computes it when it rolls a repo's pins, from the manifests the pins name,
+against the table of client-rule changes in
+[manifest-schema-register.md](manifest-schema-register.md): the highest
+release among the changes that content relies on. No registry or recipe sets
+it, a test fails the build when a client rule changes without a row, and
+promotion refuses a roll whose floor no pinned `pkg` meets. With that, a
+planning-rule change and the repo change relying on it ship in one roll;
+until it is built, the rule still ships a roll ahead.
 
 The self-upgrade path has one constraint this contract creates: **`pkg` and its
 dependency closure must stay readable by the previous `SCHEMA`** in the roll
