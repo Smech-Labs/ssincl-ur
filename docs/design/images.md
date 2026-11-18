@@ -127,6 +127,10 @@ needed = [
 # otherwise pull in. Use sparingly -- prefer fixing the upstream
 # Requires edge at the recipe level.
 excluded = []
+
+# Optional. Subpackage selectors added to every bare name and set
+# member, as pkg.toml's [install] include_subpkgs is on a machine.
+include_subpkgs = ["lang"]
 ```
 
 Backend-specific tables. Exactly one is required, matching `[composition].type`:
@@ -177,6 +181,16 @@ block_size_kib = 128                 # power of two, 4..=1024
   no repo in the chain pins is a **compose-time error** here -- the
   interactive `pkg install` "held and reported" leniency does not apply
   to composition.
+- `include_subpkgs` widens what a bare name (or a set member) takes,
+  with the selector grammar of pkg.toml's `[install] include_subpkgs`:
+  a bare class (`lang`) takes that class and every variant of it, a
+  `class/variant` (`lang/de`) only that variant. A selector a name does
+  not ship is skipped, not an error, so `["lang"]` is how an image says
+  "every translation" without listing thousands of `name/lang/xx`
+  entries. An explicit `name/subpkg` entry is unaffected. It governs the
+  compose only: the composed system's own pkg reads its own
+  configuration, and keeps what was composed because the sweep is
+  name-level.
 - `excluded` removes a package the closure walk would otherwise have
   pulled in. Compose-time error if an excluded package is also a hard
   Requires of something still in the closure.
