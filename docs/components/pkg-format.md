@@ -53,7 +53,7 @@ pub fn declared_schema(bytes: &[u8]) -> Result<u32, Error>;  // line 1 only
 pub fn parse_installed(bytes: &[u8]) -> Result<Manifest, Error>;
 ```
 
-Four further modules ship beside the manifest codec. Each is the single
+Five further modules ship beside the manifest codec. Each is the single
 definition of a format that crosses a process boundary, held here so a
 producer and a consumer downstream cannot drift apart:
 
@@ -80,6 +80,13 @@ pub mod contents;    // build_contents_view_filtered, build_subpkg_contents_view
 
 /// SPDX expression parsing and comparison.
 pub mod spdx;
+
+/// The table of client-rule changes (design/manifest-schema-register.md,
+/// "Client rules") and the floor on pkg a repo's content derives from it,
+/// which repo-server writes as the pins file's `min_pkg`. `Version` is
+/// the `x.y.z` both the producer and pkg-cli parse it with. A test in
+/// pkg-cli compares each rule with `newest(rule).fingerprint`.
+pub mod floor;       // Version, Rule, Content, Relied, Change, CHANGES, derive, newest, highest_since
 ```
 
 Canonical-bytes serialization must be deterministic across platforms: stable key ordering, stable whitespace, stable number formatting. Round-trip: `parse(write(m)) == m` and `canonical_bytes(parse(canonical_bytes(m))) == canonical_bytes(m)` byte-identically.

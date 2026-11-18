@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 mod canonical;
 pub mod contents;
+pub mod floor;
 pub mod provenance;
 mod error;
 mod head;
