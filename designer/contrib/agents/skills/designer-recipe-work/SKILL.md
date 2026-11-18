@@ -7,7 +7,8 @@ description: Rules and workflow for creating, editing, debugging and filing Ur L
 
 A recipe is one `recipe.toml` plus optional sidecars. You never edit the
 canonical recipe tree. You author a candidate in your own staging
-directory, file it into a closure you own, let the farm build it, and
+directory, file it into a closure (your own for new work, the blocked
+target's own for a fix), let the farm build it, and
 report the result. Promotion is the maintainer's decision.
 
 ## Hard rules
@@ -21,10 +22,16 @@ report the result. Promotion is the maintainer's decision.
 - **`~/git/registry-*`, `~/git/compositions` and `move_to_common/` are
   stale reference clones.** Never treat them as live state and never
   commit to them. Live state is dispatch-web.
-- **Work only in closures you created.** Create one per task with
-  `closure_create`. A 403 naming another owner means you are in the
-  wrong closure; do not retry it. Do not retry, abandon or re-file
-  targets in someone else's closure either.
+- **Fix a blocked target where it is.** A failed member of a watcher
+  closure such as `common-bumps` is fixed by filing the corrected
+  recipe into that same closure (`candidate_submit closure=<it>`),
+  which reopens the target in place; `target_retry` there is fine too
+  when the cause is gone. Do not copy it into a side closure: that
+  leaves the stale member behind to starve its siblings. Use judgement:
+  stay out of a closure someone is actively driving toward a decision
+  of their own (a maintainer's staged wave, another agent's in-flight
+  work), and start your own closure for new work that is not a fix to
+  an existing member.
 - **Never approve, and never ask the maintainer to approve, reject or
   abandon anything.** When a target reaches `proposed`, report it and
   stop. A problem in another closure's proposal is reported as a
@@ -251,13 +258,15 @@ recorded". Logs of finished jobs are deleted after the dispatcher's
 it happens. An answer of `open: No such file or directory` means the
 log was reaped, not that the id is wrong.
 
-Blocked targets in closures you do not own are read-only to you. To fix
-one, file the fix into your own closure (below) and report both the
-original block and your closure.
+To fix a blocked target, file the fix into the closure that holds it
+(step 5 below, with `closure=<that closure>`; skip creating one and
+skip pause/resume, which belong to the closure's owner). Keep the
+release if that version-release only failed there.
 
 ## Making a change
 
-1. **Create your closure**, paused, in the registry the package lives
+1. **Create your closure** for new work (not for a fix to an existing
+   blocked member; see above), paused, in the registry the package lives
    in. Always pass `registry` -- omitting it silently means the default
    registry, and the package would promote into the wrong repo:
 

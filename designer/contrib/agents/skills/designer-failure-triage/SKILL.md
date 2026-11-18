@@ -11,9 +11,9 @@ nobody reads is a package that silently never updates. This skill is
 how failures get read and acted on.
 
 Load `designer-recipe-work` first. Every rule in it applies here and to
-every agent you dispatch: your own closures only, never approve, bump
-the release when re-filing, ASCII only, never touch
-`/var/lib/dispatcher`.
+every agent you dispatch: fix a blocked target in the closure that
+holds it, never approve, keep or bump the release as it says, ASCII
+only, never touch `/var/lib/dispatcher`.
 
 ## 1. Find the live failures
 
@@ -66,21 +66,20 @@ WHERE t.name IN (<names from step 1>)
   AND t.state IN ('pending', 'building', 'proposed', 'accepted', 'blocked')
 ```
 
-A row outside the block's own closure is a fix someone filed. If it is
+A row outside the block's own closure is older side work. If it is
 `proposed` or `accepted`, it waits for promotion; list it under "fix
-waiting" and leave it. If it is yours and `blocked`, resume that work
-rather than starting over.
+waiting" and leave it. If it is `blocked`, fix the target in the
+block's closure instead and leave the side closure to its owner.
 
-Then drop what is already fixed. Once a fix is promoted its closure
-closes, so the query above no longer shows it -- but the watcher's
-target it replaced stays `blocked` on the old failure. Compare each
-target's version with what the canonical registry ships
+Then drop what is already fixed. Compare each target's version with
+what the canonical registry ships
 (`/local/search?q=<pkg>&kind=recipe_name`). If canonical already
 carries the target's version (at any release) or a newer one, the
-target is obsolete: list it under "clear" and do nothing else. Clearing
-it matters beyond tidiness: a closure resolves every member to its
-newest version, built or not, so an obsolete failed member keeps
-starving its siblings until it is abandoned.
+target is obsolete: `target_abandon` it and say so in the report (if
+the server refuses, list it instead). Do not hand staleness decisions
+to the maintainer: a closure resolves every member to its newest
+version, built or not, so an obsolete failed member keeps starving its
+siblings until it is gone.
 
 ## 3. Sort by cause before fixing anything
 
@@ -95,8 +94,10 @@ not "fix this recipe" are the ones worth catching early:
   or candidate package provides 'soname:...'`. A closure resolves every
   member to its newest version, built or not, so one member's failed
   bump starves its siblings. Find the member that owns the missing
-  provide, fix that one, and report this target as "retry once X
-  lands". Do not dispatch for it.
+  provide, fix that one, and `target_retry` this target once X has
+  built (or right away, if X already has). Do not dispatch for it.
+  A `pin unbacked` failure on a sibling that has since built is the
+  same: retry it.
 - **One incident.** Many blocks filed within the same few minutes, or
   the same infrastructure error across unrelated packages, is one
   problem. Diagnose once; report it if it is not a recipe problem.
@@ -136,15 +137,16 @@ Each prompt carries, self-contained:
 - package, target version, registry, the blocked target id and last
   attempt id, and the error lines you already read;
 - your classification and anything you already established;
-- its closure: `closure_create name=<pkg>-<version>-<YYYYMMDD>
-  registry=<registry> paused=true`;
+- that it files into the block's own closure: `candidate_submit
+  closure=<that closure> name=<pkg> ...` reopens the blocked target in
+  place. No new closure, no pause or resume;
 - the loop: stage, `recipe_lint` until clean, `candidate_submit`,
-  verify the landed files, `closure_resume`, follow the build, iterate
-  with a bumped release up to about four cycles, stop at `proposed`;
-- that it must not touch the closure the block is in, must not approve,
-  and must report: closure, target states, version-release, proposal
-  ids, what changed and why with evidence, decisions for the
-  maintainer.
+  verify the landed files, follow the build, iterate up to about four
+  cycles (same release while it only fails, bump once one built), stop
+  at `proposed`;
+- that it must not approve, and must report: closure, target states,
+  version-release, proposal ids, what changed and why with evidence,
+  decisions for the maintainer.
 
 An agent that finds the class was wrong (it is really collateral, or
 really a series mistake) should stop and say so rather than force a
@@ -160,9 +162,9 @@ End with a short summary, in this order:
    the headers it needs; a new package and its first consumer).
 3. Fixes already waiting on promotion from earlier sweeps.
 4. Collateral targets, and what they wait on.
-5. Decisions for the maintainer, each with its evidence: obsolete
-   watcher targets to clear (and the collateral each one unblocks),
-   track predicates to set, packages to hold, maintainer-kind blocks.
+5. Obsolete targets you abandoned, and collateral you retried.
+6. Decisions for the maintainer, each with its evidence: track
+   predicates to set, packages to hold, maintainer-kind blocks.
 
 ## Sweeping on a schedule
 
@@ -174,11 +176,11 @@ about right. A sweep that finds nothing new reports that in one line.
 
 ## Hard rules
 
-- **Decide nothing.** No approvals, no proposal rejections, no
-  `target_abandon` or `target_retry` in closures you do not own.
+- **Never approve or reject a proposal.** Retrying, re-filing and
+  abandoning obsolete members of the block's closure are yours to do;
+  use judgement and stay out of a closure someone is actively driving
+  toward a decision of their own.
 - **Never set a watcher track, disable a watcher row, or edit the
   watch database.** Recommend them.
-- **Never file into the closure the block is in.** Watcher and
-  maintainer closures are read-only to you; the server returns 403 for
-  a reason.
-- **Do not re-file a fix that is already in flight** (step 2).
+- **Do not re-file a fix that is already in flight** (step 2): a
+  target already `pending` or `building` again has someone on it.
