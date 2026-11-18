@@ -35,6 +35,11 @@
           },
           "type": "array"
         },
+        "lto": {
+          "default": false,
+          "description": "Link-time optimization (default false): applies the probes.toml [env.lto] tier.",
+          "type": "boolean"
+        },
         "makefile": {
           "default": null,
           "description": "Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.",
@@ -552,7 +557,7 @@
           "$ref": "#/definitions/RawBuild"
         }
       ],
-      "description": "`[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir, seccomp, license_scan_exclude, post_install, strip_exclude)."
+      "description": "`[build]`: build knobs (serial, timeout_secs, hardening, lto, makefile, subdir, seccomp, license_scan_exclude, post_install, strip_exclude)."
     },
     "build_deps": {
       "allOf": [
