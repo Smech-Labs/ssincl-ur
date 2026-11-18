@@ -190,10 +190,12 @@ longer serves the old build \-\- the saved binary is put back directly instead\.
 The check only runs on a live system (\f[CR]/\f[R]), never inside a root \f[CR]pkg\f[R] is
 composing\.
 .PP
-A bare \f[CR]pkg upgrade\f[R] does this step first whenever the repositories pin a
-\f[CR]pkg\f[R] other than the installed one\. Once the new \f[CR]pkg\f[R] has been installed and
-has run, the command restarts as the new binary with the same arguments, and
-the new \f[CR]pkg\f[R] upgrades everything else:
+A new \f[CR]pkg\f[R] release normally moves with everything else, in the same
+transaction\. A bare \f[CR]pkg upgrade\f[R] upgrades \f[CR]pkg\f[R] first, on its own, only when
+it has to: when the repositories publish a package in a manifest schema this
+\f[CR]pkg\f[R] can't read (the stop rule above), and pin a newer \f[CR]pkg\f[R]\. Once the new
+\f[CR]pkg\f[R] has been installed and has run, the command restarts as the new binary
+with the same arguments, and the new \f[CR]pkg\f[R] upgrades everything else:
 .RS
 .PP
 .nf
@@ -203,9 +205,8 @@ continuing with pkg 1\.0\.1\-1 (upgraded from 1\.0\.0\-1)
 .fi
 .RE
 .PP
-So the rest of the upgrade follows the newest \f[CR]pkg\f[R]'s rules\. That includes
-reading a manifest schema the old one couldn't, so the stop rule above only
-holds back an upgrade when no \f[CR]pkg\f[R] that reads the schema is published yet\.
+So the rest of the upgrade is read by a \f[CR]pkg\f[R] that can read it, and the stop
+rule above only holds back an upgrade when no such \f[CR]pkg\f[R] is published yet\.
 If the first step fails, nothing else is changed\. A pin on \f[CR]pkg\f[R] skips the
 step\. \f[CR]\-\-dry\-run\f[R] shows only the first step's plan, since the old \f[CR]pkg\f[R]
 can't say what the new one will plan\. A scoped \f[CR]pkg upgrade\f[R] \f[I]name\f[R],

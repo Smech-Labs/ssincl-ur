@@ -168,18 +168,19 @@ longer serves the old build -- the saved binary is put back directly instead.
 The check only runs on a live system (`/`), never inside a root `pkg` is
 composing.
 
-A bare `pkg upgrade` does this step first whenever the repositories pin a
-`pkg` other than the installed one. Once the new `pkg` has been installed and
-has run, the command restarts as the new binary with the same arguments, and
-the new `pkg` upgrades everything else:
+A new `pkg` release normally moves with everything else, in the same
+transaction. A bare `pkg upgrade` upgrades `pkg` first, on its own, only when
+it has to: when the repositories publish a package in a manifest schema this
+`pkg` can't read (the stop rule above), and pin a newer `pkg`. Once the new
+`pkg` has been installed and has run, the command restarts as the new binary
+with the same arguments, and the new `pkg` upgrades everything else:
 
     upgrading pkg first: 1.0.0-1 -> 1.0.1-1
      ...
     continuing with pkg 1.0.1-1 (upgraded from 1.0.0-1)
 
-So the rest of the upgrade follows the newest `pkg`'s rules. That includes
-reading a manifest schema the old one couldn't, so the stop rule above only
-holds back an upgrade when no `pkg` that reads the schema is published yet.
+So the rest of the upgrade is read by a `pkg` that can read it, and the stop
+rule above only holds back an upgrade when no such `pkg` is published yet.
 If the first step fails, nothing else is changed. A pin on `pkg` skips the
 step. `--dry-run` shows only the first step's plan, since the old `pkg`
 can't say what the new one will plan. A scoped `pkg upgrade` *name*,

@@ -270,18 +270,22 @@ a library build it never published. Only a live system is checked: a
 transaction into another root (`pkg compose`, a test root) cannot run that
 root's binaries without entering it.
 
-**A bare `pkg upgrade` upgrades `pkg` first.** When the chain pins a `pkg`
-build other than the installed one, a bare `pkg upgrade` on the live system
-first runs the scoped self-upgrade above as a transaction of its own, closure
+**A bare `pkg upgrade` upgrades `pkg` first when it cannot do the upgrade
+itself.** A new `pkg` release is otherwise nothing special: it moves with
+everything else, in one transaction, under the binary check above. But while
+the chain publishes a name this `pkg` cannot read, and pins a `pkg` build
+other than the installed one, a bare `pkg upgrade` on the live system first
+runs the scoped self-upgrade above as a transaction of its own, closure
 convergence and binary check included. Once that has committed and the new
 binary has run, the process replaces itself (`execve`) with the new
 `/usr/bin/pkg` under the same arguments, and the new `pkg` plans and applies
-the rest. Everything after `pkg` is read, resolved and applied by the rules
-of the `pkg` the chain pins, never by the one being replaced. A schema the old
-`pkg` cannot read stops nothing once a `pkg` that reads it is published. A
-client rule that changed with no format change (the 2026-10-13 glibc locale
-expansion) applies in the same command that installs the `pkg` carrying it,
-so the two can ship in one roll.
+the rest. A schema the old `pkg` cannot read then stops nothing once a `pkg`
+that reads it is published. Doing this on every `pkg` release would cost a
+second transaction and a re-exec for nothing: the old `pkg` reads the chain
+and plans the upgrade correctly. A client rule that changed with no format
+change (the 2026-10-13 glibc locale expansion) is the one case the client
+cannot see for itself; the repo will say it with `min_pkg` (see "Relation
+to `min_pkg`").
 
 - **Once per command.** The new process runs with `PKG_UPGRADED_FROM` set to
   the version-release it replaced, says so, and never upgrades `pkg` first
@@ -360,10 +364,13 @@ With this contract a format change needs no `min_pkg` key: a client that meets a
 manifest above its `SCHEMA` knows by itself that it must upgrade `pkg` first. A
 repo-level `min_pkg` stays useful only for client *behaviour* that changes with
 no format change -- the 2026-10-13 glibc locale expansion, where pkg 0.0.84's
-new rule had to be installed before glibc 2.44-9 was published. A bare
-upgrade that installs `pkg` first (above) makes that ordering hold on its own
-for every client that has the rule; `min_pkg` would only add a floor for the
-clients older than it, and stays a later change.
+new rule had to be installed before glibc 2.44-9 was published. The old `pkg`
+reads every manifest of such a roll, so nothing tells it that it would plan
+the upgrade wrongly; a bare upgrade goes `pkg` first only for a schema it
+cannot read. A `min_pkg` in the pins file, below which a client upgrades
+`pkg` first or stops, is how the repo says it. It is a later change; until
+then such a rule still ships a roll ahead (see
+[manifest-schema-register.md](manifest-schema-register.md)).
 
 The self-upgrade path has one constraint this contract creates: **`pkg` and its
 dependency closure must stay readable by the previous `SCHEMA`** in the roll
