@@ -49,15 +49,17 @@ fn installed_pkg(ctx: &Ctx) -> Option<String> {
         .map(|(_, m)| format!("{}-{}", m.package.version, m.package.release))
 }
 
-/// The installed and pinned `version-release` of pkg, when the chain pins a
-/// build of it other than the installed one. A local pin answers with the
-/// installed build, so it holds the step; so does a pkg the chain publishes
-/// unreadably, which the stop rule then explains.
+/// The installed and pinned `version-release` of pkg, when this pkg cannot
+/// do the upgrade itself: the chain publishes something it cannot read, and
+/// pins a build of pkg other than the installed one. Otherwise a new pkg
+/// moves with everything else, in one transaction. A local pin answers with
+/// the installed build, so it holds the step; so does a pkg the chain
+/// publishes unreadably, which the stop rule then explains.
 fn pkg_first_due(
     ctx: &Ctx,
     chain: &crate::common::chain::RepoChain,
 ) -> Result<Option<(String, String)>, Error> {
-    if chain.needs_schema("pkg").is_some() {
+    if chain.needs_newer_pkg().is_empty() || chain.needs_schema("pkg").is_some() {
         return Ok(None);
     }
     let state = pkg_state::open_readonly(&ctx.state_root)?;
@@ -1177,15 +1179,20 @@ mod tests {
     }
 
     #[test]
-    fn pkg_goes_first_only_when_the_chain_pins_another_build_of_it() {
+    fn pkg_goes_first_only_when_it_cannot_do_the_upgrade_itself() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = Ctx::for_test(tmp.path());
         let pkg1 = manifest("pkg", "bin", "1", &"a1".repeat(32));
         let other1 = manifest("other", "bin", "1", &"c1".repeat(32));
         let other2 = manifest("other", "bin", "2", &"c2".repeat(32));
         let pkg2 = manifest("pkg", "bin", "2", &"d1".repeat(32));
+        let unreadable = |name: &str| {
+            let mut i = crate::common::chain::Incomplete::new();
+            i.insert(name.to_string(), Some(pkg_format::SCHEMA + 1));
+            i
+        };
 
-        let not_installed = chain_pinning(vec![pkg2.clone()], Default::default());
+        let not_installed = chain_pinning(vec![pkg2.clone(), other2.clone()], unreadable("other"));
         assert_eq!(pkg_first_due(&ctx, &not_installed).unwrap(), None, "no pkg installed, nothing to put first");
 
         let mut state = pkg_state::open(tmp.path()).unwrap();
@@ -1195,15 +1202,16 @@ mod tests {
         tx.commit().unwrap();
         drop(state);
 
-        let at_pin = chain_pinning(vec![pkg1, other2.clone()], Default::default());
-        assert_eq!(pkg_first_due(&ctx, &at_pin).unwrap(), None, "pkg at its pin: the rest needs no step first");
+        let release = chain_pinning(vec![pkg2.clone(), other2.clone()], Default::default());
+        assert_eq!(pkg_first_due(&ctx, &release).unwrap(), None, "a plain pkg release moves with the rest");
 
-        let moved = chain_pinning(vec![pkg2.clone(), other2.clone()], Default::default());
-        assert_eq!(pkg_first_due(&ctx, &moved).unwrap(), Some(("1-1".into(), "2-1".into())));
+        let at_pin = chain_pinning(vec![pkg1, other2.clone()], unreadable("other"));
+        assert_eq!(pkg_first_due(&ctx, &at_pin).unwrap(), None, "no newer pkg to go first: the stop rule refuses");
 
-        let mut unreadable = crate::common::chain::Incomplete::new();
-        unreadable.insert("pkg".to_string(), Some(pkg_format::SCHEMA + 1));
-        let stuck = chain_pinning(vec![pkg2, other2], unreadable);
+        let stopped = chain_pinning(vec![pkg2.clone(), other2.clone()], unreadable("other"));
+        assert_eq!(pkg_first_due(&ctx, &stopped).unwrap(), Some(("1-1".into(), "2-1".into())));
+
+        let stuck = chain_pinning(vec![pkg2, other2], unreadable("pkg"));
         assert_eq!(pkg_first_due(&ctx, &stuck).unwrap(), None, "an unreadable pkg is the stop rule's to explain");
     }
 

@@ -348,9 +348,8 @@ fn a_self_upgrade_to_a_pkg_that_cannot_start_is_undone() {
     assert_eq!(w.binary(), w.art.real_pkg);
 }
 
-/// A bare upgrade that would also move an unrelated package upgrades pkg
-/// first, alone. Its undo leaves the rest untouched and pins only pkg: the
-/// next upgrade moves the rest and holds pkg.
+/// A bare upgrade that also moves an unrelated package is undone whole, but
+/// only pkg is pinned: the next upgrade moves the rest and holds pkg.
 #[test]
 #[ignore]
 fn a_bare_upgrade_to_a_pkg_that_cannot_start_is_undone_and_pins_pkg_alone() {
@@ -362,8 +361,8 @@ fn a_bare_upgrade_to_a_pkg_that_cannot_start_is_undone_and_pins_pkg_alone() {
     w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "1"), ("other", "2")]);
     let out = w.pkg(&["--yes", "upgrade"]);
     assert_undone(&w, &out);
-    assert!(text(&out).contains("upgrading pkg first: 1.0.0-1 -> 2.0.0-1"), "{}", text(&out));
-    assert_eq!(w.installed("other", "data"), "1", "nothing past the failed first step moved");
+    assert!(!text(&out).contains("upgrading pkg first"), "a plain release is one transaction: {}", text(&out));
+    assert_eq!(w.installed("other", "data"), "1", "the whole transaction was undone");
 
     let again = w.pkg(&["--yes", "upgrade"]);
     assert!(again.status.success(), "{}", text(&again));
@@ -414,53 +413,20 @@ fn publish_real_pkg_101(w: &World) -> Vec<u8> {
     bytes
 }
 
-/// A bare upgrade installs the new pkg on its own, then becomes it: the new
-/// binary, not the one it replaced, upgrades the rest in the same command.
+/// A pkg release this pkg can upgrade around is nothing special: it moves
+/// with everything else, in one transaction, and nothing is re-executed.
 #[test]
 #[ignore]
-fn a_bare_upgrade_upgrades_pkg_first_and_the_new_pkg_does_the_rest() {
+fn a_new_pkg_release_moves_with_everything_else() {
     let w = world();
     let bytes = publish_real_pkg_101(&w);
     let out = w.pkg(&["--yes", "upgrade"]);
     let all = text(&out);
     assert!(out.status.success(), "{all}");
-    assert!(all.contains("upgrading pkg first: 1.0.0-1 -> 1.0.1-1"), "{all}");
-    assert!(all.contains("continuing with pkg 1.0.1-1 (upgraded from 1.0.0-1)"), "{all}");
+    assert!(!all.contains("upgrading pkg first") && !all.contains("continuing with pkg"), "{all}");
     assert_eq!(w.installed("pkg", "bin"), "1.0.1");
     assert_eq!(w.binary(), bytes);
-    assert_eq!(w.installed("other", "data"), "2", "the rest moved in the same command");
-
-    let again = w.pkg(&["--yes", "upgrade"]);
-    assert!(again.status.success(), "{}", text(&again));
-    assert!(!text(&again).contains("upgrading pkg first"), "pkg is at its pin: {}", text(&again));
-}
-
-/// The step is the old pkg's last act: what runs next is the new binary, here
-/// a stub that only prints its version, so nothing past pkg's own closure moves.
-#[test]
-#[ignore]
-fn after_pkg_goes_first_the_rest_is_left_to_the_new_binary() {
-    let w = world();
-    let mut v2 = libfloor("2", &w.art.lib2);
-    v2.push(item(
-        "pkg",
-        "bin",
-        "2.0.0",
-        "/usr/bin/pkg",
-        &w.art.stub,
-        &[(Capability::soname("libfloor.so.1"), String::new())],
-        &[],
-    ));
-    v2.push(other("2"));
-    w.publish(&v2, &[("pkg", "2.0.0"), ("libfloor", "2"), ("other", "2")]);
-    let out = w.pkg(&["--yes", "upgrade"]);
-    let all = text(&out);
-    assert!(out.status.success(), "{all}");
-    assert!(all.contains("upgrading pkg first: 1.0.0-1 -> 2.0.0-1"), "{all}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().last(), Some("pkg 2.0.0"), "the stub ran last: {all}");
-    assert_eq!(w.installed("pkg", "bin"), "2.0.0");
-    assert_eq!(w.installed("libfloor", "lib"), "2", "pkg's closure moved with it");
-    assert_eq!(w.installed("other", "data"), "1", "the rest was the stub's to do");
+    assert_eq!(w.installed("other", "data"), "2");
 }
 
 /// A dry run can only show the first step: the old pkg cannot plan for the new.
@@ -469,6 +435,7 @@ fn after_pkg_goes_first_the_rest_is_left_to_the_new_binary() {
 fn a_dry_run_shows_pkg_going_first_and_changes_nothing() {
     let w = world();
     publish_real_pkg_101(&w);
+    other_needs_schema_9(&w);
     let out = w.pkg(&["upgrade", "--dry-run"]);
     let all = text(&out);
     assert!(out.status.success(), "{all}");
