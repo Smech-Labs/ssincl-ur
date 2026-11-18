@@ -1346,6 +1346,7 @@ fn probe_trait_object_safe_and_usable() {
         libdir: "lib64".into(),
         serial: false,
         hardening: true,
+        lto: false,
         host_source_tree: None,
         rust_features: Vec::new(),
         rust_no_default_features: false,

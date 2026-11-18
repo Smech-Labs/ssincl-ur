@@ -237,6 +237,9 @@ pub struct BuildSection {
     /// hardening = false` opts out -- the bootstrap toolchain escape
     /// hatch. See docs/design/toolchain-flags.md.
     pub hardening: bool,
+    /// Apply the policy's link-time optimization tier (default false).
+    /// See docs/design/toolchain-flags.md.
+    pub lto: bool,
     /// Drive the build with a recipe-supplied makefile (`make -f
     /// <name>`) instead of whatever the source tree ships. A patch
     /// adds the file under this name; the make probe runs it for both
@@ -289,6 +292,7 @@ impl Default for BuildSection {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            lto: false,
             makefile: None,
             subdir: None,
             seccomp: None,
@@ -368,7 +372,7 @@ struct RawRecipeToml {
     /// `[probe_args]`: per-probe extra configure arguments.
     #[serde(default)]
     probe_args: BTreeMap<String, Vec<String>>,
-    /// `[build]`: build knobs (serial, timeout_secs, hardening, makefile, subdir,
+    /// `[build]`: build knobs (serial, timeout_secs, hardening, lto, makefile, subdir,
     /// seccomp, license_scan_exclude, post_install, strip_exclude).
     #[serde(default)]
     build: RawBuild,
@@ -599,6 +603,9 @@ struct RawBuild {
     /// Apply FORTIFY / stack-protection hardening (default true).
     #[serde(default = "default_true")]
     hardening: bool,
+    /// Link-time optimization (default false): applies the probes.toml [env.lto] tier.
+    #[serde(default)]
+    lto: bool,
     /// Recipe-supplied makefile: forces the make probe to win and drives both phases with `make -f <name>`; replaces bootstrap-Makefile patches.
     #[serde(default)]
     makefile: Option<String>,
@@ -628,6 +635,7 @@ impl Default for RawBuild {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            lto: false,
             makefile: None,
             subdir: None,
             seccomp: None,
@@ -1001,6 +1009,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
             serial: raw.build.serial,
             timeout_secs: raw.build.timeout_secs,
             hardening: raw.build.hardening,
+            lto: raw.build.lto,
             makefile: raw.build.makefile,
             subdir: raw.build.subdir,
             seccomp: raw.build.seccomp,
@@ -1607,6 +1616,32 @@ sha256 = "{SHA}"
         assert!(parse_recipe(&root).unwrap().build.hardening);
         write(&root.join("recipe.toml"), &body("\n[build]\nhardening = false\n"));
         assert!(!parse_recipe(&root).unwrap().build.hardening);
+    }
+
+    #[test]
+    fn build_lto_defaults_to_false_and_can_opt_in() {
+        let (_td, root) = minimal_recipe_dir();
+        let body = |build: &str| {
+            format!(
+                r#"[recipe]
+name = "x"
+version = "1"
+release = 1
+license_hint = "MIT"
+
+[[source]]
+name = "main"
+url = "https://x/x.tar.gz"
+sha256 = "{SHA}"
+{build}"#
+            )
+        };
+        write(&root.join("recipe.toml"), &body(""));
+        assert!(!parse_recipe(&root).unwrap().build.lto);
+        write(&root.join("recipe.toml"), &body("\n[build]\nserial = true\n"));
+        assert!(!parse_recipe(&root).unwrap().build.lto);
+        write(&root.join("recipe.toml"), &body("\n[build]\nlto = true\n"));
+        assert!(parse_recipe(&root).unwrap().build.lto);
     }
 
     #[test]

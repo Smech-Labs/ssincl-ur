@@ -28,6 +28,8 @@ pub struct BuildOverrides {
     /// Apply the hardening + ISA floor (default true); recipe opt-out
     /// via `[build] hardening = false`.
     pub hardening: bool,
+    /// `[build] lto` -- apply the policy's `[env.lto]` tier (default false).
+    pub lto: bool,
     /// `[build] makefile` -- drive the make probe with `make -f <name>`
     /// for both phases, and force the make probe to apply even when a
     /// more specific build-system marker is present.
@@ -54,6 +56,7 @@ impl Default for BuildOverrides {
             serial: false,
             timeout_secs: None,
             hardening: true,
+            lto: false,
             makefile: None,
             subdir: None,
             seccomp: None,
@@ -172,6 +175,7 @@ impl OverridesToml {
                 serial: recipe.build.serial,
                 timeout_secs: recipe.build.timeout_secs,
                 hardening: recipe.build.hardening,
+                lto: recipe.build.lto,
                 makefile: recipe.build.makefile.clone(),
                 subdir: recipe.build.subdir.clone(),
                 seccomp: recipe.build.seccomp,

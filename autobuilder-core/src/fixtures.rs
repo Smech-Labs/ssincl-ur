@@ -24,6 +24,7 @@ pub fn build_env() -> BuildEnv {
         libdir: "lib".into(),
         serial: false,
         hardening: true,
+        lto: false,
         host_source_tree: None,
         rust_features: Vec::new(),
         rust_no_default_features: false,

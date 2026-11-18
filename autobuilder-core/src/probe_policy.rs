@@ -100,6 +100,9 @@ struct RawEnv {
     contract: BTreeMap<String, RawFlagSet>,
     #[serde(default)]
     hardening: BTreeMap<String, RawFlagSet>,
+    // Opt-in per recipe via [build] lto; appended after hardening.
+    #[serde(default)]
+    lto: BTreeMap<String, RawFlagSet>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -116,8 +119,8 @@ struct RawRepro {
     rustflags_prepend: Vec<String>,
 }
 
-/// A CFLAGS/CXXFLAGS + LDFLAGS set (used for all three floor tiers:
-/// `[env.baseline]`, `[env.contract]` and `[env.hardening]`).
+/// A CFLAGS/CXXFLAGS + LDFLAGS set (used for all four floor tiers:
+/// `[env.baseline]`, `[env.contract]`, `[env.hardening]` and `[env.lto]`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFlagSet {
@@ -213,6 +216,7 @@ pub struct ProbePolicy {
     baseline: BTreeMap<String, RawFlagSet>,
     contract: BTreeMap<String, RawFlagSet>,
     hardening: BTreeMap<String, RawFlagSet>,
+    lto: BTreeMap<String, RawFlagSet>,
     probes: BTreeMap<String, ProbeSpec>,
     fingerprint: String,
     source: String,
@@ -336,6 +340,7 @@ impl ProbePolicy {
             baseline: raw.env.baseline,
             contract: raw.env.contract,
             hardening: raw.env.hardening,
+            lto: raw.env.lto,
             probes,
             fingerprint: sha256_hex(text),
             source: text.to_string(),
@@ -369,6 +374,7 @@ impl ProbePolicy {
             .values()
             .chain(self.contract.values())
             .chain(self.hardening.values())
+            .chain(self.lto.values())
         {
             for v in h.cflags.iter().chain(&h.ldflags) {
                 check(v)?;
@@ -511,6 +517,7 @@ impl ProbePolicy {
             jobs: self.jobs,
             serial: env.serial,
             hardening: env.hardening,
+            lto: env.lto,
             arch: env.arch.clone(),
             probe_args: env.probe_args.clone(),
         }
@@ -555,13 +562,16 @@ impl ProbePolicy {
             out.push((k.clone(), subst(vtpl, &ctx.vars).expect("validated template")));
         }
 
-        // An arch with no block gets no floor; only the hardening tier is opt-outable.
+        // An arch with no block gets no floor; hardening is opt-out, lto opt-in.
         let mut floor: Vec<&RawFlagSet> = Vec::new();
         for tier in [&self.baseline, &self.contract] {
             floor.extend(tier.get(&ctx.arch));
         }
         if ctx.hardening {
             floor.extend(self.hardening.get(&ctx.arch));
+        }
+        if ctx.lto {
+            floor.extend(self.lto.get(&ctx.arch));
         }
         let floor_c: &[&RawFlagSet] = if spec.inject_floor { &floor } else { &[] };
         let floor_ld: &[&RawFlagSet] = if spec.inject_floor || spec.inject_link {
@@ -732,6 +742,7 @@ struct Ctx {
     jobs: u32,
     serial: bool,
     hardening: bool,
+    lto: bool,
     arch: String,
     probe_args: Vec<String>,
 }
@@ -1318,6 +1329,7 @@ args = ["check"]
             libdir: "lib".into(),
             serial: false,
             hardening: false,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -1514,6 +1526,7 @@ command = "/usr/bin/make"
             libdir: "lib".into(),
             serial: false,
             hardening: false,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -1879,6 +1892,7 @@ command = "/usr/bin/make"
             jobs: 4,
             serial: true,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec![],
         };
@@ -1905,6 +1919,7 @@ command = "/usr/bin/make"
             libdir: "lib".into(),
             serial: false,
             hardening,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -1935,6 +1950,87 @@ command = "/usr/bin/make"
             off,
             "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full"
         );
+    }
+
+    #[test]
+    fn lto_tier_is_opt_in_and_rides_after_hardening() {
+        use std::path::PathBuf;
+        let flags = |lto: bool, hardening: bool, key: &str| -> String {
+            let mut env = base_env();
+            env.lto = lto;
+            env.hardening = hardening;
+            let plan = ProbePolicy::builtin().build_plan_for("cmake", &PathBuf::from("/src"), &env);
+            lookup(&plan.env, key).unwrap()
+        };
+        for key in ["CFLAGS", "CXXFLAGS", "LDFLAGS", "UR_CFLAGS"] {
+            assert!(!flags(false, true, key).contains("-flto"), "{key}");
+        }
+        assert!(flags(true, true, "CFLAGS").ends_with(
+            "-fstack-clash-protection -flto=auto -ffat-lto-objects"
+        ));
+        assert!(flags(true, true, "CXXFLAGS").ends_with("-flto=auto -ffat-lto-objects"));
+        assert!(flags(true, true, "LDFLAGS").ends_with("-Wl,-z,now -flto=auto"));
+        // Independent of the hardening opt-out.
+        let off = flags(true, false, "CFLAGS");
+        assert!(off.ends_with("-fcf-protection=full -flto=auto -ffat-lto-objects"), "{off}");
+    }
+
+    #[test]
+    fn lto_tier_reaches_the_make_probe() {
+        let mut base = base_env();
+        base.lto = true;
+        let env = make_env(&base);
+        assert!(lookup(&env, "LDFLAGS").unwrap().ends_with(" -flto=auto"));
+        assert!(lookup(&env, "UR_CFLAGS").unwrap().ends_with(" -flto=auto -ffat-lto-objects"));
+    }
+
+    #[test]
+    fn lto_tier_is_arch_keyed() {
+        use std::path::PathBuf;
+        let policy = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = ["autotools"]
+[tuning]
+jobs = 4
+[env.lto.x86_64]
+cflags = ["-flto=$jobs"]
+ldflags = ["-flto=$jobs"]
+[probe.autotools]
+phases = ["build"]
+inject_floor = true
+[probe.autotools.build]
+command = "/usr/bin/make"
+"#,
+        )
+        .unwrap();
+        let mut env = base_env();
+        env.lto = true;
+        let cflags = |env: &BuildEnv| {
+            lookup(&policy.build_plan_for("autotools", &PathBuf::from("/src"), env).env, "CFLAGS")
+        };
+        assert_eq!(cflags(&env).as_deref(), Some("-flto=4"));
+        env.serial = true;
+        assert_eq!(cflags(&env).as_deref(), Some("-flto=1"));
+        env.arch = "aarch64".into();
+        assert_eq!(cflags(&env), None);
+    }
+
+    #[test]
+    fn lto_tier_templates_are_validated() {
+        let err = ProbePolicy::parse(
+            r#"
+schema_version = 1
+order = []
+[tuning]
+jobs = 4
+[env.lto.x86_64]
+ldflags = ["-flto=$nope"]
+"#,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(err, PolicyError::UnknownVar(v) if v == "nope"));
     }
 
     #[test]
@@ -2117,6 +2213,7 @@ args = []
             libdir: "lib".into(),
             serial: false,
             hardening: true,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -2177,6 +2274,7 @@ args = []
             libdir: "lib".into(),
             serial: false,
             hardening: true,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -2234,6 +2332,7 @@ args = []
             libdir: "lib".into(),
             serial: false,
             hardening: true,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -2374,6 +2473,7 @@ args = []
             libdir: "lib".into(),
             serial: false,
             hardening: true,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -2401,6 +2501,7 @@ args = []
             jobs: 4,
             serial: false,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec![],
         };
@@ -2419,6 +2520,7 @@ args = []
             jobs: 4,
             serial: false,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec!["-j4".into(), "all".into(), "PREFIX=/usr".into()],
         };
@@ -2448,6 +2550,7 @@ args = []
             libdir: "lib".into(),
             serial: false,
             hardening: true,
+            lto: false,
             host_source_tree: None,
             rust_features: Vec::new(),
             rust_no_default_features: false,
@@ -2489,6 +2592,7 @@ args = []
             jobs: 4,
             serial: false,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec![
                 "-f".into(),
@@ -2511,6 +2615,7 @@ args = []
             jobs: 4,
             serial: false,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec![
                 "-fMk".into(),
@@ -2538,6 +2643,7 @@ args = []
             jobs: 4,
             serial: false,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec!["PREFIX=/usr".into(), "all".into()],
         };
@@ -2550,6 +2656,7 @@ args = []
             jobs,
             serial: true,
             hardening: false,
+            lto: false,
             arch: "x86_64".into(),
             probe_args: vec![],
         }

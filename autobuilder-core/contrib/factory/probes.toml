@@ -157,6 +157,17 @@ cflags = [
 ]
 ldflags = ["-Wl,-z,relro", "-Wl,-z,now"]
 
+# lto = link-time optimization. Applied to inject_floor probes ONLY when
+# the recipe sets [build] lto = true (opt-in; see toolchain-flags.md).
+# Fat objects carry real code beside the GIMPLE, so plain ar/ranlib/nm
+# index them without the LTO plugin (no /usr/lib/bfd-plugins entry and
+# cmake ignores $AR), and a shipped .a still links for a non-LTO
+# consumer. -flto=auto is repro-safe: partitioning is a fixed --param,
+# not the job count.
+[env.lto.x86_64]
+cflags = ["-flto=auto", "-ffat-lto-objects"]
+ldflags = ["-flto=auto"]
+
 # ---- autotools -------------------------------------------------------
 [probe.autotools]
 phases = ["configure", "build", "install"]

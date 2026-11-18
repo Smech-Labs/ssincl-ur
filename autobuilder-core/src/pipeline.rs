@@ -3591,6 +3591,7 @@ fn collect_build_plans(
                 libdir: libdir.clone(),
                 serial: tree.overrides.build.serial,
                 hardening: tree.overrides.build.hardening,
+                lto: tree.overrides.build.lto,
                 host_source_tree: Some(host_source_tree.clone()),
                 rust_features: tree.recipe.rust.features.clone(),
                 rust_no_default_features: !tree.recipe.rust.default_features,

@@ -99,6 +99,10 @@ pub struct BuildEnv {
     /// `BuildEnv` literals that predate the field.
     pub hardening: bool,
 
+    /// `[build] lto = true`: probes that opt into the floor also get the
+    /// policy's `[env.lto]` tier. Off by default.
+    pub lto: bool,
+
     /// The **host** path to the unpacked source tree. `source_tree` passed to
     /// `build_plan` is the *in-sandbox* view (`/build`), correct for baking
     /// into build commands but not readable on the host at plan time. A probe
