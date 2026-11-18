@@ -1446,6 +1446,8 @@ pub struct SbomSubject {
 pub struct ComposeInputs {
     #[arg(long = "closure", required = true, help = "Package specs to compose from: a bare name, name/subpkg, or +set. No version pins -- an artifact is built from the repo's current set")]
     pub closure: Vec<String>,
+    #[arg(long = "include-subpkg", value_name = "SELECTOR", help = "Subpackage selector added to every bare name and set member, as pkg.toml's [install] include_subpkgs: a class (lang) or class/variant (lang/de); repeatable")]
+    pub include_subpkgs: Vec<String>,
     #[arg(long, required = true, help = "Hex-encoded Ed25519 public key to trust (repeatable)")]
     pub trust_key: Vec<String>,
     #[arg(long, help = "Compute plan only; do not write")]

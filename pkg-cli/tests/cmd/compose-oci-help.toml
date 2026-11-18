@@ -28,14 +28,20 @@ Options:
           - sets:  Rows an installed set names collapse into one `+set` row
           - roots: Rows any selection root -- set or package -- reaches collapse into that root's row, membership and dependency closure alike
 
+      --include-subpkg <SELECTOR>
+          Subpackage selector added to every bare name and set member, as pkg.toml's [install] include_subpkgs: a class (lang) or class/variant (lang/de); repeatable
+
       --trust-key <TRUST_KEY>
           Hex-encoded Ed25519 public key to trust (repeatable)
+
+  -v, --verbose...
+          Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
 
       --dry-run
           Compute plan only; do not write
 
-  -v, --verbose...
-          Trace what pkg is doing, to stderr (stdout stays clean for --json). Cumulative -- each level adds to the ones below it. -v: outcome -- one line per phase the command ran, with its duration and the counts it produced (index built, goals expanded, closure resolved, applied). -vv: progress -- the same phases announced as they start, plus per-repo and per-package step detail. -vvv: per-item waterfall -- every manifest read, goal, closure member, blob and fetch URL. Deliberately voluminous. Levels past -vvv behave as -vvv. Contract and per-command map: pkg-cli/VERBOSITY.md.
+      --no-progress
+          Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
 
       --layout <LAYOUT>
           Layer layout
@@ -46,49 +52,46 @@ Options:
           
           [default: merged]
 
-      --no-progress
-          Do not draw the download progress line. Progress is drawn on stderr while pkg waits on the network -- the per-manifest metadata walk and each payload fetch -- and is already off whenever stderr is not a terminal or --json was given, so this is for the interactive run that wants silence anyway.
-
-      --sbom <FORMAT>
-          Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
-
       --state-root <STATE_ROOT>
           Root directory holding pkg-state (installed/, installed.staging/, index/)
           
           [default: /var/lib/pkg]
-
-      --licenses
-          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
 
       --repo <REPO>
           Directory containing pkg-meta manifests (*.pkg-meta) for the repo index
           
           [default: /var/lib/pkg/repo]
 
+      --sbom <FORMAT>
+          Also write an SBOM beside the artifact: `spdx`, `cyclonedx`, or both. The component list is the resolved closure, not a scan of the produced tree, and the document reproduces with the artifact.
+
+      --licenses
+          Also write a licence report beside the artifact. The SBOM already states every declared expression; this is the detail that does not fit one -- which file in each package the scanner matched and as what, and how much of the closure could not be identified. Licence text is not carried: it is inside the image, at the paths the report names.
+
       --payload-dir <PAYLOAD_DIR>
           Directory holding payload blobs. Canonical layout: <dir>/data/<sha[:2]>/<sha[2:4]>/<sha>. Flat dev layout: <dir>/<sha>.pkg-data. Defaults to --repo so a single canonical-layout root works without passing both flags.
-
-      --sbom-sign-key <FILE>
-          Sign each SBOM with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Check one with `pkg sbom --verify`.
 
       --repos-dir <REPOS_DIR>
           Directory of drop-in repo definitions (*.toml), one file per repo, each carrying name, url, tuf_root, priority, enabled and optional consumes. This is the normal way to configure repos; --repo-url / --tuf-root override it entirely when given. A missing directory simply means no configured repos.
           
           [default: /etc/pkg/repos.d]
 
-      --sbom-version <N>
-          The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
+      --sbom-sign-key <FILE>
+          Sign each SBOM with this Ed25519 key (32 raw bytes, the `pkg keygen` format), writing a detached <document>.sig beside it. Check one with `pkg sbom --verify`.
 
       --pins-dir <PINS_DIR>
           Directory of local pins (*.toml): names this machine resolves to an exact build, above every repo. Written by pkg pin and pkg rollback. A missing directory means no local pins.
           
           [default: /etc/pkg/pins.d]
 
-      --sbom-provenance
-          Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
+      --sbom-version <N>
+          The SBOM's revision for this artifact: a number that rises each time the artifact is rebuilt, such as a build number. Omitted, the document claims no revision.
 
       --repo-url <REPO_URL>
           Base URL of a remote repo. When combined with --tuf-root, pkg-cli builds a TUF client that fetches + verifies signed metadata from <url>/metadata/ and fetches manifests + blobs under <url>/. Repeatable: pass one --repo-url + one --tuf-root per repo, highest precedence first. The Nth --repo-url is verified by the Nth --tuf-root. Overrides --repos-dir. Takes precedence over --payload-dir for blobs; blob fetches try each repo in turn.
+
+      --sbom-provenance
+          Also read each component's signed provenance record into the SBOM: the builder that made it, and a pointer to the record. Fetched from the repos the closure came from.
 
       --sbom-date <EPOCH>
           Date the SBOMs at this time, in seconds since the epoch, in place of SOURCE_DATE_EPOCH. Only the documents take it, not the artifact: pass a time that depends only on the inputs, such as when the release was cut.

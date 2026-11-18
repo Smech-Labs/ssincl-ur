@@ -21,6 +21,7 @@ fn resolve_closure(
     ctx: &Ctx,
     repo_idx: &pkg_resolve::RepoIndex,
     specs: &[String],
+    include: &[String],
     repos: &[String],
 ) -> Result<pkg_resolve::Closure, Error> {
     // Expand `+name` set references to their members first. Compose demands a
@@ -36,7 +37,7 @@ fn resolve_closure(
     // After set expansion, so a pin hiding inside a set member is caught too.
     crate::common::reject_version_pins(&expansion.specs)?;
     let p = verbose::phase(format!("expand {} spec(s)", expansion.specs.len()));
-    let goals: Vec<Goal> = expand_goals(repo_idx, &expansion.specs, repos, &[])?;
+    let goals: Vec<Goal> = expand_goals(repo_idx, &expansion.specs, repos, include)?;
     p.done_with(format!("{} goal(s)", goals.len()));
     for g in &goals {
         verbose::log(3, format!("goal: {}", super::install::goal_label(g)));
@@ -112,7 +113,7 @@ struct Prepared {
 fn prepare(ctx: &Ctx, inputs: &ComposeInputs, named: &Path) -> Result<Option<Prepared>, Error> {
     let heads = crate::common::current_index(ctx, crate::common::repo::Facet::Resolve)?;
     let trusted = parse_keys(&inputs.trust_key)?;
-    let closure = resolve_closure(ctx, &heads, &inputs.closure, &crate::common::repo_labels(ctx))?;
+    let closure = resolve_closure(ctx, &heads, &inputs.closure, &inputs.include_subpkgs, &crate::common::repo_labels(ctx))?;
     print_closure(&closure, ctx, named)?;
     if inputs.dry_run {
         return Ok(None);
@@ -963,6 +964,7 @@ pub fn from_composition(ctx: &Ctx, mut args: crate::cli::ComposeArgs) -> Result<
     args.reports.sbom_subject = doc.meta.sbom_subject();
     let inputs = ComposeInputs {
         closure,
+        include_subpkgs: doc.packages.include_subpkgs.clone(),
         trust_key,
         dry_run: args.dry_run,
     };

@@ -233,6 +233,12 @@ references included. It takes no version pins. An artifact is composed from
 the repository's current set, so a pin could only repeat what's already current
 or name something the current set doesn't carry.
 
+`[packages].include_subpkgs` widens what a bare name or set member takes,
+the way **[install] include_subpkgs** in pkg.toml(5) does for `pkg install`.
+`include_subpkgs = ["lang"]` is how an image carries every translation its
+packages ship. A selector a package doesn't ship is skipped. The setting
+only shapes the compose: the composed system reads its own pkg.toml(5).
+
 `[packages].excluded` is parsed, but not implemented. A descriptor that lists
 exclusions is refused, rather than quietly composed without them.
 
@@ -314,6 +320,13 @@ you want explicitly.
     *name*/*subpkg*, or `+`*set*, the same grammar as pkg-install(1), minus
     version pins. Required with a backend subcommand. With `--composition` the
     selection comes from `[packages].needed` instead.
+
+`--include-subpkg` *SELECTOR*
+:   Can be repeated. A subpackage selector added to every bare name and set
+    member, as **[install] include_subpkgs** in pkg.toml(5) is on a machine:
+    a class (`lang`) takes that class and all its variants, a class and
+    variant (`lang/de`) only that one. With `--composition` the selectors come
+    from `[packages].include_subpkgs` instead.
 
 `--trust-key` *HEX*
 :   Can be repeated. A hex-encoded Ed25519 public key to trust. Every manifest
@@ -500,7 +513,8 @@ table:
 
 ## Including development content on purpose
 
-Compose doesn't read **[install] include_subpkgs**, so name what you want:
+Compose doesn't read pkg.toml(5), so name what you want, or widen every
+bare name with `--include-subpkg`:
 
     pkg compose root --output /srv/roots/build \
         --closure +console --closure gcc --closure glibc/dev \

@@ -192,3 +192,56 @@ fn the_descriptor_names_what_its_sboms_describe() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("[composition].product is empty"));
 }
+
+/// `hello` as a package with translations and a man page, every subpkg signed
+/// by one key, and a pins descriptor naming bare `hello` with `packages_tail`
+/// appended to its `[packages]`.
+fn translated(dir: &Path, packages_tail: &str) -> (PathBuf, String) {
+    let repo_root = dir.join("repo");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    let (pk, sk) = pkg_sign::generate();
+    for (sub, path) in [
+        ("bin", "/usr/bin/hello"),
+        ("lang/de", "/usr/share/locale/de/hello.mo"),
+        ("lang/nl", "/usr/share/locale/nl/hello.mo"),
+        ("man", "/usr/share/man/man1/hello.1"),
+    ] {
+        let mut m = support::manifest_with_one_file("hello", "1.0.0", path, sub.as_bytes());
+        m.package.subpkg = sub.into();
+        m.signature.public_key = pkg_sign::encode_pubkey(&pk);
+        m.signature.value = pkg_sign::sign(&sk, &m).to_hex();
+        write_manifest_canonical(&repo_root, &m);
+    }
+    let desc = dir.join("composition.toml");
+    std::fs::write(&desc, format!("{DESCRIPTOR}{packages_tail}")).unwrap();
+    (desc, pkg_sign::encode_pubkey(&pk))
+}
+
+fn composed_subpkgs(packages_tail: &str) -> Vec<String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let (desc, key) = translated(tmp.path(), packages_tail);
+    let out = compose(tmp.path(), &desc, &key, &[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(tmp.path().join("baremetal.pins.toml")).unwrap();
+    let pins: toml::Value = toml::from_str(&text).unwrap();
+    let mut got: Vec<String> = pins["installed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["subpkg"].as_str().unwrap().to_string())
+        .collect();
+    got.sort();
+    got
+}
+
+/// A bare name takes no translations, so an image that wants them says so
+/// once in `[packages]` rather than naming every `name/lang/xx`.
+#[test]
+fn include_subpkgs_widens_every_bare_name_in_a_composition() {
+    assert_eq!(composed_subpkgs(""), ["bin"]);
+    assert_eq!(
+        composed_subpkgs("include_subpkgs = [\"lang\"]\n"),
+        ["bin", "lang/de", "lang/nl"]
+    );
+    assert_eq!(composed_subpkgs("include_subpkgs = [\"lang/nl\"]\n"), ["bin", "lang/nl"]);
+}

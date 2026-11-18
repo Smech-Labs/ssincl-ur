@@ -99,6 +99,10 @@ pub struct Packages {
     pub needed: Vec<String>,
     #[serde(default)]
     pub excluded: Vec<String>,
+    /// Subpkg selectors added to every bare name and set member, in the
+    /// grammar of pkg.toml's `[install] include_subpkgs`.
+    #[serde(default)]
+    pub include_subpkgs: Vec<String>,
 }
 
 /// `[disk]`. Defaults match compose-disk's, so a minimal descriptor composes

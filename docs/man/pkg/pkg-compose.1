@@ -249,6 +249,12 @@ references included\. It takes no version pins\. An artifact is composed from
 the repository's current set, so a pin could only repeat what's already current
 or name something the current set doesn't carry\.
 .PP
+\f[CR][packages]\.include_subpkgs\f[R] widens what a bare name or set member takes,
+the way \f[B][install] include_subpkgs\f[R] in pkg\.toml(5) does for \f[CR]pkg install\f[R]\.
+\f[CR]include_subpkgs = ["lang"]\f[R] is how an image carries every translation its
+packages ship\. A selector a package doesn't ship is skipped\. The setting
+only shapes the compose: the composed system reads its own pkg\.toml(5)\.
+.PP
 \f[CR][packages]\.excluded\f[R] is parsed, but not implemented\. A descriptor that lists
 exclusions is refused, rather than quietly composed without them\.
 
@@ -334,6 +340,13 @@ Can be repeated\. The specs the closure is built from: a bare name,
 \f[I]name\f[R]/\f[I]subpkg\f[R], or \f[CR]+\f[R]\f[I]set\f[R], the same grammar as pkg\-install(1), minus
 version pins\. Required with a backend subcommand\. With \f[CR]\-\-composition\f[R] the
 selection comes from \f[CR][packages]\.needed\f[R] instead\.
+.TP
+\f[B]\f[CB]\-\-include\-subpkg\f[B] \f[BI]SELECTOR\f[B]\f[R]
+Can be repeated\. A subpackage selector added to every bare name and set
+member, as \f[B][install] include_subpkgs\f[R] in pkg\.toml(5) is on a machine:
+a class (\f[CR]lang\f[R]) takes that class and all its variants, a class and
+variant (\f[CR]lang/de\f[R]) only that one\. With \f[CR]\-\-composition\f[R] the selectors come
+from \f[CR][packages]\.include_subpkgs\f[R] instead\.
 .TP
 \f[B]\f[CB]\-\-trust\-key\f[B] \f[BI]HEX\f[B]\f[R]
 Can be repeated\. A hex\-encoded Ed25519 public key to trust\. Every manifest
@@ -562,7 +575,8 @@ pkg compose root \-\-output /srv/roots/dev \e
 
 .SS "Including development content on purpose"
 .PP
-Compose doesn't read \f[B][install] include_subpkgs\f[R], so name what you want:
+Compose doesn't read pkg\.toml(5), so name what you want, or widen every
+bare name with \f[CR]\-\-include\-subpkg\f[R]:
 .RS
 .PP
 .nf
