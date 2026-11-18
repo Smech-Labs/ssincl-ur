@@ -47,7 +47,8 @@ Each *spec* is one of these:
 While any repository in the chain publishes a package in a manifest schema
 newer than this `pkg` reads, `pkg install` installs nothing, whatever it is
 asked for, and names those packages with the fix: upgrade `pkg` first
-(`sudo pkg upgrade pkg`), then install.
+(`sudo pkg upgrade pkg`), then install. The same goes when a repository
+requires a newer `pkg` than this one (its `min_pkg`; see pkg-upgrade(1)).
 
 ## Why install something that's already installed?
 

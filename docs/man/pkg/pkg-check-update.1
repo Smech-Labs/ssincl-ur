@@ -318,7 +318,9 @@ needs a newer pkg (schema 2, this pkg reads 1): foo \-\- run: sudo pkg upgrade p
 .RE
 .PP
 and lists \f[CR]pkg\f[R] as the one update (exit 100)\. When the newest \f[CR]pkg\f[R] is the one
-installed, nothing can be applied, and it fails with the same message \f[CR]pkg upgrade\f[R] gives (exit 1)\. See \f[I]docs/design/manifest\-schema\.md\f[R]\.
+installed, nothing can be applied, and it fails with the same message \f[CR]pkg upgrade\f[R] gives (exit 1)\. A repository that requires a newer \f[CR]pkg\f[R] than this
+one (\f[CR]min_pkg\f[R]; see pkg\-upgrade(1)) is answered the same way\. See
+\f[I]docs/design/manifest\-schema\.md\f[R]\.
 
 .SH "SEE ALSO"
 .PP

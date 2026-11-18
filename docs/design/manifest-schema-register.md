@@ -123,15 +123,18 @@ predates the change reads every manifest and applies the old rule, so the
 manifest schema cannot gate them. Each entry here records the rule, where it
 lives, and how a change to it is shipped.
 
-Until the repo-level gate exists, the procedure for a change of this kind is
-the one 2026-10-13 taught (glibc 2.44-9, about 330 new `glibc/locale/*`
-subpkgs, published 38 minutes after the pkg 0.0.84 that excluded them, so
-clients still on 0.0.83 installed them all): **the pkg release carrying the
-rule ships and is installed on every client before the repo change that relies
-on it is published.** Installed, not published. The planned gate is a signed
-`min_pkg` in the pins file ([`manifest-schema.md`](manifest-schema.md),
-"Relation to `min_pkg`"); with it, the repo change and its floor can ship in
-one roll and an older client stops or upgrades itself.
+The gate is a signed `min_pkg` in the pins file
+([`manifest-schema.md`](manifest-schema.md), "A floor on pkg:
+`min_pkg`"). Clients read it; until the producer can state one, the procedure
+for a change of this kind is the one 2026-10-13 taught (glibc 2.44-9,
+about 330 new `glibc/locale/*` subpkgs, published 38 minutes after the
+pkg 0.0.84 that excluded them, so clients still on 0.0.83 installed them
+all): **the pkg release carrying the rule ships and is installed on every
+client before the repo change that relies on it is published.** Installed,
+not published. Once the producer states a floor, the repo change and its
+floor ship in one roll, and a client that reads floors stops or upgrades
+itself first. The release carrying such a rule is a minor release (`x.y.0`),
+so the floor can name it.
 
 ### Subpkg expansion
 

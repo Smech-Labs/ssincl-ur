@@ -129,6 +129,19 @@ differently. The difference matters.
     when a newer `pkg` is published (see UPGRADING PKG ITSELF), so the stop
     only holds while none is. See *docs/design/manifest-schema.md*.
 
+**A repository can require a newer pkg.**
+:   A repository's pins file can name the oldest `pkg` that may plan an
+    upgrade from it, as `"min_pkg": "x.y.z"`. It does that when a newer `pkg`
+    plans upgrades differently, so an older one would get them wrong even
+    though it can read every package. Below that version, `pkg upgrade`
+    stops exactly as for a newer schema, and says so:
+
+        needs pkg 1.1.0 or later (this is 1.0.6) [Sandcastle-Common] -- run: sudo pkg upgrade pkg
+
+    A bare `pkg upgrade` upgrades `pkg` first when one at or above that
+    version is published (see UPGRADING PKG ITSELF). A repository that
+    names no `min_pkg` sets no floor.
+
 **A name a local pin holds stays at its pin.**
 :   Pins in pkg-pins.d(5) sit above every repository. The upgrade leaves the
     name where it is and tells you, with both builds and the pins file:
@@ -171,7 +184,8 @@ composing.
 A new `pkg` release normally moves with everything else, in the same
 transaction. A bare `pkg upgrade` upgrades `pkg` first, on its own, only when
 it has to: when the repositories publish a package in a manifest schema this
-`pkg` can't read (the stop rule above), and pin a newer `pkg`. Once the new
+`pkg` can't read, or require a newer `pkg` than this one (both above), and
+pin a `pkg` that can do the upgrade. Once the new
 `pkg` has been installed and has run, the command restarts as the new binary
 with the same arguments, and the new `pkg` upgrades everything else:
 

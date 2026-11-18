@@ -46,7 +46,8 @@ reported, and the install goes ahead with the rest\.
 While any repository in the chain publishes a package in a manifest schema
 newer than this \f[CR]pkg\f[R] reads, \f[CR]pkg install\f[R] installs nothing, whatever it is
 asked for, and names those packages with the fix: upgrade \f[CR]pkg\f[R] first
-(\f[CR]sudo pkg upgrade pkg\f[R]), then install\.
+(\f[CR]sudo pkg upgrade pkg\f[R]), then install\. The same goes when a repository
+requires a newer \f[CR]pkg\f[R] than this one (its \f[CR]min_pkg\f[R]; see pkg\-upgrade(1))\.
 
 .SS "Why install something that's already installed?"
 .PP

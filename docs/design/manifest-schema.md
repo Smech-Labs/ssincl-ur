@@ -221,8 +221,8 @@ The one exception is the way out: a command scoped to `pkg` itself
 one of the unreadable names, and its plan is refused, `--force` or not, if it
 would install, upgrade or remove any of them, or if anything in `pkg`'s own
 runtime closure is one of them -- holding it would let `pkg` move without what
-it runs on. The producer keeps that from happening (see "Relation to
-`min_pkg`").
+it runs on. The producer keeps that from happening (see the self-upgrade
+constraint under "A floor on pkg: `min_pkg`").
 
 The stop rule reads the configured repos, never the local pins in front of
 them: a name held by a pin in pkg-pins.d(5) whose repo build is unreadable
@@ -273,8 +273,9 @@ root's binaries without entering it.
 **A bare `pkg upgrade` upgrades `pkg` first when it cannot do the upgrade
 itself.** A new `pkg` release is otherwise nothing special: it moves with
 everything else, in one transaction, under the binary check above. But while
-the chain publishes a name this `pkg` cannot read, and pins a `pkg` build
-other than the installed one, a bare `pkg upgrade` on the live system first
+the chain publishes a name this `pkg` cannot read, or states a floor above it
+(`min_pkg`, below), and pins a `pkg` build other than the installed one that
+can do the upgrade, a bare `pkg upgrade` on the live system first
 runs the scoped self-upgrade above as a transaction of its own, closure
 convergence and binary check included. Once that has committed and the new
 binary has run, the process replaces itself (`execve`) with the new
@@ -284,8 +285,7 @@ that reads it is published. Doing this on every `pkg` release would cost a
 second transaction and a re-exec for nothing: the old `pkg` reads the chain
 and plans the upgrade correctly. A client rule that changed with no format
 change (the 2026-10-13 glibc locale expansion) is the one case the client
-cannot see for itself; the repo will say it with `min_pkg` (see "Relation
-to `min_pkg`").
+cannot see for itself; the repo says it with `min_pkg`.
 
 - **Once per command.** The new process runs with `PKG_UPGRADED_FROM` set to
   the version-release it replaced, says so, and never upgrades `pkg` first
@@ -358,19 +358,56 @@ To retire every schema below N:
 The precondition makes retirement safe for the fleet: by the time a client
 refuses schema N-1 from a repo, no repo pins one.
 
-## Relation to `min_pkg`
+## A floor on pkg: `min_pkg`
 
-With this contract a format change needs no `min_pkg` key: a client that meets a
-manifest above its `SCHEMA` knows by itself that it must upgrade `pkg` first. A
-repo-level `min_pkg` stays useful only for client *behaviour* that changes with
+With this contract a format change needs no floor: a client that meets a
+manifest above its `SCHEMA` knows by itself that it must upgrade `pkg` first.
+What it cannot know is that a newer `pkg` plans the upgrade differently with
 no format change -- the 2026-10-13 glibc locale expansion, where pkg 0.0.84's
 new rule had to be installed before glibc 2.44-9 was published. The old `pkg`
-reads every manifest of such a roll, so nothing tells it that it would plan
-the upgrade wrongly; a bare upgrade goes `pkg` first only for a schema it
-cannot read. A `min_pkg` in the pins file, below which a client upgrades
-`pkg` first or stops, is how the repo says it. It is a later change; until
-then such a rule still ships a roll ahead (see
-[manifest-schema-register.md](manifest-schema-register.md)).
+reads every manifest of such a roll, and nothing tells it that it would plan
+the upgrade wrongly. So the repo says it, in its pins file (`pins.json` and
+`provisional_pins.json`):
+
+```json
+"min_pkg": "1.1.0"
+```
+
+- **The value is `x.y.z`**, three dot-separated decimal integers with no
+  leading zeros, and no release. By convention `z` is `0`: a `pkg` release
+  that changes how an upgrade is planned is a minor release, and the floor
+  names it.
+- **Missing means no floor**, and everything works as it does today. Most
+  rolls never carry one. Only the repos that publish a floor count, and the
+  chain's floor is the highest of them; a repo without one (a third-party
+  repo, a local directory) changes nothing.
+- **Malformed is refused.** A `min_pkg` that is present but not a string of
+  that form fails the chain build, naming the repo. The file is signed, so
+  only a producer bug writes one, and ignoring it would bring back the
+  wrong-rules upgrade the key exists to prevent.
+- **It is compared with the running `pkg`'s own version**, the release it
+  was built from (`pkg --version`), by its first three components: a
+  development build `1.0.6-12-g1a2b3c4` counts as `1.0.6`. A version that does
+  not parse counts as below every floor.
+
+Below the floor the client acts exactly as for a name it cannot read: the
+floor is the stop rule's second reason. Every command that plans from the
+chain refuses, naming the floor, this `pkg`'s version and the repos stating
+it, and changes nothing; a command scoped to `pkg` is the way out. A bare
+`pkg upgrade` upgrades `pkg` first (above) when the chain pins a `pkg` at or
+above the floor, and otherwise refuses: no `pkg` that meets it is published
+yet. `check-update` lists only `pkg`, or fails the same way. Every command
+reading the chain says it once:
+
+    needs pkg 1.1.0 or later (this is 1.0.6) [Sandcastle-Common] -- run: sudo pkg upgrade pkg
+
+The key is additive, so a client older than the one that reads it ignores it
+and plans as before: a floor only binds clients that carry this rule, which
+is why it shipped in a client release before any repo publishes one. The
+producer side (the registry states the floor, the pin reconcile publishes
+it) is a later change. With it, a planning-rule change and the repo change
+that relies on it can ship in one roll; until then the rule still ships a
+roll ahead (see [manifest-schema-register.md](manifest-schema-register.md)).
 
 The self-upgrade path has one constraint this contract creates: **`pkg` and its
 dependency closure must stay readable by the previous `SCHEMA`** in the roll

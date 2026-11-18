@@ -244,7 +244,9 @@ and `check-update` answers accordingly, in both tiers. It prints
 
 and lists `pkg` as the one update (exit 100). When the newest `pkg` is the one
 installed, nothing can be applied, and it fails with the same message `pkg
-upgrade` gives (exit 1). See *docs/design/manifest-schema.md*.
+upgrade` gives (exit 1). A repository that requires a newer `pkg` than this
+one (`min_pkg`; see pkg-upgrade(1)) is answered the same way. See
+*docs/design/manifest-schema.md*.
 
 # SEE ALSO
 

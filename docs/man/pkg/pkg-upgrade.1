@@ -144,6 +144,23 @@ Then run the upgrade again\. A bare \f[CR]pkg upgrade\f[R] does that by itself
 when a newer \f[CR]pkg\f[R] is published (see UPGRADING PKG ITSELF), so the stop
 only holds while none is\. See \f[I]docs/design/manifest\-schema\.md\f[R]\.
 .TP
+\f[B]\f[B]A repository can require a newer pkg\.\f[B]\f[R]
+A repository's pins file can name the oldest \f[CR]pkg\f[R] that may plan an
+upgrade from it, as \f[CR]"min_pkg": "x\.y\.z"\f[R]\. It does that when a newer \f[CR]pkg\f[R]
+plans upgrades differently, so an older one would get them wrong even
+though it can read every package\. Below that version, \f[CR]pkg upgrade\f[R]
+stops exactly as for a newer schema, and says so:
+.RS
+.PP
+.nf
+needs pkg 1\.1\.0 or later (this is 1\.0\.6) [Sandcastle\-Common] \-\- run: sudo pkg upgrade pkg
+.fi
+.RE
+.IP
+A bare \f[CR]pkg upgrade\f[R] upgrades \f[CR]pkg\f[R] first when one at or above that
+version is published (see UPGRADING PKG ITSELF)\. A repository that
+names no \f[CR]min_pkg\f[R] sets no floor\.
+.TP
 \f[B]\f[B]A name a local pin holds stays at its pin\.\f[B]\f[R]
 Pins in pkg\-pins\.d(5) sit above every repository\. The upgrade leaves the
 name where it is and tells you, with both builds and the pins file:
@@ -193,7 +210,8 @@ composing\.
 A new \f[CR]pkg\f[R] release normally moves with everything else, in the same
 transaction\. A bare \f[CR]pkg upgrade\f[R] upgrades \f[CR]pkg\f[R] first, on its own, only when
 it has to: when the repositories publish a package in a manifest schema this
-\f[CR]pkg\f[R] can't read (the stop rule above), and pin a newer \f[CR]pkg\f[R]\. Once the new
+\f[CR]pkg\f[R] can't read, or require a newer \f[CR]pkg\f[R] than this one (both above), and
+pin a \f[CR]pkg\f[R] that can do the upgrade\. Once the new
 \f[CR]pkg\f[R] has been installed and has run, the command restarts as the new binary
 with the same arguments, and the new \f[CR]pkg\f[R] upgrades everything else:
 .RS
