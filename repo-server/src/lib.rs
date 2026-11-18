@@ -1941,6 +1941,7 @@ fn sync_resolve_index(
     current: &BTreeMap<String, TargetFile>,
     previous_current: &BTreeMap<String, String>,
     derive: fn(&Manifest) -> u32,
+    floor: FloorFn,
     index_v1: bool,
 ) -> Result<(), Error> {
     let entries = build_resolve_index(root, current, previous_current);
@@ -1961,7 +1962,17 @@ fn sync_resolve_index(
         }
     }
     write_pinned(root, targets, RESOLVE_INDEX_V2_FILE, &v2)?;
-    annotate_pin_schemas(root, targets, &pin_schemas(&entries, derive))
+    annotate_pin_file(root, targets, &pin_schemas(&entries, derive), floor(&entries))
+}
+
+/// Derives a repo's floor on pkg from its current manifests:
+/// [`derive_floor`] outside tests.
+type FloorFn = fn(&[Manifest]) -> Option<pkg_format::floor::Version>;
+
+/// The floor the client-rule table derives for `entries`
+/// (docs/design/manifest-schema-register.md, "Deriving the floor").
+fn derive_floor(entries: &[Manifest]) -> Option<pkg_format::floor::Version> {
+    pkg_format::floor::derive(&pkg_format::floor::Content { manifests: entries })
 }
 
 /// Each name whose current manifests derive above schema 1, with the highest
@@ -1979,12 +1990,20 @@ fn pin_schemas(entries: &[Manifest], derive: fn(&Manifest) -> u32) -> BTreeMap<S
 }
 
 /// Record `schemas` as a `"schema"` key on each named pin in
-/// [`PROVISIONAL_PINS_FILE`], and drop it from every other pin. A client's
+/// [`PROVISIONAL_PINS_FILE`], and drop it from every other pin; and `floor` as
+/// the file's top-level `"min_pkg"`, dropped when there is none. A client's
 /// cheap tier reads only the pin file, so this is how it learns a name needs a
-/// newer pkg without fetching the index. A repo where everything is schema 1
-/// carries no such key, so its pin file is byte-identical to before; the file
-/// is rewritten and re-pinned only when a key actually changes.
-fn annotate_pin_schemas(root: &Path, targets: &mut Targets, schemas: &BTreeMap<String, u32>) -> Result<(), Error> {
+/// newer pkg without fetching the index, and every client learns the oldest
+/// pkg that may plan from this repo. A repo where everything is schema 1 and
+/// nothing relies on a client-rule change carries neither, so its pin file is
+/// byte-identical to before; the file is rewritten and re-pinned only when a
+/// key actually changes.
+fn annotate_pin_file(
+    root: &Path,
+    targets: &mut Targets,
+    schemas: &BTreeMap<String, u32>,
+    floor: Option<pkg_format::floor::Version>,
+) -> Result<(), Error> {
     let path = root.join(PROVISIONAL_PINS_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -2008,6 +2027,15 @@ fn annotate_pin_schemas(root: &Path, targets: &mut Targets, schemas: &BTreeMap<S
                 None => entry.remove("schema"),
             };
         }
+    }
+    let top = doc.as_object_mut().ok_or_else(|| malformed("not a JSON object".into()))?;
+    let want = floor.map(|f| serde_json::Value::from(f.to_string()));
+    if top.get("min_pkg") != want.as_ref() {
+        changed = true;
+        match want {
+            Some(v) => top.insert("min_pkg".to_string(), v),
+            None => top.remove("min_pkg"),
+        };
     }
     if !changed {
         return Ok(());
@@ -2089,7 +2117,7 @@ fn commit_targets(
     targets.version += 1;
     targets.expires = expiry.metadata.clone();
     sync_current_index(root, &mut targets, current)?;
-    sync_resolve_index(root, &mut targets, current, previous_current, pkg_format::schema_of, index_v1)?;
+    sync_resolve_index(root, &mut targets, current, previous_current, pkg_format::schema_of, derive_floor, index_v1)?;
     let signed_targets = signer.sign_role(targets).map_err(Error::tuf)?;
     let targets_bytes = signed_targets.to_json_bytes().map_err(Error::tuf)?;
     repo_layout::atomic_write(&targets_path, &targets_bytes).map_err(|source| Error::Io {
@@ -2889,19 +2917,25 @@ mod tests {
     }
 
     fn published() -> (tempfile::TempDir, Repo) {
+        published_as(&[("a", "bin"), ("b", "bin")])
+    }
+
+    /// A repo rolled once with each `(name, subpkg)` at 1-1, all pinned.
+    fn published_as(ids: &[(&str, &str)]) -> (tempfile::TempDir, Repo) {
         let tmp = tempfile::tempdir().unwrap();
         let mut items = Vec::new();
         let mut pins = PinSet::default();
-        for name in ["a", "b"] {
-            let payload = tmp.path().join(format!("{name}.payload"));
-            std::fs::write(&payload, name).unwrap();
+        for &(name, subpkg) in ids {
+            let payload = tmp.path().join(format!("{name}.{}.payload", subpkg.replace('/', "_")));
+            let body = format!("{name}/{subpkg}");
+            std::fs::write(&payload, &body).unwrap();
             let m = pkg_format::parse(
                 format!(
-                    "[package]\narch = \"x86_64\"\nname = \"{name}\"\nrelease = 1\nsubpkg = \"bin\"\nversion = \"1\"\n\n\
+                    "[package]\narch = \"x86_64\"\nname = \"{name}\"\nrelease = 1\nsubpkg = \"{subpkg}\"\nversion = \"1\"\n\n\
                      [payload]\nalgorithm = \"tar.zst\"\nsha256 = \"{}\"\nsize = 1\n\n\
                      [license]\nspdx = \"MIT\"\n\n\
                      [signature]\nalgorithm = \"ed25519\"\npublic_key = \"{}\"\nvalue = \"{}\"\n",
-                    sha256_hex(name.as_bytes()),
+                    sha256_hex(body.as_bytes()),
                     "00".repeat(32),
                     "00".repeat(64)
                 )
@@ -2910,11 +2944,11 @@ mod tests {
             .unwrap();
             items.push(PublishItem {
                 name: name.into(),
-                subpkg: "bin".into(),
+                subpkg: subpkg.into(),
                 version: "1".into(),
                 release: 1,
                 arch: "x86_64".into(),
-                claimed_sha256: sha256_hex(name.as_bytes()),
+                claimed_sha256: sha256_hex(body.as_bytes()),
                 manifest_bytes: pkg_format::canonical_bytes(&m),
                 payload_path: payload,
             });
@@ -2953,7 +2987,7 @@ mod tests {
         let current = load_current(root, &targets).unwrap();
         let previous = current_hashes(&current);
 
-        let err = sync_resolve_index(root, &mut targets, &current, &previous, |_| 2, true).unwrap_err();
+        let err = sync_resolve_index(root, &mut targets, &current, &previous, |_| 2, derive_floor, true).unwrap_err();
         assert!(err.to_string().contains("retire v1 first"), "{err}");
         assert_eq!(targets.targets[RESOLVE_INDEX_FILE], before, "v1 still pinned at its bytes");
         assert!(root.join(RESOLVE_INDEX_FILE).exists());
@@ -2969,7 +3003,7 @@ mod tests {
         let previous = current_hashes(&current);
 
         for derive in [pkg_format::schema_of as fn(&Manifest) -> u32, |_| 2] {
-            sync_resolve_index(root, &mut targets, &current, &previous, derive, false).unwrap();
+            sync_resolve_index(root, &mut targets, &current, &previous, derive, derive_floor, false).unwrap();
             assert!(!targets.targets.contains_key(RESOLVE_INDEX_FILE), "v1 unpinned");
             assert!(!root.join(RESOLVE_INDEX_FILE).exists(), "and its file gone");
             let v2 = std::fs::read(root.join(RESOLVE_INDEX_V2_FILE)).unwrap();
@@ -3011,7 +3045,7 @@ mod tests {
         let current = load_current(root, &targets).unwrap();
         let previous = current_hashes(&current);
 
-        sync_resolve_index(root, &mut targets, &current, &previous, |m| if m.package.name == "b" { 3 } else { 1 }, false)
+        sync_resolve_index(root, &mut targets, &current, &previous, |m| if m.package.name == "b" { 3 } else { 1 }, derive_floor, false)
             .unwrap();
         let bytes = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
         let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -3020,7 +3054,47 @@ mod tests {
         assert_eq!(doc["pins"]["b"]["version"], "1", "the pin itself is untouched");
         assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&bytes));
 
-        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of, false).unwrap();
+        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of, derive_floor, false).unwrap();
+        assert_eq!(std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap(), original);
+        assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&original));
+    }
+
+    // Through a real roll and the real table: a locale subpkg relies on the
+    // 0.0.84 expansion rule, and a repo publishing none states no floor.
+    #[test]
+    fn a_roll_writes_the_floor_its_content_derives() {
+        let floor_of = |repo: &Repo| {
+            let bytes = std::fs::read(repo.root().join(PROVISIONAL_PINS_FILE)).unwrap();
+            let targets: Targets = read_signed(&repo.root().join("metadata/targets.json")).unwrap();
+            assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&bytes), "signed at its bytes");
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap().get("min_pkg").cloned()
+        };
+        let (_tmp, plain) = published();
+        assert_eq!(floor_of(&plain), None, "nothing relies on a client-rule change");
+        let (_tmp, locales) = published_as(&[("a", "bin"), ("glibc", "lib"), ("glibc", "locale/af")]);
+        assert_eq!(floor_of(&locales), Some(serde_json::json!("0.0.84")));
+    }
+
+    // The floor is derived afresh each roll: it comes and goes with the
+    // content, and a repo without one is the bytes it always was.
+    #[test]
+    fn the_floor_follows_the_content_and_leaves_no_trace() {
+        let (_tmp, repo) = published();
+        let root = repo.root();
+        let original = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
+        let mut targets: Targets = read_signed(&root.join("metadata/targets.json")).unwrap();
+        let current = load_current(root, &targets).unwrap();
+        let previous = current_hashes(&current);
+
+        let raised: FloorFn = |_| Some(pkg_format::floor::Version(1, 1, 0));
+        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of, raised, false).unwrap();
+        let bytes = std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["min_pkg"], "1.1.0");
+        assert_eq!(doc["pins"]["a"]["version"], "1", "the pins are untouched");
+        assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&bytes));
+
+        sync_resolve_index(root, &mut targets, &current, &previous, pkg_format::schema_of, derive_floor, false).unwrap();
         assert_eq!(std::fs::read(root.join(PROVISIONAL_PINS_FILE)).unwrap(), original);
         assert_eq!(targets.targets[PROVISIONAL_PINS_FILE].hashes["sha256"], sha256_hex(&original));
     }

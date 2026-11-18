@@ -296,7 +296,11 @@ identity fields; there is no `ArtifactRef` in `repo-layout`.
   a v2 stub is reported as `unreadable`, not missing. The same roll
   records `"schema": N` on each pin in `provisional_pins.json` whose
   current manifests derive above schema 1, and removes it from every
-  other pin; the file is rewritten only when that changes it.
+  other pin, and records the floor those manifests derive from the
+  client-rule table (`pkg_format::floor::derive`) as the file's
+  top-level `"min_pkg"`, removing it when they derive none
+  (`design/manifest-schema-register.md`, "Deriving the floor"); the
+  file is rewritten only when that changes it.
 - **Consistent snapshots.** `timestamp.json` is the only file
   rewritten in place. Snapshot and targets are written as
   `<V>.snapshot.json` / `<V>.targets.json`, every `metadata/` target
