@@ -266,7 +266,7 @@ impl Default for GuestConfig {
             dhcp: true,
             esp_label: "ESP".into(),
             boot_timeout: DEFAULT_BOOT_TIMEOUT,
-            boot_extra: 3,
+            boot_extra: 1,
             seed_boot_entries: true,
             root: RootShape::WritableExt4,
             initrd: Initrd::None,

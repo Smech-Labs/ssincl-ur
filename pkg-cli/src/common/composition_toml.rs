@@ -217,7 +217,7 @@ impl Default for GuestTable {
             root_shell: "/bin/bash".into(),
             dhcp: true,
             boot_timeout: 2,
-            boot_extra: 3,
+            boot_extra: 1,
             seed_boot_entries: true,
         }
     }
