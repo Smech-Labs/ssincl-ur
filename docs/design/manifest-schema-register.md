@@ -194,11 +194,31 @@ practice it only rises.
 
 **A floor needs a pkg that meets it.** A repo whose floor is above every `pkg`
 its consumers can install stops them all ("no pkg 1.1.0 or later is published
-yet"). So the floor is gated where the topology is known: promotion refuses a
-roll whose derived floor is above the `pkg` the same roll leaves pinned in
-the stream. The pkg carrying the change ships in the roll that first relies on
-it, or before -- never after. This is the counterpart of the gate keeping
-`pkg`'s own closure readable at the previous schema.
+yet"). So the floor is gated where the topology is known: the dispatcher's
+pins roll, the one place every pointer advance goes through, never lets a
+roll raise a repo's floor above the `pkg` its stream pins.
+
+- **The ceiling** is the highest `pkg` pinned across the rolling repo's stream
+  (the repo alone, when it is in none), taking the rolling repo's own pins as
+  this roll leaves them, so a roll that advances `pkg` itself counts the new
+  one. No `pkg` pinned anywhere is no ceiling: only a floor already published
+  stands.
+- **The allowance** is the ceiling or the floor the repo already states,
+  whichever is higher. A floor the repo already publishes is not made worse by
+  rolling, so it never freezes the repo.
+- **Each name the roll advances** is derived on its own, from the manifests of
+  its new N-V-R. A name whose floor is above the allowance is held at the
+  N-V-R it had (or left out, when it had none), and the roll goes on with the
+  rest; the dispatcher logs the hold, naming the floor and the ceiling. The
+  build stays in the archive, so nothing is rebuilt.
+- **A hold lifts by itself.** Once the stream pins a `pkg` at or above the
+  floor, the next reconcile advances the held name to the N-V-R its registry
+  pins, the way it carries any archived re-pin forward.
+
+The pkg carrying the change ships in the roll that first relies on it, or
+before -- never after; shipping it after only delays the relying content.
+This is the counterpart of the gate keeping `pkg`'s own closure readable at
+the previous schema.
 
 ### The rules
 
@@ -262,8 +282,8 @@ it, or before -- never after. This is the counterpart of the gate keeping
    and a test that content relying on the change derives the floor and
    content that does not derives none.
 3. Tag that minor release; ship it. The roll that first publishes content
-   relying on the change derives the floor, and promotion refuses it unless
-   the stream pins a pkg at or above it.
+   relying on the change derives the floor, and the pins roll holds that
+   content back until the stream pins a pkg at or above it.
 
 ## Producer changes (neither)
 

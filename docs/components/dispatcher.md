@@ -311,6 +311,11 @@ dispatch reconcile-pins [--check | --dry-run]
     keys. --check (alias --dry-run) is read-only: prints each drifted
     repo's `observed -> desired` names and exits non-zero on any
     drift.
+    Neither this pass nor a build's own roll advances a name whose new
+    build derives a floor on pkg above the pkg its stream pins: the
+    name is held, logged, and advanced by a later pass once the stream
+    pins a pkg that meets it (docs/design/manifest-schema-register.md,
+    "A floor needs a pkg that meets it").
 
 dispatch version          (also -V, --version)
     Print the crate version. Used by clients to discover the daemon
