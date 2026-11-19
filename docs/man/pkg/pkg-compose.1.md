@@ -259,6 +259,20 @@ exits nonzero. An image *file* with a baked account in it would be a shared
 credential in a published artifact, which is why this only works onto a device.
 See *docs/design/bootable-images.md*.
 
+## Encrypting the installed root
+
+`[disk].encrypt_root = "luks2"` puts a writable root inside a LUKS2 volume. It
+needs `--target`, `[disk].initrd = "dracut"` and a `[guest]` table, and the
+closure must carry `systemd-cryptsetup`. An image file is refused, since every
+copy of it would share the key.
+
+The passphrase is read from standard input, to end of file, before anything is
+fetched or written. It is never prompted for: a terminal on standard input is
+refused, and so is an empty one, more than 512 bytes, or a NUL, carriage return
+or newline anywhere in it. Pipe it in without a trailing newline (`printf %s`).
+No option or environment variable carries it, and it appears in no output. A
+`--dry-run` reads nothing. The installed system asks for it at boot.
+
 ## Where does it write?
 
 Without `--output`, the artifact lands beside the descriptor as

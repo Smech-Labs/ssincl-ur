@@ -296,7 +296,7 @@ A descriptor with `[disk] encrypt_root = "luks2"` (`docs/design/images.md`) make
 - **Refused, never guessed.** A tty on stdin is refused (no prompting: a compose runs unattended, and a prompt would hang a caller with no terminal); so are an empty read, more than 512 bytes, and any NUL, CR or LF byte. A trailing newline is refused rather than stripped: cryptsetup's `--key-file=-` keeps it, nobody can type it at the boot prompt, and the disk would never unlock. A failed read touches nothing.
 - **Never in argv, the environment, a file or output.** No flag or variable carries a passphrase, and none is accepted. It is never logged at any `-v` level, never in `--json`, never in an error message, and never in the staged tree.
 - **Held only as a secret.** Read straight into compose-disk's `Passphrase`, a fixed-size buffer wiped on drop with no `Clone`, `Display` or serde and a `Debug` that prints nothing, and handed over as `RootEncryption`. It is not mlocked: compose-disk forbids unsafe code, and the live medium swaps to no disk. The process sets `PR_SET_DUMPABLE` to 0 before reading, so no core dump carries it.
-- **Without `encrypt_root`, stdin is untouched.** A plain compose never reads it, and `encrypt_root` with `--output` is refused before reading.
+- **Without `encrypt_root`, stdin is untouched.** A plain compose never reads it, and `encrypt_root` with `--output` is refused before reading. A `--dry-run` writes nothing, so it reads no passphrase either.
 
 ## Key invariants
 
