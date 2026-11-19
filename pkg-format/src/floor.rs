@@ -38,8 +38,10 @@ impl Version {
     }
 
     /// The first three components of a release, build or package version:
-    /// `1.0.6`, `1.0.6-12-g1a2b3c4` and `1.0.6+dirty` all give 1.0.6.
+    /// `1.0.6`, `v1.0.6`, `1.0.6-12-g1a2b3c4` and `1.0.6+dirty` all give
+    /// 1.0.6. A leading `v` is a tag spelling the version stamp allows.
     pub fn parse_leading(s: &str) -> Option<Self> {
+        let s = s.strip_prefix('v').unwrap_or(s);
         Self::parse_floor(s.split(['-', '+', '~']).next()?)
     }
 }
@@ -178,6 +180,10 @@ mod tests {
         assert_eq!(Version::parse_leading("1.0.6"), Some(Version(1, 0, 6)));
         assert_eq!(Version::parse_leading("1.0.6-12-g1a2b3c4"), Some(Version(1, 0, 6)));
         assert_eq!(Version::parse_leading("1.0.6+dirty"), Some(Version(1, 0, 6)));
+        assert_eq!(Version::parse_leading("v1.0.6"), Some(Version(1, 0, 6)));
+        assert_eq!(Version::parse_leading("v1.0.6-3-gabc-dirty"), Some(Version(1, 0, 6)));
+        assert_eq!(Version::parse_leading("vv1.0.6"), None);
+        assert_eq!(Version::parse_floor("v1.1.0"), None, "a floor is written bare");
         assert_eq!(Version::parse_leading("g1a2b3c4"), None);
         assert!(Version(1, 0, 10) > Version(1, 0, 9), "numeric, not lexical");
         assert!(Version(1, 1, 0) > Version(1, 0, 99));
