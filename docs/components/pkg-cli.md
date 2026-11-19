@@ -288,6 +288,16 @@ Both caches save round trips and parsing, never verification.
 
 Artifact builds (`compose`, `bundle create`) read the repo's current set through the pin tiers and never walk `pkgs/`: the walk indexes everything ever published, and once put `coreutils/lib 9.7` beside `coreutils/bin 9.11` in an image, which then fought its own first update. A pointerless repo holding one name at several N-V-Rs is refused by name, not resolved by picking a maximum.
 
+## Encrypted installs: the passphrase on stdin
+
+A descriptor with `[disk] encrypt_root = "luks2"` (`docs/design/images.md`) makes `pkg compose --target <device>` read the volume passphrase from stdin. The contract, which live-install's privileged path is built on:
+
+- **Read once, first.** stdin is read to EOF right after the descriptor is parsed and checked, before any repo fetch, download or write to the target, and fd 0 is then reopened on `/dev/null`. Nothing in pkg reads it again, so a pipe filled once by the caller is consumed exactly once and a second reader gets EOF.
+- **Refused, never guessed.** A tty on stdin is refused (no prompting: a compose runs unattended, and a prompt would hang a caller with no terminal); so are an empty read, more than 512 bytes, and any NUL, CR or LF byte. A trailing newline is refused rather than stripped: cryptsetup's `--key-file=-` keeps it, nobody can type it at the boot prompt, and the disk would never unlock. A failed read touches nothing.
+- **Never in argv, the environment, a file or output.** No flag or variable carries a passphrase, and none is accepted. It is never logged at any `-v` level, never in `--json`, never in an error message, and never in the staged tree.
+- **Held only as a secret.** One zeroize-on-drop, mlocked buffer with no `Debug`, `Display` or serde, handed to compose-disk as `RootEncryption`; the process sets `PR_SET_DUMPABLE` to 0 before reading, so no core dump carries it.
+- **Without `encrypt_root`, stdin is untouched.** A plain compose never reads it, and `encrypt_root` with `--output` is refused before reading.
+
 ## Key invariants
 
 - The CLI is thin. Significant logic lives in libraries; the CLI orchestrates and presents.

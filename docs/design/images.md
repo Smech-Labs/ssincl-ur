@@ -146,6 +146,7 @@ esp_mib          = 512               # holds the kernel, bootloader, BLS entries
 firmware         = "uefi"            # uefi | bios | hybrid
 bootloader       = "systemd-boot"    # systemd-boot | grub
 filesystem_root  = "ext4"            # ext4 | xfs | btrfs | erofs
+encrypt_root     = "luks2"           # optional; --target only, passphrase on stdin
 overlay_size_mib = 256
 esp_label        = "ESP"
 root_label       = "ur-root"
@@ -249,6 +250,15 @@ is no artifact to verify. So `pkg compose --target <device>` accepts all four,
 and a composition producing a file accepts only `ext4` and `erofs`.
 compose-disk enforces this, so a descriptor cannot opt out of it. Closing the
 gap for real needs upstream work in xfsprogs and btrfs-progs.
+
+`encrypt_root = "luks2"` puts a writable root inside a LUKS2 volume. It is
+for `--target` only: every copy of a published image would share one key, so
+an encrypted image file protects nothing, and compose-disk refuses it, along
+with an erofs root and a guest without `initrd = "dracut"`. The descriptor
+names only the scheme; the passphrase is never in it and reaches `pkg
+compose` on stdin (`docs/components/pkg-cli.md`, "Encrypted installs").
+Absent means no encryption. See `docs/components/compose-disk.md`, "An
+encrypted root is for an install only".
 
 `esp_mib` is sized independently of the disk because the ESP carries the
 kernel -- 16 MiB of it -- alongside the bootloader and the BLS entries.
