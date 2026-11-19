@@ -224,4 +224,17 @@ mod tests {
         assert_eq!(newest(Rule::SubpkgExpansion).unwrap().since, Version(0, 0, 84));
         assert!(highest_since() >= Version(0, 0, 84));
     }
+
+    #[test]
+    fn the_release_targets_can_read_every_since_from_this_file() {
+        let src = include_str!("floor.rs");
+        let table = &src[src.find("pub const CHANGES").unwrap()..src.find("pub fn derive(").unwrap()];
+        let written: Vec<Version> = table
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("since: Version(")?.strip_suffix("),").map(str::to_owned))
+            .map(|v| Version::parse_floor(&v.replace(", ", ".")).expect("since: Version(x, y, z),"))
+            .collect();
+        let rows: Vec<Version> = CHANGES.iter().map(|c| c.since).collect();
+        assert_eq!(written, rows, "the Makefile greps `since: Version(x, y, z)` from CHANGES");
+    }
 }

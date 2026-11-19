@@ -1406,6 +1406,13 @@ fi
 if [ -n "$$last" ] && [ "$$(printf '%s\n' "$$last" "$$new" | sort -V | tail -1)" != "$$new" ]; then
     echo "NEW=$$new is not newer than $$last" >&2; exit 1
 fi
+floor="$$(grep -oE 'since: Version\([0-9]+, [0-9]+, [0-9]+\)' pkg-format/src/floor.rs \
+    | grep -oE '[0-9]+, [0-9]+, [0-9]+' | tr -d ' ' | tr , . | sort -V | tail -1)"
+if [ -n "$$floor" ] && [ "$$(printf '%s\n' "$$floor" "$$new" | sort -V | tail -1)" != "$$new" ]; then
+    echo "NEW=$$new is below $$floor, the newest release in the client-rule table" >&2
+    echo "(pkg-format/src/floor.rs); a release carrying a change is tagged at its since" >&2
+    exit 1
+fi
 git diff --quiet && git diff --cached --quiet \
     || { echo "working tree is dirty; commit first" >&2; exit 1; }
 endef

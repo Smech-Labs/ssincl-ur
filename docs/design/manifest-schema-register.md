@@ -169,9 +169,12 @@ commit that edits `NON_RUNTIME` or the trigger ruleset without adding a row
 fails its own test run. The fix is the row, written next to the code being
 edited, with `since` set to the next minor release.
 
-**`since` must be a release that exists.** The tag target refuses a
-version below the highest `since` in the table, so a release carrying a
-change is never tagged below the floor its content will derive. A row is
+**`since` must be a release that exists.** `make bump` and `make tag`
+refuse a version below the highest `since` in the table, so a release
+carrying a change is never tagged below the floor its content will derive.
+They read it from `pkg-format/src/floor.rs` without building anything; a
+pkg-format test keeps each row's `since: Version(x, y, z),` in the form they
+read. A row is
 written with the next minor version before that version is tagged, which
 is exactly what makes the bump a minor one.
 
