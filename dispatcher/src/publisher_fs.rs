@@ -406,11 +406,24 @@ impl StageRepoPublisher for FilesystemPublisher {
         // failure as an empty archive would write a pointer carrying only this
         // roll's own names and drop every other one. Write nothing instead and
         // leave the good pointer standing, the way the recompute did.
-        let Ok(built) = crate::pin_reconcile::built_nvrs(root) else {
+        let Ok(archive) = crate::pin_reconcile::load_archive(root) else {
             return Ok(());
         };
         let observed = crate::pin_reconcile::observed_pins(root);
-        let pins = crate::pin_reconcile::advance_pins(&observed, published, registry, &built);
+        let pins = crate::pin_reconcile::advance_pins(&observed, published, registry, &archive.built);
+        // No roll raises the floor above the pkg the stream pins; the build
+        // stays archived and a later reconcile advances it once pkg has.
+        let stream = self.streams.get(stage_repo.as_str());
+        let stream_roots = self
+            .roots
+            .iter()
+            .filter(|(name, _)| stream.is_some() && self.streams.get(*name) == stream)
+            .map(|(_, r)| r.as_path());
+        let ceiling = crate::pin_reconcile::floor_ceiling(root, &pins, stream_roots);
+        let (pins, holds) = crate::pin_reconcile::hold_floor(root, &archive, &observed, pins, ceiling);
+        for h in holds {
+            eprintln!("publish: {}: {h}", stage_repo.as_str());
+        }
         if pins.is_empty() {
             return Ok(());
         }

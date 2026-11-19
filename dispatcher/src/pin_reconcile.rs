@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use autobuilder_api::StageRepoName;
+use pkg_format::floor::Version as PkgVersion;
 
 use crate::Error;
 use crate::config::Config;
@@ -269,12 +270,21 @@ pub(crate) fn desired_pointer(
     stage_root: &Path,
 ) -> Result<PinMap, Error> {
     let reg = desired_registry_pins(cfg, registry)?;
-    Ok(advance_pins(
-        &observed_pins(stage_root),
-        &PinMap::new(),
-        &reg,
-        &built_nvrs(stage_root)?,
-    ))
+    let archive = load_archive(stage_root)?;
+    let observed = observed_pins(stage_root);
+    let pins = advance_pins(&observed, &PinMap::new(), &reg, &archive.built);
+    let stream = cfg.stage_repos.iter().find(|r| r.root == stage_root).and_then(|r| r.stream.as_deref());
+    let stream_roots = cfg
+        .stage_repos
+        .iter()
+        .filter(|r| stream.is_some() && r.stream.as_deref() == stream)
+        .map(|r| r.root.as_path());
+    let ceiling = floor_ceiling(stage_root, &pins, stream_roots);
+    let (pins, holds) = hold_floor(stage_root, &archive, &observed, pins, ceiling);
+    for h in holds {
+        eprintln!("pin-reconcile: {}: {h}", stage_root.display());
+    }
+    Ok(pins)
 }
 
 /// The pointer a roll should advertise: the repo's existing pointer merged
@@ -342,8 +352,23 @@ pub(crate) fn advance_pins(
 ///   - present but unreadable / unparseable -> `Err` -- the caller must NOT
 ///     treat this as "nothing built" and clear a good pointer.
 ///   - readable -> `Ok(set)`.
+#[cfg(test)]
 pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
-    let mut out: BuiltSet = BTreeMap::new();
+    Ok(load_archive(stage_root)?.built)
+}
+
+/// A repo's archive, read once per roll: what it has built, and where each
+/// build's `pkg-meta` targets are.
+#[derive(Debug, Default)]
+pub(crate) struct Archive {
+    pub(crate) built: BuiltSet,
+    /// `(name, version, release)` -> its `pkgs/.../pkg-meta` target keys.
+    metas: BTreeMap<(String, String, u32), Vec<String>>,
+}
+
+/// [`built_nvrs`], keeping the target keys for [`hold_floor`].
+pub(crate) fn load_archive(stage_root: &Path) -> Result<Archive, Error> {
+    let mut out = Archive::default();
     let path = stage_root.join(repo_server::ARCHIVE_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -367,11 +392,101 @@ pub(crate) fn built_nvrs(stage_root: &Path) -> Result<BuiltSet, Error> {
         }
         if let Some(t) = repo_layout::parse_pkgs_target_key(key) {
             if let Ok(rel) = t.release.parse::<u32>() {
-                out.entry(t.name).or_default().insert((t.version, rel));
+                out.built.entry(t.name.clone()).or_default().insert((t.version.clone(), rel));
+                out.metas.entry((t.name, t.version, rel)).or_default().push(key.clone());
             }
         }
     }
     Ok(out)
+}
+
+/// A name a roll would have advanced but held back, because its new build
+/// derives a floor on pkg above what the stream's pkg meets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FloorHold {
+    pub(crate) name: String,
+    pub(crate) wanted: (String, u32),
+    pub(crate) floor: PkgVersion,
+    pub(crate) ceiling: Option<PkgVersion>,
+}
+
+impl std::fmt::Display for FloorHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (v, r) = &self.wanted;
+        let ceiling = self.ceiling.map_or_else(|| "no pkg".to_string(), |c| format!("pkg {c}"));
+        write!(
+            f,
+            "holding {} back from {v}-{r}: it needs pkg {} or later and the stream pins {ceiling}",
+            self.name, self.floor
+        )
+    }
+}
+
+/// The highest `pkg` pinned across `stream_roots` (the rolling repo and every
+/// other repo in its stream), reading the rolling repo's pins as this roll
+/// leaves them. `None` when none pins a `pkg` it can read.
+pub(crate) fn floor_ceiling<'a>(
+    rolling: &Path,
+    pins: &PinMap,
+    stream_roots: impl IntoIterator<Item = &'a Path>,
+) -> Option<PkgVersion> {
+    let pkg_of = |p: &PinMap| p.get("pkg").and_then(|(v, _)| PkgVersion::parse_leading(v));
+    let others = stream_roots
+        .into_iter()
+        .filter(|r| *r != rolling)
+        .map(|r| pkg_of(&observed_pins(r)));
+    others.chain([pkg_of(pins)]).flatten().max()
+}
+
+/// The `min_pkg` a repo's pointer states now. Absent or not `x.y.z` reads as
+/// none: the client refuses a bad one, and a roll rewrites it.
+pub(crate) fn observed_floor(stage_root: &Path) -> Option<PkgVersion> {
+    let bytes = std::fs::read(stage_root.join(repo_server::PROVISIONAL_PINS_FILE)).ok()?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    doc.get("min_pkg")?.as_str().and_then(PkgVersion::parse_floor)
+}
+
+/// Hold back every name `pins` advances past `observed` whose new build
+/// derives a floor above the allowance: the stream's pkg, or the floor the
+/// repo already states, whichever is higher. A held name keeps its observed
+/// N-V-R, or leaves the map when it had none. See
+/// docs/design/manifest-schema-register.md, "A floor needs a pkg that meets
+/// it".
+pub(crate) fn hold_floor(
+    stage_root: &Path,
+    archive: &Archive,
+    observed: &PinMap,
+    mut pins: PinMap,
+    ceiling: Option<PkgVersion>,
+) -> (PinMap, Vec<FloorHold>) {
+    let allowance = ceiling.max(observed_floor(stage_root));
+    let mut holds = Vec::new();
+    let advanced: Vec<(String, (String, u32))> = pins
+        .iter()
+        .filter(|(n, nvr)| observed.get(*n) != Some(*nvr))
+        .map(|(n, nvr)| (n.clone(), nvr.clone()))
+        .collect();
+    for (name, (v, r)) in advanced {
+        let keys = archive.metas.get(&(name.clone(), v.clone(), r));
+        let manifests: Vec<pkg_format::Manifest> = keys
+            .into_iter()
+            .flatten()
+            .filter_map(|k| std::fs::read(stage_root.join(k)).ok())
+            .filter_map(|b| pkg_format::index::facet(&b).ok())
+            .collect();
+        let Some(floor) = pkg_format::floor::derive(&pkg_format::floor::Content { manifests: &manifests }) else {
+            continue;
+        };
+        if Some(floor) <= allowance {
+            continue;
+        }
+        match observed.get(&name) {
+            Some(held) => pins.insert(name.clone(), held.clone()),
+            None => pins.remove(&name),
+        };
+        holds.push(FloorHold { name, wanted: (v, r), floor, ceiling });
+    }
+    (pins, holds)
 }
 
 /// The repo-level facts the pointer on disk currently advertises:
@@ -1193,4 +1308,141 @@ mod tests {
         assert_eq!(action, ReconcileAction::Rerolled);
         assert_eq!(pub_.pins_calls.lock().unwrap()[0].1, desired);
     }
+
+    fn floor_manifest(name: &str, subpkg: &str, version: &str, release: u32) -> pkg_format::Manifest {
+        use pkg_format::*;
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: version.into(),
+                release,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef { algorithm: "tar.zst".into(), sha256: SHA.into(), size: 1 },
+            deps: Default::default(),
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Default::default(),
+            license: License { spdx: "MIT".into(), files: vec![] },
+            files: vec![],
+            signature: Signature { algorithm: "ed25519".into(), public_key: "00".repeat(32), value: "00".repeat(64) },
+        }
+    }
+
+    /// A repo whose archive holds `entries` as `(name, subpkg, version,
+    /// release)` pkg-metas, pinning `pins` and stating `min_pkg`.
+    fn floor_repo(
+        root: &Path,
+        entries: &[(&str, &str, &str, u32)],
+        pins: &[(&str, &str, u32)],
+        min_pkg: Option<&str>,
+    ) -> Archive {
+        let mut targets = serde_json::Map::new();
+        for (n, sub, v, r) in entries {
+            let key = format!("pkgs/{n}/{sub}/{v}/{r}/x86_64/pkg-meta");
+            let m = floor_manifest(n, sub, v, *r);
+            let path = root.join(&key);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, pkg_format::canonical_bytes(&m)).unwrap();
+            targets.insert(key, serde_json::json!({}));
+        }
+        let path = root.join(repo_server::ARCHIVE_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"targets": targets})).unwrap()).unwrap();
+        write_pins(root, pins);
+        if let Some(f) = min_pkg {
+            let p = root.join(repo_server::PROVISIONAL_PINS_FILE);
+            let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+            doc["min_pkg"] = f.into();
+            std::fs::write(&p, serde_json::to_vec(&doc).unwrap()).unwrap();
+        }
+        load_archive(root).unwrap()
+    }
+
+    const LOCALE_GLIBC: &[(&str, &str, &str, u32)] = &[
+        ("glibc", "lib", "2.44", 14),
+        ("glibc", "lib", "2.44", 15),
+        ("glibc", "locale/af", "2.44", 15),
+        ("zlib", "lib", "1.3", 2),
+    ];
+
+    #[test]
+    fn a_roll_holds_a_name_whose_new_build_needs_a_newer_pkg_than_the_stream_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let observed = pin_map(&[("glibc", "2.44", 14)]);
+        let archive = floor_repo(tmp.path(), LOCALE_GLIBC, &[("glibc", "2.44", 14)], None);
+        let advanced = pin_map(&[("glibc", "2.44", 15), ("zlib", "1.3", 2)]);
+        let low = Some(PkgVersion(0, 0, 83));
+        let (pins, holds) = hold_floor(tmp.path(), &archive, &observed, advanced.clone(), low);
+        assert_eq!(pins, pin_map(&[("glibc", "2.44", 14), ("zlib", "1.3", 2)]), "the rest of the roll goes on");
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].floor, PkgVersion(0, 0, 84));
+        assert_eq!(
+            holds[0].to_string(),
+            "holding glibc back from 2.44-15: it needs pkg 0.0.84 or later and the stream pins pkg 0.0.83"
+        );
+
+        let (pins, holds) = hold_floor(tmp.path(), &archive, &observed, advanced.clone(), Some(PkgVersion(0, 0, 84)));
+        assert_eq!((pins, holds), (advanced, vec![]), "a pkg at the floor lets it through");
+    }
+
+    #[test]
+    fn a_new_name_needing_a_newer_pkg_stays_out_and_no_pkg_is_no_ceiling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = floor_repo(tmp.path(), LOCALE_GLIBC, &[], None);
+        let (pins, holds) = hold_floor(tmp.path(), &archive, &PinMap::new(), pin_map(&[("glibc", "2.44", 15)]), None);
+        assert!(pins.is_empty(), "{pins:?}");
+        assert_eq!(holds[0].to_string(), "holding glibc back from 2.44-15: it needs pkg 0.0.84 or later and the stream pins no pkg");
+    }
+
+    #[test]
+    fn a_floor_the_repo_already_states_does_not_freeze_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let observed = pin_map(&[("glibc", "2.44", 14)]);
+        let archive = floor_repo(tmp.path(), LOCALE_GLIBC, &[("glibc", "2.44", 14)], Some("0.0.84"));
+        let advanced = pin_map(&[("glibc", "2.44", 15)]);
+        let (pins, holds) = hold_floor(tmp.path(), &archive, &observed, advanced.clone(), None);
+        assert_eq!((pins, holds), (advanced, vec![]));
+    }
+
+    #[test]
+    fn the_ceiling_is_the_highest_pkg_in_the_stream_as_this_roll_leaves_it() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        write_pins(a.path(), &[("pkg", "1.0.6", 1)]);
+        write_pins(b.path(), &[("pkg", "1.0.7", 1)]);
+        let roots = [a.path(), b.path()];
+        let none = PinMap::new();
+        assert_eq!(floor_ceiling(a.path(), &none, roots), Some(PkgVersion(1, 0, 7)));
+        assert_eq!(floor_ceiling(b.path(), &none, roots), Some(PkgVersion(1, 0, 6)), "the rolling repo's own pins replace its pointer");
+        assert_eq!(floor_ceiling(b.path(), &pin_map(&[("pkg", "1.1.0", 1)]), roots), Some(PkgVersion(1, 1, 0)));
+        assert_eq!(floor_ceiling(a.path(), &none, [a.path()]), None);
+    }
+
+    #[test]
+    fn desired_pointer_holds_what_the_stream_pkg_cannot_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, root) = mid_bump_cfg(tmp.path());
+        cfg.registries[0].local_path = write_registry(tmp.path(), "glibc-reg", &[("glibc", "2.44", 15)]);
+        floor_repo(&root, LOCALE_GLIBC, &[("glibc", "2.44", 14)], None);
+        assert_eq!(desired_pointer(&cfg, "base", &root).unwrap(), pin_map(&[("glibc", "2.44", 14)]));
+        assert_eq!(check_all(&cfg).drifted(), 0, "a held name is not drift, so the sweep stays quiet");
+
+        let common = tmp.path().join("Common");
+        write_pins(&common, &[("pkg", "0.0.84", 1)]);
+        cfg.stage_repos[0].stream = Some("Sandcastle".into());
+        cfg.stage_repos.push(crate::StageRepoConfig {
+            name: "Common".into(),
+            root: common,
+            stream: Some("Sandcastle".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            desired_pointer(&cfg, "base", &root).unwrap(),
+            pin_map(&[("glibc", "2.44", 15)]),
+            "once the stream pins a pkg that meets it, the hold lifts"
+        );
+    }
+
 }

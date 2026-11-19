@@ -1433,3 +1433,50 @@ fn the_live_sink_records_runs_for_a_repo_added_after_startup() {
     sink.write_run_record(&base, &record).unwrap();
     assert!(dir.path().join("runs/R-LIVE/manifest.toml").exists());
 }
+
+// A build relying on a client rule newer than the stream's pkg lands in the
+// archive but not in the pointer, so no client is stopped by a floor nothing
+// published meets. Once the stream pins a pkg at the floor, the next roll
+// advances it and states the floor.
+#[test]
+fn publish_provisional_pins_holds_content_the_stream_pkg_cannot_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfgs = [
+        streamed("Base", dir.path(), Some("Sandcastle"), None),
+        streamed("Common", dir.path(), Some("Sandcastle"), Some("Base")),
+    ];
+    let (base, common) = (StageRepoName::from("Base"), StageRepoName::from("Common"));
+    let p = FilesystemPublisher::new(cfgs.iter().map(|c| (c.name.clone(), c.root.clone())))
+        .with_floor_chain_edges(&cfgs)
+        .with_tuf_signer("Base", make_signer(7))
+        .with_tuf_signer("Common", make_signer(8));
+    let roll = |repo: &StageRepoName, run: &str, items: &[dispatcher::PublishItem], pins: &[(&str, &str, u32)]| {
+        p.publish_layer(repo, items, &RunId::from(run)).unwrap();
+        let published: Vec<(&str, &str, u32)> = items
+            .iter()
+            .map(|i| (i.artifact.name.as_str(), i.artifact.version.as_str(), i.artifact.release as u32))
+            .collect();
+        p.publish_provisional_pins(repo, &pin_map(pins), &pin_map(&published)).unwrap();
+    };
+    let pins_of = |c: &dispatcher::StageRepoConfig| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(c.root.join(repo_server::PROVISIONAL_PINS_FILE)).unwrap()).unwrap()
+    };
+
+    roll(&common, "R1", &[item("pkg", "bin", "0.0.83", 1, b"pkg")], &[("pkg", "0.0.83", 1)]);
+    roll(&base, "R2", &[item("glibc", "lib", "2.44", 14, b"lib")], &[("glibc", "2.44", 14)]);
+    roll(
+        &base,
+        "R3",
+        &[item("glibc", "lib", "2.44", 15, b"lib"), item("glibc", "locale/af", "2.44", 15, b"af")],
+        &[("glibc", "2.44", 15)],
+    );
+    let doc = pins_of(&cfgs[0]);
+    assert_eq!(doc["pins"]["glibc"]["release"].as_u64(), Some(14), "held: pkg 0.0.83 cannot plan locale/af");
+    assert!(doc.get("min_pkg").is_none(), "{doc}");
+
+    roll(&common, "R4", &[item("pkg", "bin", "0.0.84", 1, b"pkg")], &[("pkg", "0.0.84", 1)]);
+    p.publish_provisional_pins(&base, &pin_map(&[("glibc", "2.44", 15)]), &BTreeMap::new()).unwrap();
+    let doc = pins_of(&cfgs[0]);
+    assert_eq!(doc["pins"]["glibc"]["release"].as_u64(), Some(15), "the hold lifts once the stream pins a pkg at the floor");
+    assert_eq!(doc["min_pkg"].as_str(), Some("0.0.84"));
+}
