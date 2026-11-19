@@ -750,8 +750,11 @@ fn an_encrypted_root_is_installed_inside_luks2() {
         esp_bytes: ESP_BYTES,
         root: RootShape::WritableExt4,
         target: ImageTarget::Device(lo.dev.clone()),
+        // No menu: dracut makes a missing boot-manager fatal, and the initrd
+        // is dracut-ng's to build, tested in dracut_initrd.rs, not here.
         guest: Some(compose_disk::GuestConfig {
             initrd: compose_disk::Initrd::Dracut,
+            seed_boot_entries: false,
             ..compose_disk::GuestConfig::for_root(RootShape::WritableExt4)
         }),
         encryption: Some(compose_disk::RootEncryption {
