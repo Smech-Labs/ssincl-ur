@@ -18,6 +18,7 @@ pub mod pins;
 pub mod progress;
 pub mod repo;
 pub mod repos;
+pub mod root_passphrase;
 pub mod roots;
 pub mod sets;
 pub mod signers;

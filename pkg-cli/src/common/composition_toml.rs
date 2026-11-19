@@ -147,6 +147,9 @@ pub struct DiskTable {
     /// image's own dracut, at compose time and on every kernel update). Only
     /// for the writable shapes: the erofs root boots live-init's initramfs.
     pub initrd: String,
+    /// `luks2` puts a writable root installed with `--target` inside a LUKS2
+    /// volume, its passphrase read from stdin. Absent means unencrypted.
+    pub encrypt_root: Option<String>,
 }
 
 impl Default for DiskTable {
@@ -165,6 +168,7 @@ impl Default for DiskTable {
             seed_mib: 0,
             format: "qcow2".into(),
             initrd: "none".into(),
+            encrypt_root: None,
         }
     }
 }
@@ -661,6 +665,27 @@ impl CompositionToml {
                     )));
                 }
             }
+            match disk.encrypt_root.as_deref() {
+                None => {}
+                Some("luks2") if iso || disk.filesystem_root == "erofs" => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].encrypt_root is for a writable root installed onto a \
+                         device; a read-only erofs root has nothing to protect and no key to ask"
+                    )));
+                }
+                Some("luks2") if disk.initrd != "dracut" => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].encrypt_root = \"luks2\" is unlocked in the initrd, \
+                         and the kernel cannot open it unaided; set [disk].initrd = \"dracut\""
+                    )));
+                }
+                Some("luks2") => {}
+                Some(other) => {
+                    return Err(Error::InvalidArg(format!(
+                        "{where_}: [disk].encrypt_root = \"{other}\"; expected luks2"
+                    )));
+                }
+            }
             for (key, mib) in [
                 ("size_mib", disk.size_mib),
                 ("esp_mib", disk.esp_mib),
@@ -1149,6 +1174,32 @@ needed = ["+sys", "openssh/server"]
 
     /// Only [guest] writes boot-manager's config, so without it the setting
     /// would be silently dropped.
+    #[test]
+    fn encrypt_root_takes_luks2_on_a_writable_root_booted_through_dracut() {
+        assert_eq!(with_disk("", "").expect("parse").disk_or_default().encrypt_root, None);
+        for fs in ["ext4", "xfs", "btrfs"] {
+            let d = with_disk(
+                &format!("filesystem_root = \"{fs}\"\ninitrd = \"dracut\"\nencrypt_root = \"luks2\""),
+                "[guest]",
+            )
+            .expect(fs);
+            assert_eq!(d.disk_or_default().encrypt_root.as_deref(), Some("luks2"));
+        }
+        let msg = with_disk("initrd = \"dracut\"\nencrypt_root = \"luks1\"", "[guest]")
+            .expect_err("luks1")
+            .to_string();
+        assert!(msg.contains("luks1") && msg.contains("expected luks2"), "{msg}");
+        let msg = with_disk("encrypt_root = \"luks2\"", "[guest]").expect_err("no initrd").to_string();
+        assert!(msg.contains("initrd = \"dracut\""), "{msg}");
+        let msg = with_disk(
+            "filesystem_root = \"erofs\"\nsize_mib = 0\nencrypt_root = \"luks2\"",
+            "[guest]",
+        )
+        .expect_err("erofs")
+        .to_string();
+        assert!(msg.contains("writable root"), "{msg}");
+    }
+
     #[test]
     fn dracut_without_a_guest_table_is_refused() {
         let msg = with_disk("initrd = \"dracut\"", "").expect_err("no guest").to_string();

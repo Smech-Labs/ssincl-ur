@@ -686,6 +686,34 @@ fn staging_for_device(dev: &Path) -> std::path::PathBuf {
 /// it needs `--target`. Refused here, before the closure is resolved, rather
 /// than by compose-disk after it; a dry run writes nothing and is let through,
 /// being how the installer sizes a disk before one is chosen.
+/// The passphrase of an encrypted install, read from stdin before anything is
+/// fetched or written. A dry run writes nothing, so it reads nothing.
+fn root_encryption(
+    doc: &crate::common::composition_toml::CompositionToml,
+    descriptor: &Path,
+    has_target: bool,
+    dry_run: bool,
+) -> Result<Option<compose_disk::RootEncryption>, Error> {
+    use crate::common::composition_toml::Kind;
+    let encrypted = doc.meta.kind == Kind::Disk
+        && doc.disk.as_ref().is_some_and(|d| d.encrypt_root.is_some());
+    if !encrypted {
+        return Ok(None);
+    }
+    if !has_target {
+        return Err(Error::InvalidArg(format!(
+            "{}: [disk].encrypt_root is for an install onto a device and needs --target; \
+             every copy of an image file would share its key",
+            descriptor.display()
+        )));
+    }
+    if dry_run {
+        return Ok(None);
+    }
+    let passphrase = crate::common::root_passphrase::read_from_stdin()?;
+    Ok(Some(compose_disk::RootEncryption { passphrase }))
+}
+
 fn check_baked_target(
     doc: &crate::common::composition_toml::CompositionToml,
     descriptor: &Path,
@@ -862,6 +890,7 @@ pub fn from_composition(ctx: &Ctx, mut args: crate::cli::ComposeArgs) -> Result<
     };
     let doc = CompositionToml::load(path)?;
     let name = doc.meta.name.clone();
+    let mut encryption = root_encryption(&doc, path, args.target.is_some(), args.dry_run)?;
 
     // Repos named by the descriptor replace whatever the command line
     // configured, so a composition is reproducible from the file alone rather
@@ -1009,6 +1038,7 @@ pub fn from_composition(ctx: &Ctx, mut args: crate::cli::ComposeArgs) -> Result<
                     _ => compose_disk::Firmware::Uefi,
                 },
                 roots: crate::common::roots::roots_of(&inputs.closure),
+                encryption: encryption.take(),
                 ..compose_disk::DiskImageSpec::default()
             };
             image_with_format(
@@ -1101,6 +1131,20 @@ mod tests {
             Path::new("t.toml"),
         )
         .expect("parse")
+    }
+
+    #[test]
+    fn an_encrypted_root_needs_a_target_and_a_dry_run_reads_no_passphrase() {
+        let plain = disk_doc("initrd = \"dracut\"", "[guest]");
+        assert!(root_encryption(&plain, Path::new("t.toml"), false, false).unwrap().is_none());
+        assert!(root_encryption(&plain, Path::new("t.toml"), true, false).unwrap().is_none());
+
+        let enc = disk_doc("initrd = \"dracut\"\nencrypt_root = \"luks2\"", "[guest]");
+        let e = root_encryption(&enc, Path::new("t.toml"), false, false).unwrap_err().to_string();
+        assert!(e.contains("--target") && e.contains("share its key"), "{e}");
+        let e = root_encryption(&enc, Path::new("t.toml"), false, true).unwrap_err().to_string();
+        assert!(e.contains("--target"), "an image file is refused in a dry run too: {e}");
+        assert!(root_encryption(&enc, Path::new("t.toml"), true, true).unwrap().is_none());
     }
 
     #[test]

@@ -41,7 +41,7 @@ compose-disk = { path = "../compose-disk" }
 compose-squashfs = { path = "../compose-squashfs" }
 clap = { version = "4", features = ["derive"] }
 libc = { workspace = true }
-rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std", "stdio"] }
 clap_complete = "4"
 ureq = { workspace = true }
 # Already in the graph through ureq; carries its connection lines to -vvv.
