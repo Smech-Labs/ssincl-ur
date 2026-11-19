@@ -35,6 +35,7 @@ use compose_core::{
 };
 
 mod assemble;
+mod crypt;
 mod device;
 mod error;
 mod guest;
@@ -51,6 +52,7 @@ pub use assemble::{
     assemble_live_raw, assemble_raw, copy_boot_to_esp, copy_tree_to_esp,
     install_bootloader, LiveImage, WritableImage, PERSIST_LABEL,
 };
+pub use crypt::{mapper_node, Passphrase, RootEncryption, PASSPHRASE_MAX};
 pub use device::{inspect as inspect_device, is_block_device, open_target, DeviceTarget, Refusal};
 pub use error::Error;
 pub use initramfs::build as build_initramfs;
@@ -117,8 +119,8 @@ pub enum ImageTarget {
 }
 
 /// Caller-supplied description of the image to build, filled in value-style
-/// and handed to [`open`].
-#[derive(Debug, Clone)]
+/// and handed to [`open`]. Not `Clone`: it can carry a passphrase.
+#[derive(Debug)]
 pub struct DiskImageSpec {
     pub size: DiskSize,
     pub bootloader: Bootloader,
@@ -145,6 +147,9 @@ pub struct DiskImageSpec {
     pub root_compression: String,
     /// Where the image is written. See [`ImageTarget`].
     pub target: ImageTarget,
+    /// LUKS2 around a writable root installed onto a device. See
+    /// [`RootEncryption`].
+    pub encryption: Option<RootEncryption>,
     /// The selection roots the image records as its operator's intent: the
     /// descriptor's `[packages].needed`. Empty records none.
     pub roots: compose_core::Roots,
@@ -164,6 +169,7 @@ impl Default for DiskImageSpec {
             root: RootShape::WritableExt4,
             root_compression: DEFAULT_ROOT_COMPRESSION.to_string(),
             target: ImageTarget::File,
+            encryption: None,
             roots: compose_core::Roots::default(),
         }
     }
@@ -190,8 +196,15 @@ impl DiskImageSpec {
 /// cmdline is reviewed content -- consoles, `audit=0`, `rootflags=` -- and the
 /// only part of it this may touch is the identifier that has to change.
 fn installed_guest(guest: &GuestConfig, id: &DiskIdentity) -> GuestConfig {
+    let cmdline = match &id.luks {
+        Some(u) => guest
+            .cmdline
+            .replace(&pinned_root_token(), &crypt::root_tokens(u)),
+        None => guest.cmdline.replace(ROOT_PARTUUID, &id.root),
+    };
     GuestConfig {
-        cmdline: guest.cmdline.replace(ROOT_PARTUUID, &id.root),
+        cmdline,
+        luks_uuid: id.luks.clone(),
         root_partuuid: id.root.clone(),
         esp_partuuid: Some(id.esp.clone()),
         // systemd generates the machine-id on this disk's first boot, so no
@@ -205,6 +218,15 @@ fn installed_guest(guest: &GuestConfig, id: &DiskIdentity) -> GuestConfig {
             .unwrap_or_else(|| guest.entry_token.clone()),
         ..guest.clone()
     }
+}
+
+/// What dracut's systemd-cryptsetup module needs from the installed tree.
+const SYSTEMD_CRYPTSETUP: &str = "usr/bin/systemd-cryptsetup";
+
+/// The `root=` token a descriptor names the root by, which an encrypted
+/// install replaces with the tokens that unlock it.
+fn pinned_root_token() -> String {
+    format!("root=PARTUUID={ROOT_PARTUUID}")
 }
 
 fn installs_in_place(target: &ImageTarget, root: RootShape) -> bool {
@@ -315,6 +337,7 @@ impl DiskImageComposer<'_, '_> {
         }
         self.check_seed()?;
         self.check_medium()?;
+        self.check_encryption()?;
         if !self.installs_in_place() || self.mounted.is_some() {
             return Ok(());
         }
@@ -326,7 +349,10 @@ impl DiskImageComposer<'_, '_> {
         // Its own, before the table is written: an installed disk that
         // answers to the medium's identifiers is one the firmware and the
         // kernel cannot tell from it.
-        let identity = DiskIdentity::fresh()?;
+        let mut identity = DiskIdentity::fresh()?;
+        if self.spec.encryption.is_some() {
+            identity.luks = Some(gpt::random_uuid()?);
+        }
         let mounted = mounted::Mounted::prepare(&mounted::Prepare {
             disk,
             layout: &layout,
@@ -336,6 +362,7 @@ impl DiskImageComposer<'_, '_> {
             esp_label: &self.spec.esp_label,
             root_label: &self.spec.root_label,
             identity: &identity,
+            encryption: self.spec.encryption.as_ref(),
         })?;
         self.identity = identity;
         self.mounted = Some(mounted);
@@ -357,6 +384,7 @@ impl DiskImageComposer<'_, '_> {
             ));
         };
         let root = self.staging_dir.clone();
+        self.check_installed_unlock(&root)?;
         let guest = self
             .spec
             .guest
@@ -612,6 +640,59 @@ impl DiskImageComposer<'_, '_> {
         Ok(())
     }
 
+    /// An encrypted root is a writable root installed onto a device, booted
+    /// through dracut, whose cmdline names the root the way the installer
+    /// rewrites it. Anything else would compose and then never unlock.
+    fn check_encryption(&self) -> Result<(), Error> {
+        if self.spec.encryption.is_none() {
+            return Ok(());
+        }
+        if !self.installs_in_place() {
+            return Err(Error::Layout(format!(
+                "an encrypted root is for a writable root installed onto a device ({:?} onto {}); \
+                 every copy of an image file would share its key",
+                self.spec.root,
+                match &self.spec.target {
+                    ImageTarget::File => "an image file".to_string(),
+                    ImageTarget::Device(d) => d.display().to_string(),
+                }
+            )));
+        }
+        let Some(guest) = &self.spec.guest else {
+            return Err(Error::Layout(
+                "an encrypted root needs [guest] facts: the cmdline that unlocks it".into(),
+            ));
+        };
+        if guest.initrd != Initrd::Dracut {
+            return Err(Error::Layout(
+                "an encrypted root is opened by systemd-cryptsetup in the initrd, and the kernel \
+                 cannot open it unaided; set initrd = dracut"
+                    .into(),
+            ));
+        }
+        let token = pinned_root_token();
+        if !guest.cmdline.split_whitespace().any(|t| t == token) {
+            return Err(Error::Layout(format!(
+                "an encrypted root replaces {token} on the cmdline with the tokens that unlock \
+                 it, and this cmdline does not carry it: {}",
+                guest.cmdline
+            )));
+        }
+        Ok(())
+    }
+
+    /// The installed tree of an encrypted root carries what its initrd
+    /// unlocks it with. A missing one composes and then never boots.
+    fn check_installed_unlock(&self, root: &Path) -> Result<(), Error> {
+        if self.spec.encryption.is_some() && !root.join(SYSTEMD_CRYPTSETUP).exists() {
+            return Err(Error::Layout(format!(
+                "an encrypted root is unlocked by systemd-cryptsetup, and the installed closure \
+                 has no {SYSTEMD_CRYPTSETUP}; add systemd-cryptsetup to the packages"
+            )));
+        }
+        Ok(())
+    }
+
     /// The partition layout this spec resolves to.
     ///
     /// `DiskSize::Smallest` is refused here: sizing to content needs a
@@ -789,7 +870,11 @@ mod tests {
     #[test]
     fn a_spec_without_a_guest_waits_as_long_as_the_default_guest() {
         let bare = DiskImageSpec { root: RootShape::LiveIso, ..DiskImageSpec::default() };
-        let guested = DiskImageSpec { guest: Some(GuestConfig::default()), ..bare.clone() };
+        let guested = DiskImageSpec {
+            root: RootShape::LiveIso,
+            guest: Some(GuestConfig::default()),
+            ..DiskImageSpec::default()
+        };
         assert_eq!(bare.boot_timeout(), guested.boot_timeout());
         assert_eq!(bare.boot_timeout(), 2);
     }
@@ -819,6 +904,87 @@ mod tests {
         assert_eq!(g.root_partuuid, id.root);
         assert_eq!(g.esp_partuuid.as_deref(), Some(id.esp.as_str()));
         assert!(g.generate_machine_id);
+    }
+
+    #[test]
+    fn an_encrypted_install_names_its_root_by_the_mapping_that_unlocks_it() {
+        let mut id = DiskIdentity::fresh().unwrap();
+        assert_eq!(id.luks, None);
+        id.luks = Some("8a1c2c0e-6d1b-4f43-9a2e-0d7b1c3e5f60".into());
+        let guest = GuestConfig {
+            cmdline: format!("root=PARTUUID={ROOT_PARTUUID} rw quiet"),
+            initrd: Initrd::Dracut,
+            ..GuestConfig::default()
+        };
+        let g = installed_guest(&guest, &id);
+        assert_eq!(
+            g.cmdline,
+            "rd.luks.uuid=8a1c2c0e-6d1b-4f43-9a2e-0d7b1c3e5f60 \
+             root=/dev/mapper/luks-8a1c2c0e-6d1b-4f43-9a2e-0d7b1c3e5f60 rw quiet"
+        );
+        assert_eq!(g.luks_uuid, id.luks);
+    }
+
+    fn encrypted(spec: DiskImageSpec) -> DiskImageSpec {
+        DiskImageSpec {
+            encryption: Some(RootEncryption {
+                passphrase: Passphrase::new(b"correct horse").unwrap(),
+            }),
+            guest: Some(GuestConfig {
+                initrd: Initrd::Dracut,
+                ..GuestConfig::default()
+            }),
+            ..spec
+        }
+    }
+
+    fn refusal(spec: DiskImageSpec) -> String {
+        let t = tempfile::tempdir().unwrap();
+        let repo = RepoIndex::new();
+        let mut c = open(spec, &t.path().join("staging"), &repo, &NoStore);
+        c.prepare().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn an_encrypted_root_is_refused_anywhere_but_an_install() {
+        let dev = Path::new("/dev/absent-disk");
+        let e = refusal(encrypted(DiskImageSpec::default()));
+        assert!(e.contains("image file") && e.contains("share its key"), "{e}");
+        let e = refusal(encrypted(on_device(dev, RootShape::ReadOnlyErofs)));
+        assert!(e.contains("ReadOnlyErofs"), "{e}");
+    }
+
+    #[test]
+    fn an_encrypted_install_without_its_unlock_path_is_refused_before_the_disk() {
+        let dev = Path::new("/dev/absent-disk");
+        let no_guest = DiskImageSpec { guest: None, ..encrypted(on_device(dev, RootShape::WritableExt4)) };
+        assert!(refusal(no_guest).contains("[guest]"));
+
+        let mut no_initrd = encrypted(on_device(dev, RootShape::WritableExt4));
+        no_initrd.guest.as_mut().unwrap().initrd = Initrd::None;
+        assert!(refusal(no_initrd).contains("initrd = dracut"));
+
+        let mut by_label = encrypted(on_device(dev, RootShape::WritableExt4));
+        by_label.guest.as_mut().unwrap().cmdline = "root=LABEL=ur-root rw".into();
+        let e = refusal(by_label);
+        assert!(e.contains(&pinned_root_token()) && e.contains("root=LABEL=ur-root"), "{e}");
+    }
+
+    #[test]
+    fn an_encrypted_install_without_systemd_cryptsetup_is_refused_by_name() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = RepoIndex::new();
+        let dev = t.path().join("disk");
+        let plain = open(on_device(&dev, RootShape::WritableExt4), t.path(), &repo, &NoStore);
+        plain.check_installed_unlock(t.path()).unwrap();
+
+        let c = open(encrypted(on_device(&dev, RootShape::WritableExt4)), t.path(), &repo, &NoStore);
+        let e = c.check_installed_unlock(t.path()).unwrap_err().to_string();
+        assert!(e.contains(SYSTEMD_CRYPTSETUP), "{e}");
+        let bin = t.path().join(SYSTEMD_CRYPTSETUP);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"").unwrap();
+        c.check_installed_unlock(t.path()).unwrap();
     }
 
     #[test]

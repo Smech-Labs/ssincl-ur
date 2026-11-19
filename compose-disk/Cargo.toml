@@ -25,6 +25,8 @@ serde_json = { workspace = true }
 # Selection expansion resolves `+set` references against published sets.
 pkg-set = { path = "../pkg-set" }
 thiserror = { workspace = true }
+# The root volume passphrase is wiped on drop.
+zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

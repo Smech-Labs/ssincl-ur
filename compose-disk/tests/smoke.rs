@@ -340,17 +340,17 @@ fn a_baked_seed_is_refused_for_an_image_file() {
 
     let t = tempfile::tempdir().unwrap();
     let repo = RepoIndex::new();
-    let s = DiskImageSpec {
+    let s = || DiskImageSpec {
         size: DiskSize::Bytes(8 * 1024 * 1024 * 1024),
         seed: Some(compose_disk::SeedSpec::baked("#cloud-config\n")),
         ..DiskImageSpec::default()
     };
-    let mut c = open(s.clone(), t.path(), &repo, &NoStore);
+    let mut c = open(s(), t.path(), &repo, &NoStore);
     let e = c.write_files(&Closure::default()).unwrap_err();
     assert!(e.to_string().contains("baked seed"), "{e}");
     assert!(e.to_string().contains("image file"), "{e}");
 
-    let r = compose_disk::write_image(&t.path().join("o.qcow2"), open(s, t.path(), &repo, &NoStore));
+    let r = compose_disk::write_image(&t.path().join("o.qcow2"), open(s(), t.path(), &repo, &NoStore));
     assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("baked seed")), "{r:?}");
 }
 

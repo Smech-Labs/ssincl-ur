@@ -730,6 +730,114 @@ fn a_baked_seed_is_written_into_the_installed_root_with_no_partition() {
     assert!(listing.contains("baked"), "the bake landed on the root: {listing}");
 }
 
+/// An encrypted install: a LUKS2 root that its passphrase opens and nothing
+/// else does, named on the cmdline and in fstab by the mapping systemd's
+/// generator will make, with no mapping and no copy of the passphrase left.
+#[test]
+fn an_encrypted_root_is_installed_inside_luks2() {
+    let Some(()) = gate("encrypted install") else {
+        return;
+    };
+    if !have("cryptsetup", "--version") {
+        eprintln!("skip encrypted install: no cryptsetup");
+        return;
+    }
+    const PASS: &[u8] = b"correct horse battery staple";
+    let lo = Loop::new("luks", DISK_BYTES, true);
+    let root = lo.dir.join("root");
+    std::fs::create_dir_all(&root).expect("mountpoint");
+    let spec = DiskImageSpec {
+        esp_bytes: ESP_BYTES,
+        root: RootShape::WritableExt4,
+        target: ImageTarget::Device(lo.dev.clone()),
+        guest: Some(compose_disk::GuestConfig {
+            initrd: compose_disk::Initrd::Dracut,
+            ..compose_disk::GuestConfig::for_root(RootShape::WritableExt4)
+        }),
+        encryption: Some(compose_disk::RootEncryption {
+            passphrase: compose_disk::Passphrase::new(PASS).expect("passphrase"),
+        }),
+        ..DiskImageSpec::default()
+    };
+    let repo = RepoIndex::new();
+    let mut composer = compose_disk::open(spec, &root, &repo, &NoStore);
+    composer.prepare().expect("partition, encrypt, format and mount");
+    std::fs::create_dir_all(root.join("usr/bin")).expect("usr/bin");
+    std::fs::write(root.join("usr/bin/marker"), b"composed\n").expect("marker");
+    std::fs::write(root.join("usr/bin/systemd-cryptsetup"), b"stand-in\n").expect("stand-in");
+    stage_sd_boot(&root);
+    composer.finalize().expect("finalize onto a device");
+    assert!(!is_mountpoint(&root), "nothing may stay mounted after the install");
+
+    let node = format!("{}p2", lo.dev.display());
+    let luks = Command::new("cryptsetup").args(["luksDump", &node]).output().expect("luksDump");
+    let dump = String::from_utf8_lossy(&luks.stdout);
+    assert!(
+        dump.lines().any(|l| l.starts_with("Version:") && l.trim_end().ends_with('2')),
+        "not LUKS2: {dump}"
+    );
+    let uuid = Command::new("cryptsetup").args(["luksUUID", &node]).output().expect("luksUUID");
+    let uuid = String::from_utf8_lossy(&uuid.stdout).trim().to_string();
+    let mapped = compose_disk::mapper_node(&uuid);
+    assert!(!mapped.exists(), "the install left its mapping open: {}", mapped.display());
+
+    let open = |name: &str, pass: &[u8]| {
+        use std::io::Write;
+        let mut c = Command::new("cryptsetup")
+            .args(["open", "--type", "luks2", "--key-file=-", &node, name])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("cryptsetup open");
+        let _ = c.stdin.take().unwrap().write_all(pass);
+        c.wait().expect("wait").success()
+    };
+    let name = format!("compose-disk-check-{}", std::process::id());
+    assert!(!open(&name, b"wrong horse"), "a wrong passphrase opened the volume");
+    assert!(open(&name, PASS), "the passphrase does not open the volume");
+
+    let check = lo.dir.join("check");
+    std::fs::create_dir_all(&check).expect("check");
+    let check_s = check.display().to_string();
+    let mapper = format!("/dev/mapper/{name}");
+    run("mount", &["-t", "ext4", "-o", "ro", &mapper, &check_s]);
+    let marker = std::fs::read(check.join("usr/bin/marker"));
+    let cmdline = std::fs::read_to_string(check.join("etc/kernel/cmdline"));
+    let fstab = std::fs::read_to_string(check.join("etc/fstab"));
+    let crypttab = check.join("etc/crypttab").exists();
+    let leaked = contains_bytes(&check, PASS) || contains_bytes(&lo.dir.join("root"), PASS);
+    let _ = Command::new("umount").arg(&check).output();
+    let _ = Command::new("cryptsetup").args(["close", &name]).output();
+
+    assert_eq!(marker.expect("the marker is inside the volume"), b"composed\n");
+    let cmdline = cmdline.expect("cmdline");
+    assert!(
+        cmdline.contains(&format!("rd.luks.uuid={uuid} root={}", mapped.display())),
+        "{cmdline}"
+    );
+    assert!(!cmdline.contains("root=PARTUUID="), "{cmdline}");
+    let fstab = fstab.expect("fstab");
+    assert!(fstab.starts_with(&format!("{}\t/\text4\t", mapped.display())), "{fstab}");
+    assert!(!crypttab, "an install seeds nothing into /etc");
+    assert!(!leaked, "the passphrase was written into the install");
+}
+
+/// Whether any regular file under `dir` carries `needle`.
+fn contains_bytes(dir: &Path, needle: &[u8]) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|e| {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => contains_bytes(&p, needle),
+            Ok(t) if t.is_file() => std::fs::read(&p)
+                .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle)),
+            _ => false,
+        }
+    })
+}
+
 /// Two installs must not be the same disk, and neither may be the medium.
 ///
 /// With the stick still attached, one shared set of GUIDs meant the firmware

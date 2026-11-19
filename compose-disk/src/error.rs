@@ -33,6 +33,9 @@ pub enum Error {
     #[error("compose-disk: {0} not found on PATH")]
     ToolMissing(String),
 
+    #[error("compose-disk: the root volume passphrase is refused: {0}")]
+    Passphrase(String),
+
     /// An external image tool ran but exited non-zero.
     #[error("compose-disk: {tool} exited {code}: {stderr}")]
     Tool {

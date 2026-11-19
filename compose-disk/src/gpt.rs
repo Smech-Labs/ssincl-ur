@@ -171,6 +171,8 @@ pub struct DiskIdentity {
     /// `/etc/machine-id` is blanked for systemd to generate on first boot and
     /// the entries written now have to keep their names when it does.
     pub entry_token: Option<String>,
+    /// The LUKS2 header UUID of an encrypted root. Only an install has one.
+    pub luks: Option<String>,
 }
 
 impl DiskIdentity {
@@ -188,6 +190,7 @@ impl DiskIdentity {
             esp_volume: Some(ESP_VOLUME_ID.into()),
             seed_volume: Some(SEED_VOLUME_ID.into()),
             entry_token: None,
+            luks: None,
         }
     }
 
@@ -207,6 +210,7 @@ impl DiskIdentity {
             // 32 hex digits, the shape boot-manager and systemd both read a
             // machine-id-like token in.
             entry_token: Some(random_uuid()?.replace('-', "")),
+            luks: None,
         })
     }
 }
@@ -215,7 +219,7 @@ impl DiskIdentity {
 ///
 /// Read rather than pulled in as a dependency: sixteen bytes and two masks
 /// against a crate this composition layer would otherwise not need.
-fn random_uuid() -> Result<String, Error> {
+pub(crate) fn random_uuid() -> Result<String, Error> {
     use std::io::Read;
 
     const URANDOM: &str = "/dev/urandom";

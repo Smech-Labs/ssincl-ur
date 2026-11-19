@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::crypt::{self, Mapping, RootEncryption};
 use crate::error::Error;
 use crate::gpt::{self, BTRFS_HOME_SUBVOL, BTRFS_ROOT_SUBVOL, DiskIdentity, GptLayout};
 use crate::guest::RootShape;
@@ -109,6 +110,8 @@ pub(crate) struct Prepare<'a> {
     pub root_label: &'a str,
     /// The identifiers this disk is to carry. See [`DiskIdentity`].
     pub identity: &'a DiskIdentity,
+    /// LUKS2 around the root, keyed under `identity.luks`.
+    pub encryption: Option<&'a RootEncryption>,
 }
 
 /// A device whose filesystems are made and mounted, and the record of how to
@@ -121,6 +124,9 @@ pub(crate) struct Mounted {
     seed_volume: Option<String>,
     /// Mountpoints in the order they were mounted.
     stack: Vec<PathBuf>,
+    /// The open LUKS mapping the root is on. Its own drop closes it, and
+    /// fields drop after [`Mounted`]'s Drop has unmounted what is on it.
+    mapping: Option<Mapping>,
 }
 
 impl Mounted {
@@ -136,6 +142,16 @@ impl Mounted {
             None => None,
         };
         let root_node = wait_for_partition(p.disk, p.layout.root_number())?;
+        let mapping = match p.encryption {
+            Some(enc) => {
+                let uuid = p.identity.luks.as_deref().ok_or_else(|| {
+                    Error::Layout("an encrypted root needs a LUKS UUID in the disk identity".into())
+                })?;
+                Some(crypt::format_and_open(&root_node, uuid, enc)?)
+            }
+            None => None,
+        };
+        let root_node = mapping.as_ref().map_or(root_node, |m| m.node().to_path_buf());
 
         gpt::format_esp_node(
             &esp,
@@ -159,6 +175,7 @@ impl Mounted {
             seed,
             seed_volume: p.identity.seed_volume.clone(),
             stack: Vec::new(),
+            mapping,
         };
         for step in root_mounts(p.shape, &root_node, p.root) {
             m.mount(&step)?;
@@ -218,6 +235,9 @@ impl Mounted {
         while let Some(target) = self.stack.last() {
             gpt::run("umount", &[target.display().to_string()])?;
             self.stack.pop();
+        }
+        if let Some(mapping) = self.mapping.take() {
+            mapping.close()?;
         }
         let _ = std::fs::remove_dir_all(&self.work);
         Ok(())

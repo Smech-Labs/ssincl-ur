@@ -192,6 +192,10 @@ pub struct GuestConfig {
     /// BLS namespace independently -- blanking the id alone would orphan the
     /// composed entry one kernel upgrade later.
     pub generate_machine_id: bool,
+    /// The LUKS2 UUID of an encrypted root. fstab then mounts `/` from its
+    /// mapping rather than the partition, and nothing grows the root: an
+    /// encrypted root is only ever installed, already filling its device.
+    pub luks_uuid: Option<String>,
 }
 
 impl GuestConfig {
@@ -223,6 +227,7 @@ impl GuestConfig {
             ("root_partuuid", Some(&self.root_partuuid)),
             ("esp_partuuid", self.esp_partuuid.as_ref()),
             ("entry_token", Some(&self.entry_token)),
+            ("luks_uuid", self.luks_uuid.as_ref()),
         ];
         for (field, v) in texts {
             if v.is_some_and(|v| v.chars().any(char::is_control)) {
@@ -274,6 +279,7 @@ impl Default for GuestConfig {
             esp_partuuid: None,
             entry_token: PINNED_MACHINE_ID.into(),
             generate_machine_id: false,
+            luks_uuid: None,
         }
     }
 }
@@ -386,6 +392,7 @@ pub fn apply(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
     match cfg.root {
         RootShape::LiveIso => {}
         RootShape::ReadOnlyErofs => write_persist_repart_drop(staging)?,
+        _ if cfg.luks_uuid.is_some() => {}
         _ => write_root_repart_drop(staging)?,
     }
     if cfg.root == RootShape::WritableBtrfs && cfg.initrd == Initrd::None {
@@ -501,11 +508,21 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
             cfg.esp_label
         ),
     };
-    let root_partuuid = &cfg.root_partuuid;
+    let root_src = match &cfg.luks_uuid {
+        Some(u) => crate::crypt::mapper_node(u).display().to_string(),
+        None => format!("PARTUUID={}", cfg.root_partuuid),
+    };
+    let growfs = if cfg.luks_uuid.is_some() { "" } else { ",x-systemd.growfs" };
     // Checked again here, and not only in prepare(): apply() is exported, so
     // the bake is a way in of its own.
     check_root_cmdline(cfg.root, &cfg.cmdline)?;
     check_initrd(cfg.root, cfg.initrd)?;
+    if cfg.luks_uuid.is_some() && cfg.initrd != Initrd::Dracut {
+        return Err(Error::Layout(
+            "an encrypted root is opened by systemd-cryptsetup in the initrd; set initrd = dracut"
+                .into(),
+        ));
+    }
 
     let fstab = match cfg.root {
         // The root entry matches the kernel's `root=` exactly, so the fstab
@@ -514,23 +531,23 @@ fn bake_boot_config(staging: &Path, cfg: &GuestConfig) -> Result<(), Error> {
         //
         // `x-systemd.growfs` is the second half of growing onto the medium;
         // see `write_root_repart_drop`.
-        RootShape::WritableExt4 => format!(
-            "PARTUUID={root_partuuid}\t/\text4\tdefaults,x-systemd.growfs\t0 1\n{boot_line}"
-        ),
+        RootShape::WritableExt4 => {
+            format!("{root_src}\t/\text4\tdefaults{growfs}\t0 1\n{boot_line}")
+        }
         // Pass 0, not 1: fsck.xfs is a stub that does nothing, and a non-zero
         // pass would have the fstab generator pull in systemd-fsck-root for
         // it. Same for btrfs below.
         RootShape::WritableXfs => {
-            format!("PARTUUID={root_partuuid}\t/\txfs\tdefaults,x-systemd.growfs\t0 0\n{boot_line}")
+            format!("{root_src}\t/\txfs\tdefaults{growfs}\t0 0\n{boot_line}")
         }
         // Two entries over one partition, distinguished only by `subvol=`.
         // `x-systemd.growfs` goes on `/` alone: both name the same filesystem,
         // one resize covers every subvolume in it, and a second growfs unit
         // would run the same ioctl again for nothing.
         RootShape::WritableBtrfs => format!(
-            "PARTUUID={root_partuuid}\t/\tbtrfs\t\
-             defaults,subvol={BTRFS_ROOT_SUBVOL},x-systemd.growfs\t0 0\n\
-             PARTUUID={root_partuuid}\t/home\tbtrfs\t\
+            "{root_src}\t/\tbtrfs\t\
+             defaults,subvol={BTRFS_ROOT_SUBVOL}{growfs}\t0 0\n\
+             {root_src}\t/home\tbtrfs\t\
              defaults,subvol={BTRFS_HOME_SUBVOL}\t0 0\n{boot_line}"
         ),
         // No root entry at all. `/` here is an overlay that live-init
@@ -1096,6 +1113,35 @@ mod tests {
             s.read("etc/boot-manager.toml").contains("tier = \"host\""),
             "a read-only root cannot boot without an initrd"
         );
+    }
+
+    #[test]
+    fn an_encrypted_root_is_mounted_from_its_mapping_and_never_grown() {
+        let u = "8a1c2c0e-6d1b-4f43-9a2e-0d7b1c3e5f60";
+        let enc = |root| GuestConfig {
+            luks_uuid: Some(u.into()),
+            initrd: Initrd::Dracut,
+            ..GuestConfig::for_root(root)
+        };
+        for root in [RootShape::WritableExt4, RootShape::WritableXfs, RootShape::WritableBtrfs] {
+            let s = Scratch::new("luksfstab");
+            apply(&s.0, &enc(root)).expect("apply");
+            let fstab = s.read("etc/fstab");
+            let slash = fstab.lines().find(|l| l.contains("\t/\t")).unwrap();
+            assert!(slash.starts_with(&format!("/dev/mapper/luks-{u}\t")), "{fstab}");
+            assert!(!fstab.contains("PARTUUID=55524c49") && !fstab.contains("growfs"), "{fstab}");
+            assert!(fstab.contains("\t/boot\t"), "{fstab}");
+            assert!(!s.0.join("usr/lib/repart.d/50-root.conf").exists());
+            assert!(!s.0.join("etc/crypttab").exists());
+        }
+        let btrfs = Scratch::new("luksbtrfs");
+        apply(&btrfs.0, &enc(RootShape::WritableBtrfs)).expect("apply");
+        let home = btrfs.read("etc/fstab");
+        assert!(home.contains(&format!("/dev/mapper/luks-{u}\t/home\tbtrfs")), "{home}");
+
+        let no_initrd = Scratch::new("luksnoinitrd");
+        let r = apply(&no_initrd.0, &GuestConfig { initrd: Initrd::None, ..enc(RootShape::WritableExt4) });
+        assert!(matches!(&r, Err(Error::Layout(m)) if m.contains("initrd = dracut")), "{r:?}");
     }
 
     fn iso_cfg() -> GuestConfig {
