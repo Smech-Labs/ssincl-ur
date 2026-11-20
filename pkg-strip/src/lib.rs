@@ -11,10 +11,12 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+mod archive;
 mod debuglink;
 mod error;
 mod layout;
 
+pub use archive::{lto_strip_argv, scan_lto_archives, strip_lto_archives, LtoArchive, LtoStripper};
 pub use debuglink::verify_debug_links;
 pub use error::Error;
 pub use layout::{

@@ -17,4 +17,16 @@ pub enum Error {
 
     #[error("debugedit failed for {input:?}: {message}")]
     DebugEdit { input: PathBuf, message: String },
+
+    #[error("malformed archive {path:?}: {message}")]
+    Archive { path: PathBuf, message: String },
+
+    #[error("LTO strip failed for {input:?}: {message}")]
+    LtoStrip { input: PathBuf, message: String },
+
+    #[error("{path}: member {member} is slim LTO (bytecode, no code); build it with -ffat-lto-objects")]
+    SlimLto { path: String, member: String },
+
+    #[error("{path}: LTO sections remain after the strip")]
+    LtoLeft { path: String },
 }
