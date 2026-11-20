@@ -930,6 +930,21 @@ mod tests {
     }
 
     fn pc_manifest(name: &str, subpkg: &str, requires: &[&str], provides: &[&str]) -> Manifest {
+        let pc = |m: &&str| pkg_format::Capability::pkgconfig(*m);
+        caps_manifest(
+            name,
+            subpkg,
+            &requires.iter().map(pc).collect::<Vec<_>>(),
+            &provides.iter().map(pc).collect::<Vec<_>>(),
+        )
+    }
+
+    fn caps_manifest(
+        name: &str,
+        subpkg: &str,
+        requires: &[pkg_format::Capability],
+        provides: &[pkg_format::Capability],
+    ) -> Manifest {
         Manifest {
             meta: Default::default(),
             package: PackageHeader {
@@ -945,14 +960,8 @@ mod tests {
                 size: 0,
             },
             deps: Deps {
-                requires: requires
-                    .iter()
-                    .map(|m| (pkg_format::Capability::pkgconfig(*m), String::new()))
-                    .collect(),
-                provides: provides
-                    .iter()
-                    .map(|m| (pkg_format::Capability::pkgconfig(*m), Default::default()))
-                    .collect(),
+                requires: requires.iter().map(|c| (c.clone(), String::new())).collect(),
+                provides: provides.iter().map(|c| (c.clone(), Default::default())).collect(),
                 conflicts: Default::default(),
             },
             multi_installable: MultiInstallable { enabled: false },
@@ -970,34 +979,42 @@ mod tests {
         }
     }
 
+    fn copy_index(idx: &RepoIndex) -> RepoIndex {
+        let mut i = RepoIndex::new();
+        for m in idx.manifests() {
+            i.insert(m.clone());
+        }
+        i
+    }
+
+    // The buildroot as build_in makes it: floor + declared + strip toolchain,
+    // one Build resolve, then the pkg-config goals.
+    fn try_pc_goals(
+        idx: &RepoIndex,
+        floor: &[&str],
+        deps: &BuildDeps,
+        with: &[String],
+    ) -> (Closure, Result<Vec<Goal>, Error>) {
+        let specs = buildroot_specs(&sets(&[("build", floor)]), &[], deps, with).unwrap();
+        let goals = buildroot_goals(idx, &specs).unwrap();
+        let closure = resolve_buildroot(idx, &goals).unwrap();
+        let got = pkgconfig_goals(idx, || copy_index(idx), &closure, deps, with);
+        (closure, got)
+    }
+
     fn pc_goals(idx: &RepoIndex, deps: &BuildDeps, with: &[String]) -> Vec<String> {
-        let mut specs: Vec<(String, Kind)> = deps
-            .needed
-            .iter()
-            .chain(&deps.host_only)
-            .chain(with)
-            .filter(|d| !pkg_sysroot::is_pkgconfig_dep(d))
-            .map(|d| (d.clone(), Kind::Build))
-            .collect();
-        specs.push((STRIP_TOOLCHAIN.to_string(), Kind::Build));
-        let closure = resolve_buildroot(idx, &buildroot_goals(idx, &specs).unwrap()).unwrap();
-        let fresh = || {
-            let mut i = RepoIndex::new();
-            for m in idx.manifests() {
-                i.insert(m.clone());
-            }
-            i
-        };
-        ids(&pkgconfig_goals(idx, fresh, &closure, deps, with).unwrap())
+        ids(&try_pc_goals(idx, &[], deps, with).1.unwrap())
     }
 
     fn pc_chain() -> RepoIndex {
         let mut idx = RepoIndex::new();
         idx.insert(pc_manifest("curl", "dev", &["libidn2"], &["libcurl"]));
+        idx.insert(pc_manifest("curl", "lib", &[], &[]));
         idx.insert(pc_manifest("libidn2", "dev", &["libunistring"], &["libidn2"]));
         idx.insert(pc_manifest("libunistring", "dev", &[], &["libunistring"]));
         idx.insert(pc_manifest("elfutils", "dev", &["liblzma"], &["libelf"]));
         idx.insert(pc_manifest("xz", "dev", &[], &["liblzma"]));
+        idx.insert(pc_manifest("glibc", "dev", &["libidn2"], &[]));
         idx
     }
 
@@ -1008,24 +1025,112 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_added_when_the_recipe_already_names_the_chain() {
+        let d = deps(&["curl", "libidn2", "libunistring"], &[]);
+        assert!(pc_goals(&pc_chain(), &d, &[]).is_empty());
+    }
+
+    #[test]
+    fn host_only_and_with_specs_seed_the_closure_too() {
+        assert_eq!(
+            pc_goals(&pc_chain(), &deps(&[], &["curl"]), &[]),
+            ["libidn2/dev", "libunistring/dev"]
+        );
+        assert_eq!(
+            pc_goals(&pc_chain(), &deps(&[], &[]), &["curl".to_string()]),
+            ["libidn2/dev", "libunistring/dev"]
+        );
+    }
+
+    #[test]
+    fn a_coordinate_seeds_only_the_subpackage_it_names() {
+        assert!(pc_goals(&pc_chain(), &deps(&["curl/lib"], &[]), &[]).is_empty());
+        assert_eq!(
+            pc_goals(&pc_chain(), &deps(&["curl/dev"], &[]), &[]),
+            ["libidn2/dev", "libunistring/dev"]
+        );
+    }
+
+    #[test]
     fn the_injected_strip_toolchains_pc_requires_are_not_followed() {
         assert!(pc_goals(&pc_chain(), &deps(&[], &[]), &[]).is_empty());
         assert_eq!(pc_goals(&pc_chain(), &deps(&["elfutils"], &[]), &[]), ["xz/dev"]);
     }
 
     #[test]
+    fn a_floor_members_pc_requires_are_not_seeds() {
+        let (closure, got) = try_pc_goals(&pc_chain(), &["glibc/dev"], &deps(&[], &[]), &[]);
+        assert!(closure.install.iter().any(|s| s.id.name == "glibc"));
+        assert!(got.unwrap().is_empty());
+    }
+
+    #[test]
     fn explicit_pkgconfig_deps_resolve_through_the_pc_chain() {
         let got = pc_goals(&pc_chain(), &deps(&["pkgconfig:libidn2"], &[]), &[]);
+        assert_eq!(got, ["libidn2/dev", "libunistring/dev"]);
+        let got = pc_goals(&pc_chain(), &deps(&[], &["pkgconfig:libidn2"]), &[]);
         assert_eq!(got, ["libidn2/dev", "libunistring/dev"]);
         let with = ["pkgconfig:liblzma".to_string()];
         assert_eq!(pc_goals(&pc_chain(), &deps(&[], &[]), &with), ["xz/dev"]);
     }
 
     #[test]
+    fn an_unprovided_module_fails_the_build_and_names_it() {
+        let mut idx = pc_chain();
+        idx.insert(pc_manifest("gtk3", "dev", &["atk"], &["gtk+-3.0"]));
+        let (_, got) = try_pc_goals(&idx, &[], &deps(&["gtk3"], &[]), &[]);
+        let e = got.unwrap_err();
+        assert!(matches!(e, Error::Resolve(_)), "{e:?}");
+        assert!(e.to_string().contains("atk"), "{e}");
+        let (_, got) = try_pc_goals(&pc_chain(), &[], &deps(&["pkgconfig:nope"], &[]), &[]);
+        assert!(got.unwrap_err().to_string().contains("nope"));
+    }
+
+    #[test]
+    fn the_chain_index_is_only_built_when_something_is_missing() {
+        let idx = pc_chain();
+        let d = deps(&["curl", "libidn2", "libunistring"], &[]);
+        let specs = buildroot_specs(&sets(&[("build", &[])]), &[], &d, &[]).unwrap();
+        let closure = resolve_buildroot(&idx, &buildroot_goals(&idx, &specs).unwrap()).unwrap();
+        let got = pkgconfig_goals(&idx, || panic!("index built for nothing"), &closure, &d, &[]);
+        assert!(got.unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_final_buildroot_carries_the_providers_and_their_runtime_deps() {
+        use pkg_format::Capability;
+        let mut idx = RepoIndex::new();
+        idx.insert(pc_manifest("curl", "dev", &["libidn2"], &["libcurl"]));
+        idx.insert(pc_manifest("libunistring", "dev", &[], &["libunistring"]));
+        idx.insert(pc_manifest("elfutils", "dev", &[], &[]));
+        idx.insert(caps_manifest(
+            "libidn2",
+            "dev",
+            &[Capability::pkgconfig("libunistring"), Capability::package("libidn2/lib")],
+            &[Capability::pkgconfig("libidn2")],
+        ));
+        idx.insert(caps_manifest("libidn2", "lib", &[], &[]));
+        let d = deps(&["curl"], &[]);
+        let specs = buildroot_specs(&sets(&[("build", &[])]), &[], &d, &[]).unwrap();
+        let mut goals = buildroot_goals(&idx, &specs).unwrap();
+        let closure = resolve_buildroot(&idx, &goals).unwrap();
+        goals.extend(pkgconfig_goals(&idx, || copy_index(&idx), &closure, &d, &[]).unwrap());
+        let fin = resolve_buildroot(&idx, &goals).unwrap();
+        let got: BTreeSet<String> =
+            fin.install.iter().map(|s| format!("{}/{}", s.id.name, s.id.subpkg)).collect();
+        for want in ["curl/dev", "libidn2/dev", "libidn2/lib", "libunistring/dev"] {
+            assert!(got.contains(want), "{want} missing from {got:?}");
+        }
+    }
+
+    #[test]
     fn pkgconfig_deps_are_not_expanded_as_package_names() {
         let s = sets(&[("build", &["gcc"])]);
-        let got = buildroot_specs(&s, &[], &deps(&["pkgconfig:libfoo", "zlib"], &[]), &[]).unwrap();
-        assert!(got.iter().all(|(n, _)| !n.starts_with("pkgconfig:")), "{got:?}");
+        let with = ["pkgconfig:libbar".to_string(), "xz".to_string()];
+        let got = buildroot_specs(&s, &[], &deps(&["pkgconfig:libfoo", "zlib"], &["pkgconfig:baz"]), &with)
+            .unwrap();
+        let names: Vec<&str> = got.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["gcc", "zlib", "xz", "elfutils"]);
     }
 
     fn sets(defs: &[(&str, &[&str])]) -> pkg_set::MergedSets {
