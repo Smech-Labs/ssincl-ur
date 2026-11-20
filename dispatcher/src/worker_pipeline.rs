@@ -5099,6 +5099,35 @@ mod tests {
         assert_eq!(picked, vec![4], "backed pin must not be shadowed by the higher build");
     }
 
+    #[test]
+    fn collect_pkgconfig_reqs_takes_both_dep_lists_sorted_and_deduped() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("recipe.toml"),
+            format!(
+                "[recipe]\nname = \"x\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n\
+                 [[source]]\nname = \"main\"\nurl = \"https://example.invalid/x.tar.gz\"\n\
+                 sha256 = \"{}\"\n",
+                "0".repeat(64),
+            ),
+        )
+        .unwrap();
+        let names = |v: &[&str]| v.iter().map(|s| autobuilder_deps::RecipeName::from(*s)).collect();
+        let recipe = autobuilder_deps::RecipeRef {
+            name: "x".into(),
+            version: "1".into(),
+            release: 1,
+            sha256: "0".repeat(64),
+            tree: autobuilder_core::UpstreamTree::load(tmp.path()).unwrap(),
+            build_deps_needed: names(&["zlib", "pkgconfig:glib-2.0", "pkgconfig:gio-2.0"]),
+            build_deps_host_only: names(&["pkgconfig:glib-2.0", "pkgconfig:atk", "meson"]),
+        };
+        assert_eq!(
+            collect_pkgconfig_reqs(&recipe),
+            ["pkgconfig:atk", "pkgconfig:gio-2.0", "pkgconfig:glib-2.0"]
+        );
+    }
+
     /// The pkgconfig SysBuild pass shares the same index builder and must get
     /// the same treatment -- it wedged on the identical cause.
     #[test]
