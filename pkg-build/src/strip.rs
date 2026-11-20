@@ -32,6 +32,11 @@ use crate::uid::current_user_to_root;
 /// Absolute path of eu-strip inside the buildroot. elfutils installs here.
 const EU_STRIP: &str = "/usr/bin/eu-strip";
 
+/// Absolute path of objcopy inside the buildroot (binutils). Only run when
+/// a static archive carries GCC LTO bytecode, which binutils always
+/// accompanies.
+const OBJCOPY: &str = "/usr/bin/objcopy";
+
 /// Absolute path of debugedit inside the buildroot. The debugedit package
 /// installs here; used for debugsrc generation.
 const DEBUGEDIT: &str = "/usr/bin/debugedit";
@@ -103,6 +108,17 @@ pub(crate) fn strip_staging(
     debugsrc: Option<&DebugsrcRequest>,
     strip_exempt: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<StripStep, Error> {
+    strip_lto_archives(
+        staging_host,
+        staging_in_sandbox,
+        sysroot,
+        env,
+        work_dir,
+        scratch_base,
+        timeout,
+        hostname,
+    )?;
+
     // Some trees ship ELF that eu-strip silently ruins -- rustlib crate
     // metadata, foreign-CPU firmware images. pkg_strip::is_strip_exempt owns
     // the list and the reasoning for each entry. A recipe names its own
@@ -214,6 +230,79 @@ pub(crate) fn strip_staging(
         });
     }
     Ok(step)
+}
+
+/// GCC LTO bytecode leaves every shipped static archive before anything
+/// else in the pass (debuginfo.md, "What gets stripped"). Archives without
+/// it are never touched, so a build without LTO never needs objcopy.
+#[allow(clippy::too_many_arguments)]
+fn strip_lto_archives(
+    staging_host: &Path,
+    staging_in_sandbox: &Path,
+    sysroot: Option<&Path>,
+    env: &[(String, String)],
+    work_dir: Option<&Path>,
+    scratch_base: Option<&Path>,
+    timeout: Duration,
+    hostname: Option<&str>,
+) -> Result<(), Error> {
+    let archives = pkg_strip::scan_lto_archives(staging_host).map_err(Error::Strip)?;
+    if archives.is_empty() {
+        return Ok(());
+    }
+    let stripper = SandboxObjcopy {
+        spec: strip_sandbox_spec(
+            staging_in_sandbox,
+            &sysroot.map(Path::to_path_buf),
+            env,
+            &work_dir.map(Path::to_path_buf),
+            &scratch_base.map(Path::to_path_buf),
+            timeout,
+            &hostname.map(str::to_string),
+            &current_user_to_root()?,
+        ),
+        work_dir: work_dir.map(Path::to_path_buf),
+        captured: Arc::new(Mutex::new(Vec::new())),
+    };
+    if !tool_available(stripper.spec.clone(), OBJCOPY)? {
+        return Err(Error::LtoStripToolUnavailable { count: archives.len() });
+    }
+    pkg_strip::strip_lto_archives(staging_host, &archives, &stripper).map_err(Error::Strip)
+}
+
+/// An `LtoStripper` that runs objcopy inside the build sandbox.
+struct SandboxObjcopy {
+    spec: SandboxSpec,
+    work_dir: Option<PathBuf>,
+    captured: Arc<Mutex<Vec<u8>>>,
+}
+
+impl pkg_strip::LtoStripper for SandboxObjcopy {
+    fn strip_lto(&self, archive: &Path) -> Result<(), pkg_strip::Error> {
+        let in_archive = translate_to_in_sandbox(archive, self.work_dir.as_deref());
+        let Some(a) = in_archive.to_str() else {
+            return Err(pkg_strip::Error::NonUtf8Path(archive.to_path_buf()));
+        };
+        let argv = pkg_strip::lto_strip_argv(a);
+        let cmd = Command::new(OBJCOPY).args(argv.into_iter().skip(1));
+        let sink = || CaptureSink(Arc::clone(&self.captured));
+        let status = spawn_command_streaming(self.spec.clone(), cmd, sink(), sink()).map_err(
+            |e| pkg_strip::Error::LtoStrip {
+                input: archive.to_path_buf(),
+                message: format!("sandbox launch: {e}"),
+            },
+        )?;
+        if !status.success() {
+            return Err(pkg_strip::Error::LtoStrip {
+                input: archive.to_path_buf(),
+                message: format!(
+                    "objcopy exited with {status:?}: {}",
+                    String::from_utf8_lossy(&self.captured.lock().map(|b| b.clone()).unwrap_or_default())
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn apply_build_ids(files: &mut [FileEntry], build_ids: &BTreeMap<String, String>) {

@@ -294,3 +294,91 @@ fn strip_exempt_path_ships_byte_identical_with_no_debug() {
     assert!(regular(&out, "/usr/bin/hello").unwrap().build_id.is_some());
     assert!(regular(&out, "/usr/lib/debug/usr/bin/hello.debug").is_some());
 }
+
+fn compile_archive(src_dir: &Path, name: &str, flags: &[&str]) {
+    let lib = src_dir.join("usr/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let c = src_dir.join(format!("{name}.c"));
+    std::fs::write(&c, "int triple(int x) { return x * 3; }\n").unwrap();
+    let o = src_dir.join(format!("{name}.o"));
+    let st = StdCommand::new("/usr/bin/gcc")
+        .args(["-O2", "-g", "-c"])
+        .args(flags)
+        .arg(&c)
+        .arg("-o")
+        .arg(&o)
+        .status()
+        .unwrap();
+    assert!(st.success(), "gcc failed");
+    let st = StdCommand::new("/usr/bin/ar")
+        .arg("crD")
+        .arg(lib.join(format!("lib{name}.a")))
+        .arg(&o)
+        .status()
+        .unwrap();
+    assert!(st.success(), "ar failed");
+}
+
+fn has_lto_section(path: &Path) -> bool {
+    let out = StdCommand::new("/usr/bin/readelf").args(["-S", "-W"]).arg(path).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).contains(".gnu.lto_")
+}
+
+#[test]
+fn a_fat_lto_archive_ships_without_bytecode_and_a_plain_one_is_untouched() {
+    if !prerequisites(&["/usr/bin/gcc", "/usr/bin/ar", "/usr/bin/objcopy", "/usr/bin/readelf", "/usr/bin/eu-strip"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let staging = dir.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    compile_archive(&src, "fat", &["-flto", "-ffat-lto-objects"]);
+    compile_archive(&src, "plain", &[]);
+    assert!(has_lto_section(&src.join("usr/lib/libfat.a")));
+    let plain_before = std::fs::read(src.join("usr/lib/libplain.a")).unwrap();
+
+    let plan = install_plan(src.clone(), src.join("usr").to_str().unwrap(), staging.to_str().unwrap());
+    let out = run_strip(plan, &staging, StripPolicy::SeparateRequired, None)
+        .expect("strip pass should succeed");
+    let fat = staging.join("usr/lib/libfat.a");
+    assert!(!has_lto_section(&fat), "LTO bytecode shipped");
+    assert_eq!(std::fs::read(staging.join("usr/lib/libplain.a")).unwrap(), plain_before);
+    assert_eq!(
+        regular(&out, "/usr/lib/libfat.a").map(|r| r.size),
+        Some(std::fs::metadata(&fat).unwrap().len()),
+        "the manifest must describe the stripped archive"
+    );
+
+    let main = dir.path().join("main.c");
+    std::fs::write(&main, "int triple(int);\nint main(void) { return triple(14) != 42; }\n").unwrap();
+    let exe = dir.path().join("main");
+    let st = StdCommand::new("/usr/bin/gcc").arg(&main).arg(&fat).arg("-o").arg(&exe).status().unwrap();
+    assert!(st.success(), "link against the stripped archive failed");
+    assert!(StdCommand::new(&exe).status().unwrap().success());
+}
+
+#[test]
+fn a_fat_lto_archive_without_objcopy_is_lto_strip_tool_unavailable() {
+    let need = ["/usr/bin/gcc", "/usr/bin/ar", "/usr/bin/ldd", "/usr/bin/cp", "/usr/bin/eu-strip"];
+    if !prerequisites(&need) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let sysroot = dir.path().join("sysroot");
+    if !common::bare_sysroot(&sysroot, &["/usr/bin/cp", "/usr/bin/eu-strip"]) {
+        eprintln!("skipping: could not assemble a minimal sysroot");
+        return;
+    }
+    let work = dir.path().join("work");
+    let staging = work.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    compile_archive(&work.join("src"), "fat", &["-flto", "-ffat-lto-objects"]);
+    let mut plan = install_plan(PathBuf::from("/build/src"), "/build/src/usr", "/build/staging");
+    plan.sysroot = Some(sysroot);
+    plan.work_dir = Some(work);
+    match run_strip(plan, &staging, StripPolicy::SeparateRequired, None) {
+        Err(Error::LtoStripToolUnavailable { count }) => assert_eq!(count, 1),
+        other => panic!("expected LtoStripToolUnavailable, got {:?}", other.map(|o| o.files)),
+    }
+}

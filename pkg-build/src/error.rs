@@ -79,6 +79,10 @@ pub enum Error {
     )]
     DebugsrcToolUnavailable { count: usize },
     #[error(
+        "objcopy is unavailable in the build environment; refusing to ship GCC LTO bytecode in {count} static archive(s)"
+    )]
+    LtoStripToolUnavailable { count: usize },
+    #[error(
         "separate debuginfo is broken for {count} binary(ies) -- gdb would silently discard the shipped .debug file(s): {first}"
     )]
     DebugLinkBroken { count: usize, first: String },
