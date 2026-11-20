@@ -309,8 +309,16 @@ absolute `/build/...` the pivot pins so `debugedit` can rewrite it to
 `/usr/src/debug/<N>-<V>` (see [`debuginfo.md`](debuginfo.md)). The pivot
 alone already makes `/build` host-invariant, so keeping it in the debug
 info costs no reproducibility.
-`-frandom-seed`, when a package needs it, is derived deterministically
-from the recipe NVR. LTO is reproducible under the gate but doubles
+`-frandom-seed=$pkg_name-$pkg_version` is on the repro prepend for
+every package. GCC treats a seed of `0` as unset and falls back to
+`/dev/urandom`, so the seed must be a non-zero string; LTO names its
+`.gnu.lto_*` sections from it, so without it every LTO-built static
+archive differs build to build. It keys on name and version but not
+release, so a release-only rebuild of the same sources keeps the same
+section names and diffs cleanly against the build it replaces. One seed
+serves every object in the package; GCC asks for a per-file seed only
+so that `ld -r` of two LTO objects cannot merge same-named sections,
+which no recipe does today. LTO is reproducible under the gate but doubles
 build time; that cost is part of why LTO is opt-in.
 
 ### Rust

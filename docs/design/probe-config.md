@@ -46,7 +46,7 @@ The flags fall into four buckets, and all four argue for one file:
 | Bucket | Examples | Problem when hardcoded |
 |---|---|---|
 | FHS install paths | `--prefix=/usr`, `--sysconfdir=/etc`, `--localstatedir=/var`, `--libdir` | Triplicated across autotools/cmake/meson in three syntaxes; a layout change touches N crates |
-| Reproducibility | `-fmacro-prefix-map`, `-frandom-seed=0`, `-Wl,--build-id=sha1`, `AR=ar -D`/`RANLIB=ranlib -D` | Injected inconsistently -- only autotools sets the CFLAGS/LDFLAGS pair; each language probe invents its own env |
+| Reproducibility | `-fmacro-prefix-map`, `-frandom-seed`, `-Wl,--build-id=sha1`, `AR=ar -D`/`RANLIB=ranlib -D` | Injected inconsistently -- only autotools sets the CFLAGS/LDFLAGS pair; each language probe invents its own env |
 | Hermeticity | `--offline`, `--no-audit`, `--ignore-scripts`, `--no-daemon`, `--no-build-isolation` | Per-probe, but identical intent; no single audit point for "is the build network-free" |
 | Tuning | `-j4`, `-g -O2` | Bare literals; no distribution-wide knob |
 
@@ -147,7 +147,7 @@ GOAMD64 = "v2"
 # default tail but keeps the prepend). VALUES governed by
 # toolchain-flags.md. See "Environment layering".
 [env.repro]
-cflags_prepend  = ["-fmacro-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_prepend  = ["-fmacro-prefix-map=$src=.", "-frandom-seed=$pkg_name-$pkg_version"]
 cflags_default  = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 

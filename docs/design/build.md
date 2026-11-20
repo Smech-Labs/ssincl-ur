@@ -54,15 +54,16 @@ The GCC `-ffile-prefix-map` / `-fdebug-prefix-map` / `-fmacro-prefix-map`
 family is therefore **complementary, not load-bearing**: useful only to
 normalize the constant `/build` to a neutral string or to cover the rare
 tool that records a non-pivoted absolute path. `-frandom-seed` is
-independent of paths (it pins GCC/LTO random symbol names) and, when
-needed, is derived deterministically from the recipe NVR. Inject any of
+independent of paths (it pins GCC/LTO random symbol names) and is
+derived deterministically from the recipe name and version (see
+[`toolchain-flags.md`](toolchain-flags.md)). Inject any of
 these by *appending* to recipe `CFLAGS`/`CXXFLAGS`/`RUSTFLAGS`, never by
 reserving the whole variable.
 
 ### Source-date epoch
 
 `SOURCE_DATE_EPOCH` is **derived deterministically from the recipe NVR**,
-the same way `-frandom-seed` is (above) -- never stored, never an mtime.
+much as `-frandom-seed` is (above) -- never stored, never an mtime.
 
 The value is a pure function `epoch(name, version, release)`: a fixed
 non-zero floor plus a bounded offset hashed from the `name-version-release`
