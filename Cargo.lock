@@ -2913,6 +2913,7 @@ dependencies = [
  "pkg-set",
  "pkg-sign",
  "pkg-state",
+ "pkg-sysroot",
  "pkg-tar",
  "pkg-tuf",
  "recipe-bundle",

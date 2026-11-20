@@ -16,6 +16,7 @@ version-stamp = { path = "../version-stamp" }
 pkg-format = { path = "../pkg-format" }
 pkg-state = { path = "../pkg-state" }
 pkg-resolve = { path = "../pkg-resolve" }
+pkg-sysroot = { path = "../pkg-sysroot" }
 pkg-set = { path = "../pkg-set" }
 pkg-install = { path = "../pkg-install" }
 triggers-core = { path = "../triggers-core" }

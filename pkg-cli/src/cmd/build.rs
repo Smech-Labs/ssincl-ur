@@ -16,7 +16,7 @@ use autobuilder_core::{
     UpstreamTree,
 };
 use pkg_format::Manifest;
-use pkg_resolve::{Goal, PackageId, PackageSpec, RepoIndex, ResolveMode, Resolver};
+use pkg_resolve::{Closure, Goal, PackageId, PackageSpec, RepoIndex, ResolveMode, Resolver};
 use pkg_sign::{PrivateKey, PublicKey};
 use repo_server::{PinSet, PublishItem, PublishOutcome};
 
@@ -79,7 +79,6 @@ pub fn run(ctx: &Ctx, args: BuildArgs) -> Result<(), Error> {
     let public_key = pkg_sign::encode_pubkey(&key.public_key());
     let tree = UpstreamTree::load(&args.recipe)
         .map_err(|e| Error::Build(format!("load recipe {}: {e}", args.recipe.display())))?;
-    refuse_pkgconfig(&tree.recipe.build_deps)?;
     let rh = &tree.recipe.recipe;
     let nvr = format!("{}-{}-{}", rh.name, rh.version, rh.release);
     let work = args
@@ -205,11 +204,19 @@ fn build_in(
         &tree.recipe.build_deps,
         &args.with,
     )?;
-    let goals = buildroot_goals(&heads, &specs)?;
-    let resolver = Resolver::from_repo(&heads).with_mode(ResolveMode::Build);
-    let closure = resolver
-        .resolve(&goals)
-        .map_err(|e| Error::Resolve(resolver.explain_failure(&e)))?;
+    let mut goals = buildroot_goals(&heads, &specs)?;
+    let mut closure = resolve_buildroot(&heads, &goals)?;
+    let pc = pkgconfig_goals(
+        &heads,
+        || chain.shadowed_index(),
+        &closure,
+        &tree.recipe.build_deps,
+        &args.with,
+    )?;
+    if !pc.is_empty() {
+        goals.extend(pc);
+        closure = resolve_buildroot(&heads, &goals)?;
+    }
     for s in &closure.install {
         verbose::log(
             3,
@@ -335,24 +342,55 @@ fn absolute_paths(mut args: BuildArgs) -> Result<BuildArgs, Error> {
     Ok(args)
 }
 
-/// `pkgconfig:<module>` deps drive the dispatcher's separate `-sys` crate
-/// sysroot pass, which this does not have yet. Refusing beats a sysroot that
-/// silently lacks the `.pc` chain the build then probes for.
-fn refuse_pkgconfig(deps: &BuildDeps) -> Result<(), Error> {
-    let pc: Vec<&str> = deps
-        .needed
+fn resolve_buildroot(heads: &RepoIndex, goals: &[Goal]) -> Result<Closure, Error> {
+    let resolver = Resolver::from_repo(heads).with_mode(ResolveMode::Build);
+    resolver
+        .resolve(goals)
+        .map_err(|e| Error::Resolve(resolver.explain_failure(&e)))
+}
+
+/// The farm worker's pkg-config pass: explicit `pkgconfig:` deps plus the
+/// `.pc` Requires of the declared deps, as extra install goals. Empty in the
+/// common case, so the buildroot resolves once.
+fn pkgconfig_goals(
+    heads: &RepoIndex,
+    fresh_index: impl FnOnce() -> RepoIndex,
+    closure: &Closure,
+    deps: &BuildDeps,
+    with: &[String],
+) -> Result<Vec<Goal>, Error> {
+    let staged: Vec<Manifest> = closure
+        .install
         .iter()
-        .chain(&deps.host_only)
-        .filter(|d| d.starts_with("pkgconfig:"))
-        .map(String::as_str)
+        .filter_map(|s| heads.exact(s).cloned())
         .collect();
-    if pc.is_empty() {
-        return Ok(());
+    let all = deps.needed.iter().chain(&deps.host_only).chain(with);
+    let (explicit, named): (Vec<&String>, Vec<&String>) =
+        all.partition(|d| pkg_sysroot::is_pkgconfig_dep(d));
+    let declared_ids: BTreeSet<PackageId> = named
+        .iter()
+        .filter_map(|d| expand(heads, d, Kind::Build).ok())
+        .flatten()
+        .collect();
+    let declared: Vec<Manifest> = staged
+        .iter()
+        .filter(|m| declared_ids.contains(&PackageId::from_manifest(m)))
+        .cloned()
+        .collect();
+    let mut reqs: Vec<String> = explicit.into_iter().cloned().collect();
+    reqs.extend(pkg_sysroot::inherited_pkgconfig_reqs(&declared, &staged));
+    reqs.sort();
+    reqs.dedup();
+    if reqs.is_empty() {
+        return Ok(Vec::new());
     }
-    Err(Error::Build(format!(
-        "pkgconfig: build deps are not supported by pkg build yet: {}",
-        pc.join(", ")
-    )))
+    let ids = pkg_sysroot::pkgconfig_closure(fresh_index(), &staged, &reqs)
+        .map_err(|e| Error::Resolve(e.to_string()))?;
+    verbose::log(1, format!("buildroot: pkg-config closure adds {} package(s) for {}", ids.len(), reqs.join(", ")));
+    Ok(ids
+        .into_iter()
+        .map(|id| Goal::Install(PackageSpec::any(id)))
+        .collect())
 }
 
 /// Every spec the buildroot is made of, each with the rule its bare names
@@ -379,7 +417,12 @@ fn buildroot_specs(
             specs.extend(members(&set)?.into_iter().map(|m| (m, Kind::Host)));
         }
     }
-    let declared = deps.needed.iter().chain(&deps.host_only).chain(with);
+    let declared = deps
+        .needed
+        .iter()
+        .chain(&deps.host_only)
+        .chain(with)
+        .filter(|d| !pkg_sysroot::is_pkgconfig_dep(d));
     specs.extend(declared.map(|d| (d.clone(), Kind::Build)));
     specs.push((STRIP_TOOLCHAIN.to_string(), Kind::Build));
     Ok(specs)
@@ -880,37 +923,109 @@ mod tests {
         let mut idx = RepoIndex::new();
         for (name, subpkgs) in pkgs {
             for s in *subpkgs {
-                idx.insert(Manifest {
-                    meta: Default::default(),
-                    package: PackageHeader {
-                        name: (*name).into(),
-                        subpkg: (*s).into(),
-                        version: "1.0".into(),
-                        release: 1,
-                        arch: "x86_64".into(),
-                    },
-                    payload: PayloadRef {
-                        algorithm: "tar.zst".into(),
-                        sha256: "00".repeat(32),
-                        size: 0,
-                    },
-                    deps: Deps::default(),
-                    multi_installable: MultiInstallable { enabled: false },
-                    drops: Drops::default(),
-                    license: License {
-                        spdx: "MIT".into(),
-                        files: Vec::new(),
-                    },
-                    files: Vec::new(),
-                    signature: Signature {
-                        algorithm: "ed25519".into(),
-                        public_key: "00".repeat(32),
-                        value: "00".repeat(64),
-                    },
-                });
+                idx.insert(pc_manifest(name, s, &[], &[]));
             }
         }
         idx
+    }
+
+    fn pc_manifest(name: &str, subpkg: &str, requires: &[&str], provides: &[&str]) -> Manifest {
+        Manifest {
+            meta: Default::default(),
+            package: PackageHeader {
+                name: name.into(),
+                subpkg: subpkg.into(),
+                version: "1.0".into(),
+                release: 1,
+                arch: "x86_64".into(),
+            },
+            payload: PayloadRef {
+                algorithm: "tar.zst".into(),
+                sha256: "00".repeat(32),
+                size: 0,
+            },
+            deps: Deps {
+                requires: requires
+                    .iter()
+                    .map(|m| (pkg_format::Capability::pkgconfig(*m), String::new()))
+                    .collect(),
+                provides: provides
+                    .iter()
+                    .map(|m| (pkg_format::Capability::pkgconfig(*m), Default::default()))
+                    .collect(),
+                conflicts: Default::default(),
+            },
+            multi_installable: MultiInstallable { enabled: false },
+            drops: Drops::default(),
+            license: License {
+                spdx: "MIT".into(),
+                files: Vec::new(),
+            },
+            files: Vec::new(),
+            signature: Signature {
+                algorithm: "ed25519".into(),
+                public_key: "00".repeat(32),
+                value: "00".repeat(64),
+            },
+        }
+    }
+
+    fn pc_goals(idx: &RepoIndex, deps: &BuildDeps, with: &[String]) -> Vec<String> {
+        let mut specs: Vec<(String, Kind)> = deps
+            .needed
+            .iter()
+            .chain(&deps.host_only)
+            .chain(with)
+            .filter(|d| !pkg_sysroot::is_pkgconfig_dep(d))
+            .map(|d| (d.clone(), Kind::Build))
+            .collect();
+        specs.push((STRIP_TOOLCHAIN.to_string(), Kind::Build));
+        let closure = resolve_buildroot(idx, &buildroot_goals(idx, &specs).unwrap()).unwrap();
+        let fresh = || {
+            let mut i = RepoIndex::new();
+            for m in idx.manifests() {
+                i.insert(m.clone());
+            }
+            i
+        };
+        ids(&pkgconfig_goals(idx, fresh, &closure, deps, with).unwrap())
+    }
+
+    fn pc_chain() -> RepoIndex {
+        let mut idx = RepoIndex::new();
+        idx.insert(pc_manifest("curl", "dev", &["libidn2"], &["libcurl"]));
+        idx.insert(pc_manifest("libidn2", "dev", &["libunistring"], &["libidn2"]));
+        idx.insert(pc_manifest("libunistring", "dev", &[], &["libunistring"]));
+        idx.insert(pc_manifest("elfutils", "dev", &["liblzma"], &["libelf"]));
+        idx.insert(pc_manifest("xz", "dev", &[], &["liblzma"]));
+        idx
+    }
+
+    #[test]
+    fn a_declared_deps_pc_requires_are_staged_transitively() {
+        let got = pc_goals(&pc_chain(), &deps(&["curl"], &[]), &[]);
+        assert_eq!(got, ["libidn2/dev", "libunistring/dev"]);
+    }
+
+    #[test]
+    fn the_injected_strip_toolchains_pc_requires_are_not_followed() {
+        assert!(pc_goals(&pc_chain(), &deps(&[], &[]), &[]).is_empty());
+        assert_eq!(pc_goals(&pc_chain(), &deps(&["elfutils"], &[]), &[]), ["xz/dev"]);
+    }
+
+    #[test]
+    fn explicit_pkgconfig_deps_resolve_through_the_pc_chain() {
+        let got = pc_goals(&pc_chain(), &deps(&["pkgconfig:libidn2"], &[]), &[]);
+        assert_eq!(got, ["libidn2/dev", "libunistring/dev"]);
+        let with = ["pkgconfig:liblzma".to_string()];
+        assert_eq!(pc_goals(&pc_chain(), &deps(&[], &[]), &with), ["xz/dev"]);
+    }
+
+    #[test]
+    fn pkgconfig_deps_are_not_expanded_as_package_names() {
+        let s = sets(&[("build", &["gcc"])]);
+        let got = buildroot_specs(&s, &[], &deps(&["pkgconfig:libfoo", "zlib"], &[]), &[]).unwrap();
+        assert!(got.iter().all(|(n, _)| !n.starts_with("pkgconfig:")), "{got:?}");
     }
 
     fn sets(defs: &[(&str, &[&str])]) -> pkg_set::MergedSets {
@@ -1122,15 +1237,6 @@ mod tests {
         ];
         let e = buildroot_goals(&idx, &bad).unwrap_err().to_string();
         assert!(e.contains("ghost") && e.contains("phantom"), "{e}");
-    }
-
-    #[test]
-    fn pkgconfig_deps_are_refused_by_name() {
-        assert!(refuse_pkgconfig(&deps(&["zlib"], &["m4"])).is_ok());
-        let e = refuse_pkgconfig(&deps(&["pkgconfig:libfoo"], &[]))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("pkgconfig:libfoo"), "{e}");
     }
 
     #[test]
