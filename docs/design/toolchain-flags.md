@@ -277,7 +277,10 @@ Surgical, declared per recipe, never global:
   `gcc-ar`/`gcc-ranlib`/`gcc-nm` swap: they carry real code beside the
   GIMPLE, so plain `ar` indexes them without the LTO plugin (no
   `/usr/lib/bfd-plugins` entry ships, and cmake ignores `$AR`), and a
-  shipped `.a` still links for a non-LTO consumer. The price is a second
+  `.a` still links for a non-LTO consumer. The strip pass removes the
+  bytecode from every shipped `.a` (see
+  [`debuginfo.md`](debuginfo.md#what-gets-stripped)), so a shipped
+  archive carries plain code only. The price is a second
   codegen at compile time. The tier is data in `probes.toml`, so moving
   to LTO-by-default with a per-recipe `lto = false` opt-out later is a
   default flip, not a new mechanism. Rust is not covered: it keeps

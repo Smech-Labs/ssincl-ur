@@ -48,6 +48,8 @@ configure -> build -> check -> install -> STRIP -> walk_staging
 After install populates the staging tree and before the walk, the
 strip pass:
 
+0. removes GCC LTO bytecode from shipped static archives (see "What
+   gets stripped");
 1. walks the staging tree for ELF files;
 2. rewrites the DWARF comp-dir of each unstripped binary, when a
    `debugsrc` subpackage is requested (below);
@@ -202,9 +204,24 @@ build_id = "abcdef0123...456"   # optional; present only on ELF with a build-id
   breaks (rr's librrpage.so, whose section layout is fixed up after
   link). A pattern matching no ELF file fails the build; see
   [`recipes.md`](recipes.md).
-- **Static archives (`.a`)** -- left intact. They live in `staticdev`
-  and carry their debug data for link-time use; archive stripping
-  is uncommon and not worth the special case now.
+- **Static archives (`.a`)** -- left intact, except for GCC LTO
+  bytecode. They live in `staticdev` and carry their debug data for
+  link-time use. An archive with an ELF member that has a `.gnu.lto_*`
+  or `.gnu.debuglto_*` section (what `[build] lto = true` produces) is
+  rewritten in the build sandbox with `objcopy -D -R '.gnu.lto_*' -R
+  '.gnu.debuglto_*' -N __gnu_lto_v1 -N __gnu_lto_slim`. The machine
+  code, symbols and DWARF stay, so a consumer links it with or without
+  `-flto`. The bytecode goes because only the GCC that wrote it can
+  read it (a `-flto` consumer fails on the version mismatch after a GCC
+  bump), because it is most of the archive (`libssl.a` drops from 18 MB to
+  8 MB), and because its section names carry the `-frandom-seed`,
+  which is one more thing for the repro gate to trust. A slim member
+  (`__gnu_lto_slim`: bytecode and no code) fails the build, since
+  stripping it would ship an archive with nothing to link. Afterwards
+  no LTO section may remain. A missing `objcopy` is an error whenever
+  such an archive exists: only GCC and binutils produce one. Archives
+  without LTO sections are not touched, and Rust rlibs never carry
+  these sections.
 - **Already-stripped ELF** (no debug sections) -- no `.debug`
   produced; the binary is left as-is and stays in its normal
   subpackage. A no-op, not an error.
