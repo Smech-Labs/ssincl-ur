@@ -91,7 +91,7 @@ fn plan_env_exports_the_floor_mkmf_reads() {
             .unwrap_or_default()
     };
     let cflags = get("CFLAGS");
-    assert!(cflags.contains("-frandom-seed=0"), "{cflags}");
+    assert!(cflags.contains("-frandom-seed=demo-1.0"), "{cflags}");
     assert!(cflags.contains("-fstack-protector-strong"), "{cflags}");
     assert!(get("LDFLAGS").contains("--build-id=sha1"), "{}", get("LDFLAGS"));
     assert!(!p.env.iter().any(|(k, _)| k == "MAKEFLAGS"), "MAKEFLAGS breaks rubygems' make call");

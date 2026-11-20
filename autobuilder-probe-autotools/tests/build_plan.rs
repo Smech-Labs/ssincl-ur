@@ -76,7 +76,7 @@ fn build_plan_injects_macro_prefix_map_into_cflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CFLAGS")
         .expect("CFLAGS must be set");
-    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=demo-1.0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn build_plan_injects_macro_prefix_map_into_cxxflags_by_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=demo-1.0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn build_plan_user_cflags_are_appended_to_probe_default() {
     // user value second.
     assert_eq!(
         cflags.1,
-        "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -fno-omit-frame-pointer -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection"
+        "-fmacro-prefix-map=/src/foo=. -frandom-seed=demo-1.0 -Werror -fno-omit-frame-pointer -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection"
     );
     // The probe must NOT also emit a duplicate verbatim CFLAGS entry.
     let n = p.env.iter().filter(|(k, _)| k == "CFLAGS").count();
@@ -134,7 +134,7 @@ fn build_plan_user_cxxflags_are_appended_to_probe_default() {
         .iter()
         .find(|(k, _)| k == "CXXFLAGS")
         .expect("CXXFLAGS must be set");
-    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -Werror -std=c++20 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
+    assert_eq!(cxxflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=demo-1.0 -Werror -std=c++20 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fstack-clash-protection");
     // User CXXFLAGS is composed, not passed through as a duplicate.
     let n = p.env.iter().filter(|(k, _)| k == "CXXFLAGS").count();
     assert_eq!(n, 1, "CXXFLAGS appears once, composed");
@@ -168,7 +168,7 @@ fn build_plan_hardening_opt_out_drops_security_keeps_baseline() {
     e.hardening = false;
     let p = probe().build_plan(&PathBuf::from("/src/foo"), &e);
     let cflags = p.env.iter().find(|(k, _)| k == "CFLAGS").expect("CFLAGS");
-    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full");
+    assert_eq!(cflags.1, "-fmacro-prefix-map=/src/foo=. -frandom-seed=demo-1.0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full");
     assert!(cflags.1.contains("-march=x86-64-v2"));
     assert!(cflags.1.contains("-fcf-protection=full"));
     assert!(!cflags.1.contains("-fstack-protector-strong"));

@@ -97,7 +97,7 @@ fn plan_env_exports_the_mirror_with_the_repro_and_hardening_flags() {
             .unwrap_or_default()
     };
     let cflags = get("UR_CFLAGS");
-    assert!(cflags.contains("-frandom-seed=0"), "{cflags}");
+    assert!(cflags.contains("-frandom-seed=demo-1.0"), "{cflags}");
     assert!(cflags.contains("-fstack-protector-strong"), "{cflags}");
     assert_eq!(cflags, get("CFLAGS"));
     let ldflags = get("UR_LDFLAGS");

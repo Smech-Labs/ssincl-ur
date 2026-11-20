@@ -84,7 +84,7 @@ GOAMD64 = "v2"
 # shadows the default tail but keeps the prepend). Values are governed by
 # docs/design/toolchain-flags.md.
 [env.repro]
-cflags_prepend = ["-fmacro-prefix-map=$src=.", "-frandom-seed=0"]
+cflags_prepend = ["-fmacro-prefix-map=$src=.", "-frandom-seed=$pkg_name-$pkg_version"]
 cflags_default = ["-g", "-O2"]
 ldflags_prepend = ["-Wl,--build-id=sha1"]
 # The Rust counterpart of ldflags_prepend, applied to probes with

@@ -1739,7 +1739,7 @@ command = "/usr/bin/make"
         let env = make_env(&base_env());
         let cflags = lookup(&env, "CFLAGS").expect("make probe must export CFLAGS");
         for token in [
-            "-frandom-seed=0",
+            "-frandom-seed=demo-1.0",
             "-O2",
             "-march=x86-64-v2",
             "-D_FORTIFY_SOURCE=3",
@@ -1948,7 +1948,7 @@ command = "/usr/bin/make"
         assert!(off.contains("-march=x86-64-v2"));
         assert_eq!(
             off,
-            "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full"
+            "-fmacro-prefix-map=/src=. -frandom-seed=demo-1.0 -g -O2 -march=x86-64-v2 -mtune=generic -fno-semantic-interposition -fcf-protection=full"
         );
     }
 
@@ -2364,7 +2364,7 @@ args = []
         assert!(tokens.contains(&"-O2"), "default -O2 lost: {cflags}");
         assert!(tokens.contains(&"-march=x86-64-v2"), "baseline lost: {cflags}");
         assert!(
-            tokens.contains(&"-frandom-seed=0"),
+            tokens.contains(&"-frandom-seed=demo-1.0"),
             "repro prepend lost: {cflags}"
         );
     }
@@ -2491,7 +2491,28 @@ args = []
             .unwrap()
             .1;
         assert!(!cflags.contains("-march=x86-64-v2"));
-        assert_eq!(cflags, "-fmacro-prefix-map=/src=. -frandom-seed=0 -g -O2");
+        assert_eq!(cflags, "-fmacro-prefix-map=/src=. -frandom-seed=demo-1.0 -g -O2");
+    }
+
+    #[test]
+    fn random_seed_follows_name_and_version_not_release() {
+        // GCC reads -frandom-seed=0 as unset and seeds LTO section names
+        // from /dev/urandom, so the seed must be a real string.
+        let seed = |env: &BuildEnv| {
+            autotools_cflags(env)
+                .split_whitespace()
+                .find(|t| t.starts_with("-frandom-seed="))
+                .expect("seed present")
+                .to_string()
+        };
+        let a = base_env();
+        let mut b = base_env();
+        b.pkg_release = "7".into();
+        let mut c = base_env();
+        c.pkg_version = "1.1".into();
+        assert_eq!(seed(&a), "-frandom-seed=demo-1.0");
+        assert_eq!(seed(&a), seed(&b));
+        assert_eq!(seed(&c), "-frandom-seed=demo-1.1");
     }
 
     #[test]
