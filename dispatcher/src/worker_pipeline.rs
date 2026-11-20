@@ -5123,6 +5123,7 @@ mod tests {
 
         let err = sysbuild_pkgconfig_specs(&[], &reqs, &chain, &pins, false).unwrap_err();
         assert!(format!("{err}").contains("zlib"), "hard pin still strict");
+        assert!(format!("{err}").contains("-sys pkg-config build-sysroot closure failed"), "{err}");
 
         let specs = sysbuild_pkgconfig_specs(&[], &reqs, &chain, &pins, true).unwrap();
         assert!(specs.contains(&"zlib/dev".to_string()), "soft pin resolves: {specs:?}");
