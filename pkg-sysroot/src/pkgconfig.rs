@@ -297,7 +297,7 @@ mod tests {
     fn inherited_output_is_sorted_whatever_the_input_order() {
         let a = m("a", "dev", &[pc("zz"), pc("aa"), pc("mm")], &[]);
         assert_eq!(
-            inherited_pkgconfig_reqs(std::slice::from_ref(&a), &[a.clone()]),
+            inherited_pkgconfig_reqs(std::slice::from_ref(&a), std::slice::from_ref(&a)),
             vec!["pkgconfig:aa", "pkgconfig:mm", "pkgconfig:zz"]
         );
     }
