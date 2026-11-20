@@ -44,6 +44,7 @@ mod assemble;
 mod error;
 mod expand;
 mod layout;
+mod pkgconfig;
 
 pub use assemble::{
     AssembleRequest, AssembleSummary, InstalledPackage, apply_dir_chmod_pass, assemble,
@@ -54,3 +55,4 @@ pub use expand::{
     Context, Expansion, HOST_SUBPKGS, Skipped, expand, expand_reporting, is_build_relevant_subpkg,
     max_available_nvr, sole_unpinned_nvr, subpackages_of,
 };
+pub use pkgconfig::{inherited_pkgconfig_reqs, is_pkgconfig_dep, pkgconfig_closure};

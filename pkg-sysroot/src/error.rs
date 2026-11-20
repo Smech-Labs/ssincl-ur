@@ -62,6 +62,9 @@ pub enum Error {
         source: pkg_payload::Error,
     },
 
+    #[error("pkg-config build-sysroot closure failed: {0}")]
+    PkgconfigClosure(String),
+
     /// Two packages in one install set ship `path` with different content,
     /// or `second` ships entries beneath a `path` that `first` ships as a
     /// file or symlink.
