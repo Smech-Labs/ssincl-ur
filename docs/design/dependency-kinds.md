@@ -117,8 +117,9 @@ alike.
   under each package's runtime Requires (`package:` / `soname:`) against the
   pinned chain snapshot, staging providers the floor lacks (the
   dejagnu -> expect -> tcl case).
-- **The pkg-config closure** (`inherited_pkgconfig_reqs` feeding
-  `sysbuild_pkgconfig_specs`): a `.pc` module's `Requires:` line is a *build*
+- **The pkg-config closure** (`pkg_sysroot::inherited_pkgconfig_reqs` feeding
+  `pkg_sysroot::pkgconfig_closure`, called by the farm worker and `pkg build`
+  alike): a `.pc` module's `Requires:` line is a *build*
   edge, because `pkg-config --cflags gdk-pixbuf-2.0` fails outright when
   `libjpeg.pc` is absent. The `pkgconfig:` requires of the manifests staged for
   the declared deps are harvested, every module already provided by something

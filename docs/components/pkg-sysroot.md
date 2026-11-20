@@ -108,6 +108,20 @@ pub enum Skipped {
 /// newest), the newest build, and the sole build (never a computed max).
 pub fn subpackages_of(repo: &Path, name: &str, pin: Option<&(String, u32)>)
     -> Result<Vec<String>, Error>;
+
+/// The pkg-config closure (docs/design/dependency-kinds.md), shared by the
+/// farm worker and `pkg build` so both stage the same sysroot.
+/// `is_pkgconfig_dep` tells a `pkgconfig:<module>` build-dep from a package
+/// name. `inherited_pkgconfig_reqs` is the `pkgconfig:` requires of
+/// `declared` (the recipe's own build deps only) that nothing in `staged`
+/// provides. `pkgconfig_closure` resolves `reqs` in `ResolveMode::SysBuild`
+/// over `index` (consumed: a synthetic goal is inserted) and returns every
+/// provider to stage beyond `staged`; an unprovided module is
+/// `Error::PkgconfigClosure`.
+pub fn is_pkgconfig_dep(name: &str) -> bool;
+pub fn inherited_pkgconfig_reqs(declared: &[Manifest], staged: &[Manifest]) -> Vec<String>;
+pub fn pkgconfig_closure(index: RepoIndex, staged: &[Manifest], reqs: &[String])
+    -> Result<Vec<PackageId>, Error>;
 pub fn max_available_nvr(repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error>;
 pub fn sole_unpinned_nvr(repo: &Path, name: &str) -> Result<Option<(String, u32)>, Error>;
 
