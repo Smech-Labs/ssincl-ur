@@ -1681,7 +1681,7 @@ fn assemble_sysroot(
     // Manifests staged for the recipe's OWN declared build-deps (the dev and
     // host_only passes below), kept apart from `closure_manifests`, which also
     // carries the floor, injected tools and the runtime closure. Only these
-    // seed the inherited-pkgconfig harvest -- see `inherited_pkgconfig_reqs`.
+    // seed the inherited-pkgconfig harvest -- see `pkg_sysroot::inherited_pkgconfig_reqs`.
     let mut declared_manifests: Vec<pkg_format::Manifest> = Vec::new();
 
     // Overlay repos for cross-recipe deps, highest priority first: the
@@ -1761,7 +1761,7 @@ fn assemble_sysroot(
         .build_deps_host_only
         .iter()
         .map(|n| n.as_str().to_string())
-        .filter(|n| !is_pkgconfig_dep(n))
+        .filter(|n| !pkg_sysroot::is_pkgconfig_dep(n))
         .collect();
     if !host_only_names.is_empty() {
         // Drop the self-pin: a recipe that host_only-depends on itself (rust's
@@ -1850,7 +1850,7 @@ fn assemble_sysroot(
     // satisfied -- the overwhelmingly common case, in which the pass is
     // skipped entirely.
     let mut pkgconfig_reqs = collect_pkgconfig_reqs(recipe);
-    pkgconfig_reqs.extend(inherited_pkgconfig_reqs(&declared_manifests, &passes.closure_manifests));
+    pkgconfig_reqs.extend(pkg_sysroot::inherited_pkgconfig_reqs(&declared_manifests, &passes.closure_manifests));
     pkgconfig_reqs.sort();
     pkgconfig_reqs.dedup();
     let sys_specs =
@@ -2243,15 +2243,6 @@ fn build_pinned_candidate_index(
     Ok(index)
 }
 
-/// A `[build_deps]` entry naming a pkgconfig module capability
-/// (`pkgconfig:<module>`) rather than a package. rust_plan emits these for a
-/// dynamic pkg-config `-sys` crate from its `[package.metadata.system-deps]`.
-/// They are invisible to the name-based direct passes (there is no package by
-/// that name) and drive the SysBuild pass instead.
-fn is_pkgconfig_dep(name: &str) -> bool {
-    name.starts_with("pkgconfig:")
-}
-
 /// The `pkgconfig:<module>` build-deps a recipe declares across `needed` +
 /// `host_only`, sorted + deduped. Empty for a recipe with no dynamic
 /// pkg-config `-sys` deps -- the common case, so the SysBuild pass is skipped.
@@ -2261,71 +2252,15 @@ fn collect_pkgconfig_reqs(recipe: &autobuilder_deps::RecipeRef) -> Vec<String> {
         .iter()
         .chain(recipe.build_deps_host_only.iter())
         .map(|n| n.as_str().to_string())
-        .filter(|n| is_pkgconfig_dep(n))
+        .filter(|n| pkg_sysroot::is_pkgconfig_dep(n))
         .collect();
     out.sort();
     out.dedup();
     out
 }
 
-/// The pkg-config modules a recipe's DECLARED build-deps require through the
-/// `Requires:` lines of their shipped `.pc` files, minus every module already
-/// provided by something staged. Returned as `pkgconfig:<module>` tokens, so
-/// the caller can hand them to the same SysBuild pass an explicit
-/// `pkgconfig:` build-dep drives.
-///
-/// This is what makes the `.pc` `Requires:` edge implicit. Build deps are
-/// otherwise non-transitive here, so enabling a loader in gdk-pixbuf (which
-/// added `libjpeg` and `libtiff-4` to `gdk-pixbuf-2.0.pc`) silently required
-/// every one of its ~69 consumers to restate those two names or fail at
-/// configure. The `.pc` already records the fact; read it instead.
-///
-/// Wedge safety: `declared` holds ONLY the manifests staged for the recipe's
-/// own `[build_deps]` -- never the floor, injected build tools or the runtime
-/// closure. That is deliberate. The strip toolchain's `elfutils/dev` requires
-/// `pkgconfig:liblzma`, and following requires reachable from injected state
-/// is precisely the leak `ResolveMode::Build` exists to prevent
-/// (pkg-resolve/src/resolver.rs L60-64). A recipe that genuinely wants
-/// liblzma's `.pc` chain names elfutils itself.
-///
-/// Returning empty (the common case) leaves the pass skipped entirely, so a
-/// recipe whose deps' `.pc` requires are already satisfied resolves exactly as
-/// it did before.
-fn inherited_pkgconfig_reqs(
-    declared: &[pkg_format::Manifest],
-    staged: &[pkg_format::Manifest],
-) -> Vec<String> {
-    let ns = pkg_format::Namespace::pkgconfig();
-    let provided: std::collections::BTreeSet<&str> = staged
-        .iter()
-        .flat_map(|m| m.deps.provides.keys())
-        .filter(|c| c.namespace == ns)
-        .map(|c| c.name.as_str())
-        .collect();
-    let mut out: Vec<String> = declared
-        .iter()
-        .flat_map(|m| m.deps.requires.keys())
-        .filter(|c| c.namespace == ns && !provided.contains(c.name.as_str()))
-        .map(|c| format!("pkgconfig:{}", c.name))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// Dedicated `-sys` crate build-sysroot pass. Given a recipe's declared
-/// `pkgconfig:<module>` build-deps, resolve them in `ResolveMode::SysBuild`
-/// against the pinned chain snapshot and return `name/subpkg` install specs
-/// for every provider (the `.pc`-shipping `-devel` package plus its transitive
-/// `.pc` chain) not already staged.
-///
-/// Wedge safety: the requires are carried by a synthetic goal whose ONLY
-/// requires are the target's own pkgconfig modules. The resolver walks a
-/// goal's requires, not the requires of already-installed (`staged`) state, so
-/// an injected tool's `pkgconfig:` require (elfutils/dev -> pkgconfig:liblzma)
-/// -- which lives only in `staged` -- is never followed. Its `.pc` chain stays
-/// out of the compile sysroot, exactly the leak `Build` mode was designed to
-/// prevent (pkg-resolve/src/resolver.rs L60-64).
+/// `pkg_sysroot::pkgconfig_closure` over the pinned chain snapshot, as
+/// `name/subpkg` install specs.
 fn sysbuild_pkgconfig_specs(
     staged: &[pkg_format::Manifest],
     pkgconfig_reqs: &[String],
@@ -2333,87 +2268,13 @@ fn sysbuild_pkgconfig_specs(
     pins: &BTreeMap<String, (String, u32)>,
     pins_soft: bool,
 ) -> Result<Vec<String>, Error> {
-    use pkg_resolve::{Goal, PackageId, PackageSpec, Resolver, StateView};
-
     if pkgconfig_reqs.is_empty() {
         return Ok(Vec::new());
     }
-
-    let state = StateView::from_manifests(staged.iter().cloned());
-    let mut index = build_pinned_candidate_index(chain, pins, pins_soft)?;
-
-    let synth = synthetic_pkgconfig_goal(pkgconfig_reqs);
-    let synth_name = synth.package.name.clone();
-    let synth_subpkg = synth.package.subpkg.clone();
-    let synth_version = synth.package.version.clone();
-    index.insert(synth.clone());
-
-    let goal = Goal::Install(PackageSpec::exact(
-        PackageId::new(synth_name.clone(), synth_subpkg),
-        synth_version,
-    ));
-    let resolver =
-        Resolver::from_both(&index, &state).with_mode(pkg_resolve::ResolveMode::SysBuild);
-    let closure = resolver.resolve(&[goal]).map_err(|e| Error::Publish {
-        message: format!(
-            "-sys pkgconfig build-sysroot closure failed: {}",
-            resolver.explain_failure(&e)
-        ),
-    })?;
-
-    let mut specs: Vec<String> = closure
-        .install
-        .iter()
-        .filter(|s| s.id.name != synth_name)
-        .map(|s| format!("{}/{}", s.id.name, s.id.subpkg))
-        .collect();
-    specs.sort();
-    specs.dedup();
-    Ok(specs)
-}
-
-/// Build the synthetic goal manifest that carries the target `-sys` crate's
-/// `pkgconfig:<module>` requires into a SysBuild resolve. It ships nothing and
-/// is filtered out of the resulting install set; its sole purpose is to give
-/// the resolver a goal whose requires are exactly the modules to stage.
-fn synthetic_pkgconfig_goal(pkgconfig_reqs: &[String]) -> pkg_format::Manifest {
-    use pkg_format::*;
-    let requires = pkgconfig_reqs
-        .iter()
-        .map(|r| {
-            let module = r.strip_prefix("pkgconfig:").unwrap_or(r);
-            (Capability::pkgconfig(module), String::new())
-        })
-        .collect();
-    Manifest {
-        meta: Default::default(),
-        package: PackageHeader {
-            name: "__sysbuild_pkgconfig_root__".into(),
-            subpkg: "bin".into(),
-            version: "0".into(),
-            release: 0,
-            arch: "x86_64".into(),
-        },
-        payload: PayloadRef {
-            algorithm: "tar.zst".into(),
-            sha256: "00".repeat(32),
-            size: 0,
-        },
-        deps: Deps {
-            requires,
-            provides: Default::default(),
-            conflicts: Default::default(),
-        },
-        multi_installable: MultiInstallable { enabled: false },
-        drops: Default::default(),
-        license: License { spdx: "MIT".into(), files: vec![] },
-        files: vec![],
-        signature: Signature {
-            algorithm: "ed25519".into(),
-            public_key: "00".repeat(32),
-            value: "00".repeat(64),
-        },
-    }
+    let index = build_pinned_candidate_index(chain, pins, pins_soft)?;
+    let ids = pkg_sysroot::pkgconfig_closure(index, staged, pkgconfig_reqs)
+        .map_err(|e| Error::Publish { message: format!("-sys {e}") })?;
+    Ok(ids.into_iter().map(|id| format!("{}/{}", id.name, id.subpkg)).collect())
 }
 
 /// Format one assembled sysroot package as the `repo:name/subpkg-version-release.arch (N files)`
@@ -2867,7 +2728,7 @@ fn collect_registry_closure(recipe: &autobuilder_deps::RecipeRef) -> Vec<String>
     // (sysbuild_pkgconfig_specs) instead. Filter them out here.
     merge_build_dep_names(&recipe.build_deps_needed, &recipe.build_deps_host_only)
         .into_iter()
-        .filter(|n| !is_pkgconfig_dep(n))
+        .filter(|n| !pkg_sysroot::is_pkgconfig_dep(n))
         .collect()
 }
 
@@ -4497,94 +4358,11 @@ mod tests {
 
     // ---- inherited .pc Requires edge ----
 
-    #[test]
-    fn inherited_pkgconfig_reqs_harvests_declared_dep_pc_requires() {
-        use pkg_format::Capability;
-        // The real case: gdk-pixbuf-2.0.pc Requires libjpeg and libtiff-4
-        // after r10 enabled those loaders. A recipe naming gdk-pixbuf gets
-        // both without restating them.
-        let gdk = manifest_with_deps(
-            "gdk-pixbuf",
-            "dev",
-            "2.42.12",
-            10,
-            &[
-                (Capability::pkgconfig("libjpeg"), ""),
-                (Capability::pkgconfig("libtiff-4"), ""),
-                (Capability::pkgconfig("glib-2.0"), ""),
-            ],
-            &[Capability::pkgconfig("gdk-pixbuf-2.0")],
-        );
-        // glib-2.0 is already staged, so only the two genuinely missing
-        // modules are asked for.
-        let glib = manifest_with_deps(
-            "glib",
-            "dev",
-            "2.88.3",
-            1,
-            &[],
-            &[Capability::pkgconfig("glib-2.0")],
-        );
-        let staged = vec![gdk.clone(), glib];
-        assert_eq!(
-            inherited_pkgconfig_reqs(&[gdk], &staged),
-            vec![
-                "pkgconfig:libjpeg".to_string(),
-                "pkgconfig:libtiff-4".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn inherited_pkgconfig_reqs_is_empty_when_every_module_is_staged() {
-        use pkg_format::Capability;
-        // The overwhelmingly common case -- the recipe already names what its
-        // deps' .pc files Require, so the SysBuild pass stays skipped and the
-        // build resolves exactly as it did before this edge existed.
-        let secret = manifest_with_deps(
-            "libsecret",
-            "dev",
-            "0.21.7",
-            1,
-            &[(Capability::pkgconfig("libgcrypt"), "")],
-            &[Capability::pkgconfig("libsecret-1")],
-        );
-        let gcrypt = manifest_with_deps(
-            "libgcrypt",
-            "dev",
-            "1.11.0",
-            1,
-            &[],
-            &[Capability::pkgconfig("libgcrypt")],
-        );
-        let staged = vec![secret.clone(), gcrypt];
-        assert!(inherited_pkgconfig_reqs(&[secret], &staged).is_empty());
-    }
-
-    #[test]
-    fn inherited_pkgconfig_reqs_ignores_injected_tool_requires() {
-        use pkg_format::Capability;
-        // The elfutils/dev -> pkgconfig:liblzma wedge. elfutils is injected as
-        // the strip toolchain, never declared, so it is absent from `declared`
-        // and its .pc chain must not be dragged into the compile sysroot --
-        // the leak ResolveMode::Build exists to prevent.
-        let elfutils = manifest_with_deps(
-            "elfutils",
-            "dev",
-            "0.195",
-            12,
-            &[(Capability::pkgconfig("liblzma"), "")],
-            &[Capability::pkgconfig("libelf")],
-        );
-        // Staged (injected tool), but NOT declared.
-        assert!(inherited_pkgconfig_reqs(&[], &[elfutils]).is_empty());
-    }
-
     /// The dev pass stages `genuine_deps` + the injected strip toolchain in one
     /// go, so the caller has to put the toolchain back out of `declared`. It did
     /// not, and every base build wedged once elfutils 0.196-1 reached the floor.
-    /// The test above only ever proved the callee behaves given a correct
-    /// `declared`; these cover the split itself.
+    /// pkg-sysroot tests the callee given a correct `declared`; these cover
+    /// the split itself.
     #[test]
     fn dev_pass_declared_drops_the_injected_strip_toolchain() {
         use pkg_format::Capability;
@@ -4607,10 +4385,10 @@ mod tests {
             vec!["gmp"],
         );
         // The wedge itself: liblzma must not be harvested from the injected copy.
-        assert!(inherited_pkgconfig_reqs(&declared, &staged).is_empty());
+        assert!(pkg_sysroot::inherited_pkgconfig_reqs(&declared, &staged).is_empty());
         // ... and it very much would be without the filter.
         assert_eq!(
-            inherited_pkgconfig_reqs(&staged, &[gmp]),
+            pkg_sysroot::inherited_pkgconfig_reqs(&staged, &[gmp]),
             vec!["pkgconfig:liblzma".to_string()],
         );
     }
@@ -4634,7 +4412,7 @@ mod tests {
             dev_pass_declared(&staged, &genuine, autobuilder_core::StripPolicy::Separate);
         assert_eq!(declared.len(), 1);
         assert_eq!(
-            inherited_pkgconfig_reqs(&declared, &declared),
+            pkg_sysroot::inherited_pkgconfig_reqs(&declared, &declared),
             vec!["pkgconfig:liblzma".to_string()],
         );
     }
@@ -4667,65 +4445,7 @@ mod tests {
         assert!(!strip_toolchain_injected(&declared, StripPolicy::Separate));
     }
 
-    #[test]
-    fn inherited_pkgconfig_reqs_ignores_non_pkgconfig_namespaces() {
-        use pkg_format::Capability;
-        // Only the pkgconfig namespace is inherited. soname and package
-        // edges are already closed by the runtime-requires pass.
-        let m = manifest_with_deps(
-            "cairo",
-            "dev",
-            "1.18.4",
-            1,
-            &[
-                (Capability::soname("libz.so.1"), ""),
-                (Capability::package("cairo/lib"), ""),
-                (Capability::pkgconfig("pixman-1"), ""),
-            ],
-            &[Capability::pkgconfig("cairo")],
-        );
-        let staged = vec![m.clone()];
-        assert_eq!(
-            inherited_pkgconfig_reqs(std::slice::from_ref(&m), &staged),
-            vec!["pkgconfig:pixman-1".to_string()]
-        );
-    }
-
-    #[test]
-    fn inherited_pkgconfig_reqs_dedups_across_declared_deps() {
-        use pkg_format::Capability;
-        // Two declared deps both Require glib-2.0; the goal names it once.
-        let a = manifest_with_deps(
-            "libnotify",
-            "dev",
-            "0.8.6",
-            1,
-            &[(Capability::pkgconfig("glib-2.0"), "")],
-            &[Capability::pkgconfig("libnotify")],
-        );
-        let b = manifest_with_deps(
-            "libsecret",
-            "dev",
-            "0.21.7",
-            1,
-            &[(Capability::pkgconfig("glib-2.0"), "")],
-            &[Capability::pkgconfig("libsecret-1")],
-        );
-        let staged = vec![a.clone(), b.clone()];
-        assert_eq!(
-            inherited_pkgconfig_reqs(&[a, b], &staged),
-            vec!["pkgconfig:glib-2.0".to_string()]
-        );
-    }
-
     // ---- -sys pkgconfig SysBuild pass ----
-
-    #[test]
-    fn is_pkgconfig_dep_matches_only_the_namespace() {
-        assert!(is_pkgconfig_dep("pkgconfig:glib-2.0"));
-        assert!(!is_pkgconfig_dep("glib2-devel"));
-        assert!(!is_pkgconfig_dep("rust-libc"));
-    }
 
     #[test]
     fn sysbuild_stages_the_pkgconfig_pc_chain() {
