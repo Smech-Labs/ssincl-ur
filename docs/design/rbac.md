@@ -203,7 +203,7 @@ require `["*"]` there.
 
 **Upstream curation** (dispatch-web's `/local/upstreams/{name}/*`
 writes) is scoped by the registry the row's recipe lives in -- the
-`<registry>` of its `<root>/<registry>/recipes/<name>` directory. A row
+`<registry>` of its `<root>/<registry>/rolling/<name>` directory. A row
 whose directory names no registry is treated as unknown and needs an
 unrestricted token.
 

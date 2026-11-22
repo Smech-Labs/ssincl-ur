@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-const BIN: &str = env!("CARGO_BIN_EXE_dispatch");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-dispatch");
 
 mod common;
 

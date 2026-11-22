@@ -126,7 +126,7 @@ in either mode.
 ### What flushing does
 
 Flushing a closure takes every `Accepted` target in it and, for each,
-copies the candidate recipe subtree into `<registry>/recipes/<name>`,
+copies the candidate recipe subtree into `<registry>/rolling/<name>`,
 canonicalises it in place, ensures a `registry.toml` entry, and
 advances the target to `Promoted`.
 

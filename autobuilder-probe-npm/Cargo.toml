@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probe-npm"
+name = "smech-autobuild-probe-npm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ rust-version.workspace = true
 description = "Node.js / npm build-system probe for the Ur Project autobuilder."
 
 [lib]
-
+name = "autobuilder_probe_npm"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-pkg-build = { path = "../pkg-build" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
 
 [dev-dependencies]
-autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core", features = ["fixtures"] }
 tempfile = { workspace = true }

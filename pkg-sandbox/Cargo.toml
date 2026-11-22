@@ -1,5 +1,5 @@
 [package]
-name = "pkg-sandbox"
+name = "smech-pkg-sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,16 +8,16 @@ rust-version.workspace = true
 description = "Hermetic sandbox for the Ur Project: userns + landlock + seccomp over kernel features (no bubblewrap dependency)."
 
 [lib]
-
+name = "pkg_sandbox"
 # Test fixtures exec'd inside the sandbox by tests/escape.rs; under tests/
 # so the coverage report leaves them out with the rest of the test code.
 [[bin]]
-name = "sandbox-syscall-probe"
+name = "smech-sandbox-syscall-probe"
 path = "tests/probes/sandbox-syscall-probe.rs"
 test = false
 
 [[bin]]
-name = "sandbox-lo-probe"
+name = "smech-sandbox-lo-probe"
 path = "tests/probes/sandbox-lo-probe.rs"
 test = false
 

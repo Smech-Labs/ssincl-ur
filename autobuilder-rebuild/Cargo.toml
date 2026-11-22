@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-rebuild"
+name = "smech-autobuild-rebuild"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "ABI-rebuild propagation: detect soname-level ABI breaks in newly-built packages and enumerate the downstream rebuild jobs that must follow. Pure metadata; never invokes the build pipeline."
 
 [lib]
-
+name = "autobuilder_rebuild"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

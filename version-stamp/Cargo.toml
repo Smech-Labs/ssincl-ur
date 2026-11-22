@@ -1,5 +1,5 @@
 [package]
-name = "version-stamp"
+name = "smech-version-stamp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,5 @@ rust-version.workspace = true
 description = "The one place an Ur Project binary gets its own version from: the git tag baked in at build time, from the release tarball's export-subst content or from git describe in a checkout."
 
 [lib]
-
+name = "version_stamp"
 [dependencies]

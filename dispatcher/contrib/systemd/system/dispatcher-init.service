@@ -19,8 +19,8 @@ Group=dispatch
 # needs a range in /etc/subuid and /etc/subgid, and sysusers.d cannot grant one.
 # `+` runs this one step as root, outside User= and the sandboxing below; it
 # only appends a range, and leaves an existing one alone.
-ExecStartPre=+/usr/bin/dispatch subids
-ExecStart=/usr/bin/dispatch init
+ExecStartPre=+/usr/bin/smech-dispatch subids
+ExecStart=/usr/bin/smech-dispatch init
 StateDirectory=dispatcher
 StateDirectoryMode=0750
 NoNewPrivileges=yes

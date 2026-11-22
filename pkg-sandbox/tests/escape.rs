@@ -212,7 +212,7 @@ fn netmode_loopback_cannot_reach_a_listener_in_another_sandbox() {
 }
 
 fn run_lo_probe(args: &[&str], timeout_secs: u64) -> pkg_sandbox::Output {
-    let probe = env!("CARGO_BIN_EXE_sandbox-lo-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-lo-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -288,7 +288,7 @@ fn a_pid1_that_leaves_the_group_and_clears_pdeathsig_still_dies_at_timeout() {
     // Build and prctl is unfiltered. It then kept writing into the host
     // tree after the launcher returned.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe).parent().unwrap();
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let alive = dir.path().join("alive");
@@ -320,7 +320,7 @@ fn a_pid1_that_leaves_the_group_and_clears_pdeathsig_still_dies_at_timeout() {
 fn host_shm_segment_is_invisible(uid_map: pkg_sandbox::UidMap) {
     let id = unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600) };
     assert!(id >= 0, "shmget: {}", std::io::Error::last_os_error());
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let mut spec = build_spec();
     spec.uid_map = uid_map;
     spec.fs_allow.push(FsRule::new(
@@ -436,7 +436,7 @@ fn probe_returns(name: &str) -> String {
 
 #[cfg(target_arch = "x86_64")]
 fn probe_returns_in(mut spec: SandboxSpec, name: &str) -> String {
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     spec.fs_allow.push(FsRule::new(
         std::path::Path::new(probe).parent().unwrap(),
         FsAccess::RX,
@@ -495,7 +495,7 @@ fn a_no_pivot_sandbox_cannot_reach_host_sockets_under_run() {
     let sock = runtime.join(format!("pkg-sandbox-escape-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock);
     let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let mut spec = build_spec();
     spec.fs_allow.push(FsRule::new(
         std::path::Path::new(probe).parent().unwrap(),
@@ -529,7 +529,7 @@ fn a_no_pivot_sandbox_sees_only_the_granted_part_of_host_tmp() {
     let granted = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::write(granted.path().join("in"), "host-file").unwrap();
 
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let mut spec = build_spec();
     spec.fs_allow
         .retain(|r| r.path != std::path::Path::new("/tmp"));
@@ -645,7 +645,7 @@ fn probe_dangerous_syscall_must_die(name: &str) {
         eprintln!("skipping {name}: unprivileged userns not available");
         return;
     }
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -691,7 +691,7 @@ fn probe_allowed_syscall_must_survive(name: &str) {
         eprintln!("skipping {name}: unprivileged userns not available");
         return;
     }
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");

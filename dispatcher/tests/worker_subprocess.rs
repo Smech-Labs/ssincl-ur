@@ -250,7 +250,7 @@ fn log_path_for_uses_state_dir_subpath() {
 
 #[test]
 fn worker_subcommand_reports_a_missing_config_by_path() {
-    let runner_bin = PathBuf::from(env!("CARGO_BIN_EXE_dispatch"));
+    let runner_bin = PathBuf::from(env!("CARGO_BIN_EXE_smech-dispatch"));
 
     // Point the worker at an empty re-rooted tree: the config path is fixed
     // by the deployment layout, so the failure mode is a missing file at a

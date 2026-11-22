@@ -6,7 +6,7 @@ use std::process::Command;
 
 fn bin() -> std::path::PathBuf {
     // CARGO_BIN_EXE_<name> is set by cargo for integration tests.
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_test-coverage-gate"))
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_smech-test-coverage-gate"))
 }
 
 const REPORT_FULL: &str = r#"{"data":[{"files":[],"totals":{

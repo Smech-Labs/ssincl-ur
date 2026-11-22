@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -369,7 +370,7 @@ fn topology_roots(path: &Path) -> Result<Roots, String> {
         t.stage_repos.into_iter().map(|s| (s.name, s.root)).collect(),
         t.registries
             .into_iter()
-            .map(|r| r.local_path.join("recipes"))
+            .map(|r| r.local_path.recipes_dir())
             .collect(),
     ))
 }

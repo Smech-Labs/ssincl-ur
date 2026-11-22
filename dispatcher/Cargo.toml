@@ -1,5 +1,5 @@
 [package]
-name = "dispatcher"
+name = "smech-dispatcher"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,24 +8,25 @@ rust-version.workspace = true
 description = "The Ur Project orchestrator daemon (binary: `dispatch`): DAG dispatch, worker subprocess supervision, stage-repo publish, HTTP+SSE API. Drives both the autobuilder pipeline and (post-MVP) the composition side."
 
 [lib]
-
+name = "dispatcher"
 [[bin]]
-name = "dispatch"
+name = "smech-dispatch"
 path = "src/main.rs"
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-autobuilder-api = { path = "../autobuilder-api" }
-autobuilder-deps = { path = "../autobuilder-deps" }
-autobuilder-core = { path = "../autobuilder-core" }
-net-proxy = { path = "../net-proxy" }
-pkg-build = { path = "../pkg-build" }
-dispatch-token = { path = "../dispatch-token" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
+autobuilder-deps = { package = "smech-autobuild-deps", path = "../autobuilder-deps" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+net-proxy = { package = "smech-net-proxy", path = "../net-proxy" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
+dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }
 # The fixed deployment paths (/etc, /var/lib, /var/cache, /run) every
 # subcommand reads its config and state from.
-deploy-env = { path = "../deploy-env" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
 # systemd socket activation for the dispatch-client socket.
-uds-http = { path = "../uds-http" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -41,34 +42,34 @@ tokio-stream = { version = "0.1", default-features = false, features = ["sync"] 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
-pkg-tuf = { path = "../pkg-tuf" }
-pkg-sign = { path = "../pkg-sign" }
-pkg-format = { path = "../pkg-format" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 # The manifest content-comparison rule (payload sha256 + per-file map)
 # that decides a fixed point, and the files_root the attestation records
 # per target. Shared with dispatch-tui rather than reimplemented there.
-fixed-point = { path = "../fixed-point" }
+fixed-point = { package = "smech-fixed-point", path = "../fixed-point" }
 # Remote-repo transport for `dispatch base-sync`: TUF-verified metadata
 # + sha-verified content-addressed blob fetch, to mirror an upstream
 # release repo (Buildroot-N.5 / Base / Common) into a local build base.
-pkg-fetch-blob = { path = "../pkg-fetch-blob" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-sysroot = { path = "../pkg-sysroot" }
-repo-layout = { path = "../repo-layout" }
-pkg-set = { path = "../pkg-set" }
-recipe-bundle = { path = "../recipe-bundle" }
-repo-search = { path = "../repo-search" }
-repo-server = { path = "../repo-server" }
+pkg-fetch-blob = { package = "smech-pkg-fetch-blob", path = "../pkg-fetch-blob" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-sysroot = { package = "smech-pkg-sysroot", path = "../pkg-sysroot" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
+recipe-bundle = { package = "smech-recipe-bundle", path = "../recipe-bundle" }
+repo-search = { package = "smech-repo-search", path = "../repo-search" }
+repo-server = { package = "smech-repo-server", path = "../repo-server" }
 # ntfy delivery for the trust alarms (alerts.rs).
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
-autobuilder-probes = { path = "../autobuilder-probes" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
+autobuilder-probes = { package = "smech-autobuild-probes", path = "../autobuilder-probes" }
 
 [dev-dependencies]
 # Test-only: the loopback TCP harness for the alert, heartbeat and
 # upstream-root stubs.
-uds-http-testserver = { path = "../uds-http-testserver" }
-autobuilder-patch = { path = "../autobuilder-patch" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }
+autobuilder-patch = { package = "smech-autobuild-patch", path = "../autobuilder-patch" }
 tempfile = { workspace = true }
 # Test-only: forge PASETO tokens (including deliberately invalid ones)
 # to exercise the verifier wrapper. Production verification goes
@@ -79,7 +80,7 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tar = { workspace = true }
 zstd = { workspace = true }
-autobuilder-core = { path = "../autobuilder-core" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
 # Test-only: stub an upstream repo's metadata/1.root.json so the trust-root
 # pin endpoint can be exercised end to end. Workspace-pinned already.
 

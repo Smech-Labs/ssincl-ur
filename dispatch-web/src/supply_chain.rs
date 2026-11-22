@@ -10,6 +10,7 @@
 //! because a TOML diff misses dropped comments and `patches/` entries;
 //! a pre-schema-5 record is counted as unpinned, neither clean nor broken.
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -531,7 +532,7 @@ pub(crate) fn drift(
     // Only registries this repo's own builds named are swept, so a repo
     // is never charged with recipes that were never meant for it.
     for registry in &registries {
-        let dir = recipes_root.join(registry).join("recipes");
+        let dir = recipes_root.join(registry).recipes_dir();
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -629,7 +630,7 @@ fn compare_one(
     let Some(built) = record.recipe.recipe_bundle_sha256 else {
         return Ok(Compared::Unpinned(registry));
     };
-    let tree = recipes_root.join(&registry).join("recipes").join(name);
+    let tree = recipes_root.join(&registry).recipe_dir(name);
     if !tree.join("recipe.toml").is_file() {
         return Ok(Compared::Drifted(
             registry.clone(),

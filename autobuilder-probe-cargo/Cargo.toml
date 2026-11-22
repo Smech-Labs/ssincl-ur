@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probe-cargo"
+name = "smech-autobuild-probe-cargo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,13 @@ rust-version.workspace = true
 description = "Cargo (Rust) build-system probe for the Ur Project autobuilder."
 
 [lib]
-
+name = "autobuilder_probe_cargo"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox" }
 toml = { workspace = true }
 
 [dev-dependencies]
-autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core", features = ["fixtures"] }
 tempfile = { workspace = true }

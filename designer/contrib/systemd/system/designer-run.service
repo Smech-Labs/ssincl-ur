@@ -12,8 +12,8 @@ User=dispatch
 Group=dispatch
 # Nothing else creates the journal on a packaged node, and without it
 # the service crash-loops. `designer init` is idempotent.
-ExecStartPre=/usr/bin/designer init
-ExecStart=/usr/bin/designer run --watch
+ExecStartPre=/usr/bin/smech-curate init
+ExecStart=/usr/bin/smech-curate run --watch
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

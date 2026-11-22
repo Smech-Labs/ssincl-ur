@@ -18,7 +18,7 @@
 # that it uses the pkg on PATH, so a copy outside a checkout works too, as long
 # as that pkg is new enough to have `pkg build`. PKG=/path/to/pkg overrides.
 #
-# Needs: pkg built from this tree (cargo build -p pkg-cli); repos configured
+# Needs: pkg built from this tree (cargo build -p smech-pkg-cli); repos configured
 # in /etc/pkg/repos.d whose chain publishes the +build set; curl, sha256sum,
 # zstd; and the host tools pkg build uses (unshare, systemd-sysusers).
 set -euo pipefail
@@ -46,7 +46,7 @@ elif [ -x "$top/target/release/pkg" ]; then
 elif command -v pkg >/dev/null 2>&1; then
     PKG=$(readlink -f "$(command -v pkg)")
 else
-    echo "no pkg found: build one (cargo build -p pkg-cli) or set PKG=/path/to/pkg" >&2
+    echo "no pkg found: build one (cargo build -p smech-pkg-cli) or set PKG=/path/to/pkg" >&2
     exit 1
 fi
 if [ ! -x "$PKG" ]; then
@@ -64,7 +64,7 @@ if [ "$(readlink -f "$(command -v pkg)")" != "$PKG" ]; then
 fi
 # An installed pkg may predate `pkg build`; say so here rather than at step 4.
 if ! pkg build --help >/dev/null 2>&1; then
-    echo "$PKG has no 'build' subcommand; build a current one: cargo build -p pkg-cli" >&2
+    echo "$PKG has no 'build' subcommand; build a current one: cargo build -p smech-pkg-cli" >&2
     exit 1
 fi
 

@@ -1,5 +1,5 @@
 [package]
-name = "dispatch-tui"
+name = "smech-dispatch-tui"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -8,37 +8,38 @@ rust-version = "1.85"
 description = "Terminal console for the privileged operator ceremonies the dispatch API deliberately cannot perform: signing-key provisioning against the gated trust key directory, with unit status and log views to follow. Resolves every path through deploy-env and every topology fact through the layout API."
 
 [lib]
-
+name = "dispatch_tui"
 [[bin]]
-name = "dispatch-tui"
+name = "smech-dispatch-tui"
 path = "src/main.rs"
 
 [dependencies]
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
 # Every path resolves here; the scripts this replaces hardcoded a moved data root.
-deploy-env = { path = "../deploy-env" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
 # Topology goes over the UDS API; key material never does (topology-store.md).
-uds-http = { path = "../uds-http" }
-dispatch-token = { path = "../dispatch-token" }
-autobuilder-api = { path = "../autobuilder-api" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
+dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 # Seeds minted in-process, so the secret never reaches argv, a pipe or a log.
-pkg-sign = { path = "../pkg-sign" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 zeroize = { workspace = true }
 # Formats verify reads off disk, so it holds when the daemon is in doubt.
-pkg-tuf = { path = "../pkg-tuf" }
-pkg-format = { path = "../pkg-format" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 # The triple-double's comparison rule, shared with the dispatcher's attestations.
-fixed-point = { path = "../fixed-point" }
+fixed-point = { package = "smech-fixed-point", path = "../fixed-point" }
 # verify --contents: per-file hashes inside a payload, nothing extracted.
-pkg-payload = { path = "../pkg-payload" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
 # Retract and gc under the dispatcher's own repo lock, not a second writer.
-repo-server = { path = "../repo-server" }
+repo-server = { package = "smech-repo-server", path = "../repo-server" }
 # The evicted target custom key, the one contract retain and verify read.
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 # The rollback commit, through the same guarded private index promotions use.
-registry-git = { path = "../registry-git" }
+registry-git = { package = "smech-registry-git", path = "../registry-git" }
 sha2 = { workspace = true }
 toml = { workspace = true }
-version-stamp = { path = "../version-stamp" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

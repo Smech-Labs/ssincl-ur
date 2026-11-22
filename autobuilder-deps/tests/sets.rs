@@ -52,10 +52,10 @@ name = "test-reg"
 require_pins = false
 
 [[recipe]]
-path = "recipes/gcc"
+path = "rolling/gcc"
 
 [[recipe]]
-path = "recipes/make"
+path = "rolling/make"
 "#,
     );
     write_recipe(root, "gcc");

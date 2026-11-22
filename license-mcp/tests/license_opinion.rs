@@ -122,7 +122,7 @@ fn fake_sequence(dir: &Path, replies: &[&str]) -> String {
 fn run(r: &Rig, claude: &str, extra: &[&str]) -> (i32, String, String) {
     let d = r.dir.path();
     let tok = d.join("tok");
-    let out = Command::new(env!("CARGO_BIN_EXE_license-opinion"))
+    let out = Command::new(env!("CARGO_BIN_EXE_smech-license-opinion"))
         .arg("run")
         .args(["--socket", d.join("license.sock").to_str().unwrap()])
         .args(["--token-file", tok.to_str().unwrap()])
@@ -272,7 +272,7 @@ fn license_opinion_files_answers_and_spends_nothing_on_a_dry_run() {
         ]})),
     ]);
     let tok = d.join("tok");
-    let out = Command::new(env!("CARGO_BIN_EXE_license-opinion"))
+    let out = Command::new(env!("CARGO_BIN_EXE_smech-license-opinion"))
         .arg("run")
         .args(["--socket", d.join("license.sock").to_str().unwrap()])
         .args(["--token-file", tok.to_str().unwrap()])
@@ -288,9 +288,9 @@ fn license_opinion_files_answers_and_spends_nothing_on_a_dry_run() {
     assert!(designer.lock().unwrap().iter().any(|(_, p, _)| p.starts_with("/designer/v1/proposals?state=pending")));
 
     for (args, want) in [(&["--version"][..], 0), (&["help"][..], 0), (&[][..], 0), (&["frob"][..], 2)] {
-        let out = Command::new(env!("CARGO_BIN_EXE_license-opinion")).args(args).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_smech-license-opinion")).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(want), "{args:?}");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_license-opinion")).arg("--version").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_smech-license-opinion")).arg("--version").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("license-opinion "));
 }

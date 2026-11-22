@@ -10,7 +10,7 @@
 
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_designer");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-curate");
 
 /// Run against an explicit re-rooted tree.
 fn run_in(root: &str, args: &[&str]) -> std::process::Output {

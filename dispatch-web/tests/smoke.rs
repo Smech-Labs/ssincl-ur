@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn bin() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_dispatch-web"))
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_smech-dispatch-web"))
 }
 
 #[test]

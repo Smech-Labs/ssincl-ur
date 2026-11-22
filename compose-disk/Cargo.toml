@@ -1,5 +1,5 @@
 [package]
-name = "compose-disk"
+name = "smech-compose-disk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,22 +8,22 @@ rust-version.workspace = true
 description = "Bootable disk-image composer for the Ur Project: GPT + ESP + signed erofs /usr + writable /etc and /var, driven through compose-core's Composer pipeline."
 
 [lib]
-
+name = "compose_disk"
 [dependencies]
-compose-core = { path = "../compose-core" }
-pkg-install = { path = "../pkg-install" }
-pkg-resolve = { path = "../pkg-resolve" }
+compose-core = { package = "smech-compose-core", path = "../compose-core" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
 # An image that carries packages has to carry the record of them: without a
 # state DB the guest's own `pkg` sees an empty system. See record_state().
 # Repo pointers are read in the library now, not only in the gated test:
 # src/repo.rs indexes metadata/targets.json and parses the pkg-meta it names.
-pkg-format = { path = "../pkg-format" }
-pkg-tuf = { path = "../pkg-tuf" }
-repo-layout = { path = "../repo-layout" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Selection expansion resolves `+set` references against published sets.
-pkg-set = { path = "../pkg-set" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
 thiserror = { workspace = true }
 # The root volume passphrase is wiped on drop.
 zeroize = { workspace = true }
@@ -31,5 +31,5 @@ zeroize = { workspace = true }
 [dev-dependencies]
 proptest = "1"
 tempfile = { workspace = true }
-compose-fhs = { path = "../compose-fhs" }
-pkg-sign = { path = "../pkg-sign" }
+compose-fhs = { package = "smech-compose-fhs", path = "../compose-fhs" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }

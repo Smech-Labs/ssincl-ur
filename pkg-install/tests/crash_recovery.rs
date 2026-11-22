@@ -27,7 +27,7 @@ use pkg_format::{
 };
 use pkg_state::PackageId;
 
-const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-install-crash-helper");
+const HELPER_BIN: &str = env!("CARGO_BIN_EXE_smech-pkg-install-crash-helper");
 
 fn wait_for_marker(path: &Path, timeout: Duration) {
     let start = Instant::now();

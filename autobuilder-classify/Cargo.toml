@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-classify"
+name = "smech-autobuild-classify"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "Path-glob -> subpackage classifier for the Ur Project autobuilder: default ruleset (libs/devel/static/doc/lang/main) plus per-package overrides."
 
 [lib]
-
+name = "autobuilder_classify"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 
 [dev-dependencies]
 proptest = "1"

@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_designer");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-curate");
 
 const NONCANONICAL: &str = "[recipe]\ndescription = \"d\"\nname = \"n\"\nversion = \"1\"\nrelease = 1\nlicense_hint = \"MIT\"\n\n[build_deps]\nneeded = [\"a\", \"b\"]\n";
 

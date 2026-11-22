@@ -1,6 +1,7 @@
 //! Operator-driven promotion of an approved proposal into a canonical registry: gates, write, commit, flush.
 //! See "Promotion ceremony" and "Promotion commits" in docs/components/designer.md.
 
+use registry_layout::RegistryLayout;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -519,7 +520,7 @@ fn open_commit<'a>(
             t.recipe_path
                 .as_deref()
                 .map(PathBuf::from)
-                .is_some_and(|c| same_dir(&c, &canonical_root.join("recipes").join(&t.name)))
+                .is_some_and(|c| same_dir(&c, &canonical_root.recipe_dir(&t.name)))
         })
         .map(|t| PathBuf::from("recipes").join(&t.name))
         .collect();
@@ -559,7 +560,7 @@ impl OpenCommit<'_> {
     ) -> Result<registry_git::Sha, CommitFailure> {
         let facts = members
             .iter()
-            .map(|t| commit_msg::gather(journal, t, &canonical_root.join("recipes").join(&t.name)))
+            .map(|t| commit_msg::gather(journal, t, &canonical_root.recipe_dir(&t.name)))
             .collect::<Result<Vec<_>, Error>>()
             .map_err(CommitFailure::NotLanded)?;
         let approver = format!(
@@ -707,7 +708,7 @@ fn write_and_promote(
         match write_member(canonical_root, t, &mut ledger) {
             Ok((files_copied, registry_updated)) => written.push(MemberWrite {
                 name: t.name.clone(),
-                dest_dir: canonical_root.join("recipes").join(&t.name),
+                dest_dir: canonical_root.recipe_dir(&t.name),
                 files_copied,
                 registry_updated,
             }),
@@ -874,7 +875,7 @@ fn write_member(
                 target.name
             ),
         })?;
-    let dest_dir = canonical_root.join("recipes").join(&target.name);
+    let dest_dir = canonical_root.recipe_dir(&target.name);
     // An in-place baseline's candidate IS the destination: moving it aside would move the source.
     if !same_dir(&candidate_dir, &dest_dir) {
         ledger.stash(&dest_dir, &target.name)?;
@@ -1607,7 +1608,7 @@ fn refuse_on_cve_version_change(
         return Ok(());
     };
     let promoted = crate::malware_scan::recipe_version(
-        &canonical_root.join("recipes").join(name).join("recipe.toml"),
+        &canonical_root.recipe_dir(name).join("recipe.toml"),
     );
     crate::cve_gate::refuse_on_cve_group(journal, name, &version, promoted.as_deref())
 }
@@ -2082,11 +2083,15 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_err("read registry.toml", registry)(e)),
     };
-    // Whitespace-insensitive, and the closing quote keeps `x` from matching `recipes/xyz`.
-    let want: String = format!("path=\"recipes/{name}\"");
+    // Any directory structure: an entry whose last path component is `name`
+    // already registers it (`rolling/x`, `recipes/x`, `kde/x`, `x`).
     let already = existing.lines().any(|l| {
         let compact: String = l.chars().filter(|c| !c.is_whitespace()).collect();
-        compact == want
+        compact
+            .strip_prefix("path=\"")
+            .and_then(|v| v.strip_suffix('"'))
+            .and_then(registry_layout::entry_name)
+            == Some(name)
     });
     if already {
         return Ok(false);
@@ -2099,7 +2104,8 @@ fn ensure_registry_entry(registry: &Path, name: &str) -> Result<bool, Error> {
         updated.push('\n');
     }
     updated.push_str("[[recipe]]\n");
-    updated.push_str(&format!("path = \"recipes/{name}\"\n"));
+    let root = registry.parent().unwrap_or(Path::new("."));
+    updated.push_str(&format!("path = \"{}\"\n", registry_layout::recipe_entry_path(root, name)));
     // A concurrent registry load or a crash must never see a torn registry.toml.
     write_atomic(registry, updated.as_bytes())?;
     Ok(true)
@@ -2202,7 +2208,9 @@ mod tests {
 
         assert!(ensure_registry_entry(&reg, "zlib").unwrap());
         let after = fs::read_to_string(&reg).unwrap();
-        assert!(after.contains("path = \"recipes/zlib\""));
+        // An empty registry with no recipes directory gets the SSINCL
+        // default suite (registry-layout::DEFAULT_RECIPES_DIR).
+        assert!(after.contains("path = \"rolling/zlib\""));
         // Second call is a no-op (already listed).
         assert!(!ensure_registry_entry(&reg, "zlib").unwrap());
         assert_eq!(after, fs::read_to_string(&reg).unwrap());

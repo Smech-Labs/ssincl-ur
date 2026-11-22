@@ -13,7 +13,7 @@ harness.
 
 ## Two rules that never bend
 
-1. **Never edit the canonical recipe tree.** `data/recipes/<registry>/recipes/<name>/`
+1. **Never edit the canonical recipe tree.** `data/recipes/<registry>/rolling/<name>/`
    is off-limits. You never `cp`, `sed -i`, `mv`, or `Write` into it.
    Every recipe change is made to a *candidate* under
    `data/designer/candidates/<name>/<ulid>/`, which the designer tools

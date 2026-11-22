@@ -20,6 +20,7 @@
 //! [`handle_request`] is pure (state + request -> response) so the
 //! routing, authz, and actor-stamping are testable without sockets.
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -2356,7 +2357,7 @@ fn recipes_redo(state: &ApiState, body: &Value) -> HttpResponse {
             );
         }
     };
-    let src = root.join("recipes").join(&name);
+    let src = root.recipe_dir(&name);
     if !src.join("recipe.toml").is_file() {
         return HttpResponse::err(
             404,
@@ -2793,7 +2794,7 @@ fn nearest_section(lines: &[&str], line: usize) -> Option<String> {
 fn recipe_name_items(state: &ApiState) -> Vec<Value> {
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (_reg, root) in state.registries().registry_set.roots() {
-        if let Ok(rd) = std::fs::read_dir(root.join("recipes")) {
+        if let Ok(rd) = std::fs::read_dir(root.recipes_dir()) {
             for e in rd.flatten() {
                 if e.path().is_dir() {
                     if let Ok(n) = e.file_name().into_string() {

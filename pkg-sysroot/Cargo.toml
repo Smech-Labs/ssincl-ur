@@ -1,5 +1,5 @@
 [package]
-name = "pkg-sysroot"
+name = "smech-pkg-sysroot"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ rust-version.workspace = true
 description = "Assemble a sysroot tree from a stage repo's pkg-meta + payload set. Reads a stage repo's content-addressed layout, extracts requested packages' payloads (via pkg-payload's verifying reader) into a target directory."
 
 [lib]
-
+name = "pkg_sysroot"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-payload = { path = "../pkg-payload" }
-repo-layout = { path = "../repo-layout" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

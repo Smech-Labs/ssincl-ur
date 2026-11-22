@@ -8,7 +8,7 @@ use serde_json::Value;
 #[test]
 fn mcp_binary_serves_initialize_then_suggest() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_upstream-resolver-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_smech-upstream-resolver-mcp"))
         .arg("serve")
         .arg("--root")
         .arg(tmp.path())
@@ -47,7 +47,7 @@ fn mcp_binary_serves_initialize_then_suggest() {
 
 #[test]
 fn mcp_binary_version_subcommand() {
-    let out = Command::new(env!("CARGO_BIN_EXE_upstream-resolver-mcp"))
+    let out = Command::new(env!("CARGO_BIN_EXE_smech-upstream-resolver-mcp"))
         .arg("version")
         .output()
         .unwrap();
@@ -57,7 +57,7 @@ fn mcp_binary_version_subcommand() {
 }
 
 fn run_mcp(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_upstream-resolver-mcp"))
+    Command::new(env!("CARGO_BIN_EXE_smech-upstream-resolver-mcp"))
         .args(args)
         .stdin(Stdio::null())
         .output()

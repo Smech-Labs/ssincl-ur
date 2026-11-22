@@ -19,6 +19,7 @@
 //! zero unknowns (binaries and headerless files would otherwise
 //! make every scan dirty).
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -141,7 +142,7 @@ pub fn recipe_dir_for_sources(
         let toml = dir.join("recipe.toml");
         toml.is_file() && source_sha_set(&toml).ok().as_deref() == Some(sha_set)
     };
-    let canonical = registry_root.join("recipes").join(name);
+    let canonical = registry_root.recipe_dir(name);
     if matches(&canonical) {
         return Ok(Some(canonical));
     }
@@ -245,7 +246,7 @@ pub fn backfill_canonical_gaps(
 ) -> Result<Vec<BackfillReport>, Error> {
     let mut reports = Vec::with_capacity(names.len());
     for name in names {
-        let recipe_dir = registry_root.join("recipes").join(name);
+        let recipe_dir = registry_root.recipe_dir(name);
         let recipe_toml = recipe_dir.join("recipe.toml");
         let outcome = if !recipe_toml.is_file() {
             BackfillOutcome::Gap {

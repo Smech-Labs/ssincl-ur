@@ -204,326 +204,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "autobuilder-api"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "autobuilder-classify"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "proptest",
-]
-
-[[package]]
-name = "autobuilder-core"
-version = "0.0.0"
-dependencies = [
- "autobuilder-classify",
- "autobuilder-crate",
- "autobuilder-cve",
- "autobuilder-license",
- "autobuilder-patch",
- "autobuilder-probe-autotools",
- "autobuilder-probe-cmake",
- "autobuilder-probes",
- "bzip2",
- "deploy-env",
- "elf-read",
- "flate2",
- "gem-format",
- "hex",
- "lzma-rs",
- "net-proxy",
- "pkg-build",
- "pkg-format",
- "pkg-lua",
- "pkg-payload",
- "pkg-resolve",
- "pkg-sandbox",
- "pkg-sign",
- "proptest",
- "repo-layout",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "system-tls",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "triggers-core",
- "ureq",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "autobuilder-crate"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-format",
- "serde",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "autobuilder-cve"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "ulid",
- "version-line",
-]
-
-[[package]]
-name = "autobuilder-deps"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "autobuilder-patch",
- "pkg-set",
- "serde",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "autobuilder-license"
-version = "0.0.0"
-dependencies = [
- "askalono",
- "proptest",
- "spdx",
- "tempfile",
- "thiserror 2.0.18",
- "walkdir",
-]
-
-[[package]]
-name = "autobuilder-malware"
-version = "0.0.0"
-dependencies = [
- "hex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "ulid",
-]
-
-[[package]]
-name = "autobuilder-patch"
-version = "0.0.0"
-dependencies = [
- "serde",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "autobuilder-probe-autotools"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-cargo"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
- "toml",
-]
-
-[[package]]
-name = "autobuilder-probe-cmake"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-gem"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "flate2",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-go"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-gradle"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "proptest",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-make"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "proptest",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-maven"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-meson"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-npm"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-pep517"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-perl"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-rustcrate"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "autobuilder-crate",
- "pkg-build",
- "proptest",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-setuptools"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "pkg-sandbox",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probe-yarn"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "pkg-build",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "autobuilder-probes"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "autobuilder-probe-autotools",
- "autobuilder-probe-cargo",
- "autobuilder-probe-cmake",
- "autobuilder-probe-gem",
- "autobuilder-probe-go",
- "autobuilder-probe-gradle",
- "autobuilder-probe-make",
- "autobuilder-probe-maven",
- "autobuilder-probe-meson",
- "autobuilder-probe-npm",
- "autobuilder-probe-pep517",
- "autobuilder-probe-perl",
- "autobuilder-probe-rustcrate",
- "autobuilder-probe-setuptools",
- "autobuilder-probe-yarn",
-]
-
-[[package]]
-name = "autobuilder-rebuild"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -692,24 +372,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bump-watcher"
-version = "0.0.0"
-dependencies = [
- "autobuilder-rebuild",
- "deploy-env",
- "mcp-stdio",
- "pkg-format",
- "pkg-resolve",
- "repo-layout",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "version-stamp",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -764,22 +426,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b07d673db1ccf000e90f54b819db9e75a8348d6eb056e9b8ab53231b7a9911"
 dependencies = [
  "cipher",
-]
-
-[[package]]
-name = "catalog"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-sign",
- "pkg-tuf",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
 ]
 
 [[package]]
@@ -921,114 +567,6 @@ name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
-
-[[package]]
-name = "compose-core"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "pkg-sign",
- "pkg-state",
- "tempfile",
- "thiserror 2.0.18",
- "triggers-core",
- "triggers-runner",
-]
-
-[[package]]
-name = "compose-disk"
-version = "0.0.0"
-dependencies = [
- "compose-core",
- "compose-fhs",
- "pkg-format",
- "pkg-install",
- "pkg-resolve",
- "pkg-set",
- "pkg-sign",
- "pkg-tuf",
- "proptest",
- "repo-layout",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "zeroize",
-]
-
-[[package]]
-name = "compose-fhs"
-version = "0.0.0"
-dependencies = [
- "compose-core",
- "hex",
- "mutants",
- "pkg-format",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "compose-oci"
-version = "0.0.0"
-dependencies = [
- "compose-core",
- "flate2",
- "hex",
- "pkg-format",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "pkg-sign",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "zstd",
-]
-
-[[package]]
-name = "compose-slice"
-version = "0.0.0"
-dependencies = [
- "compose-core",
- "hex",
- "pkg-format",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "pkg-sign",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "compose-squashfs"
-version = "0.0.0"
-dependencies = [
- "compose-core",
- "hex",
- "pkg-format",
- "pkg-install",
- "pkg-resolve",
- "pkg-sign",
- "pkg-state",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "zstd",
-]
 
 [[package]]
 name = "const-oid"
@@ -1175,54 +713,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cve-mcp"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-cve",
- "dispatch-token",
- "ed25519-dalek",
- "hex",
- "mcp-api-client",
- "opinion-llm",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "uds-http",
- "ureq",
- "version-stamp",
-]
-
-[[package]]
-name = "cve-watcher"
-version = "0.0.0"
-dependencies = [
- "autobuilder-cve",
- "deploy-env",
- "flate2",
- "hex",
- "pkg-format",
- "proptest",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "system-tls",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "ureq",
- "version-line",
- "version-stamp",
- "zip",
-]
-
-[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1265,10 +755,6 @@ checksum = "bd2735a791158376708f9347fe8faba9667589d82427ef3aed6794a8981de3d9"
 dependencies = [
  "generic-array",
 ]
-
-[[package]]
-name = "deploy-env"
-version = "0.0.0"
 
 [[package]]
 name = "der"
@@ -1363,57 +849,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "designer"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-core",
- "autobuilder-cve",
- "autobuilder-malware",
- "autobuilder-rebuild",
- "base64",
- "bzip2",
- "deploy-env",
- "dispatch-token",
- "ed25519-dalek",
- "flate2",
- "gem-format",
- "hex",
- "libc",
- "lzma-rs",
- "mcp-api-client",
- "mcp-stdio",
- "pgp",
- "pkg-fetch",
- "pkg-format",
- "pkg-resolve",
- "pkg-sandbox",
- "proptest",
- "rand 0.8.5",
- "regex",
- "registry-git",
- "repo-layout",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "smallvec",
- "spdx",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "toml",
- "toml_edit 0.22.27",
- "uds-http",
- "ulid",
- "version-stamp",
- "zip",
- "zstd",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1423,149 +858,6 @@ dependencies = [
  "const-oid",
  "crypto-common",
  "subtle",
-]
-
-[[package]]
-name = "dispatch-cli"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "deploy-env",
- "libc",
- "proptest",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "uds-http",
- "version-stamp",
-]
-
-[[package]]
-name = "dispatch-token"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "ed25519-dalek",
- "hex",
- "rusty_paseto",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "dispatch-tui"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "deploy-env",
- "dispatch-token",
- "fixed-point",
- "hex",
- "libc",
- "pkg-format",
- "pkg-payload",
- "pkg-sign",
- "pkg-tuf",
- "registry-git",
- "repo-layout",
- "repo-server",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "uds-http",
- "version-stamp",
- "zeroize",
-]
-
-[[package]]
-name = "dispatch-web"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-core",
- "autobuilder-deps",
- "axum",
- "catalog",
- "deploy-env",
- "dispatch-token",
- "http-body-util",
- "hyper",
- "hyper-util",
- "libc",
- "pkg-format",
- "pkg-resolve",
- "pkg-set",
- "pkg-sign",
- "recipe-bundle",
- "repo-layout",
- "repo-search",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "toml",
- "version-line",
- "version-stamp",
-]
-
-[[package]]
-name = "dispatcher"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-core",
- "autobuilder-deps",
- "autobuilder-patch",
- "autobuilder-probes",
- "axum",
- "deploy-env",
- "dispatch-token",
- "ed25519-dalek",
- "fixed-point",
- "hex",
- "http-body-util",
- "net-proxy",
- "pkg-build",
- "pkg-fetch-blob",
- "pkg-format",
- "pkg-resolve",
- "pkg-set",
- "pkg-sign",
- "pkg-sysroot",
- "pkg-tuf",
- "recipe-bundle",
- "repo-layout",
- "repo-search",
- "repo-server",
- "rusqlite",
- "rustix",
- "rusty_paseto",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "system-tls",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "tokio-stream",
- "toml",
- "tower",
- "uds-http",
- "uds-http-testserver",
- "ulid",
- "ureq",
- "version-stamp",
- "zstd",
 ]
 
 [[package]]
@@ -1677,15 +969,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
-name = "elf-read"
-version = "0.0.0"
-dependencies = [
- "object",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
 name = "elliptic-curve"
 version = "0.13.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1779,16 +1062,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
-name = "fixed-point"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-format",
- "proptest",
- "sha2",
-]
-
-[[package]]
 name = "flate2"
 version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1864,10 +1137,6 @@ dependencies = [
  "pin-utils",
  "slab",
 ]
-
-[[package]]
-name = "gem-format"
-version = "0.0.0"
 
 [[package]]
 name = "generic-array"
@@ -2386,37 +1655,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "license-mcp"
-version = "0.0.0"
-dependencies = [
- "askalono",
- "autobuilder-api",
- "autobuilder-license",
- "base64",
- "deploy-env",
- "dispatch-token",
- "ed25519-dalek",
- "flate2",
- "hex",
- "mcp-api-client",
- "opinion-llm",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "spdx",
- "system-tls",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "uds-http",
- "ulid",
- "ureq",
- "version-stamp",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2445,45 +1683,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "malware-mcp"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "autobuilder-malware",
- "dispatch-token",
- "ed25519-dalek",
- "hex",
- "mcp-api-client",
- "proptest",
- "rusqlite",
- "serde_json",
- "tempfile",
- "uds-http",
- "version-stamp",
-]
-
-[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
-
-[[package]]
-name = "mcp-api-client"
-version = "0.0.0"
-dependencies = [
- "mcp-stdio",
- "proptest",
- "serde_json",
- "uds-http",
-]
-
-[[package]]
-name = "mcp-stdio"
-version = "0.0.0"
-dependencies = [
- "serde_json",
-]
 
 [[package]]
 name = "md-5"
@@ -2539,16 +1742,6 @@ name = "mutants"
 version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc0287524726960e07b119cebd01678f852f147742ae0d925e6a520dca956126"
-
-[[package]]
-name = "net-proxy"
-version = "0.0.0"
-dependencies = [
- "log",
- "thiserror 2.0.18",
- "ureq",
- "url",
-]
 
 [[package]]
 name = "nom"
@@ -2688,14 +1881,6 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
-
-[[package]]
-name = "opinion-llm"
-version = "0.0.0"
-dependencies = [
- "serde_json",
- "tempfile",
-]
 
 [[package]]
 name = "os_pipe"
@@ -2872,309 +2057,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pkg-build"
-version = "0.0.0"
-dependencies = [
- "hex",
- "libc",
- "pkg-format",
- "pkg-lua",
- "pkg-sandbox",
- "pkg-strip",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-cli"
-version = "0.0.0"
-dependencies = [
- "autobuilder-core",
- "autobuilder-probes",
- "clap",
- "clap_complete",
- "compose-core",
- "compose-disk",
- "compose-fhs",
- "compose-oci",
- "compose-slice",
- "compose-squashfs",
- "flate2",
- "hex",
- "libc",
- "log",
- "pkg-build",
- "pkg-fetch-blob",
- "pkg-format",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "pkg-set",
- "pkg-sign",
- "pkg-state",
- "pkg-sysroot",
- "pkg-tar",
- "pkg-tuf",
- "recipe-bundle",
- "repo-layout",
- "repo-server",
- "rustix",
- "sbom-core",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "triggers-core",
- "triggers-runner",
- "trycmd",
- "uds-http-testserver",
- "ureq",
- "version-stamp",
- "zeroize",
- "zstd",
-]
-
-[[package]]
 name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
-
-[[package]]
-name = "pkg-fetch"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "hex",
- "net-proxy",
- "pgp",
- "proptest",
- "rand 0.8.5",
- "repo-layout",
- "sha2",
- "smallvec",
- "system-tls",
- "tempfile",
- "thiserror 2.0.18",
- "ureq",
- "url",
-]
-
-[[package]]
-name = "pkg-fetch-blob"
-version = "0.0.0"
-dependencies = [
- "hex",
- "log",
- "net-proxy",
- "pkg-format",
- "pkg-install",
- "pkg-sign",
- "pkg-tuf",
- "repo-layout",
- "repo-server",
- "serde_json",
- "sha2",
- "system-tls",
- "tempfile",
- "thiserror 2.0.18",
- "uds-http-testserver",
- "ureq",
-]
-
-[[package]]
-name = "pkg-format"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "repo-layout",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "zstd",
-]
-
-[[package]]
-name = "pkg-gc"
-version = "0.0.0"
-dependencies = [
- "elf-read",
- "pkg-format",
- "pkg-state",
- "proptest",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-install"
-version = "0.0.0"
-dependencies = [
- "elf-read",
- "hex",
- "pkg-format",
- "pkg-gc",
- "pkg-install",
- "pkg-payload",
- "pkg-resolve",
- "pkg-state",
- "proptest",
- "rustix",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "triggers-core",
- "triggers-runner",
-]
-
-[[package]]
-name = "pkg-lua"
-version = "0.0.0"
-dependencies = [
- "cc",
- "pkg-format",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-payload"
-version = "0.0.0"
-dependencies = [
- "hex",
- "libc",
- "pkg-format",
- "serde",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "zstd",
-]
-
-[[package]]
-name = "pkg-resolve"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "proptest",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-sandbox"
-version = "0.0.0"
-dependencies = [
- "libc",
- "seccompiler",
- "serde",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-set"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "pkg-sign"
-version = "0.0.0"
-dependencies = [
- "ed25519-dalek",
- "hex",
- "pkg-format",
- "rand_core 0.6.4",
- "sha2",
- "thiserror 2.0.18",
- "toml",
- "zeroize",
-]
-
-[[package]]
-name = "pkg-state"
-version = "0.0.0"
-dependencies = [
- "pkg-format",
- "pkg-state",
- "proptest",
- "repo-layout",
- "rustix",
- "sbom-core",
- "serde",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "pkg-strip"
-version = "0.0.0"
-dependencies = [
- "elf-read",
- "hex",
- "object",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-sysroot"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-format",
- "pkg-payload",
- "pkg-resolve",
- "proptest",
- "repo-layout",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "pkg-tar"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-format",
- "pkg-tuf",
- "repo-layout",
- "sha2",
- "tar",
- "tempfile",
- "thiserror 2.0.18",
- "zstd",
-]
-
-[[package]]
-name = "pkg-tuf"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-sign",
- "proptest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.18",
- "toml",
-]
 
 [[package]]
 name = "poly1305"
@@ -3401,17 +2287,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "recipe-bundle"
-version = "0.0.0"
-dependencies = [
- "hex",
- "sha2",
- "tar",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "regex"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3439,60 +2314,6 @@ name = "regex-syntax"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
-
-[[package]]
-name = "registry-git"
-version = "0.0.0"
-dependencies = [
- "proptest",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "repo-layout"
-version = "0.0.0"
-dependencies = [
- "tempfile",
-]
-
-[[package]]
-name = "repo-search"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-format",
- "proptest",
- "repo-layout",
- "rusqlite",
- "serde",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "version-stamp",
-]
-
-[[package]]
-name = "repo-server"
-version = "0.0.0"
-dependencies = [
- "filetime",
- "hex",
- "pkg-format",
- "pkg-set",
- "pkg-sign",
- "pkg-tuf",
- "repo-layout",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "uds-http-testserver",
-]
 
 [[package]]
 name = "rfc6979"
@@ -3544,27 +2365,6 @@ checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
 dependencies = [
  "rmp",
  "serde",
-]
-
-[[package]]
-name = "root-ceremony"
-version = "0.0.0"
-dependencies = [
- "argon2",
- "chacha20poly1305",
- "hex",
- "libc",
- "pkg-sign",
- "pkg-tuf",
- "proptest",
- "rand_core 0.6.4",
- "serde",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "version-stamp",
- "zeroize",
 ]
 
 [[package]]
@@ -3718,18 +2518,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "sbom-core"
-version = "0.0.0"
-dependencies = [
- "hex",
- "pkg-sign",
- "proptest",
- "serde_json",
- "sha2",
- "tempfile",
 ]
 
 [[package]]
@@ -3976,6 +2764,1370 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
+name = "smech-autobuild-api"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "smech-autobuild-classify"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-pkg-format",
+]
+
+[[package]]
+name = "smech-autobuild-core"
+version = "0.0.0"
+dependencies = [
+ "bzip2",
+ "flate2",
+ "hex",
+ "lzma-rs",
+ "proptest",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-autobuild-classify",
+ "smech-autobuild-crate",
+ "smech-autobuild-cve",
+ "smech-autobuild-license",
+ "smech-autobuild-patch",
+ "smech-autobuild-probe-autotools",
+ "smech-autobuild-probe-cmake",
+ "smech-autobuild-probes",
+ "smech-deploy-env",
+ "smech-elf-read",
+ "smech-gem-format",
+ "smech-net-proxy",
+ "smech-pkg-build",
+ "smech-pkg-format",
+ "smech-pkg-lua",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-sandbox",
+ "smech-pkg-sign",
+ "smech-repo-layout",
+ "smech-system-tls",
+ "smech-triggers-core",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "ureq",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "smech-autobuild-crate"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "serde",
+ "sha2",
+ "smech-pkg-format",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-autobuild-cve"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smech-version-line",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ulid",
+]
+
+[[package]]
+name = "smech-autobuild-deps"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "smech-autobuild-core",
+ "smech-autobuild-patch",
+ "smech-pkg-set",
+ "smech-registry-layout",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-autobuild-license"
+version = "0.0.0"
+dependencies = [
+ "askalono",
+ "proptest",
+ "spdx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "walkdir",
+]
+
+[[package]]
+name = "smech-autobuild-malware"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ulid",
+]
+
+[[package]]
+name = "smech-autobuild-patch"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-autobuild-probe-autotools"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-cargo"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "smech-autobuild-probe-cmake"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-gem"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-go"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-gradle"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-make"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-maven"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-meson"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-npm"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-pep517"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-perl"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-rustcrate"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-autobuild-core",
+ "smech-autobuild-crate",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-setuptools"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "smech-pkg-sandbox",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probe-yarn"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "smech-autobuild-core",
+ "smech-pkg-build",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-autobuild-probes"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
+ "smech-autobuild-probe-autotools",
+ "smech-autobuild-probe-cargo",
+ "smech-autobuild-probe-cmake",
+ "smech-autobuild-probe-gem",
+ "smech-autobuild-probe-go",
+ "smech-autobuild-probe-gradle",
+ "smech-autobuild-probe-make",
+ "smech-autobuild-probe-maven",
+ "smech-autobuild-probe-meson",
+ "smech-autobuild-probe-npm",
+ "smech-autobuild-probe-pep517",
+ "smech-autobuild-probe-perl",
+ "smech-autobuild-probe-rustcrate",
+ "smech-autobuild-probe-setuptools",
+ "smech-autobuild-probe-yarn",
+]
+
+[[package]]
+name = "smech-autobuild-rebuild"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "smech-pkg-format",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-bump-watcher"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smech-autobuild-rebuild",
+ "smech-deploy-env",
+ "smech-mcp-stdio",
+ "smech-pkg-format",
+ "smech-pkg-resolve",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-version-stamp",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "smech-catalog"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-pkg-sign",
+ "smech-repo-tuf",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-compose-core"
+version = "0.0.0"
+dependencies = [
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-sign",
+ "smech-pkg-state",
+ "smech-triggers-core",
+ "smech-triggers-runner",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-compose-disk"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "smech-compose-core",
+ "smech-compose-fhs",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-resolve",
+ "smech-pkg-set",
+ "smech-pkg-sign",
+ "smech-repo-layout",
+ "smech-repo-tuf",
+ "tempfile",
+ "thiserror 2.0.18",
+ "zeroize",
+]
+
+[[package]]
+name = "smech-compose-fhs"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "mutants",
+ "sha2",
+ "smech-compose-core",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-compose-oci"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-compose-core",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-sign",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "zstd",
+]
+
+[[package]]
+name = "smech-compose-slice"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "smech-compose-core",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-sign",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-compose-squashfs"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "smech-compose-core",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-resolve",
+ "smech-pkg-sign",
+ "smech-pkg-state",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "zstd",
+]
+
+[[package]]
+name = "smech-curate"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "bzip2",
+ "ed25519-dalek",
+ "flate2",
+ "hex",
+ "libc",
+ "lzma-rs",
+ "pgp",
+ "proptest",
+ "rand 0.8.5",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "smallvec",
+ "smech-autobuild-api",
+ "smech-autobuild-core",
+ "smech-autobuild-cve",
+ "smech-autobuild-malware",
+ "smech-autobuild-rebuild",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-gem-format",
+ "smech-mcp-api-client",
+ "smech-mcp-stdio",
+ "smech-pkg-fetch",
+ "smech-pkg-format",
+ "smech-pkg-resolve",
+ "smech-pkg-sandbox",
+ "smech-registry-git",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "spdx",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "toml",
+ "toml_edit 0.22.27",
+ "ulid",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "smech-cve-mcp"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smech-autobuild-api",
+ "smech-autobuild-cve",
+ "smech-dispatch-token",
+ "smech-mcp-api-client",
+ "smech-opinion-llm",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "tempfile",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "smech-cve-watcher"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "proptest",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-autobuild-cve",
+ "smech-deploy-env",
+ "smech-pkg-format",
+ "smech-system-tls",
+ "smech-version-line",
+ "smech-version-stamp",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "ureq",
+ "zip",
+]
+
+[[package]]
+name = "smech-deploy-env"
+version = "0.0.0"
+
+[[package]]
+name = "smech-dispatch-cli"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "serde_json",
+ "smech-autobuild-api",
+ "smech-deploy-env",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-dispatch-token"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "rusty_paseto",
+ "serde_json",
+ "smech-autobuild-api",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-dispatch-tui"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-autobuild-api",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-fixed-point",
+ "smech-pkg-format",
+ "smech-pkg-payload",
+ "smech-pkg-sign",
+ "smech-registry-git",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-repo-server",
+ "smech-repo-tuf",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
+name = "smech-dispatch-web"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smech-autobuild-api",
+ "smech-autobuild-core",
+ "smech-autobuild-deps",
+ "smech-catalog",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-pkg-format",
+ "smech-pkg-resolve",
+ "smech-pkg-set",
+ "smech-pkg-sign",
+ "smech-recipe-bundle",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-repo-search",
+ "smech-version-line",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "smech-dispatcher"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "ed25519-dalek",
+ "hex",
+ "http-body-util",
+ "rusqlite",
+ "rustix",
+ "rusty_paseto",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "smech-autobuild-api",
+ "smech-autobuild-core",
+ "smech-autobuild-deps",
+ "smech-autobuild-patch",
+ "smech-autobuild-probes",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-fixed-point",
+ "smech-net-proxy",
+ "smech-pkg-build",
+ "smech-pkg-fetch-blob",
+ "smech-pkg-format",
+ "smech-pkg-resolve",
+ "smech-pkg-set",
+ "smech-pkg-sign",
+ "smech-pkg-sysroot",
+ "smech-recipe-bundle",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-repo-search",
+ "smech-repo-server",
+ "smech-repo-tuf",
+ "smech-system-tls",
+ "smech-uds-http",
+ "smech-uds-http-testserver",
+ "smech-version-stamp",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tower",
+ "ulid",
+ "ureq",
+ "zstd",
+]
+
+[[package]]
+name = "smech-elf-read"
+version = "0.0.0"
+dependencies = [
+ "object",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-fixed-point"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "sha2",
+ "smech-pkg-format",
+]
+
+[[package]]
+name = "smech-gem-format"
+version = "0.0.0"
+
+[[package]]
+name = "smech-license-mcp"
+version = "0.0.0"
+dependencies = [
+ "askalono",
+ "base64",
+ "ed25519-dalek",
+ "flate2",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-autobuild-api",
+ "smech-autobuild-license",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-mcp-api-client",
+ "smech-opinion-llm",
+ "smech-system-tls",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "spdx",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "ulid",
+ "ureq",
+]
+
+[[package]]
+name = "smech-malware-mcp"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "proptest",
+ "rusqlite",
+ "serde_json",
+ "smech-autobuild-api",
+ "smech-autobuild-malware",
+ "smech-dispatch-token",
+ "smech-mcp-api-client",
+ "smech-uds-http",
+ "smech-version-stamp",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-mcp-api-client"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+ "smech-mcp-stdio",
+ "smech-uds-http",
+]
+
+[[package]]
+name = "smech-mcp-stdio"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "smech-net-proxy"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "thiserror 2.0.18",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "smech-opinion-llm"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-pkg-build"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "libc",
+ "sha2",
+ "smech-pkg-format",
+ "smech-pkg-lua",
+ "smech-pkg-sandbox",
+ "smech-pkg-strip",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-cli"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "flate2",
+ "hex",
+ "libc",
+ "log",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-autobuild-core",
+ "smech-autobuild-probes",
+ "smech-compose-core",
+ "smech-compose-disk",
+ "smech-compose-fhs",
+ "smech-compose-oci",
+ "smech-compose-slice",
+ "smech-compose-squashfs",
+ "smech-pkg-build",
+ "smech-pkg-fetch-blob",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-set",
+ "smech-pkg-sign",
+ "smech-pkg-state",
+ "smech-pkg-sysroot",
+ "smech-pkg-tar",
+ "smech-recipe-bundle",
+ "smech-repo-layout",
+ "smech-repo-server",
+ "smech-repo-tuf",
+ "smech-sbom-core",
+ "smech-triggers-core",
+ "smech-triggers-runner",
+ "smech-uds-http-testserver",
+ "smech-version-stamp",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "trycmd",
+ "ureq",
+ "zeroize",
+ "zstd",
+]
+
+[[package]]
+name = "smech-pkg-fetch"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "pgp",
+ "proptest",
+ "rand 0.8.5",
+ "sha2",
+ "smallvec",
+ "smech-net-proxy",
+ "smech-repo-layout",
+ "smech-system-tls",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "smech-pkg-fetch-blob"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "log",
+ "serde_json",
+ "sha2",
+ "smech-net-proxy",
+ "smech-pkg-format",
+ "smech-pkg-install",
+ "smech-pkg-sign",
+ "smech-repo-layout",
+ "smech-repo-server",
+ "smech-repo-tuf",
+ "smech-system-tls",
+ "smech-uds-http-testserver",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ureq",
+]
+
+[[package]]
+name = "smech-pkg-format"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-repo-layout",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "zstd",
+]
+
+[[package]]
+name = "smech-pkg-gc"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-elf-read",
+ "smech-pkg-format",
+ "smech-pkg-state",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-install"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "rustix",
+ "sha2",
+ "smech-elf-read",
+ "smech-pkg-format",
+ "smech-pkg-gc",
+ "smech-pkg-install",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-pkg-state",
+ "smech-triggers-core",
+ "smech-triggers-runner",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-lua"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "smech-pkg-format",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-payload"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "libc",
+ "serde",
+ "sha2",
+ "smech-pkg-format",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "zstd",
+]
+
+[[package]]
+name = "smech-pkg-resolve"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-pkg-format",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-sandbox"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "seccompiler",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-set"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smech-pkg-format",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-pkg-sign"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "rand_core 0.6.4",
+ "sha2",
+ "smech-pkg-format",
+ "thiserror 2.0.18",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
+name = "smech-pkg-state"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rustix",
+ "serde",
+ "sha2",
+ "smech-pkg-format",
+ "smech-pkg-state",
+ "smech-repo-layout",
+ "smech-sbom-core",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-pkg-strip"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "object",
+ "smech-elf-read",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-sysroot"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "sha2",
+ "smech-pkg-format",
+ "smech-pkg-payload",
+ "smech-pkg-resolve",
+ "smech-repo-layout",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-pkg-tar"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "smech-pkg-format",
+ "smech-repo-layout",
+ "smech-repo-tuf",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "zstd",
+]
+
+[[package]]
+name = "smech-recipe-bundle"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "tar",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "smech-registry-git"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-registry-layout",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-registry-layout"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "smech-repo-layout"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "smech-repo-search"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "sha2",
+ "smech-pkg-format",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-repo-server"
+version = "0.0.0"
+dependencies = [
+ "filetime",
+ "hex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-pkg-format",
+ "smech-pkg-set",
+ "smech-pkg-sign",
+ "smech-repo-layout",
+ "smech-repo-tuf",
+ "smech-uds-http-testserver",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-repo-tuf"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-pkg-sign",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-root-ceremony"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "hex",
+ "libc",
+ "proptest",
+ "rand_core 0.6.4",
+ "serde",
+ "sha2",
+ "smech-pkg-sign",
+ "smech-repo-tuf",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
+name = "smech-sbom-core"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "proptest",
+ "serde_json",
+ "sha2",
+ "smech-pkg-sign",
+ "tempfile",
+]
+
+[[package]]
+name = "smech-system-tls"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "ring",
+ "rustls",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "smech-test-coverage-gate"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-test-mutation-gate"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-test-repro"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+ "smech-pkg-build",
+ "smech-pkg-format",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-triggers-core"
+version = "0.0.0"
+
+[[package]]
+name = "smech-triggers-runner"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "smech-pkg-sandbox",
+ "smech-triggers-core",
+]
+
+[[package]]
+name = "smech-uds-http"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+ "proptest",
+ "smech-deploy-env",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "smech-uds-http-testserver"
+version = "0.0.0"
+dependencies = [
+ "smech-uds-http",
+]
+
+[[package]]
+name = "smech-upstream-resolver"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "pgp",
+ "proptest",
+ "rand 0.8.5",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "smech-autobuild-api",
+ "smech-deploy-env",
+ "smech-dispatch-token",
+ "smech-mcp-stdio",
+ "smech-system-tls",
+ "smech-uds-http",
+ "smech-uds-http-testserver",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "smech-upstream-watcher"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smech-deploy-env",
+ "smech-mcp-stdio",
+ "smech-registry-layout",
+ "smech-repo-layout",
+ "smech-system-tls",
+ "smech-uds-http-testserver",
+ "smech-version-line",
+ "smech-version-stamp",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "smech-version-line"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "smech-pkg-lua",
+]
+
+[[package]]
+name = "smech-version-stamp"
+version = "0.0.0"
+
+[[package]]
 name = "snapbox"
 version = "0.6.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4102,17 +4254,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "system-tls"
-version = "0.0.0"
-dependencies = [
- "log",
- "ring",
- "rustls",
- "tempfile",
- "ureq",
-]
-
-[[package]]
 name = "tar"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4133,39 +4274,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "test-coverage-gate"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "test-mutation-gate"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
-]
-
-[[package]]
-name = "test-repro"
-version = "0.0.0"
-dependencies = [
- "pkg-build",
- "pkg-format",
- "sha2",
- "tempfile",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -4425,19 +4533,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
-name = "triggers-core"
-version = "0.0.0"
-
-[[package]]
-name = "triggers-runner"
-version = "0.0.0"
-dependencies = [
- "libc",
- "pkg-sandbox",
- "triggers-core",
-]
-
-[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4475,24 +4570,6 @@ name = "typenum"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40ce102ab67701b8526c123c1bab5cbe42d7040ccfd0f64af1a385808d2f43de"
-
-[[package]]
-name = "uds-http"
-version = "0.0.0"
-dependencies = [
- "deploy-env",
- "httparse",
- "proptest",
- "tempfile",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "uds-http-testserver"
-version = "0.0.0"
-dependencies = [
- "uds-http",
-]
 
 [[package]]
 name = "ulid"
@@ -4548,54 +4625,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "upstream-resolver"
-version = "0.0.0"
-dependencies = [
- "autobuilder-api",
- "deploy-env",
- "dispatch-token",
- "ed25519-dalek",
- "hex",
- "mcp-stdio",
- "pgp",
- "proptest",
- "rand 0.8.5",
- "serde",
- "serde_json",
- "smallvec",
- "system-tls",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "uds-http",
- "uds-http-testserver",
- "ureq",
- "version-stamp",
-]
-
-[[package]]
-name = "upstream-watcher"
-version = "0.0.0"
-dependencies = [
- "deploy-env",
- "mcp-stdio",
- "regex",
- "repo-layout",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "system-tls",
- "tempfile",
- "thiserror 2.0.18",
- "toml",
- "uds-http-testserver",
- "ureq",
- "version-line",
- "version-stamp",
-]
-
-[[package]]
 name = "ureq"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4638,18 +4667,6 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
-
-[[package]]
-name = "version-line"
-version = "0.0.0"
-dependencies = [
- "pkg-lua",
- "proptest",
-]
-
-[[package]]
-name = "version-stamp"
-version = "0.0.0"
 
 [[package]]
 name = "version_check"

@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probe-gem"
+name = "smech-autobuild-probe-gem"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "RubyGems (released .gem) build-system probe for the Ur Project autobuilder."
 
 [lib]
-
+name = "autobuilder_probe_gem"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-pkg-build = { path = "../pkg-build" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
 
 [dev-dependencies]
-autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core", features = ["fixtures"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-pkg-sandbox = { path = "../pkg-sandbox" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox" }
 tempfile = { workspace = true }

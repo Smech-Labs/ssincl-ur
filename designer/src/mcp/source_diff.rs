@@ -1,5 +1,6 @@
 //! `source_diff`: diff a candidate's remote sources against its canonical baseline.
 
+use registry_layout::RegistryLayout;
 use serde_json::{Value, json};
 
 use crate::id::{ProposalId, TargetId};
@@ -58,8 +59,7 @@ pub(crate) fn tool_source_diff(ctx: &Context<'_>, args: &Value) -> Result<Value,
     let new_sources = crate::promote::remote_sources(&new_recipe).map_err(|e| e.to_string())?;
 
     let old_recipe = canonical_root
-        .join("recipes")
-        .join(&package)
+        .recipe_dir(&package)
         .join("recipe.toml");
     let has_baseline = old_recipe.exists();
     let old_sources = if has_baseline {

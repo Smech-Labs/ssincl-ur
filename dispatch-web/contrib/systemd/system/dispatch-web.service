@@ -13,7 +13,7 @@ Type=simple
 User=dispatch
 Group=dispatch
 # Loopback by default; widen with [web] in /etc/dispatcher/dispatch.toml.
-ExecStart=/usr/bin/dispatch-web serve
+ExecStart=/usr/bin/smech-dispatch-web serve
 Restart=on-failure
 RestartSec=2
 KillSignal=SIGTERM

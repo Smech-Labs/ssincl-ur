@@ -16,7 +16,7 @@ This document is the spec; the code is in [`designer/`](../../designer/).
 `/var/lib/dispatcher/designer` on a deployed host (`deploy_env::Layout::component("designer")`,
 fixed by [`deployment-layout.md`](../design/deployment-layout.md); the
 binaries take no data-root argument). A registry's canonical recipe
-tree is `<registry-root>/recipes/<name>/`, where the registry root comes
+tree is `<registry-root>/rolling/<name>/`, where the registry root comes
 from the dispatcher topology (the node's own `dev` registry is
 `/var/lib/dispatcher/recipes/dev/`).
 
@@ -62,7 +62,7 @@ The integration story has four pieces:
   living in dispatch-web (which proxies `/designer/v1/*` to
   designer-api), where a curator reviews proposals and
   promotes a winning candidate from `<data-dir>/candidates/`
-  into `<registry-root>/recipes/<name>/`. The copy and, for a
+  into `<registry-root>/rolling/<name>/`. The copy and, for a
   committing registry, the commit authored by the approver are
   mechanical (see [Promotion commits](#promotion-commits)).
 
@@ -144,7 +144,7 @@ candidate into a row in the canonical recipe tree. Designer
 writes a `proposals` row pointing at the winning attempt; a human
 reviews via the dispatch UI's proposal surface; on approve, the
 candidate directory is copied to
-`<registry-root>/recipes/<name>/` and, when that registry
+`<registry-root>/rolling/<name>/` and, when that registry
 commits (see [Promotion commits](#promotion-commits)), the paths
 that write touched become one commit authored by the approver.
 The gate is unchanged and still human: designer never decides to
@@ -218,7 +218,7 @@ path must resolve OUTSIDE the designer's data dir
 (`reject_recipe_path_in_data_root`). A seed's `recipe_path`
 is used verbatim as the target's recipe path -- it is not copied -- so a
 path inside the data root would make the "candidate" *be*, or alias, a
-recipe in the canonical tree (`<registry-root>/recipes/<name>`).
+recipe in the canonical tree (`<registry-root>/rolling/<name>`).
 Designer would then dispatch and reconcile the canonical recipe in
 place instead of an isolated copy: an unreviewed in-tree edit would be
 picked up as a build target. Seeds come from outside the data tree
@@ -955,7 +955,7 @@ ceremony proper:
 the target's closure is resolved to its canonical registry root
 (its `registry` column, or the instance default -- see [Registry
 routing](#registry-routing)); the winning candidate directory is
-copied to `<root>/recipes/<target.name>/` (replacing any existing
+copied to `<root>/rolling/<target.name>/` (replacing any existing
 directory wholesale), a `[[recipe]] path = "recipes/<name>"`
 entry is appended to `<root>/registry.toml` if not already
 listed, the proposal is marked `approved`, and the target

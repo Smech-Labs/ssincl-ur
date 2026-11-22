@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-deps"
+name = "smech-autobuild-deps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,15 @@ rust-version.workspace = true
 description = "Build-time dependency view of a recipe registry: load, validate, and resolve per-recipe build closures. Pure graph computation; never invokes the build pipeline."
 
 [lib]
-
+name = "autobuilder_deps"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-pkg-set = { path = "../pkg-set" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-autobuilder-patch = { path = "../autobuilder-patch" }
+autobuilder-patch = { package = "smech-autobuild-patch", path = "../autobuilder-patch" }
 tempfile = { workspace = true }

@@ -11,7 +11,7 @@ fn version_constant_is_the_baked_build_version() {
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let output = Command::new(bin)
         .args(args)
         .output()
@@ -63,7 +63,7 @@ fn binary_serve_refuses_a_bare_positional() {
     // A data root used to be positional. Accepting one now would let a
     // caller point the client back at a journal.
     let tmp = tempfile::tempdir().unwrap();
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let output = Command::new(bin)
         .args(["serve", tmp.path().to_str().unwrap()])
         .output()
@@ -81,7 +81,7 @@ fn binary_serve_fails_closed_without_a_token() {
     // No token file, so nothing to authenticate with. Dying here is the
     // contract: a session that cannot authenticate has nothing to offer.
     let tmp = tempfile::tempdir().unwrap();
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let output = Command::new(bin)
         .args(["serve"])
         .env("HOME", tmp.path())
@@ -100,7 +100,7 @@ fn binary_serve_fails_closed_on_an_unreachable_socket() {
     let token = tmp.path().join("tok");
     std::fs::write(&token, "v4.public.notarealtoken\n").unwrap();
     std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let output = Command::new(bin)
         .args([
             "serve",
@@ -123,7 +123,7 @@ fn binary_serve_never_opens_a_journal() {
     // token, and touches no state tree. Re-rooting is gone, so the only
     // way to observe it is that a failed start creates nothing.
     let tmp = tempfile::tempdir().unwrap();
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let _ = Command::new(bin)
         .args(["serve"])
         .env("HOME", tmp.path())
@@ -187,7 +187,7 @@ fn binary_serve_round_trips_a_tool_call_against_the_api() {
     std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let server = stub_api(socket.clone());
 
-    let bin = env!("CARGO_BIN_EXE_license-mcp");
+    let bin = env!("CARGO_BIN_EXE_smech-license-mcp");
     let mut child = Command::new(bin)
         .args([
             "serve",
@@ -272,7 +272,7 @@ fn binary_serve_speaks_json_rpc_and_survives_bad_lines() {
     std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let seen = routing_stub(socket.clone());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_license-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_smech-license-mcp"))
         .args(["serve", "--socket", socket.to_str().unwrap(), "--token-file", token.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

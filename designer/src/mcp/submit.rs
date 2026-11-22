@@ -1,5 +1,6 @@
 //! Filing tools: `redo` and `candidate_submit`.
 
+use registry_layout::RegistryLayout;
 use serde_json::{Value, json};
 
 use super::{Context, arg_attribution, arg_string, wake_designer_if_configured};
@@ -42,7 +43,7 @@ fn redo_one(ctx: &Context<'_>, args: &Value) -> Result<Value, String> {
         .parent()
         .ok_or_else(|| format!("redo: {} has no parent dir", recipes_root.display()))?
         .join(&registry);
-    let src = registry_root.join("recipes").join(&name);
+    let src = registry_root.recipe_dir(&name);
     if !src.join("recipe.toml").is_file() {
         return Err(format!(
             "redo: {}/recipe.toml not found (registry={registry:?}, name={name:?})",

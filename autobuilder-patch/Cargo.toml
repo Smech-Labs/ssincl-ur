@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-patch"
+name = "smech-autobuild-patch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Patch staging via series file for the Ur Project autobuilder: stages (pre-probe / build / post-build) applied deterministically with reverse-apply rollback on failure."
 
 [lib]
-
+name = "autobuilder_patch"
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }

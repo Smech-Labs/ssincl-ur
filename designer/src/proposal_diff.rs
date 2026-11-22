@@ -21,6 +21,7 @@
 //! and the designer-mcp `*_inspect` tools, so the web and MCP surfaces
 //! stay in lockstep.
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -301,7 +302,7 @@ fn locate(journal: &Journal, roots: &DiffRoots<'_>, attempt_id: &AttemptId) -> R
     let reaped_at = closure.and_then(|c| c.reaped_at);
     let canonical_dir = roots
         .canonical_root
-        .map(|r| r.join("recipes").join(&target.name));
+        .map(|r| r.recipe_dir(&target.name));
     let kind = match canonical_dir.as_deref() {
         Some(d) if d.is_dir() => "update",
         _ => "new",

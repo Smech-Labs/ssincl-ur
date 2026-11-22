@@ -53,7 +53,7 @@ fn start_server(dir: &std::path::Path) -> Server {
     std::fs::write(layout.key_file("auth-dev.pub.hex"), verify_key_hex()).unwrap();
     let socket = layout.socket("upstream-resolver-api");
 
-    let child = Command::new(env!("CARGO_BIN_EXE_upstream-resolver-api"))
+    let child = Command::new(env!("CARGO_BIN_EXE_smech-upstream-resolver-api"))
         .arg("serve")
         .arg("--root")
         .arg(dir)
@@ -147,7 +147,7 @@ fn key_lookup_persist_needs_curator() {
 }
 
 fn run_api(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_upstream-resolver-api"))
+    Command::new(env!("CARGO_BIN_EXE_smech-upstream-resolver-api"))
         .args(args)
         .stdin(Stdio::null())
         .output()

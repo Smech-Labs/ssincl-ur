@@ -1,3 +1,4 @@
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -240,7 +241,7 @@ fn seed_license_reference(layout: &deploy_env::Layout) {
     if layout.prefix().is_some() {
         return;
     }
-    let status = std::process::Command::new("license-api")
+    let status = std::process::Command::new("smech-license-api")
         .args(["seed-reference", "--if-empty"])
         .status();
     match status {
@@ -311,7 +312,7 @@ fn seed_topology(
             create_dir(parent, 0o755)?;
         }
     }
-    create_dir(&dispatcher::registry_dir(layout).join("recipes"), 0o750)?;
+    create_dir(&dispatcher::registry_dir(layout).recipes_dir(), 0o750)?;
 
     let body = toml::to_string_pretty(&topology).map_err(|e| Error::ConfigInvalid {
         message: format!("serialize topology: {e}"),

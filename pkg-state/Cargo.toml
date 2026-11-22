@@ -1,5 +1,5 @@
 [package]
-name = "pkg-state"
+name = "smech-pkg-state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Installed-package state store for the Ur Project: transactional file layout under /var/lib/pkg/installed/."
 
 [lib]
-
+name = "pkg_state"
 [features]
 # Byte-slice entry points for the test-fuzz harnesses; never enabled in
 # a shipped build.
@@ -18,7 +18,7 @@ fuzz = []
 crash-points = []
 
 [[bin]]
-name = "pkg-state-crash-helper"
+name = "smech-pkg-state-crash-helper"
 path = "src/bin/crash_helper.rs"
 test = false
 doc = false
@@ -26,16 +26,16 @@ bench = false
 required-features = ["crash-points"]
 
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-repo-layout = { path = "../repo-layout" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
-sbom-core = { path = "../sbom-core" }
+sbom-core = { package = "smech-sbom-core", path = "../sbom-core" }
 serde = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-pkg-state = { path = ".", features = ["crash-points"] }
+pkg-state = { package = "smech-pkg-state", path = ".", features = ["crash-points"] }
 proptest = "1"
 tempfile = { workspace = true }

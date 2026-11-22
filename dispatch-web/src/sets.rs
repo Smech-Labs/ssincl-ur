@@ -12,6 +12,7 @@
 //! Cost is bounded to registries that actually define sets: a registry with
 //! no `sets/` dir is never loaded.
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -127,7 +128,7 @@ fn chain_recipe_registries(recipes_root: &Path) -> BTreeMap<String, String> {
         let Some(reg) = dir.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Ok(entries) = std::fs::read_dir(dir.join("recipes")) else {
+        let Ok(entries) = std::fs::read_dir(dir.recipes_dir()) else {
             continue;
         };
         for e in entries.flatten() {

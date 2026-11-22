@@ -5,7 +5,7 @@
 // run two instances concurrently on the same port to assert each sandbox has
 // its own private lo. Built into target/<profile>/sandbox-lo-probe from the
 // [[bin]] entry in Cargo.toml; tests find it via
-// env!("CARGO_BIN_EXE_sandbox-lo-probe").
+// env!("CARGO_BIN_EXE_smech-sandbox-lo-probe").
 //
 // Deliberately single-threaded: connect(2) to a listening loopback socket
 // completes into the backlog without accept(2) running first, so the round

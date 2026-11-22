@@ -1,5 +1,5 @@
 [package]
-name = "dispatch-web"
+name = "smech-dispatch-web"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -11,13 +11,14 @@ publish = false
 description = "Browser-facing surface for the dispatch daemon: loopback HTTP server that reverse-proxies /api/v1/* and SSE endpoints to the daemon's Unix domain socket and serves a static read-only dashboard SPA."
 
 [lib]
-
+name = "dispatch_web"
 [[bin]]
-name = "dispatch-web"
+name = "smech-dispatch-web"
 path = "src/main.rs"
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 thiserror = { workspace = true }
@@ -32,47 +33,47 @@ http-body-util = "0.1"
 # in-process mint of a short-lived Viewer-role token when the data
 # tree carries an auth seed. Pre-minted tokens (production shape)
 # skip this.
-autobuilder-api = { path = "../autobuilder-api" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 # Bare `serve` resolves the data root like the systemd unit does
 # (UR_DATA_ROOT / ~/.config/ur/deploy.env).
-deploy-env = { path = "../deploy-env" }
-dispatch-token = { path = "../dispatch-token" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
+dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }
 # Used only to validate a curator's version-track predicate before it is
 # stored: an unparseable snippet wedges the watcher's next poll, and the
 # API is the last place that can still say 422 instead.
-version-line = { path = "../version-line" }
+version-line = { package = "smech-version-line", path = "../version-line" }
 # Used only by the local-catalog endpoint (`GET /local/catalog`):
 # validate + project the on-disk catalog under <data-dir>/catalog.
 # When dispatch-web runs without a data-dir (explicit-config form)
 # the endpoint returns 404 cleanly and these deps are dead weight
 # at runtime -- worth the cost for a one-arg local read.
-catalog = { path = "../catalog" }
+catalog = { package = "smech-catalog", path = "../catalog" }
 # Local-sets read endpoint (`GET /local/sets`): load + validate each
 # registry's sets/*.toml (load_sets) and union them across the chain
 # (pkg-set). Only registries that declare a sets/ dir are loaded.
-autobuilder-deps = { path = "../autobuilder-deps" }
-pkg-set = { path = "../pkg-set" }
-pkg-sign = { path = "../pkg-sign" }
+autobuilder-deps = { package = "smech-autobuild-deps", path = "../autobuilder-deps" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 # Canonical rpmvercmp (vercmp) for ordering versions in the packages and
 # scratch views -- newest-first must be numeric (1.10 > 1.9), not lexical.
-pkg-resolve = { path = "../pkg-resolve" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
 # Local-package contents endpoint (`GET /local/packages/{name}/{version}/{release}/contents`):
 # render the file listing for every subpackage shard of one
 # (name, version, release) by walking <stage_root>/pkgs/<name>/...
 # and rendering each pkg-meta. Same renderer the designer review
 # TUI's `c` overlay uses.
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 # Subpkg path encode/decode for locale-modifier slices (lang/en@boldquot
 # <-> lang/en\x40boldquot on disk). The scratch walk decodes on-disk
 # names to logical; the contents renderer re-encodes before joining the
 # filesystem path. Canonical contract lives in repo-layout.
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 # Recipe-drift gate (`GET /local/supply-chain`): recompute a recipe
 # tree's deterministic bundle address and compare it to the
 # `recipe_bundle_sha256` a schema-5 provenance record pinned. Using the
 # canonical addresser is the point -- a diff of my own would miss the
 # patches/ entries and comments that the address covers.
-recipe-bundle = { path = "../recipe-bundle" }
+recipe-bundle = { package = "smech-recipe-bundle", path = "../recipe-bundle" }
 # Local-designer read endpoint (`GET /local/designer`): open
 # designer's SQLite journal read-only, project closure / target /
 # proposal / block counts into a flat wire shape.
@@ -85,7 +86,7 @@ rusqlite = { workspace = true }
 # Local repo-search read endpoint (`GET /local/search`): open the FTS5 index
 # read-only and project grouped hits. Uses repo-search's public API
 # (open_read_only + search + stats) -- the schema contract, not raw SQL.
-repo-search = { path = "../repo-search" }
+repo-search = { package = "smech-repo-search", path = "../repo-search" }
 serde_json = { workspace = true }
 # Header disk-free indicator (`GET /local/diskfree`): statvfs the
 # data-dir filesystem. libc is already in the workspace tree
@@ -101,4 +102,4 @@ tempfile = { workspace = true }
 # the checked-in asset still matches. Kept out of the release graph (the
 # served file is a baked static asset, like editor.js) -- mirrors designer
 # keeping autobuilder-core a dev-dep for the recipe-shape contract.
-autobuilder-core = { path = "../autobuilder-core" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }

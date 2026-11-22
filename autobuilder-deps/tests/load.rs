@@ -63,12 +63,12 @@ name = "test-reg"
 require_pins = true
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 version = "1.4.21"
 sha256 = "{SHA_A}"
 
 [[recipe]]
-path = "recipes/make"
+path = "rolling/make"
 version = "4.4.1"
 sha256 = "{SHA_B}"
 "#
@@ -124,7 +124,7 @@ seed = "bootstrap"
 stage_max = "stage2"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
     write_recipe(root, "m4", "1.4.21", SHA_A, "");
@@ -155,11 +155,11 @@ fn recipe_directory_missing_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/ghost"
+path = "rolling/ghost"
 "#,
     );
     match load(root) {
-        Err(Error::RecipeMissing { name, .. }) => assert_eq!(name, "recipes/ghost"),
+        Err(Error::RecipeMissing { name, .. }) => assert_eq!(name, "rolling/ghost"),
         other => panic!("expected RecipeMissing, got {other:?}"),
     }
 }
@@ -175,14 +175,14 @@ fn recipe_toml_missing_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
     // Create the directory but no recipe.toml inside.
-    fs::create_dir_all(root.join("recipes/m4")).unwrap();
+    fs::create_dir_all(root.join("rolling/m4")).unwrap();
     match load(root) {
         Err(Error::RecipeTomlMissing { path }) => {
-            assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
+            assert!(path.ends_with("rolling/m4/recipe.toml"), "path = {path}");
         }
         other => panic!("expected RecipeTomlMissing, got {other:?}"),
     }
@@ -199,14 +199,14 @@ fn recipe_toml_malformed_errors_as_parse() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
-    fs::create_dir_all(root.join("recipes/m4")).unwrap();
-    write(&root.join("recipes/m4/recipe.toml"), "this = not = valid\n");
+    fs::create_dir_all(root.join("rolling/m4")).unwrap();
+    write(&root.join("rolling/m4/recipe.toml"), "this = not = valid\n");
     match load(root) {
         Err(Error::Parse { path, .. }) => {
-            assert!(path.ends_with("recipes/m4/recipe.toml"), "path = {path}");
+            assert!(path.ends_with("rolling/m4/recipe.toml"), "path = {path}");
         }
         other => panic!("expected Parse on recipe.toml, got {other:?}"),
     }
@@ -227,10 +227,10 @@ fn recipe_without_license_hint_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
-    let dir = root.join("recipes/m4");
+    let dir = root.join("rolling/m4");
     write(
         &dir.join("recipe.toml"),
         &format!(
@@ -268,10 +268,10 @@ fn recipe_with_empty_license_hint_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
-    let dir = root.join("recipes/m4");
+    let dir = root.join("rolling/m4");
     write(
         &dir.join("recipe.toml"),
         &format!(
@@ -293,7 +293,7 @@ unpack_to = "."
         Err(Error::LicenseHintMissing { name, path }) => {
             assert_eq!(name, "m4");
             assert!(
-                path.ends_with("recipes/m4/recipe.toml"),
+                path.ends_with("rolling/m4/recipe.toml"),
                 "path = {path}"
             );
         }
@@ -313,7 +313,7 @@ fn sha256_pin_mismatch_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 sha256 = "{SHA_A}"
 "#
         ),
@@ -346,7 +346,7 @@ fn version_pin_mismatch_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 version = "1.4.21"
 sha256 = "{SHA_A}"
 "#
@@ -380,7 +380,7 @@ fn no_pins_in_dev_registry_loads_fine() {
 name = "dev"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
     write_recipe(root, "m4", "1.4.21", SHA_A, "");
@@ -403,7 +403,7 @@ name = "x"
 require_pins = true
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 sha256 = "{SHA_A}"
 "#
         ),
@@ -430,7 +430,7 @@ name = "x"
 require_pins = true
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 version = "1.4.21"
 "#,
     );
@@ -457,15 +457,15 @@ fn duplicate_canonical_name_errors() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4a"
+path = "rolling/m4a"
 
 [[recipe]]
-path = "recipes/m4b"
+path = "rolling/m4b"
 "#,
     );
     write_recipe(root, "m4a", "1.4.21", SHA_A, "");
     // Override the name in the second recipe's recipe.toml to match m4a.
-    let dir = root.join("recipes/m4b");
+    let dir = root.join("rolling/m4b");
     write(
         &dir.join("recipe.toml"),
         &format!(
@@ -500,7 +500,7 @@ fn retired_stage_table_fails_the_load() {
 name = "x"
 
 [[recipe]]
-path = "recipes/m4"
+path = "rolling/m4"
 "#,
     );
     write_recipe(
@@ -560,7 +560,7 @@ fn required_in_closure_absent_skips_assertion() {
 name = "no-enforcement"
 
 [[recipe]]
-path = "recipes/loner"
+path = "rolling/loner"
 "#,
     );
     write_recipe(root, "loner", "1.0.0", SHA_A, "");
@@ -579,10 +579,10 @@ name = "enforced"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 
 [[recipe]]
-path = "recipes/leaf"
+path = "rolling/leaf"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -611,13 +611,13 @@ name = "transitive"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 
 [[recipe]]
-path = "recipes/glibc"
+path = "rolling/glibc"
 
 [[recipe]]
-path = "recipes/leaf"
+path = "rolling/leaf"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -658,10 +658,10 @@ name = "host-only"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 
 [[recipe]]
-path = "recipes/tool"
+path = "rolling/tool"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -691,10 +691,10 @@ name = "broken"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 
 [[recipe]]
-path = "recipes/orphan"
+path = "rolling/orphan"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -725,16 +725,16 @@ name = "multi-offender"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 
 [[recipe]]
-path = "recipes/zeta"
+path = "rolling/zeta"
 
 [[recipe]]
-path = "recipes/alpha"
+path = "rolling/alpha"
 
 [[recipe]]
-path = "recipes/middle"
+path = "rolling/middle"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -772,7 +772,7 @@ name = "fs-only"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/filesystem"
+path = "rolling/filesystem"
 "#,
     );
     write_recipe(root, "filesystem", "0.1.0", SHA_A, "");
@@ -791,7 +791,7 @@ name = "misconfigured"
 required_in_closure = "filesystem"
 
 [[recipe]]
-path = "recipes/glibc"
+path = "rolling/glibc"
 "#,
     );
     // No filesystem recipe; require_in_closure points at a name
@@ -845,7 +845,7 @@ fn recipe_ref_from_dir_reads_one_recipe_without_a_registry() {
         SHA_A,
         "\n[build_deps]\nneeded = [\"glibc\"]\nhost_only = [\"make\"]\n",
     );
-    let r = recipe_ref_from_dir(&td.path().join("recipes/zlib")).unwrap();
+    let r = recipe_ref_from_dir(&td.path().join("rolling/zlib")).unwrap();
     assert_eq!(r.name, RecipeName::from("zlib"));
     assert_eq!(r.version, "1.3.1");
     assert_eq!(r.release, 1);

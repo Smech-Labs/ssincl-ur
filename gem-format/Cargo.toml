@@ -1,5 +1,5 @@
 [package]
-name = "gem-format"
+name = "smech-gem-format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,5 @@ rust-version.workspace = true
 description = "What a released RubyGems .gem is as tar members, shared by the Ur Project unpack and source scans."
 
 [lib]
-
+name = "gem_format"
 [dependencies]

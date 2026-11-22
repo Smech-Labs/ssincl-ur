@@ -1,5 +1,5 @@
 [package]
-name = "version-line"
+name = "smech-version-line"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ rust-version.workspace = true
 description = "Shared version primitives: total-order compare + range match, upstream tag normalization, and the Lua v-table substrate (track membership, pack/unpack transforms, and line/branch projection). Consumed by autobuilder-cve (CVE range + branch tiering) and upstream-watcher (bump membership)."
 
 [lib]
-
+name = "version_line"
 [dependencies]
 # The sealed Lua sandbox: per-recipe track predicates, version
 # pack/unpack transforms, and line/branch projection all run here.
-pkg-lua = { path = "../pkg-lua" }
+pkg-lua = { package = "smech-pkg-lua", path = "../pkg-lua" }
 
 [dev-dependencies]
 proptest = "1"

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_designer-mcp");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-curate-mcp");
 
 #[test]
 fn unknown_subcommand_exits_2_with_usage() {

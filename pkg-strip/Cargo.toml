@@ -1,5 +1,5 @@
 [package]
-name = "pkg-strip"
+name = "smech-pkg-strip"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "ELF stripping, build-id read, and debug-tree layout for Ur Project package builds."
 
 [lib]
-
+name = "pkg_strip"
 [dependencies]
-elf-read = { path = "../elf-read" }
+elf-read = { package = "smech-elf-read", path = "../elf-read" }
 # Already in the tree through elf-read; "archive" adds no crate.
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "archive", "std"] }
 thiserror = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
-elf-read = { path = "../elf-read", features = ["fixtures"] }
+elf-read = { package = "smech-elf-read", path = "../elf-read", features = ["fixtures"] }
 tempfile = { workspace = true }

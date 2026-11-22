@@ -12,7 +12,7 @@
 #     sudo make init FEDERATION_URL=https://... account, /var tree, keys,
 #                                              catalog, dev registry, Dev repo
 #     # drop the peer's 1.root.json at each federated trust_root_path, then
-#     sudo -u dispatch dispatch base-sync      mirror Base + Common
+#     sudo -u dispatch smech-dispatch base-sync      mirror Base + Common
 #     sudo make enable                         preset, then start
 #
 # `make all` is step one plus a reminder of the rest.
@@ -119,8 +119,8 @@ BA_KEYS     := $(BA)/keys
 # Deferred (`=`, not `:=`) on purpose: BINDIR is defined further down,
 # and immediate expansion here silently yielded /dispatch.
 BINROOT      ?= $(BINDIR)
-DISPATCH_BIN  = $(BINROOT)/dispatch
-DESIGNER_BIN  = $(BINROOT)/designer
+DISPATCH_BIN  = $(BINROOT)/smech-dispatch
+DESIGNER_BIN  = $(BINROOT)/smech-curate
 # Not an installed binary: a cargo example, so it stays a repo path and
 # `make build` produces it. import-stage0 checks rather than builds.
 IMPORT_BIN   := $(REPO)/target/debug/examples/import_to_stage_repo
@@ -144,10 +144,10 @@ POLKITDIR     ?= $(DATADIR)/polkit-1/rules.d
 FACTORYDIR    ?= $(DATADIR)/factory
 DOCDIR        ?= $(DATADIR)/doc/dispatcher
 
-BINS := dispatch dispatch-cli dispatch-tui dispatch-web designer \
-        designer-api designer-mcp license-api license-mcp license-opinion cve-api cve-mcp cve-identity-opinion \
-        malware-api malware-mcp upstream-resolver-api upstream-resolver-mcp \
-        cve-watcher bump-watcher upstream-watcher repo-search
+BINS := smech-dispatch smech-dispatch-cli smech-dispatch-tui smech-dispatch-web smech-curate \
+        smech-curate-api smech-curate-mcp smech-license-api smech-license-mcp smech-license-opinion smech-cve-api smech-cve-mcp smech-cve-identity-opinion \
+        smech-malware-api smech-malware-mcp smech-upstream-resolver-api smech-upstream-resolver-mcp \
+        smech-cve-watcher smech-bump-watcher smech-upstream-watcher smech-repo-search
 
 # The units the preset enables -- every unit the stack ships, watchers
 # included. A watcher decides its own scope from the topology rather than
@@ -213,7 +213,7 @@ help:
 	@echo "                        Base and Common are registered as federated floors."
 	@echo "                        Needs root unless ROOT= is set. Never runs cargo."
 	@echo "  4. install the peer's 1.root.json at each federated trust_root_path, then"
-	@echo "     sudo -u dispatch dispatch base-sync    mirror Base + Common"
+	@echo "     sudo -u dispatch smech-dispatch base-sync    mirror Base + Common"
 	@echo "  5. sudo make enable   start the services (init already reloaded and preset them)"
 	@echo
 	@echo "  Your recipes go in the 'dev' registry and build into Dev, the only repo"
@@ -274,7 +274,7 @@ all: release
 	echo "  sudo make install"
 	echo "  sudo make init FEDERATION_URL=https://<peer>"
 	echo "  # drop the peer's 1.root.json at each federated trust_root_path"
-	echo "  sudo -u dispatch dispatch base-sync"
+	echo "  sudo -u dispatch smech-dispatch base-sync"
 	echo "  sudo make enable"
 
 # --- build the binaries init + the units depend on ------------------
@@ -284,8 +284,8 @@ all: release
 # install-bin copies from.
 
 build:
-	cargo build -p dispatcher --bin dispatch
-	cargo build -p pkg-format --example import_to_stage_repo
+	cargo build -p smech-dispatcher --bin smech-dispatch
+	cargo build -p smech-pkg-format --example import_to_stage_repo
 
 # Refuse rather than compile. Reached from targets that run under sudo,
 # where invoking cargo would build as root.
@@ -357,7 +357,7 @@ stage0-key:
 
 warmup: stage0-key
 	mkdir -p "$(BA_OUT)" "$(BA_LOGS)"
-	cargo build --quiet --manifest-path "$(REPO)/Cargo.toml" -p pkg-format --example dump_canonical
+	cargo build --quiet --manifest-path "$(REPO)/Cargo.toml" -p smech-pkg-format --example dump_canonical
 	if [ ! -d "$(BA)/.rpmdb" ]; then
 	    mkdir -p "$(BA)/.rpmdb"
 	    rpmkeys --dbpath="$(BA)/.rpmdb" --import "$(BA_KEYS)/fedora-43.asc" >/dev/null
@@ -464,7 +464,7 @@ designer-init:
 # `pkg-cli provenance` -- and are written last so a refreshed SPDX drop
 # can never shadow them.
 
-LICENSE_API_BIN       = $(BINROOT)/license-api
+LICENSE_API_BIN       = $(BINROOT)/smech-license-api
 LICENSE_CUSTOM_DIR   := autobuilder-license/licenses-custom
 
 license-corpus:
@@ -624,7 +624,7 @@ seed-recipes: designer-init
 	upstream = "intree:sysusers"
 	recipe_path = "$(RECIPES)/recipes/sysusers"
 	' "$(CLOSURES)/stage1.toml"
-	out="$$("$(BINROOT)/designer" $(ROOT_ARG) load-closure "$(CLOSURES)/stage1.toml" 2>&1)" || true
+	out="$$("$(BINROOT)/smech-curate" $(ROOT_ARG) load-closure "$(CLOSURES)/stage1.toml" 2>&1)" || true
 	printf '%s\n' "$$out" | sed 's/^/  /'
 	if printf '%s' "$$out" | grep -q "already exists"; then
 	    echo "  closure 'stage1' already loaded -- left as-is"
@@ -664,7 +664,7 @@ seed-suggest: seed-recipes
 	    echo "error: STAGE1_SEEDS is empty -- nothing to seed" >&2
 	    exit 1
 	fi
-	designer="$(BINROOT)/designer"
+	designer="$(BINROOT)/smech-curate"
 	existing=""
 	if command -v sqlite3 >/dev/null 2>&1 && [ -f "$(DESIGNER)/journal.sqlite" ]; then
 	    existing="$$(sqlite3 "$(DESIGNER)/journal.sqlite" \
@@ -931,7 +931,7 @@ init: require-bins provision designer-init
 	  stage signing pubkey:   ed25519:$$stage_pub_hex
 	  auth verify pubkey:     ed25519:$$auth_pub_hex
 	  Dev trust root:         sha256:$$trust_sha
-	  dispatch check-config:  $$config_check
+	  smech-dispatch check-config:  $$config_check
 	EOF
 
 # --- import-stage0: re-import bootstrap-assets/out (subset of init) --
@@ -968,23 +968,23 @@ mcp: require-bins
 	atomic_write '{
 	  "mcpServers": {
 	    "designer-mcp": {
-	      "command": "$(BINROOT)/designer-mcp",
+	      "command": "$(BINROOT)/smech-curate-mcp",
 	      "args": '"$$args"'
 	    },
 	    "license-mcp": {
-	      "command": "$(BINROOT)/license-mcp",
+	      "command": "$(BINROOT)/smech-license-mcp",
 	      "args": '"$$args"'
 	    },
 	    "cve-mcp": {
-	      "command": "$(BINROOT)/cve-mcp",
+	      "command": "$(BINROOT)/smech-cve-mcp",
 	      "args": '"$$args"'
 	    },
 	    "malware-mcp": {
-	      "command": "$(BINROOT)/malware-mcp",
+	      "command": "$(BINROOT)/smech-malware-mcp",
 	      "args": '"$$args"'
 	    },
 	    "upstream-resolver-mcp": {
-	      "command": "$(BINROOT)/upstream-resolver-mcp",
+	      "command": "$(BINROOT)/smech-upstream-resolver-mcp",
 	      "args": '"$$args"'
 	    }
 	  }
@@ -1497,8 +1497,8 @@ export:
 	    captured+=("config: probes.toml (probe policy; dispatch.toml excluded -- embeds keys)")
 	fi
 	if [ -f "$(STATE)/upstream-watcher/upstreams.db" ]; then
-	    cargo build --quiet -p upstream-watcher --bin upstream-watcher
-	    if "$(BINROOT)/upstream-watcher" export-curation --state-root "$(STATE)/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
+	    cargo build --quiet -p smech-upstream-watcher --bin smech-upstream-watcher
+	    if "$(BINROOT)/smech-upstream-watcher" export-curation --state-root "$(STATE)/upstream-watcher" -o "$(CONFIG)/upstream-watch-overrides.toml" >/dev/null 2>&1; then
 	        echo "  refreshed $(CONFIG)/upstream-watch-overrides.toml from the watch DB"
 	    else
 	        echo "  export-curation skipped (no curation in the watch DB)"
@@ -1510,13 +1510,13 @@ export:
 	    captured+=("config: upstream-watch-overrides.toml (watch curation, exported from the watch DB; reconcile + import-curation reapplies it)")
 	fi
 	if [ -f "$(DESIGNER)/journal.sqlite" ]; then
-	    cargo build --quiet -p designer --bin designer
-	    if "$(BINROOT)/designer" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
+	    cargo build --quiet -p smech-curate --bin smech-curate
+	    if "$(BINROOT)/smech-curate" rule-export "$(DESIGNER)" >/dev/null 2>&1; then
 	        echo "  refreshed $(KNOWLEDGE)/rules.toml from the designer journal"
 	    else
 	        echo "  rule-export skipped (journal has no exportable rules)"
 	    fi
-	    if "$(BINROOT)/designer" license-export "$(DESIGNER)" >/dev/null 2>&1; then
+	    if "$(BINROOT)/smech-curate" license-export "$(DESIGNER)" >/dev/null 2>&1; then
 	        echo "  refreshed $(KNOWLEDGE)/license-scans.toml from the designer journal"
 	    else
 	        echo "  license-export skipped (journal has no exportable license scans)"

@@ -1,5 +1,5 @@
 [package]
-name = "triggers-core"
+name = "smech-triggers-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,5 +8,5 @@ rust-version.workspace = true
 description = "Trigger ruleset for the Ur Project: fixed (watch-glob, command) pairs that run after package transactions."
 
 [lib]
-
+name = "triggers_core"
 [dependencies]

@@ -5,6 +5,7 @@
 //! edge-triggered in-process cascade missed, regardless of how the bump
 //! landed.
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -136,7 +137,7 @@ fn drift_cause(d: &Drift) -> String {
 /// each layer owns its own registry-scoped closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
-    /// Canonical registry root (registry.toml + recipes/) -- which recipes
+    /// Canonical registry root (registry.toml + rolling/) -- which recipes
     /// this layer owns.
     pub registry_root: PathBuf,
     /// Registry name passed to designer-mcp redo/closure_create (must match
@@ -161,7 +162,7 @@ pub struct Reconciler {
 /// The registry recipe's `[recipe]` version-release, or `None` when it cannot
 /// be read (the published pin then stands alone, as before).
 fn registry_nvr(registry_root: &Path, name: &str) -> Option<(String, u32)> {
-    let text = std::fs::read_to_string(registry_root.join("recipes").join(name).join("recipe.toml")).ok()?;
+    let text = std::fs::read_to_string(registry_root.recipe_dir(name).join("recipe.toml")).ok()?;
     let doc = toml::from_str::<toml::Value>(&text).ok()?;
     let recipe = doc.get("recipe")?;
     let version = recipe.get("version")?.as_str()?.to_string();
@@ -558,7 +559,7 @@ mod tests {
             reg.path().join("registry.toml"),
             names
                 .iter()
-                .map(|n| format!("[[recipe]]\npath = \"recipes/{n}\"\n"))
+                .map(|n| format!("[[recipe]]\npath = \"rolling/{n}\"\n"))
                 .collect::<String>(),
         )
         .unwrap();
@@ -669,7 +670,7 @@ mod tests {
         // registry.toml lists nettle + gnutls; recipe.toml carries the pins.
         std::fs::write(
             reg.path().join("registry.toml"),
-            "[[recipe]]\npath = \"recipes/nettle\"\n[[recipe]]\npath = \"recipes/gnutls\"\n",
+            "[[recipe]]\npath = \"rolling/nettle\"\n[[recipe]]\npath = \"rolling/gnutls\"\n",
         )
         .unwrap();
         let write_recipe = |name: &str, version: &str, release: u32| {
@@ -760,7 +761,7 @@ mod tests {
     fn a_promoted_but_unbuilt_recipe_stays_at_its_published_nvr() {
         let (reg, _repo, recon) = fixture();
         std::fs::write(
-            reg.path().join("recipes/nettle/recipe.toml"),
+            reg.path().join("rolling/nettle/recipe.toml"),
             "[recipe]\nname = \"nettle\"\nversion = \"4.1\"\nrelease = 1\n",
         )
         .unwrap();
@@ -871,7 +872,7 @@ mod tests {
                 root.join("registry.toml"),
                 names
                     .iter()
-                    .map(|(n, _, _)| format!("[[recipe]]\npath = \"recipes/{n}\"\n"))
+                    .map(|(n, _, _)| format!("[[recipe]]\npath = \"rolling/{n}\"\n"))
                     .collect::<String>(),
             )
             .unwrap();
@@ -1074,7 +1075,7 @@ mod tests {
     fn a_consumer_already_converging_is_not_seeded_until_its_release_publishes() {
         let (reg, repo, recon) = fixture();
         std::fs::write(
-            reg.path().join("recipes/gnutls/recipe.toml"),
+            reg.path().join("rolling/gnutls/recipe.toml"),
             "[recipe]\nname = \"gnutls\"\nversion = \"3.8.13\"\nrelease = 10\n",
         )
         .unwrap();
@@ -1165,7 +1166,7 @@ mod tests {
     #[test]
     fn a_record_failure_after_a_redo_is_noted_and_the_pass_continues() {
         let (_dirs, recon) = perl_fixture();
-        let yapp = recon.layers[1].registry_root.join("recipes/perl-Yapp-Two");
+        let yapp = recon.layers[1].registry_root.join("rolling/perl-Yapp-Two");
         std::fs::create_dir_all(&yapp).unwrap();
         std::fs::write(
             yapp.join("recipe.toml"),
@@ -1174,7 +1175,7 @@ mod tests {
         .unwrap();
         let reg = recon.layers[1].registry_root.join("registry.toml");
         let text = std::fs::read_to_string(&reg).unwrap();
-        std::fs::write(&reg, format!("{text}[[recipe]]\npath = \"recipes/perl-Yapp-Two\"\n")).unwrap();
+        std::fs::write(&reg, format!("{text}[[recipe]]\npath = \"rolling/perl-Yapp-Two\"\n")).unwrap();
         publish_pin(&recon.layers[1].repo, "perl-Yapp-Two", "1.0", 1);
         let src = recon.layers[1].repo.join("pkgs/perl-Parse-Yapp/data/1.21/2/noarch/pkg-meta");
         let meta = std::fs::read_to_string(&src).unwrap();

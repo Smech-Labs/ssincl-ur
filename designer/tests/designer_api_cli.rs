@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_designer-api");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-curate-api");
 
 struct Killed(Child);
 

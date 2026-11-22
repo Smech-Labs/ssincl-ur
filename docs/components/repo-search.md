@@ -48,7 +48,7 @@ Kept separate from `pkg-resolve` and `repo-layout` because:
     (`<data-dir>/repos/<name>` or `<data-dir>/repos/<stream>/<name>`).
     Stable, content-addressed, written by the dispatcher at publish.
     Source of `file`, `provides`, `requires`, `package` documents.
-  - *Recipe inputs* -- `<registry local_path>/recipes/<name>/`
+  - *Recipe inputs* -- `<registry local_path>/rolling/<name>/`
     (`recipe.toml` + `patches/<file>`). Dev-side, gitignored, per-clone,
     churns outside the publish path. Source of `recipe_name`,
     `source_url`, `recipe_flag`, `patch` documents.

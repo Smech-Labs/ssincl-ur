@@ -1,5 +1,5 @@
 [package]
-name = "test-coverage-gate"
+name = "smech-test-coverage-gate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "Coverage gate runner for the Ur Project: compare cargo-llvm-cov JSON exports against per-crate floors declared in test-coverage/config.toml."
 
 [lib]
-
+name = "test_coverage_gate"
 [[bin]]
-name = "test-coverage-gate"
+name = "smech-test-coverage-gate"
 path = "src/bin/test-coverage-gate.rs"
 
 [dependencies]

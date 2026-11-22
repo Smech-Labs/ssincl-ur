@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use common::{fixture, pkg_meta, write_pkg};
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_repo-search"))
+    Command::new(env!("CARGO_BIN_EXE_smech-repo-search"))
         .args(args)
         .output()
         .expect("spawn repo-search")

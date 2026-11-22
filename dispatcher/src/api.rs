@@ -2,6 +2,7 @@
 //! per endpoint by [`require_role`], wire types from `autobuilder-api`.
 //! Tests drive the router with `tower::ServiceExt::oneshot`, no listener.
 
+use registry_layout::RegistryLayout;
 use std::sync::Arc;
 
 use autobuilder_api::{
@@ -2904,7 +2905,7 @@ fn scaffold_registry(new: &RegistryCreate) -> Result<Scaffolded, ApiErr> {
     };
     let root = &new.local_path;
     let fresh_dir = !root.exists();
-    let recipes = root.join("recipes");
+    let recipes = root.recipes_dir();
     std::fs::create_dir_all(&recipes).map_err(|e| io("create", &recipes, e))?;
     let manifest = root.join("registry.toml");
     if manifest.exists() {
@@ -3541,7 +3542,7 @@ async fn get_registry_recipe(
     require_scope(&app, &claims, Some(name.as_str()), None)?;
     let cfg = registry_by_name(&app, &name)?;
     validate_recipe_name(&recipe)?;
-    let recipe_dir = cfg.local_path.join("recipes").join(&recipe);
+    let recipe_dir = cfg.local_path.recipe_dir(&recipe);
     // is_dir stat + recipe.toml read + recursive file walk are all
     // blocking; run them on spawn_blocking so a large recipe tree or
     // slow disk does not stall the async executor.
@@ -3743,7 +3744,7 @@ fn parse_recipe_canonical(
 /// Recipe directories under `<local_path>/recipes/`: every subdir
 /// holding a `recipe.toml` file, sorted by name.
 fn recipe_dirs(local_path: &std::path::Path) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(local_path.join("recipes")) else {
+    let Ok(entries) = std::fs::read_dir(local_path.recipes_dir()) else {
         return Vec::new();
     };
     let mut out: Vec<(String, std::path::PathBuf)> = entries

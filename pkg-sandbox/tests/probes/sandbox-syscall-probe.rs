@@ -4,7 +4,7 @@
 // assert that seccomp kills the probe with SIGSYS before "probe_returned"
 // ever reaches stdout. Built into target/<profile>/sandbox-syscall-probe
 // from the [[bin]] entry in Cargo.toml; tests find it via
-// env!("CARGO_BIN_EXE_sandbox-syscall-probe").
+// env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe").
 
 #[cfg(target_arch = "x86_64")]
 fn main() -> std::process::ExitCode {

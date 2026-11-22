@@ -1,5 +1,5 @@
 [package]
-name = "root-ceremony"
+name = "smech-root-ceremony"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,10 +7,13 @@ authors.workspace = true
 rust-version.workspace = true
 description = "Offline TUF root key ceremony: generate and back up the root key, sign and cosign N.root.json."
 
+[lib]
+name = "root_ceremony"
+
 [dependencies]
-pkg-sign = { path = "../pkg-sign" }
-pkg-tuf = { path = "../pkg-tuf" }
-version-stamp = { path = "../version-stamp" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 # Passphrase encryption of the USB copy (docs/design/trust.md, "Root key backup").
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }

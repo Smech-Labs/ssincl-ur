@@ -1,6 +1,7 @@
 //! Rust-lock closure planner: a Rust app's resolved cargo graph -> ordered `rust-<crate>` recipes plus its binary.
 //! Model, feature unification and naming: "rust_plan" in docs/components/designer.md and docs/design/rust-packaging.md.
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -327,7 +328,7 @@ impl CrateNames {
     /// a dir without recipe.toml is skipped. Every name is indexed: the app root is a plain recipe too.
     pub fn load(registry_root: &Path) -> Result<Self, Error> {
         let mut out = Self { root: Some(registry_root.to_path_buf()), ..Self::default() };
-        let recipes = registry_root.join("recipes");
+        let recipes = registry_root.recipes_dir();
         let entries = match std::fs::read_dir(&recipes) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
@@ -585,7 +586,7 @@ impl CrateNames {
     /// The canonical recipe dir for `recipe_name`, when the index was loaded
     /// from a registry that carries it.
     pub fn recipe_dir(&self, recipe_name: &str) -> Option<PathBuf> {
-        let dir = self.root.as_ref()?.join("recipes").join(recipe_name);
+        let dir = self.root.as_ref()?.recipe_dir(recipe_name);
         dir.join("recipe.toml").is_file().then_some(dir)
     }
 

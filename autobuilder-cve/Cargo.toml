@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-cve"
+name = "smech-autobuild-cve"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Build-time CVE scan gate over a local OSV index: version-range matching, CVE grouping per (source, version), a verdict journal, and the promotion-gate predicate for closure promotion. See docs/components/autobuilder-cve.md."
 
 [lib]
-
+name = "autobuilder_cve"
 [dependencies]
 # `bundled` (workspace): the reproducibility gate cannot depend on the host libsqlite3.
 rusqlite = { workspace = true }
@@ -16,7 +16,7 @@ ulid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-version-line = { path = "../version-line" }
+version-line = { package = "smech-version-line", path = "../version-line" }
 
 [dev-dependencies]
 proptest = "1"

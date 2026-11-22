@@ -1,5 +1,5 @@
 [package]
-name = "repo-server"
+name = "smech-repo-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Static-files writer for the canonical repo layout in docs/design/repo.md. Backs both stage repos (orchestrator-driven publishes) and release repos (promoted, release-trust-root-signed)."
 
 [lib]
-
+name = "repo_server"
 [dependencies]
 thiserror = { workspace = true }
 sha2 = { workspace = true }
@@ -17,13 +17,13 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 serde = { workspace = true }
 rustix = { version = "1", features = ["fs"] }
-repo-layout = { path = "../repo-layout" }
-pkg-format = { path = "../pkg-format" }
-pkg-set = { path = "../pkg-set" }
-pkg-tuf = { path = "../pkg-tuf" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-pkg-sign = { path = "../pkg-sign" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 filetime = "0.2"
-uds-http-testserver = { path = "../uds-http-testserver" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }

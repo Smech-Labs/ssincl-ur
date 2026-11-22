@@ -24,7 +24,7 @@ ruleset stabilises.
 ### `designer redo <pkg>`
 
 Re-runs designer against an existing recipe under
-`data/recipes/<registry>/recipes/<pkg>/`. Writes a fresh candidate
+`data/recipes/<registry>/rolling/<pkg>/`. Writes a fresh candidate
 directory under `data/designer/candidates/<pkg>/` exactly like a
 from-scratch designer run; the only difference is that the existing
 recipe + its operator overrides are loaded as input rather than a bare

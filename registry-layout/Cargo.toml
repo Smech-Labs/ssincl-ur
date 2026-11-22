@@ -1,0 +1,16 @@
+[package]
+name = "smech-registry-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors = ["Smech <smech@smech.xyz>"]
+rust-version.workspace = true
+description = "Where recipes live inside a registry (SSINCL/SmechPorts layout: one `rolling` suite)."
+
+[lib]
+name = "registry_layout"
+[dependencies]
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

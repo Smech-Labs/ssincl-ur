@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-core"
+name = "smech-autobuild-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,40 +8,40 @@ rust-version.workspace = true
 description = "Autobuilder pipeline orchestrator: fetch -> verify -> unpack -> patch -> probe -> build -> classify -> emit signed manifests. Owns the Probe trait that autobuilder-probe-* crates implement."
 
 [lib]
-
+name = "autobuilder_core"
 [features]
 # Test-only fixtures (autobuilder_core::fixtures). Off by default; never
 # compiled into production. Probe crates enable it as a dev-dependency feature.
 fixtures = []
 
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-build = { path = "../pkg-build" }
-autobuilder-crate = { path = "../autobuilder-crate" }
-pkg-sandbox = { path = "../pkg-sandbox" }
-pkg-lua = { path = "../pkg-lua" }
-autobuilder-classify = { path = "../autobuilder-classify" }
-autobuilder-cve = { path = "../autobuilder-cve" }
-autobuilder-license = { path = "../autobuilder-license" }
-autobuilder-patch = { path = "../autobuilder-patch" }
-triggers-core = { path = "../triggers-core" }
-pkg-payload = { path = "../pkg-payload" }
-pkg-sign = { path = "../pkg-sign" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
+autobuilder-crate = { package = "smech-autobuild-crate", path = "../autobuilder-crate" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox" }
+pkg-lua = { package = "smech-pkg-lua", path = "../pkg-lua" }
+autobuilder-classify = { package = "smech-autobuild-classify", path = "../autobuilder-classify" }
+autobuilder-cve = { package = "smech-autobuild-cve", path = "../autobuilder-cve" }
+autobuilder-license = { package = "smech-autobuild-license", path = "../autobuilder-license" }
+autobuilder-patch = { package = "smech-autobuild-patch", path = "../autobuilder-patch" }
+triggers-core = { package = "smech-triggers-core", path = "../triggers-core" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-elf-read = { path = "../elf-read" }
-repo-layout = { path = "../repo-layout" }
-deploy-env = { path = "../deploy-env" }
+elf-read = { package = "smech-elf-read", path = "../elf-read" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
-net-proxy = { path = "../net-proxy" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
+net-proxy = { package = "smech-net-proxy", path = "../net-proxy" }
 tar = { workspace = true }
 zstd = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-gem-format = { path = "../gem-format" }
+gem-format = { package = "smech-gem-format", path = "../gem-format" }
 lzma-rs = { version = "0.3", default-features = false }
 bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -54,9 +54,9 @@ proptest = "1"
 # Seed osv_vuln rows in the cve_scan integration test.
 rusqlite = { workspace = true }
 # Shared ELF synthesizers for the soname-autodep tests.
-elf-read = { path = "../elf-read", features = ["fixtures"] }
-autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
-autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
-autobuilder-probes = { path = "../autobuilder-probes" }
+elf-read = { package = "smech-elf-read", path = "../elf-read", features = ["fixtures"] }
+autobuilder-probe-autotools = { package = "smech-autobuild-probe-autotools", path = "../autobuilder-probe-autotools" }
+autobuilder-probe-cmake = { package = "smech-autobuild-probe-cmake", path = "../autobuilder-probe-cmake" }
+autobuilder-probes = { package = "smech-autobuild-probes", path = "../autobuilder-probes" }
 # The gem-autodep constraints must mean to pkg what they mean to rubygems.
-pkg-resolve = { path = "../pkg-resolve" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }

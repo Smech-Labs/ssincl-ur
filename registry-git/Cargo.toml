@@ -1,5 +1,5 @@
 [package]
-name = "registry-git"
+name = "smech-registry-git"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,8 +8,9 @@ rust-version.workspace = true
 description = "Commit a recipe promotion into a registry's git tree. Builds the commit through a private index so the operator's index and unrelated working-tree changes are never staged, guards every ref move with an old-value check, and verifies the committed blobs against the bytes on disk."
 
 [lib]
-
+name = "registry_git"
 [dependencies]
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

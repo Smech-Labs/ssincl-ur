@@ -1,5 +1,5 @@
 [package]
-name = "dispatch-cli"
+name = "smech-dispatch-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,17 +8,17 @@ rust-version.workspace = true
 description = "Thin client over the dispatch daemon's HTTP+SSE API. Talks to the daemon's Unix domain socket; uses autobuilder-api as the shared wire-type source. v0 covers manual dispatch, run/job inspection, and log read."
 
 [[bin]]
-name = "dispatch-cli"
+name = "smech-dispatch-cli"
 path = "src/main.rs"
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-autobuilder-api = { path = "../autobuilder-api" }
-deploy-env = { path = "../deploy-env" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
 libc = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-uds-http = { path = "../uds-http" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
 
 [dev-dependencies]
 proptest = "1"

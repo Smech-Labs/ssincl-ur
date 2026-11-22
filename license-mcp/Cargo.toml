@@ -1,5 +1,5 @@
 [package]
-name = "license-mcp"
+name = "smech-license-mcp"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -8,22 +8,22 @@ rust-version = "1.85"
 description = "MCP server for per-file license detection: SPDX-tag short-circuit, askalono builtin store, license-mcp curated header-pattern store, and an agent-driven curation loop for the residue. See docs/components/license-mcp.md."
 
 [lib]
-
+name = "license_mcp"
 [[bin]]
-name = "license-mcp"
+name = "smech-license-mcp"
 path = "src/bin/license-mcp.rs"
 
 # Human-facing HTTP review surface over the corpus (twin of designer-api),
 # proxied by dispatch-web. The MCP binary above is the agent-facing surface
 # over the same journal.
 [[bin]]
-name = "license-api"
+name = "smech-license-api"
 path = "src/bin/license-api.rs"
 
 # Operator-side client: files advisory LLM opinions (via opinion-llm)
 # through license-api. The server binaries never call a model.
 [[bin]]
-name = "license-opinion"
+name = "smech-license-opinion"
 path = "src/bin/license-opinion.rs"
 
 # The write-capable examples carry tests against a temp journal or dir;
@@ -41,23 +41,23 @@ name = "seed_header_corpus"
 test = true
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 # Tier-2 whole-license templates: the bundled, reviewed SPDX corpus
 # lives in autobuilder-license; license-mcp builds its own store from it.
-autobuilder-license = { path = "../autobuilder-license" }
+autobuilder-license = { package = "smech-autobuild-license", path = "../autobuilder-license" }
 # Omitted <data-dir> resolves like the systemd units (UR_DATA_ROOT
 # / ~/.config/ur/deploy.env), suffixed /license.
-deploy-env = { path = "../deploy-env" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
 # RBAC review surface (license-api): UDS HTTP serve harness, PASETO
 # verify + authorize, and the Role/TokenClaims types. Mirrors
 # designer-api.
-uds-http = { path = "../uds-http" }
-dispatch-token = { path = "../dispatch-token" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
+dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }
 # JSON-RPC stdio transport shared by the workspace's MCP servers.
-mcp-api-client = { path = "../mcp-api-client" }
+mcp-api-client = { package = "smech-mcp-api-client", path = "../mcp-api-client" }
 # license-opinion's model call: any command, or the Claude CLI.
-opinion-llm = { path = "../opinion-llm" }
-autobuilder-api = { path = "../autobuilder-api" }
+opinion-llm = { package = "smech-opinion-llm", path = "../opinion-llm" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 # Detection engine. Same version as autobuilder-license uses;
 # the two crates will share a Store API down the line.
 askalono = { version = "0.5", default-features = false, features = ["spdx"] }
@@ -83,7 +83,7 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 # tarball on a node with no checkout to run `make license-corpus` from.
 # Same pins as designer.
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
 tar = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Verifies the pinned SPDX tarball before anything is unpacked.

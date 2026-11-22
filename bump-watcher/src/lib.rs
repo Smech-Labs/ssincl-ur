@@ -102,8 +102,9 @@ pub fn published_pins(repo_root: &Path) -> Result<Pins, String> {
     Ok(doc.pins.into_iter().map(|(n, e)| (n, (e.version, e.release))).collect())
 }
 
-/// Registered recipe names from a `registry.toml` (`[[recipe]] path =
-/// "recipes/<name>"`). Mirrors designer's read_registered_recipe_names.
+/// Registered recipe names from a `registry.toml`: the last component of
+/// each `[[recipe]] path`, whatever the directory structure
+/// (`rolling/<name>`, `recipes/<name>`, `kde/plasma/<name>`, `<name>`).
 pub(crate) fn read_registry_names(registry_toml: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(registry_toml) else {
         return Vec::new();
@@ -116,8 +117,7 @@ pub(crate) fn read_registry_names(registry_toml: &Path) -> Vec<String> {
     };
     arr.iter()
         .filter_map(|e| e.get("path").and_then(|v| v.as_str()))
-        .filter_map(|p| p.strip_prefix("recipes/"))
-        .filter(|n| !n.is_empty() && !n.contains('/'))
+        .filter_map(registry_layout::entry_name)
         .map(str::to_string)
         .collect()
 }
@@ -665,16 +665,17 @@ mod tests {
     }
 
     #[test]
-    fn registry_names_keep_only_single_component_recipe_paths() {
+    fn registry_names_come_from_any_directory_structure() {
         let reg = tempfile::tempdir().unwrap();
         let toml = reg.path().join("registry.toml");
         std::fs::write(
             &toml,
-            "[[recipe]]\npath = \"recipes/zlib\"\n[[recipe]]\npath = \"recipes/a/b\"\n\
-             [[recipe]]\npath = \"recipes/\"\n[[recipe]]\npath = \"other/x\"\n",
+            "[[recipe]]\npath = \"rolling/zlib\"\n[[recipe]]\npath = \"rolling/a/b\"\n\
+             [[recipe]]\npath = \"rolling/\"\n[[recipe]]\npath = \"other/x\"\n",
         )
         .unwrap();
-        assert_eq!(read_registry_names(&toml), vec!["zlib"]);
+        // The name is the last path component, whatever the structure.
+        assert_eq!(read_registry_names(&toml), vec!["zlib", "b", "rolling", "x"]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probe-perl"
+name = "smech-autobuild-probe-perl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ rust-version.workspace = true
 description = "Perl ExtUtils::MakeMaker (Makefile.PL) build-system probe for the Ur Project autobuilder."
 
 [lib]
-
+name = "autobuilder_probe_perl"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-pkg-build = { path = "../pkg-build" }
-pkg-sandbox = { path = "../pkg-sandbox" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox" }
 
 [dev-dependencies]
-autobuilder-core = { path = "../autobuilder-core", features = ["fixtures"] }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core", features = ["fixtures"] }
 tempfile = { workspace = true }

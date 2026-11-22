@@ -1,5 +1,5 @@
 [package]
-name = "triggers-runner"
+name = "smech-triggers-runner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,8 +8,8 @@ rust-version.workspace = true
 description = "Trigger runner for the Ur Project: dispatches triggers-core rules through pkg-sandbox in online or prebake mode."
 
 [lib]
-
+name = "triggers_runner"
 [dependencies]
-triggers-core = { path = "../triggers-core" }
-pkg-sandbox = { path = "../pkg-sandbox" }
+triggers-core = { package = "smech-triggers-core", path = "../triggers-core" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox" }
 libc = { workspace = true }

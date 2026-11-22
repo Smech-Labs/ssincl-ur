@@ -1,5 +1,5 @@
 [package]
-name = "pkg-sign"
+name = "smech-pkg-sign"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,8 +7,11 @@ authors.workspace = true
 rust-version.workspace = true
 description = "Ed25519 signing and verification over pkg-format canonical bytes."
 
+[lib]
+name = "pkg_sign"
+
 [dependencies]
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 ed25519-dalek = { workspace = true }
 rand_core = { workspace = true }
 hex = { workspace = true }

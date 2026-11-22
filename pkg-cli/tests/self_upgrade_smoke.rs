@@ -73,7 +73,7 @@ fn build(dir: &Path) -> Artifacts {
         "v2/libfloor.so.1",
         "-Wl,-rpath,/usr/lib64/floor",
     ]));
-    run(Command::new("strip").arg("-o").arg(dir.join("pkg")).arg(env!("CARGO_BIN_EXE_pkg")));
+    run(Command::new("strip").arg("-o").arg(dir.join("pkg")).arg(env!("CARGO_BIN_EXE_smech-pkg")));
     let read = |p: &str| std::fs::read(dir.join(p)).unwrap();
     Artifacts { lib1: read("v1/libfloor.so.1"), lib2: read("v2/libfloor.so.1"), stub: read("stub"), real_pkg: read("pkg") }
 }

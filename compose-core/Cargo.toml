@@ -1,5 +1,5 @@
 [package]
-name = "compose-core"
+name = "smech-compose-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,16 +8,16 @@ rust-version.workspace = true
 description = "Shared composition pipeline and `Composer` trait for the Ur Project: FHS / slice / OCI / disk-image backends target this."
 
 [lib]
-
+name = "compose_core"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-sign = { path = "../pkg-sign" }
-pkg-install = { path = "../pkg-install" }
-pkg-payload = { path = "../pkg-payload" }
-pkg-state = { path = "../pkg-state" }
-triggers-core = { path = "../triggers-core" }
-triggers-runner = { path = "../triggers-runner" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+pkg-state = { package = "smech-pkg-state", path = "../pkg-state" }
+triggers-core = { package = "smech-triggers-core", path = "../triggers-core" }
+triggers-runner = { package = "smech-triggers-runner", path = "../triggers-runner" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

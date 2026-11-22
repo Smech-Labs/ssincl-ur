@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_dispatch");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-dispatch");
 
 fn init(root: &Path) -> std::process::Output {
     Command::new(BIN)

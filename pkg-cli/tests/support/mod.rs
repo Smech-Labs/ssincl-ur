@@ -8,7 +8,7 @@ use pkg_format::{
 };
 
 pub fn pkg_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_pkg")
+    env!("CARGO_BIN_EXE_smech-pkg")
 }
 
 /// Per-pid scratch under one parent; dead pids' dirs are reaped on first use,

@@ -7,7 +7,7 @@ use std::process::Command;
 use tempfile::{NamedTempFile, TempDir};
 
 fn bin_path() -> &'static str {
-    env!("CARGO_BIN_EXE_test-mutation-gate")
+    env!("CARGO_BIN_EXE_smech-test-mutation-gate")
 }
 
 fn write_schedule(targets: &[(&str, u32)]) -> NamedTempFile {

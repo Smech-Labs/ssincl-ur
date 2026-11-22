@@ -10,7 +10,7 @@ use license_mcp::Error;
 use license_mcp::reference::{self, CUSTOM_TEXTS};
 
 fn seed(args: &[&str], root: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_license-api"))
+    Command::new(env!("CARGO_BIN_EXE_smech-license-api"))
         .arg("seed-reference")
         .args(args)
         .arg("--root")

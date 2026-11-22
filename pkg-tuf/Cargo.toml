@@ -1,5 +1,5 @@
 [package]
-name = "pkg-tuf"
+name = "smech-repo-tuf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "TUF metadata for the Ur Project: root, targets, snapshot, timestamp with threshold-N Ed25519 signing."
 
 [lib]
-
+name = "pkg_tuf"
 [dependencies]
-pkg-sign = { path = "../pkg-sign" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

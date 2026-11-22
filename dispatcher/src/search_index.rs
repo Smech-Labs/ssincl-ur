@@ -10,6 +10,7 @@
 //! hiccup must never disturb a build or the daemon. See
 //! `docs/components/repo-search.md`.
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -49,7 +50,7 @@ impl SearchIndex {
         let recipe_roots = topo
             .registries
             .iter()
-            .map(|r| r.local_path.join("recipes"))
+            .map(|r| r.local_path.recipes_dir())
             .collect();
         (repos, recipe_roots)
     }

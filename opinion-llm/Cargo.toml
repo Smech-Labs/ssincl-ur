@@ -1,11 +1,14 @@
 [package]
-name = "opinion-llm"
+name = "smech-opinion-llm"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 description = "The tool-less model call behind the advisory opinion workers: any stdin-to-stdout command, or the Claude Code CLI."
+
+[lib]
+name = "opinion_llm"
 
 [dependencies]
 serde_json = "1"

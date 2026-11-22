@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-license"
+name = "smech-autobuild-license"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Per-file license discovery (askalono) and conservative SPDX aggregation for the Ur Project autobuilder."
 
 [lib]
-
+name = "autobuilder_license"
 [dependencies]
 askalono = { version = "0.5", default-features = false, features = ["spdx"] }
 spdx = { version = "0.13", default-features = false, features = ["std"] }

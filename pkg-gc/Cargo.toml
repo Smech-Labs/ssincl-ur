@@ -1,5 +1,5 @@
 [package]
-name = "pkg-gc"
+name = "smech-pkg-gc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,15 +8,15 @@ rust-version.workspace = true
 description = "GC-style remove safety for the Ur Project: refuses removal of packages whose libraries are still needed by installed binaries, running processes, or kernel modules."
 
 [lib]
-
+name = "pkg_gc"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-state = { path = "../pkg-state" }
-elf-read = { path = "../elf-read" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-state = { package = "smech-pkg-state", path = "../pkg-state" }
+elf-read = { package = "smech-elf-read", path = "../elf-read" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
 tempfile = { workspace = true }
 # Shared ELF synthesizers for the dynamic-section / liveness tests.
-elf-read = { path = "../elf-read", features = ["fixtures"] }
+elf-read = { package = "smech-elf-read", path = "../elf-read", features = ["fixtures"] }

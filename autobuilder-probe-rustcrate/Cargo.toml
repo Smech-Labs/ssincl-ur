@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probe-rustcrate"
+name = "smech-autobuild-probe-rustcrate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ rust-version.workspace = true
 description = "Rust library-crate build-system probe: compiles one crate to .rlib/.rmeta against its sysroot-staged dependency crates via rustc --extern. See docs/design/rust-packaging.md."
 
 [lib]
-
+name = "autobuilder_probe_rustcrate"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-autobuilder-crate = { path = "../autobuilder-crate" }
-pkg-build = { path = "../pkg-build" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+autobuilder-crate = { package = "smech-autobuild-crate", path = "../autobuilder-crate" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
 
 [dev-dependencies]
 proptest = "1"

@@ -1,6 +1,7 @@
 //! The design loop: pick pending targets, dispatch scratch builds, and
 //! file a promotion proposal on a pass or a block on a failure.
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -941,7 +942,7 @@ impl Runner {
                 crate::reconcile::read_registered_recipe_names(&root.join("registry.toml"))
             {
                 for name in names {
-                    let dir = root.join("recipes").join(&name);
+                    let dir = root.recipe_dir(&name);
                     if let Ok((n, v, r)) = crate::closure::recipe_nvr(&dir) {
                         pins.insert(n, (v, r));
                     }
@@ -1495,7 +1496,7 @@ impl Runner {
     fn canonical_nvr(&self, target: &Target, closure: Option<&Closure>) -> Option<String> {
         let registry_set = self.registry_set();
         let root = registry_set.recipe_root_for(closure.and_then(|c| c.registry.as_deref()))?;
-        let dir = root.join("recipes").join(&target.name);
+        let dir = root.recipe_dir(&target.name);
         let (_, version, release) = crate::closure::recipe_nvr(&dir).ok()?;
         Some(format!("{version}-{release}"))
     }
@@ -1921,7 +1922,7 @@ impl Runner {
             {
                 continue;
             }
-            let src = recipes_root.join("recipes").join(consumer);
+            let src = recipes_root.recipe_dir(consumer);
             // A closure promotes into one registry, so a consumer that lives in
             // another cannot be seeded here; the soname-drop promotion gate
             // holds the provider until it is rebuilt there.
@@ -2041,8 +2042,7 @@ impl Runner {
         let dir = self
             .registry_set()
             .recipe_root_for(registry.as_deref())?
-            .join("recipes")
-            .join(&target.name);
+            .recipe_dir(&target.name);
         if dir.join("recipe.toml").is_file() {
             std::fs::canonicalize(&dir).ok()
         } else {

@@ -1,5 +1,5 @@
 [package]
-name = "pkg-cli"
+name = "smech-pkg-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,39 +7,42 @@ authors.workspace = true
 rust-version.workspace = true
 description = "Thin user-facing CLI for Ur Project package management and composition."
 
+[lib]
+name = "pkg_cli"
+
 [[bin]]
-name = "pkg"
+name = "smech-pkg"
 path = "src/main.rs"
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-pkg-format = { path = "../pkg-format" }
-pkg-state = { path = "../pkg-state" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-sysroot = { path = "../pkg-sysroot" }
-pkg-set = { path = "../pkg-set" }
-pkg-install = { path = "../pkg-install" }
-triggers-core = { path = "../triggers-core" }
-triggers-runner = { path = "../triggers-runner" }
-pkg-tar = { path = "../pkg-tar" }
-pkg-tuf = { path = "../pkg-tuf" }
-pkg-sign = { path = "../pkg-sign" }
-pkg-payload = { path = "../pkg-payload" }
-pkg-build = { path = "../pkg-build" }
-pkg-fetch-blob = { path = "../pkg-fetch-blob" }
-autobuilder-core = { path = "../autobuilder-core" }
-autobuilder-probes = { path = "../autobuilder-probes" }
-repo-layout = { path = "../repo-layout" }
-sbom-core = { path = "../sbom-core" }
-repo-server = { path = "../repo-server" }
-recipe-bundle = { path = "../recipe-bundle" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-state = { package = "smech-pkg-state", path = "../pkg-state" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-sysroot = { package = "smech-pkg-sysroot", path = "../pkg-sysroot" }
+pkg-set = { package = "smech-pkg-set", path = "../pkg-set" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+triggers-core = { package = "smech-triggers-core", path = "../triggers-core" }
+triggers-runner = { package = "smech-triggers-runner", path = "../triggers-runner" }
+pkg-tar = { package = "smech-pkg-tar", path = "../pkg-tar" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
+pkg-fetch-blob = { package = "smech-pkg-fetch-blob", path = "../pkg-fetch-blob" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+autobuilder-probes = { package = "smech-autobuild-probes", path = "../autobuilder-probes" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
+sbom-core = { package = "smech-sbom-core", path = "../sbom-core" }
+repo-server = { package = "smech-repo-server", path = "../repo-server" }
+recipe-bundle = { package = "smech-recipe-bundle", path = "../recipe-bundle" }
 tempfile = { workspace = true }
-compose-core = { path = "../compose-core" }
-compose-fhs = { path = "../compose-fhs" }
-compose-slice = { path = "../compose-slice" }
-compose-oci = { path = "../compose-oci" }
-compose-disk = { path = "../compose-disk" }
-compose-squashfs = { path = "../compose-squashfs" }
+compose-core = { package = "smech-compose-core", path = "../compose-core" }
+compose-fhs = { package = "smech-compose-fhs", path = "../compose-fhs" }
+compose-slice = { package = "smech-compose-slice", path = "../compose-slice" }
+compose-oci = { package = "smech-compose-oci", path = "../compose-oci" }
+compose-disk = { package = "smech-compose-disk", path = "../compose-disk" }
+compose-squashfs = { package = "smech-compose-squashfs", path = "../compose-squashfs" }
 clap = { version = "4", features = ["derive"] }
 libc = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["fs", "process", "std", "stdio"] }
@@ -64,10 +67,10 @@ trycmd = "0.15"
 # In-process HTTP server for the canonical-layout / http install
 # loop integration tests. Not in the runtime dep graph.
 # Test-only: the loopback TCP harness, so the tree has one HTTP parser.
-uds-http-testserver = { path = "../uds-http-testserver" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { workspace = true }
 # Hand-built hostile bundles in tests/offline.rs.
 zstd = { workspace = true }
 # Resolve indexes in a manifest schema nothing derives yet (tests/resolve_index.rs).
-pkg-format = { path = "../pkg-format", features = ["test-support"] }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format", features = ["test-support"] }

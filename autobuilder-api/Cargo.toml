@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-api"
+name = "smech-autobuild-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Wire protocol types, paths, and authn claims for the autobuilder pipeline HTTP+SSE API. Shared between dispatcher (the daemon, binary: dispatch) and every client (CLI, TUI, web)."
 
 [lib]
-
+name = "autobuilder_api"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

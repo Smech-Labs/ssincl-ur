@@ -1,5 +1,5 @@
 [package]
-name = "test-mutation-gate"
+name = "smech-test-mutation-gate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "Mutation gate runner for the Ur Project: compare cargo-mutants outcomes.json against per-crate kill-rate targets declared in test-mutation/ci/schedule.toml."
 
 [lib]
-
+name = "test_mutation_gate"
 [features]
 # Byte-slice entry points for the test-fuzz harnesses; never enabled in
 # a shipped build.
 fuzz = []
 
 [[bin]]
-name = "test-mutation-gate"
+name = "smech-test-mutation-gate"
 path = "src/bin/test-mutation-gate.rs"
 
 [dependencies]

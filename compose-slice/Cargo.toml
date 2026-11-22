@@ -1,5 +1,5 @@
 [package]
-name = "compose-slice"
+name = "smech-compose-slice"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "Slice composition backend for the Ur Project: builds an immutable, signed erofs slice from a package closure via compose-core's Composer pipeline."
 
 [lib]
-
+name = "compose_slice"
 [dependencies]
-compose-core = { path = "../compose-core" }
-pkg-install = { path = "../pkg-install" }
-pkg-payload = { path = "../pkg-payload" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-format = { path = "../pkg-format" }
-pkg-sign = { path = "../pkg-sign" }
+compose-core = { package = "smech-compose-core", path = "../compose-core" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

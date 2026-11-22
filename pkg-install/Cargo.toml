@@ -1,5 +1,5 @@
 [package]
-name = "pkg-install"
+name = "smech-pkg-install"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "Transaction engine for the Ur Project: plan + apply over resolver, payload, state, gc, and triggers."
 
 [lib]
-
+name = "pkg_install"
 [features]
 # The SIGKILL fail-points tests/crash_recovery.rs drives. Off in anything
 # shipped, so no environment variable can park a real apply.
 crash-points = []
 
 [[bin]]
-name = "pkg-install-crash-helper"
+name = "smech-pkg-install-crash-helper"
 path = "src/bin/crash_helper.rs"
 test = false
 doc = false
@@ -23,22 +23,22 @@ bench = false
 required-features = ["crash-points"]
 
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-state = { path = "../pkg-state" }
-pkg-resolve = { path = "../pkg-resolve" }
-pkg-gc = { path = "../pkg-gc" }
-pkg-payload = { path = "../pkg-payload" }
-triggers-core = { path = "../triggers-core" }
-triggers-runner = { path = "../triggers-runner" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-state = { package = "smech-pkg-state", path = "../pkg-state" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+pkg-gc = { package = "smech-pkg-gc", path = "../pkg-gc" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+triggers-core = { package = "smech-triggers-core", path = "../triggers-core" }
+triggers-runner = { package = "smech-triggers-runner", path = "../triggers-runner" }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
-pkg-install = { path = ".", features = ["crash-points"] }
+pkg-install = { package = "smech-pkg-install", path = ".", features = ["crash-points"] }
 tempfile = { workspace = true }
 proptest = "1"
 # Synthetic ELFs with real DT_SONAME / DT_NEEDED, so the pkg-gc scan the
 # blocker exemptions answer can actually raise an InstalledBinaryNeeds.
-elf-read = { path = "../elf-read", features = ["fixtures"] }
+elf-read = { package = "smech-elf-read", path = "../elf-read", features = ["fixtures"] }

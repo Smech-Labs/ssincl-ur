@@ -21,6 +21,7 @@
 //! [`watch_entry`] rebuilds the runtime poll spec from a watched row,
 //! replacing the watch-config TOML parser's entry construction.
 
+use registry_layout::RegistryLayout;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -221,8 +222,7 @@ pub fn resolve_recipe_registry(dispatch_path: &Path, recipe: &str) -> Option<Wat
     let d = load_topo(dispatch_path)?;
     d.registries.iter().find_map(|r| {
         r.local_path
-            .join("recipes")
-            .join(recipe)
+            .recipe_dir(recipe)
             .is_dir()
             .then(|| watched_registry_of(r))
     })

@@ -34,6 +34,7 @@
 //! that promotes without superseding. The heal runs every startup
 //! and is idempotent.
 
+use registry_layout::RegistryLayout;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -257,7 +258,7 @@ fn advance_proposed_against_registry(
             outcome.no_proposed_target.push(name.clone());
             continue;
         }
-        let canonical = recipe_nvr(&canonical_root.join("recipes").join(name));
+        let canonical = recipe_nvr(&canonical_root.recipe_dir(name));
         for target in &matches {
             let verdict = match (&canonical, target.recipe_path.as_deref()) {
                 (Err(e), _) => Verdict::Leave(format!("canonical recipe unreadable: {e}")),
@@ -378,10 +379,9 @@ pub fn read_registered_recipe_names(registry: &Path) -> Result<Option<Vec<String
         let Some(path_str) = entry.get("path").and_then(|v| v.as_str()) else {
             continue;
         };
-        if let Some(name) = path_str.strip_prefix("recipes/") {
-            if !name.is_empty() && !name.contains('/') {
-                names.push(name.to_string());
-            }
+        // Any directory structure: the name is the last path component.
+        if let Some(name) = registry_layout::entry_name(path_str) {
+            names.push(name.to_string());
         }
     }
     Ok(Some(names))

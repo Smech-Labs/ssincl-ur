@@ -1,5 +1,5 @@
 [package]
-name = "bump-watcher"
+name = "smech-bump-watcher"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,15 +8,16 @@ rust-version.workspace = true
 description = "Level-triggered ABI-drift reconciler: scans a stage repo's promoted winner set for packages whose runtime soname requirements are no longer satisfied by any winner (a dependency's soname was bumped), and reports them as rebuild-due."
 
 [lib]
-
+name = "bump_watcher"
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-autobuilder-rebuild = { path = "../autobuilder-rebuild" }
-deploy-env = { path = "../deploy-env" }
-mcp-stdio = { path = "../mcp-stdio" }
-pkg-format = { path = "../pkg-format" }
-pkg-resolve = { path = "../pkg-resolve" }
-repo-layout = { path = "../repo-layout" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+autobuilder-rebuild = { package = "smech-autobuild-rebuild", path = "../autobuilder-rebuild" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
+mcp-stdio = { package = "smech-mcp-stdio", path = "../mcp-stdio" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

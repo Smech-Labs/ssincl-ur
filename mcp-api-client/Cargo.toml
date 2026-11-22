@@ -1,5 +1,5 @@
 [package]
-name = "mcp-api-client"
+name = "smech-mcp-api-client"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -7,10 +7,13 @@ authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
 description = "The client half of an MCP server that answers out of a sibling *-api over its unix socket instead of opening the journal. Owns the socket, the token, the fail-closed startup and the JSON-RPC glue; each binary supplies only its tool -> endpoint table."
 
+[lib]
+name = "mcp_api_client"
+
 [dependencies]
-mcp-stdio = { path = "../mcp-stdio" }
+mcp-stdio = { package = "smech-mcp-stdio", path = "../mcp-stdio" }
 serde_json = "1"
-uds-http = { path = "../uds-http" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
 
 [dev-dependencies]
 proptest = "1"

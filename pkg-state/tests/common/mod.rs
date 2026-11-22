@@ -94,7 +94,7 @@ pub fn dir(path: &str) -> FileEntry {
     })
 }
 
-pub const HELPER_BIN: &str = env!("CARGO_BIN_EXE_pkg-state-crash-helper");
+pub const HELPER_BIN: &str = env!("CARGO_BIN_EXE_smech-pkg-state-crash-helper");
 
 /// Spin until the crash helper signals it has reached its fail point.
 pub fn wait_for_marker(path: &std::path::Path, timeout: std::time::Duration) {

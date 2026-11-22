@@ -19,7 +19,7 @@ EnvironmentFile=-/etc/dispatcher/upstream-watcher.env
 # get watched follows from each repo's watch_upstream flag, and
 # federated repos have it forced off -- so this watches the local
 # registry and never the mirrors.
-ExecStart=/usr/bin/upstream-watcher watch --designer-mcp '/usr/bin/designer-mcp serve' --reconcile-interval 120
+ExecStart=/usr/bin/smech-upstream-watcher watch --designer-mcp '/usr/bin/smech-curate-mcp serve' --reconcile-interval 120
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM

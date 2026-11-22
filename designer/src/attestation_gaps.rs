@@ -2,6 +2,7 @@
 //! attestation (a missed verify or a bump that never re-fetched), optionally re-verified and
 //! recorded. See docs/design/upstream-signature-attestation.md.
 
+use registry_layout::RegistryLayout;
 use std::path::Path;
 
 use crate::error::Error;
@@ -48,7 +49,7 @@ pub fn scan_attestation_gaps(
 ) -> Result<Vec<GapReport>, Error> {
     let mut reports = Vec::new();
     for name in names {
-        let recipe_dir = registry_root.join("recipes").join(name);
+        let recipe_dir = registry_root.recipe_dir(name);
         let recipe_toml = recipe_dir.join("recipe.toml");
         if !recipe_toml.is_file() {
             continue;
@@ -187,7 +188,7 @@ mod tests {
         let root = tmp.path().join("registry");
         keyed_recipe(&root, "gmp", &"a".repeat(64));
         keyed_recipe(&root, "broken", &"b".repeat(64));
-        write(&root.join("recipes/broken/recipe.toml"), "this is = not [ toml");
+        write(&root.join("rolling/broken/recipe.toml"), "this is = not [ toml");
 
         let names = vec!["broken".to_string(), "gmp".to_string()];
         let reports = scan_attestation_gaps(&journal, &root, &names, false, &dirs).unwrap();
@@ -223,7 +224,7 @@ mod tests {
         )
         .unwrap();
         let sha = hex::encode(Sha256::digest(body));
-        let dir = root.join("recipes/gmp");
+        let dir = root.join("rolling/gmp");
         write(
             &dir.join("recipe.toml"),
             &format!(
@@ -253,7 +254,7 @@ mod tests {
     fn backfill_failure_is_reported_and_records_nothing() {
         let (tmp, dirs, journal, root) = backfill_fixture();
         let sha = "c".repeat(64);
-        let dir = root.join("recipes/gmp");
+        let dir = root.join("rolling/gmp");
         write(
             &dir.join("recipe.toml"),
             &format!(

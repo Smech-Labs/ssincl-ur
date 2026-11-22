@@ -10,7 +10,7 @@ use common::{manifest, write_pkg};
 use deploy_env::Layout;
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bump-watcher")).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_smech-bump-watcher")).args(args).output().unwrap()
 }
 
 #[test]

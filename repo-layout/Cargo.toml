@@ -1,5 +1,5 @@
 [package]
-name = "repo-layout"
+name = "smech-repo-layout"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Pure path computations and atomic-write semantics for the canonical repo layout in docs/design/repo.md. No I/O policy, no TUF, no trust roots -- just <root>/pkgs/... and <root>/data/<sha[:2]>/<sha[2:4]>/<sha> plus a tmp+rename helper."
 
 [lib]
-
+name = "repo_layout"
 [dependencies]
 
 [dev-dependencies]

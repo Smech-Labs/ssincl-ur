@@ -1,5 +1,5 @@
 [package]
-name = "repo-search"
+name = "smech-repo-search"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,17 +8,18 @@ rust-version.workspace = true
 description = "FTS5 search index over a host's packages and recipes: file paths, capabilities (provides/requires), source URLs, and recipe content (flags, patches), as kind-faceted documents. Library crate plus a thin CLI; the dispatcher writes it (as does an on-demand `repo-search reindex`), dispatch-web and the CLI read it. A derived cache, regenerable from on-disk artifacts. See docs/components/repo-search.md."
 
 [[bin]]
-name = "repo-search"
+name = "smech-repo-search"
 path = "src/main.rs"
 
 [lib]
-
+name = "repo_search"
 [dependencies]
-version-stamp = { path = "../version-stamp" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 # Parse pkg-meta manifests: [[files]] and [deps.provides]/[deps.requires].
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 # The workspace path-component predicate, for [[patch]] file names.
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

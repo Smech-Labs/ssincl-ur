@@ -1,5 +1,5 @@
 [package]
-name = "system-tls"
+name = "smech-system-tls"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "The TLS backend for every ureq client: rustls rooted in the system trust store ca-trust generates (/etc/ssl/cert.pem, or SSL_CERT_FILE), reloaded when the store is replaced, with no compiled-in roots to fall back to."
 
 [lib]
-
+name = "system_tls"
 [dependencies]
 ureq = { workspace = true }
 # The backend ureq's own tls feature builds, without its webpki-roots.

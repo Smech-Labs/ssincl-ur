@@ -110,7 +110,7 @@ fn unclassified_syscall_still_dies_fatally_via_the_gap_trap_tier() {
     // surviving -- if a future change flipped the gap mismatch action to
     // Errno/Allow, this would catch the fail-open regression.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -140,7 +140,7 @@ fn softgap_turns_a_gap_syscall_into_enosys_instead_of_killing() {
     // fatal test uses; here it must return errno=ENOSYS and the probe must
     // print probe_returned (i.e. it kept running).
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -191,7 +191,7 @@ fn build_profile_allows_getrusage_so_gcc_can_run() {
     // kernel at all (probe_returned appears in stdout) rather than
     // terminating the process with SIGSYS.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -228,7 +228,7 @@ fn minimal_profile_allows_raw_setrlimit_for_go_binaries() {
     // The probe passes a NULL rlimit, so the kernel answers EFAULT and no
     // limit changes -- the point is that the syscall reaches the kernel.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -262,7 +262,7 @@ fn build_profile_allows_splice_so_grep_pipe_to_devnull_survives() {
     // is that seccomp lets the syscall reach the kernel rather than
     // terminating the process.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -301,7 +301,7 @@ fn build_profile_allows_pwritev_so_erofs_mkfs_can_format() {
     // per-kernel boot slices. The probe invokes the syscall with zeroed args;
     // what matters is that seccomp lets it reach the kernel rather than trapping.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -341,7 +341,7 @@ fn minimal_profile_allows_socket_so_a_shell_can_start() {
     // BUILD_EXTRA, and netmode_none_blocks_localhost_even_with_socket_allowed
     // pins that an empty netns still blocks localhost.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -393,7 +393,7 @@ fn build_profile_allows_vmsplice_so_yes_can_feed_a_pipe() {
     // invokes the syscall with zeroed args; what matters is that seccomp lets
     // it reach the kernel rather than trapping.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -433,7 +433,7 @@ fn build_profile_allows_io_uring_setup_so_cmake_can_run() {
     // killed by seccomp. Pins this defense-in-depth carve-out against future
     // accidental removal.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -473,7 +473,7 @@ fn build_profile_allows_landlock_so_xz_can_self_sandbox() {
     // EINVAL, which is fine -- the test only checks the syscall reaches the
     // kernel rather than being killed by seccomp. Pins the carve-out.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -516,7 +516,7 @@ fn build_profile_allows_seccomp_so_file_can_self_sandbox() {
     // the test only checks the syscall reaches the kernel rather than being
     // killed by seccomp. Pins the carve-out.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -557,7 +557,7 @@ fn build_profile_allows_getgroups_so_gawk_can_run() {
     // through. Pins this Build-profile invariant against accidental
     // future removal.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -594,7 +594,7 @@ fn build_profile_allows_setfsuid_so_ncurses_tic_can_run() {
     // ("Bad system call") the moment tic runs. Pins both against future
     // removal.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -633,7 +633,7 @@ fn build_profile_allows_times_so_ld_stats_can_run() {
     // ld dies with SIGSYS while writing the .so -- `collect2: ld terminated
     // with signal 31`. Pins the invariant.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -677,7 +677,7 @@ fn build_profile_allows_restart_syscall_so_interrupted_blocking_calls_resume() {
     // restart_syscall with no pending restart block -- the kernel returns
     // EINTR -- so it survives cleanly under Build. Pins the invariant.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -719,7 +719,7 @@ fn build_profile_allows_rt_sigsuspend_so_altstack_self_tests_survive() {
     // before ever touching the (null) mask pointer -- no actual suspend,
     // just proof the syscall reached the kernel. Pins the invariant.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -755,7 +755,7 @@ fn build_profile_allows_sysv_ipc_so_perl_configure_probes_survive() {
     // probes SIGSYS, Configure misdetects SysV IPC as absent, and perl ships
     // without IPC::SysV sem/msg support. Pin the family.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");
@@ -801,7 +801,7 @@ fn build_profile_allows_alarm_so_autotools_conftests_survive() {
     // returns 0 -- so it survives cleanly under Build. Pins this
     // autotools-critical syscall against future accidental removal.
     skip_unless_userns!();
-    let probe = env!("CARGO_BIN_EXE_sandbox-syscall-probe");
+    let probe = env!("CARGO_BIN_EXE_smech-sandbox-syscall-probe");
     let probe_dir = std::path::Path::new(probe)
         .parent()
         .expect("probe path has no parent");

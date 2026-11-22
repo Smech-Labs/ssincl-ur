@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 fn bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_dispatch-web"))
+    PathBuf::from(env!("CARGO_BIN_EXE_smech-dispatch-web"))
 }
 
 fn ephemeral_port() -> u16 {

@@ -1,5 +1,5 @@
 [package]
-name = "pkg-tar"
+name = "smech-pkg-tar"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,11 @@ rust-version.workspace = true
 description = ".pkgtar offline bundle reader and writer: closure of pkg-meta + content-addressed data blobs + frozen TUF snapshot."
 
 [lib]
-
+name = "pkg_tar"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-tuf = { path = "../pkg-tuf" }
-repo-layout = { path = "../repo-layout" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 tar = { workspace = true }
 zstd = { workspace = true }
 sha2 = { workspace = true }

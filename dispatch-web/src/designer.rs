@@ -17,6 +17,7 @@
 //! the whole designer crate for what amounts to a handful of
 //! SELECTs.
 
+use registry_layout::RegistryLayout;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -980,8 +981,7 @@ fn canonical_recipe_nvr(
     registry: Option<&str>,
 ) -> Option<CanonicalNvr> {
     let recipe = canonical_recipes_root(topology, registry)?
-        .join("recipes")
-        .join(target_name)
+        .recipe_dir(target_name)
         .join("recipe.toml");
     let doc: toml::Value = std::fs::read_to_string(recipe).ok()?.parse().ok()?;
     let r = doc.get("recipe")?;
@@ -1166,8 +1166,7 @@ fn classify_recipe_kind(
     registry: Option<&str>,
 ) -> Option<String> {
     let dir = canonical_recipes_root(topology, registry)?
-        .join("recipes")
-        .join(target_name);
+        .recipe_dir(target_name);
     Some(if dir.is_dir() { "update".into() } else { "new".into() })
 }
 
@@ -1222,7 +1221,7 @@ fn resolve_source_diffs(
     let Some(root) = canonical_recipes_root(topology, registry) else {
         return Vec::new();
     };
-    let canonical_dir = root.join("recipes").join(target_name);
+    let canonical_dir = root.recipe_dir(target_name);
     if !canonical_dir.is_dir() {
         return Vec::new();
     }

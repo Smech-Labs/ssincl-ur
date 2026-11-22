@@ -1,5 +1,5 @@
 [package]
-name = "pkg-resolve"
+name = "smech-pkg-resolve"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "Dependency resolver for the Ur Project: Requires/Provides/Conflicts/multi-installable closures over the package model."
 
 [lib]
-
+name = "pkg_resolve"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -1,5 +1,5 @@
 [package]
-name = "autobuilder-probes"
+name = "smech-autobuild-probes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,21 +8,21 @@ rust-version.workspace = true
 description = "The canonical build-system probe set for the Ur Project autobuilder (default_probes), shared by the dispatcher and pkg build so producer and verifier detect identically."
 
 [lib]
-
+name = "autobuilder_probes"
 [dependencies]
-autobuilder-core = { path = "../autobuilder-core" }
-autobuilder-probe-autotools = { path = "../autobuilder-probe-autotools" }
-autobuilder-probe-cargo = { path = "../autobuilder-probe-cargo" }
-autobuilder-probe-rustcrate = { path = "../autobuilder-probe-rustcrate" }
-autobuilder-probe-cmake = { path = "../autobuilder-probe-cmake" }
-autobuilder-probe-gem = { path = "../autobuilder-probe-gem" }
-autobuilder-probe-go = { path = "../autobuilder-probe-go" }
-autobuilder-probe-gradle = { path = "../autobuilder-probe-gradle" }
-autobuilder-probe-make = { path = "../autobuilder-probe-make" }
-autobuilder-probe-maven = { path = "../autobuilder-probe-maven" }
-autobuilder-probe-meson = { path = "../autobuilder-probe-meson" }
-autobuilder-probe-npm = { path = "../autobuilder-probe-npm" }
-autobuilder-probe-pep517 = { path = "../autobuilder-probe-pep517" }
-autobuilder-probe-perl = { path = "../autobuilder-probe-perl" }
-autobuilder-probe-setuptools = { path = "../autobuilder-probe-setuptools" }
-autobuilder-probe-yarn = { path = "../autobuilder-probe-yarn" }
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+autobuilder-probe-autotools = { package = "smech-autobuild-probe-autotools", path = "../autobuilder-probe-autotools" }
+autobuilder-probe-cargo = { package = "smech-autobuild-probe-cargo", path = "../autobuilder-probe-cargo" }
+autobuilder-probe-rustcrate = { package = "smech-autobuild-probe-rustcrate", path = "../autobuilder-probe-rustcrate" }
+autobuilder-probe-cmake = { package = "smech-autobuild-probe-cmake", path = "../autobuilder-probe-cmake" }
+autobuilder-probe-gem = { package = "smech-autobuild-probe-gem", path = "../autobuilder-probe-gem" }
+autobuilder-probe-go = { package = "smech-autobuild-probe-go", path = "../autobuilder-probe-go" }
+autobuilder-probe-gradle = { package = "smech-autobuild-probe-gradle", path = "../autobuilder-probe-gradle" }
+autobuilder-probe-make = { package = "smech-autobuild-probe-make", path = "../autobuilder-probe-make" }
+autobuilder-probe-maven = { package = "smech-autobuild-probe-maven", path = "../autobuilder-probe-maven" }
+autobuilder-probe-meson = { package = "smech-autobuild-probe-meson", path = "../autobuilder-probe-meson" }
+autobuilder-probe-npm = { package = "smech-autobuild-probe-npm", path = "../autobuilder-probe-npm" }
+autobuilder-probe-pep517 = { package = "smech-autobuild-probe-pep517", path = "../autobuilder-probe-pep517" }
+autobuilder-probe-perl = { package = "smech-autobuild-probe-perl", path = "../autobuilder-probe-perl" }
+autobuilder-probe-setuptools = { package = "smech-autobuild-probe-setuptools", path = "../autobuilder-probe-setuptools" }
+autobuilder-probe-yarn = { package = "smech-autobuild-probe-yarn", path = "../autobuilder-probe-yarn" }

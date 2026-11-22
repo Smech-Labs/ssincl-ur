@@ -1,5 +1,5 @@
 [package]
-name = "upstream-watcher"
+name = "smech-upstream-watcher"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,21 +8,22 @@ rust-version.workspace = true
 description = "Polls upstream release feeds (release-monitoring.org, GitHub/GitLab releases, FTP indices, RSS) and submits bumped recipe.toml candidates to the designer via designer-mcp."
 
 [lib]
-
+name = "upstream_watcher"
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-deploy-env = { path = "../deploy-env" }
-mcp-stdio = { path = "../mcp-stdio" }
+registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
+mcp-stdio = { package = "smech-mcp-stdio", path = "../mcp-stdio" }
 # Shared version primitive: tag normalization, and the Lua v-table
 # substrate (track predicate, pack/unpack transform) -- run in the
 # workspace's sealed sandbox, no package logic hardcoded in Rust. Pulls in
 # pkg-lua transitively; the line/branch projection is shared with
 # autobuilder-cve's CVE tiering.
-version-line = { path = "../version-line" }
+version-line = { package = "smech-version-line", path = "../version-line" }
 # Directory-index backend matches release filenames on a listing
 # page; same pin as designer (rust-lang/regex, std only).
 regex = { version = "1", default-features = false, features = ["std"] }
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -30,8 +31,8 @@ sha2 = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true, features = ["json"] }
-system-tls = { path = "../system-tls" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-uds-http-testserver = { path = "../uds-http-testserver" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }

@@ -1,5 +1,5 @@
 [package]
-name = "pkg-fetch"
+name = "smech-pkg-fetch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "Fetch a source tarball from an http(s):// or file:// URL, verify it (operator-paste sha256, sibling .sha256 / SHA256SUMS lookups, GPG detached-signature against a caller-supplied keyring, or no-verify when explicitly allowed), and report the resulting sha256+size+verification-outcome."
 
 [lib]
-
+name = "pkg_fetch"
 [dependencies]
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
 # rpgp -- pure-Rust OpenPGP. Used only for `Verification::GpgSig`:
 # parse a detached signature, parse a transferable public-key
 # block, verify the signature against the tarball bytes. No key
@@ -24,7 +24,7 @@ pgp = { workspace = true }
 # The same parser ureq connects with (already in the graph through it),
 # so the allowed-hosts check reads the host ureq will actually dial.
 url = "2.5"
-net-proxy = { path = "../net-proxy" }
+net-proxy = { package = "smech-net-proxy", path = "../net-proxy" }
 
 [features]
 # Byte-slice entry points for the test-fuzz harnesses; never enabled in

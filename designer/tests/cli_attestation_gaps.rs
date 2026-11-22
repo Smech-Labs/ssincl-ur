@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-const BIN: &str = env!("CARGO_BIN_EXE_designer");
+const BIN: &str = env!("CARGO_BIN_EXE_smech-curate");
 
 fn run_in(root: &Path, args: &[&str]) -> Output {
     Command::new(BIN).arg("--root").arg(root).args(args).output().unwrap()

@@ -11,6 +11,7 @@
 //! transitive closure lands in a follow-up; the journal schema
 //! supports it now (the planner only needs to fill `topo_rank`).
 
+use registry_layout::RegistryLayout;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -687,7 +688,7 @@ fn canonical_recipe_release(
     let Some(root) = canonical_root else {
         return Ok(None);
     };
-    let recipe_dir = root.join("recipes").join(name);
+    let recipe_dir = root.recipe_dir(name);
     if !recipe_dir.join("recipe.toml").is_file() {
         return Ok(None);
     }
@@ -1294,10 +1295,10 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
                 body.push_str(&format!("\n[build_deps]\nneeded = [{list}]\n"));
             }
             std::fs::write(dir.join("recipe.toml"), body).unwrap();
-            reg.push_str(&format!("\n[[recipe]]\npath = \"recipes/{name}\"\n"));
+            reg.push_str(&format!("\n[[recipe]]\npath = \"rolling/{name}\"\n"));
         }
         for name in extra_unbacked {
-            reg.push_str(&format!("\n[[recipe]]\npath = \"recipes/{name}\"\n"));
+            reg.push_str(&format!("\n[[recipe]]\npath = \"rolling/{name}\"\n"));
         }
         std::fs::write(tree.join("registry.toml"), reg).unwrap();
         tree
@@ -1655,7 +1656,7 @@ upstream = "u2"
     fn reject_recipe_path_in_data_root_catches_in_tree_paths() {
         let tmp = tempdir().unwrap();
         let root = tmp.path();
-        let inside = root.join("recipes/common/recipes/clang");
+        let inside = root.join("recipes/common/rolling/clang");
         std::fs::create_dir_all(&inside).unwrap();
         let err = reject_recipe_path_in_data_root(inside.to_str().unwrap(), root).unwrap_err();
         assert!(format!("{err}").contains("inside the data root"), "{err}");
@@ -1818,7 +1819,7 @@ upstream = "u2"
         let tmp = tempdir().unwrap();
         let dirs = DataDirs::at(tmp.path().join("designer"));
         let j = Journal::open_in_memory().unwrap();
-        let inside = dirs.root.join("recipes/common/recipes/cb");
+        let inside = dirs.root.join("recipes/common/rolling/cb");
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(
             inside.join("recipe.toml"),
@@ -1849,7 +1850,7 @@ upstream = "u2"
         // nothing written to the journal.
         let tmp = tempdir().unwrap();
         let data_root = tmp.path().join("data");
-        let inside = data_root.join("recipes/common/recipes/clang");
+        let inside = data_root.join("recipes/common/rolling/clang");
         std::fs::create_dir_all(&inside).unwrap();
         let j = Journal::open_in_memory().unwrap();
         let spec = ClosureSpec {

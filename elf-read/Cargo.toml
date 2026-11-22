@@ -1,5 +1,5 @@
 [package]
-name = "elf-read"
+name = "smech-elf-read"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -8,7 +8,7 @@ rust-version = "1.85"
 description = "Shared ELF preamble for the Ur Project: magic check, EI_CLASS dispatch, DT_NEEDED/DT_SONAME and GNU build-id readers."
 
 [lib]
-
+name = "elf_read"
 [features]
 fixtures = []
 

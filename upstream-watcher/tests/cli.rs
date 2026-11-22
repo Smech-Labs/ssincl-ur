@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use tempfile::tempdir;
 
 fn uw(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_upstream-watcher")).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_smech-upstream-watcher")).args(args).output().unwrap()
 }
 
 fn stdout(o: &Output) -> String {

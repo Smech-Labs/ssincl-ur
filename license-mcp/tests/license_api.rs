@@ -12,7 +12,7 @@ use autobuilder_api::{Role, Scope, TOKEN_AUDIENCE, TokenClaims};
 const TEST_SEED_HEX: &str = "21a0d63be9b11875478252cc443b5bdd9759b214f0df92e160a9b7a7ec6ca933";
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_license-api"))
+    let output = Command::new(env!("CARGO_BIN_EXE_smech-license-api"))
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -107,7 +107,7 @@ fn serve_answers_with_a_token_and_refuses_without_one() {
     std::fs::write(l.keys().join("auth.pub.hex"), hex::encode(vk.to_bytes())).unwrap();
 
     let _server = Server(
-        Command::new(env!("CARGO_BIN_EXE_license-api"))
+        Command::new(env!("CARGO_BIN_EXE_smech-license-api"))
             .args(["serve", "--root", tmp.path().to_str().unwrap()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -1,11 +1,14 @@
 [package]
-name = "recipe-bundle"
+name = "smech-recipe-bundle"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 description = "Deterministic tar of a recipe tree, content-addressed by sha256. The schema-5 provenance record pins a build's recipe by the sha of this bundle so a rebuild needs no recipe tree handed to it."
+
+[lib]
+name = "recipe_bundle"
 
 [dependencies]
 tar = { workspace = true }

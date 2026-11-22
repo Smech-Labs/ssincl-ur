@@ -1,5 +1,5 @@
 [package]
-name = "upstream-resolver"
+name = "smech-upstream-resolver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,25 +8,25 @@ rust-version.workspace = true
 description = "Tool-provider service for resolving a package's missing upstream URL. Exposes deterministic helpers (URL-convention candidates, existence/checksum probing, detached-signature issuer extraction, GPG key lookup + cache) over an MCP endpoint and a thin HTTP/UDS API, so the upstream-resolver agent stops improvising the mechanical half with ad-hoc fetches. Stateless: never touches designer's journal."
 
 [lib]
-
+name = "upstream_resolver"
 [[bin]]
-name = "upstream-resolver-mcp"
+name = "smech-upstream-resolver-mcp"
 path = "src/bin/upstream-resolver-mcp.rs"
 
 [[bin]]
-name = "upstream-resolver-api"
+name = "smech-upstream-resolver-api"
 path = "src/bin/upstream-resolver-api.rs"
 
 [dependencies]
-version-stamp = { path = "../version-stamp" }
-autobuilder-api = { path = "../autobuilder-api" }
+version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 # Omitted <data-dir> resolves like the systemd units (UR_DATA_ROOT
 # / ~/.config/ur/deploy.env); these binaries anchor at the root.
-deploy-env = { path = "../deploy-env" }
-dispatch-token = { path = "../dispatch-token" }
+deploy-env = { package = "smech-deploy-env", path = "../deploy-env" }
+dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }
 # Shared JSON-RPC 2.0 stdio transport (envelope, line loop, error
 # codes); tool dispatch stays here.
-mcp-stdio = { path = "../mcp-stdio" }
+mcp-stdio = { package = "smech-mcp-stdio", path = "../mcp-stdio" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true, features = ["parse", "display"] }
@@ -36,7 +36,7 @@ hex = { workspace = true }
 # lookups. Same crate + feature set pkg-fetch / autobuilder-core /
 # upstream-watcher use; no new supply-chain surface.
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
 # rpgp -- pure-Rust OpenPGP. Used only to read a detached signature's
 # issuer and to parse + re-armor a transferable public key. No key
 # generation, no signing. Same dep pkg-fetch already carries.
@@ -44,12 +44,12 @@ pgp = { workspace = true }
 # Shared synchronous HTTP/1.1-over-UDS server harness (accept loop,
 # worker pool, per-request panic isolation) for the secondary HTTP/UDS
 # API. No async runtime.
-uds-http = { path = "../uds-http" }
+uds-http = { package = "smech-uds-http", path = "../uds-http" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 # Test-only: the loopback TCP harness for the probe tests.
-uds-http-testserver = { path = "../uds-http-testserver" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }
 # Test-only: mint a fresh PGP keypair / detached signature (with the
 # pgp dependency above) so the sig_inspect + key_lookup paths are
 # self-contained. Mirrors pkg-fetch's test pattern.

@@ -1,5 +1,5 @@
 [package]
-name = "sbom-core"
+name = "smech-sbom-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ rust-version.workspace = true
 description = "Projection of Ur Project package facts into SPDX and CycloneDX SBOM documents."
 
 [lib]
-
+name = "sbom_core"
 [dependencies]
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-pkg-sign = { path = "../pkg-sign" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
 
 [dev-dependencies]
 proptest = "1"

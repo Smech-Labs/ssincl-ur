@@ -12,7 +12,7 @@ Description=Ur Project license-opinion (advisory LLM opinions on the license rev
 # here needs, or gets, access to /var/lib/dispatcher.
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/license-opinion run --max 60 \
+ExecStart=/usr/bin/smech-license-opinion run --max 60 \
     --token-file %h/.config/dispatch/license-opinion-token \
     --designer-token-file %h/.config/dispatch/license-opinion-designer-token
 # Model CLIs commonly live in the user's own bin dir.

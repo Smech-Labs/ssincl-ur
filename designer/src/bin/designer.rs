@@ -7,6 +7,7 @@
 //! manage closures and targets. See `USAGE` below and
 //! docs/components/designer.md.
 
+use registry_layout::RegistryLayout;
 use std::process::ExitCode;
 
 use std::path::{Path, PathBuf};
@@ -85,7 +86,7 @@ designer -- autonomous recipe-crafting agent for the Ur Project
 The designer works under /var/lib/dispatcher/designer (<data-dir>
 below), fixed by the deployment layout -- there is no data-root
 argument. Config is /etc/dispatcher. A registry's recipes live under
-<registry-root>/recipes/, the root coming from the dispatcher topology
+<registry-root>/rolling/, the root coming from the dispatcher topology
 (e.g. /var/lib/dispatcher/recipes/dev/). See
 docs/design/deployment-layout.md.
 
@@ -95,7 +96,7 @@ usage:
     designer load-closure <closure.toml>              load a closure spec into the journal
     designer import-registry <closure> <tree-dir> [--note TEXT] [--paused]
                                                       import an exported registry tree (a dir
-                                                      holding registry.toml + recipes/<pkg>/,
+                                                      holding registry.toml + rolling/<pkg>/,
                                                       e.g. an untarred `make export` slice) as
                                                       a new closure. Every registered recipe is
                                                       cloned into a designer-owned candidate
@@ -161,7 +162,7 @@ usage:
                                                       re-run designer over an existing
                                                       curated recipe. PATH is the canonical
                                                       recipe directory (e.g.
-                                                      <registry-root>/recipes/<pkg>/), or
+                                                      <registry-root>/rolling/<pkg>/), or
                                                       that directory's recipe.toml -- either
                                                       spelling resolves to the same recipe;
                                                       the recipe is cloned into a fresh
@@ -2200,7 +2201,7 @@ fn malware_gaps<I: Iterator<Item = String>>(args: I) -> ExitCode {
             considered += 1;
             tally.sweep(
                 &journal_dir,
-                &registry_root.join("recipes").join(name),
+                &registry_root.recipe_dir(name),
                 &dirs.work,
                 name,
                 !do_scan,

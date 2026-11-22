@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 fn cli_bin() -> std::path::PathBuf {
     // CARGO_BIN_EXE_<name> is set by cargo for the binary defined in
     // this crate's [[bin]] block.
-    std::path::PathBuf::from(env!("CARGO_BIN_EXE_dispatch-cli"))
+    std::path::PathBuf::from(env!("CARGO_BIN_EXE_smech-dispatch-cli"))
 }
 
 #[test]

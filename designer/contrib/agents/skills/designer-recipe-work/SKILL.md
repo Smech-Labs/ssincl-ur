@@ -80,7 +80,7 @@ report the result. Promotion is the maintainer's decision.
 ```
 
 `path=` is always an absolute recipe *directory*:
-`/var/lib/dispatcher/recipes/<registry>/recipes/<pkg>` for canonical,
+`/var/lib/dispatcher/recipes/<registry>/rolling/<pkg>` for canonical,
 the `candidate_dir` from `candidate_submit` for a candidate. There is
 no `?name=` form; a relative path or a path ending in `recipe.toml`
 is refused. Take the directory from a search hit's `source_key`.
@@ -107,7 +107,7 @@ The job id of an attempt is `attempts.job_id` in the journal
 (`attempt_inspect` shows it too).
 
 Search results carry `source_key`, the canonical path of the recipe
-(`/var/lib/dispatcher/recipes/<registry>/recipes/<pkg>/recipe.toml`).
+(`/var/lib/dispatcher/recipes/<registry>/rolling/<pkg>/recipe.toml`).
 The `<registry>` in it is where the package lives, and a change files
 into that same registry. One exception: toolchain recipes appear in
 both `base` and `buildroot`, because `buildroot` is rebased from

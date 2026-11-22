@@ -1,5 +1,5 @@
 [package]
-name = "pkg-lua"
+name = "smech-pkg-lua"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,9 +9,9 @@ description = "Hand-bound lua-5.4 sandbox for the Ur Project: vendored Lua, seal
 links = "lua"
 
 [lib]
-
+name = "pkg_lua"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
 thiserror = { workspace = true }
 
 [build-dependencies]

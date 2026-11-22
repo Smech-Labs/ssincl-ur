@@ -73,6 +73,7 @@ members = [
     "pkg-tuf",
     "recipe-bundle",
     "registry-git",
+    "registry-layout",
     "repo-layout",
     "repo-search",
     "repo-server",

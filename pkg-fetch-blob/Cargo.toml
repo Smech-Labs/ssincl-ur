@@ -1,5 +1,5 @@
 [package]
-name = "pkg-fetch-blob"
+name = "smech-pkg-fetch-blob"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,27 +8,27 @@ rust-version.workspace = true
 description = "Client-side HTTP transport for content-addressed .pkg-data blobs. Implements pkg_install::PayloadStore against a remote repo laid out per docs/design/repo.md, streaming bytes through a sha256 verifier so a tampered or truncated body surfaces as an error rather than reaching pkg-payload."
 
 [lib]
-
+name = "pkg_fetch_blob"
 [dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-pkg-install = { path = "../pkg-install" }
-pkg-tuf = { path = "../pkg-tuf" }
-repo-layout = { path = "../repo-layout" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+pkg-tuf = { package = "smech-repo-tuf", path = "../pkg-tuf" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 serde_json = { workspace = true }
 ureq = { workspace = true }
-system-tls = { path = "../system-tls" }
-net-proxy = { path = "../net-proxy" }
+system-tls = { package = "smech-system-tls", path = "../system-tls" }
+net-proxy = { package = "smech-net-proxy", path = "../net-proxy" }
 # Already in the graph through ureq; network tracing a CLI can forward.
 log = "0.4"
 
 [dev-dependencies]
 # Test-only: the loopback TCP harness, so the tree has one HTTP parser.
 # Not in the runtime dep graph.
-uds-http-testserver = { path = "../uds-http-testserver" }
+uds-http-testserver = { package = "smech-uds-http-testserver", path = "../uds-http-testserver" }
 tempfile = { workspace = true }
 # Test-only TUF signing surface.
-pkg-sign = { path = "../pkg-sign" }
-repo-server = { path = "../repo-server" }
-pkg-format = { path = "../pkg-format" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+repo-server = { package = "smech-repo-server", path = "../repo-server" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }

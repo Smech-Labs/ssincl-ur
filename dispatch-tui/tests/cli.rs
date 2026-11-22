@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dispatch-tui"))
+    Command::new(env!("CARGO_BIN_EXE_smech-dispatch-tui"))
         .arg("--root")
         .arg(root)
         .args(args)

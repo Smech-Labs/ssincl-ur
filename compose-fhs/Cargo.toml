@@ -1,5 +1,5 @@
 [package]
-name = "compose-fhs"
+name = "smech-compose-fhs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,16 +8,16 @@ rust-version.workspace = true
 description = "FHS-install backend for Ur Project composition: materializes a closure onto a target rootfs (live `/` or a buildroot tmpdir) via pkg-install."
 
 [lib]
-
+name = "compose_fhs"
 [dependencies]
-compose-core = { path = "../compose-core" }
-pkg-install = { path = "../pkg-install" }
-pkg-resolve = { path = "../pkg-resolve" }
+compose-core = { package = "smech-compose-core", path = "../compose-core" }
+pkg-install = { package = "smech-pkg-install", path = "../pkg-install" }
+pkg-resolve = { package = "smech-pkg-resolve", path = "../pkg-resolve" }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-payload = { path = "../pkg-payload" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
 sha2 = { workspace = true }
 hex = { workspace = true }
 tempfile = { workspace = true }

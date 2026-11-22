@@ -1,5 +1,5 @@
 [package]
-name = "dispatch-token"
+name = "smech-dispatch-token"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,9 @@ rust-version.workspace = true
 description = "PASETO v4 public token mint, verify and role/scope authorization for the autobuilder auth model, plus keys-dir seed/verify-key resolvers."
 
 [lib]
-
+name = "dispatch_token"
 [dependencies]
-autobuilder-api = { path = "../autobuilder-api" }
+autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }

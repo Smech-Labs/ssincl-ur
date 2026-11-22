@@ -1,5 +1,5 @@
 [package]
-name = "pkg-format"
+name = "smech-pkg-format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,14 +8,14 @@ rust-version.workspace = true
 description = "TOML manifest schema, parser, writer, and canonical-bytes serializer for Ur Project pkg-meta."
 
 [lib]
-
+name = "pkg_format"
 [features]
 # Encoders with an injected schema derivation, so downstream tests can build
 # artifacts in schemas nothing derives yet. Never enabled outside dev-dependencies.
 test-support = []
 
 [dependencies]
-repo-layout = { path = "../repo-layout" }
+repo-layout = { package = "smech-repo-layout", path = "../repo-layout" }
 sha2 = { workspace = true }
 zstd = { workspace = true }
 serde = { workspace = true }

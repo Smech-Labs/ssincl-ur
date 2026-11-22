@@ -1,11 +1,14 @@
 [package]
-name = "mcp-stdio"
+name = "smech-mcp-stdio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 description = "JSON-RPC 2.0 line-delimited stdio transport shared by the workspace's MCP server binaries. Owns the envelope and the loop; knows nothing about tools or schemas."
+
+[lib]
+name = "mcp_stdio"
 
 [dependencies]
 serde_json.workspace = true

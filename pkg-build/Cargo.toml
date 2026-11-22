@@ -1,5 +1,5 @@
 [package]
-name = "pkg-build"
+name = "smech-pkg-build"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,12 +8,12 @@ rust-version.workspace = true
 description = "Build phase runner for the Ur Project: executes configure/build/check/install per BuildPlan, each phase sandboxed."
 
 [lib]
-
+name = "pkg_build"
 [dependencies]
-pkg-format = { path = "../pkg-format" }
-pkg-lua = { path = "../pkg-lua" }
-pkg-sandbox = { path = "../pkg-sandbox", features = ["serde"] }
-pkg-strip = { path = "../pkg-strip" }
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-lua = { package = "smech-pkg-lua", path = "../pkg-lua" }
+pkg-sandbox = { package = "smech-pkg-sandbox", path = "../pkg-sandbox", features = ["serde"] }
+pkg-strip = { package = "smech-pkg-strip", path = "../pkg-strip" }
 hex = { workspace = true }
 libc = { workspace = true }
 sha2 = { workspace = true }
