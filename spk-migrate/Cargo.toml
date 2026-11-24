@@ -1,0 +1,15 @@
+[package]
+name = "smech-spk-migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "spk-migrate: convert legacy recipe.toml recipes into the Debian-shaped spk/ directory, verified by a parse round trip."
+
+[[bin]]
+name = "spk-migrate"
+path = "src/main.rs"
+
+[dependencies]
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }

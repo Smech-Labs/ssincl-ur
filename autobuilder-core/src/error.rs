@@ -27,6 +27,19 @@ pub enum Error {
         source: toml::de::Error,
     },
 
+    #[error("spk {path}: {source}")]
+    Spk {
+        path: PathBuf,
+        #[source]
+        source: spk_dir::Error,
+    },
+
+    #[error("{root}: has both recipe.toml and spk/; a recipe uses exactly one")]
+    RecipeBothFormats { root: PathBuf },
+
+    #[error("{root}: spk/ migration would change the recipe ({detail}); nothing was changed")]
+    SpkMigrateMismatch { root: PathBuf, detail: String },
+
     #[error("upstream tree {root}: required file {path} not found")]
     TreeMissingRequired { root: PathBuf, path: PathBuf },
 

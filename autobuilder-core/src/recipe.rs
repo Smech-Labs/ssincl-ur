@@ -721,11 +721,19 @@ pub fn recipe_schema_json() -> serde_json::Value {
         .expect("recipe schema serializes to json")
 }
 
-/// Parse `<recipe_dir>/recipe.toml` end-to-end. `recipe_root` is
-/// used to resolve `[[source]] path = "..."` digests and to anchor
-/// `[[patch]] file = "..."` against `recipe_root/patches/`.
+/// Parse a recipe end-to-end. A recipe is either the Debian-shaped
+/// `<recipe_dir>/spk/` directory (see `SPK-DIR.md`) or the legacy
+/// `<recipe_dir>/recipe.toml`; having both is an error. `recipe_root` is
+/// used to resolve `[[source]] path = "..."` digests and to anchor patch
+/// files (`spk/patches/` or `patches/`).
 pub fn parse_recipe(recipe_root: &Path) -> Result<RecipeToml, Error> {
     let path = recipe_root.join("recipe.toml");
+    if recipe_root.join("spk").is_dir() {
+        if path.exists() {
+            return Err(Error::RecipeBothFormats { root: recipe_root.to_path_buf() });
+        }
+        return parse_spk(recipe_root);
+    }
     let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
         path: path.clone(),
         source,
@@ -743,9 +751,25 @@ fn attach_path(e: Error, path: &Path) -> Error {
     }
 }
 
+/// Parse `<recipe_root>/spk/`. The directory is read into the same recipe
+/// document a `recipe.toml` holds, then validated by the same code below,
+/// so both formats obey one set of rules.
+pub fn parse_spk(recipe_root: &Path) -> Result<RecipeToml, Error> {
+    let spk = recipe_root.join("spk");
+    let doc = spk_dir::read(&spk).map_err(|source| Error::Spk { path: spk.clone(), source })?;
+    parse_recipe_document(&doc.to_string(), recipe_root, &spk.join("patches"))
+        .map_err(|e| attach_path(e, &spk))
+}
+
 /// Parse from in-memory text. `recipe_root` is still required for
 /// in-tree source digest computation and patch path resolution.
 pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, Error> {
+    parse_recipe_document(text, recipe_root, &recipe_root.join("patches"))
+}
+
+/// The one recipe validator, for both formats; `patches_dir` anchors
+/// `[[patch]] file` entries.
+fn parse_recipe_document(text: &str, recipe_root: &Path, patches_dir: &Path) -> Result<RecipeToml, Error> {
     let raw: RawRecipeToml = toml::from_str(text).map_err(|source| Error::Parse {
         path: PathBuf::from("recipe.toml"),
         source,
@@ -786,7 +810,7 @@ pub fn parse_recipe_text(text: &str, recipe_root: &Path) -> Result<RecipeToml, E
     }
 
     let sources = build_sources(raw.source, recipe_root)?;
-    let patches = build_patches(raw.patch, recipe_root)?;
+    let patches = build_patches(raw.patch, patches_dir)?;
 
     for n in raw.build_deps.needed.iter().chain(raw.build_deps.host_only.iter()) {
         if n.is_empty() {
@@ -1092,8 +1116,7 @@ fn build_sources(raws: Vec<RawSource>, recipe_root: &Path) -> Result<SourcesToml
     Ok(SourcesToml { sources })
 }
 
-fn build_patches(raws: Vec<RawPatch>, recipe_root: &Path) -> Result<PatchSeriesRaw, Error> {
-    let patches_dir = recipe_root.join("patches");
+fn build_patches(raws: Vec<RawPatch>, patches_dir: &Path) -> Result<PatchSeriesRaw, Error> {
     let mut out = Vec::with_capacity(raws.len());
     for r in raws {
         if r.file.is_empty() {

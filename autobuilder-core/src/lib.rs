@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 //! Autobuilder pipeline orchestrator for the Ur Project.
 //!
-//! Reads a per-upstream recipe directory (`recipe.toml` plus
-//! optional sidecars: `patches/`, `overrides.lua`,
+//! Reads a per-upstream recipe directory (the Debian-shaped `spk/`
+//! directory, see `SPK-DIR.md`, or the legacy `recipe.toml` plus
+//! `patches/`; optional sidecars `overrides.lua`,
 //! `upstream-key.asc`), runs the
 //! fetch -> verify -> unpack -> patch -> probe -> build -> classify
 //! -> emit pipeline, and returns signed `pkg-meta` manifests + their
@@ -35,6 +36,7 @@ mod rustlib_autodep;
 mod repro_delta;
 mod result;
 mod sources;
+mod spk_migrate;
 mod tree;
 mod unpack;
 
@@ -58,8 +60,10 @@ pub use pyproject::pyproject_has_build_system;
 pub use recipe::{
     BuildDeps, BuildSection, CdylibNaming, CheckSection, ExtraDeps, PatchEntryRaw,
     PatchSeriesRaw, Probes, RecipeHeader, RecipeToml, RustCrateType, parse_recipe,
-    parse_recipe_text, patch_series_for_apply, recipe_schema_json,
+    parse_recipe_text, parse_spk, patch_series_for_apply, recipe_schema_json,
 };
+pub use spk_dir::WriteOptions as SpkWriteOptions;
+pub use spk_migrate::{MigrateReport, migrate_recipe_to_spk};
 pub use repro_delta::{DivergedFile, diverged_files, repro_delta};
 pub use result::{BuildResult, CheckPlanned, UsedLicenseRef, Warning};
 pub use sources::{Source, SourceOrigin, SourcesToml, intree_content_digest};

@@ -2814,6 +2814,7 @@ dependencies = [
  "smech-pkg-sandbox",
  "smech-pkg-sign",
  "smech-repo-layout",
+ "smech-spk-dir",
  "smech-system-tls",
  "smech-triggers-core",
  "tar",
@@ -3989,6 +3990,22 @@ dependencies = [
  "sha2",
  "smech-pkg-sign",
  "tempfile",
+]
+
+[[package]]
+name = "smech-spk-dir"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+]
+
+[[package]]
+name = "smech-spk-migrate"
+version = "0.0.0"
+dependencies = [
+ "smech-autobuild-core",
 ]
 
 [[package]]
