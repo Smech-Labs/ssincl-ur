@@ -1,0 +1,22 @@
+[package]
+name = "smech-ur-spkg"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+pkg-format = { package = "smech-pkg-format", path = "../pkg-format" }
+pkg-payload = { package = "smech-pkg-payload", path = "../pkg-payload" }
+pkg-sign = { package = "smech-pkg-sign", path = "../pkg-sign" }
+rustix = { version = "1.1.6", features = ["fs"] }
+spkg = { path = "../../spkg" }
+tempfile = "3"
+
+[dev-dependencies]
+cap-std = "4.0.3"
+hex = "0.4"
+sha2 = "0.10"
