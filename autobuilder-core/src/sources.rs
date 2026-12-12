@@ -34,7 +34,7 @@ impl Source {
     pub fn remote_url(&self) -> Option<&str> {
         match &self.origin {
             SourceOrigin::Remote { url } => Some(url),
-            SourceOrigin::InTree { .. } => None,
+            SourceOrigin::InTree { .. } | SourceOrigin::Rolling { .. } => None,
         }
     }
 }
@@ -46,6 +46,8 @@ pub enum SourceOrigin {
     Remote { url: String },
     /// Copied from a recipe-relative directory. No fetch, no network.
     InTree { path: PathBuf },
+    /// No pin: follows the newest upstream release, resolved when the build runs (see `rolling`).
+    Rolling { spec: crate::rolling::RollingSpec },
 }
 
 /// Deterministic content digest of an in-tree source directory.
