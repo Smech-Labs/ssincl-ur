@@ -235,3 +235,50 @@ fn reader_accepts_debian_informational_fields() {
     assert_eq!(r["release"].as_integer(), Some(2));
     assert!(!r.contains_key("arch"), "`Architecture: any` means no override");
 }
+
+fn entries(spk: &std::path::Path) -> usize {
+    std::fs::read_to_string(spk.join("changelog")).unwrap().lines().filter(|l| l.contains("; urgency=")).count()
+}
+
+#[test]
+fn update_keeps_history_and_round_trips() {
+    let (d, doc) = recipe_root(FULL);
+    let spk = d.path().join("spk");
+    write(&doc, d.path(), &spk, &opts()).unwrap();
+    assert_eq!(entries(&spk), 1);
+
+    // A release bump adds an entry on top; the document still round-trips.
+    let mut doc = read(&spk).unwrap();
+    doc["recipe"].as_table_mut().unwrap().insert("release".into(), toml::Value::Integer(18));
+    let mut o = opts();
+    o.changelog_message = "Rebuild against libical 4.".into();
+    update(&doc, &spk, &o).unwrap();
+    assert_eq!(entries(&spk), 2);
+    assert_eq!(read(&spk).unwrap(), doc);
+    let log = std::fs::read_to_string(spk.join("changelog")).unwrap();
+    assert!(log.starts_with("evolution-data-server (3.56.2-18) "), "{log}");
+    assert!(log.contains("Rebuild against libical 4.") && log.contains("(3.56.2-17)"));
+
+    // An edit that keeps version-release replaces the newest entry instead.
+    doc["recipe"].as_table_mut().unwrap().insert("description".into(), toml::Value::String("New text".into()));
+    update(&doc, &spk, &o).unwrap();
+    assert_eq!(entries(&spk), 2);
+    assert_eq!(read(&spk).unwrap(), doc);
+    // patch files survive with exactly one stage header
+    let p = std::fs::read_to_string(spk.join("patches/0001-libical-4-api.patch")).unwrap();
+    assert_eq!(p.matches("X-Spk-Stage:").count(), 1, "{p}");
+}
+
+#[test]
+fn update_removes_files_the_document_no_longer_needs() {
+    let (d, doc) = recipe_root(FULL);
+    let spk = d.path().join("spk");
+    write(&doc, d.path(), &spk, &opts()).unwrap();
+    let mut doc = read(&spk).unwrap();
+    for k in ["patch", "source", "build", "check", "probes", "deps", "build_deps"] {
+        doc.remove(k);
+    }
+    update(&doc, &spk, &opts()).unwrap();
+    assert!(!spk.join("patches").exists() && !spk.join("sources").exists());
+    assert_eq!(read(&spk).unwrap(), doc);
+}

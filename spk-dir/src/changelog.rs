@@ -51,6 +51,28 @@ pub(crate) fn render(name: &str, version: &str, release: u32, opts: &WriteOption
     )
 }
 
+/// `text` without its newest entry (everything up to and including that
+/// entry's ` -- maintainer  date` trailer line), leading blank lines trimmed.
+pub(crate) fn drop_top(text: &str) -> String {
+    let mut seen_header = false;
+    let mut rest_from = text.len();
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        pos += line.len();
+        if !seen_header {
+            if !line.trim().is_empty() {
+                seen_header = true;
+            }
+            continue;
+        }
+        if line.starts_with(" -- ") {
+            rest_from = pos;
+            break;
+        }
+    }
+    text[rest_from..].trim_start().to_string()
+}
+
 /// Debian changelog date (`date -R` style) for a UNIX timestamp, in UTC.
 pub fn rfc2822(ts: i64) -> String {
     const WD: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

@@ -429,8 +429,62 @@ fn set_value_keeping_decor(item: &mut Item, new: impl Into<toml_edit::Value>) {
 /// canonicalizer ([`crate::recipe_fmt`]), so designer-written stubs and
 /// the `designer lint` gate agree byte-for-byte.
 fn write_recipe_doc(candidate_dir: &Path, doc: &DocumentMut) -> Result<(), Error> {
+    if is_spk_recipe(candidate_dir) {
+        return write_spk_doc(candidate_dir, &doc.to_string());
+    }
     let text = crate::recipe_fmt::format_recipe(&doc.to_string())?;
     write_atomic(&candidate_dir.join("recipe.toml"), text.as_bytes())
+}
+
+/// A recipe directory in the Debian-shaped form (SPK-DIR.md): it has `spk/`
+/// and no `recipe.toml`. Everything else is the legacy `recipe.toml` form.
+fn is_spk_recipe(dir: &Path) -> bool {
+    dir.join("spk").is_dir() && !dir.join("recipe.toml").exists()
+}
+
+/// Load a recipe directory as an editable document, from `recipe.toml` or,
+/// for a Debian-shaped recipe, from `spk/` (its comments do not exist there,
+/// so none are lost).
+fn load_recipe_dir(dir: &Path) -> Result<DocumentMut, Error> {
+    if !is_spk_recipe(dir) {
+        return load_doc(&dir.join("recipe.toml"));
+    }
+    let spk = dir.join("spk");
+    let table = spk_dir::read(&spk).map_err(|e| Error::ConfigInvalid {
+        field: "spk/",
+        reason: format!("read {}: {e}", spk.display()),
+    })?;
+    toml::to_string(&table)
+        .map_err(|e| Error::ConfigInvalid { field: "spk/", reason: format!("serialize {}: {e}", spk.display()) })?
+        .parse()
+        .map_err(|e| Error::ConfigInvalid { field: "spk/", reason: format!("parse {}: {e}", spk.display()) })
+}
+
+/// Rewrite `spk/` from an edited document, keeping the changelog history and
+/// adding the entry for this edit. The maintainer comes from
+/// `SPK_MAINTAINER` (`Name <email>`) and falls back to a designer identity.
+fn write_spk_doc(candidate_dir: &Path, doc_text: &str) -> Result<(), Error> {
+    let spk = candidate_dir.join("spk");
+    let table: toml::Table = doc_text.parse().map_err(|e| Error::ConfigInvalid {
+        field: "spk/",
+        reason: format!("parse edited document: {e}"),
+    })?;
+    let opts = spk_dir::WriteOptions {
+        maintainer: std::env::var("SPK_MAINTAINER")
+            .ok()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| "SSINCL designer <designer@localhost>".to_string()),
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        distribution: "rolling".to_string(),
+        changelog_message: "Updated by the designer.".to_string(),
+    };
+    spk_dir::update(&table, &spk, &opts).map_err(|e| Error::ConfigInvalid {
+        field: "spk/",
+        reason: format!("write {}: {e}", spk.display()),
+    })
 }
 
 /// Write a recipe built from scratch, where there are no comments to
@@ -470,7 +524,7 @@ pub fn redo_from_recipe(
     src_recipe_dir: &Path,
     bump_release: bool,
 ) -> Result<(PathBuf, Option<u32>), Error> {
-    let mut doc = load_doc(&src_recipe_dir.join("recipe.toml"))?;
+    let mut doc = load_recipe_dir(src_recipe_dir)?;
 
     let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
@@ -498,7 +552,7 @@ pub fn clone_recipe_with_release(
     src_recipe_dir: &Path,
     release: u32,
 ) -> Result<PathBuf, Error> {
-    let mut doc = load_doc(&src_recipe_dir.join("recipe.toml"))?;
+    let mut doc = load_recipe_dir(src_recipe_dir)?;
 
     let candidate_dir = make_candidate_dir(dirs, name)?;
     clone_dir_contents(src_recipe_dir, &candidate_dir)?;
@@ -573,6 +627,11 @@ pub fn set_candidate_meta(
 ) -> Result<(), Error> {
     if description.is_none() && homepage.is_none() && summary.is_none() {
         return Ok(());
+    }
+    if is_spk_recipe(candidate_dir) {
+        let text = load_recipe_dir(candidate_dir)?.to_string();
+        let out = crate::recipe_fmt::set_recipe_meta(&text, description, homepage, summary)?;
+        return write_spk_doc(candidate_dir, &out);
     }
     let path = candidate_dir.join("recipe.toml");
     let text = read_recipe_text(&path)?;
@@ -1006,6 +1065,58 @@ host_only = []
         let body = read(&out.join("recipe.toml"));
         assert!(body.contains("release = 2"), "expected bumped release, got:\n{body}");
         assert!(!body.contains("release = 1"), "stale release left behind:\n{body}");
+    }
+
+    /// A recipe directory holding only `spk/`, written from BASE_RECIPE.
+    fn make_spk_recipe_dir(tmp: &tempfile::TempDir) -> PathBuf {
+        let dir = tmp.path().join("m4-spk");
+        std::fs::create_dir_all(&dir).unwrap();
+        let table: toml::Table = BASE_RECIPE.parse().unwrap();
+        let opts = spk_dir::WriteOptions {
+            maintainer: "Test <t@example.invalid>".into(),
+            timestamp: 951_782_400,
+            distribution: "rolling".into(),
+            changelog_message: "Initial.".into(),
+        };
+        spk_dir::write(&table, &dir, &dir.join("spk"), &opts).unwrap();
+        dir
+    }
+
+    #[test]
+    fn redo_from_spk_recipe_bumps_release_and_keeps_changelog_history() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_spk_recipe_dir(&tmp);
+
+        let (out, bumped) = redo_from_recipe(&dirs, "m4", &src, true).expect("redo");
+
+        assert_eq!(bumped, Some(2));
+        assert!(!out.join("recipe.toml").exists(), "an spk/ recipe stays an spk/ recipe");
+        let log = read(&out.join("spk/changelog"));
+        assert!(log.starts_with("m4 (1.4.19-2) rolling; urgency=medium"), "{log}");
+        assert!(log.contains("m4 (1.4.19-1)"), "history lost:\n{log}");
+        let doc = spk_dir::read(&out.join("spk")).unwrap();
+        assert_eq!(doc["recipe"]["release"].as_integer(), Some(2));
+        // The source recipe is never touched.
+        assert!(read(&src.join("spk/changelog")).starts_with("m4 (1.4.19-1)"));
+    }
+
+    #[test]
+    fn set_candidate_meta_edits_an_spk_recipe() {
+        let tmp = tempdir().unwrap();
+        let dirs = DataDirs::at(tmp.path().join("designer"));
+        crate::init_data_dir(&dirs).unwrap();
+        let src = make_spk_recipe_dir(&tmp);
+
+        let (out, _) = redo_from_recipe(&dirs, "m4", &src, false).expect("redo");
+        set_candidate_meta(&out, Some("GNU m4 macro processor"), Some("https://www.gnu.org/software/m4/"), None)
+            .expect("meta");
+
+        let doc = spk_dir::read(&out.join("spk")).unwrap();
+        assert_eq!(doc["recipe"]["description"].as_str(), Some("GNU m4 macro processor"));
+        assert_eq!(doc["recipe"]["homepage"].as_str(), Some("https://www.gnu.org/software/m4/"));
+        assert!(!out.join("recipe.toml").exists());
     }
 
     #[test]

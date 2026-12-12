@@ -3266,6 +3266,7 @@ dependencies = [
  "smech-registry-git",
  "smech-registry-layout",
  "smech-repo-layout",
+ "smech-spk-dir",
  "smech-uds-http",
  "smech-version-stamp",
  "spdx",

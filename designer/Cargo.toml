@@ -23,6 +23,9 @@ path = "src/bin/designer-api.rs"
 
 [dependencies]
 registry-layout = { package = "smech-registry-layout", path = "../registry-layout" }
+# A recipe may be a Debian-shaped spk/ directory (SPK-DIR.md); stage 3 lets
+# the designer read and rewrite it, keeping its changelog history.
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
 version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 # The commit half of promotion: designer writes the canonical tree,
 # this turns the paths it wrote into one commit naming the approver.

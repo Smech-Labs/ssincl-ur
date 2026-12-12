@@ -607,6 +607,67 @@ pub fn write(doc: &Table, recipe_root: &Path, spk_dir: &Path, opts: &WriteOption
     if spk_dir.exists() {
         return Err(Error::Exists { path: spk_dir.to_path_buf() });
     }
+    let (_, files) = render_files(doc, recipe_root, spk_dir, opts)?;
+    write_files(files)
+}
+
+/// Rewrite an existing `spk_dir` from `doc` (stage 3: consumers edit a recipe
+/// by reading `spk/` into a document, changing it and calling this).
+///
+/// Everything is rendered in memory first. The changelog keeps its history: a
+/// new entry for `opts` is put on top when the document's `version-release`
+/// differs from the newest entry, and replaces that entry when it is the same
+/// (an edit that does not move the release). Patch files are read from
+/// `spk_dir/patches/`, so a document obtained from [`read`] round-trips. Files
+/// the new document no longer needs (`sources`, `rules`, patches) are removed.
+pub fn update(doc: &Table, spk_dir: &Path, opts: &WriteOptions) -> Result<()> {
+    let old = read_text(spk_dir, "changelog")?;
+    let top = changelog::parse_top(&old, "changelog")?;
+    let (new_top, mut files) = render_files(doc, spk_dir, spk_dir, opts)?;
+    let entry = files
+        .iter_mut()
+        .find(|(p, _)| p == &spk_dir.join("changelog"))
+        .ok_or_else(|| Error::unrep("changelog", "not rendered"))?;
+    let history = if (new_top.version.as_str(), new_top.release) == (top.version.as_str(), top.release) {
+        changelog::drop_top(&old)
+    } else {
+        old.trim_start().to_string()
+    };
+    if !history.is_empty() {
+        entry.1.extend_from_slice(b"\n");
+        entry.1.extend_from_slice(history.as_bytes());
+    }
+    for stale in ["sources", "rules"] {
+        let p = spk_dir.join(stale);
+        if p.exists() && !files.iter().any(|(f, _)| f == &p) {
+            std::fs::remove_file(&p).map_err(|source| Error::Io { path: p, source })?;
+        }
+    }
+    let patches = spk_dir.join("patches");
+    if patches.exists() {
+        std::fs::remove_dir_all(&patches).map_err(|source| Error::Io { path: patches, source })?;
+    }
+    write_files(files)
+}
+
+fn write_files(files: Vec<(PathBuf, Vec<u8>)>) -> Result<()> {
+    for (path, bytes) in files {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
+        }
+        std::fs::write(&path, bytes).map_err(|source| Error::Io { path, source })?;
+    }
+    Ok(())
+}
+
+/// Render every file of `spk_dir` in memory; also returns the changelog header
+/// the document implies.
+fn render_files(
+    doc: &Table,
+    recipe_root: &Path,
+    spk_dir: &Path,
+    opts: &WriteOptions,
+) -> Result<(changelog::Top, Vec<(PathBuf, Vec<u8>)>)> {
     only_keys(doc, TOP_KEYS, "recipe document")?;
     let recipe = table(doc, "recipe")?.ok_or_else(|| Error::unrep("recipe document", "missing [recipe]"))?;
     only_keys(
@@ -648,13 +709,8 @@ pub fn write(doc: &Table, recipe_root: &Path, spk_dir: &Path, opts: &WriteOption
             files.push((spk_dir.join("patches").join(rel), bytes));
         }
     }
-    for (path, bytes) in files {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| Error::Io { path: parent.to_path_buf(), source })?;
-        }
-        std::fs::write(&path, bytes).map_err(|source| Error::Io { path, source })?;
-    }
-    Ok(())
+    let top = changelog::Top { name: name.clone(), version: version.clone(), release };
+    Ok((top, files))
 }
 
 fn render_control(doc: &Table, recipe: &Table, name: &str, opts: &WriteOptions) -> Result<String> {
