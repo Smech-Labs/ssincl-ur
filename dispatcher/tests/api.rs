@@ -1572,7 +1572,7 @@ async fn create_registry_standalone_then_realize_it() {
         app_state.topology.read().unwrap().registries.iter().any(|r| r.name == "extras"),
         "standalone registry must be created"
     );
-    assert!(extras_dir.join("recipes").is_dir(), "rolling/ must be scaffolded");
+    assert!(extras_dir.join("rolling").is_dir(), "rolling/ must be scaffolded");
     let manifest: toml::Table =
         toml::from_str(&fs::read_to_string(extras_dir.join("registry.toml")).unwrap()).unwrap();
     assert_eq!(manifest["registry"]["name"].as_str(), Some("extras"));

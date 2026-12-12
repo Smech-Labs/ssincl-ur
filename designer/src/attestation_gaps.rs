@@ -124,7 +124,7 @@ mod tests {
     }
 
     fn keyed_recipe(root: &Path, name: &str, sha: &str) {
-        let dir = root.join("recipes").join(name);
+        let dir = root.join("rolling").join(name);
         write(
             &dir.join("recipe.toml"),
             &format!(

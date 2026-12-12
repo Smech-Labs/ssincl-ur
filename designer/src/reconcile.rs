@@ -690,7 +690,11 @@ mod tests {
              [[recipe]]\npath = \"recipes/a/b\"\n",
         )
         .unwrap();
-        assert_eq!(read_registered_recipe_names(&reg).unwrap(), Some(vec!["m4".to_string()]));
+        // Any directory structure: the name is the last path component.
+        assert_eq!(
+            read_registered_recipe_names(&reg).unwrap(),
+            Some(vec!["m4".to_string(), "x".to_string(), "recipes".to_string(), "b".to_string()])
+        );
         fs::write(&reg, "[[recipe]\n").unwrap();
         assert!(read_registered_recipe_names(&reg).is_err());
     }
