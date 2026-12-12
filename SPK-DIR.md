@@ -55,7 +55,7 @@ evolution-data-server (3.56.2-17) rolling; urgency=medium
 - The trailer line gives the maintainer and date, as in Debian.
 
 As in Debian, the version lives in the changelog, not in `control`. Bumping a version means
-adding a changelog entry (`spk-dch`), so every bump leaves a history.
+adding a changelog entry (`smech-changelog`), so every bump leaves a history.
 
 ## spk/control
 
@@ -68,7 +68,7 @@ adding a changelog entry (`spk-dch`), so every bump leaves a history.
 | `Architecture` | `recipe.arch` | `any` (default, means None), `all`, or one arch name |
 | `Build-Depends` | `build_deps.needed` / `build_deps.host_only` | comma-separated. A `:native` qualifier (Debian's cross-build syntax) marks a host-only tool, which goes to `host_only`. |
 | `Description` | `recipe.description` / `recipe.summary` | first line = synopsis (`description`); continuation lines = long text (`summary`) |
-| `Maintainer` | none (informational) | checked by spk-lint |
+| `Maintainer` | none (informational) | checked by smechlint |
 
 `recipe.license_hint` is not a control field. It comes from the `License:` of the `Files: *`
 stanza in `spk/copyright`.
@@ -82,7 +82,7 @@ main package; any other name must be `<source>-<subpackage>`.
 |---|---|
 | `Depends` on the main package | `deps.extra_requires` |
 | `Depends` on a subpackage | `deps.subpackage_requires[<subpackage>]` |
-| `Conflicts` | `deps.extra_conflicts` (main package only in v1; spk-lint rejects it elsewhere) |
+| `Conflicts` | `deps.extra_conflicts` (main package only in v1; smechlint rejects it elsewhere) |
 | `Description` | optional per-package text (informational in v1) |
 
 Dependency entries use the SSINCL grammar from plan §6.3: `name[:subpackage] [(op version[-release])]`.
@@ -217,7 +217,7 @@ sections and fields**, the same way `deny_unknown_fields` protects `recipe.toml`
    - migrate smechports and every test fixture;
    - remove `recipe.toml` reading.
 5. **Debian-style tools:**
-   - `spk-dch`, `spk-lint`, `spk-buildpackage`, `spk-sbuild`, `spk-put` and `deb2recipe`;
+   - `smech-changelog`, `smechlint`, `spkg-buildpackage`, `spk-sbuild`, `spk-put` and `deb2recipe`;
    - `spk-licenses` (DEP-5 to `LICENSES.tsv`);
    - `watch` and `tests/control` support.
 6. **Docs:** the SSINCL Policy Manual and the "Coming from Debian" guide.
