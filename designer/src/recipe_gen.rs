@@ -462,7 +462,9 @@ fn load_recipe_dir(dir: &Path) -> Result<DocumentMut, Error> {
 
 /// Rewrite `spk/` from an edited document, keeping the changelog history and
 /// adding the entry for this edit. The maintainer comes from
-/// `SPK_MAINTAINER` (`Name <email>`) and falls back to `Smech <smech@smech.xyz>`.
+/// `SPK_MAINTAINER` (`Name <email>`). The default is the placeholder
+/// `Example <noreply@example.com>`: whoever runs the generator sets
+/// `SPK_MAINTAINER` to their own identity.
 fn write_spk_doc(candidate_dir: &Path, doc_text: &str) -> Result<(), Error> {
     let spk = candidate_dir.join("spk");
     let table: toml::Table = doc_text.parse().map_err(|e| Error::ConfigInvalid {
@@ -473,7 +475,7 @@ fn write_spk_doc(candidate_dir: &Path, doc_text: &str) -> Result<(), Error> {
         maintainer: std::env::var("SPK_MAINTAINER")
             .ok()
             .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| "Smech <smech@smech.xyz>".to_string()),
+            .unwrap_or_else(|| "Example <noreply@example.com>".to_string()),
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
