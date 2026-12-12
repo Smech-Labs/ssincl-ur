@@ -29,6 +29,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 toml = { workspace = true }
+# stage 3: a Debian-shaped spk/ recipe is read and bumped in place.
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
 thiserror = { workspace = true }
 ureq = { workspace = true, features = ["json"] }
 system-tls = { package = "smech-system-tls", path = "../system-tls" }

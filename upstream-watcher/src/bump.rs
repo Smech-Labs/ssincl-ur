@@ -109,7 +109,7 @@ pub(crate) fn prefers_rustcrate(recipe_text: &str, path: &Path) -> Result<bool, 
 /// series silently (the openssl 3.x -> 4.x ABI overshoot).
 pub fn current_version(recipe_dir: &Path) -> Result<String, Error> {
     let path = recipe_path(recipe_dir);
-    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
@@ -125,7 +125,7 @@ pub fn current_version(recipe_dir: &Path) -> Result<String, Error> {
 /// so a regenerate can re-emit at the next one up.
 pub fn current_release(recipe_dir: &Path) -> Result<u32, Error> {
     let path = recipe_path(recipe_dir);
-    let text = std::fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
@@ -378,6 +378,48 @@ pub fn recipe_path(recipe_dir: &Path) -> PathBuf {
     recipe_dir.join("recipe.toml")
 }
 
+/// A Debian-shaped recipe (SPK-DIR.md): `spk/` and no `recipe.toml`.
+fn is_spk_recipe(recipe_dir: &Path) -> bool {
+    recipe_dir.join("spk").is_dir() && !recipe_dir.join("recipe.toml").exists()
+}
+
+/// The recipe's text in the `recipe.toml` shape every planner here walks:
+/// the file itself, or, for a Debian-shaped recipe, its `spk/` directory read
+/// into the same document and printed as TOML. Callers keep using
+/// [`recipe_path`] for error messages.
+pub fn read_recipe_text(recipe_dir: &Path) -> std::io::Result<String> {
+    if !is_spk_recipe(recipe_dir) {
+        return fs::read_to_string(recipe_path(recipe_dir));
+    }
+    let table = spk_dir::read(&recipe_dir.join("spk")).map_err(std::io::Error::other)?;
+    toml::to_string(&table).map_err(std::io::Error::other)
+}
+
+/// Write a rewritten recipe back: atomically over `recipe.toml`, or into
+/// `spk/` as a new changelog entry (or a replaced one when version-release
+/// did not move), keeping the history. The maintainer comes from
+/// `SPK_MAINTAINER`; the default is the placeholder
+/// `Example <noreply@example.com>`.
+fn write_recipe_text(recipe_dir: &Path, text: &str, message: &str) -> std::io::Result<()> {
+    if !is_spk_recipe(recipe_dir) {
+        return repo_layout::atomic_write(&recipe_path(recipe_dir), text.as_bytes());
+    }
+    let table: toml::Table = text.parse().map_err(std::io::Error::other)?;
+    let opts = spk_dir::WriteOptions {
+        maintainer: std::env::var("SPK_MAINTAINER")
+            .ok()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| "Example <noreply@example.com>".to_string()),
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        distribution: "rolling".to_string(),
+        changelog_message: message.to_string(),
+    };
+    spk_dir::update(&table, &recipe_dir.join("spk"), &opts).map_err(std::io::Error::other)
+}
+
 /// Plan and apply a bump against the `recipe.toml` at the root of
 /// `recipe_dir`, writing the result back via atomic rename. Returns
 /// the plan that was applied, or `Ok(None)` (file untouched) when
@@ -389,7 +431,7 @@ pub fn bump_recipe(
     pack: Option<&str>,
 ) -> Result<Option<BumpPlan>, Error> {
     let path = recipe_path(recipe_dir);
-    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
@@ -408,12 +450,12 @@ pub fn bump_recipe(
 /// broken form.
 pub fn apply_plan(recipe_dir: &Path, plan: &BumpPlan, new_sha256: &str) -> Result<(), Error> {
     let path = recipe_path(recipe_dir);
-    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
     let rewritten = apply(&text, &path, plan, new_sha256)?;
-    repo_layout::atomic_write(&path, rewritten.as_bytes())
+    write_recipe_text(recipe_dir, &rewritten, "New upstream release.")
         .map_err(|source| Error::Write { path, source })
 }
 
@@ -442,13 +484,17 @@ struct Rewrites {
 /// release bump or other body edit the hash does catch.
 pub fn recipe_body_hash(recipe_dir: &Path) -> Result<String, Error> {
     let path = recipe_path(recipe_dir);
-    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
     let mut hasher = Sha256::new();
     hasher.update(normalize_recipe_body(&text).as_bytes());
-    let patch_dir = recipe_dir.join("patches");
+    let patch_dir = if is_spk_recipe(recipe_dir) {
+        recipe_dir.join("spk").join("patches")
+    } else {
+        recipe_dir.join("patches")
+    };
     if let Ok(entries) = fs::read_dir(&patch_dir) {
         let mut files: Vec<PathBuf> = entries
             .flatten()
@@ -475,7 +521,7 @@ pub fn recipe_body_hash(recipe_dir: &Path) -> Result<String, Error> {
 /// touched.
 pub fn set_release(recipe_dir: &Path, release: u32) -> Result<(), Error> {
     let path = recipe_path(recipe_dir);
-    let text = fs::read_to_string(&path).map_err(|source| Error::Read {
+    let text = read_recipe_text(recipe_dir).map_err(|source| Error::Read {
         path: path.clone(),
         source,
     })?;
@@ -496,7 +542,7 @@ pub fn set_release(recipe_dir: &Path, release: u32) -> Result<(), Error> {
     if text.ends_with('\n') {
         result.push('\n');
     }
-    repo_layout::atomic_write(&path, result.as_bytes())
+    write_recipe_text(recipe_dir, &result, "Release stamped by the regenerate.")
         .map_err(|source| Error::Write { path, source })
 }
 
@@ -810,6 +856,55 @@ needed = [
             &b.new_url,
             b.source_ordinal,
         )
+    }
+
+    /// A recipe directory holding only `spk/`, written from RHASH.
+    fn spk_rhash_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let table: toml::Table = RHASH.parse().unwrap();
+        let opts = spk_dir::WriteOptions {
+            maintainer: "Smech <smech@smech.xyz>".into(),
+            timestamp: 951_782_400,
+            distribution: "rolling".into(),
+            changelog_message: "Initial.".into(),
+        };
+        spk_dir::write(&table, d.path(), &d.path().join("spk"), &opts).unwrap();
+        d
+    }
+
+    #[test]
+    fn bump_of_an_spk_recipe_adds_a_changelog_entry() {
+        let d = spk_rhash_dir();
+        assert_eq!(current_version(d.path()).unwrap(), "1.4.6");
+        assert_eq!(current_release(d.path()).unwrap(), 2);
+        let before = recipe_body_hash(d.path()).unwrap();
+
+        let text = read_recipe_text(d.path()).unwrap();
+        let p = plan(&text, &recipe_path(d.path()), "v1.4.7").unwrap().unwrap();
+        apply_plan(d.path(), &p, &"b".repeat(64)).unwrap();
+
+        assert!(!d.path().join("recipe.toml").exists(), "an spk/ recipe stays an spk/ recipe");
+        let doc = spk_dir::read(&d.path().join("spk")).unwrap();
+        assert_eq!(doc["recipe"]["version"].as_str(), Some("1.4.7"));
+        assert_eq!(doc["recipe"]["release"].as_integer(), Some(1));
+        let src = &doc["source"].as_array().unwrap()[0];
+        assert!(src["url"].as_str().unwrap().ends_with("v1.4.7.tar.gz"));
+        assert_eq!(src["sha256"].as_str(), Some("b".repeat(64).as_str()));
+        let log = std::fs::read_to_string(d.path().join("spk/changelog")).unwrap();
+        assert!(log.starts_with("rhash (1.4.7-1) rolling; urgency=medium"), "{log}");
+        assert!(log.contains("rhash (1.4.6-2)"), "history lost:\n{log}");
+        assert_eq!(recipe_body_hash(d.path()).unwrap(), before, "a bump carries the body forward");
+    }
+
+    #[test]
+    fn set_release_on_an_spk_recipe_keeps_the_version() {
+        let d = spk_rhash_dir();
+        set_release(d.path(), 5).unwrap();
+        assert_eq!(current_release(d.path()).unwrap(), 5);
+        assert_eq!(current_version(d.path()).unwrap(), "1.4.6");
+        let log = std::fs::read_to_string(d.path().join("spk/changelog")).unwrap();
+        assert!(log.starts_with("rhash (1.4.6-5) "), "{log}");
+        assert!(log.contains("rhash (1.4.6-2)"), "history lost:\n{log}");
     }
 
     #[test]

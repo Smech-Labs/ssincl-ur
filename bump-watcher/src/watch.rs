@@ -162,8 +162,14 @@ pub struct Reconciler {
 /// The registry recipe's `[recipe]` version-release, or `None` when it cannot
 /// be read (the published pin then stands alone, as before).
 fn registry_nvr(registry_root: &Path, name: &str) -> Option<(String, u32)> {
-    let text = std::fs::read_to_string(registry_root.recipe_dir(name).join("recipe.toml")).ok()?;
-    let doc = toml::from_str::<toml::Value>(&text).ok()?;
+    let dir = registry_root.recipe_dir(name);
+    let doc = if dir.join("recipe.toml").exists() || !dir.join("spk").is_dir() {
+        let text = std::fs::read_to_string(dir.join("recipe.toml")).ok()?;
+        toml::from_str::<toml::Value>(&text).ok()?
+    } else {
+        // Debian-shaped recipe (SPK-DIR.md): the version-release comes from spk/changelog.
+        toml::Value::Table(spk_dir::read(&dir.join("spk")).ok()?)
+    };
     let recipe = doc.get("recipe")?;
     let version = recipe.get("version")?.as_str()?.to_string();
     let release = u32::try_from(recipe.get("release")?.as_integer()?).ok()?;
@@ -564,7 +570,7 @@ mod tests {
         )
         .unwrap();
         let write_recipe = |name: &str, version: &str, release: u32| {
-            let dir = reg.path().join("recipes").join(name);
+            let dir = reg.path().join("rolling").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("recipe.toml"),
@@ -658,7 +664,7 @@ mod tests {
         (reg, repo, recon)
     }
 
-    // Build a registry (registry.toml + recipes/<name>/recipe.toml) and a
+    // Build a registry (registry.toml + rolling/<name>/recipe.toml) and a
     // repo whose winners produce a nettle->gnutls drift.
     fn fixture() -> (tempfile::TempDir, tempfile::TempDir, Reconciler) {
         use pkg_format::*;
@@ -674,7 +680,7 @@ mod tests {
         )
         .unwrap();
         let write_recipe = |name: &str, version: &str, release: u32| {
-            let dir = reg.path().join("recipes").join(name);
+            let dir = reg.path().join("rolling").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("recipe.toml"),
@@ -877,7 +883,7 @@ mod tests {
             )
             .unwrap();
             for (name, version, release) in names {
-                let dir = root.join("recipes").join(name);
+                let dir = root.join("rolling").join(name);
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(
                     dir.join("recipe.toml"),

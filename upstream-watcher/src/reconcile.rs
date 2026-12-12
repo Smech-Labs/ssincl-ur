@@ -449,7 +449,7 @@ fn recipe_is_root(recipe_dir: &Path, name: &str) -> bool {
         return false;
     }
     let recipe = crate::bump::recipe_path(recipe_dir);
-    match std::fs::read_to_string(&recipe) {
+    match crate::bump::read_recipe_text(recipe_dir) {
         Ok(text) => crate::bump::prefers_rustcrate(&text, &recipe).unwrap_or(false),
         Err(_) => false,
     }
@@ -699,7 +699,7 @@ fn published_in(repo_root: &Path, name: &str) -> Option<String> {
 /// `--pattern` polls instead of wedging.
 fn derive_index_pattern(recipe_dir: &str, bad: &impl Fn(String) -> Error) -> Result<String, Error> {
     let recipe = crate::bump::recipe_path(Path::new(recipe_dir));
-    let text = std::fs::read_to_string(&recipe).map_err(|e| {
+    let text = crate::bump::read_recipe_text(Path::new(recipe_dir)).map_err(|e| {
         bad(format!(
             "index has no version_regex and {} is unreadable: {e}",
             recipe.display()

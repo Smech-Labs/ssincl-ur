@@ -255,7 +255,7 @@ fn submit_observed_store(
         });
     }
     let recipe = bump::recipe_path(&config.recipe_dir);
-    let text = std::fs::read_to_string(&recipe).map_err(|source| Error::Read {
+    let text = bump::read_recipe_text(&config.recipe_dir).map_err(|source| Error::Read {
         path: recipe.clone(),
         source,
     })?;
@@ -1346,7 +1346,7 @@ fn is_packed(raw: &str) -> bool {
 /// an unreadable or source-less recipe just yields no hint.
 fn recipe_source_url(recipe_dir: &std::path::Path) -> Option<String> {
     let path = bump::recipe_path(recipe_dir);
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = bump::read_recipe_text(recipe_dir).ok()?;
     bump::primary_source_url(&text, &path).ok().flatten()
 }
 

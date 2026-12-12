@@ -29,9 +29,9 @@ pub enum GenKind {
 /// on-demand `bump` subcommand to bump a recipe given only its name.
 pub fn infer(recipe_root: &Path, name: &str) -> Result<GenKind, Error> {
     let recipe = bump::recipe_path(&recipe_root.join(name));
-    let text = match std::fs::read_to_string(&recipe) {
+    let text = match bump::read_recipe_text(&recipe_root.join(name)) {
         Ok(t) => t,
-        Err(_) => return Ok(GenKind::Skipped("no readable recipe.toml".into())),
+        Err(_) => return Ok(GenKind::Skipped("no readable recipe.toml or spk/".into())),
     };
     match bump::primary_source_url(&text, &recipe)? {
         None => Ok(GenKind::Skipped("source-less (synthetic package)".into())),

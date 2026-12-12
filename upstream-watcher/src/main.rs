@@ -433,7 +433,7 @@ fn poll(opts: &PollOpts) -> Result<(), Failure> {
     };
     println!("observed: {} ({})", observed.raw, observed.artifact_url);
     let recipe = bump::recipe_path(&opts.tree);
-    let Ok(text) = std::fs::read_to_string(&recipe) else {
+    let Ok(text) = bump::read_recipe_text(&opts.tree) else {
         println!(
             "verdict:  new version; no readable {} -- bump plan skipped",
             recipe.display()
@@ -1296,7 +1296,7 @@ fn observed_report(entry: &WatchEntry, seen: &[String], recipe_dir: &std::path::
     // The stage that fails after a clean poll: the observed version has
     // to be substitutable into the recipe's own source url.
     let recipe = bump::recipe_path(recipe_dir);
-    match std::fs::read_to_string(&recipe) {
+    match bump::read_recipe_text(recipe_dir) {
         Err(e) => lines.push(format!("\nrecipe:    unreadable ({e})")),
         Ok(text) => match bump::plan(&text, &recipe, newest) {
             Err(e) => lines.push(format!("\nbump {newest}: WOULD FAIL: {e}")),
