@@ -37,6 +37,7 @@ pub mod proposal_diff;
 pub mod reap;
 pub mod recipe_fmt;
 pub mod recipe_gen;
+mod recipe_source;
 pub mod recipe_lint;
 pub mod reconcile;
 pub mod rust_lock;

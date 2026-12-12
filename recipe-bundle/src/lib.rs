@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 /// bundle is exactly the recipe. `patches/` is walked recursively.
 const TOP_LEVEL_FILES: &[&str] = &["recipe.toml", "overrides.lua"];
 const PATCHES_DIR: &str = "patches";
+const SPK_DIR: &str = "spk";
 
 /// What a bundled entry is. `exec` and symlinks matter only for in-tree
 /// source trees: `autobuilder_core::intree_content_digest` folds the exec
@@ -39,19 +40,30 @@ enum Content {
 /// Collects the known recipe files, everything under `patches/`, and every
 /// in-tree `[[source]] path =` directory the recipe declares, sorts by
 /// in-archive path, and writes each with a fully-zeroed header.
-/// `recipe.toml` is required; a tree without it is not a recipe.
+/// `recipe.toml` is required, or, for a Debian-shaped recipe (SPK-DIR.md), the
+/// `spk/` directory: a tree with neither is not a recipe. An `spk/` recipe
+/// bundles every file under `spk/` (control, changelog, copyright, sources,
+/// rules, patches) plus `overrides.lua`, so the bundle address covers the whole
+/// tree including the changelog.
 pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
     let recipe_toml = dir.join("recipe.toml");
-    if !recipe_toml.is_file() {
+    let spk = dir.join(SPK_DIR);
+    let is_spk = !recipe_toml.is_file() && spk.is_dir();
+    if !recipe_toml.is_file() && !is_spk {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("{}: no recipe.toml", dir.display()),
+            format!("{}: no recipe.toml or spk/", dir.display()),
         ));
     }
 
     // (archive path, content), sorted by archive path.
     let mut entries: Vec<(String, Content)> = Vec::new();
-    for name in TOP_LEVEL_FILES {
+    let top_level: &[&str] = if is_spk { &["overrides.lua"] } else { TOP_LEVEL_FILES };
+    if is_spk {
+        refuse_symlinked_root(&spk)?;
+        collect_files(&spk, SPK_DIR, false, &mut entries)?;
+    }
+    for name in top_level {
         let p = dir.join(name);
         match std::fs::symlink_metadata(&p) {
             Ok(m) if m.file_type().is_symlink() => return Err(recipe_symlink(&p)),
@@ -68,7 +80,7 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
     if patches.is_dir() {
         collect_files(&patches, PATCHES_DIR, false, &mut entries)?;
     }
-    for rel in intree_source_paths(&recipe_toml)? {
+    for rel in intree_source_paths(dir, is_spk)? {
         let abs = dir.join(&rel);
         refuse_symlinked_root(&abs)?;
         if !abs.is_dir() {
@@ -130,14 +142,17 @@ pub fn create(dir: &Path) -> io::Result<Vec<u8>> {
 /// in to learn four strings would invert that. The only field that decides
 /// what goes in the tar is `path`, and its validation here matches
 /// `build_sources`: safe-relative, and the target must be a directory.
-fn intree_source_paths(recipe_toml: &Path) -> io::Result<Vec<String>> {
-    let text = std::fs::read_to_string(recipe_toml)?;
-    let doc: toml::Value = text.parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: {e}", recipe_toml.display()),
-        )
-    })?;
+fn intree_source_paths(dir: &Path, is_spk: bool) -> io::Result<Vec<String>> {
+    let recipe_toml = dir.join(if is_spk { SPK_DIR } else { "recipe.toml" });
+    let doc: toml::Value = if is_spk {
+        toml::Value::Table(spk_dir::read(&recipe_toml).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", recipe_toml.display()))
+        })?)
+    } else {
+        std::fs::read_to_string(&recipe_toml)?.parse().map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", recipe_toml.display()))
+        })?
+    };
     let Some(sources) = doc.get("source").and_then(|s| s.as_array()) else {
         return Ok(Vec::new());
     };
@@ -423,6 +438,57 @@ mod tests {
         }
         // Re-bundling the unpacked tree reproduces the same address.
         assert_eq!(create(src.path()).unwrap(), create(dest.path()).unwrap());
+    }
+
+    fn spk_sample(dir: &Path) {
+        let doc: toml::Table = "[recipe]\nname = \"bash\"\nversion = \"5.3\"\nrelease = 13\nlicense_hint = \"GPL-3.0-or-later\"\n\n[[patch]]\nfile = \"0001-fix.patch\"\n"
+            .parse()
+            .unwrap();
+        write(dir, "patches/0001-fix.patch", b"--- a\n+++ b\n");
+        let opts = spk_dir::WriteOptions {
+            maintainer: "Smech <smech@smech.xyz>".into(),
+            timestamp: 951_782_400,
+            distribution: "rolling".into(),
+            changelog_message: "Initial.".into(),
+        };
+        spk_dir::write(&doc, dir, &dir.join("spk"), &opts).unwrap();
+        // The patch lives inside spk/ now; the loose copy is not part of the recipe.
+        std::fs::remove_dir_all(dir.join("patches")).unwrap();
+        write(dir, "overrides.lua", b"-- hook\n");
+    }
+
+    #[test]
+    fn an_spk_recipe_is_bundled_with_its_whole_spk_tree() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        spk_sample(a.path());
+        spk_sample(b.path());
+        assert_eq!(address(a.path()).unwrap(), address(b.path()).unwrap());
+
+        let bytes = create(a.path()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        unpack(&bytes, dest.path()).unwrap();
+        for rel in ["spk/control", "spk/changelog", "spk/copyright", "spk/patches/series", "spk/patches/0001-fix.patch", "overrides.lua"] {
+            assert_eq!(
+                std::fs::read(a.path().join(rel)).unwrap(),
+                std::fs::read(dest.path().join(rel)).unwrap(),
+                "{rel}"
+            );
+        }
+        assert!(!dest.path().join("recipe.toml").exists());
+        assert_eq!(address(a.path()).unwrap(), address(dest.path()).unwrap());
+    }
+
+    #[test]
+    fn a_changelog_edit_changes_the_address_of_an_spk_recipe() {
+        let d = tempfile::tempdir().unwrap();
+        spk_sample(d.path());
+        let before = address(d.path()).unwrap();
+        let log = d.path().join("spk/changelog");
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str("\n");
+        std::fs::write(&log, text).unwrap();
+        assert_ne!(address(d.path()).unwrap(), before);
     }
 
     #[test]

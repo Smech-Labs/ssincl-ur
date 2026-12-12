@@ -1390,7 +1390,7 @@ fn member_drift(journal: &Journal, target: &Target) -> Result<Option<String>, Er
 /// The `license_scans` key shared by the gate and the scan; a path source's content digest makes
 /// an in-tree edit go stale like a version bump.
 pub fn source_sha_set(recipe_toml: &Path) -> Result<String, Error> {
-    let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
+    let text = crate::recipe_source::read_text(recipe_toml).map_err(io_err("read recipe", recipe_toml))?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", recipe_toml.display()),
@@ -1417,7 +1417,7 @@ pub fn remote_sources(recipe_toml: &Path) -> Result<Vec<(String, String)>, Error
 
 /// Every `[[source]]` carrying a sha256 as `(name, url, sha256)`; `url` is None for a `path =` source.
 pub(crate) fn sources_with_url(recipe_toml: &Path) -> Result<Vec<(String, Option<String>, String)>, Error> {
-    let text = fs::read_to_string(recipe_toml).map_err(io_err("read recipe.toml", recipe_toml))?;
+    let text = crate::recipe_source::read_text(recipe_toml).map_err(io_err("read recipe", recipe_toml))?;
     let doc: toml::Value = toml::from_str(&text).map_err(|e| Error::ConfigInvalid {
         field: "recipe.toml",
         reason: format!("parse {}: {e}", recipe_toml.display()),

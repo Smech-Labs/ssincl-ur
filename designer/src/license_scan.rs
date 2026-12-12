@@ -96,7 +96,7 @@ pub fn verdict(outcome: &ScanRunOutcome) -> (LicenseScanStatus, Option<String>) 
 /// whether it carries a `[license_scan]` block, and its `license_hint`.
 fn recipe_inputs(recipe_dir: &Path) -> Result<(toml::Value, bool, Option<String>), Error> {
     let recipe_toml = recipe_dir.join("recipe.toml");
-    let text = std::fs::read_to_string(&recipe_toml)?;
+    let text = crate::recipe_source::read_text(&recipe_toml)?;
     let doc: toml::Value = toml::from_str(&text)
         .map_err(|e| Error::LicenseScan(format!("parse {}: {e}", recipe_toml.display())))?;
     let recipe_has_policy = doc.get("license_scan").is_some();

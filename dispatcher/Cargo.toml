@@ -19,6 +19,7 @@ version-stamp = { package = "smech-version-stamp", path = "../version-stamp" }
 autobuilder-api = { package = "smech-autobuild-api", path = "../autobuilder-api" }
 autobuilder-deps = { package = "smech-autobuild-deps", path = "../autobuilder-deps" }
 autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
 net-proxy = { package = "smech-net-proxy", path = "../net-proxy" }
 pkg-build = { package = "smech-pkg-build", path = "../pkg-build" }
 dispatch-token = { package = "smech-dispatch-token", path = "../dispatch-token" }

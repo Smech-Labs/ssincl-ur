@@ -3463,6 +3463,7 @@ dependencies = [
  "smech-repo-search",
  "smech-repo-server",
  "smech-repo-tuf",
+ "smech-spk-dir",
  "smech-system-tls",
  "smech-uds-http",
  "smech-uds-http-testserver",
@@ -3878,6 +3879,7 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "sha2",
+ "smech-spk-dir",
  "tar",
  "tempfile",
  "toml",

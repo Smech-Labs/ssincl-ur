@@ -3554,16 +3554,27 @@ async fn get_registry_recipe(
                 format!("recipe {recipe} in registry {name}"),
             ));
         }
-        let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
+        let (recipe_toml, parsed) = if is_spk_recipe(&recipe_dir) {
+            load_recipe(&recipe_dir).map_err(|reason| {
+                ApiErr::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    ERR_INTERNAL,
+                    format!("spk/ in {}: {reason}", recipe_dir.display()),
+                )
+            })?
+        } else {
+            let recipe_toml = read_required(&recipe_dir.join("recipe.toml"))?;
+            let parsed = parse_recipe_canonical(&recipe_toml, &recipe_dir).map_err(|reason| {
+                ApiErr::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    ERR_INTERNAL,
+                    format!("recipe.toml in {}: {reason}", recipe_dir.display()),
+                )
+            })?;
+            (recipe_toml, parsed)
+        };
         let patches = read_patch_filenames(&recipe_toml);
         let files = read_recipe_files(&recipe_dir);
-        let parsed = parse_recipe_canonical(&recipe_toml, &recipe_dir).map_err(|reason| {
-            ApiErr::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERR_INTERNAL,
-                format!("recipe.toml in {}: {reason}", recipe_dir.display()),
-            )
-        })?;
         Ok(RecipeDetail {
             name: RecipeName::from(parsed.recipe.name.as_str()),
             version: parsed.recipe.version,
@@ -3751,10 +3762,32 @@ fn recipe_dirs(local_path: &std::path::Path) -> Vec<(String, std::path::PathBuf)
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .filter(|(_, dir)| dir.join("recipe.toml").is_file())
+        .filter(|(_, dir)| dir.join("recipe.toml").is_file() || is_spk_recipe(dir))
         .collect();
     out.sort();
     out
+}
+
+/// A Debian-shaped recipe (SPK-DIR.md): an `spk/` directory and no `recipe.toml`.
+fn is_spk_recipe(dir: &std::path::Path) -> bool {
+    dir.join("spk").join("control").is_file() && !dir.join("recipe.toml").exists()
+}
+
+/// A recipe's document as `recipe.toml` text plus its parsed form, from
+/// `recipe.toml` or from `spk/` (read into the same document and printed as
+/// TOML, so the API keeps showing one shape).
+fn load_recipe(dir: &std::path::Path) -> Result<(String, autobuilder_core::RecipeToml), String> {
+    if !is_spk_recipe(dir) {
+        let text = std::fs::read_to_string(dir.join("recipe.toml"))
+            .map_err(|e| format!("read recipe.toml: {e}"))?;
+        let parsed = parse_recipe_canonical(&text, dir)?;
+        return Ok((text, parsed));
+    }
+    let spk = dir.join("spk");
+    let doc = spk_dir::read(&spk).map_err(|e| format!("read {}: {e}", spk.display()))?;
+    let text = toml::to_string(&doc).map_err(|e| format!("render {}: {e}", spk.display()))?;
+    let parsed = autobuilder_core::parse_recipe(dir).map_err(|e| e.to_string())?;
+    Ok((text, parsed))
 }
 
 /// Cheap recipe count for the registries list, without the full parse:
@@ -3766,12 +3799,7 @@ fn count_registry_recipes(local_path: &std::path::Path) -> u32 {
 fn scan_registry_recipes(local_path: &std::path::Path) -> RecipeListing {
     let mut out = RecipeListing { recipes: Vec::new(), problems: Vec::new() };
     for (dir_name, dir) in recipe_dirs(local_path) {
-        let parsed = std::fs::read_to_string(dir.join("recipe.toml"))
-            .map_err(|e| format!("read recipe.toml: {e}"))
-            .and_then(|content| {
-                parse_recipe_canonical(&content, &dir).map(|p| (p, content))
-            });
-        let (parsed, content) = match parsed {
+        let (parsed, content) = match load_recipe(&dir).map(|(text, p)| (p, text)) {
             Ok(v) => v,
             Err(error) => {
                 out.problems.push(RecipeProblem { recipe: dir_name, error });

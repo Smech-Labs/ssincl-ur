@@ -1926,9 +1926,7 @@ impl Runner {
             // A closure promotes into one registry, so a consumer that lives in
             // another cannot be seeded here; the soname-drop promotion gate
             // holds the provider until it is rebuilt there.
-            let Some(src) = src
-                .join("recipe.toml")
-                .is_file()
+            let Some(src) = crate::recipe_source::has_recipe(&src)
                 .then(|| std::fs::canonicalize(&src).ok())
                 .flatten()
             else {
@@ -2043,7 +2041,7 @@ impl Runner {
             .registry_set()
             .recipe_root_for(registry.as_deref())?
             .recipe_dir(&target.name);
-        if dir.join("recipe.toml").is_file() {
+        if crate::recipe_source::has_recipe(&dir) {
             std::fs::canonicalize(&dir).ok()
         } else {
             None
@@ -2088,7 +2086,7 @@ impl Runner {
             return Ok(());
         };
         let recipe_toml = recipe_path.join("recipe.toml");
-        if !recipe_toml.is_file() {
+        if !crate::recipe_source::has_recipe(recipe_path) {
             return Ok(());
         }
         let sha_set = crate::promote::source_sha_set(&recipe_toml)?;
@@ -2208,7 +2206,7 @@ impl Runner {
             return Ok(());
         };
         let recipe_toml = recipe_path.join("recipe.toml");
-        if !recipe_toml.is_file() {
+        if !crate::recipe_source::has_recipe(recipe_path) {
             return Ok(());
         }
         // Patch-aware: the scan reads the patch series too, so editing

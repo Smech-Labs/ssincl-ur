@@ -6585,3 +6585,61 @@ async fn every_scoped_route_refuses_a_token_scoped_elsewhere() {
         );
     }
 }
+
+/// Write `name` into the fixture registry as a Debian-shaped recipe (spk/ only).
+fn write_spk_recipe(fx: &Fixture, name: &str, patch: bool) {
+    let dir = fx._tmp.path().join("registry").join("recipes").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let mut body = format!(
+        "[recipe]\nname = \"{name}\"\nversion = \"2.0\"\nrelease = 3\nlicense_hint = \"MIT\"\n\n[[source]]\nname = \"main\"\nurl = \"https://example.invalid/{name}.tar.gz\"\nsha256 = \"{SHA}\"\nunpack_to = \".\"\n"
+    );
+    if patch {
+        body.push_str("\n[[patch]]\nfile = \"0001-fix.patch\"\n");
+        write(&dir.join("patches/0001-fix.patch"), "--- a\n+++ b\n");
+    }
+    let table: toml::Table = body.parse().unwrap();
+    let opts = spk_dir::WriteOptions {
+        maintainer: "Smech <smech@smech.xyz>".into(),
+        timestamp: 951_782_400,
+        distribution: "rolling".into(),
+        changelog_message: "Initial.".into(),
+    };
+    spk_dir::write(&table, &dir, &dir.join("spk"), &opts).unwrap();
+    // The patch now lives inside spk/; drop the loose copy.
+    let _ = fs::remove_dir_all(dir.join("patches"));
+}
+
+#[tokio::test]
+async fn the_registry_lists_and_shows_a_debian_shaped_recipe() {
+    let fx = build_fixture();
+    write_spk_recipe(&fx, "dsp", true);
+    let (name, value) = auth_header(Role::Viewer);
+
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes")
+        .header(&name, &value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router.clone(), req).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(v["problems"].as_array().unwrap().is_empty(), "{v}");
+    let recipes: Vec<RecipeSummary> = serde_json::from_value(v["recipes"].clone()).unwrap();
+    let dsp = recipes.iter().find(|r| r.name == RecipeName::from("dsp")).expect("dsp listed");
+    assert_eq!((dsp.version.as_str(), dsp.release), ("2.0", 3));
+    assert!(dsp.has_patches);
+
+    let req = Request::builder()
+        .uri("/api/v1/registries/test/recipes/dsp")
+        .header(name, value)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(fx.router, req).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let detail: RecipeDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail.name, RecipeName::from("dsp"));
+    assert!(detail.recipe_toml.contains("https://example.invalid/dsp.tar.gz"));
+    assert_eq!(detail.patches, ["0001-fix.patch"]);
+    let names: Vec<&str> = detail.files.iter().map(|f| f.name.as_str()).collect();
+    assert!(names.contains(&"spk/changelog") && names.contains(&"spk/control"), "{names:?}");
+}
