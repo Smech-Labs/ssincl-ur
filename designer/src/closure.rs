@@ -1280,10 +1280,10 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
     /// registry but get NO dir.
     fn make_registry_tree(root: &Path, recipes: &[(&str, &[&str])], extra_unbacked: &[&str]) -> PathBuf {
         let tree = root.join("recipes/dev");
-        std::fs::create_dir_all(tree.join("recipes")).unwrap();
+        std::fs::create_dir_all(tree.join("rolling")).unwrap();
         let mut reg = String::from("[registry]\nname = \"t\"\n");
         for (name, needed) in recipes {
-            let dir = tree.join("recipes").join(name);
+            let dir = tree.join("rolling").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let mut body = format!("[recipe]\nname = \"{name}\"\nversion = \"1\"\nrelease = 1\n");
             if !needed.is_empty() {
@@ -1308,7 +1308,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
     fn make_canonical(root: &Path, recipes: &[(&str, i64)]) -> PathBuf {
         let canon = root.join("canonical");
         for (name, release) in recipes {
-            let dir = canon.join("recipes").join(name);
+            let dir = canon.join("rolling").join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("recipe.toml"),
@@ -1475,7 +1475,7 @@ upstream = "https://download.gnome.org/mutter.tar.xz"
         assert_eq!(by_name("acl"), 5, "acl should bump past canonical release 4");
         assert_eq!(by_name("attr"), 1, "attr is new -> release 1");
         // The source tree is never mutated.
-        assert_eq!(release_of(&tree.join("recipes/acl")), 1);
+        assert_eq!(release_of(&tree.join("rolling/acl")), 1);
     }
 
     #[test]
