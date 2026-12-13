@@ -479,6 +479,41 @@ struct RawSource {
     /// Relative path in the source root to unpack into (default ".").
     #[serde(default)]
     unpack_to: Option<String>,
+    /// No pin: follow the newest upstream release, resolved when the build runs.
+    /// Exclusive with `url`/`sha256`/`path`; see `rolling.rs`.
+    #[serde(default)]
+    rolling: Option<RawRolling>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawRolling {
+    /// Index pages to read, in order; each result is available as {1}, {2}, ... to later steps and to `url`.
+    steps: Vec<RawRollingStep>,
+    /// Download URL template; {version} is the last step's result.
+    url: String,
+    /// A pin: one version per step, used instead of asking the index pages.
+    #[serde(default)]
+    pin: Option<Vec<String>>,
+    /// With a pin: the sha256 the download must have.
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawRollingStep {
+    /// Index page (http/https), may use {1}.. from earlier steps.
+    index: String,
+    /// Text before the version in an entry, e.g. "kio-".
+    #[serde(default)]
+    prefix: String,
+    /// Text after the version in an entry, e.g. ".tar.xz" or "/".
+    #[serde(default)]
+    suffix: String,
+    /// The version must start with this, e.g. "{1}.".
+    #[serde(default)]
+    starts_with: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1082,6 +1117,14 @@ fn build_sources(raws: Vec<RawSource>, recipe_root: &Path) -> Result<SourcesToml
             }
             None => PathBuf::from("."),
         };
+        if let Some(r) = s.rolling {
+            if s.path.is_some() || s.url.is_some() || s.sha256.is_some() {
+                return Err(Error::SourcesLocAmbiguous { name });
+            }
+            let spec = build_rolling(&name, r)?;
+            sources.push(Source { name, sha256: String::new(), unpack_to, origin: SourceOrigin::Rolling { spec } });
+            continue;
+        }
         let (sha256, origin) = match (s.path, s.url, s.sha256) {
             (Some(p), None, None) => {
                 if !is_safe_relative(&p) {
@@ -1367,6 +1410,98 @@ exclude = ["  "]
             ),
         );
         assert!(matches!(parse_recipe(&root), Err(Error::PackageExcludeEmpty)));
+    }
+
+    fn rolling_recipe(source_body: &str) -> String {
+        format!(
+            "[recipe]\nname = \"kio\"\nversion = \"rolling\"\nrelease = 1\nlicense_hint = \"LGPL-2.1-or-later\"\n\n[[source]]\nname = \"main\"\n{source_body}"
+        )
+    }
+
+    const ROLLING_OK: &str = r#"[source.rolling]
+steps = [
+  { index = "https://download.kde.org/stable/frameworks/", suffix = "/" },
+  { index = "https://download.kde.org/stable/frameworks/{1}/", prefix = "kio-", suffix = ".tar.xz" },
+]
+url = "https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz"
+"#;
+
+    #[test]
+    fn a_rolling_source_parses_with_no_pin() {
+        let (_td, root) = minimal_recipe_dir();
+        write(&root.join("recipe.toml"), &rolling_recipe(ROLLING_OK));
+        let r = parse_recipe(&root).expect("rolling recipe parses");
+        let s = &r.sources.sources[0];
+        assert_eq!(s.sha256, "", "a rolling source has no pin until it is resolved");
+        match &s.origin {
+            SourceOrigin::Rolling { spec } => {
+                assert_eq!(spec.steps.len(), 2);
+                assert_eq!(spec.steps[1].prefix, "kio-");
+                assert!(spec.url.ends_with("kio-{2}.tar.xz"));
+            }
+            other => panic!("expected Rolling, got {other:?}"),
+        }
+        assert_eq!(s.remote_url(), None);
+    }
+
+    #[test]
+    fn a_rolling_source_cannot_also_carry_a_pin_or_a_url() {
+        for extra in [
+            format!("sha256 = \"{SHA}\"\n"),
+            "url = \"https://x/x.tar.gz\"\n".to_string(),
+        ] {
+            let (_td, root) = minimal_recipe_dir();
+            write(&root.join("recipe.toml"), &rolling_recipe(&format!("{extra}{ROLLING_OK}")));
+            assert!(matches!(parse_recipe(&root), Err(Error::SourcesLocAmbiguous { .. })), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_rolling_source_can_be_pinned_and_verified() {
+        let sha = "a".repeat(64);
+        let body = format!("{ROLLING_OK}pin = [\"6.20\", \"6.20.0\"]\nsha256 = \"{sha}\"\n");
+        let (_td, root) = minimal_recipe_dir();
+        write(&root.join("recipe.toml"), &rolling_recipe(&body));
+        let r = parse_recipe(&root).expect("pinned rolling recipe parses");
+        match &r.sources.sources[0].origin {
+            SourceOrigin::Rolling { spec } => {
+                assert_eq!(spec.pin.as_deref(), Some(&["6.20".to_string(), "6.20.0".to_string()][..]));
+                assert_eq!(spec.sha256.as_deref(), Some(sha.as_str()));
+            }
+            other => panic!("expected Rolling, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_bad_pin_is_rejected() {
+        let cases = [
+            ("wrong length", "pin = [\"6.20\"]\n"),
+            ("not a version", "pin = [\"6.20\", \"latest\"]\n"),
+            ("sha256 without a pin", "sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"),
+            ("bad sha256", "pin = [\"6.20\", \"6.20.0\"]\nsha256 = \"xyz\"\n"),
+        ];
+        for (why, extra) in cases {
+            let (_td, root) = minimal_recipe_dir();
+            write(&root.join("recipe.toml"), &rolling_recipe(&format!("{ROLLING_OK}{extra}")));
+            assert!(matches!(parse_recipe(&root), Err(Error::SourcesRollingInvalid { .. })), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_bad_rolling_spec_is_rejected() {
+        let cases = [
+            ("no steps", "[source.rolling]\nsteps = []\nurl = \"https://x/{version}.tar.xz\"\n"),
+            ("index not http", "[source.rolling]\nsteps = [{ index = \"ftp://x/\", suffix = \"/\" }]\nurl = \"https://x/{1}.tar.xz\"\n"),
+            ("matches every link", "[source.rolling]\nsteps = [{ index = \"https://x/\" }]\nurl = \"https://x/{1}.tar.xz\"\n"),
+            ("step uses its own result", "[source.rolling]\nsteps = [{ index = \"https://x/{1}/\", suffix = \"/\" }]\nurl = \"https://x/{1}.tar.xz\"\n"),
+            ("url uses a missing step", "[source.rolling]\nsteps = [{ index = \"https://x/\", suffix = \"/\" }]\nurl = \"https://x/{2}.tar.xz\"\n"),
+            ("url is not http", "[source.rolling]\nsteps = [{ index = \"https://x/\", suffix = \"/\" }]\nurl = \"file:///{1}.tar.xz\"\n"),
+        ];
+        for (why, body) in cases {
+            let (_td, root) = minimal_recipe_dir();
+            write(&root.join("recipe.toml"), &rolling_recipe(body));
+            assert!(matches!(parse_recipe(&root), Err(Error::SourcesRollingInvalid { .. })), "{why}");
+        }
     }
 
     #[test]
@@ -3782,4 +3917,63 @@ path = "source"
     fn json(s: impl serde::Serialize) -> serde_json::Value {
         serde_json::to_value(s).unwrap()
     }
+}
+
+/// Validate a `[source.rolling]` table: 1-4 steps, http(s) index pages, and a URL template that
+/// only refers to steps that exist.
+fn build_rolling(name: &str, r: RawRolling) -> Result<crate::rolling::RollingSpec, Error> {
+    let bad = |reason: &str| Error::SourcesRollingInvalid { name: name.to_string(), reason: reason.to_string() };
+    if r.steps.is_empty() || r.steps.len() > 4 {
+        return Err(bad("needs 1 to 4 steps"));
+    }
+    let n = r.steps.len();
+    let refs_ok = |t: &str, upto: usize| {
+        let mut rest = t;
+        while let Some(i) = rest.find('{') {
+            let Some(j) = rest[i..].find('}') else { return false };
+            let key = &rest[i + 1..i + j];
+            let ok = key == "version" && upto == n || key.parse::<usize>().is_ok_and(|k| k >= 1 && k <= upto);
+            if !ok {
+                return false;
+            }
+            rest = &rest[i + j + 1..];
+        }
+        true
+    };
+    let mut steps = Vec::with_capacity(n);
+    for (i, s) in r.steps.into_iter().enumerate() {
+        if !s.index.starts_with("https://") && !s.index.starts_with("http://") {
+            return Err(bad("an index page must be an http(s) URL"));
+        }
+        if !refs_ok(&s.index, i) || !refs_ok(&s.starts_with, i) {
+            return Err(bad("a step may only use {1}.. from the steps before it"));
+        }
+        if s.prefix.is_empty() && s.suffix.is_empty() && s.starts_with.is_empty() {
+            return Err(bad("a step needs a prefix, suffix or starts_with, or it matches every link"));
+        }
+        steps.push(crate::rolling::RollingStep {
+            index: s.index,
+            prefix: s.prefix,
+            suffix: s.suffix,
+            starts_with: s.starts_with,
+        });
+    }
+    if !(r.url.starts_with("https://") || r.url.starts_with("http://")) || !refs_ok(&r.url, n) {
+        return Err(bad("url must be an http(s) template using only {1}..{n} or {version}"));
+    }
+    if let Some(pin) = &r.pin {
+        let version = |v: &str| !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if pin.len() != n || !pin.iter().all(|v| version(v)) {
+            return Err(bad("pin needs exactly one version (dot-separated numbers) per step"));
+        }
+    }
+    if let Some(sha) = &r.sha256 {
+        if r.pin.is_none() {
+            return Err(bad("sha256 is only allowed together with a pin"));
+        }
+        if !is_sha256_hex(sha) {
+            return Err(bad("sha256 must be 64 lowercase hex characters"));
+        }
+    }
+    Ok(crate::rolling::RollingSpec { steps, url: r.url, pin: r.pin, sha256: r.sha256 })
 }

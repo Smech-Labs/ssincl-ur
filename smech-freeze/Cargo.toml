@@ -1,0 +1,24 @@
+[package]
+name = "smech-freeze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "smech-freeze: cut a stable snapshot by writing pins into rolling recipes (and thaw them again), keeping comments and key order."
+
+[lib]
+name = "smech_freeze"
+
+[[bin]]
+name = "smech-freeze"
+path = "src/main.rs"
+
+[dependencies]
+autobuilder-core = { package = "smech-autobuild-core", path = "../autobuilder-core" }
+toml_edit = "0.22"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }

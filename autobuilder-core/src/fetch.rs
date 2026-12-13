@@ -109,7 +109,8 @@ fn fetch_with(
 
     let url = match &source.origin {
         SourceOrigin::Remote { url } => url,
-        SourceOrigin::InTree { .. } => {
+        SourceOrigin::InTree { .. } | SourceOrigin::Rolling { .. } => {
+            // A rolling source has no pin yet: `rolling::resolve_and_fetch` turns it into one first.
             return Err(Error::SourcesLocIncomplete {
                 name: source.name.clone(),
             });
@@ -196,7 +197,7 @@ fn declared_len_exceeds(content_length: Option<&str>, max: u64) -> bool {
         .is_some_and(|len| len > max)
 }
 
-fn download_to(url: &str, dest: &Path, max: u64, read_timeout: Duration) -> Result<(), Error> {
+pub(crate) fn download_to(url: &str, dest: &Path, max: u64, read_timeout: Duration) -> Result<(), Error> {
     let fetch_http = |message: String| Error::FetchHttp {
         url: url.to_string(),
         message,

@@ -76,6 +76,12 @@ pub enum Error {
     #[error("recipe.toml: [[source]] {name:?} sha256 must be 64 lowercase hex characters")]
     SourcesShaInvalid { name: String },
 
+    #[error("recipe.toml: [[source]] {name:?} has an invalid rolling spec: {reason}")]
+    SourcesRollingInvalid { name: String, reason: String },
+
+    #[error("rolling source: cannot resolve the newest release from {url}: {reason}")]
+    RollingUnresolved { url: String, reason: String },
+
     #[error(
         "recipe.toml: [[source]] {name:?} unpack_to {path:?} must be a relative path with no parent components"
     )]

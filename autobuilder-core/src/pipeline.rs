@@ -206,6 +206,28 @@ fn materialize_and_select<'p>(
                         .unwrap_or_default()
                 );
             }
+            SourceOrigin::Rolling { .. } => {
+                let (pinned, archive, caps) = crate::rolling::resolve_and_fetch(source, &config.cache_root)?;
+                let version = caps.last().cloned().unwrap_or_default();
+                let prefix = unpack(&archive, &dest)?;
+                eprintln!(
+                    "  + {} (rolling, newest {}) {} sha256={} -> {}{}",
+                    pinned.name,
+                    version,
+                    pinned.remote_url().unwrap_or_default(),
+                    pinned.sha256,
+                    dest.display(),
+                    prefix
+                        .as_deref()
+                        .map(|p| format!(" (stripped prefix {p}/)"))
+                        .unwrap_or_default()
+                );
+                eprintln!(
+                    "    to pin this release: pin = [{}], sha256 = \"{}\"",
+                    caps.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", "),
+                    pinned.sha256
+                );
+            }
             SourceOrigin::InTree { path } => {
                 let src_dir = tree.root.join(path);
                 copy_tree(&src_dir, &dest)?;

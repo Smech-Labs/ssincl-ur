@@ -6,6 +6,7 @@ members = [
     "smech-changelog",
     "smechlint",
     "spkg-buildpackage",
+    "smech-freeze",
     "autobuilder-api",
     "autobuilder-classify",
     "autobuilder-core",
