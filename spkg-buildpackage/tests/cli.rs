@@ -59,3 +59,17 @@ fn the_builds_exit_code_is_passed_on_and_usage_errors_are_64() {
     assert_eq!(run(&pkg, &[d.path().to_str().unwrap()]).status.code(), Some(64), "no --out");
     assert_eq!(run(&pkg, &[]).status.code(), Some(64), "no dir");
 }
+
+#[test]
+fn stable_refuses_an_unpinned_rolling_source() {
+    let d = tempfile::tempdir().unwrap();
+    let doc: toml::Table = "[recipe]\nname = \"kio\"\nversion = \"rolling\"\nrelease = 1\nlicense_hint = \"LGPL-2.1-only\"\n\n[[source]]\nname = \"kio\"\nunpack_to = \".\"\n\n[source.rolling]\nsteps = [{ index = \"https://download.kde.org/stable/frameworks/\", suffix = \"/\" }]\nurl = \"https://download.kde.org/stable/frameworks/{1}/kio-{1}.tar.xz\"\n".parse().unwrap();
+    let opts = WriteOptions { maintainer: "Smech <smech@smech.xyz>".into(), timestamp: 0, distribution: "rolling".into(), changelog_message: "Initial.".into() };
+    write(&doc, d.path(), &d.path().join("spk"), &opts).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let pkg = fake_pkg(bin.path(), 0);
+    assert!(run(&pkg, &[d.path().to_str().unwrap(), "--out", "/r"]).status.success(), "rolling builds by default");
+    let o = run(&pkg, &["--stable", d.path().to_str().unwrap(), "--out", "/r"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("E013"));
+}

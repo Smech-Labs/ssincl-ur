@@ -282,3 +282,78 @@ fn update_removes_files_the_document_no_longer_needs() {
     assert!(!spk.join("patches").exists() && !spk.join("sources").exists());
     assert_eq!(read(&spk).unwrap(), doc);
 }
+
+const ROLLING: &str = r#"[recipe]
+name = "kio"
+version = "rolling"
+release = 1
+license_hint = "NOASSERTION"
+
+[[source]]
+name = "kio"
+unpack_to = "."
+
+[source.rolling]
+steps = [
+  { index = "https://download.kde.org/stable/frameworks/", suffix = "/" },
+  { index = "https://download.kde.org/stable/frameworks/{1}/", prefix = "kio-", suffix = ".tar.xz", starts_with = "{1}." },
+]
+url = "https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz"
+"#;
+
+#[test]
+fn rolling_source_round_trips_and_looks_like_debian() {
+    let (d, doc) = recipe_root(ROLLING);
+    let spk = d.path().join("spk");
+    write(&doc, d.path(), &spk, &opts()).unwrap();
+    let text = std::fs::read_to_string(spk.join("sources")).unwrap();
+    assert!(text.contains("Rolling-Steps:\n https://download.kde.org/stable/frameworks/ suffix=/\n"), "{text}");
+    assert!(text.contains(" prefix=kio- suffix=.tar.xz starts-with={1}.\n"), "{text}");
+    assert!(text.contains("Rolling-Url: https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz\n"));
+    assert!(!text.contains("Pin:") && !text.contains("Sha256:"));
+    assert_eq!(read(&spk).unwrap(), doc);
+}
+
+#[test]
+fn pinned_rolling_source_round_trips() {
+    let sha = "df4ec29950f29a76eac6fbe0f814c48d2cef7d3fdb905002a4a883dd761ce93c";
+    let pinned = ROLLING.replace(
+        "url = \"https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz\"\n",
+        &format!("url = \"https://download.kde.org/stable/frameworks/{{1}}/kio-{{2}}.tar.xz\"\npin = [\"6.20\", \"6.20.0\"]\nsha256 = \"{sha}\"\n"),
+    );
+    let (d, doc) = recipe_root(&pinned);
+    let spk = d.path().join("spk");
+    write(&doc, d.path(), &spk, &opts()).unwrap();
+    let text = std::fs::read_to_string(spk.join("sources")).unwrap();
+    assert!(text.contains("Pin: 6.20 6.20.0\n"), "{text}");
+    assert!(text.contains(&format!("Sha256: {sha}\n")), "{text}");
+    assert_eq!(read(&spk).unwrap(), doc);
+}
+
+#[test]
+fn rolling_source_errors() {
+    // not representable: whitespace in a step value, empty prefix, a url beside rolling
+    for (from, to, why) in [
+        ("prefix = \"kio-\"", "prefix = \"k io\"", "space in prefix"),
+        ("prefix = \"kio-\"", "prefix = \"\"", "empty prefix"),
+        ("unpack_to = \".\"\n", "unpack_to = \".\"\nurl = \"https://x/y\"\n", "url beside rolling"),
+    ] {
+        let (d, doc) = recipe_root(&ROLLING.replacen(from, to, 1));
+        let spk = d.path().join("spk");
+        assert!(matches!(write(&doc, d.path(), &spk, &opts()), Err(Error::Unrepresentable { .. })), "{why}");
+        assert!(!spk.exists(), "{why}: left files behind");
+    }
+    // reader: Rolling-Steps without Rolling-Url, an unknown step option
+    let (d, doc) = recipe_root(ROLLING);
+    let spk = d.path().join("spk");
+    write(&doc, d.path(), &spk, &opts()).unwrap();
+    let good = std::fs::read_to_string(spk.join("sources")).unwrap();
+    for (bad, why) in [
+        (good.replace("Rolling-Url:", "X-Rolling-Url:"), "missing Rolling-Url"),
+        (good.replace("suffix=/", "sufix=/"), "unknown step option"),
+        (good.replace("prefix=kio-", "prefix="), "empty option value"),
+    ] {
+        std::fs::write(spk.join("sources"), &bad).unwrap();
+        assert!(read(&spk).is_err(), "{why}");
+    }
+}

@@ -139,7 +139,7 @@ pub fn read(spk_dir: &Path) -> Result<Table> {
     if let Some(text) = read_text_opt(spk_dir, "sources")? {
         let mut sources = Vec::new();
         for p in deb822::parse(&text, "sources")? {
-            sources.push(Value::Table(read_fields(&p, SOURCE, &[], "sources")?));
+            sources.push(Value::Table(read_source(&p)?));
         }
         if !sources.is_empty() {
             doc.insert("source".into(), Value::Array(sources));
@@ -828,9 +828,127 @@ fn render_sources(doc: &Table) -> Result<Option<String>> {
         let what = format!("[[source]] #{}", i + 1);
         let t = v.as_table().ok_or_else(|| Error::unrep(&what, "not a table"))?;
         w.paragraph();
-        write_fields(&mut w, t, SOURCE, &[], &what)?;
+        match table(t, "rolling")? {
+            None => write_fields(&mut w, t, SOURCE, &[], &what)?,
+            Some(r) => {
+                if ["url", "sha256", "path"].iter().any(|k| t.contains_key(*k)) {
+                    return Err(Error::unrep(&what, "a rolling source has no url, sha256 or path of its own"));
+                }
+                write_fields(&mut w, t, SOURCE, &["rolling"], &what)?;
+                write_rolling(&mut w, r, &format!("{what}.rolling"))?;
+            }
+        }
     }
     Ok((!w.is_empty()).then(|| w.finish()))
+}
+
+/// `spk/sources` fields that describe a rolling source (`[source.rolling]`):
+///
+/// ```text
+/// Rolling-Steps:
+///  https://download.kde.org/stable/frameworks/ suffix=/
+///  https://download.kde.org/stable/frameworks/{1}/ prefix=kio- suffix=.tar.xz
+/// Rolling-Url: https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz
+/// Pin: 6.20 6.20.0
+/// Sha256: <64 hex>
+/// ```
+/// A step is an index URL followed by optional `prefix=`, `suffix=` and `starts-with=` words (no
+/// spaces inside a value). `Pin` and `Sha256` are the stable-distribution form; without them the
+/// source follows upstream.
+const ROLLING_FIELDS: &[&str] = &["Rolling-Steps", "Rolling-Url", "Pin"];
+
+fn read_source(p: &Paragraph) -> Result<Table> {
+    let mut t = read_fields(p, SOURCE, ROLLING_FIELDS, "sources")?;
+    let steps = p.get("Rolling-Steps");
+    let url = p.get("Rolling-Url");
+    let pin = p.get("Pin");
+    if steps.is_none() && url.is_none() && pin.is_none() {
+        return Ok(t);
+    }
+    let line = p.line;
+    let (Some(steps), Some(url)) = (steps, url) else {
+        return Err(Error::syntax("sources", line, "a rolling source needs both Rolling-Steps and Rolling-Url"));
+    };
+    let mut r = Table::new();
+    let mut list = Vec::new();
+    for item in line_items(steps) {
+        let mut words = item.split_whitespace();
+        let mut step = Table::new();
+        step.insert("index".into(), Value::String(words.next().unwrap_or_default().to_string()));
+        for w in words {
+            let (k, v) = w
+                .split_once('=')
+                .filter(|(_, v)| !v.is_empty())
+                .ok_or_else(|| Error::syntax("sources", steps.line, &format!("step option `{w}` is not key=value")))?;
+            let key = match k {
+                "prefix" | "suffix" => k.to_string(),
+                "starts-with" => "starts_with".to_string(),
+                _ => return Err(Error::syntax("sources", steps.line, &format!("unknown step option `{k}`"))),
+            };
+            if step.insert(key, Value::String(v.to_string())).is_some() {
+                return Err(Error::syntax("sources", steps.line, &format!("step option `{k}` given twice")));
+            }
+        }
+        list.push(Value::Table(step));
+    }
+    r.insert("steps".into(), Value::Array(list));
+    no_cont(url, "sources")?;
+    r.insert("url".into(), Value::String(url.first.clone()));
+    if let Some(pin) = pin {
+        no_cont(pin, "sources")?;
+        r.insert("pin".into(), Value::Array(pin.first.split_whitespace().map(|s| Value::String(s.to_string())).collect()));
+    }
+    if let Some(sha) = t.remove("sha256") {
+        r.insert("sha256".into(), sha);
+    }
+    t.insert("rolling".into(), Value::Table(r));
+    Ok(t)
+}
+
+fn write_rolling(w: &mut Writer, r: &Table, what: &str) -> Result<()> {
+    only_keys(r, &["steps", "url", "pin", "sha256"], what)?;
+    let steps = array(r, "steps")?.ok_or_else(|| Error::unrep(what, "no steps"))?;
+    let mut lines = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        let here = format!("{what}.steps #{}", i + 1);
+        let st = s.as_table().ok_or_else(|| Error::unrep(&here, "not a table"))?;
+        only_keys(st, &["index", "prefix", "suffix", "starts_with"], &here)?;
+        let index = string(st, "index", &here)?.ok_or_else(|| Error::unrep(&here, "no index"))?;
+        let mut line = word(&index, &here)?;
+        for (key, name) in [("prefix", "prefix"), ("suffix", "suffix"), ("starts_with", "starts-with")] {
+            if let Some(v) = string(st, key, &here)? {
+                if v.is_empty() {
+                    return Err(Error::unrep(&here, &format!("empty `{key}`; leave it out")));
+                }
+                line.push_str(&format!(" {name}={}", word(&v, &here)?));
+            }
+        }
+        lines.push(line);
+    }
+    w.list("Rolling-Steps", &lines);
+    let url = string(r, "url", what)?.ok_or_else(|| Error::unrep(what, "no url"))?;
+    check_scalar(&url, what)?;
+    w.field("Rolling-Url", &url);
+    if let Some(pin) = array(r, "pin")? {
+        let items = array_strings(pin, &format!("{what}.pin"))?;
+        for p in &items {
+            word(p, &format!("{what}.pin"))?;
+        }
+        w.field("Pin", &items.join(" "));
+    }
+    if let Some(sha) = string(r, "sha256", what)? {
+        check_scalar(&sha, what)?;
+        w.field("Sha256", &sha);
+    }
+    Ok(())
+}
+
+/// A value that must survive being split on whitespace.
+fn word(s: &str, what: &str) -> Result<String> {
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return Err(Error::unrep(what, &format!("`{s}` is empty or contains whitespace")));
+    }
+    Ok(s.to_string())
 }
 
 type PatchFiles = Vec<(String, Vec<u8>)>;

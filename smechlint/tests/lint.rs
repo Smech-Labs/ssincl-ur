@@ -71,3 +71,50 @@ fn finds_packages_in_a_tree() {
     fs::rename(d.path().join("spk"), dst.join("spk")).unwrap();
     assert_eq!(find_packages(root.path()), vec![dst]);
 }
+
+#[test]
+fn a_recipe_named_spk_is_not_mistaken_for_an_spk_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let inner = pkg("", GOOD);
+    // <root>/spk/ is a recipe directory (name `spk`) that holds <root>/spk/spk/ with the real files
+    fs::create_dir_all(root.path().join("spk")).unwrap();
+    fs::rename(inner.path().join("spk"), root.path().join("spk/spk")).unwrap();
+    assert_eq!(find_packages(root.path()), vec![root.path().join("spk")]);
+}
+
+fn rolling(pin: &str) -> String {
+    format!(
+        "[[source]]\nname = \"kio\"\nunpack_to = \".\"\n\n[source.rolling]\nsteps = [\n  {{ index = \"https://download.kde.org/stable/frameworks/\", suffix = \"/\" }},\n  {{ index = \"https://download.kde.org/stable/frameworks/{{1}}/\", prefix = \"kio-\", suffix = \".tar.xz\" }},\n]\nurl = \"https://download.kde.org/stable/frameworks/{{1}}/kio-{{2}}.tar.xz\"\n{pin}"
+    )
+}
+
+#[test]
+fn rolling_sources_follow_upstream_and_a_stable_suite_demands_a_pin() {
+    let d = pkg(&rolling(""), GOOD);
+    let c = codes(d.path());
+    assert!(c.contains(&"I012") && !c.contains(&"E013"), "{c:?}");
+    let stable = smechlint::lint_with(d.path(), &smechlint::Options { stable: true });
+    assert!(stable.iter().any(|x| x.code == "E013" && x.severity == Severity::Error));
+}
+
+#[test]
+fn pinned_rolling_sources_are_checked_for_shape() {
+    let ok = pkg(&rolling(&format!("pin = [\"6.20\", \"6.20.0\"]\nsha256 = \"{SHA}\"\n")), GOOD);
+    let c = codes(ok.path());
+    assert!(!c.iter().any(|x| x.starts_with('E') || x.starts_with('W')), "{c:?}");
+    let stable = smechlint::lint_with(ok.path(), &smechlint::Options { stable: true });
+    assert!(stable.iter().all(|x| x.severity < Severity::Warning), "pinned passes --stable: {stable:?}");
+
+    let no_sha = pkg(&rolling("pin = [\"6.20\", \"6.20.0\"]\n"), GOOD);
+    assert!(codes(no_sha.path()).contains(&"W015"));
+
+    let wrong_len = pkg(&rolling(&format!("pin = [\"6.20\"]\nsha256 = \"{SHA}\"\n")), GOOD);
+    assert!(codes(wrong_len.path()).contains(&"E014"));
+}
+
+#[test]
+fn rolling_urls_get_the_same_scrutiny_as_plain_urls() {
+    let text = rolling("").replace("https://download.kde.org/stable/frameworks/{1}/kio", "http://download.kde.org/stable/frameworks/{1}/kio");
+    let d = pkg(&text, GOOD);
+    assert!(codes(d.path()).contains(&"W004"));
+}

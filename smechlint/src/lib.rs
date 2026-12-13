@@ -87,7 +87,18 @@ fn is_hex64(s: &str) -> bool {
 }
 
 /// Lint one package directory. `dir` holds `spk/`, or is the `spk/` directory itself.
+/// What to check beyond the defaults.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// A stable suite: rolling sources must be pinned (E013).
+    pub stable: bool,
+}
+
 pub fn lint(dir: &Path) -> Vec<Finding> {
+    lint_with(dir, &Options::default())
+}
+
+pub fn lint_with(dir: &Path, opts: &Options) -> Vec<Finding> {
     let spk = if dir.join("spk").is_dir() { dir.join("spk") } else { dir.to_path_buf() };
     let mut out = Vec::new();
     let read = |n: &str| fs::read_to_string(spk.join(n)).ok();
@@ -128,23 +139,57 @@ pub fn lint(dir: &Path) -> Vec<Finding> {
     }
 
     if let Some(sources) = read("sources") {
-        let urls = field_values(&sources, "Url");
-        let shas = field_values(&sources, "Sha256");
-        for u in &urls {
-            if u.starts_with("http://") {
-                out.push(f(Severity::Warning, "W004", "sources", format!("`{u}` is not https")));
+        for para in sources.split("\n\n").filter(|p| !p.trim().is_empty()) {
+            let name = field_values(para, "Name").into_iter().next().unwrap_or_default();
+            let url = field_values(para, "Url").into_iter().next();
+            let rurl = field_values(para, "Rolling-Url").into_iter().next();
+            let steps = field_values(para, "Rolling-Steps").into_iter().next();
+            let pin = field_values(para, "Pin").into_iter().next();
+            let sha = field_values(para, "Sha256").into_iter().next();
+
+            // every URL the source can download from or index
+            let mut urls: Vec<String> = url.iter().chain(rurl.iter()).cloned().collect();
+            for p in para.lines().filter(|l| l.starts_with(' ') && l.contains("://")) {
+                if let Some(u) = p.split_whitespace().next() {
+                    urls.push(u.to_string());
+                }
             }
-            if u.contains("salsa.debian.org") || u.contains("/debian/pool/") || u.contains(".debian.org/") && u.contains("_orig.") {
-                out.push(f(Severity::Error, "E005", "sources", format!("`{u}` is a Debian tree or repacked tarball; use the upstream release")));
+            for u in &urls {
+                if u.starts_with("http://") {
+                    out.push(f(Severity::Warning, "W004", "sources", format!("`{u}` is not https")));
+                }
+                if u.contains("salsa.debian.org") || u.contains("/debian/pool/") || u.contains(".debian.org/") && u.contains("_orig.") {
+                    out.push(f(Severity::Error, "E005", "sources", format!("`{u}` is a Debian tree or repacked tarball; use the upstream release")));
+                }
             }
-        }
-        for s in &shas {
-            if !is_hex64(s) {
-                out.push(f(Severity::Error, "E006", "sources", format!("Sha256 `{s}` is not 64 lowercase hex digits")));
+            if let Some(s) = &sha {
+                if !is_hex64(s) {
+                    out.push(f(Severity::Error, "E006", "sources", format!("Sha256 `{s}` is not 64 lowercase hex digits")));
+                }
             }
-        }
-        if urls.len() != shas.len() {
-            out.push(f(Severity::Error, "E006", "sources", format!("{} Url fields but {} Sha256 fields", urls.len(), shas.len())));
+            let rolling = rurl.is_some() || steps.is_some() || pin.is_some();
+            if rolling {
+                // rolling: follows upstream; with Pin (and Sha256) it is frozen
+                match &pin {
+                    None if opts.stable => out.push(f(Severity::Error, "E013", "sources", format!("source `{name}` is rolling and not pinned; freeze it (smech-freeze) for a stable suite"))),
+                    None => out.push(f(Severity::Info, "I012", "sources", format!("source `{name}` follows upstream (rolling, no pin)"))),
+                    Some(p) => {
+                        let nsteps = para.lines().skip_while(|l| !l.to_ascii_lowercase().starts_with("rolling-steps:")).skip(1).take_while(|l| l.starts_with(' ')).filter(|l| !l.trim().is_empty()).count();
+                        let npin = p.split_whitespace().count();
+                        if npin != nsteps {
+                            out.push(f(Severity::Error, "E014", "sources", format!("source `{name}`: Pin has {npin} entries but there are {nsteps} steps")));
+                        }
+                        if sha.is_none() {
+                            out.push(f(Severity::Warning, "W015", "sources", format!("source `{name}` is pinned to a version but has no Sha256; the bytes are not fixed")));
+                        }
+                    }
+                }
+                if pin.is_none() && sha.is_some() {
+                    out.push(f(Severity::Error, "E014", "sources", format!("source `{name}`: Sha256 on a rolling source needs a Pin")));
+                }
+            } else if url.is_some() != sha.is_some() {
+                out.push(f(Severity::Error, "E006", "sources", format!("source `{name}` needs both Url and Sha256")));
+            }
         }
     }
 
@@ -192,11 +237,11 @@ pub fn find_packages(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
-        if d.join("spk").is_dir() {
+        if looks_like_spk(&d.join("spk")) {
             out.push(d);
             continue;
         }
-        if d.file_name().is_some_and(|n| n == "spk") && d.join("control").is_file() {
+        if d.file_name().is_some_and(|n| n == "spk") && looks_like_spk(&d) {
             out.push(d);
             continue;
         }
@@ -210,4 +255,10 @@ pub fn find_packages(root: &Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// A directory is an `spk/` directory when it holds one of the files that make it one. A directory that
+/// merely has the name (a recipe called `spk`) is not.
+fn looks_like_spk(d: &Path) -> bool {
+    ["control", "changelog", "copyright", "sources"].iter().any(|f| d.join(f).is_file())
 }
