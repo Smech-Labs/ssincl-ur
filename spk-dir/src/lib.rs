@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
-pub use changelog::rfc2822;
+pub use changelog::{NewEntry, add_entry, rfc2822, top_of};
 use deb822::{Field, Paragraph, Writer, comma_items, line_items};
 
 #[derive(Debug, thiserror::Error)]

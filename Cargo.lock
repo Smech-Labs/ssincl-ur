@@ -3122,6 +3122,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "smech-changelog"
+version = "0.0.0"
+dependencies = [
+ "smech-spk-dir",
+ "tempfile",
+]
+
+[[package]]
 name = "smech-compose-core"
 version = "0.0.0"
 dependencies = [

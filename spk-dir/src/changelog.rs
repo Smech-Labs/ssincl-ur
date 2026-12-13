@@ -73,6 +73,67 @@ pub(crate) fn drop_top(text: &str) -> String {
     text[rest_from..].trim_start().to_string()
 }
 
+/// The newest entry of a changelog: `(name, version, release, distribution)`.
+pub fn top_of(text: &str) -> Result<(String, String, u32, String)> {
+    let t = parse_top(text, "changelog")?;
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let dist = line.split_once(')').and_then(|(_, r)| r.split(';').next()).map(|s| s.trim().to_string()).unwrap_or_default();
+    Ok((t.name, t.version, t.release, dist))
+}
+
+/// A new changelog entry to put on top.
+pub struct NewEntry<'a> {
+    pub version: &'a str,
+    pub release: u32,
+    pub distribution: &'a str,
+    pub urgency: &'a str,
+    pub messages: &'a [String],
+    /// `Name <email>`.
+    pub maintainer: &'a str,
+    pub timestamp: i64,
+}
+
+/// `old` with `entry` on top. The package name comes from the old top entry, so it cannot drift from
+/// `Source:`. The new version-release must differ from the old one, and the maintainer must look like
+/// `Name <email>`.
+pub fn add_entry(old: &str, entry: &NewEntry) -> Result<String> {
+    let top = parse_top(old, "changelog")?;
+    if entry.messages.is_empty() || entry.messages.iter().any(|m| m.trim().is_empty()) {
+        return Err(Error::invalid("changelog", "a changelog entry needs a non-empty message"));
+    }
+    let m = entry.maintainer;
+    let ok = m.split_once(" <").is_some_and(|(n, e)| !n.trim().is_empty() && e.ends_with('>') && e.contains('@'));
+    if !ok {
+        return Err(Error::invalid("changelog", "maintainer must look like `Name <email@example.org>`"));
+    }
+    if !["low", "medium", "high", "emergency", "critical"].contains(&entry.urgency) {
+        return Err(Error::invalid("changelog", "urgency must be low, medium, high, emergency or critical"));
+    }
+    if entry.version.is_empty() || entry.version.contains(char::is_whitespace) || entry.distribution.is_empty() || entry.distribution.contains(char::is_whitespace) {
+        return Err(Error::invalid("changelog", "version and distribution must be non-empty words"));
+    }
+    if entry.version == top.version && entry.release == top.release {
+        return Err(Error::invalid("changelog", &format!("{}-{} is already the newest entry", top.version, top.release)));
+    }
+    let mut out = format!("{} ({}-{}) {}; urgency={}\n\n", top.name, entry.version, entry.release, entry.distribution, entry.urgency);
+    for msg in entry.messages {
+        let mut lines = msg.lines();
+        if let Some(first) = lines.next() {
+            out.push_str(&format!("  * {first}\n"));
+        }
+        for l in lines {
+            out.push_str(&format!("    {l}\n"));
+        }
+    }
+    out.push_str(&format!("\n -- {}  {}\n", m, rfc2822(entry.timestamp)));
+    let rest = old.trim_start_matches(['\n', '\r']);
+    if !rest.is_empty() {
+        out.push('\n');
+        out.push_str(rest);
+    }
+    Ok(out)
+}
+
 /// Debian changelog date (`date -R` style) for a UNIX timestamp, in UTC.
 pub fn rfc2822(ts: i64) -> String {
     const WD: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -132,5 +193,38 @@ mod tests {
         for t in ["", "foo 1.0-1 rolling; urgency=low", "foo (1.0) rolling; urgency=low", "foo (1.0-x) rolling; urgency=low", "foo (1.0-1) rolling"] {
             assert!(parse_top(t, "c").is_err(), "{t:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod add_tests {
+    use super::*;
+
+    const OLD: &str = "foo (1.0-2) rolling; urgency=medium\n\n  * old\n\n -- A <a@x.org>  Thu, 01 Jan 1970 00:00:00 +0000\n";
+
+    fn entry<'a>(v: &'a str, r: u32, msgs: &'a [String]) -> NewEntry<'a> {
+        NewEntry { version: v, release: r, distribution: "rolling", urgency: "medium", messages: msgs, maintainer: "Smech <smech@smech.xyz>", timestamp: 0 }
+    }
+
+    #[test]
+    fn new_entry_goes_on_top_and_keeps_history() {
+        let msgs = vec!["New upstream release.".to_string(), "second\nline".to_string()];
+        let new = add_entry(OLD, &entry("1.1", 1, &msgs)).unwrap();
+        assert!(new.starts_with("foo (1.1-1) rolling; urgency=medium\n\n  * New upstream release.\n  * second\n    line\n\n -- Smech <smech@smech.xyz>  Thu, 01 Jan 1970"));
+        assert!(new.ends_with(OLD));
+        assert_eq!(top_of(&new).unwrap(), ("foo".into(), "1.1".into(), 1, "rolling".into()));
+    }
+
+    #[test]
+    fn refuses_bad_input() {
+        let ok = vec!["x".to_string()];
+        assert!(add_entry(OLD, &entry("1.0", 2, &ok)).is_err(), "same version-release");
+        assert!(add_entry(OLD, &entry("1.0", 3, &[])).is_err(), "no message");
+        let mut e = entry("1.0", 3, &ok);
+        e.maintainer = "nobody";
+        assert!(add_entry(OLD, &e).is_err());
+        let mut e = entry("1.0", 3, &ok);
+        e.urgency = "whenever";
+        assert!(add_entry(OLD, &e).is_err());
     }
 }

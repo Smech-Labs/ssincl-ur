@@ -1,0 +1,18 @@
+[package]
+name = "smech-changelog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "smech-changelog: add an entry to spk/changelog (the dch of the SSINCL package directory)."
+
+[[bin]]
+name = "smech-changelog"
+path = "src/main.rs"
+
+[dependencies]
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
