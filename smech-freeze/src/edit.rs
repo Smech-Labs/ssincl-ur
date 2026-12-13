@@ -78,3 +78,72 @@ pub fn remove_pins(text: &str) -> Result<(String, bool), String> {
     }
     Ok((doc.to_string(), removed))
 }
+
+// ---------------------------------------------------------------- spk/sources (deb822)
+
+/// Lines of `spk/sources` grouped into paragraphs. Blank separator lines stay with the paragraph
+/// that precedes them, so joining the paragraphs again gives the original text byte for byte.
+fn paragraphs(text: &str) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let blank = line.trim().is_empty();
+        match out.last_mut() {
+            Some(cur) if blank || !cur.last().is_some_and(|l| l.trim().is_empty()) => cur.push(line.to_string()),
+            _ => out.push(vec![line.to_string()]),
+        }
+    }
+    out
+}
+
+fn field_of(line: &str) -> Option<&str> {
+    if line.starts_with([' ', '\t', '#']) {
+        return None;
+    }
+    line.split_once(':').map(|(k, _)| k.trim())
+}
+
+fn para_value(p: &[String], name: &str) -> Option<String> {
+    p.iter().find_map(|l| {
+        let k = field_of(l)?;
+        k.eq_ignore_ascii_case(name).then(|| l.split_once(':').map(|(_, v)| v.trim().to_string()))?
+    })
+}
+
+fn is_rolling(p: &[String]) -> bool {
+    para_value(p, "Rolling-Url").is_some()
+}
+
+fn is_pin_field(l: &str) -> bool {
+    field_of(l).is_some_and(|k| k.eq_ignore_ascii_case("Pin") || k.eq_ignore_ascii_case("Sha256"))
+}
+
+/// Add `Pin:` and `Sha256:` to the matching rolling paragraphs (replacing ones that are there).
+pub fn apply_pins_spk(text: &str, pins: &[Pin]) -> Result<String, String> {
+    let mut paras = paragraphs(text);
+    for pin in pins {
+        let Some(p) = paras.iter_mut().find(|p| is_rolling(p) && para_value(p, "Name").as_deref() == Some(pin.source.as_str())) else {
+            return Err(format!("source `{}` has no rolling paragraph in spk/sources", pin.source));
+        };
+        p.retain(|l| !is_pin_field(l));
+        // new fields go after the last non-blank line of the paragraph
+        let at = p.iter().rposition(|l| !l.trim().is_empty()).map(|i| i + 1).unwrap_or(p.len());
+        if at > 0 && !p[at - 1].ends_with('\n') {
+            p[at - 1].push('\n');
+        }
+        p.insert(at, format!("Pin: {}\n", pin.pin.join(" ")));
+        p.insert(at + 1, format!("Sha256: {}\n", pin.sha256));
+    }
+    Ok(paras.concat().concat())
+}
+
+/// Remove `Pin:` and `Sha256:` from every rolling paragraph; returns the text and whether it changed.
+pub fn remove_pins_spk(text: &str) -> (String, bool) {
+    let mut changed = false;
+    let mut paras = paragraphs(text);
+    for p in paras.iter_mut().filter(|p| is_rolling(p)) {
+        let before = p.len();
+        p.retain(|l| !is_pin_field(l));
+        changed |= p.len() != before;
+    }
+    (paras.concat().concat(), changed)
+}

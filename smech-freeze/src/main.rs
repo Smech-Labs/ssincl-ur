@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use smech_freeze::{Options, Outcome, exit_code, run};
 
-const USAGE: &str = "usage: smech-freeze [--registry DIR] [--only NAME[,NAME...]] [--check] [--dry-run] [--thaw] [--refresh] [--cache DIR]";
+const USAGE: &str = "usage: smech-freeze [--registry DIR] [--only NAME[,NAME...]] [--check] [--dry-run] [--thaw] [--refresh] [--cache DIR] [--maintainer 'Name <email>']";
 
 fn main() -> ExitCode {
     let mut o = Options { registry: PathBuf::from("."), delay: Duration::from_millis(250), ..Options::default() };
@@ -22,6 +22,8 @@ fn main() -> ExitCode {
             "--dry-run" => o.dry_run = true,
             "--thaw" => o.thaw = true,
             "--refresh" => o.refresh = true,
+            "--maintainer" => o.maintainer = args.next(),
+            "--date" => o.timestamp = args.next().and_then(|s| s.parse().ok()),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -31,6 +33,9 @@ fn main() -> ExitCode {
                 return ExitCode::from(64);
             }
         }
+    }
+    if o.maintainer.is_none() {
+        o.maintainer = std::env::var("SPK_MAINTAINER").ok();
     }
     o.cache = cache
         .or_else(|| std::env::var_os("SMECH_FREEZE_CACHE").map(PathBuf::from))

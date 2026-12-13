@@ -98,3 +98,26 @@ original text byte for byte; comments and ordering survive.
 
 Not in scope: choosing which versions to freeze (it always takes the newest at that moment) and
 signing. A human reviews the resulting diff and commits it.
+
+## 6. Rolling and pinned sources in `spk/`
+
+`spk/sources` carries the same information (SPK-DIR.md, `spk/sources`):
+
+```
+Name: kio
+Unpack-To: .
+Rolling-Steps:
+ https://download.kde.org/stable/frameworks/ suffix=/
+ https://download.kde.org/stable/frameworks/{1}/ prefix=kio- suffix=.tar.xz
+Rolling-Url: https://download.kde.org/stable/frameworks/{1}/kio-{2}.tar.xz
+Pin: 6.20 6.20.0
+Sha256: <64 hex>
+```
+
+`Pin` and `Sha256` are the stable form; leave them out to follow upstream. `smech-freeze` handles both
+layouts. For an `spk/` package it adds `Pin:` and `Sha256:` to `spk/sources` and puts an entry on top
+of `spk/changelog` (`<version>-1`), because the version of an `spk/` package lives in its changelog.
+`--thaw` removes the two fields and adds a `rolling-N` entry; `spk/sources` returns to its original
+text byte for byte, the changelog keeps the history. The entry needs a maintainer
+(`--maintainer` or `$SPK_MAINTAINER`). `smechlint --stable` (and `spkg-buildpackage --stable`) refuses
+rolling sources that are not pinned.

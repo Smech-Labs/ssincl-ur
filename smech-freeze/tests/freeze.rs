@@ -147,3 +147,59 @@ fn only_filters_and_other_recipes_are_untouched() {
     assert!(rows.is_empty());
     assert_eq!(read(dir.path()), original);
 }
+
+// ---------------------------------------------------------------- the spk/ layout
+
+const WHO: &str = "Smech <smech@smech.xyz>";
+
+fn setup_spk() -> (tempfile::TempDir, Options, String) {
+    let (dir, mut o, text) = setup();
+    let rdir = dir.path().join("rolling/kio");
+    fs::remove_file(rdir.join("recipe.toml")).unwrap();
+    let doc: toml::Table = text.parse().unwrap();
+    let opts = spk_dir::WriteOptions { maintainer: WHO.into(), timestamp: 0, distribution: "rolling".into(), changelog_message: "Initial.".into() };
+    spk_dir::write(&doc, &rdir, &rdir.join("spk"), &opts).unwrap();
+    o.maintainer = Some(WHO.into());
+    o.timestamp = Some(0);
+    let sources = fs::read_to_string(rdir.join("spk/sources")).unwrap();
+    (dir, o, sources)
+}
+
+fn read_spk(dir: &Path, f: &str) -> String {
+    fs::read_to_string(dir.join("rolling/kio/spk").join(f)).unwrap()
+}
+
+#[test]
+fn spk_layout_freeze_adds_pin_and_a_changelog_entry_and_thaw_restores_the_sources() {
+    let (dir, o, original) = setup_spk();
+    let rows = run(&o);
+    assert!(matches!(&rows[0].outcome, Outcome::Frozen { old, new } if old == "-" && new == "6.20/6.20.0"), "{rows:?}");
+    let sources = read_spk(dir.path(), "sources");
+    assert!(sources.contains("Pin: 6.20 6.20.0\n"), "{sources}");
+    assert!(sources.contains(&format!("Sha256: {}\n", hex::encode(Sha256::digest(TARBALL)))), "{sources}");
+    let cl = read_spk(dir.path(), "changelog");
+    assert!(cl.starts_with("kio (6.20.0-1) rolling; urgency=medium\n\n  * Freeze at 6.20.0: pin the rolling sources.\n"), "{cl}");
+    assert!(cl.contains("kio (rolling-1) rolling"), "history kept");
+    assert!(matches!(run(&o)[0].outcome, Outcome::Skipped(_)));
+    assert_eq!(exit_code(&run(&Options { check: true, ..o.clone() })), 0);
+
+    let rows = run(&Options { thaw: true, ..o.clone() });
+    assert_eq!(rows[0].outcome, Outcome::Thawed, "{rows:?}");
+    assert_eq!(read_spk(dir.path(), "sources"), original, "thaw restores spk/sources byte for byte");
+    let cl = read_spk(dir.path(), "changelog");
+    assert!(cl.starts_with("kio (rolling-2) rolling"), "{cl}");
+    assert!(cl.contains("kio (6.20.0-1) rolling") && cl.contains("kio (rolling-1) rolling"), "full history");
+}
+
+#[test]
+fn spk_layout_needs_a_maintainer_and_dry_run_writes_nothing() {
+    let (dir, o, original) = setup_spk();
+    let rows = run(&Options { maintainer: None, ..o.clone() });
+    assert!(matches!(&rows[0].outcome, Outcome::Failed(e) if e.contains("no maintainer")), "{rows:?}");
+    assert_eq!(read_spk(dir.path(), "sources"), original);
+    let before = read_spk(dir.path(), "changelog");
+    assert!(matches!(run(&Options { dry_run: true, ..o.clone() })[0].outcome, Outcome::Frozen { .. }));
+    assert_eq!(read_spk(dir.path(), "sources"), original);
+    assert_eq!(read_spk(dir.path(), "changelog"), before);
+    assert_eq!(exit_code(&run(&Options { check: true, ..o })), 2);
+}

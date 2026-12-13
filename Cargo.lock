@@ -3515,7 +3515,9 @@ dependencies = [
  "hex",
  "sha2",
  "smech-autobuild-core",
+ "smech-spk-dir",
  "tempfile",
+ "toml",
  "toml_edit 0.22.27",
 ]
 
