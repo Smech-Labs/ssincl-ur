@@ -4158,6 +4158,15 @@ name = "smech-version-stamp"
 version = "0.0.0"
 
 [[package]]
+name = "smechlint"
+version = "0.0.0"
+dependencies = [
+ "smech-spk-dir",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "snapbox"
 version = "0.6.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"

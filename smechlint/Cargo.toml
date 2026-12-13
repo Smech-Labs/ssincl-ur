@@ -1,0 +1,22 @@
+[package]
+name = "smechlint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "smechlint: lint an SSINCL package directory (spk/): structure, identities, sources, patches, forbidden Debian leftovers."
+
+[lib]
+name = "smechlint"
+
+[[bin]]
+name = "smechlint"
+path = "src/main.rs"
+
+[dependencies]
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+toml = { workspace = true }
