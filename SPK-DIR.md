@@ -217,9 +217,13 @@ sections and fields**, the same way `deny_unknown_fields` protects `recipe.toml`
    - migrate smechports and every test fixture;
    - remove `recipe.toml` reading.
 5. **Debian-style tools:**
-   - `smech-changelog`, `smechlint`, `spkg-buildpackage` (done: add entries, lint, and lint-then-
-     `smech-pkg build`), then `spk-sbuild`, `spk-put` and `deb2recipe` (names unconfirmed);
-   - `spk-licenses` (DEP-5 to `LICENSES.tsv`);
+   - done, all of them reading both rolling and pinned sources: `smech-changelog` (add entries),
+     `smechlint` (`--stable` refuses unpinned rolling sources), `spkg-buildpackage` (lint, then
+     `smech-pkg build`), `spk-sbuild` (clean scratch build; `--frozen` pins the copy only),
+     `spk-put` (files first, `timestamp.json` last; `--stable` needs linted sources),
+     `deb2recipe` (Debian stanza to `spk/`, upstream source only: plain, rolling or pinned) and
+     `spk-licenses` (DEP-5 to `LICENSES.tsv`). The names `spk-sbuild`, `spk-put`, `deb2recipe` and
+     `spk-licenses` are still Smech's to confirm;
    - `watch` and `tests/control` support.
 6. **Docs:** the SSINCL Policy Manual and the "Coming from Debian" guide.
 
