@@ -1,0 +1,17 @@
+[package]
+name = "spk-sbuild"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "spk-sbuild: build an spk/ package from a clean scratch copy, optionally frozen at today's upstream releases (the sbuild of SSINCL)."
+
+[[bin]]
+name = "spk-sbuild"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
+toml = { workspace = true }

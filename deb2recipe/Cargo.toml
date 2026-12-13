@@ -1,0 +1,22 @@
+[package]
+name = "deb2recipe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "deb2recipe: turn a Debian source-package stanza into an spk/ package directory with an upstream (never Debian) source, plain, rolling or pinned."
+
+[lib]
+name = "deb2recipe"
+
+[[bin]]
+name = "deb2recipe"
+path = "src/main.rs"
+
+[dependencies]
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

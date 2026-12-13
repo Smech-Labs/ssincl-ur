@@ -757,6 +757,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "deb2recipe"
+version = "0.0.0"
+dependencies = [
+ "smech-spk-dir",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4243,6 +4252,23 @@ version = "0.0.0"
 dependencies = [
  "smech-spk-dir",
  "smechlint",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "spk-put"
+version = "0.0.0"
+dependencies = [
+ "smechlint",
+ "tempfile",
+]
+
+[[package]]
+name = "spk-sbuild"
+version = "0.0.0"
+dependencies = [
+ "smech-spk-dir",
  "tempfile",
  "toml",
 ]

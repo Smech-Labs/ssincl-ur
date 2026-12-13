@@ -1,0 +1,21 @@
+[package]
+name = "spk-put"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "spk-put: upload a repo built by `smech-pkg build` to a destination, files first and TUF metadata last (the dput of SSINCL)."
+
+[lib]
+name = "spk_put"
+
+[[bin]]
+name = "spk-put"
+path = "src/main.rs"
+
+[dependencies]
+smechlint = { path = "../smechlint" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
