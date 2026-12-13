@@ -217,7 +217,8 @@ sections and fields**, the same way `deny_unknown_fields` protects `recipe.toml`
    - migrate smechports and every test fixture;
    - remove `recipe.toml` reading.
 5. **Debian-style tools:**
-   - `smech-changelog`, `smechlint`, `spkg-buildpackage`, `spk-sbuild`, `spk-put` and `deb2recipe`;
+   - `smech-changelog`, `smechlint`, `spkg-buildpackage` (done: add entries, lint, and lint-then-
+     `smech-pkg build`), then `spk-sbuild`, `spk-put` and `deb2recipe` (names unconfirmed);
    - `spk-licenses` (DEP-5 to `LICENSES.tsv`);
    - `watch` and `tests/control` support.
 6. **Docs:** the SSINCL Policy Manual and the "Coming from Debian" guide.

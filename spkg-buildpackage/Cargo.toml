@@ -1,0 +1,20 @@
+[package]
+name = "spkg-buildpackage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "spkg-buildpackage: lint an SSINCL package directory, then build it into a signed local repo with `smech-pkg build`."
+
+[[bin]]
+name = "spkg-buildpackage"
+path = "src/main.rs"
+
+[dependencies]
+smechlint = { path = "../smechlint" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+spk-dir = { package = "smech-spk-dir", path = "../spk-dir" }
+toml = { workspace = true }

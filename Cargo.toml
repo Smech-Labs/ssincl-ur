@@ -5,6 +5,7 @@ members = [
     "spk-migrate",
     "smech-changelog",
     "smechlint",
+    "spkg-buildpackage",
     "autobuilder-api",
     "autobuilder-classify",
     "autobuilder-core",
