@@ -1188,3 +1188,36 @@ fn dep_entry(s: &str, what: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// One `Files:` stanza of `spk/copyright` (DEP-5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyrightStanza {
+    /// The `Files:` globs.
+    pub files: Vec<String>,
+    /// Copyright holders, one per line, as written.
+    pub copyright: Vec<String>,
+    /// First line of `License:` (the short name or expression).
+    pub license: String,
+}
+
+/// The `Files:` stanzas of a DEP-5 copyright file, in order. The `Format:` header and stand-alone
+/// `License:` paragraphs are not stanzas.
+pub fn copyright_stanzas(text: &str) -> Result<Vec<CopyrightStanza>> {
+    let mut out = Vec::new();
+    for p in deb822::parse(text, "copyright")? {
+        let Some(files) = p.get("Files") else { continue };
+        let globs: Vec<String> =
+            files.first.split_whitespace().chain(files.cont.iter().flat_map(|c| c.split_whitespace())).map(str::to_string).collect();
+        let copyright = p
+            .get("Copyright")
+            .map(|c| line_items(c))
+            .unwrap_or_default();
+        let license = p
+            .get("License")
+            .map(|l| l.first.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| Error::syntax("copyright", p.line, "a `Files:` stanza needs a `License:`"))?;
+        out.push(CopyrightStanza { files: globs, copyright, license });
+    }
+    Ok(out)
+}

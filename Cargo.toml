@@ -7,6 +7,7 @@ members = [
     "smechlint",
     "spkg-buildpackage",
     "smech-freeze",
+    "spk-licenses",
     "autobuilder-api",
     "autobuilder-classify",
     "autobuilder-core",
