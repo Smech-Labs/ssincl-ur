@@ -1,7 +1,7 @@
 # Rolling sources, pins and the freeze tool
 
 Status: `[source.rolling]` and `pin` are implemented in `autobuilder-core` (`rolling.rs`).
-The freeze tool in section 5 is a **specification only**; it is optional and not built yet.
+The freeze tool in section 5 is implemented in the `smech-freeze` crate (`cargo test -p smech-freeze`); the name is still Smech's to confirm.
 
 ## 1. Why
 
@@ -65,7 +65,7 @@ Open work (not part of this change): the dispatcher decides "already built" from
 name-version-release; a rolling recipe has no version until it is resolved, so the dispatcher needs
 a resolve-before-plan step.
 
-## 5. The freeze tool (specification, optional)
+## 5. The freeze tool (`smech-freeze`, optional)
 
 Purpose: cut a stable snapshot by writing pins into rolling recipes, in one command, with no
 recipe regeneration.

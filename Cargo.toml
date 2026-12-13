@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "spk-dir",
     "spk-migrate",
+    "smech-freeze",
     "autobuilder-api",
     "autobuilder-classify",
     "autobuilder-core",

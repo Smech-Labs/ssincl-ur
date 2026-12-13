@@ -3501,6 +3501,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "smech-freeze"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "sha2",
+ "smech-autobuild-core",
+ "tempfile",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
 name = "smech-gem-format"
 version = "0.0.0"
 
