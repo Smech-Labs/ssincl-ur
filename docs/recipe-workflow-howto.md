@@ -1,24 +1,35 @@
-# Recipe workflow how-to (for agents)
+# Recipe workflow how-to (manual and automated)
 
-A runbook for the everyday packaging tasks an agent is asked to do:
-"make a new recipe", "edit a recipe", "bump these packages", "fix this
-batch of recipes". It is procedure, not contract. The authoritative
-shape of a `recipe.toml`, the autonomy tiers, and the license gate live
-in the design docs linked at the bottom; when this runbook and a design
-doc disagree, the design doc wins and this file gets corrected.
+A runbook for the everyday packaging tasks involved in making, testing,
+reviewing, and operating recipes. It is procedure, not contract. The
+authoritative shape of `recipe.toml`, the build phases, the security
+gates, and the promotion rules live in the design docs linked at the
+bottom; when this runbook and a design doc disagree, the design doc wins
+and this file gets corrected.
 
-Audience: an agent driving the `designer-mcp`, `license-mcp`, and
-`upstream-resolver-mcp` servers from an agent session in any MCP-capable
-harness.
+This document has two independent operating modes:
+
+- **Manual mode** uses a text editor, `designer`, and `dispatch-cli`.
+  It does not require an AI system, MCP, or an agent session.
+- **Designer mode** uses the designer service and its MCP front door to
+  stage candidates and run closures. It is convenient for large batches,
+  but it is not required for one recipe or for understanding the build.
+
+The commands below assume a deployed build host with the dispatcher
+services, a usable dispatcher token, and the paths from
+[`design/deployment-layout.md`](design/deployment-layout.md). Run
+`designer --help` and `dispatch-cli --help` on the host for the installed
+binary's exact options.
 
 ## Two rules that never bend
 
-1. **Never edit the canonical recipe tree.** `data/recipes/<registry>/rolling/<name>/`
-   is off-limits. You never `cp`, `sed -i`, `mv`, or `Write` into it.
+1. **Never edit the canonical recipe tree.**
+   `<registry-root>/recipes/<name>/` is off-limits. You never `cp`,
+   `sed -i`, `mv`, or `Write` into it.
    Every recipe change is made to a *candidate* under
-   `data/designer/candidates/<name>/<ulid>/`, which the designer tools
-   create for you. A repo hook actively blocks writes into
-   `data/recipes/`; that block is a feature, not an obstacle to route
+   `<data-dir>/candidates/<name>/<ulid>/`, which the designer tools
+   create for you. A deployment hook actively blocks writes into the
+   canonical tree; that block is a feature, not an obstacle to route
    around.
 2. **Promotion is a human gate.** Moving a candidate into the canonical
    tree (`proposal_decide` approve) is a Curator-role action on the
@@ -30,6 +41,307 @@ harness.
 
 If a task seems to require breaking either rule, stop and ask the
 maintainer.
+
+## Manual mode: one recipe from start to scratch build
+
+This is the smallest complete workflow. It creates a recipe outside the
+canonical registry, checks its format and sidecars, submits it as a
+scratch build, and inspects the result. A scratch build publishes only to
+the job's scratch stage repo; it never promotes or changes the registry.
+
+### 1. Create a working directory
+
+Keep the working copy outside both the canonical registry and the
+designer data directory. The dispatcher must be able to read the path
+when it receives a scratch-build request.
+
+```sh
+mkdir -p /srv/recipe-work/hello/patches
+cd /srv/recipe-work/hello
+```
+
+The minimum layout is:
+
+```text
+hello/
+`-- recipe.toml
+```
+
+Add `patches/`, `overrides.lua`, and `upstream-key.asc` only when the
+recipe needs them. Never edit
+`<registry-root>/recipes/<name>/` for an unreviewed change.
+
+### 2. Write `recipe.toml`
+
+Use the strict section order from [`design/recipes.md`](design/recipes.md):
+`[recipe]`, all `[[source]]` blocks, all `[[patch]]` blocks, then the
+stable build tables. This is a complete small example:
+
+```toml
+[recipe]
+name = "hello"
+version = "2.12.3"
+release = 1
+description = "GNU Hello greeting program"
+homepage = "https://www.gnu.org/software/hello/"
+license_hint = "GPL-3.0-or-later"
+
+[[source]]
+name = "main"
+url = "https://ftp.gnu.org/gnu/hello/hello-2.12.3.tar.gz"
+sha256 = "0d5f60154382fee10b114a1c34e785d8b1f492073ae2d3a6f7b147687b366aa0"
+
+[build_deps]
+needed = [
+    "filesystem",
+    "gcc",
+    "make",
+]
+```
+
+The source hash is part of the trust boundary, not a formatting detail.
+Obtain it from the upstream release material or an independently checked
+release signature. Do not use a placeholder, a guessed hash, or a mutable
+URL. `license_hint` must be a real SPDX expression; use
+`LicenseRef-<id>` only when SPDX has no identifier for the license.
+
+Use `[build_deps].needed` for dependencies whose build products or
+runtime relationship should be visible to the package graph. Use
+`host_only` for tools needed only while building and not as a produced
+runtime requirement. Prefer the detected dependency graph over
+`[deps].extra_requires`; add explicit runtime edges only when the
+autodep pass cannot see them.
+
+### 3. Add patches mechanically
+
+Do not hand-count unified-diff hunk headers. Copy the pristine upstream
+file to a temporary directory, edit the copy, and generate the patch:
+
+```sh
+diff -u \
+    /srv/upstream/hello-2.12.3/src/file.c \
+    /srv/work/hello-2.12.3/src/file.c \
+    > patches/0001-portability.patch
+```
+
+Then declare it in apply order:
+
+```toml
+[[patch]]
+file = "0001-portability.patch"
+stage = "pre-probe"
+```
+
+The default `strip = 1` and `stage = "build"` should be omitted unless
+the recipe needs another value. A patch failure is a hard build failure.
+
+### 4. Format and lint before submitting
+
+Run the formatter once, then use the read-only lint command as the gate:
+
+```sh
+designer fmt /srv/recipe-work/hello
+designer lint /srv/recipe-work/hello
+```
+
+`designer fmt` canonicalizes section/key order and spacing and runs
+semantic checks. `designer lint` writes nothing and exits non-zero on
+format drift or lint errors. Fix every error before building. Warnings
+are not promotion blockers by themselves, but should be understood:
+common warnings include a missing homepage, version/url drift, an orphan
+patch, a placeholder hash, invalid SPDX syntax, or a dependency that
+restates the build floor.
+
+To check a single file without changing it:
+
+```sh
+designer lint /srv/recipe-work/hello/recipe.toml
+```
+
+### 5. Submit a scratch build
+
+Use `--recipe-path` for a recipe that is not in a registry:
+
+```sh
+dispatch-cli submit \
+    --recipe-path /srv/recipe-work/hello \
+    --stage-repo scratch
+```
+
+The command returns a job or run identifier. The scratch result is stored
+under the dispatcher scratch-repo area and is never a release artifact.
+The path must be readable by the dispatcher service; a path visible only
+inside your shell or home directory will fail at submission or fetch time.
+
+Inspect the job:
+
+```sh
+dispatch-cli jobs --state running
+dispatch-cli job JOB_ID
+dispatch-cli log JOB_ID
+dispatch-cli log JOB_ID --follow
+dispatch-cli events JOB_ID
+```
+
+A successful job is not the same as promotion. Confirm that the log
+contains the source verification, sandbox build, reproducibility pass,
+classification, package manifest, and signing results. On failure, fix
+the recipe in the working directory, increment `[recipe].release` when
+the same version is being re-filed, lint again, and submit a new scratch
+job.
+
+### 6. Rebuild an existing registry recipe
+
+For a recipe already in a registry, ask the dispatcher to rebuild the
+registry copy instead of submitting a path:
+
+```sh
+dispatch-cli rebuild \
+    --registry dev \
+    --recipe hello
+```
+
+This is an operator dispatch, not an edit operation. Edit a candidate
+copy, test it with `--recipe-path`, and use the review/promotion workflow
+before changing the canonical recipe.
+
+## Manual mode: operate a closure without AI
+
+A closure is the durable unit for a related set of recipe builds. The
+manual CLI can create and operate one; no MCP client or model is involved.
+
+### 1. Create it paused
+
+Create the closure before adding targets so the runner cannot claim a
+partially staged set:
+
+```sh
+designer create hello-fix --registry dev --note "Test hello recipe"
+```
+
+The closure starts paused. If the command reports that the name already
+exists, choose a new name or abandon and reap the old terminal closure.
+
+### 2. Add a candidate recipe
+
+Add a recipe directory from outside the designer data directory:
+
+```sh
+designer add-seed hello-fix hello \
+    --recipe-path /srv/recipe-work/hello
+```
+
+For a package with no hand-written recipe yet, `--from-url` can fetch
+and verify a source and create a stub. It still requires a real license
+hint:
+
+```sh
+designer add-seed hello-fix hello \
+    --from-url https://ftp.gnu.org/gnu/hello/hello-2.12.3.tar.gz \
+    --sha256 0d5f60154382fee10b114a1c34e785d8b1f492073ae2d3a6f7b147687b366aa0 \
+    --license GPL-3.0-or-later \
+    --version 2.12.3 \
+    --description "GNU Hello greeting program"
+```
+
+Use `--recipe-path` for a real recipe with patches and build controls.
+Use `--from-url` for a verified starting stub that you will inspect and
+complete before relying on it.
+
+### 3. Lint, then resume the closure
+
+Lint the candidate path before making the closure active:
+
+```sh
+designer lint /srv/recipe-work/hello
+designer resume hello-fix
+designer run --once
+```
+
+`designer run --once` drains one design-loop step. Repeat it while the
+closure has pending work:
+
+```sh
+designer run --once
+designer dashboard
+```
+
+For a resident operator process, use:
+
+```sh
+designer run --watch --poll 10
+```
+
+Stop it with `Ctrl-C` or `SIGTERM`. The runner dispatches builds and
+records failures, blocks, and proposals; it never approves or promotes
+anything.
+
+### 4. Inspect and recover
+
+Use the dashboard and the dispatch CLI together:
+
+```sh
+designer dashboard
+dispatch-cli jobs
+dispatch-cli job JOB_ID
+dispatch-cli log JOB_ID --follow
+```
+
+If a target needs more time, leave the closure active. To prevent new
+work while editing or investigating:
+
+```sh
+designer pause hello-fix
+```
+
+After correcting the candidate through the service's review surface,
+resume it:
+
+```sh
+designer resume hello-fix
+designer run --once
+```
+
+Do not delete candidate directories or journal rows by hand. When a
+closure is terminal and its history is no longer needed on disk, reclaim
+only its iteration artifacts:
+
+```sh
+designer reap hello-fix --dry-run
+designer reap hello-fix
+```
+
+`reap` keeps the journal history. It refuses active closures and closures
+with running targets.
+
+## Manual review and promotion
+
+Promotion is intentionally a human decision. A passing build creates a
+proposal; it does not make the candidate canonical. Review:
+
+1. the candidate `recipe.toml`, patches, source hashes, license hint, and
+   build dependencies;
+2. the complete build log, including reproducibility and security gates;
+3. license, malware, and upstream-signature scan status;
+4. the package split, runtime dependencies, and any warnings;
+5. the proposed version and release against the current registry.
+
+Approve or reject the proposal in the dispatch-web designer review
+surface using a curator-authorized account. There is no safe manual
+shortcut that copies a candidate into
+`<registry-root>/recipes/<name>/`: hand-copying bypasses the promotion
+gate, audit record, registry commit policy, and signature handling.
+
+After approval, verify the registry and stage-repo state with:
+
+```sh
+dispatch-cli registries
+dispatch-cli layout show
+dispatch-cli converge --registry dev
+```
+
+`converge` dispatches recipes that are buildable from the current
+registry and stage repos; it does not replace review.
 
 ## The three MCP servers, and what each is for
 
@@ -140,7 +452,7 @@ If a dep is not published yet, file it in the same closure yourself.
 
 ### 3. Edit the candidate (this is the editable surface)
 
-The clone lives at `data/designer/candidates/<name>/<ulid>/` and is
+The clone lives at `<data-dir>/candidates/<name>/<ulid>/` and is
 **not** guarded -- edit `recipe.toml`, `patches/`, and any in-tree
 `source/` there with normal Edit/Write. Find the exact path from
 `target_inspect` (the attempt's `recipe_path`).
@@ -160,7 +472,8 @@ and fudge the header, `patch` may misapply or corrupt the tree.
 The reliable procedure:
 
 1. Unpack or copy the pristine upstream file(s) somewhere outside the
-   recipe tree (e.g. `/tmp/work/`). Never edit inside `data/recipes/`.
+   recipe tree (e.g. `/tmp/work/`). Never edit inside
+   `<registry-root>/recipes/`.
 2. Make your change to that working copy with a normal editor.
 3. Generate the diff mechanically: `diff -u original modified` (or
    `git diff --no-index original modified`). The tool computes correct
