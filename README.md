@@ -1,3 +1,5 @@
+> **Archived.** SSINCL is closed as a standalone project and this repository is read-only. It is not deleted. Please read [ARCHIVED.md](ARCHIVED.md).
+
 # SSINCL Ur
 
 This is Smech Labs' fork of [The Ur Project](https://ur.foo-projects.org/). Its build and packaging tools are being adapted for **SSINCL Is Not Clear Linux (SSINCL)**, the project that will replace SmechOS's `spk-compile.py` workflow.
